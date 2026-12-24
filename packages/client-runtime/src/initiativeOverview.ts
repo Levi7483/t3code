@@ -5,7 +5,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 
-import { presentThreadShell } from "./state/models.ts";
+import { type PendingSubagentRequest, presentThreadShell } from "./state/models.ts";
 import { resolveThreadActivityTimestamp } from "./state/threadSort.ts";
 import { resolveThreadListStatus } from "./state/threadStatus.ts";
 
@@ -54,11 +54,15 @@ export function initiativeWorkers(
 }
 
 /** The one group a worker is in: the first that fits, in the order checked here. */
-export function initiativeWorkerPlacement(shell: OrchestrationV2ThreadShell): {
+export function initiativeWorkerPlacement(
+  shell: OrchestrationV2ThreadShell,
+  /** What a thread below the worker waits on you for. */
+  pendingSubagentRequest: PendingSubagentRequest | null = null,
+): {
   readonly group: InitiativeGroup;
   readonly reason: InitiativeWorkerReason;
 } {
-  const thread = presentThreadShell(ANY_ENVIRONMENT, shell);
+  const thread = presentThreadShell(ANY_ENVIRONMENT, shell, pendingSubagentRequest);
   switch (resolveThreadListStatus(thread)) {
     case "approval":
       return { group: "waiting", reason: "approval" };
@@ -91,6 +95,7 @@ export function initiativeWorkerPlacement(shell: OrchestrationV2ThreadShell): {
 /** The groups that have workers, in reading order, each with the newest activity first. */
 export function groupInitiativeWorkers(
   shells: ReadonlyArray<OrchestrationV2ThreadShell>,
+  pendingSubagentRequests: ReadonlyMap<ThreadId, PendingSubagentRequest> = new Map(),
 ): ReadonlyArray<{
   readonly group: InitiativeGroup;
   readonly workers: ReadonlyArray<InitiativeWorkerRow>;
@@ -98,7 +103,11 @@ export function groupInitiativeWorkers(
   const placed = shells.map((shell) => {
     const thread = presentThreadShell(ANY_ENVIRONMENT, shell);
     const activityAt = resolveThreadActivityTimestamp(thread) ?? thread.updatedAt;
-    return { ...initiativeWorkerPlacement(shell), shell, activityAt };
+    return {
+      ...initiativeWorkerPlacement(shell, pendingSubagentRequests.get(shell.id)),
+      shell,
+      activityAt,
+    };
   });
   placed.sort((left, right) => Date.parse(right.activityAt) - Date.parse(left.activityAt));
   return DISPLAY_ORDER.flatMap((group) => {

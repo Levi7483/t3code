@@ -22,6 +22,7 @@ import type { ContextMenuSource } from "@t3tools/contracts/ipc";
 import { useRouter } from "@tanstack/react-router";
 import { type M, useMessages, msg } from "gt-react";
 
+import { confirmThreadDeletion } from "../components/initiatives/confirmThreadDeletion";
 import { pickSnoozePreset, resolveSnoozePresets } from "../components/Sidebar.snooze";
 import {
   buildThreadActionMenuItems,
@@ -410,18 +411,19 @@ export function useThreadActionMenu(input: {
           return;
         }
         case "delete": {
-          if (confirmThreadDelete) {
-            const confirmed = await settlePromise(() =>
-              api.dialogs.confirm(
-                [
-                  m(msg`Delete thread "${{ title: thread.title }}"?`),
-                  m(msg("This permanently clears conversation history for this thread.")),
-                ].join("\n"),
-                { variant: "destructive" },
-              ),
-            );
-            if (confirmed._tag === "Failure" || !confirmed.value) return;
-          }
+          const confirmed = await confirmThreadDeletion({
+            dialogs: api.dialogs,
+            environmentIds: [threadRef.environmentId],
+            includes: (_, initiative) => initiative.id === threadRef.threadId,
+            single: true,
+            message: [
+              m(msg`Delete thread "${{ title: thread.title }}"?`),
+              m(msg("This permanently clears conversation history for this thread.")),
+            ].join("\n"),
+            confirmOrdinary: confirmThreadDelete,
+            m,
+          });
+          if (confirmed._tag === "Failure" || !confirmed.value) return;
           const deleted = await deleteThread(threadRef);
           if (
             deleted._tag === "Failure" &&

@@ -1,9 +1,10 @@
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { planProjectRemoval } from "@t3tools/client-runtime/state/projects";
-import { mapAtomCommandResult, settlePromise } from "@t3tools/client-runtime/state/runtime";
+import { mapAtomCommandResult } from "@t3tools/client-runtime/state/runtime";
 import { shellSnapshotSequence } from "@t3tools/client-runtime/state/shell";
 import { useGT, useMessages } from "gt-react";
 
+import { confirmThreadDeletion } from "../components/initiatives/confirmThreadDeletion";
 import { DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { releaseProjectDraftUploads } from "../lib/composerDraftUploads";
 import { readLocalApi } from "../localApi";
@@ -58,9 +59,18 @@ export function useRemoveProjectMembers() {
         },
         resolveMessage,
       );
-    const confirmed = await settlePromise(() =>
-      api.dialogs.confirm(confirmationMessage, { variant: "destructive" }),
-    );
+    const confirmed = await confirmThreadDeletion({
+      dialogs: api.dialogs,
+      environmentIds: members.map((member) => member.environmentId),
+      includes: (environmentId, initiative) =>
+        members.some(
+          (member) => member.environmentId === environmentId && member.id === initiative.projectId,
+        ),
+      single: false,
+      message: confirmationMessage,
+      confirmOrdinary: true,
+      m: resolveMessage,
+    });
     if (confirmed._tag === "Failure" || !confirmed.value) return false;
     if (checkProjectAccess(members, gt`Failed to remove project`, resolveMessage)) return false;
     if (checkProjectConnection(members, gt`Failed to remove project`, resolveMessage)) return false;

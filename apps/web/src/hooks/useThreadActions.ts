@@ -29,6 +29,7 @@ import { type M, getMessages, useMessages, msg, part, plural } from "gt-react";
 import { useRouter } from "@tanstack/react-router";
 
 import { getFallbackThreadIdAfterDelete, pinOrderKeyBetween } from "../components/Sidebar.logic";
+import { confirmThreadDeletion } from "../components/initiatives/confirmThreadDeletion";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { environmentSession, readEnvironmentScope } from "../state/session";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -1267,20 +1268,23 @@ export function useThreadActions() {
     const localApi = readLocalApi();
     const resolved = resolveThreadTarget(target);
 
-    if (confirmThreadDelete && localApi) {
+    if (localApi) {
       const title =
         resolved?.thread.title ?? knownTitle ?? readArchivedThreadShell(target)?.title ?? null;
-      const confirmationResult = await settlePromise(() =>
-        localApi.dialogs.confirm(
-          [
-            title === null
-              ? m(msg('Delete thread "this thread"?'))
-              : m(msg`Delete thread "${{ title }}"?`),
-            m(msg("This permanently clears conversation history for this thread.")),
-          ].join("\n"),
-          { variant: "destructive" },
-        ),
-      );
+      const confirmationResult = await confirmThreadDeletion({
+        dialogs: localApi.dialogs,
+        environmentIds: [target.environmentId],
+        includes: (_, initiative) => initiative.id === target.threadId,
+        single: true,
+        message: [
+          title === null
+            ? m(msg('Delete thread "this thread"?'))
+            : m(msg`Delete thread "${{ title }}"?`),
+          m(msg("This permanently clears conversation history for this thread.")),
+        ].join("\n"),
+        confirmOrdinary: confirmThreadDelete,
+        m,
+      });
       if (confirmationResult._tag === "Failure") {
         return confirmationResult;
       }

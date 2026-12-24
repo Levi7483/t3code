@@ -11108,6 +11108,7 @@
   "bbe0206d49272e4b": ["Ta bort ”", ["name"], "”?"],
   "4bd3abe0cf8e99bc": "Chatten, arbetstrådarna, instruktionerna, minnet och de schemalagda uppgifterna tas bort. Git-grenar och pull requests finns kvar. Dina rensningsinställningar tar även bort dess worktrees.",
   "750a309bac20378f": "Chatten, arbetstrådarna, instruktionerna, minnet och de schemalagda uppgifterna tas bort. Git-grenar, worktrees och pull requests finns kvar.",
+  "662a5acb3b27b3ee": "Om det här omfattar ett initiativ tas även dess chatt, arbetstrådar, instruktioner, minne och schemalagda uppgifter bort.",
   "9c3d8db3a6ecc343": "Kunde inte ta bort initiativet",
   "929573e3cfc82ae9": "Endast en modell kan laddas ned eller ändras åt gången. Vänta tills den pågående åtgärden är klar och försök igen.",
   "07eef13e9bd59a25": "Lägg till ord, avgränsade med kommatecken",

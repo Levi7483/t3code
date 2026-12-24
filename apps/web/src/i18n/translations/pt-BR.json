@@ -11326,6 +11326,7 @@
   "bbe0206d49272e4b": ["Excluir \"", ["name"], "\"?"],
   "4bd3abe0cf8e99bc": "O chat, as threads de trabalho, as instruções, a memória e as tarefas agendadas são excluídos. Os branches do Git e os pull requests permanecem. Suas configurações de limpeza também removem os worktrees.",
   "750a309bac20378f": "O chat, as threads de trabalho, as instruções, a memória e as tarefas agendadas são excluídos. Os branches do Git, os worktrees e os pull requests permanecem.",
+  "662a5acb3b27b3ee": "Se isso incluir uma iniciativa, o chat, as threads de trabalho, as instruções, a memória e as tarefas agendadas dela também serão excluídos.",
   "9c3d8db3a6ecc343": "Não foi possível excluir a iniciativa",
   "929573e3cfc82ae9": "Só é possível baixar ou alterar um modelo por vez. Aguarde a conclusão do atual e tente novamente.",
   "07eef13e9bd59a25": "Adicione palavras separadas por vírgulas",

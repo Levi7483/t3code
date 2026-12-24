@@ -5,10 +5,12 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { Initiative } from "@t3tools/contracts/initiative";
 import * as Atom from "effect/reactivity/Atom";
 
+import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentAtomList, environmentIdsKey } from "./environmentAtomList";
 import { environmentPresentations, environmentSummaries } from "./presentation";
 import { environmentQueryDataAtom } from "./query";
 import { serverEnvironment } from "./server";
+import { waitForAtomValue } from "./waitForAtomValue";
 
 const initiativesSupportedAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make(
@@ -73,4 +75,29 @@ export function useInitiativeEnvironments() {
 /** The initiative this thread coordinates, null when it coordinates none, undefined until known. */
 export function useInitiative(ref: ScopedThreadRef | null): Initiative | null | undefined {
   return useAtomValue(ref === null ? NO_INITIATIVE_ATOM : initiativeAtom(threadKey(ref)));
+}
+
+const READ_TIMEOUT_MS = 3_000;
+
+/** One environment's initiatives, loaded if need be; undefined when it cannot tell in time. */
+export async function readInitiatives(
+  environmentId: EnvironmentId,
+): Promise<ReadonlyArray<Initiative> | undefined> {
+  if (!appAtomRegistry.get(environmentPresentations.serverConfigsAtom).has(environmentId)) {
+    return undefined;
+  }
+  if (!appAtomRegistry.get(initiativesSupportedAtom(environmentId))) return [];
+  const atom = environmentInitiativesAtom(environmentId);
+  const release = appAtomRegistry.mount(atom);
+  try {
+    await waitForAtomValue({
+      registry: appAtomRegistry,
+      atom,
+      predicate: (list) => list !== null,
+      timeoutMs: READ_TIMEOUT_MS,
+    });
+    return appAtomRegistry.get(atom)?.initiatives;
+  } finally {
+    release();
+  }
 }

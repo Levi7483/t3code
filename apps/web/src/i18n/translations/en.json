@@ -10834,6 +10834,7 @@
   "bbe0206d49272e4b": ["Delete \"", ["name"], "\"?"],
   "4bd3abe0cf8e99bc": "Its chat, workers, instructions, memory and scheduled tasks are deleted. Git branches and pull requests stay. Your cleanup settings also remove its worktrees.",
   "750a309bac20378f": "Its chat, workers, instructions, memory and scheduled tasks are deleted. Git branches, worktrees and pull requests stay.",
+  "662a5acb3b27b3ee": "If this includes an initiative, its chat, workers, instructions, memory and scheduled tasks are deleted too.",
   "9c3d8db3a6ecc343": "Could not delete the initiative",
   "929573e3cfc82ae9": "Only one model can be downloaded or changed at a time. Wait for the current one to finish, then try again.",
   "07eef13e9bd59a25": "Add words, separated by commas",

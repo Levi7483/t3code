@@ -11618,6 +11618,7 @@
   "bbe0206d49272e4b": ["„", ["name"], "“ löschen?"],
   "4bd3abe0cf8e99bc": "Chat, Worker, Anweisungen, Gedächtnis und geplante Aufgaben werden gelöscht. Git-Branches und Pull Requests bleiben. Deine Bereinigungseinstellungen entfernen auch die Worktrees.",
   "750a309bac20378f": "Chat, Worker, Anweisungen, Gedächtnis und geplante Aufgaben werden gelöscht. Git-Branches, Worktrees und Pull Requests bleiben.",
+  "662a5acb3b27b3ee": "Falls eine Initiative dabei ist, werden auch ihr Chat, ihre Worker, Anweisungen, ihr Gedächtnis und ihre geplanten Aufgaben gelöscht.",
   "9c3d8db3a6ecc343": "Die Initiative konnte nicht gelöscht werden",
   "929573e3cfc82ae9": "Es kann immer nur ein Modell gleichzeitig heruntergeladen oder geändert werden. Warten Sie, bis der aktuelle Vorgang abgeschlossen ist, und versuchen Sie es dann erneut.",
   "07eef13e9bd59a25": "Wörter hinzufügen, durch Kommas getrennt",

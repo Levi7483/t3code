@@ -42,7 +42,7 @@ import { useInitiative } from "~/state/initiatives";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
 import { useEnvironmentScope } from "~/state/session";
-import { threadEnvironment, threadFamilies } from "~/state/threads";
+import { environmentThreadShells, threadEnvironment, threadFamilies } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { textDirection } from "~/textDirection";
 import { buildThreadRouteParams } from "~/threadRoutes";
@@ -238,6 +238,9 @@ function WorkersTab({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
     useAtomValue(threadFamilies.familyAtom(environmentId, threadId)),
   );
   const workers = initiativeWorkers(threadId, useDescendantSubagentShells(threadRef));
+  const pendingRequests = useAtomValue(
+    environmentThreadShells.pendingSubagentRequestsAtom(environmentId),
+  );
 
   if (workers.length === 0) {
     return (
@@ -263,7 +266,7 @@ function WorkersTab({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
   }
   return (
     <div className="scrollbar-gutter-both min-h-0 flex-1 space-y-4 overflow-y-auto p-3">
-      {groupInitiativeWorkers(workers).map(({ group, workers: rows }) => (
+      {groupInitiativeWorkers(workers, pendingRequests).map(({ group, workers: rows }) => (
         <section key={group} className="space-y-1">
           <h3 className="px-2 text-xs font-medium text-muted-foreground">
             {m(GROUP_LABELS[group])} ({rows.length})

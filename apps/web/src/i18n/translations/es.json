@@ -11364,6 +11364,7 @@
   "bbe0206d49272e4b": ["¿Eliminar \"", ["name"], "\"?"],
   "4bd3abe0cf8e99bc": "Se eliminan su chat, sus hilos de trabajo, sus instrucciones, su memoria y sus tareas programadas. Las ramas de Git y los pull requests se conservan. Tus ajustes de limpieza también quitan sus worktrees.",
   "750a309bac20378f": "Se eliminan su chat, sus hilos de trabajo, sus instrucciones, su memoria y sus tareas programadas. Las ramas de Git, los worktrees y los pull requests se conservan.",
+  "662a5acb3b27b3ee": "Si esto incluye una iniciativa, también se eliminan su chat, sus hilos de trabajo, sus instrucciones, su memoria y sus tareas programadas.",
   "9c3d8db3a6ecc343": "No se pudo eliminar la iniciativa",
   "929573e3cfc82ae9": "Solo se puede descargar o cambiar un modelo a la vez. Espera a que termine el actual y vuelve a intentarlo.",
   "07eef13e9bd59a25": "Añade palabras separadas por comas",
