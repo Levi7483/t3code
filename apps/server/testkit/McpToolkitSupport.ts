@@ -185,6 +185,7 @@ export const makeMcpTestBaseLayer = (options?: {
   /** One configuration for every service, instead of a temporary folder for each half. */
   readonly serverConfig?: ProviderReplayHarness.ProviderReplayLayerOptions["serverConfig"];
   readonly runtimePolicyOverlay?: ProviderReplayHarness.ProviderReplayLayerOptions["runtimePolicyOverlay"];
+  readonly wrapProjectionStore?: ProviderReplayHarness.ProviderReplayLayerOptions["wrapProjectionStore"];
   readonly adapterRegistry?: Layer.Layer<ProviderAdapterRegistry.ProviderAdapterRegistryV2>;
   readonly providerRegistry?: Layer.Layer<ProviderRegistry.ProviderRegistry>;
   /** Lets a finished delegated task wake its idle parent; dropped by default. */
@@ -216,6 +217,9 @@ export const makeMcpTestBaseLayer = (options?: {
       ...(options?.serverConfig !== undefined ? { serverConfig: options.serverConfig } : {}),
       ...(options?.runtimePolicyOverlay !== undefined
         ? { runtimePolicyOverlay: options.runtimePolicyOverlay }
+        : {}),
+      ...(options?.wrapProjectionStore !== undefined
+        ? { wrapProjectionStore: options.wrapProjectionStore }
         : {}),
       ...(options?.deliverContinuations === true
         ? {}

@@ -8,16 +8,21 @@ import {
   ScheduledTaskId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
-import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import {
+  ORCHESTRATION_V2_WS_METHODS,
+  type OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type { ScheduledTask, ScheduledTaskListResult } from "@t3tools/contracts/scheduledTask";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
 import { openCommandPalette } from "~/commandPaletteBus";
+import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import {
   addThread,
   answerRpc,
@@ -161,9 +166,9 @@ const installInitiatives = (
   });
 
 const main = () => page.getByRole("main");
-async function openDesktopApp(path: string) {
+async function openDesktopApp(path: string, beforeRender?: () => void) {
   await page.viewport(1400, 900);
-  return openApp(path);
+  return openApp(path, beforeRender);
 }
 
 const threadPath = (id: ThreadId) => `/${ENVIRONMENT_ID}/${id}`;
@@ -404,6 +409,49 @@ it("the overview groups this initiative's workers, opens them and marks them res
   await vi.waitFor(() => expect(app.router.state.location.pathname).toBe(threadPath(dates.id)));
 });
 
+it("a worker waits on the user while its own worker needs an approval or an answer", async () => {
+  const dates = worker("dates", "Fix due-date time zones", {});
+  // It was woken for its worker's question and left it to the user.
+  const config = worker("config", "Rename the config file", {
+    latestRunRequestedAt: DateTime.makeUnsafe(AT),
+  });
+  const helper = (id: string, title: string, parent: ThreadId, kind: "command" | "user_input") =>
+    worker(
+      id,
+      title,
+      {
+        status: "waiting",
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make(`request-${id}`),
+          kind,
+          createdAt: DateTime.makeUnsafe(AT),
+        },
+        lineage: {
+          rootThreadId: cleanup.id,
+          parentThreadId: parent,
+          relationshipToParent: "subagent",
+        },
+      },
+      { workerOf: parent },
+    );
+  using _environment = installInitiatives([
+    coordinator,
+    dates,
+    config,
+    helper("zones", "List the time zones", dates.id, "command"),
+    helper("names", "Pick a file name", config.id, "user_input"),
+  ]);
+  using _server = serveInitiatives([cleanup]);
+  const { app, panel } = await openOverview();
+  await using _app = app;
+  await expect.element(panel).toMatchTextContent(/Waiting on you\s*\(?2\)?/);
+  await expect.element(panel).toMatchTextContent(/Fix due-date time zones\s*Needs your approval/);
+  await expect.element(panel).toMatchTextContent(/Rename the config file\s*Needs your answer/);
+  await expect
+    .element(panel)
+    .not.toMatchTextContent(/Working|Idle|List the time zones|Pick a file name/);
+});
+
 it("memory saves against the version on screen and keeps unsaved edits when it changes", async () => {
   using _environment = installInitiatives([coordinator]);
   using server = serveInitiatives([cleanup], { memory: "- Every change needs a test." });
@@ -508,6 +556,75 @@ it("pauses, resumes and archives, and deletes only once confirmed", async () => 
     ]),
   );
   await vi.waitFor(() => expect(app.router.state.location.pathname).toBe("/initiatives"));
+});
+
+const INITIATIVE_IS_LOST =
+  /Its chat, workers, instructions, memory and scheduled tasks are deleted\./;
+const deletions = (server: ReturnType<typeof serveInitiatives>) => [
+  ...dispatchedCommands().filter(({ type }) => type === "thread.delete"),
+  ...server.calls.filter(({ method }) => method === "initiatives.delete"),
+];
+
+it("the sidebar says what deleting an initiative's chat loses, and only for that chat", async () => {
+  const ordinary = { ...threadWithHistory("ordinary", 1), title: "Ordinary chat" };
+  using _environment = installInitiatives([coordinator, ordinary]);
+  using server = serveInitiatives([cleanup]);
+  await using _app = await openDesktopApp(threadPath(ordinary.id));
+  const askToDelete = async (title: string) => {
+    const row = page.getByTestId("sidebar-row-card").filter({ hasText: title });
+    await row.click({ button: "right" });
+    await page.getByRole("menuitem", { name: /^Delete/ }).click();
+  };
+  const confirmation = page.getByRole("alertdialog");
+  await askToDelete(ordinary.title);
+  await expect
+    .element(
+      confirmation.getByRole("heading", { name: 'Delete thread "Ordinary chat"?', exact: true }),
+    )
+    .toBeVisible();
+  await expect
+    .element(
+      confirmation.getByText("This permanently clears conversation history for this thread.", {
+        exact: true,
+      }),
+    )
+    .toBeVisible();
+  await confirmation.getByRole("button", { name: "Cancel" }).click();
+  await expect.element(confirmation).not.toBeInTheDocument();
+
+  await askToDelete(cleanup.name);
+  await expect.element(confirmation).toMatchTextContent(INITIATIVE_IS_LOST);
+  await confirmation.getByRole("button", { name: "Cancel" }).click();
+  await expect.element(confirmation).not.toBeInTheDocument();
+  expect(deletions(server)).toEqual([]);
+});
+
+it("the chat menu confirms deleting an initiative even when thread deletes are not confirmed", async () => {
+  // A chat of its own: commands to one thread run in order, also across this file's tests.
+  const docs = { ...cleanup, id: ThreadId.make("docs"), name: "Write the docs" };
+  using _environment = installInitiatives([{ ...coordinator, id: docs.id, title: docs.name }]);
+  using server = serveInitiatives([docs]);
+  // Deleting a thread first looks up its provider sessions to stop them.
+  using _sessions = answerRpc(ORCHESTRATION_V2_WS_METHODS.getThreadProjection, () =>
+    Effect.succeed({ providerSessions: [] }),
+  );
+  await using _app = await openDesktopApp(threadPath(docs.id), () =>
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: AT,
+      confirmThreadDelete: false,
+    }),
+  );
+  await main().getByRole("button", { name: "Thread actions for Write the docs" }).click();
+  await page.getByRole("menuitem", { name: /^Delete/ }).click();
+  const confirmation = page.getByRole("alertdialog");
+  await vi.waitFor(() =>
+    expect(confirmation.elements().length + deletions(server).length).toBeGreaterThan(0),
+  );
+  expect(deletions(server)).toEqual([]);
+  await expect.element(confirmation).toMatchTextContent(INITIATIVE_IS_LOST);
+  await confirmation.getByRole("button", { name: "Confirm" }).click();
+  await vi.waitFor(() => expect(deletions(server)).toHaveLength(1));
 });
 
 const dailyTask: ScheduledTask = {
