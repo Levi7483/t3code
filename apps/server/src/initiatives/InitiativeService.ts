@@ -12,7 +12,6 @@ import {
   INITIATIVE_GOAL_MAX_CHARS,
   INITIATIVE_NAME_MAX_CHARS,
 } from "@t3tools/contracts/initiative";
-import { isOrchestrationV2WorkActive } from "@t3tools/contracts/orchestrationV2";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Context from "effect/Context";
@@ -22,14 +21,17 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
+import { hasActiveDelegatedWork, threadIdsBelow } from "../orchestration-v2/DelegatedWork.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
 
-/** The thread events that change what an initiative shows. */
+/** The thread events that change what the list shows. */
 const THREAD_CHANGES = [
   "thread.created",
   "thread.metadata-updated",
@@ -67,6 +69,8 @@ const make = Effect.gen(function* () {
   const store = yield* InitiativeStore.InitiativeStore;
   const launcher = yield* ThreadLaunchService.ThreadLaunchService;
   const threads = yield* ThreadManagementService.ThreadManagementService;
+  const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
   const eventSink = yield* EventSink.EventSinkV2;
   const providers = yield* ProviderRegistry.ProviderRegistry;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
@@ -92,8 +96,11 @@ const make = Effect.gen(function* () {
       Effect.mapError(failed("Could not change the initiative.")),
     );
 
-  /** Emits `read` now and after each change, leaving out repeats. */
-  const follow = <A>(read: Effect.Effect<A, InitiativeError>) =>
+  /** Emits `read` now and after each change `subscribe` signals, leaving out repeats. */
+  const follow = <A>(
+    subscribe: (afterSequence: number) => Stream.Stream<unknown, EventSink.EventSinkV2Error>,
+    read: Effect.Effect<A, InitiativeError>,
+  ) =>
     Stream.unwrap(
       Effect.gen(function* () {
         // Both start before the first read, so a change between the two is not lost.
@@ -101,10 +108,9 @@ const make = Effect.gen(function* () {
         const afterSequence = yield* eventSink
           .latestSequence()
           .pipe(Effect.mapError(failed("Could not follow the initiative.")));
-        const threadChanges = Stream.mergeAll(
-          THREAD_CHANGES.map((eventType) => eventSink.stream({ afterSequence, eventType })),
-          { concurrency: "unbounded" },
-        ).pipe(Stream.mapError(failed("Could not follow the initiative.")));
+        const threadChanges = subscribe(afterSequence).pipe(
+          Stream.mapError(failed("Could not follow the initiative.")),
+        );
         return Stream.concat(
           Stream.fromEffect(read),
           Stream.merge(stored, threadChanges).pipe(Stream.mapEffect(() => read)),
@@ -205,6 +211,28 @@ const make = Effect.gen(function* () {
     return yield* store.details(input.id);
   });
 
+  /**
+   * Waits until every message and delegation the workers were taking when the halt was saved is
+   * recorded. Each holds its thread's lock from before it checks the halt until it is, so a lock
+   * that came free after the halt leaves nothing unseen, and nothing more is let in.
+   */
+  const awaitAcceptedWork = Effect.fn("InitiativeService.awaitAcceptedWork")(function* (
+    id: ThreadId,
+  ) {
+    const settled = new Set<ThreadId>();
+    while (true) {
+      const added = threadIdsBelow([id], yield* projections.listLiveNestedThreads(id)).filter(
+        (threadId) => !settled.has(threadId),
+      );
+      if (added.length === 0) return;
+      for (const threadId of added) {
+        yield* threadCommands.withLock(threadId, Effect.void);
+        settled.add(threadId);
+      }
+    }
+  });
+
+  /** Runs after the halt is saved. Leaves nothing behind that could stop work started later. */
   const stopWork = Effect.fn("InitiativeService.stopWork")(function* (
     action: "pause" | "archive",
     id: ThreadId,
@@ -215,9 +243,11 @@ const make = Effect.gen(function* () {
         type: "thread.stop",
         commandId: yield* allocateCommandId(action, id),
         threadId: id,
+        // The queued pass would run once the coordinator has ended, maybe after a resume.
+        stopDelegatedTasks: false,
       })
       .pipe(Effect.mapError(stopFailed));
-    // The stop's own pass may have read the workers before one that was just starting.
+    yield* awaitAcceptedWork(id).pipe(Effect.mapError(stopFailed));
     yield* threads
       .stopDelegatedTasks({
         threadId: id,
@@ -230,23 +260,14 @@ const make = Effect.gen(function* () {
     id: ThreadId,
   ) {
     const waitFailed = failed("Could not archive the initiative.");
-    const afterSequence = yield* eventSink
-      .latestSequence({ threadId: id })
-      .pipe(Effect.mapError(waitFailed));
+    const afterSequence = yield* eventSink.latestSequence().pipe(Effect.mapError(waitFailed));
     const stopped = yield* Stream.concat(
       Stream.make(undefined),
-      eventSink.stream({ threadId: id, afterSequence, eventType: "subagent.updated" }),
+      // Only the state after the newest event matters, and other chats may be busy.
+      eventSink.stream({ afterSequence }).pipe(Stream.buffer({ capacity: 1, strategy: "sliding" })),
     ).pipe(
-      Stream.mapEffect(() => threads.getThreadRecords(id, ["subagents"])),
-      Stream.filter(
-        ({ subagents }) =>
-          !subagents.some(
-            (task) =>
-              task.origin === "app_owned" &&
-              task.childThreadId !== null &&
-              isOrchestrationV2WorkActive(task.status),
-          ),
-      ),
+      Stream.mapEffect(() => hasActiveDelegatedWork(projections, id)),
+      Stream.filter((active) => !active),
       Stream.runHead,
       Effect.timeoutOption("30 seconds"),
       Effect.mapError(waitFailed),
@@ -335,8 +356,21 @@ const make = Effect.gen(function* () {
   );
 
   return InitiativeService.of({
-    subscribeList: () => follow(store.list()),
-    subscribeDetails: (id) => follow(store.details(id)),
+    subscribeList: () =>
+      follow(
+        (afterSequence) =>
+          Stream.mergeAll(
+            THREAD_CHANGES.map((eventType) => eventSink.stream({ afterSequence, eventType })),
+            { concurrency: "unbounded" },
+          ),
+        store.list(),
+      ),
+    subscribeDetails: (id) =>
+      follow(
+        (afterSequence) =>
+          eventSink.stream({ threadId: id, afterSequence, eventType: "thread.deleted" }),
+        store.details(id),
+      ),
     create,
     setInstructions,
     saveMemory,

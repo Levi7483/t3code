@@ -143,7 +143,13 @@ const make = Effect.gen(function* () {
   `.pipe(Effect.orDie);
 
   const now = Effect.map(DateTime.now, DateTime.formatIso);
-  const memoryFolder = (id: ThreadId) => path.join(stateDir, "initiatives", encodeURIComponent(id));
+  // A name of only dots, which the encoding keeps, would be another folder.
+  const memoryFolder = (id: ThreadId) =>
+    path.join(
+      stateDir,
+      "initiatives",
+      /^\.+$/.test(id) ? id.replaceAll(".", "%2E") : encodeURIComponent(id),
+    );
   const memoryFile = (id: ThreadId) => path.join(memoryFolder(id), "MEMORY.md");
 
   const readRows = (id?: ThreadId) =>

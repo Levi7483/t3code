@@ -130,6 +130,11 @@ import {
   type PullRequestWatchWake,
 } from "./pullRequestWatch.ts";
 import { outputRequestProblem } from "./runOutput.ts";
+import {
+  hasActiveDelegatedWork,
+  hasRunningDelegatedTasks,
+  threadIdsBelow,
+} from "./DelegatedWork.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
@@ -2040,14 +2045,6 @@ const nativeSubagentRef = (subagent: OrchestrationV2Subagent): DyingNativeSubage
   providerInstanceId: subagent.providerInstanceId,
 });
 
-const hasRunningDelegatedTasks = (subagents: ReadonlyArray<OrchestrationV2Subagent>) =>
-  subagents.some(
-    (task) =>
-      task.origin === "app_owned" &&
-      task.childThreadId !== null &&
-      isOrchestrationV2WorkActive(task.status),
-  );
-
 const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(function* () {
   const checkpointService = yield* CheckpointServiceV2;
   const commandPolicy = yield* CommandPolicyV2;
@@ -2088,6 +2085,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const initiativeHalt = (threadId: ThreadId) =>
     initiatives.membershipOf(threadId).pipe(
       Effect.map((membership) => membership?.halt ?? null),
+      Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
+    );
+  const coordinatesInitiative = (threadId: ThreadId) =>
+    initiatives.membershipOf(threadId).pipe(
+      Effect.map((membership) => membership?.role === "coordinator"),
       Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
     );
   const refuseWhileInitiativeHalted = Effect.fn("Orchestrator.refuseWhileInitiativeHalted")(
@@ -2484,16 +2486,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const nested = yield* projectionStore
       .listLiveNestedThreads(threadId)
       .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
-    const visited = new Set([threadId, ...sideChatIds]);
-    const queue = [threadId, ...sideChatIds];
-    for (let index = 0; index < queue.length; index += 1) {
-      for (const child of nested) {
-        if (child.parentThreadId !== queue[index] || visited.has(child.threadId)) continue;
-        visited.add(child.threadId);
-        queue.push(child.threadId);
-      }
-    }
-    return queue.slice(1);
+    return [...sideChatIds, ...threadIdsBelow([threadId, ...sideChatIds], nested)];
   });
 
   const getProjectionWithPendingEvents =
@@ -5690,7 +5683,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             },
           )
         : undefined;
-    if (archive && hasRunningDelegatedTasks(archive.subagents)) {
+    if (
+      archive &&
+      (hasRunningDelegatedTasks(archive.subagents) ||
+        // Workers stay with an archived initiative, so none may keep running there.
+        ((yield* coordinatesInitiative(command.threadId)) &&
+          (yield* hasActiveDelegatedWork(projectionStore, command.threadId).pipe(
+            mapDispatchError(command),
+          ))))
+    ) {
       if (origin === "side-chat") return;
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
@@ -11892,6 +11893,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       Effect.map(
         (shell) =>
           shell !== null &&
+          shell.deletedAt === null &&
           shell.archivedAt === null &&
           shell.activeRunId === null &&
           shell.latestRunId === run.id &&
@@ -19472,7 +19474,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             command.threadId,
             command.continuation.resumeRunId,
           );
-          if (stopped || run?.status !== "running" || run.providerThreadId === null) {
+          if (
+            stopped ||
+            run?.status !== "running" ||
+            run.providerThreadId === null ||
+            (yield* initiativeHalt(command.threadId)) !== null
+          ) {
             continuation = undefined;
           } else if (continuation !== undefined) {
             continuation = {
@@ -20376,25 +20383,53 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       effect.pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause }))),
   );
 
+  /**
+   * Runs `use` holding the lock of every thread `list` finds. A thread can gain a child until its
+   * own lock is taken, so this lists again until nothing new shows up. `list` must put parents
+   * before their children, the order every other command locks them in.
+   */
+  const withListedThreadLocks = <A, E, R>(
+    list: Effect.Effect<ReadonlyArray<ThreadId>, OrchestratorV2Error>,
+    use: (threadIds: ReadonlyArray<ThreadId>) => Effect.Effect<A, E, R>,
+    locked: ReadonlySet<ThreadId> = new Set(),
+  ): Effect.Effect<A, E | OrchestratorV2Error, R> =>
+    Effect.flatMap(list, (threadIds) => {
+      const added = threadIds.filter((threadId) => !locked.has(threadId));
+      if (added.length === 0) return use(threadIds);
+      // reduceRight takes the first id's lock first.
+      return added.reduceRight(
+        (effect, threadId) => threadDispatch.withLock(threadId, effect),
+        withListedThreadLocks(list, use, new Set([...locked, ...added])),
+      );
+    });
+
   // The caller holds the thread's own lock; this takes the locks of the threads the command cascades to.
-  const dispatchCascade = (
+  const dispatchCascade = Effect.fnUntraced(function* (
     command: Extract<
       DispatchCommand,
       { readonly type: "thread.delete" | "thread.archive" | "thread.unarchive" }
     >,
-  ) =>
-    (command.type === "thread.delete"
-      ? liveDeletionCascadeIds(command.threadId)
-      : liveSideChatIds(command.threadId)
-    ).pipe(
-      Effect.flatMap((cascadeIds) =>
-        // reduceRight takes the first id's lock first, so ancestors lock before descendants.
-        cascadeIds.reduceRight(
-          (locked, cascadeId) => threadDispatch.withLock(cascadeId, locked),
-          dispatchWithReceiptEffect(command, cascadeIds),
+  ) {
+    const { threadId } = command;
+    if (command.type === "thread.delete") {
+      return yield* withListedThreadLocks(liveDeletionCascadeIds(threadId), (cascadeIds) =>
+        dispatchWithReceiptEffect(command, cascadeIds),
+      );
+    }
+    if (command.type === "thread.archive" && (yield* coordinatesInitiative(threadId))) {
+      // A worker that is just taking a message must be seen as busy or refuse it, not start it later.
+      return yield* withListedThreadLocks(liveDeletionCascadeIds(threadId), () =>
+        Effect.flatMap(liveSideChatIds(threadId), (sideChatIds) =>
+          dispatchWithReceiptEffect(command, sideChatIds),
         ),
-      ),
+      );
+    }
+    const sideChatIds = yield* liveSideChatIds(threadId);
+    return yield* sideChatIds.reduceRight(
+      (effect, sideChatId) => threadDispatch.withLock(sideChatId, effect),
+      dispatchWithReceiptEffect(command, sideChatIds),
     );
+  });
 
   // dispatchCommandWithReceipt owns the dispatch span; this wrapper selects the thread locks.
   const dispatchWithReceipt = Effect.fnUntraced(function* (command: DispatchCommand) {

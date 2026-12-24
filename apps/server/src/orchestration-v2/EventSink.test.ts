@@ -53,6 +53,8 @@ import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 import { vi } from "vite-plus/test";
 
+import * as ServerConfig from "../config.ts";
+import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
@@ -93,6 +95,10 @@ const {
   layerCommandReceiptStore,
   layerAll: layerTest,
 } = makePersistenceLayers();
+const layerInitiativeStore = InitiativeStore.layer.pipe(
+  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-event-sink-" })),
+  Layer.provide(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest)),
+);
 
 it.effect("rejects a planned fork whose source was deleted before it committed", () =>
   Effect.gen(function* () {
@@ -973,7 +979,7 @@ describe("EventSinkV2 batching and isolation", () => {
 
       let eventlessNotifications = 0;
       const recovery = yield* ProviderRuntimeRecovery.make.pipe(
-        Effect.provide(ServerSettings.layerTest()),
+        Effect.provide(Layer.merge(ServerSettings.layerTest(), layerInitiativeStore)),
         Effect.provideService(EffectOutbox.EffectOutboxV2, {
           ...outbox,
           signalCancellations: (ids) =>

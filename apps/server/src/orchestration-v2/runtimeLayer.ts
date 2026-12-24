@@ -339,7 +339,8 @@ const layerInitiativeServiceProvided = InitiativeService.layer.pipe(
       layerThreadLaunchProvided,
       layerThreadManagementProvided,
       layerEventSink,
-    ).pipe(Layer.provideMerge(layerProjectService)),
+      ThreadCommandExecutor.layer,
+    ).pipe(Layer.provideMerge(Layer.merge(layerProjectService, ProjectionStore.layer))),
   ),
 );
 const layerScheduledTaskProvided = ScheduledTaskService.layer.pipe(
@@ -393,6 +394,7 @@ const layerProviderRuntimeRecoveryProvided = ProviderRuntimeRecoveryService.laye
   Layer.provide(
     Layer.mergeAll(
       DelegateLaunches.layer,
+      InitiativeStore.layer,
       layerEffectWorkerProvided,
       layerStores,
       layerEventSink,
