@@ -6,6 +6,7 @@ import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
 import type { ProviderReplayTranscript } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ResponseStreamingMode } from "@t3tools/contracts/settings";
+import type * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -222,6 +223,18 @@ export interface ProviderReplayLayerOptions {
    * orchestrator offers. It is a reference, so the layer's type cannot name it.
    */
   readonly continuationRequests?: Layer.Layer<never>;
+  /** Replaces the harness's own temporary state folder, such as to restart a server on it. */
+  readonly serverConfig?: Layer.Layer<ServerConfig.ServerConfig>;
+  /** Laid over the workspace policy, as the server lays initiative text over its project policy. */
+  readonly runtimePolicyOverlay?: Layer.Layer<
+    RuntimePolicy.RuntimePolicyV2,
+    never,
+    | RuntimePolicy.RuntimePolicyV2
+    | ServerConfig.ServerConfig
+    | SqlClient.SqlClient
+    | NodeServices.NodeServices
+    | Digest.Digest
+  >;
 }
 
 export function runOrchestratorV2ProviderReplayScenario<
@@ -288,10 +301,12 @@ export function layerWithRegistry<Error>(
   >,
   options: ProviderReplayLayerOptions = {},
 ) {
-  const layerServerConfig = Layer.effect(
-    ServerConfig.ServerConfig,
-    makeReplayServerConfig(scenario.name).pipe(Effect.orDie),
-  ).pipe(Layer.provide(NodeServices.layer));
+  const layerServerConfig =
+    options.serverConfig ??
+    Layer.effect(
+      ServerConfig.ServerConfig,
+      makeReplayServerConfig(scenario.name).pipe(Effect.orDie),
+    ).pipe(Layer.provide(NodeServices.layer));
   // A thread without a worktree would otherwise fall back to process.cwd(), so checkpoints
   // would run git against the checkout running the tests and race its other users.
   const layerScenarioWorkspacePolicy = Layer.effect(
@@ -310,6 +325,16 @@ export function layerWithRegistry<Error>(
       };
     }),
   );
+  const layerScenarioPolicy =
+    scenario.runtimePolicyOverride === undefined
+      ? layerScenarioWorkspacePolicy
+      : RuntimePolicy.layerWithOverride(scenario.runtimePolicyOverride).pipe(
+          Layer.provide(layerScenarioWorkspacePolicy),
+        );
+  const layerBasePolicy =
+    options.runtimePolicyOverlay === undefined
+      ? layerScenarioPolicy
+      : options.runtimePolicyOverlay.pipe(Layer.provide(layerScenarioPolicy));
   const layerServerSettings = Layer.unwrap(
     Effect.map(ManagedPolicy.fromDocument("/test/policy.json", options.managedPolicy), (policy) =>
       ServerSettings.layerTest(
@@ -353,15 +378,7 @@ export function layerWithRegistry<Error>(
       Layer.provide(Layer.merge(layerContinuationRequests, layerMcpProviderSessions)),
     ),
     layerContinuationRequests,
-    RuntimePolicy.layerEnforcingCeiling.pipe(
-      Layer.provide(
-        scenario.runtimePolicyOverride === undefined
-          ? layerScenarioWorkspacePolicy
-          : RuntimePolicy.layerWithOverride(scenario.runtimePolicyOverride).pipe(
-              Layer.provide(layerScenarioWorkspacePolicy),
-            ),
-      ),
-    ),
+    RuntimePolicy.layerEnforcingCeiling.pipe(Layer.provide(layerBasePolicy)),
     layerProjectionStore,
     CommandOutputRecorder.layer.pipe(
       Layer.provide(Layer.merge(RuntimeLayer.layerEventSink, ProjectionStore.layer)),

@@ -1,0 +1,1137 @@
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { expect, it } from "@effect/vitest";
+import {
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  ProjectId,
+  ProviderTurnId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as HttpBody from "effect/http/HttpBody";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
+
+import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+import * as ServerConfig from "../config.ts";
+import * as McpHttpServer from "../mcp/McpHttpServer.ts";
+import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
+import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
+import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
+import * as InitiativeHandlers from "../mcp/toolkits/initiative/handlers.ts";
+import { InitiativeToolkit } from "../mcp/toolkits/initiative/tools.ts";
+import { ClaudeProviderCapabilities } from "../orchestration-v2/Adapters/ClaudeAdapter.ts";
+import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as RuntimePolicy from "../orchestration-v2/RuntimePolicy.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as InitiativeService from "./InitiativeService.ts";
+import * as InitiativeStore from "./InitiativeStore.ts";
+
+const codex = ProviderDriverKind.make("codex");
+const claude = ProviderDriverKind.make("claudeAgent");
+const cursor = ProviderDriverKind.make("cursor");
+const drivers = [codex, claude, cursor];
+const modelOf = (driver: ProviderDriverKind) => ({
+  instanceId: ProviderInstanceId.make(driver),
+  model: `${driver}-test`,
+});
+const serverProvider = (driver: ProviderDriverKind): ServerProvider => ({
+  instanceId: ProviderInstanceId.make(driver),
+  driver,
+  enabled: true,
+  installed: true,
+  version: "test",
+  status: "ready",
+  auth: { status: "authenticated" },
+  checkedAt: "2026-06-17T00:00:00.000Z",
+  models: [{ slug: `${driver}-test`, name: `${driver}-test`, isCustom: false, capabilities: null }],
+  slashCommands: [],
+  skills: [],
+});
+const projectId = ProjectId.make("project:todo-cli");
+
+type StartedTurn = McpToolkitSupport.ScriptedStartedTurn;
+
+const endTurn = Effect.fn("endTurn")(function* (
+  { turn, events }: StartedTurn,
+  status: "completed" | "interrupted",
+  answer?: string,
+) {
+  const now = yield* DateTime.now;
+  const driver = turn.providerThread.driver;
+  const providerTurnId = ProviderTurnId.make(`provider-turn:${turn.attemptId}`);
+  const scope = { threadId: turn.threadId, runId: turn.runId, nodeId: turn.rootNodeId };
+  const messageId = MessageId.make(`answer:${turn.attemptId}`);
+  const answerEvents = [
+    {
+      type: "message.updated",
+      driver,
+      message: {
+        id: messageId,
+        ...scope,
+        role: "assistant",
+        text: answer ?? "",
+        attachments: [],
+        streaming: false,
+        createdBy: "agent",
+        creationSource: "provider",
+        createdAt: now,
+        updatedAt: now,
+      },
+    },
+    {
+      type: "turn_item.updated",
+      driver,
+      turnItem: {
+        id: TurnItemId.make(`item:${messageId}`),
+        ...scope,
+        providerThreadId: turn.providerThread.id,
+        providerTurnId,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: turn.runOrdinal * 100 + 1,
+        type: "assistant_message",
+        status: "completed",
+        title: null,
+        messageId,
+        text: answer ?? "",
+        streaming: false,
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+      },
+    },
+  ] satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>;
+  yield* Queue.offerAll(events, [
+    ...(answer === undefined ? [] : answerEvents),
+    {
+      type: "turn.terminal",
+      driver,
+      providerThreadId: turn.providerThread.id,
+      providerTurnId,
+      runOrdinal: turn.runOrdinal,
+      status,
+      failure: null,
+      threadDisposition: "reusable",
+    },
+  ]);
+});
+
+/** One T3 Code data folder and repository. Each `server` build is a server started on them. */
+const makeInstall = Effect.fn("makeInstall")(function* (
+  options: {
+    readonly git?: false;
+    readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
+  } = {},
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const checkout = yield* fs.realPath(
+    options.git === false
+      ? yield* fs.makeTempDirectoryScoped({ prefix: "t3-initiative-folder-" })
+      : yield* checkpointWorkspace("initiative"),
+  );
+  const baseDir = yield* fs.realPath(
+    yield* fs.makeTempDirectoryScoped({ prefix: "t3-initiative-state-" }),
+  );
+  const turns: Array<StartedTurn> = [];
+  const adapters = drivers.map((driver) =>
+    McpToolkitSupport.makeScriptedProviderAdapter({
+      instanceId: ProviderInstanceId.make(driver),
+      driver,
+      model: `${driver}-test`,
+      cwd: checkout,
+      capabilities: driver === codex ? CodexProviderCapabilities : ClaudeProviderCapabilities,
+      turns,
+      onInterrupt: ({ providerTurnId }) =>
+        endTurn(
+          turns.find(({ turn }) => `provider-turn:${turn.attemptId}` === providerTurnId)!,
+          "interrupted",
+        ),
+    }),
+  );
+  const databaseLayer = SqlitePersistence.layerFromPath(path.join(baseDir, "state.sqlite")).pipe(
+    Layer.provide(NodeServices.layer),
+  );
+  // Migrate the file first, as an existing install's database already is.
+  yield* Effect.provide(Effect.void, databaseLayer);
+  const server = (start: { readonly restarted: boolean }) =>
+    InitiativeService.layer.pipe(
+      Layer.provideMerge(OrchestratorMcpService.layer),
+      Layer.provideMerge(
+        McpToolkitSupport.makeMcpTestBaseLayer({
+          name: "initiative",
+          databaseLayer,
+          serverConfig: ServerConfig.layerTest(checkout, baseDir).pipe(
+            Layer.provide(NodeServices.layer),
+            Layer.orDie,
+          ),
+          runtimePolicyOverlay: RuntimePolicy.layerWithInitiatives.pipe(
+            Layer.provide(InitiativeStore.layer),
+          ),
+          ...(start.restarted ? { recoverOnStartup: true } : { runEffectWorker: true }),
+          deliverContinuations: true,
+          adapterRegistry: ProviderAdapterRegistry.layerFromAdapters(adapters),
+          providerRegistry: ProviderRegistryMock.layer(drivers.map(serverProvider)),
+          settings: {
+            providerInstances: Object.fromEntries(
+              drivers.map((driver) => [driver, { driver, enabled: true }]),
+            ),
+            ...options.settings,
+          },
+        }),
+      ),
+      Layer.fresh,
+    );
+  const memoryFile = (id: ThreadId) =>
+    path.join(baseDir, "userdata", "initiatives", encodeURIComponent(id), "MEMORY.md");
+  return { checkout, turns, server, memoryFile };
+});
+
+const scopeOf = (started: StartedTurn): McpInvocationScope => ({
+  environmentId: EnvironmentId.make("env-local"),
+  requestNamespace: `session:${started.turn.threadId}`,
+  thread: {
+    threadId: started.turn.threadId,
+    providerSessionId: `session:${started.turn.threadId}`,
+    providerInstanceId: started.turn.modelSelection.instanceId,
+  },
+  client: undefined,
+  capabilities: new Set(["orchestration"]),
+  issuedAt: 1,
+});
+
+/** What a person and the agents do against one running server. */
+const useServer = Effect.fn("useServer")(function* (turns: ReadonlyArray<StartedTurn>) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const eventSink = yield* EventSink.EventSinkV2;
+  const effects = yield* EffectWorker.OrchestrationEffectWorkerV2;
+  const agents = yield* OrchestratorMcpService.OrchestratorMcpService;
+  const projects = yield* ProjectService.ProjectService;
+  const initiatives = yield* InitiativeService.InitiativeService;
+  const gitDriver = yield* GitVcsDriver.GitVcsDriver;
+
+  const recorded = (predicate: (event: OrchestrationV2DomainEvent) => boolean) =>
+    eventSink.stream({ afterSequence: 0 }).pipe(
+      Stream.filter((stored) => predicate(stored.event)),
+      Stream.take(1),
+      Stream.runDrain,
+    );
+  const runEnds = ({ turn }: StartedTurn, status: OrchestrationV2Run["status"]) =>
+    recorded(
+      (event) =>
+        event.type === "run.updated" &&
+        event.payload.id === turn.runId &&
+        event.payload.status === status,
+    );
+  const turnOf = (threadId: ThreadId, ordinal: number) =>
+    recorded(
+      (event) =>
+        event.type === "provider-turn.updated" &&
+        event.threadId === threadId &&
+        event.payload.ordinal === ordinal &&
+        event.payload.status === "running",
+    ).pipe(
+      Effect.map(() =>
+        turns.find(
+          ({ turn }) => turn.threadId === threadId && turn.providerTurnOrdinal === ordinal,
+        )!,
+      ),
+    );
+  const send = (threadId: ThreadId, text: string) =>
+    orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make(`send:${threadId}:${text}`),
+      threadId,
+      messageId: MessageId.make(`message:${threadId}:${text}`),
+      text,
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+  const finish = (started: StartedTurn, answer?: string) =>
+    endTurn(started, "completed", answer).pipe(Effect.andThen(runEnds(started, "completed")));
+  const list = initiatives.subscribeList().pipe(
+    Stream.runHead,
+    Effect.map((head) =>
+      [...Option.getOrThrow(head).initiatives].sort((a, b) => a.name.localeCompare(b.name)),
+    ),
+  );
+  const details = (id: ThreadId) =>
+    initiatives.subscribeDetails(id).pipe(Stream.runHead, Effect.map(Option.getOrThrow));
+  const create = (
+    name: string,
+    input: { readonly goal?: string; readonly driver?: ProviderDriverKind } = {},
+  ) =>
+    initiatives.create({
+      id: ThreadId.make(`thread:${name}`),
+      commandId: CommandId.make(`create:${name}`),
+      projectId,
+      name,
+      goal: input.goal ?? "",
+      modelSelection: modelOf(input.driver ?? claude),
+    });
+  /** Starts a worker without saying where it should work, and returns its first turn. */
+  const delegate = Effect.fn("delegate")(function* (from: StartedTurn, task: string) {
+    const { childThreadId } = yield* agents.delegateTask(scopeOf(from), { task, mode: "async" });
+    return yield* turnOf(childThreadId!, 1);
+  });
+  const workers = (id: ThreadId) =>
+    Effect.map(orchestrator.getThreadProjection(id), ({ subagents }) =>
+      subagents.map(({ childThreadId, prompt }) => ({ childThreadId, prompt })),
+    );
+  return {
+    orchestrator,
+    effects,
+    agents,
+    initiatives,
+    git: (cwd: string, ...args: ReadonlyArray<string>) =>
+      Effect.map(gitDriver.execute({ operation: "initiative-test", cwd, args }), ({ stdout }) =>
+        stdout.trim(),
+      ),
+    runEnds,
+    turnOf,
+    send,
+    finish,
+    list,
+    details,
+    create,
+    delegate,
+    workers,
+    addProject: (workspaceRoot: string) =>
+      projects.create({
+        commandId: CommandId.make("create-project"),
+        projectId,
+        title: "todo-cli",
+        workspaceRoot,
+      }),
+    createOrdinaryThread: (threadId: ThreadId) =>
+      orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`create:${threadId}`),
+        threadId,
+        projectId,
+        title: "Ordinary",
+        modelSelection: modelOf(claude),
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      }),
+  };
+});
+
+/** The initiative's memory tools, called over HTTP with each thread's own credential. */
+const serveMemoryTools = Effect.gen(function* () {
+  const registryContext = yield* Layer.build(McpSessionRegistry.layer);
+  const registry = yield* Effect.provide(McpSessionRegistry.McpSessionRegistry, registryContext);
+  yield* HttpRouter.serve(
+    McpHttpServer.layerMcpTransport(
+      McpHttpServer.toolkitRegistration(InitiativeToolkit, InitiativeHandlers.layer),
+    ).pipe(Layer.provide(Layer.succeedContext(registryContext))),
+    { disableListenLog: true, disableLogger: true },
+  ).pipe(Layer.build);
+  const http = yield* HttpClient.HttpClient;
+  return Effect.fn("agentOf")(function* ({ turn }: StartedTurn) {
+    const { config } = yield* registry.issue({
+      threadId: turn.threadId,
+      providerInstanceId: turn.modelSelection.instanceId,
+      capabilities: new Set(["orchestration"]),
+    });
+    const request = (
+      method: string,
+      params: { readonly name?: string; readonly arguments?: object },
+    ) =>
+      http
+        .post("/mcp", {
+          headers: {
+            accept: "application/json, text/event-stream",
+            authorization: config.authorizationHeader,
+            "mcp-method": method,
+            ...(params.name === undefined ? {} : { "mcp-name": params.name }),
+            "mcp-protocol-version": "2026-07-28",
+          },
+          body: HttpBody.jsonUnsafe({
+            jsonrpc: "2.0",
+            id: 1,
+            method,
+            params: {
+              ...params,
+              _meta: {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {},
+                "io.modelcontextprotocol/clientInfo": { name: "agent", version: "1.0.0" },
+              },
+            },
+          }),
+        })
+        .pipe(
+          Effect.flatMap((response) => response.json),
+          Effect.map(
+            (body) =>
+              body as {
+                readonly result?: {
+                  readonly tools?: ReadonlyArray<{ readonly name: string }>;
+                  readonly structuredContent?: unknown;
+                  readonly isError?: boolean;
+                };
+                readonly error?: { readonly code: number; readonly message: string };
+              },
+          ),
+        );
+    const call = (name: string, input: object) => request("tools/call", { name, arguments: input });
+    return {
+      tools: Effect.map(request("tools/list", {}), (body) =>
+        body.result?.tools?.map(({ name }) => name),
+      ),
+      read: (input: { readonly offset?: number } = {}) => call("initiative_memory_read", input),
+      write: (input: { readonly text: string; readonly replaces?: string }) =>
+        call("initiative_memory_write", input),
+    };
+  });
+});
+
+const initiativeText = ({ turn }: StartedTurn) => turn.runtimePolicy.initiative!.text;
+
+/** The lines a session is given under one heading of its initiative text. */
+const section = (started: StartedTurn, heading: string) => {
+  const lines = initiativeText(started).split("\n");
+  const start = lines.indexOf(`## ${heading}`);
+  expect(start, `no "## ${heading}" in:\n${initiativeText(started)}`).toBeGreaterThan(-1);
+  const rest = lines.slice(start + 1);
+  const end = rest.findIndex((line) => line.startsWith("## ") || line === "</initiative>");
+  return rest.slice(0, end).join("\n").trimEnd();
+};
+const INSTRUCTIONS = "Instructions for this initiative";
+
+const scenario = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(
+    Effect.scoped,
+    Effect.provide(Layer.merge(NodeServices.layer, NodeHttpServer.layerTest)),
+  );
+
+it.effect("a new initiative opens an empty chat that knows its goal from the first message", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const page = yield* t3.initiatives.subscribeList().pipe(
+          Stream.map(({ initiatives }) => initiatives.map(({ name, status }) => [name, status])),
+          Stream.take(2),
+          Stream.runCollect,
+          Effect.forkScoped,
+        );
+
+        const created = yield* t3.create("Todo cleanup", {
+          goal: "Make the CLI reliable enough to publish",
+        });
+        const expected = {
+          id: ThreadId.make("thread:Todo cleanup"),
+          projectId,
+          name: "Todo cleanup",
+          goal: "Make the CLI reliable enough to publish",
+          status: "active",
+          createdAt: created.createdAt,
+          updatedAt: created.updatedAt,
+        };
+        expect(created).toEqual(expected);
+        expect(yield* t3.list).toEqual([expected]);
+        // A page that was already open shows it too.
+        expect([...(yield* Fiber.join(page))]).toEqual([[], [["Todo cleanup", "active"]]]);
+
+        yield* t3.effects.drain();
+        const chat = yield* t3.orchestrator.getThreadProjection(created.id);
+        expect(chat.thread).toMatchObject({
+          projectId,
+          title: "Todo cleanup",
+          modelSelection: modelOf(claude),
+          worktreePath: null,
+        });
+        expect([chat.messages, chat.runs, install.turns]).toEqual([[], [], []]);
+
+        yield* t3.send(created.id, "Where do we start?");
+        const first = yield* t3.turnOf(created.id, 1);
+        expect(first.turn.message.text).toBe("Where do we start?");
+        expect(first.turn.runtimePolicy.initiative?.role).toBe("coordinator");
+        expect(initiativeText(first).split("\n")).toContain(
+          "Goal: Make the CLI reliable enough to publish",
+        );
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("an initiative that cannot be created says why and leaves nothing behind", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const refused = Effect.fn("refused")(function* (
+          name: string,
+          input?: Parameters<typeof t3.create>[1],
+        ) {
+          const { reason, message } = yield* t3.create(name, input).pipe(Effect.flip);
+          expect(yield* t3.orchestrator.getThreadShell(ThreadId.make(`thread:${name}`))).toBeNull();
+          return [reason, message];
+        });
+        expect(yield* refused("   ")).toEqual(["invalid", "Enter a name for the initiative."]);
+        expect(yield* refused("n".repeat(201))).toEqual([
+          "too-long",
+          "The name can be at most 200 characters.",
+        ]);
+        expect(yield* refused("Long goal", { goal: "g".repeat(4_001) })).toEqual([
+          "too-long",
+          "The goal can be at most 4,000 characters.",
+        ]);
+        expect(yield* refused("On Cursor", { driver: cursor })).toEqual([
+          "invalid",
+          "Choose a Claude or Codex model for the coordinator.",
+        ]);
+        expect(yield* t3.list).toEqual([]);
+
+        yield* t3.create("n".repeat(200), { goal: "g".repeat(4_000) });
+        expect((yield* t3.list).map(({ name, goal }) => [name.length, goal.length])).toEqual([
+          [200, 4_000],
+        ]);
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect.each([{ driver: claude }, { driver: codex }])(
+  "a $driver coordinator's workers get their own worktrees and report back to it",
+  ({ driver }) =>
+    scenario(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const install = yield* makeInstall();
+        yield* Effect.gen(function* () {
+          const t3 = yield* useServer(install.turns);
+          yield* t3.addProject(install.checkout);
+          const branch = yield* t3.git(install.checkout, "branch", "--show-current");
+          const { id } = yield* t3.create("Todo cleanup", { driver });
+          yield* t3.send(id, "Fix time zones, and add --json");
+          const coordinator = yield* t3.turnOf(id, 1);
+          const first = yield* t3.delegate(coordinator, "Fix time zones");
+          const second = yield* t3.delegate(coordinator, "Add --json");
+
+          const places = yield* Effect.forEach([first, second], ({ turn }) =>
+            Effect.gen(function* () {
+              const { thread } = yield* t3.orchestrator.getThreadProjection(turn.threadId);
+              const worktree = yield* fs.realPath(thread.worktreePath!);
+              yield* fs.writeFileString(`${worktree}/change.txt`, turn.message.text);
+              return {
+                worktree,
+                branch: thread.branch,
+                checkedOut: yield* t3.git(worktree, "branch", "--show-current"),
+                runsIn: yield* fs.realPath(turn.runtimePolicy.cwd!),
+              };
+            }),
+          );
+          expect(new Set([install.checkout, ...places.map(({ worktree }) => worktree)]).size).toBe(
+            3,
+          );
+          expect(new Set([branch, ...places.map((place) => place.branch)]).size).toBe(3);
+          for (const place of places) {
+            expect(place.checkedOut).toBe(place.branch);
+            expect(place.runsIn).toBe(place.worktree);
+          }
+          expect(yield* t3.git(install.checkout, "status", "--porcelain")).toBe("");
+          expect(yield* t3.git(install.checkout, "branch", "--show-current")).toBe(branch);
+
+          const elsewhere = yield* t3.agents
+            .delegateTask(scopeOf(coordinator), {
+              task: "Cover store.js",
+              mode: "async",
+              target: { environmentId: EnvironmentId.make("env-laptop") },
+            })
+            .pipe(Effect.flip);
+          expect(elsewhere.message).toBe(
+            "Workers of an initiative run in this environment. Remove the environment and try again.",
+          );
+
+          yield* t3.finish(coordinator, "Started two workers.");
+          yield* t3.finish(first, "Due dates now use UTC.");
+          const woken = yield* t3.turnOf(id, 2);
+          expect(woken.turn.message.text.split("\n").at(-1)).toBe("Due dates now use UTC.");
+          expect(woken.turn.runtimePolicy.initiative?.role).toBe("coordinator");
+        }).pipe(Effect.provide(install.server({ restarted: false })));
+      }),
+    ),
+);
+
+it.effect("workers share the folder when the project is not a Git repository", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall({ git: false });
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { id } = yield* t3.create("Todo cleanup");
+        yield* t3.send(id, "Fix time zones");
+        const worker = yield* t3.delegate(yield* t3.turnOf(id, 1), "Fix time zones");
+        const { thread } = yield* t3.orchestrator.getThreadProjection(worker.turn.threadId);
+        expect([thread.worktreePath, thread.branch]).toEqual([null, null]);
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("a worker never gets more access than its coordinator", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall({ settings: { defaultRuntimeMode: "approval-required" } });
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { id } = yield* t3.create("Todo cleanup");
+        yield* t3.send(id, "Fix time zones");
+        const coordinator = yield* t3.turnOf(id, 1);
+        const worker = yield* t3.delegate(coordinator, "Fix time zones");
+        expect([coordinator, worker].map(({ turn }) => turn.runtimePolicy.runtimeMode)).toEqual([
+          "approval-required",
+          "approval-required",
+        ]);
+        yield* t3.agents
+          .delegateTask(scopeOf(coordinator), {
+            task: "Fix it without asking",
+            mode: "async",
+            runtimeMode: "full-access",
+          })
+          .pipe(Effect.flip);
+        expect(yield* t3.workers(id)).toHaveLength(1);
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("new instructions reach later workers while earlier ones keep theirs", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      const before = yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { id } = yield* t3.create("Todo cleanup", { goal: "Publish the CLI" });
+        yield* t3.initiatives.setInstructions({
+          id,
+          instructions: "Never add runtime dependencies",
+        });
+        yield* t3.send(id, "Fix time zones");
+        const coordinator = yield* t3.turnOf(id, 1);
+        const early = yield* t3.delegate(coordinator, "Fix time zones");
+        expect(early.turn.runtimePolicy.initiative?.role).toBe("worker");
+        expect(initiativeText(early).split("\n")).toContain("Goal: Publish the CLI");
+        expect(section(early, INSTRUCTIONS)).toBe("Never add runtime dependencies");
+
+        const saved = yield* t3.initiatives.setInstructions({
+          id,
+          instructions: "Dependencies are fine.\n  Ask before adding a big one.",
+        });
+        expect(saved.instructions).toBe("Dependencies are fine.\n  Ask before adding a big one.");
+        const late = yield* t3.delegate(coordinator, "Add --json");
+        expect(section(late, INSTRUCTIONS)).toBe(
+          "Dependencies are fine.\n  Ask before adding a big one.",
+        );
+        yield* t3.finish(early, "Done.");
+        return { id, early };
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.send(before.early.turn.threadId, "Check the tests too");
+        const followUp = yield* t3.turnOf(before.early.turn.threadId, 2);
+        expect(initiativeText(followUp)).toBe(initiativeText(before.early));
+      }).pipe(Effect.provide(install.server({ restarted: true })));
+    }),
+  ),
+);
+
+it.effect("instructions of exactly 16,000 characters save and one more is refused", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { id } = yield* t3.create("Todo cleanup");
+        // Two bytes each, so a limit counted in bytes would refuse them.
+        const longest = "é".repeat(16_000);
+        yield* t3.initiatives.setInstructions({ id, instructions: longest });
+        const { reason, message } = yield* t3.initiatives
+          .setInstructions({ id, instructions: `${longest}!` })
+          .pipe(Effect.flip);
+        expect([reason, message]).toEqual([
+          "too-long",
+          "Instructions can be at most 16,000 characters.",
+        ]);
+        expect((yield* t3.details(id)).instructions).toBe(longest);
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("a coordinator, its workers and the user share one MEMORY.md", () =>
+  scenario(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const install = yield* makeInstall();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { id } = yield* t3.create("Todo cleanup");
+        const notes = Effect.gen(function* () {
+          const { memory } = yield* t3.details(id);
+          expect(yield* fs.readFileString(install.memoryFile(id))).toBe(memory);
+          return memory.split("\n").filter((line) => line !== "");
+        });
+        yield* t3.send(id, "remember: every change needs a test");
+        const coordinator = yield* t3.turnOf(id, 1);
+        const agentOf = yield* serveMemoryTools;
+        const lead = yield* agentOf(coordinator);
+        yield* lead.write({ text: "Every change needs a test." });
+        expect(yield* notes).toEqual(["Every change needs a test."]);
+
+        const worker = yield* t3.delegate(coordinator, "Fix time zones");
+        expect(section(worker, "MEMORY.md")).toBe("Every change needs a test.");
+        const helper = yield* agentOf(worker);
+        const added = yield* helper.write({ text: "CI runs on Node 22." });
+        expect(yield* notes).toEqual(["Every change needs a test.", "CI runs on Node 22."]);
+        const { memory } = yield* t3.details(id);
+        expect(added.result?.structuredContent).toEqual({ characters: memory.length });
+        expect((yield* lead.read()).result?.structuredContent).toEqual({
+          text: memory,
+          totalCharacters: memory.length,
+        });
+
+        yield* lead.write({ text: "CI runs on Node 24.", replaces: "CI runs on Node 22." });
+        expect(yield* notes).toEqual(["Every change needs a test.", "CI runs on Node 24."]);
+        // Found nowhere, then found twice: neither says which passage to change.
+        const missing = yield* lead.write({ text: "Bun", replaces: "Node 18" });
+        const ambiguous = yield* lead.write({ text: "?", replaces: "." });
+        expect([missing.result?.isError, ambiguous.result?.isError]).toEqual([true, true]);
+        expect(yield* notes).toEqual(["Every change needs a test.", "CI runs on Node 24."]);
+        yield* lead.write({ text: "", replaces: "Every change needs a test." });
+        expect(yield* notes).toEqual(["CI runs on Node 24."]);
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("the user's memory edit never replaces a note added since they opened it", () =>
+  scenario(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const install = yield* makeInstall();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { id } = yield* t3.create("Todo cleanup");
+        const opened = yield* t3.details(id);
+        expect(opened.memory).toBe("");
+        const edited = yield* t3.initiatives.saveMemory({
+          id,
+          text: "  Use tabs.\n",
+          expectedRevision: opened.memoryRevision,
+        });
+        expect(edited.memory).toBe("  Use tabs.\n");
+        const { reason, message } = yield* t3.initiatives
+          .saveMemory({ id, text: "Use spaces.", expectedRevision: opened.memoryRevision })
+          .pipe(Effect.flip);
+        expect([reason, message]).toEqual([
+          "memory-changed",
+          "MEMORY.md changed since you opened it. Reload it and try again.",
+        ]);
+        expect(yield* fs.readFileString(install.memoryFile(id))).toBe("  Use tabs.\n");
+        const tooLong = yield* t3.initiatives
+          .saveMemory({
+            id,
+            text: "m".repeat(100_001),
+            expectedRevision: edited.memoryRevision,
+          })
+          .pipe(Effect.flip);
+        expect([tooLong.reason, tooLong.message]).toEqual([
+          "too-long",
+          "MEMORY.md can be at most 100,000 characters.",
+        ]);
+        expect(yield* t3.details(id)).toEqual(edited);
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("sessions start with the first 8,000 characters of a longer memory", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { id } = yield* t3.create("Todo cleanup");
+        yield* t3.send(id, "Fix time zones");
+        const coordinator = yield* t3.turnOf(id, 1);
+        const agentOf = yield* serveMemoryTools;
+        const lead = yield* agentOf(coordinator);
+        const memoryOfNewWorker = Effect.fn("memoryOfNewWorker")(function* (text: string) {
+          const { memoryRevision } = yield* t3.details(id);
+          yield* t3.initiatives.saveMemory({ id, text, expectedRevision: memoryRevision });
+          return section(
+            yield* t3.delegate(coordinator, `With ${text.length} characters`),
+            "MEMORY.md",
+          );
+        });
+        const whole = `${"a".repeat(7_999)}Y`;
+        expect(yield* memoryOfNewWorker(whole)).toBe(whole);
+        expect(yield* memoryOfNewWorker(`${whole}Z`)).toBe(
+          `${whole}\nMEMORY.md is longer than this. Read the rest with \`initiative_memory_read\` from offset 8000.`,
+        );
+        expect((yield* lead.read({ offset: 8_000 })).result?.structuredContent).toEqual({
+          text: "Z",
+          totalCharacters: 8_001,
+        });
+        // An emoji is two characters; half of one is not text.
+        expect(yield* memoryOfNewWorker(`${"a".repeat(7_999)}😀tail`)).toBe(
+          `${"a".repeat(7_999)}\nMEMORY.md is longer than this. Read the rest with \`initiative_memory_read\` from offset 7999.`,
+        );
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("two initiatives in one project never see each other, nor does an ordinary thread", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const start = Effect.fn("start")(function* (name: string) {
+          const { id } = yield* t3.create(name);
+          yield* t3.initiatives.setInstructions({ id, instructions: `Rules of ${name}` });
+          yield* t3.send(id, `Begin ${name}`);
+          const coordinator = yield* t3.turnOf(id, 1);
+          return { id, coordinator, worker: yield* t3.delegate(coordinator, `Work on ${name}`) };
+        });
+        const cleanup = yield* start("Cleanup");
+        const release = yield* start("Release");
+        const ordinary = ThreadId.make("thread:ordinary");
+        yield* t3.createOrdinaryThread(ordinary);
+        yield* t3.send(ordinary, "Hello");
+        const outsider = yield* t3.turnOf(ordinary, 1);
+        const releaseView = Effect.all([t3.details(release.id), t3.workers(release.id)]);
+        const before = yield* releaseView;
+
+        const agentOf = yield* serveMemoryTools;
+        yield* (yield* agentOf(cleanup.worker)).write({ text: "Only for Cleanup" });
+        expect((yield* t3.details(cleanup.id)).memory.trimEnd()).toBe("Only for Cleanup");
+        expect(yield* releaseView).toEqual(before);
+        expect(before[0]).toMatchObject({ instructions: "Rules of Release", memory: "" });
+        expect((yield* (yield* agentOf(release.worker)).read()).result?.structuredContent).toEqual({
+          text: "",
+          totalCharacters: 0,
+        });
+        const next = yield* t3.delegate(release.coordinator, "More on Release");
+        expect([section(next, INSTRUCTIONS), section(next, "MEMORY.md")]).toEqual([
+          "Rules of Release",
+          "No notes yet.",
+        ]);
+
+        expect(yield* (yield* agentOf(release.worker)).tools).toEqual([
+          "initiative_memory_read",
+          "initiative_memory_write",
+        ]);
+        const stranger = yield* agentOf(outsider);
+        expect(outsider.turn.runtimePolicy.initiative).toBeUndefined();
+        expect(yield* stranger.tools).toEqual([]);
+        expect((yield* stranger.read()).error?.message).toBe(
+          "Tool 'initiative_memory_read' not found",
+        );
+        expect((yield* stranger.write({ text: "Hi" })).error?.message).toBe(
+          "Tool 'initiative_memory_write' not found",
+        );
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("a finished worker is not settled for the user, unlike an ordinary delegated task", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        yield* t3.addProject(install.checkout);
+        const { id } = yield* t3.create("Todo cleanup");
+        const ordinary = ThreadId.make("thread:ordinary");
+        yield* t3.createOrdinaryThread(ordinary);
+        const finishedChildOf = Effect.fn("finishedChildOf")(function* (threadId: ThreadId) {
+          yield* t3.send(threadId, "Go");
+          const parent = yield* t3.turnOf(threadId, 1);
+          const child = yield* t3.delegate(parent, "Fix time zones");
+          yield* t3.finish(parent);
+          yield* t3.finish(child, "Fixed.");
+          yield* t3.finish(yield* t3.turnOf(threadId, 2));
+          return child.turn.threadId;
+        });
+        const worker = yield* finishedChildOf(id);
+        const child = yield* finishedChildOf(ordinary);
+        yield* t3.effects.drain();
+        const settles = (yield* projections.getSettlementCandidates()).map((thread) => thread.id);
+        expect([settles.includes(worker), settles.includes(child)]).toEqual([false, true]);
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("pausing stops everyone and refuses new work until resumed", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      const refusal = "This initiative is paused. Resume it to continue.";
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { id } = yield* t3.create("Todo cleanup");
+        yield* t3.send(id, "Go");
+        const coordinator = yield* t3.turnOf(id, 1);
+        const first = yield* t3.delegate(coordinator, "Fix time zones");
+        const second = yield* t3.delegate(coordinator, "Add --json");
+
+        expect((yield* t3.initiatives.changeStatus({ id, action: "pause" })).status).toBe("paused");
+        yield* Effect.forEach([coordinator, first, second], (started) =>
+          t3.runEnds(started, "interrupted"),
+        );
+        expect((yield* t3.initiatives.changeStatus({ id, action: "pause" })).status).toBe("paused");
+        expect((yield* t3.list).map(({ status }) => status)).toEqual(["paused"]);
+
+        const toCoordinator = yield* t3.send(id, "Carry on").pipe(Effect.flip);
+        const toWorker = yield* t3.send(first.turn.threadId, "Carry on").pipe(Effect.flip);
+        const newWorker = yield* t3.orchestrator
+          .dispatch({
+            type: "delegated_task.request",
+            commandId: CommandId.make("delegate-while-paused"),
+            parentThreadId: id,
+            parentRunId: coordinator.turn.runId,
+            parentNodeId: coordinator.turn.rootNodeId,
+            task: "Cover store.js",
+            modelSelection: modelOf(claude),
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            completionWake: "always",
+            createdBy: "agent",
+            creationSource: "mcp",
+          })
+          .pipe(Effect.flip);
+        expect([toCoordinator.message, toWorker.message, newWorker.message]).toEqual([
+          refusal,
+          refusal,
+          refusal,
+        ]);
+
+        expect((yield* t3.initiatives.changeStatus({ id, action: "resume" })).status).toBe(
+          "active",
+        );
+        yield* t3.effects.drain();
+        expect(install.turns).toHaveLength(3);
+        // The client retries a refused message under the same command.
+        yield* t3.send(id, "Carry on");
+        const resumed = yield* t3.turnOf(id, 2);
+        // Stop's own note about the workers it stopped comes first.
+        expect(resumed.turn.message.text.split("\n").at(-1)).toBe("Carry on");
+        yield* t3.send(first.turn.threadId, "Carry on");
+        expect((yield* t3.turnOf(first.turn.threadId, 2)).turn.message.text).toBe("Carry on");
+        expect(install.turns).toHaveLength(5);
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("archiving stops the work and unarchiving brings everything back", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { id } = yield* t3.create("Todo cleanup");
+        yield* t3.initiatives.setInstructions({ id, instructions: "No new dependencies" });
+        const { memoryRevision } = yield* t3.details(id);
+        yield* t3.initiatives.saveMemory({ id, text: "Use UTC", expectedRevision: memoryRevision });
+        yield* t3.send(id, "Go");
+        const coordinator = yield* t3.turnOf(id, 1);
+        const worker = yield* t3.delegate(coordinator, "Fix time zones");
+        const saved = Effect.all({
+          details: t3.details(id),
+          workers: t3.workers(id),
+          chat: Effect.map(t3.orchestrator.getThreadProjection(id), ({ messages }) =>
+            messages.map(({ text }) => text),
+          ),
+        });
+        const before = yield* saved;
+
+        expect((yield* t3.initiatives.changeStatus({ id, action: "archive" })).status).toBe(
+          "archived",
+        );
+        const runs = yield* Effect.forEach([coordinator, worker], ({ turn }) =>
+          Effect.map(t3.orchestrator.getThreadProjection(turn.threadId), (projection) =>
+            projection.runs.map(({ status }) => status),
+          ),
+        );
+        expect(runs).toEqual([["interrupted"], ["interrupted"]]);
+        expect((yield* t3.list).map(({ status }) => status)).toEqual(["archived"]);
+        // The worker's own thread is not archived, so only the initiative refuses this.
+        expect((yield* t3.send(worker.turn.threadId, "Carry on").pipe(Effect.flip)).message).toBe(
+          "This initiative is archived. Unarchive it to continue.",
+        );
+
+        expect((yield* t3.initiatives.changeStatus({ id, action: "unarchive" })).status).toBe(
+          "active",
+        );
+        yield* t3.effects.drain();
+        expect(install.turns).toHaveLength(2);
+        expect(yield* saved).toEqual(before);
+        yield* t3.send(worker.turn.threadId, "Carry on");
+        expect((yield* t3.turnOf(worker.turn.threadId, 2)).turn.message.text).toBe("Carry on");
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("deleting an initiative keeps its workers' branches and worktrees", () =>
+  scenario(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const install = yield* makeInstall();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const kept = yield* t3.create("Release");
+        const { id } = yield* t3.create("Todo cleanup");
+        yield* t3.send(id, "Go");
+        const coordinator = yield* t3.turnOf(id, 1);
+        const worker = yield* t3.delegate(coordinator, "Fix time zones");
+        const { thread } = yield* t3.orchestrator.getThreadProjection(worker.turn.threadId);
+        yield* t3.finish(coordinator);
+        yield* t3.finish(worker, "Fixed.");
+        yield* t3.finish(yield* t3.turnOf(id, 2));
+
+        yield* t3.initiatives.delete(id);
+        yield* t3.effects.drain();
+        expect(yield* t3.list).toEqual([kept]);
+        const deleted = yield* Effect.forEach([id, worker.turn.threadId], (threadId) =>
+          Effect.map(
+            t3.orchestrator.getThreadShell(threadId),
+            (shell) => shell === null || shell.deletedAt !== null,
+          ),
+        );
+        expect(deleted).toEqual([true, true]);
+        expect(yield* fs.exists(`${thread.worktreePath}/README.md`)).toBe(true);
+        expect(
+          yield* t3.git(
+            install.checkout,
+            "branch",
+            "--list",
+            "--format=%(refname:short)",
+            thread.branch!,
+          ),
+        ).toBe(thread.branch);
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("every initiative is back after a restart, and paused stays under archived", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      const everything = Effect.fn("everything")(function* (
+        t3: Effect.Success<ReturnType<typeof useServer>>,
+      ) {
+        const list = yield* t3.list;
+        return {
+          list,
+          details: yield* Effect.forEach(list, ({ id }) => t3.details(id)),
+          workers: yield* Effect.forEach(list, ({ id }) => t3.workers(id)),
+        };
+      });
+      const before = yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        for (const name of ["A active", "B paused", "C archived while paused"]) {
+          const { id } = yield* t3.create(name, { goal: `Goal of ${name}` });
+          yield* t3.initiatives.setInstructions({ id, instructions: `Rules of ${name}` });
+          const { memoryRevision } = yield* t3.details(id);
+          yield* t3.initiatives.saveMemory({
+            id,
+            text: `Notes of ${name}\n`,
+            expectedRevision: memoryRevision,
+          });
+          yield* t3.send(id, "Go");
+          const coordinator = yield* t3.turnOf(id, 1);
+          const worker = yield* t3.delegate(coordinator, `Work on ${name}`);
+          yield* t3.finish(coordinator);
+          yield* t3.finish(worker, "Done.");
+          yield* t3.finish(yield* t3.turnOf(id, 2));
+          if (name !== "A active") yield* t3.initiatives.changeStatus({ id, action: "pause" });
+          if (name.startsWith("C")) yield* t3.initiatives.changeStatus({ id, action: "archive" });
+        }
+        return yield* everything(t3);
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+      expect(before.list.map(({ name, status }) => [name, status])).toEqual([
+        ["A active", "active"],
+        ["B paused", "paused"],
+        ["C archived while paused", "archived"],
+      ]);
+      expect(before.workers.map((workers) => workers.map(({ prompt }) => prompt))).toEqual([
+        ["Work on A active"],
+        ["Work on B paused"],
+        ["Work on C archived while paused"],
+      ]);
+
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        expect(yield* everything(t3)).toEqual(before);
+        const archived = before.list[2]!.id;
+        expect(
+          (yield* t3.initiatives.changeStatus({ id: archived, action: "unarchive" })).status,
+        ).toBe("paused");
+      }).pipe(Effect.provide(install.server({ restarted: true })));
+    }),
+  ),
+);

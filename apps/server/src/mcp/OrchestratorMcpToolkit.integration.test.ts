@@ -42,6 +42,7 @@ import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
 import { CodexOrchestratorReplayHarness } from "../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -220,6 +221,7 @@ describe("orchestrator MCP toolkit", () => {
       );
       const layerSupport = McpToolkitSupport.layerMcpToolkitSupport.pipe(
         Layer.provideMerge(layerPeers),
+        Layer.provideMerge(InitiativeStore.layer),
         Layer.provideMerge(layerEnvironment),
         Layer.provideMerge(layerSecrets),
         Layer.provideMerge(layerThreads),

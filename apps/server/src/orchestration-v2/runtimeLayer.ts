@@ -17,6 +17,8 @@ import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as AgentSessionImporter from "../project/AgentSessionImporter.ts";
 import * as AgentSessionScanner from "../project/AgentSessionScanner.ts";
+import * as InitiativeService from "../initiatives/InitiativeService.ts";
+import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
@@ -84,10 +86,15 @@ const layerWorkspaceFoldersProvided = WorkspaceFolders.layer.pipe(
   Layer.provide(Layer.mergeAll(ProjectStore.layer, TaskFolderStore.layer, GitVcsDriver.layer)),
 );
 
-const layerRuntimePolicyProvided = RuntimePolicy.layerFromProjectStore.pipe(
-  Layer.provide(layerWorkspaceFoldersProvided),
-  Layer.provide(AgentSourceControlEnvironment.layer),
-  Layer.provide(ProjectStore.layer),
+const layerRuntimePolicyProvided = RuntimePolicy.layerWithInitiatives.pipe(
+  Layer.provide(
+    RuntimePolicy.layerFromProjectStore.pipe(
+      Layer.provide(layerWorkspaceFoldersProvided),
+      Layer.provide(AgentSourceControlEnvironment.layer),
+      Layer.provide(ProjectStore.layer),
+    ),
+  ),
+  Layer.provide(InitiativeStore.layer),
 );
 
 const layerEventStoreProvided = EventStore.layerFromOrchestrationEventStore.pipe(
@@ -236,6 +243,7 @@ const layerOrchestratorProvided = Orchestrator.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
       BackgroundCompactionService.layer,
+      InitiativeStore.layer,
       layerCheckpointServiceProvided,
       CommandPolicy.layer,
       layerStores,
@@ -324,9 +332,20 @@ const layerSecretRequestsProvided = SecretRequests.layer.pipe(
 const layerFeedbackStoreProvided = FeedbackStore.layer.pipe(
   Layer.provide(layerThreadManagementProvided),
 );
+const layerInitiativeServiceProvided = InitiativeService.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      InitiativeStore.layer,
+      layerThreadLaunchProvided,
+      layerThreadManagementProvided,
+      layerEventSink,
+    ).pipe(Layer.provideMerge(layerProjectService)),
+  ),
+);
 const layerScheduledTaskProvided = ScheduledTaskService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
+      InitiativeStore.layer,
       layerThreadLaunchProvided,
       layerThreadManagementProvided,
       layerManagedProjectFoldersProvided,
@@ -412,6 +431,7 @@ const layerMcpSignInProvided = McpSignIn.layer.pipe(
 export const layerCore = Layer.mergeAll(
   DelegateLaunches.layer,
   BackgroundCompactionService.layer,
+  InitiativeStore.layer,
   layerOrchestratorProvided,
   layerMcpAppRequestsProvided,
   layerMcpSignInProvided,
@@ -450,6 +470,7 @@ export const layerProduction = Layer.mergeAll(
   layerThreadLaunchProvided,
   layerThreadImportProvided,
   layerScheduledTaskProvided,
+  layerInitiativeServiceProvided,
   layerWorkflowsProvided,
   layerThreadWorkspaceServiceProvided,
   layerSecretRequestsProvided,
@@ -462,7 +483,12 @@ export const layerProduction = Layer.mergeAll(
   layerAgentSessionImporterProvided,
   EffectOutbox.layerPruneWorker.pipe(Layer.provide(EffectOutbox.layer)),
 ).pipe(
-  Layer.provide(ResourceCleanupService.layer.pipe(Layer.provide(layerScheduledTaskProvided))),
+  Layer.provide(
+    ResourceCleanupService.layer.pipe(
+      Layer.provide(layerScheduledTaskProvided),
+      Layer.provide(InitiativeStore.layer),
+    ),
+  ),
   Layer.provideMerge(layerLeaves),
   Layer.provideMerge(layerProjectService),
   Layer.provide(Scheduler.layer),

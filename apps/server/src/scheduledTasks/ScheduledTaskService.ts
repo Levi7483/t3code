@@ -64,6 +64,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Metrics from "../observability/Metrics.ts";
@@ -583,6 +584,7 @@ export const layer = Layer.effect(
     const mac = yield* Mac.Mac;
     const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+    const initiatives = yield* InitiativeStore.InitiativeStore;
     const serviceScope = yield* Effect.scope;
     // Every outcome write names its own run, so a newer run's watch replaces the task's last one.
     // A steering task would otherwise leave one watch per occurrence on a turn that never ends.
@@ -1547,6 +1549,32 @@ export const layer = Layer.effect(
             (slot !== undefined &&
               DateTime.toEpochMillis(slot) > DateTime.toEpochMillis(startedAt)))
         ) {
+          return { task: active, threadId: null, dispatchFailed: false };
+        }
+        const initiative =
+          active.threadId === null
+            ? null
+            : yield* initiatives.membershipOf(ThreadId.make(active.threadId)).pipe(
+                Effect.mapError((cause) =>
+                  taskError("Could not check the task's initiative.", {
+                    taskId: active.id,
+                    cause,
+                  }),
+                ),
+              );
+        if (initiative !== null && initiative.halt !== null) {
+          const reason = InitiativeStore.INITIATIVE_HALT_MESSAGES[initiative.halt];
+          if (webhook !== undefined) return yield* new WebhookDeliverySkipped({ reason });
+          if (trigger === "manual") return yield* taskError(reason, { taskId: active.id });
+          yield* rescheduleMissedRun(
+            active,
+            startedAt,
+            "initiative halted",
+            // A one-time task has no later run, so the skip would otherwise go unseen.
+            active.schedule.type === "once"
+              ? "Skipped because the initiative was paused or archived."
+              : undefined,
+          );
           return { task: active, threadId: null, dispatchFailed: false };
         }
         // A thread that stays busy would otherwise collect one copy of the

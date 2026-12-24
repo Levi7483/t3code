@@ -131,6 +131,7 @@ import {
 } from "./pullRequestWatch.ts";
 import { outputRequestProblem } from "./runOutput.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
+import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { ServerActivation, withoutParentSpan } from "../serverActivation.ts";
 import { recordThreadOpen } from "@t3tools/shared/paletteSearch";
@@ -468,6 +469,20 @@ export class OrchestratorRuntimeModeAboveCeilingError extends Schema.TaggedError
   }
 }
 
+/** Not recorded as a rejection, so the same command can be sent again once the initiative resumes. */
+export class OrchestratorInitiativeHaltedError extends Schema.TaggedError<OrchestratorInitiativeHaltedError>()(
+  "OrchestratorInitiativeHaltedError",
+  {
+    commandId: CommandId,
+    threadId: ThreadId,
+    halt: Schema.Literals(["paused", "archived"]),
+  },
+) {
+  override get message(): string {
+    return InitiativeStore.INITIATIVE_HALT_MESSAGES[this.halt];
+  }
+}
+
 export class OrchestratorCommandPreviouslyRejectedError extends Schema.TaggedError<OrchestratorCommandPreviouslyRejectedError>()(
   "OrchestratorCommandPreviouslyRejectedError",
   {
@@ -510,6 +525,7 @@ export const OrchestratorV2Error = Schema.Union([
   OrchestratorProviderSelectionBusyError,
   OrchestratorRuntimeModeAboveCeilingError,
   OrchestratorSteerBlockedByQuestionError,
+  OrchestratorInitiativeHaltedError,
 ]);
 export type OrchestratorV2Error = typeof OrchestratorV2Error.Type;
 
@@ -820,6 +836,16 @@ export function threadHasUnfinishedWork(records: {
     ) || records.runtimeRequests.some((request) => request.status === "pending")
   );
 }
+
+const STARTS_WORK_COMMANDS: ReadonlySet<OrchestrationV2ServerCommand["type"]> = new Set([
+  "message.dispatch",
+  "delegated_task.request",
+  "delegated_task.remote.request",
+  "queued-run.start",
+  "queue.resume",
+  "queued-message.promote-to-steer",
+  "prepared-run.retry",
+]);
 
 function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
   switch (command.type) {
@@ -2058,6 +2084,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const backgroundCompactions = yield* BackgroundCompactions;
   const providerSwitchService = yield* ProviderSwitchServiceV2;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const initiatives = yield* InitiativeStore.InitiativeStore;
+  const initiativeHalt = (threadId: ThreadId) =>
+    initiatives.membershipOf(threadId).pipe(
+      Effect.map((membership) => membership?.halt ?? null),
+      Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
+    );
+  const refuseWhileInitiativeHalted = Effect.fn("Orchestrator.refuseWhileInitiativeHalted")(
+    function* (command: { readonly commandId: CommandId; readonly threadId: ThreadId }) {
+      const halt = yield* initiativeHalt(command.threadId);
+      if (halt === null) return;
+      return yield* new OrchestratorInitiativeHaltedError({
+        commandId: command.commandId,
+        threadId: command.threadId,
+        halt,
+      });
+    },
+  );
   const runtimePolicy = yield* RuntimePolicyV2;
   // Dispatch records the checkpoint root. ProviderTurnStartService discovers the live folders after commit.
   const resolveCheckpointCwd = (thread: OrchestrationV2AppThread, modelSelection: ModelSelection) =>
@@ -3058,7 +3101,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         readonly userStarted?: boolean;
       },
     ) {
-      if (!(yield* projectionStore.canStartQueuedRun(threadId))) return;
+      // Read together, so no queued start waits longer for the check only initiatives need.
+      const [canStart, halt] = yield* Effect.all(
+        [projectionStore.canStartQueuedRun(threadId), initiativeHalt(threadId)],
+        { concurrency: 2 },
+      );
+      // Wakes that were already queued when the initiative was paused or archived stay queued.
+      if (!canStart || halt !== null) return;
       const recentRuns: ProjectionRecordFilter["recentCommandRuns"] = {
         omitOlderCompletedRuns: true,
         keepRunIds: [options?.failedRunId, options?.endedRunId, options?.queuedRunId].flatMap(
@@ -5222,6 +5271,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
       effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     ) {
+      // Refused whole, so the watch keeps its news and reports it after a resume.
+      if (command.wake !== undefined) yield* refuseWhileInitiativeHalted(command);
       const thread = yield* projectionStore
         .getThread(command.threadId)
         .pipe(
@@ -11910,6 +11961,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
       );
 
+      const parentInitiative = yield* initiatives
+        .membershipOf(command.parentThreadId)
+        .pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: command.parentThreadId, cause }),
+          ),
+        );
       const now = command.createdAt ?? (yield* DateTime.now);
       const taskNodeId = idAllocator.derive.delegatedTaskNode({
         commandId: command.commandId,
@@ -11945,6 +12003,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         runtimeMode: command.runtimeMode,
         interactionMode: command.interactionMode,
         ...(command.workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),
+        // In an initiative settled means resolved, which is the user's call: a worker that
+        // finished and reported back is not.
+        ...(parentInitiative === null ? {} : { autoSettleDisabledAt: now }),
       };
       const task: OrchestrationV2Subagent = {
         id: taskNodeId,
@@ -13742,7 +13803,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         wake === undefined ||
         unchanged ||
         projection.thread.archivedAt !== null ||
-        projection.thread.deletedAt !== null
+        projection.thread.deletedAt !== null ||
+        (yield* initiativeHalt(command.threadId)) !== null
       ) {
         return;
       }
@@ -14196,6 +14258,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       if (runtimeRequest.responseCapability.type === "message") {
         if (resolvedNodeStatus === "cancelled") return;
+        // The answer starts a turn. Refusing it keeps the question open for after the resume.
+        yield* refuseWhileInitiativeHalted(command);
         let dispatchMode: Extract<
           OrchestrationV2Command,
           { type: "message.dispatch" }
@@ -19892,6 +19956,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return yield* replayCommandReceipt(command, existingReceipt.value);
     }
 
+    // Under the thread lock, so work accepted before a pause is there for the pause to stop.
+    if (STARTS_WORK_COMMANDS.has(command.type)) {
+      yield* refuseWhileInitiativeHalted({
+        commandId: command.commandId,
+        threadId: commandThreadId(command),
+      });
+    }
+
     // Recheck under the lock; the user may have raised modes since sender preflight.
     const limit = yield* DispatchModeLimit;
     if (limit !== undefined) {
@@ -19961,7 +20033,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           if (
             cause._tag === "OrchestratorThreadAboveModeLimitError" ||
             cause._tag === "OrchestratorRuntimeModeAboveCeilingError" ||
-            cause._tag === "OrchestratorSteerBlockedByQuestionError"
+            cause._tag === "OrchestratorSteerBlockedByQuestionError" ||
+            cause._tag === "OrchestratorInitiativeHaltedError"
           ) {
             return yield* cause;
           }
@@ -21597,6 +21670,7 @@ export const layer: Layer.Layer<
   | EffectOutbox.EffectOutboxV2
   | EventSinkV2
   | IdAllocator.IdAllocatorV2
+  | InitiativeStore.InitiativeStore
   | ProjectStore.ProjectStoreV2
   | ProviderAdapterRegistryV2
   | ProviderSessionManagerV2

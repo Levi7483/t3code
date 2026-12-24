@@ -154,6 +154,7 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
+import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -1708,6 +1709,7 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const initiatives = yield* InitiativeStore.InitiativeStore;
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -3460,9 +3462,21 @@ const make = Effect.gen(function* () {
         input.target === undefined
           ? undefined
           : PeerForwarding.remoteTarget(callerScope, input.target.environmentId);
+      const initiative =
+        callerScope.thread === undefined
+          ? null
+          : yield* initiatives
+              .membershipOf(callerScope.thread.threadId)
+              .pipe(Effect.mapError((error) => failure("orchestration_error", error.message)));
       if (input.target !== undefined && environmentId !== undefined) {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
+        if (initiative !== null) {
+          return yield* failure(
+            "invalid_request",
+            "Workers of an initiative run in this environment. Remove the environment and try again.",
+          );
+        }
         // The task's child runs as an ordinary thread there; this thread keeps the task.
         const { taskId } = yield* remoteDelegation.delegate(scope, {
           ...input,
@@ -3543,8 +3557,24 @@ const make = Effect.gen(function* () {
           ? { repositories, discoveredOptional: true }
           : { repositories };
       });
-      if (
-        input.isolation === "worktree" &&
+      // Whatever a coordinator asks for, its workers stay out of the user's checkout. Only a folder
+      // with no repository to check out is shared.
+      const coordinates = initiative?.role === "coordinator";
+      const isolated = coordinates || input.isolation === "worktree";
+      const sharesPlainFolder =
+        coordinates &&
+        !isRetryOfAcceptedDelegation &&
+        (yield* threadLaunch
+          .resolveClientWorkspaceStrategy({
+            projectId: parent.thread.projectId,
+            workspaceStrategy: { type: "worktree", baseRef: "HEAD" },
+          })
+          .pipe(Effect.mapError((error) => failure("invalid_request", error.message)))).type ===
+          "root";
+      if (sharesPlainFolder) {
+        workspaceStrategy = undefined;
+      } else if (
+        isolated &&
         !isRetryOfAcceptedDelegation &&
         (yield* threadLaunch.isNonGitProject(parent.thread.projectId))
       ) {
@@ -3556,7 +3586,7 @@ const make = Effect.gen(function* () {
           baseRef: parent.thread.branch ?? "HEAD",
           ...repositories,
         };
-      } else if (input.isolation === "worktree" && !isRetryOfAcceptedDelegation) {
+      } else if (isolated && !isRetryOfAcceptedDelegation) {
         const project = yield* requireProject(parent.thread.projectId);
         const base = yield* gitDriver
           .resolveCommit({
@@ -4506,6 +4536,7 @@ const make = Effect.gen(function* () {
             isThreadManagementError(error)
               ? threadManagementFailure(error)
               : error._tag === "OrchestratorSteerBlockedByQuestionError" ||
+                  error._tag === "OrchestratorInitiativeHaltedError" ||
                   error._tag === "OrchestratorSubagentThreadReadOnlyError"
                 ? failure("thread_not_sendable", error.message)
                 : failure(
@@ -4762,6 +4793,7 @@ export const layer: Layer.Layer<
   | ThreadManagementService.ThreadManagementService
   | ThreadLaunchService.ThreadLaunchService
   | GitVcsDriver.GitVcsDriver
+  | InitiativeStore.InitiativeStore
   | ProviderRegistry.ProviderRegistry
   | ProviderAdapterRegistry.ProviderAdapterRegistryV2
   | ScheduledTaskService.ScheduledTaskService
