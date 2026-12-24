@@ -1,8 +1,5 @@
 import type { PullRequestSummary } from "@t3tools/contracts/pullRequest";
-import type {
-  ThreadLinkedPullRequest,
-  ThreadPullRequestLink,
-} from "@t3tools/contracts/threadPullRequest";
+import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import { graphemeCutIndex } from "@t3tools/shared/String";
 import {
   makeThreadPullRequests,
@@ -37,16 +34,6 @@ export const {
   isThreadPullRequestDismissed,
   applyThreadPullRequestLinkUpdate,
 } = makeThreadPullRequests(sourceControlClients);
-
-/** The pull request found for a thread's branch, which stands in only while the thread links none. */
-export function branchPullRequestFallback(thread: {
-  readonly pullRequests?: ReadonlyArray<ThreadPullRequestLink> | undefined;
-  readonly branchPullRequest?: ThreadLinkedPullRequest | null | undefined;
-}): ThreadLinkedPullRequest | null {
-  return resolveThreadCurrentPullRequestLink(thread.pullRequests ?? []) === null
-    ? (thread.branchPullRequest ?? null)
-    : null;
-}
 
 type ProjectThread = Parameters<typeof threadPullRequestsOf>[0] & { readonly projectId: string };
 

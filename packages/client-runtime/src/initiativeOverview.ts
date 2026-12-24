@@ -9,7 +9,11 @@ import type { ThreadLinkedPullRequest } from "@t3tools/contracts/threadPullReque
 import { type PendingSubagentRequest, presentThreadShell } from "./state/models.ts";
 import { resolveThreadActivityTimestamp } from "./state/threadSort.ts";
 import { resolveThreadListStatus } from "./state/threadStatus.ts";
-import { branchPullRequestFallback, visibleThreadPullRequests } from "./threadPullRequests.ts";
+import {
+  legacyThreadPullRequestKey,
+  threadPullRequestKeysEqual,
+  visibleThreadPullRequests,
+} from "./threadPullRequests.ts";
 
 export type InitiativeGroup = "waiting" | "ready" | "working" | "idle" | "resolved";
 
@@ -91,22 +95,27 @@ export function initiativeWorkerPlacement(
       return { group: "working", reason: null };
   }
   if (shell.settledOverride === "settled") return { group: "resolved", reason: null };
-  const branch = branchPullRequestFallback(thread);
-  const pullRequests =
-    branch === null
-      ? visibleThreadPullRequests(thread.pullRequests).map(({ number, snapshot }) => ({
-          number,
-          state: snapshot?.state ?? null,
-        }))
-      : [{ number: branch.number, state: branchPullRequestState(branch) }];
+  const linked = visibleThreadPullRequests(thread.pullRequests);
+  // One found a moment ago, or that could not be read, has no state; it is almost always open.
+  const pullRequests = linked.map(({ number, snapshot }) => ({
+    number,
+    state: snapshot?.state ?? "open",
+  }));
+  const branch = thread.branchPullRequest;
+  if (branch && !pullRequests.some(({ state }) => state === "open")) {
+    const key = legacyThreadPullRequestKey(branch);
+    if (!linked.some((link) => threadPullRequestKeysEqual(link, key))) {
+      pullRequests.push({ number: branch.number, state: branchPullRequestState(branch) ?? "open" });
+    }
+  }
+  const open = pullRequests.find(({ state }) => state === "open");
+  if (open !== undefined) return { group: "ready", reason: { pullRequest: open.number } };
   const allMerged =
     pullRequests.length > 0 && pullRequests.every(({ state }) => state === "merged");
-  if (shell.settledOverride !== "active" && allMerged) return { group: "resolved", reason: null };
-  // One found a moment ago, or that could not be read, has no state; it is almost always open.
-  const open = pullRequests.find(({ state }) => state === null || state === "open");
-  return open === undefined
-    ? { group: "idle", reason: null }
-    : { group: "ready", reason: { pullRequest: open.number } };
+  return {
+    group: shell.settledOverride !== "active" && allMerged ? "resolved" : "idle",
+    reason: null,
+  };
 }
 
 /** The groups that have workers, in reading order, each with the newest activity first. */

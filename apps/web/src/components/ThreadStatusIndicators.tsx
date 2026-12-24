@@ -39,7 +39,6 @@ import {
 import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
 import { useProject } from "../state/entities";
 import {
-  branchPullRequestFallback,
   isThreadPullRequestDismissed,
   openFirstPullRequestListLines,
   type PullRequestListLine,
@@ -134,9 +133,8 @@ export function useLinkedThreadPullRequestWithSupport(
 ): LinkedThreadPullRequestStatus | null {
   const current = supportsLinks ? resolveThreadCurrentPullRequestLink(pullRequests ?? []) : null;
   const currentStatus = useLinkedPullRequestStatus(environmentId, projectId ?? null, current);
-  const fallback = supportsLinks
-    ? branchPullRequestFallback({ pullRequests, branchPullRequest })
-    : (linkedPullRequest ?? branchPullRequest);
+  const fallback =
+    current === null ? ((!supportsLinks ? linkedPullRequest : null) ?? branchPullRequest) : null;
   // Preserve reference identity so sidebar renders do not touch the summary cache.
   const reference = fallback == null ? null : linkedPullRequestReference(fallback);
   // Mounted for its answers, which land in the shared summary read below.
