@@ -30,6 +30,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ServerConfig from "../config.ts";
@@ -47,9 +48,11 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as RuntimePolicy from "../orchestration-v2/RuntimePolicy.ts";
+import * as UsageLimitRecoveryWorker from "../orchestration-v2/UsageLimitRecoveryWorker.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
+import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as InitiativeService from "./InitiativeService.ts";
@@ -143,6 +146,41 @@ const endTurn = Effect.fn("endTurn")(function* (
       threadDisposition: "reusable",
     },
   ]);
+});
+
+/** Ends a turn the way a provider does when the account runs out of usage for a minute. */
+const hitUsageLimit = Effect.fn("hitUsageLimit")(function* ({ turn, events }: StartedTurn) {
+  const now = yield* DateTime.now;
+  yield* Queue.offer(events, {
+    type: "turn.terminal",
+    driver: turn.providerThread.driver,
+    providerThreadId: turn.providerThread.id,
+    providerTurnId: ProviderTurnId.make(`provider-turn:${turn.attemptId}`),
+    runOrdinal: turn.runOrdinal,
+    failureItemOrdinal: 1,
+    status: "failed",
+    failure: {
+      class: "usage_limit",
+      message: "Usage limit reached.",
+      code: null,
+      retryable: null,
+      resetAt: DateTime.formatIso(DateTime.add(now, { minutes: 1 })),
+    },
+    threadDisposition: "reusable",
+  });
+});
+
+/** Starts the usage-limit recovery worker and returns its sweep, to run when the test says so. */
+const startUsageLimitRecovery = Effect.gen(function* () {
+  const registered = yield* Queue.unbounded<Effect.Effect<void>>();
+  const scheduler = Layer.succeed(Scheduler.Scheduler, {
+    register: <E, R>(_name: string, sweep: Effect.Effect<void, E, R>) =>
+      Effect.flatMap(Effect.context<R>(), (context) =>
+        Queue.offer(registered, sweep.pipe(Effect.provideContext(context), Effect.orDie)),
+      ),
+  });
+  yield* Layer.build(UsageLimitRecoveryWorker.layer.pipe(Layer.provide(scheduler)));
+  return yield* Queue.take(registered);
 });
 
 /** One T3 Code data folder and repository. Each `server` build is a server started on them. */
@@ -977,6 +1015,82 @@ it.effect("pausing stops everyone and refuses new work until resumed", () =>
         yield* t3.send(first.turn.threadId, "Carry on");
         expect((yield* t3.turnOf(first.turn.threadId, 2)).turn.message.text).toBe("Carry on");
         expect(install.turns).toHaveLength(5);
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("work waiting on a usage limit when paused does not start itself after resuming", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall({ settings: { autoResumeLimitedThreads: true } });
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        const sweep = yield* startUsageLimitRecovery;
+        yield* t3.addProject(install.checkout);
+        const start = Effect.fn("start")(function* (name: string) {
+          const { id } = yield* t3.create(name);
+          yield* t3.send(id, "Go");
+          const coordinator = yield* t3.turnOf(id, 1);
+          const worker = yield* t3.delegate(coordinator, "Fix time zones");
+          yield* t3.finish(coordinator, "Started a worker.");
+          return { id, worker };
+        });
+        const paused = yield* start("Paused");
+        const untouched = yield* start("Untouched");
+        // Both workers are running by now, since a known limit holds back new ones.
+        for (const { id, worker } of [paused, untouched]) {
+          yield* hitUsageLimit(worker);
+          yield* t3.runEnds(worker, "failed");
+          // The worker's failure wakes its coordinator, which runs into the same limit.
+          const woken = yield* t3.turnOf(id, 2);
+          yield* hitUsageLimit(woken);
+          yield* t3.runEnds(woken, "failed");
+        }
+        yield* t3.effects.drain();
+        yield* sweep;
+        const threads = Effect.forEach(
+          [paused, untouched].flatMap(({ id, worker }) => [id, worker.turn.threadId]),
+          (threadId) => t3.orchestrator.getThreadProjection(threadId),
+        );
+        const waiting = yield* threads;
+        expect(
+          waiting.map(({ thread, runs }) => [thread.limitRecovery?.autoResume, runs.length]),
+        ).toEqual([
+          [true, 2],
+          [true, 1],
+          [true, 2],
+          [true, 1],
+        ]);
+
+        yield* t3.initiatives.changeStatus({ id: paused.id, action: "pause" });
+        yield* TestClock.adjust("1 minute");
+        yield* t3.initiatives.changeStatus({ id: paused.id, action: "resume" });
+        yield* sweep;
+        // The initiative that was never paused proves the limit is over and the sweep resumes work.
+        const resumed = [
+          yield* t3.turnOf(untouched.id, 3),
+          yield* t3.turnOf(untouched.worker.turn.threadId, 2),
+        ];
+        expect(resumed.map(({ turn }) => turn.message.text)).toEqual([
+          "Continue where you left off.",
+          "Continue where you left off.",
+        ]);
+        yield* t3.effects.drain();
+        expect((yield* threads).map(({ runs }) => runs.length)).toEqual([2, 1, 3, 2]);
+        expect(install.turns).toHaveLength(8);
+
+        yield* t3.send(paused.id, "Carry on");
+        yield* t3.send(paused.worker.turn.threadId, "Carry on");
+        const carriedOn = [
+          yield* t3.turnOf(paused.id, 3),
+          yield* t3.turnOf(paused.worker.turn.threadId, 2),
+        ];
+        // Stop's own note about the worker it stopped can come first.
+        expect(carriedOn.map(({ turn }) => turn.message.text.split("\n").at(-1))).toEqual([
+          "Carry on",
+          "Carry on",
+        ]);
       }).pipe(Effect.provide(install.server({ restarted: false })));
     }),
   ),

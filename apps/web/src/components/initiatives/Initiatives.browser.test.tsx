@@ -11,7 +11,7 @@ import {
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
-import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
+import type { ScheduledTask, ScheduledTaskListResult } from "@t3tools/contracts/scheduledTask";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -87,6 +87,12 @@ const coordinator: FakeThread = {
   title: cleanup.name,
   shell: { projectId: TODO_CLI },
 };
+
+const NO_TASKS: ScheduledTaskListResult = { tasks: [], timeZone: "UTC" };
+// Every open chat subscribes, and the app keeps that one subscription between tests, so the whole
+// file shares its answer. A test that changes it puts NO_TASKS back.
+const scheduledTasks = liveValue(NO_TASKS);
+answerRpc(WS_METHODS.scheduledTasksSubscribe, scheduledTasks.subscribe);
 
 const refusal = (reason: string, message: string) =>
   Effect.fail(Object.assign(new Error(message), { _tag: "InitiativeError", reason }));
@@ -546,14 +552,14 @@ it("the scheduled tasks tab adds, edits, turns off and deletes only this chat's 
       }),
     );
   }
-  const tasks = liveValue({
+  answers.defer(() => scheduledTasks.update(() => NO_TASKS));
+  scheduledTasks.update(() => ({
     tasks: [
       { ...dailyTask, id: ScheduledTaskId.make("other"), title: "Unrelated", threadId: null },
       dailyTask,
     ],
     timeZone: "UTC",
-  });
-  answers.use(answerRpc(WS_METHODS.scheduledTasksSubscribe, tasks.subscribe));
+  }));
   answers.use(
     answerRpc(WS_METHODS.vcsListRefs, () =>
       Effect.succeed({
