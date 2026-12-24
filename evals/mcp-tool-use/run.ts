@@ -68,7 +68,10 @@ import {
 } from "@t3tools/shared/sidebarRowLayout";
 import { THEME_GUIDE } from "@t3tools/shared/themeCss";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
-import { buildCodexAdditionalContext } from "../../apps/server/src/provider/CodexDeveloperInstructions.ts";
+import {
+  buildCodexAdditionalContext,
+  initiativeContextEntries,
+} from "../../apps/server/src/provider/CodexDeveloperInstructions.ts";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 import { makeSideChatContext } from "../../apps/server/src/orchestration-v2/ContextHandoffService.ts";
 import {
@@ -86,8 +89,13 @@ import {
   resolveFeedbackSubject,
 } from "../../apps/server/src/feedback/FeedbackReport.ts";
 import { scrubFeedback } from "@t3tools/shared/telemetryScrub";
+import {
+  buildCoordinatorContext,
+  buildWorkerContext,
+} from "../../apps/server/src/initiatives/initiativeContext.ts";
 import { EnvironmentToolkit } from "../../apps/server/src/mcp/toolkits/environment/tools.ts";
 import { HtmlToolkit } from "../../apps/server/src/mcp/toolkits/html/tools.ts";
+import { InitiativeToolkit } from "../../apps/server/src/mcp/toolkits/initiative/tools.ts";
 import { IssuesToolkit } from "../../apps/server/src/mcp/toolkits/issues/tools.ts";
 import { MessageToolkit } from "../../apps/server/src/mcp/toolkits/message/tools.ts";
 import { OrchestratorToolkit } from "../../apps/server/src/mcp/toolkits/orchestrator/tools.ts";
@@ -403,6 +411,9 @@ const McpToolUseWorld = Schema.StructWithRest(
   Rest,
 );
 
+const InitiativeRole = Schema.Literals(["coordinator", "worker"]);
+type InitiativeRole = typeof InitiativeRole.Type;
+
 /** One fake thread, one JSON object per line in a case file. */
 export const McpToolUseCase = Schema.Struct({
   id: Schema.String,
@@ -418,6 +429,8 @@ export const McpToolUseCase = Schema.Struct({
     harness: Schema.optional(Schema.Literals(["claude", "codex"])),
     /** false: the project is on no forge T3 reads, so T3 hides its forge tools. */
     forge: Schema.optional(Schema.Boolean),
+    /** The thread coordinates an initiative or works on one, so T3 adds its text and memory tools. */
+    initiative: Schema.optional(InitiativeRole),
     /** delegate_task `role` for a delegated child. T3 builds the child's first message from it. */
     delegateRole: Schema.optional(OrchestratorMcpTaskRole),
     context: Schema.optional(Schema.String),
@@ -588,6 +601,7 @@ const t3SourceTools: ReadonlyArray<Tool.Any> = [
   DeviceToolkit,
   HtmlToolkit,
   MessageToolkit,
+  InitiativeToolkit,
 ].flatMap((toolkit): ReadonlyArray<Tool.Any> => Object.values(toolkit.tools));
 // McpHttpServer decodes arguments with each tool's JSON codec, which drops undeclared keys.
 const t3InputDecoders = new Map(
@@ -646,6 +660,18 @@ const defaultAgentFeedback = DEFAULT_SERVER_SETTINGS.agentFeedback.mode;
 const hiddenWhileFeedbackOff = enabledWhen(McpInvocationContext.hiddenWhileFeedbackOff);
 // T3 lists PR and CI tools only to a thread whose project is on a forge it reads.
 const hiddenWithoutForge = enabledWhen(McpInvocationContext.hiddenWithoutForge);
+const onlyInInitiative = enabledWhen(McpInvocationContext.onlyInInitiative);
+const EVAL_INITIATIVE = {
+  name: "Todo CLI",
+  goal: "Make the todo command line app pleasant to use every day.",
+  instructions: "",
+  memory: "",
+};
+const initiativeContext = (role: InitiativeRole | undefined) =>
+  role && {
+    role,
+    text: (role === "coordinator" ? buildCoordinatorContext : buildWorkerContext)(EVAL_INITIATIVE),
+  };
 /**
  * `tools` is T3 as shipped. `raw` takes away T3's PR, CI and issue tools and their instructions,
  * so the agent works the forge with CLIs alone, to measure what the tools save.
@@ -664,6 +690,7 @@ const visibleT3Tools = (options: {
   readonly subagent?: boolean;
   readonly forge?: boolean;
   readonly agentFeedback?: AgentFeedbackMode;
+  readonly initiative?: InitiativeRole | undefined;
   readonly arm?: Arm;
 }) =>
   t3Tools.filter(
@@ -672,6 +699,7 @@ const visibleT3Tools = (options: {
       ((options.agentFeedback ?? defaultAgentFeedback) !== "off" ||
         !hiddenWhileFeedbackOff.has(tool.name)) &&
       (options.forge !== false || !hiddenWithoutForge.has(tool.name)) &&
+      (options.initiative !== undefined || !onlyInInitiative.has(tool.name)) &&
       !(options.subagent === true && hiddenFromSubagents.has(tool.name)),
   );
 
@@ -685,6 +713,7 @@ const claudeQueryOptions = (
   device = true,
   browser = true,
   agentFeedback: AgentFeedbackMode = defaultAgentFeedback,
+  initiative?: InitiativeRole,
 ) => {
   // Refs whose text follows a capability read its flag; older ones ignore it.
   const input: Parameters<typeof makeClaudeQueryOptions>[0] & {
@@ -697,6 +726,7 @@ const claudeQueryOptions = (
     cwd: null,
     mcpServers: { "t3-code": { type: "http", url: "http://127.0.0.1/mcp" } },
     agentFeedback,
+    initiative: initiativeContext(initiative),
     deviceToolsAvailable: device,
     browserToolsAvailable: browser,
     // The evals serve every toolkit, the Home Screen widgets behind their flag included.
@@ -711,8 +741,9 @@ export const t3SystemAppend = (
   device = true,
   browser = true,
   agentFeedback: AgentFeedbackMode = defaultAgentFeedback,
+  initiative?: InitiativeRole,
 ) => {
-  const { systemPrompt } = claudeQueryOptions(model, device, browser, agentFeedback);
+  const { systemPrompt } = claudeQueryOptions(model, device, browser, agentFeedback, initiative);
   if (isRecord(systemPrompt) && systemPrompt.type === "preset" && systemPrompt.append) {
     return systemPrompt.append;
   }
@@ -803,6 +834,7 @@ export const buildBase = (
     readonly browserAccess?: boolean;
     /** The Agent feedback mode: on, T3 lists its tools and its text includes the mode's line. */
     readonly agentFeedback?: AgentFeedbackMode;
+    readonly initiative?: InitiativeRole | undefined;
     readonly arm?: Arm;
   },
 ) => {
@@ -830,7 +862,13 @@ export const buildBase = (
   const append = options.nativeSubagent
     ? ""
     : forArm(
-        t3SystemAppend(model, options.deviceAccess, options.browserAccess, options.agentFeedback),
+        t3SystemAppend(
+          model,
+          options.deviceAccess,
+          options.browserAccess,
+          options.agentFeedback,
+          options.initiative,
+        ),
         options.arm,
       );
   const modelLine = `You are powered by the model named ${MODELS[model]}. The exact model ID is ${model}.`;
@@ -903,6 +941,7 @@ const buildCodexBase = (
     readonly browserAccess?: boolean;
     /** The Agent feedback mode: on, T3 lists its tools and its text includes the mode's line. */
     readonly agentFeedback?: AgentFeedbackMode;
+    readonly initiative?: InitiativeRole | undefined;
     readonly arm?: Arm;
   },
 ): Base => {
@@ -923,10 +962,13 @@ const buildCodexBase = (
     role,
     content: [{ type: "input_text", text: value }],
   });
+  // T3 turns Codex's own subagents off for a coordinator.
+  const nativeSubagents = options.initiative !== "coordinator";
   // The captured <collaboration_mode> message stays: Codex supplies its own mode text natively.
   const input = template.input.flatMap((item) => {
     const content = contentText(item);
     if (content.includes("<t3_code_")) return [];
+    if (!nativeSubagents && content.startsWith("<multi_agent_")) return [];
     if (item.role === "user") {
       const env = /<environment_context>[\s\S]*?<\/environment_context>/.exec(content)?.[0];
       return env ? [message(clean(options.keepUserInstructions ? content : env), "user")] : [];
@@ -935,7 +977,14 @@ const buildCodexBase = (
     // every case.
     if (item.type !== "message" && item.type !== "additional_tools") return [];
     if (item.role === "assistant") return [];
-    return [JSON.parse(clean(JSON.stringify(item))) as Block];
+    const own =
+      nativeSubagents || !Array.isArray(item.tools)
+        ? item
+        : {
+            ...item,
+            tools: item.tools.filter((ns: unknown) => !isRecord(ns) || ns.name !== "collaboration"),
+          };
+    return [JSON.parse(clean(JSON.stringify(own))) as Block];
   });
   const context = buildCodexAdditionalContext(
     {
@@ -947,12 +996,15 @@ const buildCodexBase = (
       browser: options.browserAccess ?? true,
       device: options.deviceAccess ?? true,
       homeWidgets: true,
+      nativeSubagents,
     },
   );
+  const initiative = initiativeContext(options.initiative);
   input.push(
-    ...Object.entries(context).map(([key, entry]) =>
-      message(`<${key}>${forArm(entry.value, options.arm)}</${key}>`),
-    ),
+    ...Object.entries({
+      ...context,
+      ...(initiative && initiativeContextEntries(initiative.text)),
+    }).map(([key, entry]) => message(`<${key}>${forArm(entry.value, options.arm)}</${key}>`)),
   );
   const nativeTools = input
     .flatMap((item) =>
@@ -2040,6 +2092,10 @@ export const t3Default = (
       if (question !== undefined) sample.answered.add(question.requestId);
       return { sequence: 1 };
     }
+    case "initiative_memory_read":
+      return { text: EVAL_INITIATIVE.memory, totalCharacters: EVAL_INITIATIVE.memory.length };
+    case "initiative_memory_write":
+      return { characters: valueText(input.text).length };
     case "html_preview":
       return { width: 728, contentHeight: 560, capturedHeight: 560, consoleMessages: [] };
     case "html_render":
@@ -3783,6 +3839,7 @@ const main = Effect.gen(function* () {
     browserAccess: boolean,
     forge: boolean,
     agentFeedback: AgentFeedbackMode = defaultAgentFeedback,
+    initiative?: InitiativeRole,
   ): Effect.Effect<Base, Schema.SchemaError> =>
     codex
       ? decodeCodexCapture(template).pipe(
@@ -3796,6 +3853,7 @@ const main = Effect.gen(function* () {
               deviceAccess,
               browserAccess,
               agentFeedback,
+              initiative,
               arm: flags.arm,
             }),
           ),
@@ -3811,6 +3869,7 @@ const main = Effect.gen(function* () {
               deviceAccess,
               browserAccess,
               agentFeedback,
+              initiative,
               arm: flags.arm,
             });
             return role === "native-subagent"
@@ -3822,12 +3881,13 @@ const main = Effect.gen(function* () {
         );
   // Codex has no native subagents; its cases with that role run as top-level threads.
   const baseKey = ({ setup }: McpToolUseCase) =>
-    `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.forge !== false}:${setup.world?.agentFeedback ?? defaultAgentFeedback}`;
+    `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.forge !== false}:${setup.world?.agentFeedback ?? defaultAgentFeedback}:${setup.initiative ?? ""}`;
   const base = yield* buildFor("top", true, true, true);
-  const bases = new Map<string, Base>([[`top:true:true:true:${defaultAgentFeedback}`, base]]);
+  const bases = new Map<string, Base>([[`top:true:true:true:${defaultAgentFeedback}:`, base]]);
   for (const testCase of selected) {
     const key = baseKey(testCase);
     if (bases.has(key)) continue;
+    const { initiative } = testCase.setup;
     const [role, device, browser, forge, feedback] = key.split(":") as [
       McpToolUseCase["setup"]["role"],
       string,
@@ -3843,6 +3903,7 @@ const main = Effect.gen(function* () {
         browser === "true",
         forge === "true",
         feedback as AgentFeedbackMode,
+        initiative,
       ),
     );
   }

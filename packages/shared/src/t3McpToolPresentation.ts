@@ -430,6 +430,14 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Read", "Reading", "Read", "environment preferences"],
     "environment-read",
   ),
+  initiative_memory_read: tool(
+    ["Read", "Reading", "Read", "initiative memory"],
+    "environment-read",
+  ),
+  initiative_memory_write: tool(
+    ["Update", "Updating", "Updated", "initiative memory"],
+    "thread-update",
+  ),
   t3_thread_handoff: tool(
     ["Ask", "Asking", "Asked", "to move this thread to another environment"],
     "thread-update",
