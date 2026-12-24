@@ -10,6 +10,7 @@ import {
 
 /** Codex silently truncates additionalContext values over 1,000 tokens, counted as UTF-8 bytes / 4. */
 export const CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES = 4_000;
+const INITIATIVE_ENTRY_MAX_BYTES = CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES - 100;
 
 export interface T3CodeToolAvailability {
   readonly browser: boolean;
@@ -63,4 +64,30 @@ export function buildCodexAdditionalContext(
     },
     ...(tools ? { t3_code_tools: { kind: "application", value: tools } } : {}),
   };
+}
+
+/** Splits an initiative's text on character boundaries, numbered as the sections above are. */
+export function initiativeContextEntries(text: string): Record<string, V2AdditionalContextEntry> {
+  const encoder = new TextEncoder();
+  const pieces: Array<string> = [];
+  let start = 0;
+  let end = 0;
+  let bytes = 0;
+  for (const character of text) {
+    const size = encoder.encode(character).length;
+    if (bytes + size > INITIATIVE_ENTRY_MAX_BYTES) {
+      pieces.push(text.slice(start, end));
+      start = end;
+      bytes = 0;
+    }
+    end += character.length;
+    bytes += size;
+  }
+  pieces.push(text.slice(start));
+  return Object.fromEntries(
+    pieces.map((value, index) => [
+      `t3_code_initiative_${String(index + 1).padStart(2, "0")}`,
+      { kind: "application" as const, value },
+    ]),
+  );
 }

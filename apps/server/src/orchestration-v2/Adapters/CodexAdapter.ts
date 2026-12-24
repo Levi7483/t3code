@@ -173,7 +173,10 @@ import {
   codexDecodedAudioBytes,
   isCodexAudio,
 } from "../../provider/CodexAudio.ts";
-import { buildCodexAdditionalContext } from "../../provider/CodexDeveloperInstructions.ts";
+import {
+  buildCodexAdditionalContext,
+  initiativeContextEntries,
+} from "../../provider/CodexDeveloperInstructions.ts";
 import {
   describeMcpElicitation,
   persistableCodexMcpTool,
@@ -1057,7 +1060,8 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
             {
               browser: input.browserToolsAvailable ?? true,
               device: input.deviceToolsAvailable ?? false,
-              nativeSubagents: input.subscriptionSharing !== true,
+              nativeSubagents:
+                input.subscriptionSharing !== true && !isInitiativeCoordinator(input.runtimePolicy),
               homeWidgets: input.homeWidgetsAvailable === true,
             },
           )
@@ -1068,12 +1072,16 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
       workspaceInstructions === ""
         ? undefined
         : { t3_code_workspace: { kind: "application" as const, value: workspaceInstructions } };
+    const initiative = input.runtimePolicy.initiative;
+    const initiativeContext =
+      initiative === undefined ? undefined : initiativeContextEntries(initiative.text);
     const additionalContext =
       t3Context === undefined &&
       workspaceContext === undefined &&
+      initiativeContext === undefined &&
       Object.keys(appContext).length === 0
         ? undefined
-        : { ...t3Context, ...workspaceContext, ...appContext };
+        : { ...t3Context, ...workspaceContext, ...initiativeContext, ...appContext };
     return yield* decodeCodexTurnStartParams({
       threadId: input.nativeThreadId,
       input: input.codexInput,
@@ -1815,6 +1823,14 @@ export const CODEX_THREAD_CONFIG = {
   "features.concurrent_reasoning_summaries": true,
 } as const;
 
+// Codex tells the model not to start subagents unless the user asks, and applies that to
+// `delegate_task` too. With its own subagent tools off, a coordinator hands off work unasked.
+const CODEX_NO_NATIVE_SUBAGENTS_CONFIG = {
+  "features.multi_agent": false,
+  "features.multi_agent_v2": false,
+  "agents.enabled": false,
+} as const;
+
 // Codex compacts beside the turn and swaps the result in at a step boundary, keeping what came
 // after its cut. It decides when to start and drops a result the thread has moved past. The
 // feature is under development, so Codex would warn about it on every thread.
@@ -1929,12 +1945,18 @@ function codexMcpServerNames(config: {
   };
 }
 
+const isInitiativeCoordinator = (
+  policy: Pick<ProviderAdapter.ProviderAdapterRuntimePolicy, "initiative">,
+) => policy.initiative?.role === "coordinator";
+
 function codexThreadRuntimeParams(input: {
   readonly threadId: ThreadId | null;
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
   readonly mcpServerNames?: CodexMcpServerNames;
   readonly modelSelection?: { readonly model: string };
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterRuntimePolicy;
+  /** For a reload that keeps the thread's saved cwd, so passes no `runtimePolicy`. */
+  readonly initiative?: ProviderAdapter.ProviderAdapterRuntimePolicy["initiative"];
   readonly reasoningEffort?: string | undefined;
   readonly backgroundCompaction: boolean;
   readonly lateBackgroundCompaction: boolean;
@@ -1981,6 +2003,9 @@ function codexThreadRuntimeParams(input: {
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
     config: {
       ...CODEX_THREAD_CONFIG,
+      ...(isInitiativeCoordinator(input.runtimePolicy ?? input)
+        ? CODEX_NO_NATIVE_SUBAGENTS_CONFIG
+        : {}),
       ...(!input.backgroundCompaction
         ? {}
         : input.lateBackgroundCompaction && input.mcpServerNames?.defaultCompactLimit === true
@@ -3009,7 +3034,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         // fails every turn once one names a stdio MCP server the config no longer defines.
         const loadedConfig = new Map<
           string,
-          { servers: ReadonlySet<string>; backgroundCompaction: boolean; hasT3Mcp: boolean }
+          {
+            servers: ReadonlySet<string>;
+            backgroundCompaction: boolean;
+            hasT3Mcp: boolean;
+            nativeSubagents: boolean;
+          }
         >();
         // Codex answers thread/archive for an archived thread with "no rollout found".
         const archivedThreads = new Set<string>();
@@ -3018,13 +3048,15 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           names: CodexMcpServerNames,
           backgroundCompaction: boolean,
           hasT3Mcp: boolean,
+          nativeSubagents: boolean,
         ) => {
           const previous = loadedConfig.get(id);
           loadedConfig.set(id, {
             servers: new Set([...(previous?.servers ?? []), ...names.all]),
-            // An in-place resume cannot change async compaction.
+            // An in-place resume cannot change async compaction or Codex's own subagents.
             backgroundCompaction: previous?.backgroundCompaction ?? backgroundCompaction,
             hasT3Mcp: previous?.hasT3Mcp ?? hasT3Mcp,
+            nativeSubagents: previous?.nativeSubagents ?? nativeSubagents,
           });
         };
         /** Codex acceptForSession covers only the exact command or patch, not future commands. */
@@ -9462,6 +9494,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   mcpServerNames,
                   Object.hasOwn(params.config, "features.async_compaction"),
                   Object.hasOwn(params.config, `mcp_servers.${CODEX_T3_MCP_SERVER}`),
+                  !Object.hasOwn(params.config, "agents.enabled"),
                 );
               }),
             ),
@@ -9557,9 +9590,11 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               pinned !== undefined &&
               mcpServerNames !== undefined &&
               (pinned.backgroundCompaction !== asyncCompaction ||
+                pinned.nativeSubagents === isInitiativeCoordinator(turnInput.runtimePolicy) ||
                 [...pinned.servers].some((name) => !mcpServerNames.all.includes(name)))
             ) {
-              // Only a fresh load drops the removed server's override or changes async compaction.
+              // Only a fresh load drops the removed server's override, or changes async compaction or
+              // Codex's own subagents, which a load for a rollback or an MCP app leaves on.
               // Like withLoadedThread, resume with the thread's saved model and cwd.
               yield* unsubscribeNativeThread(threadId);
               loadedConfig.delete(threadId);
@@ -9575,6 +9610,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     mcpServerNames,
                   ),
                   mcpServerNames,
+                  initiative: turnInput.runtimePolicy.initiative,
                   reasoningEffort: codexReasoningEffort(models, turnInput.modelSelection),
                 }),
               }).pipe(withAppServerDeadline("thread/resume"));
@@ -10279,6 +10315,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                           mcpServerNames,
                           backgroundCompaction,
                           mcpSession !== undefined,
+                          !isInitiativeCoordinator(threadInput.runtimePolicy),
                         );
                       }),
                     ),
@@ -11808,6 +11845,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 mcpServerNames,
                 forkBackgroundCompaction,
                 mcpSession !== undefined,
+                !isInitiativeCoordinator(threadInput.runtimePolicy ?? {}),
               );
               let forkedThread = response.thread;
               if (boundary.rollbackTurnCount > 0) {

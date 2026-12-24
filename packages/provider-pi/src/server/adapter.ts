@@ -525,6 +525,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
             mcpSession,
             extensionPath,
             sessionPath,
+            initiativeContext: input.runtimePolicy.initiative?.text,
             runtimeMode: input.runtimePolicy.runtimeMode,
           });
           const scopedLaunch = yield* agentScope.wrap({
@@ -3436,6 +3437,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                 },
                 mcpSession,
                 extensionPath,
+                initiativeContext: input.runtimePolicy.initiative?.text,
                 // Approvals would wait on a user no one asks; the guard blocks every call instead.
                 runtimeMode: "full-access" as const,
               }

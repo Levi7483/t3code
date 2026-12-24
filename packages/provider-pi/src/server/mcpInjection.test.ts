@@ -109,6 +109,21 @@ describe("pi T3 MCP injection", () => {
     );
   });
 
+  it("gives Pi only its own thread's initiative text", () => {
+    const launch = (initiativeContext?: string) =>
+      buildPiRpcLaunch({
+        launchArgs: [],
+        // A server started from another initiative's thread would hand down that thread's text.
+        environment: { PATH: "/usr/bin", T3_INITIATIVE_CONTEXT: "another initiative's memory" },
+        mcpSession,
+        extensionPath: "/tmp/cache/pi-t3-mcp-extension.ts",
+        ...(initiativeContext === undefined ? {} : { initiativeContext }),
+      }).env;
+    const text = '<initiative role="worker">\nNever add runtime dependencies.\n</initiative>';
+    assert.equal(launch(text).T3_INITIATIVE_CONTEXT, text);
+    assert.notProperty(launch(), "T3_INITIATIVE_CONTEXT");
+  });
+
   it("forces tools and user extensions off for unattended text generation", () => {
     const launch = buildPiRpcLaunch({
       launchArgs: [

@@ -169,6 +169,28 @@ describe("T3 device instructions", () => {
     });
     assert.equal(stripT3PromptInstructions(`Continue.${fullRuntimeBlock}`), "Continue.");
     assert.equal(stripT3PromptInstructions(`Continue.\n${fullRuntimeBlock}`), "Continue.");
+    const runtimeBlockWithInitiative = buildRuntimeInstructions({
+      harness: "acpRegistry",
+      agentFeedback: "auto",
+      runtimePolicy: {
+        cwd: "/repo/a",
+        workspace: {
+          folders: [{ name: "a", path: "/repo/a", isGitRepository: true }],
+          extraRoots: [],
+        },
+        initiative: {
+          role: "worker",
+          text: '<initiative role="worker">\n## MEMORY.md\nEvery change needs a test.\n</initiative>',
+        },
+      },
+    });
+    assert.include(runtimeBlockWithInitiative, "Every change needs a test.");
+    assert.equal(
+      stripT3PromptInstructions(`Continue.\n${runtimeBlockWithInitiative}`),
+      "Continue.",
+    );
+    const quotedInitiative = `${runtimeBlockWithInitiative}\nWhy is this in my prompt?`;
+    assert.equal(stripT3PromptInstructions(quotedInitiative), quotedInitiative);
     const quotedRuntimeBlock = `${fullRuntimeBlock}\nWhy is this in my prompt?`;
     assert.equal(stripT3PromptInstructions(quotedRuntimeBlock), quotedRuntimeBlock);
     const quotedWithFeedback = `Please explain this output: ${buildRuntimeInstructions({

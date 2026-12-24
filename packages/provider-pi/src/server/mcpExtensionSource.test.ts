@@ -118,6 +118,28 @@ describe("Pi orchestration prompt section", () => {
     }
   });
 
+  it("ends the guidance with the thread's initiative text, on Pi builds with and without sections", async () => {
+    const text = '<initiative role="worker">\nNever add runtime dependencies.\n</initiative>';
+    const guidance = async (initiativeContext?: string) => {
+      const bridge = await loadMcpBridge(
+        initiativeContext === undefined ? {} : { initiativeContext },
+      );
+      const hook = bridge.handlers.get("before_agent_start")!;
+      const ctx = { ui: { notify: assert.fail } };
+      const sections: Record<string, string> = {};
+      await hook({ systemPrompt: "base", systemPromptOptions: { sections } }, ctx);
+      return {
+        appended: (await hook({ systemPrompt: "base" }, ctx))!.systemPrompt,
+        sections: sections.t3_code_orchestration,
+      };
+    };
+    const plain = await guidance();
+    assert.deepEqual(await guidance(text), {
+      appended: `${plain.appended}\n\n${text}`,
+      sections: `${plain.sections}\n\n${text}`,
+    });
+  });
+
   it("routes delegation according to the active Pi tools on each turn", async () => {
     const bridge = await loadMcpBridge({ activatesOnRegistration: true });
     const sections: Record<string, string> = {};
