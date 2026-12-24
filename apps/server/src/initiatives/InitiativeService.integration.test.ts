@@ -1496,9 +1496,10 @@ it.effect("archiving stops the work and unarchiving brings everything back", () 
 );
 
 it.effect.each([
-  { busy: "a worker on a scheduled message", nested: false },
-  { busy: "a worker's own worker", nested: true },
-])("the coordinator cannot be archived as a thread over $busy", ({ nested }) =>
+  { busy: "a worker on a scheduled message", nested: false, helperDone: false },
+  { busy: "a worker's own worker", nested: true, helperDone: false },
+  { busy: "an idle worker's own busy worker", nested: true, helperDone: true },
+])("the coordinator cannot be archived as a thread over $busy", ({ nested, helperDone }) =>
   scenario(
     Effect.gen(function* () {
       const install = yield* makeInstall();
@@ -1518,7 +1519,11 @@ it.effect.each([
           if (!nested) return again;
           const helper = yield* t3.delegate(again, "Check the slow tests");
           yield* t3.finish(again);
-          return helper;
+          if (!helperDone) return helper;
+          yield* t3.finish(helper, "They pass.");
+          yield* t3.finish(yield* t3.turnOf(worker.turn.threadId, 3));
+          yield* t3.send(helper.turn.threadId, "Check them again", "schedule");
+          return yield* t3.turnOf(helper.turn.threadId, 2);
         });
         const archiveThread = (threadId: ThreadId) =>
           t3.orchestrator.dispatch({

@@ -409,6 +409,72 @@ it("the overview groups this initiative's workers, opens them and marks them res
   await vi.waitFor(() => expect(app.router.state.location.pathname).toBe(threadPath(dates.id)));
 });
 
+it("a pull request known only from a worker's branch counts like a linked one", async () => {
+  const states = { 7: "open", 8: "merged", 9: "closed", 11: "open", 13: "open" } as const;
+  using _summaries = answerRpc(
+    WS_METHODS.pullRequestsSummary,
+    ({ number }: { readonly number: keyof typeof states }) =>
+      Effect.succeed({
+        provider: "github",
+        projectId: TODO_CLI,
+        repository: "acme/todo-cli",
+        number,
+        title: `Pull request ${number}`,
+        url: `https://github.com/acme/todo-cli/pull/${number}`,
+        state: states[number],
+        headBranch: `change-${number}`,
+        baseBranch: "main",
+        updatedAt: AT,
+      }),
+  );
+  const onBranch = (
+    number: keyof typeof states,
+    title: string,
+    linked: NonNullable<FakeThread["pullRequests"]> = [],
+  ) => {
+    const { repository, url } = pullRequest(number, "open");
+    return worker(
+      `branch-${number}`,
+      title,
+      {
+        branchPullRequest: { projectId: TODO_CLI, repository, number, url },
+        // The highest number is listed first in its group.
+        latestUserMessageAt: DateTime.add(DateTime.makeUnsafe(AT), { minutes: number }),
+      },
+      { pullRequests: linked },
+    );
+  };
+  const merged = onBranch(8, "Rename the config file");
+  using _environment = installInitiatives([
+    coordinator,
+    onBranch(7, "Fix due-date time zones"),
+    merged,
+    onBranch(9, "Drop the old parser"),
+    onBranch(11, "Sort the help text", [{ ...pullRequest(11, "open"), source: "stack-dismissed" }]),
+    onBranch(13, "Add --json to todo list", [pullRequest(14, "merged")]),
+  ]);
+  using _server = serveInitiatives([cleanup]);
+  const { app, panel } = await openOverview();
+  await using _app = app;
+  await expect
+    .element(panel)
+    .toMatchTextContent(
+      /Ready for review\s*\(?1\)?.*Fix due-date time zones.*PR #7.*Idle\s*\(?2\)?.*Sort the help text.*Drop the old parser.*Resolved\s*\(?2\)?.*Add --json to todo list.*Rename the config file/s,
+    );
+
+  await panel.getByRole("button", { name: `Reopen: ${merged.title}` }).click();
+  await expect
+    .element(panel)
+    .toMatchTextContent(
+      /Idle\s*\(?3\)?.*Drop the old parser.*Rename the config file.*Resolved\s*\(?1\)?.*Add --json to todo list/s,
+    );
+  expect(
+    dispatchedCommands()
+      .filter(({ type }) => type === "thread.unsettle")
+      .map((command) => "threadId" in command && command.threadId),
+  ).toEqual([merged.id]);
+});
+
 it("a worker waits on the user while its own worker needs an approval or an answer", async () => {
   const dates = worker("dates", "Fix due-date time zones", {});
   // It was woken for its worker's question and left it to the user.
