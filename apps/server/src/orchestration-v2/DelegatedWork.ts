@@ -3,7 +3,10 @@ import {
   isOrchestrationV2WorkActive,
   type OrchestrationV2Subagent,
 } from "@t3tools/contracts/orchestrationV2";
-import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import {
+  backgroundWorkHoldsCompletion,
+  isPullRequestWatchTask,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Effect from "effect/Effect";
 
 import type { ProjectionStoreV2Shape } from "./ProjectionStore.ts";
@@ -65,7 +68,10 @@ export const hasActiveDelegatedWork = Effect.fn("DelegatedWork.hasActiveDelegate
       });
       if (
         runs.some((run) => run.status !== "queued" || run.queueHeld !== true) ||
-        backgroundWorkHoldsCompletion(shell.pendingBackgroundTasks ?? [])
+        // A delegated thread's watch only waits on the host and is ended without waking it.
+        backgroundWorkHoldsCompletion(
+          (shell.pendingBackgroundTasks ?? []).filter((task) => !isPullRequestWatchTask(task)),
+        )
       ) {
         return true;
       }
