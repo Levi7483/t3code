@@ -39,6 +39,7 @@ import {
 import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
 import { useProject } from "../state/entities";
 import {
+  branchPullRequestFallback,
   isThreadPullRequestDismissed,
   openFirstPullRequestListLines,
   type PullRequestListLine,
@@ -67,6 +68,7 @@ import { preloadThreadTerminalDrawer } from "./PersistentThreadTerminals";
 import { useEnvironmentQuery } from "../state/query";
 import {
   linkedPullRequestDetailAtom,
+  linkedPullRequestReference,
   useLinkedThreadPullRequestSummary,
   useSharedPullRequestSummary,
   useSharedThreadPullRequestBadge,
@@ -132,8 +134,9 @@ export function useLinkedThreadPullRequestWithSupport(
 ): LinkedThreadPullRequestStatus | null {
   const current = supportsLinks ? resolveThreadCurrentPullRequestLink(pullRequests ?? []) : null;
   const currentStatus = useLinkedPullRequestStatus(environmentId, projectId ?? null, current);
-  const fallback =
-    current === null ? ((!supportsLinks ? linkedPullRequest : null) ?? branchPullRequest) : null;
+  const fallback = supportsLinks
+    ? branchPullRequestFallback({ pullRequests, branchPullRequest })
+    : (linkedPullRequest ?? branchPullRequest);
   // Preserve reference identity so sidebar renders do not touch the summary cache.
   const reference = fallback == null ? null : linkedPullRequestReference(fallback);
   // Mounted for its answers, which land in the shared summary read below.
@@ -231,11 +234,6 @@ export function useThreadDisplayedPullRequest(
     number: currentLink?.number ?? pr?.number,
     url: currentLink?.url ?? pr?.url,
   };
-}
-
-function linkedPullRequestReference(fallback: ThreadLinkedPullRequest) {
-  const host = sourceControlClients.parseChangeRequestUrl(fallback.url)?.link.host;
-  return { ...fallback, ...(host === undefined ? {} : { host }) };
 }
 
 function changeRequestTerminologyForUrl(url: string | undefined) {

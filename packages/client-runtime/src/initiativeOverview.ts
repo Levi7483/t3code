@@ -3,11 +3,13 @@ import {
   isProviderNativeSubagentThread,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
-import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
+import type { PullRequestState } from "@t3tools/contracts/pullRequest";
+import type { ThreadLinkedPullRequest } from "@t3tools/contracts/threadPullRequest";
 
 import { type PendingSubagentRequest, presentThreadShell } from "./state/models.ts";
 import { resolveThreadActivityTimestamp } from "./state/threadSort.ts";
 import { resolveThreadListStatus } from "./state/threadStatus.ts";
+import { branchPullRequestFallback, visibleThreadPullRequests } from "./threadPullRequests.ts";
 
 export type InitiativeGroup = "waiting" | "ready" | "working" | "idle" | "resolved";
 
@@ -53,11 +55,20 @@ export function initiativeWorkers(
   );
 }
 
+/**
+ * Reads the state of a pull request known only from a worker's branch, null while it is unknown.
+ * Asked only for a worker whose group depends on it.
+ */
+type ReadBranchPullRequestState = (pullRequest: ThreadLinkedPullRequest) => PullRequestState | null;
+
+const UNKNOWN_STATE: ReadBranchPullRequestState = () => null;
+
 /** The one group a worker is in: the first that fits, in the order checked here. */
 export function initiativeWorkerPlacement(
   shell: OrchestrationV2ThreadShell,
   /** What a thread below the worker waits on you for. */
   pendingSubagentRequest: PendingSubagentRequest | null = null,
+  branchPullRequestState = UNKNOWN_STATE,
 ): {
   readonly group: InitiativeGroup;
   readonly reason: InitiativeWorkerReason;
@@ -79,14 +90,20 @@ export function initiativeWorkerPlacement(
     case "waiting":
       return { group: "working", reason: null };
   }
-  const pullRequests = visibleThreadPullRequests(thread.pullRequests);
+  if (shell.settledOverride === "settled") return { group: "resolved", reason: null };
+  const branch = branchPullRequestFallback(thread);
+  const pullRequests =
+    branch === null
+      ? visibleThreadPullRequests(thread.pullRequests).map(({ number, snapshot }) => ({
+          number,
+          state: snapshot?.state ?? null,
+        }))
+      : [{ number: branch.number, state: branchPullRequestState(branch) }];
   const allMerged =
-    pullRequests.length > 0 && pullRequests.every(({ snapshot }) => snapshot?.state === "merged");
-  if (shell.settledOverride === "settled" || (shell.settledOverride !== "active" && allMerged)) {
-    return { group: "resolved", reason: null };
-  }
-  // A pull request linked a moment ago has no state yet; it is almost always open.
-  const open = pullRequests.find(({ snapshot }) => snapshot === null || snapshot.state === "open");
+    pullRequests.length > 0 && pullRequests.every(({ state }) => state === "merged");
+  if (shell.settledOverride !== "active" && allMerged) return { group: "resolved", reason: null };
+  // One found a moment ago, or that could not be read, has no state; it is almost always open.
+  const open = pullRequests.find(({ state }) => state === null || state === "open");
   return open === undefined
     ? { group: "idle", reason: null }
     : { group: "ready", reason: { pullRequest: open.number } };
@@ -96,6 +113,7 @@ export function initiativeWorkerPlacement(
 export function groupInitiativeWorkers(
   shells: ReadonlyArray<OrchestrationV2ThreadShell>,
   pendingSubagentRequests: ReadonlyMap<ThreadId, PendingSubagentRequest> = new Map(),
+  branchPullRequestState = UNKNOWN_STATE,
 ): ReadonlyArray<{
   readonly group: InitiativeGroup;
   readonly workers: ReadonlyArray<InitiativeWorkerRow>;
@@ -104,7 +122,11 @@ export function groupInitiativeWorkers(
     const thread = presentThreadShell(ANY_ENVIRONMENT, shell);
     const activityAt = resolveThreadActivityTimestamp(thread) ?? thread.updatedAt;
     return {
-      ...initiativeWorkerPlacement(shell, pendingSubagentRequests.get(shell.id)),
+      ...initiativeWorkerPlacement(
+        shell,
+        pendingSubagentRequests.get(shell.id),
+        branchPullRequestState,
+      ),
       shell,
       activityAt,
     };

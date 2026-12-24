@@ -6,6 +6,7 @@ import {
   type InitiativeGroup,
   type InitiativeWorkerReason,
 } from "@t3tools/client-runtime/initiative-overview";
+import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import {
   type AtomCommandResult,
   atomCommandFailureMessage,
@@ -23,6 +24,7 @@ import {
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
 import { useNavigate } from "@tanstack/react-router";
+import * as Atom from "effect/reactivity/Atom";
 import { getMessages, msg, type Msg, T, useGT, useLocale, useMessages } from "gt-react";
 import {
   ArchiveIcon,
@@ -37,8 +39,8 @@ import { useState, type ReactNode } from "react";
 
 import { useThreadActions } from "~/hooks/useThreadActions";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
-import { useDescendantSubagentShells } from "~/state/entities";
 import { useInitiative } from "~/state/initiatives";
+import { branchPullRequestStateAtom } from "~/state/pullRequests";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
 import { useEnvironmentScope } from "~/state/session";
@@ -230,6 +232,18 @@ function InitiativeOverview({
   );
 }
 
+const workerGroupsAtom = Atom.family((key: string) => {
+  const threadRef = parseThreadKey(key);
+  const { environmentId, threadId } = threadRef;
+  return Atom.make((get) =>
+    groupInitiativeWorkers(
+      initiativeWorkers(threadId, get(environmentThreadShells.descendantSubagentsAtom(threadRef))),
+      get(environmentThreadShells.pendingSubagentRequestsAtom(environmentId)),
+      (pullRequest) => get(branchPullRequestStateAtom(environmentId, pullRequest)),
+    ),
+  );
+});
+
 function WorkersTab({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
   const m = useMessages();
   const { environmentId, threadId } = threadRef;
@@ -237,12 +251,9 @@ function WorkersTab({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
   const familyRead = threadFamilyRead(
     useAtomValue(threadFamilies.familyAtom(environmentId, threadId)),
   );
-  const workers = initiativeWorkers(threadId, useDescendantSubagentShells(threadRef));
-  const pendingRequests = useAtomValue(
-    environmentThreadShells.pendingSubagentRequestsAtom(environmentId),
-  );
+  const groups = useAtomValue(workerGroupsAtom(threadKey(threadRef)));
 
-  if (workers.length === 0) {
+  if (groups.length === 0) {
     return (
       <PanelMessage>
         {familyRead === "pending" ? (
@@ -266,7 +277,7 @@ function WorkersTab({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
   }
   return (
     <div className="scrollbar-gutter-both min-h-0 flex-1 space-y-4 overflow-y-auto p-3">
-      {groupInitiativeWorkers(workers, pendingRequests).map(({ group, workers: rows }) => (
+      {groups.map(({ group, workers: rows }) => (
         <section key={group} className="space-y-1">
           <h3 className="px-2 text-xs font-medium text-muted-foreground">
             {m(GROUP_LABELS[group])} ({rows.length})
