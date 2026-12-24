@@ -1779,6 +1779,17 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:home-widgets:live",
       tag: WS_METHODS.homeWidgetsSubscribe,
     }),
+    // Agents change both often, so neither stays subscribed once nothing shows it.
+    initiativesLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:initiatives:live",
+      tag: WS_METHODS.initiativesSubscribe,
+      idleTtlMs: 0,
+    }),
+    initiativeDetailsLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:initiatives:details",
+      tag: WS_METHODS.initiativesSubscribeDetails,
+      idleTtlMs: 0,
+    }),
     // A cold transcript scan is measured in seconds, so persist settled daily summaries
     // locally and keep results warm across window switches and revisits. Automatic reads
     // allow the server to reuse a recent superset scan; explicit Refresh forces a fresh scan.
@@ -2146,6 +2157,27 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.homeWidgetsDelete,
       scheduler: configScheduler,
       concurrency: configConcurrency,
+    }),
+    // Off the config lane: archiving waits for running workers to stop.
+    createInitiative: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiatives:create",
+      tag: WS_METHODS.initiativesCreate,
+    }),
+    setInitiativeInstructions: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiatives:set-instructions",
+      tag: WS_METHODS.initiativesSetInstructions,
+    }),
+    saveInitiativeMemory: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiatives:save-memory",
+      tag: WS_METHODS.initiativesSaveMemory,
+    }),
+    changeInitiativeStatus: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiatives:change-status",
+      tag: WS_METHODS.initiativesChangeStatus,
+    }),
+    deleteInitiative: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiatives:delete",
+      tag: WS_METHODS.initiativesDelete,
     }),
     deleteScheduledTask: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:scheduled-task:delete",

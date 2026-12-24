@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { mSource, msg, T, useGT, useMessages } from "gt-react";
 import { contextMenuSourceOf } from "../contextMenuSource";
 import {
+  preloadInitiativePanel,
   preloadPullRequestDetailPanel,
   preloadRightPanelSurface,
   preloadThreadPullRequestsPanel,
@@ -51,6 +52,7 @@ import {
   Globe2,
   MessagesSquare,
   Plus,
+  TargetIcon,
   TerminalSquare,
   Volume2Icon,
   VolumeOffIcon,
@@ -181,6 +183,8 @@ export interface RightPanelTabsProps {
   onAddDevice: () => void;
   /** Absent where subagents are not offered (e.g. non-thread pages). */
   onAddSubagents?: (() => void) | undefined;
+  /** Absent unless the thread coordinates an initiative. */
+  onAddInitiative?: (() => void) | undefined;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
   browserAvailable: boolean;
@@ -376,6 +380,8 @@ function RightPanelEmptyState(props: {
   onAddDevice: () => void;
   /** Absent where subagents are not offered. */
   onAddSubagents?: (() => void) | undefined;
+  /** Absent unless the thread coordinates an initiative. */
+  onAddInitiative?: (() => void) | undefined;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
   browserAvailable: boolean;
@@ -463,6 +469,20 @@ function RightPanelEmptyState(props: {
             available: props.subagentsAvailable,
             disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.subagents),
             onClick: props.onAddSubagents,
+          },
+        ]
+      : []),
+    ...(props.onAddInitiative
+      ? [
+          {
+            label: msg("Initiative overview"),
+            description: msg("See this initiative's workers, memory and instructions."),
+            icon: TargetIcon,
+            shortcut: "I",
+            available: true,
+            disabledReason: "",
+            onPreload: preloadInitiativePanel,
+            onClick: props.onAddInitiative,
           },
         ]
       : []),
@@ -680,6 +700,8 @@ function surfaceTitle(
       return resolve(msg("Linked items"));
     case "subagents":
       return resolve(msg("Subagents"));
+    case "initiative":
+      return resolve(msg({ context: "an initiative's panel tab" })`Overview`);
     case "issue":
       // A git host numbers its issues; a tracker with keys of its own, such as Linear, names them.
       return /^\d+$/.test(surface.key) ? `#${surface.key}` : surface.key;
@@ -797,6 +819,8 @@ function SurfaceIcon({
           ) : null}
         </>
       );
+    case "initiative":
+      return <TargetIcon className="size-3 shrink-0" />;
     case "issue":
       return <IssueSurfaceIcon surface={surface} environmentId={environmentId} />;
     case "thread":
@@ -1438,6 +1462,19 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
           },
         ]
       : []),
+    ...(props.onAddInitiative
+      ? [
+          {
+            label: msg("Initiative overview"),
+            icon: TargetIcon,
+            shortcut: "I",
+            available: true,
+            disabledReason: "",
+            onPreload: preloadInitiativePanel,
+            onClick: props.onAddInitiative,
+          },
+        ]
+      : []),
     ...(props.onAddSideChat
       ? [
           {
@@ -1983,7 +2020,11 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
         ) : null}
       </div>
       {/* Positioned for the document panels kept behind the selected tab. */}
-      <div className="relative flex min-h-0 flex-1 flex-col" data-right-panel-surface-content>
+      <div
+        className="relative flex min-h-0 flex-1 flex-col"
+        data-right-panel-surface-content
+        data-testid="right-panel-surface-content"
+      >
         {props.activeSurfaceId === null ? (
           <RightPanelEmptyState
             open={props.open ?? true}
@@ -1997,6 +2038,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             onAddPullRequests={props.onAddPullRequests}
             onAddDevice={props.onAddDevice}
             onAddSubagents={props.onAddSubagents}
+            onAddInitiative={props.onAddInitiative}
             onAddSideChat={props.onAddSideChat}
             browserAvailable={props.browserAvailable}
             terminalAvailable={props.terminalAvailable}

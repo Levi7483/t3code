@@ -21,6 +21,11 @@ export const ThreadPullRequestsPanel = lazyPanel(async () => ({
 }));
 export const preloadThreadPullRequestsPanel = ThreadPullRequestsPanel.preload;
 
+export const InitiativePanel = lazyPanel(async () => ({
+  default: (await import("../initiatives/InitiativePanel")).InitiativePanel,
+}));
+export const preloadInitiativePanel = InitiativePanel.preload;
+
 export function preloadRightPanelSurface(kind: RightPanelSurface["kind"]): void {
   switch (kind) {
     case "pull-request":
@@ -31,6 +36,9 @@ export function preloadRightPanelSurface(kind: RightPanelSurface["kind"]): void 
       return;
     case "pull-requests":
       preloadThreadPullRequestsPanel();
+      return;
+    case "initiative":
+      preloadInitiativePanel();
       return;
     default:
       return;

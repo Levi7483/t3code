@@ -84,6 +84,7 @@ import {
   PinOffIcon,
   PlugIcon,
   SquarePenIcon,
+  TargetIcon,
   TextSearchIcon,
   UserPlusIcon,
   WorkflowIcon,
@@ -140,6 +141,7 @@ import { useAtomCommand } from "../state/use-atom-command";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 import { useScratchProject } from "../hooks/useScratchProject";
+import { useInitiative, useInitiativesSupported } from "../state/initiatives";
 import { useWorkflowEnvironmentIds } from "./workflows/useWorkflowEnvironmentIds";
 import { useStartTriage } from "../hooks/useStartTriage";
 import { pickTriageEnvironment } from "@t3tools/client-runtime/state/triage-target";
@@ -614,6 +616,10 @@ function OpenCommandPaletteDialog(props: {
       )
     : undefined;
   const workflowsReachable = useWorkflowEnvironmentIds().length > 0;
+  const initiativesSupported = useInitiativesSupported();
+  const activeInitiative = useInitiative(
+    activeThread ? scopeThreadRef(activeThread.environmentId, activeThread.id) : null,
+  );
   const serverConfigs = useServerConfigs();
   const activeThreadServerConfig = serverConfigs.get(
     activeThread?.environmentId ?? ("" as EnvironmentId),
@@ -2114,6 +2120,33 @@ function OpenCommandPaletteDialog(props: {
       );
     },
   });
+
+  if (initiativesSupported) {
+    actionItems.push({
+      kind: "action",
+      value: "action:initiatives",
+      searchTerms: ["initiatives", "initiative", "coordinator", "workers"],
+      title: gt`Initiatives`,
+      icon: <TargetIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await navigate({ to: "/initiatives" });
+      },
+    });
+  }
+
+  if (activeInitiative && activeThread) {
+    const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
+    actionItems.push({
+      kind: "action",
+      value: "action:open-initiative-overview",
+      searchTerms: ["initiative overview", "workers", "memory", "instructions", "panel"],
+      title: gt`Open initiative overview`,
+      icon: <TargetIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        useRightPanelStore.getState().open(threadRef, "initiative");
+      },
+    });
+  }
 
   if (workflowsReachable) {
     actionItems.push({

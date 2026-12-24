@@ -966,7 +966,7 @@ function taskActionsId(environmentId: EnvironmentId, taskId: ScheduledTaskId) {
   return `scheduled-task-actions-${environmentId}:${taskId}`;
 }
 
-function ScheduledTaskRow({
+export function ScheduledTaskRow({
   environmentId,
   task,
   timeZone,
@@ -1481,7 +1481,7 @@ function WebhookDeliveryMode({ environmentId }: { readonly environmentId: Enviro
   );
 }
 
-function ScheduledTaskEditorDialog({
+export function ScheduledTaskEditorDialog({
   finalFocus,
   initialEnvironmentId,
   task,
@@ -1742,8 +1742,8 @@ function ScheduledTaskEditorForm({
       ? taskToDraft(task)
       : {
           ...EMPTY_DRAFT,
-          ...template,
           projectId: defaultScheduledTaskProjectId(scopedProjects, scope),
+          ...template,
         },
   );
   // Pinned first. The chosen project stays listed after it is archived.
