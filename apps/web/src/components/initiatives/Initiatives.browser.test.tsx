@@ -409,8 +409,19 @@ it("the overview groups this initiative's workers, opens them and marks them res
   await vi.waitFor(() => expect(app.router.state.location.pathname).toBe(threadPath(dates.id)));
 });
 
-it("a pull request known only from a worker's branch counts like a linked one", async () => {
-  const states = { 7: "open", 8: "merged", 9: "closed", 11: "open", 13: "open" } as const;
+it("a pull request found from a worker's branch counts beside its linked ones", async () => {
+  const states = {
+    7: "open",
+    8: "merged",
+    9: "closed",
+    11: "open",
+    13: "open",
+    15: "merged",
+    16: "closed",
+    17: "merged",
+    19: "open",
+    20: "open",
+  } as const;
   using _summaries = answerRpc(
     WS_METHODS.pullRequestsSummary,
     ({ number }: { readonly number: keyof typeof states }) =>
@@ -437,7 +448,13 @@ it("a pull request known only from a worker's branch counts like a linked one", 
       `branch-${number}`,
       title,
       {
-        branchPullRequest: { projectId: TODO_CLI, repository, number, url },
+        // The same pull request can be spelled differently on its link.
+        branchPullRequest: {
+          projectId: TODO_CLI,
+          repository,
+          number,
+          url: url.replace("acme", "Acme"),
+        },
         // The highest number is listed first in its group.
         latestUserMessageAt: DateTime.add(DateTime.makeUnsafe(AT), { minutes: number }),
       },
@@ -452,6 +469,12 @@ it("a pull request known only from a worker's branch counts like a linked one", 
     onBranch(9, "Drop the old parser"),
     onBranch(11, "Sort the help text", [{ ...pullRequest(11, "open"), source: "stack-dismissed" }]),
     onBranch(13, "Add --json to todo list", [pullRequest(14, "merged")]),
+    onBranch(15, "Cover store.js with tests", [pullRequest(14, "merged")]),
+    onBranch(16, "Color the output", [pullRequest(14, "merged")]),
+    onBranch(17, "Speed up startup", [pullRequest(18, "open")]),
+    onBranch(19, "Validate the input", [pullRequest(21, "open")]),
+    // Its link has the state, so what a lookup says about it does not count.
+    onBranch(20, "Write the release notes", [pullRequest(20, "merged")]),
   ]);
   using _server = serveInitiatives([cleanup]);
   const { app, panel } = await openOverview();
@@ -459,14 +482,14 @@ it("a pull request known only from a worker's branch counts like a linked one", 
   await expect
     .element(panel)
     .toMatchTextContent(
-      /Ready for review\s*\(?1\)?.*Fix due-date time zones.*PR #7.*Idle\s*\(?2\)?.*Sort the help text.*Drop the old parser.*Resolved\s*\(?2\)?.*Add --json to todo list.*Rename the config file/s,
+      /Ready for review\s*\(?4\)?.*Validate the input.*PR #21.*Speed up startup.*PR #18.*Add --json to todo list.*PR #13.*Fix due-date time zones.*PR #7.*Idle\s*\(?3\)?.*Color the output.*Sort the help text.*Drop the old parser.*Resolved\s*\(?3\)?.*Write the release notes.*Cover store\.js with tests.*Rename the config file/s,
     );
 
   await panel.getByRole("button", { name: `Reopen: ${merged.title}` }).click();
   await expect
     .element(panel)
     .toMatchTextContent(
-      /Idle\s*\(?3\)?.*Drop the old parser.*Rename the config file.*Resolved\s*\(?1\)?.*Add --json to todo list/s,
+      /Idle\s*\(?4\)?.*Drop the old parser.*Rename the config file.*Resolved\s*\(?2\)?.*Write the release notes.*Cover store\.js with tests/s,
     );
   expect(
     dispatchedCommands()
