@@ -357,22 +357,6 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
       }),
   );
 
-  it.effect("the initiative memory tools are offered only inside an initiative", () =>
-    Effect.gen(function* () {
-      const mcp = yield* McpServer.McpServer;
-      const offered = mcp.tools
-        .filter(({ tool }) => tool.name.startsWith("initiative_"))
-        .map(({ tool, annotations }) => [
-          tool.name,
-          Context.getOrUndefined(annotations, McpSchema.EnabledWhen),
-        ]);
-      expect(offered).toEqual([
-        ["initiative_memory_read", McpInvocationContext.onlyInInitiative],
-        ["initiative_memory_write", McpInvocationContext.onlyInInitiative],
-      ]);
-    }),
-  );
-
   // CI rejects a PR that raises any value above main's agentContextBudget.json, so growth
   // needs the agent-context-increase label. Lower the values when the text shrinks.
   it.effect("agent context matches the committed budget", () =>

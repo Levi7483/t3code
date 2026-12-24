@@ -895,6 +895,14 @@ it.effect("two initiatives in one project never see each other, nor does an ordi
         const before = yield* releaseView;
 
         const agentOf = yield* serveMemoryTools;
+        const stranger = yield* agentOf(outsider);
+        const memoryTools = ["initiative_memory_read", "initiative_memory_write"];
+        expect({
+          coordinator: yield* (yield* agentOf(release.coordinator)).tools,
+          worker: yield* (yield* agentOf(release.worker)).tools,
+          ordinary: yield* stranger.tools,
+        }).toEqual({ coordinator: memoryTools, worker: memoryTools, ordinary: [] });
+
         yield* (yield* agentOf(cleanup.worker)).write({ text: "Only for Cleanup" });
         expect((yield* t3.details(cleanup.id)).memory.trimEnd()).toBe("Only for Cleanup");
         expect(yield* releaseView).toEqual(before);
@@ -909,13 +917,7 @@ it.effect("two initiatives in one project never see each other, nor does an ordi
           "No notes yet.",
         ]);
 
-        expect(yield* (yield* agentOf(release.worker)).tools).toEqual([
-          "initiative_memory_read",
-          "initiative_memory_write",
-        ]);
-        const stranger = yield* agentOf(outsider);
         expect(outsider.turn.runtimePolicy.initiative).toBeUndefined();
-        expect(yield* stranger.tools).toEqual([]);
         expect((yield* stranger.read()).error?.message).toBe(
           "Tool 'initiative_memory_read' not found",
         );
