@@ -103,7 +103,11 @@ export class LinearRequestRefusedError extends Schema.TaggedError<LinearRequestR
 
 export class LinearUnexpectedAnswerError extends Schema.TaggedError<LinearUnexpectedAnswerError>()(
   "LinearUnexpectedAnswerError",
-  answerFields,
+  {
+    ...answerFields,
+    /** Epoch milliseconds; set only when the answer also reported a rate limit. */
+    retryAt: Schema.optional(Schema.Int),
+  },
 ) {
   override get message(): string {
     return "Linear sent an answer T3 could not read.";

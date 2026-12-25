@@ -40,6 +40,9 @@ const CapturedResponse = Context.Reference<{
   defaultValue: () => ({}),
 });
 
+/** The HTTP status of the answer, for use inside `send`'s `run` once an operation has answered. */
+export const answerStatus = Effect.map(CapturedResponse, ({ response }) => response?.status);
+
 const wholeNumber = (value: string | undefined) => {
   const parsed = /^-?\d+$/.test(value?.trim() ?? "") ? Number(value) : Number.NaN;
   return Number.isSafeInteger(parsed) ? parsed : undefined;
@@ -95,13 +98,17 @@ const classify = (input: {
   const codes = errors.flatMap((error) => {
     const code = error.extensions?.["code"];
     // Linear's codes are upper-case constants; anything else could be the key or someone's text.
-    return typeof code === "string" && /^(?=.*[A-Z])[A-Z0-9_]{1,64}$/.test(code) ? [code] : [];
+    return typeof code === "string" && /^(?=.*[A-Z])[A-Z0-9_]+$/.test(code) ? [code] : [];
   });
+  /** Names the first of the `deciding` codes Linear sent, else the first code it sent. */
   const answer = (...deciding: ReadonlyArray<string>) => ({
     operation,
     status,
-    code: codes.find((code) => deciding.includes(code)) ?? codes[0],
+    code: deciding.find((code) => codes.includes(code)) ?? codes[0],
   });
+
+  const rateLimited = status === 429 || codes.includes("RATELIMITED");
+  const retryAt = rateLimited ? retryAtFrom(headers ?? {}, input.now) : undefined;
 
   // Data beside an error means the write may have been applied.
   if (
@@ -109,13 +116,13 @@ const classify = (input: {
     typeof refusal?.data === "object" &&
     Object.values(refusal.data ?? {}).some((value) => value !== null)
   ) {
-    return new LinearProjectErrors.LinearUnexpectedAnswerError(answer());
-  }
-  if (status === 429 || codes.includes("RATELIMITED")) {
-    return new LinearProjectErrors.LinearRateLimitedError({
-      ...answer("RATELIMITED"),
-      retryAt: retryAtFrom(headers ?? {}, input.now),
+    return new LinearProjectErrors.LinearUnexpectedAnswerError({
+      ...answer("RATELIMITED", "AUTHENTICATION_ERROR", "FORBIDDEN"),
+      retryAt,
     });
+  }
+  if (rateLimited) {
+    return new LinearProjectErrors.LinearRateLimitedError({ ...answer("RATELIMITED"), retryAt });
   }
   if (status === 401 || codes.includes("AUTHENTICATION_ERROR")) {
     return new LinearProjectErrors.LinearKeyRejectedError(answer("AUTHENTICATION_ERROR"));

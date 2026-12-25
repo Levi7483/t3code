@@ -935,6 +935,11 @@ describe("LinearProjectReader", () => {
           () => refusal("Bad", "_NO_ACCESS"),
           { ...REFUSED, status: 200, code: "_NO_ACCESS" },
         ],
+        [
+          "a code of 65 characters",
+          () => refusal("Bad", `LONG_${"X".repeat(60)}`),
+          { ...REFUSED, status: 200, code: `LONG_${"X".repeat(60)}` },
+        ],
         ["a code of digits", () => refusal("Bad", "1234"), { ...REFUSED, status: 200 }],
         ["a code of underscores", () => refusal("Bad", "___"), { ...REFUSED, status: 200 }],
         ["no code", () => refusal("Bad"), { ...REFUSED, status: 200 }],
@@ -1187,6 +1192,19 @@ describe("LinearProjectWriter", () => {
         // Another post on the same target proves nothing about this one.
         [(kind) => data(kind.found("target", OTHER_POST)), { ...UNEXPECTED, status: 200 }],
       ];
+      // Data beside errors, all sent with Retry-After: 60; only a rate limit makes that a retry time.
+      const retryAt = NOW + 60_000;
+      const mixedAnswers: ReadonlyArray<
+        readonly [codes: ReadonlyArray<string>, status: number, answered: Record<string, unknown>]
+      > = [
+        [["_UNRELATED", "INPUT_ERROR"], 200, { code: "_UNRELATED" }],
+        [["_UNRELATED", "RATELIMITED"], 200, { code: "RATELIMITED", retryAt }],
+        [["_UNRELATED", "AUTHENTICATION_ERROR"], 200, { code: "AUTHENTICATION_ERROR" }],
+        [["_UNRELATED", "FORBIDDEN"], 200, { code: "FORBIDDEN" }],
+        [["FORBIDDEN", "AUTHENTICATION_ERROR"], 200, { code: "AUTHENTICATION_ERROR" }],
+        [["AUTHENTICATION_ERROR", "RATELIMITED"], 200, { code: "RATELIMITED", retryAt }],
+        [[], 429, { retryAt }],
+      ];
       const inDoubt = [POST_NOT_FOUND, OUTCOME_UNKNOWN];
       const refused = [undefined, OUTCOME_UNKNOWN];
       const denied = [undefined, undefined];
@@ -1209,16 +1227,23 @@ describe("LinearProjectWriter", () => {
             inDoubt,
           ],
           ["no data", () => data(null), { ...UNEXPECTED, status: 200 }, inDoubt],
-          ...["INPUT_ERROR", "RATELIMITED", "AUTHENTICATION_ERROR"].map(
-            (code) =>
+          ...mixedAnswers.map(
+            ([codes, status, answered]) =>
               [
-                `data beside ${code}`,
+                `data beside ${status} ${codes.join(", ")}`,
                 () =>
-                  json({
-                    data: kind.created(true, "target"),
-                    errors: [{ message: "Notify failed", extensions: { code } }],
-                  }),
-                { ...UNEXPECTED, status: 200, code },
+                  json(
+                    {
+                      data: kind.created(true, "target"),
+                      errors: [
+                        { message: "Notify failed" },
+                        ...codes.map((code) => ({ message: "No", extensions: { code } })),
+                      ],
+                    },
+                    status,
+                    { "retry-after": "60" },
+                  ),
+                { ...UNEXPECTED, status, ...answered },
                 inDoubt,
               ] as const,
           ),
@@ -1320,7 +1345,7 @@ describe("LinearProjectWriter", () => {
       const results = yield* Effect.forEach(POSTS, (kind) =>
         Effect.forEach(
           [
-            () => data(kind.created(true, "elsewhere")),
+            () => json({ data: kind.created(true, "elsewhere") }, 201),
             () => json({}, 429),
             () => refusal("No", "AUTHENTICATION_ERROR"),
           ],
@@ -1336,7 +1361,7 @@ describe("LinearProjectWriter", () => {
       );
       expect(results).toEqual(
         POSTS.map(({ operation, mutation }) => [
-          [{ ...ID_IN_USE, operation }, [mutation]],
+          [{ ...ID_IN_USE, operation, status: 201 }, [mutation]],
           [{ ...RATE_LIMITED, operation, status: 429 }, [mutation]],
           [{ ...KEY_REJECTED, operation, status: 200, code: "AUTHENTICATION_ERROR" }, [mutation]],
         ]),
@@ -1350,6 +1375,7 @@ describe("LinearProjectWriter", () => {
       expect(yield* outcome(COMMENT.post(detached.writer))).toEqual({
         ...ID_IN_USE,
         operation: "postComment",
+        status: 200,
       });
 
       const unconnected = yield* fakeLinear({}, storedKey(null));

@@ -83,7 +83,7 @@ const make = Effect.gen(function* () {
     const onTarget = (
       { id, url, on }: Posted,
       alreadyPosted: boolean,
-      failed?: { readonly status?: number | undefined; readonly code?: string | undefined },
+      answer: { readonly status?: number | undefined; readonly code?: string | undefined },
     ) =>
       on?.id.toLowerCase() === target.id.toLowerCase()
         ? Effect.succeed({ id, url, alreadyPosted })
@@ -91,16 +91,23 @@ const make = Effect.gen(function* () {
             new LinearProjectErrors.LinearPostIdInUseError({
               operation,
               postId,
-              status: failed?.status,
-              code: failed?.code,
+              status: answer.status,
+              code: answer.code,
             }),
           );
 
     const send = yield* requests.open(operation);
     const created = yield* Effect.result(
-      send("write", input.create, ({ success }) => (success ? undefined : "refused")),
+      send(
+        "write",
+        (linear) => Effect.zip(input.create(linear), linearProjectRequests.answerStatus),
+        ([{ success }]) => (success ? undefined : "refused"),
+      ),
     );
-    if (Result.isSuccess(created)) return yield* onTarget(created.success.posted, false);
+    if (Result.isSuccess(created)) {
+      const [{ posted }, status] = created.success;
+      return yield* onTarget(posted, false, { status });
+    }
 
     const first = created.failure;
     if (
