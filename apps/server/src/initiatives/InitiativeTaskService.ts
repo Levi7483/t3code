@@ -241,18 +241,26 @@ const make = Effect.gen(function* () {
         t.payload_json AS "payload",
         -- The first stop since the presented run. A stop is recorded on the thread's latest run,
         -- which can be a queued message cancelled before it started, and that is not presented.
+        -- It says nothing about a presented turn that was itself cut short, so it counts only when
+        -- that turn completed. A stop on the presented run knew that, and its checkpoint may have
+        -- marked the run interrupted since.
         (
           SELECT json_extract(stop_request.payload_json, '$.afterTurn')
-          FROM orchestration_v2_projection_runs run
+          FROM orchestration_v2_projection_runs presented
+          CROSS JOIN orchestration_v2_projection_runs run
           CROSS JOIN orchestration_v2_projection_turn_items stop_request
             INDEXED BY orchestration_v2_projection_turn_items_stop_request_idx
-          WHERE run.thread_id = t.thread_id
-            AND run.ordinal >= (
-              SELECT presented.ordinal FROM orchestration_v2_projection_runs presented
-              WHERE presented.run_id = ${presentedShellRunId(sql.literal("t.thread_id"))}
-            )
+          WHERE presented.run_id = ${presentedShellRunId(sql.literal("t.thread_id"))}
+            AND run.thread_id = t.thread_id AND run.ordinal >= presented.ordinal
             AND stop_request.thread_id = run.thread_id AND stop_request.run_id = run.run_id
             AND stop_request.type = 'run_interrupt_request' AND stop_request.status <> 'cancelled'
+            AND (
+              presented.status = 'completed'
+              OR (
+                run.run_id = presented.run_id
+                AND json_extract(presented.payload_json, '$.startedAt') IS NOT NULL
+              )
+            )
           ORDER BY run.ordinal
           LIMIT 1
         ) AS "stoppedAfterTurn"
