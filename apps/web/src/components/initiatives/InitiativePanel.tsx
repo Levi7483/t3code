@@ -1,6 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
+  describeInitiativeFailure,
+  type InitiativeAction,
+} from "@t3tools/client-runtime/initiative-failure";
+import {
   groupInitiativeWorkers,
   initiativeWorkers,
   type InitiativeGroup,
@@ -15,6 +19,7 @@ import {
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
 import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   INITIATIVE_INSTRUCTIONS_MAX_CHARS,
@@ -37,6 +42,7 @@ import {
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
+import { APP_VERSION } from "~/branding";
 import { useThreadActions } from "~/hooks/useThreadActions";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useInitiative } from "~/state/initiatives";
@@ -62,6 +68,8 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { InitiativeStatusBadge } from "./InitiativeStatusBadge";
 import { useInitiativeDraft } from "./initiativeDrafts";
+import { InitiativeNotice } from "./InitiativeNotice";
+import { showInitiativeFailure } from "./showInitiativeFailure";
 import { useInitiativeActions } from "./useInitiativeActions";
 
 const TABS = ["threads", "memory", "instructions", "tasks"] as const;
@@ -127,13 +135,13 @@ function InitiativeOverview({
   const m = useMessages();
   const navigate = useNavigate();
   const [tab, setTab] = useState<Tab>("threads");
-  const { busy, disabled, change, confirmAndDelete } = useInitiativeActions(
+  const { busy, disabled, noticeAreaRef, change, confirmAndDelete } = useInitiativeActions(
     threadRef.environmentId,
     initiative,
   );
   const { name, status } = initiative;
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div ref={noticeAreaRef} className="flex min-h-0 flex-1 flex-col">
       <div className="flex shrink-0 flex-col gap-3 border-b border-border/60 p-3">
         <div className="flex min-w-0 items-center gap-2">
           <h2 className="min-w-0 truncate text-sm font-medium" dir={textDirection(name)}>
@@ -205,6 +213,12 @@ function InitiativeOverview({
             </MenuPopup>
           </Menu>
         </div>
+        <InitiativeNotice
+          threadRef={threadRef}
+          busy={busy}
+          disabled={disabled}
+          onRetry={(action) => void change(action)}
+        />
         <ToggleGroup
           aria-label={gt`Initiative section`}
           className="max-w-full flex-wrap"
@@ -414,7 +428,10 @@ function SharedTextTab({
 }
 
 /** Runs one save at a time and shows why one failed. */
-function useSave() {
+function useSave(
+  action: Extract<InitiativeAction, "save-instructions" | "save-memory">,
+  initiativeId: ThreadId,
+) {
   const gt = useGT();
   const [saving, setSaving] = useState(false);
   const save = async (command: () => Promise<AtomCommandResult<unknown, unknown>>) => {
@@ -423,13 +440,17 @@ function useSave() {
     setSaving(false);
     if (result._tag !== "Failure") return true;
     if (!isAtomCommandInterrupted(result)) {
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: gt`Could not save`,
-          description: atomCommandFailureMessage(result, await getMessages()),
-        }),
+      const failure = describeInitiativeFailure(
+        {
+          action,
+          initiativeId,
+          cause: result.cause,
+          appVersion: APP_VERSION,
+          time: new Date().toISOString(),
+        },
+        await getMessages(),
       );
+      showInitiativeFailure(gt`Could not save`, failure);
     }
     return false;
   };
@@ -452,7 +473,7 @@ function MemoryTab({
   const canOperate = useAtomValue(
     serverEnvironment.saveInitiativeMemory.permissionAtom(environmentId),
   );
-  const { saving, save } = useSave();
+  const { saving, save } = useSave("save-memory", threadId);
   const dirty = draft !== undefined && draft.text !== details.memory;
   const changed = dirty && !saving && draft.revision !== details.memoryRevision;
   return (
@@ -531,7 +552,7 @@ function InstructionsTab({
   const canOperate = useAtomValue(
     serverEnvironment.setInitiativeInstructions.permissionAtom(environmentId),
   );
-  const { saving, save } = useSave();
+  const { saving, save } = useSave("save-instructions", threadId);
   const text = draft ?? details.instructions;
   const max = INITIATIVE_INSTRUCTIONS_MAX_CHARS.toLocaleString(locale);
   const tooLong = text.length > INITIATIVE_INSTRUCTIONS_MAX_CHARS;

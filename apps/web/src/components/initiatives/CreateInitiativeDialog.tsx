@@ -4,6 +4,7 @@ import {
   scopeProjectRef,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
+import { describeInitiativeFailure } from "@t3tools/client-runtime/initiative-failure";
 import { scheduledTaskDefaultModel } from "@t3tools/client-runtime/scheduled-task-model";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
 import {
@@ -11,12 +12,14 @@ import {
   isAtomCommandInterrupted,
 } from "@t3tools/client-runtime/state/runtime";
 import { CommandId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectCloneSnapshot } from "@t3tools/contracts/projectClone";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { createModelSelection } from "@t3tools/shared/model";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
+import { APP_VERSION } from "~/branding";
 import { useHandleNewThread } from "~/hooks/useHandleNewThread";
 import { useEnvironmentSettings } from "~/hooks/useSettings";
 import { newThreadId, randomUUID } from "~/lib/utils";
@@ -27,7 +30,9 @@ import { useProjects, waitForThreadShell } from "~/state/entities";
 import { useEnvironmentLabel } from "~/state/environments";
 import { useInitiativeEnvironments } from "~/state/initiatives";
 import { useManagedPolicy } from "~/state/managedPolicy";
+import { useProjectClone } from "~/state/projectClones";
 import { providersIgnoringCheckedAtAtom, serverEnvironment } from "~/state/server";
+import { sourceControlEnvironment } from "~/state/sourceControl";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { textDirection } from "~/textDirection";
 import { buildThreadRouteParams } from "~/threadRoutes";
@@ -48,6 +53,7 @@ import { Input } from "../ui/input";
 import { Label } from "../ui/label";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
+import { CopyDetailsButton } from "./CopyDetailsButton";
 
 const projectKey = (project: EnvironmentProject) =>
   scopedProjectKey(scopeProjectRef(project.environmentId, project.id));
@@ -158,6 +164,76 @@ function ProjectOrigin({ project }: { readonly project: EnvironmentProject }) {
   );
 }
 
+/** Why the project's repo is not there yet, with a way to clone it again. */
+function CloneNotice({
+  project,
+  clone,
+}: {
+  readonly project: EnvironmentProject;
+  readonly clone: ProjectCloneSnapshot;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const { environmentId } = project;
+  const key = projectKey(project);
+  const [retry, setRetry] = useState<{
+    readonly key: string;
+    readonly pending: boolean;
+    readonly error: string | null;
+  } | null>(null);
+  const retryClone = useAtomCommand(sourceControlEnvironment.retryProjectClone, {
+    reportFailure: false,
+  });
+  const canRetry = useAtomValue(
+    sourceControlEnvironment.retryProjectClone.permissionAtom(environmentId),
+  );
+  if (clone.phase === "running") {
+    return (
+      <p className="text-sm text-muted-foreground" role="status">
+        <T>This project's repo is still cloning. You can create the initiative when it finishes.</T>
+      </p>
+    );
+  }
+  // Another project may have been picked since.
+  const shown = retry?.key === key ? retry : null;
+  const runRetry = async () => {
+    setRetry({ key, pending: true, error: null });
+    const result = await retryClone({ environmentId, input: { projectId: project.id } });
+    const error =
+      result._tag === "Success"
+        ? result.value.applied
+          ? null
+          : gt`There is no failed clone to retry for this project.`
+        : isAtomCommandInterrupted(result)
+          ? gt`The connection was lost. Retry the clone after reconnecting.`
+          : atomCommandFailureMessage(result, m);
+    setRetry((current) => (current?.key === key ? { key, pending: false, error } : current));
+  };
+  return (
+    <div className="flex flex-col items-start gap-2 text-sm">
+      <div className="max-w-full space-y-1 wrap-break-word text-destructive" role="alert">
+        <p>
+          {clone.phase === "cancelled" ? (
+            <T>This project's repo wasn't cloned because the clone was cancelled.</T>
+          ) : (
+            <T>This project's repo wasn't cloned.</T>
+          )}
+        </p>
+        {clone.error === null ? null : <p className="whitespace-pre-line">{clone.error}</p>}
+        {shown?.error == null ? null : <p>{shown.error}</p>}
+      </div>
+      <Button
+        size="xs"
+        variant="outline"
+        disabled={shown?.pending === true || !canRetry}
+        onClick={() => void runRetry()}
+      >
+        <T>Retry clone</T>
+      </Button>
+    </div>
+  );
+}
+
 function CreateInitiativeForm({
   project,
   projectField,
@@ -177,10 +253,15 @@ function CreateInitiativeForm({
   const { environmentId } = project;
   const [name, setName] = useState("");
   const [goal, setGoal] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{
+    readonly message: string;
+    readonly report: string | null;
+  } | null>(null);
   // Kept for retries, so one whose reply was lost opens what it made instead of making another.
   const [id] = useState(newThreadId);
   const [picked, setPicked] = useState<ModelSelection | null>(null);
+  const clone = useProjectClone(scopeProjectRef(environmentId, project.id));
+  const pendingClone = clone === null || clone.phase === "done" ? null : clone;
   const settings = useEnvironmentSettings(environmentId);
   const managedPolicy = useManagedPolicy(environmentId);
   const providers = useAtomValue(providersIgnoringCheckedAtAtom(environmentId)).filter(
@@ -196,9 +277,16 @@ function CreateInitiativeForm({
       : scheduledTaskDefaultModel({ settings, providers, managedPolicy }, project);
 
   const submit = async () => {
-    if (busy) return;
-    if (!name.trim()) return setError(gt`Enter a name for the initiative.`);
-    if (selection === null) return setError(gt`Set up Claude or Codex on this environment first.`);
+    if (busy || pendingClone !== null) return;
+    if (!name.trim()) {
+      return setError({ message: gt`Enter a name for the initiative.`, report: null });
+    }
+    if (selection === null) {
+      return setError({
+        message: gt`Set up Claude or Codex on this environment first.`,
+        report: null,
+      });
+    }
     setError(null);
     setBusy(true);
     const result = await create({
@@ -214,7 +302,18 @@ function CreateInitiativeForm({
     });
     if (result._tag === "Failure") {
       setBusy(false);
-      if (!isAtomCommandInterrupted(result)) setError(atomCommandFailureMessage(result, m));
+      setError(
+        describeInitiativeFailure(
+          {
+            action: "create",
+            initiativeId: id,
+            cause: result.cause,
+            appVersion: APP_VERSION,
+            time: new Date().toISOString(),
+          },
+          m,
+        ),
+      );
       return;
     }
     const threadRef = scopeThreadRef(environmentId, id);
@@ -238,6 +337,7 @@ function CreateInitiativeForm({
       <DialogPanel>
         <fieldset disabled={busy} className="min-w-0 space-y-5">
           {projectField}
+          {pendingClone === null ? null : <CloneNotice project={project} clone={pendingClone} />}
           <div className="space-y-1.5">
             <Label htmlFor="initiative-name">
               <T context="name of an initiative">Name</T>
@@ -293,9 +393,12 @@ function CreateInitiativeForm({
             )}
           </div>
           {error === null ? null : (
-            <p className="text-sm text-destructive" role="alert">
-              {error}
-            </p>
+            <div className="flex flex-col items-start gap-2">
+              <p className="text-sm text-destructive" role="alert">
+                {error.message}
+              </p>
+              {error.report === null ? null : <CopyDetailsButton report={error.report} />}
+            </div>
           )}
         </fieldset>
       </DialogPanel>
@@ -303,7 +406,7 @@ function CreateInitiativeForm({
         <DialogClose render={<Button type="button" variant="outline" disabled={busy} />}>
           <T>Cancel</T>
         </DialogClose>
-        <Button type="submit" disabled={busy}>
+        <Button type="submit" disabled={busy || pendingClone !== null}>
           {busy ? <T>Creating…</T> : <T>Create initiative</T>}
         </Button>
       </DialogFooter>

@@ -1,3 +1,4 @@
+import { redactErrorDetails } from "@t3tools/client-runtime/error-report";
 import type { DesktopBridge, DesktopUpdateState } from "@t3tools/contracts/ipc";
 
 const FALLBACK_TRIAGE_COMMAND = "npx t3 triage";
@@ -79,13 +80,6 @@ function describeOne(value: unknown) {
   }
 }
 
-/** Hosts can name private machines, and pairing tokens live in query strings and hashes. */
-function redact(text: string) {
-  return text
-    .replace(/\b[a-z][\w+.-]*:\/\/[^\s/?#'"()]+/gi, "")
-    .replace(/[?#][^\s'"()]*=[^\s'"()]*?((?::\d+){1,2})?(?=[\s'"()]|$)/g, "$1");
-}
-
 export interface BootErrorEnvironment {
   readonly version: string;
   readonly channel: string;
@@ -106,7 +100,7 @@ export function buildErrorReport(error: unknown, environment: BootErrorEnvironme
     parts.push(parts.length === 0 ? text : `Caused by: ${text}`);
     current = current instanceof Error ? current.cause : undefined;
   }
-  let details = redact(parts.join("\n") || "(no error message)");
+  let details = redactErrorDetails(parts.join("\n") || "(no error message)");
   if (details.length > MAX_ERROR_CHARS) {
     let end = MAX_ERROR_CHARS;
     const last = details.charCodeAt(end - 1);
