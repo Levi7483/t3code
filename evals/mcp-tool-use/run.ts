@@ -96,6 +96,7 @@ import {
 import { EnvironmentToolkit } from "../../apps/server/src/mcp/toolkits/environment/tools.ts";
 import { HtmlToolkit } from "../../apps/server/src/mcp/toolkits/html/tools.ts";
 import { InitiativeToolkit } from "../../apps/server/src/mcp/toolkits/initiative/tools.ts";
+import { InitiativeTaskToolkit } from "../../apps/server/src/mcp/toolkits/initiativeTasks/tools.ts";
 import { IssuesToolkit } from "../../apps/server/src/mcp/toolkits/issues/tools.ts";
 import { MessageToolkit } from "../../apps/server/src/mcp/toolkits/message/tools.ts";
 import { OrchestratorToolkit } from "../../apps/server/src/mcp/toolkits/orchestrator/tools.ts";
@@ -429,7 +430,7 @@ export const McpToolUseCase = Schema.Struct({
     harness: Schema.optional(Schema.Literals(["claude", "codex"])),
     /** false: the project is on no forge T3 reads, so T3 hides its forge tools. */
     forge: Schema.optional(Schema.Boolean),
-    /** The thread coordinates an initiative or works on one, so T3 adds its text and memory tools. */
+    /** The thread coordinates an initiative or works on one, so T3 adds its text and tools. */
     initiative: Schema.optional(InitiativeRole),
     /** delegate_task `role` for a delegated child. T3 builds the child's first message from it. */
     delegateRole: Schema.optional(OrchestratorMcpTaskRole),
@@ -602,6 +603,7 @@ const t3SourceTools: ReadonlyArray<Tool.Any> = [
   HtmlToolkit,
   MessageToolkit,
   InitiativeToolkit,
+  InitiativeTaskToolkit,
 ].flatMap((toolkit): ReadonlyArray<Tool.Any> => Object.values(toolkit.tools));
 // McpHttpServer decodes arguments with each tool's JSON codec, which drops undeclared keys.
 const t3InputDecoders = new Map(
@@ -661,12 +663,14 @@ const hiddenWhileFeedbackOff = enabledWhen(McpInvocationContext.hiddenWhileFeedb
 // T3 lists PR and CI tools only to a thread whose project is on a forge it reads.
 const hiddenWithoutForge = enabledWhen(McpInvocationContext.hiddenWithoutForge);
 const onlyInInitiative = enabledWhen(McpInvocationContext.onlyInInitiative);
+const onlyForCoordinator = enabledWhen(McpInvocationContext.onlyForCoordinator);
 const EVAL_INITIATIVE = {
   name: "Todo CLI",
   goal: "Make the todo command line app pleasant to use every day.",
   instructions: "",
   memory: "",
 };
+const EVAL_TASK_TIME = "2026-12-01T09:00:00.000Z";
 const initiativeContext = (role: InitiativeRole | undefined) =>
   role && {
     role,
@@ -700,6 +704,7 @@ const visibleT3Tools = (options: {
         !hiddenWhileFeedbackOff.has(tool.name)) &&
       (options.forge !== false || !hiddenWithoutForge.has(tool.name)) &&
       (options.initiative !== undefined || !onlyInInitiative.has(tool.name)) &&
+      (options.initiative === "coordinator" || !onlyForCoordinator.has(tool.name)) &&
       !(options.subagent === true && hiddenFromSubagents.has(tool.name)),
   );
 
@@ -2096,6 +2101,23 @@ export const t3Default = (
       return { text: EVAL_INITIATIVE.memory, totalCharacters: EVAL_INITIATIVE.memory.length };
     case "initiative_memory_write":
       return { characters: valueText(input.text).length };
+    case "initiative_task_list":
+      return { tasks: [], total: 0 };
+    case "initiative_task_read":
+      return { code: "invalid_request", message: "Task not found." };
+    case "initiative_task_create":
+    case "initiative_task_update":
+      return {
+        id: input.id ?? "task-1",
+        title: input.title ?? "Task",
+        worker: input.worker
+          ? { threadId: input.worker, gone: null, resolved: false, pullRequests: [] }
+          : null,
+        issue: input.issue ?? null,
+        resolution: input.resolution ? { outcome: input.resolution, at: EVAL_TASK_TIME } : null,
+        createdAt: EVAL_TASK_TIME,
+        updatedAt: EVAL_TASK_TIME,
+      };
     case "html_preview":
       return { width: 728, contentHeight: 560, capturedHeight: 560, consoleMessages: [] };
     case "html_render":
