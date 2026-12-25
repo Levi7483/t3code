@@ -239,30 +239,16 @@ const make = Effect.gen(function* () {
     }>`
       SELECT t.thread_id AS "id", t.archived_at AS "archivedAt", t.deleted_at AS "deletedAt",
         t.payload_json AS "payload",
-        -- The first stop since the presented run. A stop is recorded on the thread's latest run,
-        -- which can be a queued message cancelled before it started, and that is not presented.
-        -- It says nothing about a presented turn that was itself cut short, so it counts only when
-        -- that turn completed. A stop on the presented run knew that, and its checkpoint may have
-        -- marked the run interrupted since.
+        -- Every stop that came after the presented turn, whichever run it is recorded on. A later
+        -- one finds less to end, so 'waiting' wins, which max() picks over 'leftover'.
         (
-          SELECT json_extract(stop_request.payload_json, '$.afterTurn')
-          FROM orchestration_v2_projection_runs presented
-          CROSS JOIN orchestration_v2_projection_runs run
-          CROSS JOIN orchestration_v2_projection_turn_items stop_request
+          SELECT max(json_extract(stop_request.payload_json, '$.afterTurn.ended'))
+          FROM orchestration_v2_projection_turn_items stop_request
             INDEXED BY orchestration_v2_projection_turn_items_stop_request_idx
-          WHERE presented.run_id = ${presentedShellRunId(sql.literal("t.thread_id"))}
-            AND run.thread_id = t.thread_id AND run.ordinal >= presented.ordinal
-            AND stop_request.thread_id = run.thread_id AND stop_request.run_id = run.run_id
+          WHERE stop_request.thread_id = t.thread_id
             AND stop_request.type = 'run_interrupt_request' AND stop_request.status <> 'cancelled'
-            AND (
-              presented.status = 'completed'
-              OR (
-                run.run_id = presented.run_id
-                AND json_extract(presented.payload_json, '$.startedAt') IS NOT NULL
-              )
-            )
-          ORDER BY run.ordinal
-          LIMIT 1
+            AND json_extract(stop_request.payload_json, '$.afterTurn.runId')
+              = ${presentedShellRunId(sql.literal("t.thread_id"))}
         ) AS "stoppedAfterTurn"
       FROM orchestration_v2_projection_threads t WHERE t.thread_id IN ${sql.in(ids)}
     `;

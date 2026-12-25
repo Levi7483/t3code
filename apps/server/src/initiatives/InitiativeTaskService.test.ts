@@ -570,12 +570,12 @@ it.effect("a stop after a worker's turn shows on its task until the worker's nex
       yield* useTasks;
     const cleanup = yield* createInitiative("cleanup");
     const now = yield* DateTime.now;
-    type AfterTurn = "waiting" | "leftover";
+    /** Records a stop on the worker's first run, or on `runId`. With `ended` it came after the first. */
     const stop = Effect.fn("stop")(function* (
       name: string,
-      afterTurn?: AfterTurn,
-      status: OrchestrationV2TurnItem["status"] = "completed",
+      ended?: "waiting" | "leftover",
       runId = RunId.make(`run:${name}`),
+      status: OrchestrationV2TurnItem["status"] = "completed",
     ) {
       const threadId = ThreadId.make(name);
       const payload: OrchestrationV2TurnItem = {
@@ -592,7 +592,7 @@ it.effect("a stop after a worker's turn shows on its task until the worker's nex
         type: "run_interrupt_request",
         status,
         message: "Stopped by user",
-        ...(afterTurn === undefined ? {} : { afterTurn }),
+        ...(ended === undefined ? {} : { afterTurn: { runId: RunId.make(`run:${name}`), ended } }),
         startedAt: now,
         completedAt: now,
         updatedAt: now,
@@ -601,21 +601,18 @@ it.effect("a stop after a worker's turn shows on its task until the worker's nex
         events: [{ ...(yield* nextEvent), type: "turn-item.updated", threadId, payload }],
       });
     });
-    /** Stops the worker when its latest run is a queued message that was cancelled unstarted. */
-    const stopOnCancelled = Effect.fn("stopOnCancelled")(function* (
-      name: string,
-      afterTurn: AfterTurn,
-      completedAt = now,
-    ) {
-      const { id: runId } = yield* startRun(ThreadId.make(name), {
-        id: RunId.make(`cancelled:${name}`),
-        ordinal: 2,
-        userMessageId: MessageId.make(`message:cancelled:${name}`),
+    /** A later run of the worker: unless told otherwise, a message cancelled before it started. */
+    const laterRun = (name: string, overrides: Partial<OrchestrationV2Run> = {}) => {
+      const { ordinal = 2 } = overrides;
+      return startRun(ThreadId.make(name), {
+        id: RunId.make(`run ${ordinal}:${name}`),
+        ordinal,
+        userMessageId: MessageId.make(`message ${ordinal}:${name}`),
         status: "cancelled",
-        completedAt,
+        completedAt: now,
+        ...overrides,
       });
-      yield* stop(name, afterTurn, "completed", runId);
-    });
+    };
     const expected = {
       waiting: "waiting",
       leftover: "leftover",
@@ -623,16 +620,16 @@ it.effect("a stop after a worker's turn shows on its task until the worker's nex
       withdrawn: null,
       held: "waiting",
       later: null,
-      "follow-up": "waiting",
-      "mid-turn, follow-up": null,
-      "crashed, follow-up": null,
-      // Cancelled only after the crash, so the thread presents the follow-up.
-      "crashed, later follow-up": null,
+      "on a cancelled follow-up": "waiting",
+      "waiting, then leftover": "waiting",
+      "leftover, then waiting": "waiting",
+      crashed: null,
+      "of an earlier turn": null,
     };
     for (const name of Object.keys(expected)) {
       const { id: worker } = yield* createThread(name, cleanup.initiativeId);
       yield* startRun(worker, {
-        status: name.startsWith("crashed") ? "interrupted" : "completed",
+        status: name === "crashed" ? "interrupted" : "completed",
         startedAt: now,
         completedAt: now,
       });
@@ -641,22 +638,23 @@ it.effect("a stop after a worker's turn shows on its task until the worker's nex
     yield* stop("waiting", "waiting");
     yield* stop("leftover", "leftover");
     yield* stop("mid-turn");
-    yield* stop("withdrawn", "waiting", "cancelled");
+    yield* stop("withdrawn", "waiting", undefined, "cancelled");
     yield* stop("held", "waiting");
-    yield* stopOnCancelled("follow-up", "waiting");
-    yield* stop("mid-turn, follow-up");
-    yield* stopOnCancelled("mid-turn, follow-up", "leftover");
-    yield* stopOnCancelled("crashed, follow-up", "leftover");
-    const afterCrash = DateTime.add(now, { seconds: 1 });
-    yield* stopOnCancelled("crashed, later follow-up", "leftover", afterCrash);
+    for (const [name, first, onFirstRun] of [
+      ["on a cancelled follow-up", "waiting"],
+      ["waiting, then leftover", "waiting", "leftover"],
+      ["leftover, then waiting", "leftover", "waiting"],
+      ["crashed"],
+    ] as const) {
+      const { id: runId } = yield* laterRun(name);
+      yield* stop(name, first, runId);
+      if (onFirstRun !== undefined) yield* stop(name, onFirstRun);
+    }
+    yield* laterRun("of an earlier turn", { status: "completed", startedAt: now });
+    const { id: lastRunId } = yield* laterRun("of an earlier turn", { ordinal: 3 });
+    yield* stop("of an earlier turn", "waiting", lastRunId);
     const threadId = ThreadId.make("held");
-    const held = yield* startRun(threadId, {
-      id: RunId.make("run:held message"),
-      ordinal: 2,
-      userMessageId: MessageId.make("message:held message"),
-      status: "queued",
-      queueHeld: true,
-    });
+    const held = yield* laterRun("held", { status: "queued", completedAt: null, queueHeld: true });
 
     const client = yield* follow(tasks.subscribeList(cleanup.initiativeId));
     const shown = Effect.map(client.next, (list) =>
