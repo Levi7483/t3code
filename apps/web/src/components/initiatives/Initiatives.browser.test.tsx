@@ -28,7 +28,7 @@ import {
   SourceControlRepositoryError,
 } from "@t3tools/contracts/sourceControl";
 import { expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { type Locator, page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
@@ -1527,6 +1527,243 @@ it("a pause that did not stop everything names what still runs until trying agai
       input: { id: initiative.id, action },
     })),
   );
+});
+
+/**
+ * Opens an initiative whose worker asks the user something, below where its failed pauses show.
+ * `fail` answers the pause that is waiting for the server.
+ */
+async function openPausing(id: string) {
+  const { initiative, chat } = separateInitiative(id, `Initiative ${id}`);
+  const asking = askingWorker(`${id}-worker`, `Worker ${id}`, [
+    { ...zoneQuestion, multiSelect: true },
+  ]);
+  const stack = new AsyncDisposableStack();
+  stack.use(installInitiatives([chat, { ...asking, workerOf: initiative.id }]));
+  const waiting: Array<(result: Effect.Effect<unknown, Error>) => void> = [];
+  const server = stack.use(
+    serveInitiatives([initiative], {
+      changeStatus: () =>
+        Effect.callback<unknown, Error>((resume) => {
+          waiting.push(resume);
+        }),
+    }),
+  );
+  const { app, panel } = await openOverview(initiative);
+  stack.use(app);
+  const reply = async (result: Effect.Effect<unknown, Error>) => {
+    await vi.waitFor(() => expect(waiting).toHaveLength(1));
+    waiting.shift()!(result);
+  };
+  const notice = panel.getByRole("alert").filter({ hasText: "Pausing ran into a problem" });
+  const retry = notice.getByRole("button", { name: "Try again" });
+  const fail = (message: string) => reply(refusal({ reason: "failed", message }));
+  return {
+    app,
+    panel,
+    server,
+    notice,
+    retry,
+    fail,
+    succeed: () => reply(Effect.succeed(initiative)),
+    pause: panel.getByRole("button", { name: "Pause", exact: true }),
+    dismiss: notice.getByRole("button", { name: "Dismiss" }),
+    answer: panel.getByRole("textbox", { name: "Your answer" }),
+    option: panel.getByRole("button", { name: /Local/ }),
+    /** Tries the pause again, which fails with `message`, and waits until that shows. */
+    failAgain: async (message: string) => {
+      await retry.click();
+      await fail(message);
+      await expect.element(notice.getByText(message)).toBeVisible();
+      await expect.element(retry).toBeEnabled();
+    },
+    [Symbol.asyncDispose]: () => stack.disposeAsync(),
+  };
+}
+
+const heightOf = (target: Locator) => target.element().getBoundingClientRect().height;
+
+/** Whether a click in the middle of `target` would reach it. */
+function takesClicks(target: Locator) {
+  const element = target.element();
+  const { x, y, width, height } = element.getBoundingClientRect();
+  return element.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+}
+
+/** Clicks without waiting until `target` takes clicks. */
+function clickNow(target: Locator) {
+  const element = target.element();
+  if (element instanceof HTMLElement) element.click();
+}
+
+const attempt = (number: number) => `Pausing failed on attempt ${number}.`;
+const LONG_FAILURE = "The initiative is paused, but some work may still be running. "
+  .repeat(4)
+  .trim();
+
+it("a request the failure notice moves ignores clicks for a moment", async () => {
+  await using opened = await openPausing("moving");
+  const { panel, notice, option, pause, retry, dismiss, fail } = opened;
+  const pressed = () => option.element().getAttribute("aria-pressed");
+  const movedBy = async (change: () => Promise<unknown>) => {
+    // Playwright waits until the option takes clicks, which also ends the guard of the last move.
+    await option.click();
+    await expect.element(option).toHaveAttribute("aria-pressed", "true");
+    const top = option.element().getBoundingClientRect().top;
+    await change();
+    await vi.waitFor(() => {
+      expect(option.element().getBoundingClientRect().top).not.toBe(top);
+      expect(takesClicks(option)).toBe(false);
+      clickNow(option);
+    });
+    expect(pressed()).toBe("true");
+    await option.click();
+    await expect.element(option).toHaveAttribute("aria-pressed", "false");
+  };
+
+  await movedBy(async () => {
+    await pause.click();
+    await fail(attempt(1));
+  });
+  const short = heightOf(notice);
+  await movedBy(async () => {
+    await retry.click();
+    await fail(LONG_FAILURE);
+  });
+  expect(heightOf(notice)).toBeGreaterThan(short);
+  await movedBy(() => dismiss.click());
+  await expect.element(panel.getByRole("alert")).not.toBeInTheDocument();
+});
+
+it.each([
+  { id: "same", again: "in the same way", messages: [attempt(1), attempt(1), attempt(1)] },
+  {
+    id: "alike",
+    again: "with a message of the same height",
+    messages: [attempt(2), attempt(3), attempt(4)],
+  },
+])("a request takes clicks at once when pausing fails again $again", async ({ id, messages }) => {
+  await using opened = await openPausing(id);
+  const { notice, option, pause, fail, failAgain } = opened;
+  await pause.click();
+  await fail(attempt(1));
+  await expect.element(notice.getByText(attempt(1))).toBeVisible();
+  // Playwright waits until the option takes clicks again.
+  await option.click();
+  const height = heightOf(notice);
+  const { top } = option.element().getBoundingClientRect();
+  let pressed = true;
+  for (const message of messages) {
+    await failAgain(message);
+    expect(takesClicks(option)).toBe(true);
+    clickNow(option);
+    pressed = !pressed;
+    await expect.element(option).toHaveAttribute("aria-pressed", String(pressed));
+    expect(heightOf(notice)).toBe(height);
+    expect(option.element().getBoundingClientRect().top).toBe(top);
+  }
+});
+
+it("failures that keep coming without moving a request do not keep it from taking clicks", async () => {
+  await using opened = await openPausing("repeating");
+  const { notice, option, pause, fail, failAgain } = opened;
+  await expect.element(option).toBeVisible();
+  await pause.click();
+  await fail(attempt(1));
+  await expect.element(notice.getByText(attempt(1))).toBeVisible();
+  const height = heightOf(notice);
+  let failures = 1;
+  // Each round takes less than the moment after a move, so only the first notice may block it.
+  await vi.waitFor(
+    async () => {
+      failures += 1;
+      await failAgain(attempt((failures % 9) + 1));
+      expect(heightOf(notice)).toBe(height);
+      expect(takesClicks(option)).toBe(true);
+    },
+    { timeout: 5_000 },
+  );
+});
+
+it.each([
+  { where: "an answer in the panel", inPanel: true },
+  { where: "a message to the coordinator", inPanel: false },
+])("a failure notice does not interrupt typing $where", async ({ inPanel }) => {
+  await using opened = await openPausing(inPanel ? "typing-answer" : "typing-message");
+  const { panel, server, notice, answer, pause, retry, fail } = opened;
+  const field = inPanel ? answer : page.getByTestId("composer-editor");
+  await expect.element(panel.getByText(zoneQuestion.question)).toBeVisible();
+
+  await pause.click();
+  await vi.waitFor(() => expect(server.calls).toHaveLength(1));
+  await field.click();
+  await userEvent.keyboard("a");
+  await fail(attempt(1));
+  await expect.element(notice.getByText(attempt(1))).toBeVisible();
+  await userEvent.keyboard("b");
+  await expect.element(field).toHaveFocus();
+
+  await retry.click();
+  await vi.waitFor(() => expect(server.calls).toHaveLength(2));
+  await field.click();
+  await userEvent.keyboard("{End}c");
+  await fail(LONG_FAILURE);
+  await expect.element(notice.getByText(LONG_FAILURE)).toBeVisible();
+  await userEvent.keyboard("d");
+  await expect.element(field).toHaveFocus();
+  await (inPanel
+    ? expect.element(answer).toHaveValue("abcd")
+    : vi.waitFor(() => expect(composerText()).toBe("abcd")));
+});
+
+it.each([
+  { id: "keys-dismiss", key: "Dismiss", outcome: "removes the notice" },
+  { id: "keys-works", key: "Try again", outcome: "works" },
+  { id: "keys-fails", key: "Try again", outcome: "fails again" },
+])("keys typed after $key, which $outcome, stay in the panel", async ({ id, key, outcome }) => {
+  await using opened = await openPausing(id);
+  const { panel, server, notice, answer, option, pause, retry, dismiss, fail, succeed } = opened;
+  await expect.element(answer).toBeVisible();
+  await pause.click();
+  await fail(attempt(1));
+  const control = key === "Dismiss" ? dismiss : retry;
+  await expect.element(control).toBeEnabled();
+  control.element().focus();
+  const typeOn = async () => {
+    await vi.waitFor(() => {
+      expect(document.activeElement).not.toBe(document.body);
+      expect(panel.element().contains(document.activeElement)).toBe(true);
+    });
+    await userEvent.keyboard("hello");
+    expect(composerText()).toBe("");
+    await expect.element(answer).toHaveValue("");
+    await expect.element(option).toHaveAttribute("aria-pressed", "false");
+  };
+  await userEvent.keyboard("{Enter}");
+  if (key === "Try again") {
+    await vi.waitFor(() => expect(server.calls).toHaveLength(2));
+    await expect.element(retry).toBeDisabled();
+    await typeOn();
+    await (outcome === "works" ? succeed() : fail(attempt(2)));
+  }
+  await (outcome === "fails again"
+    ? expect.element(notice.getByText(attempt(2))).toBeVisible()
+    : expect.element(notice).not.toBeInTheDocument());
+  await typeOn();
+  expect(responses()).toEqual([]);
+});
+
+it("a pause that fails after the user left the Overview says so in a pop-up", async () => {
+  await using opened = await openPausing("left");
+  const { app, server, notice, pause, fail } = opened;
+  await pause.click();
+  await vi.waitFor(() => expect(server.calls).toHaveLength(1));
+  app.router.history.push("/initiatives");
+  await expect.element(pause).not.toBeInTheDocument();
+  await fail(attempt(1));
+  const popUp = page.getByRole("dialog").filter({ hasText: attempt(1) });
+  await expect.element(popUp.getByText("Pausing ran into a problem")).toBeVisible();
+  await expect.element(notice).not.toBeInTheDocument();
 });
 
 it("a failed resume, unarchive or delete shows the server's reason", async () => {
