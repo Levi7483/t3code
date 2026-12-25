@@ -31,11 +31,14 @@ import * as Deferred from "effect/Deferred";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as Statement from "effect/sql/Statement";
+import * as ServerConfig from "../config.ts";
+import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -52,7 +55,12 @@ const layerTest = Layer.mergeAll(
   ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest)),
   EffectOutbox.layer,
 ).pipe(Layer.provideMerge(SqlitePersistence.layerMemory));
+const layerInitiativeStore = InitiativeStore.layer.pipe(
+  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-projection-recovery-" })),
+  Layer.provide(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest)),
+);
 const layerRecoveryTest = ProviderRuntimeRecovery.layer.pipe(
+  Layer.provide(layerInitiativeStore),
   Layer.provideMerge(
     EventSink.layer.pipe(
       Layer.provideMerge(

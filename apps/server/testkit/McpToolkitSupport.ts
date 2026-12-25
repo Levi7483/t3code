@@ -182,13 +182,21 @@ export const makeMcpTestBaseLayer = (options?: {
   readonly runEffectWorker?: boolean;
   readonly recoverOnStartup?: boolean;
   readonly databaseLayer?: ProviderReplayHarness.ProviderReplayLayerOptions["databaseLayer"];
+  /** One configuration for every service, instead of a temporary folder for each half. */
+  readonly serverConfig?: ProviderReplayHarness.ProviderReplayLayerOptions["serverConfig"];
+  readonly runtimePolicyOverlay?: ProviderReplayHarness.ProviderReplayLayerOptions["runtimePolicyOverlay"];
+  readonly wrapProjectionStore?: ProviderReplayHarness.ProviderReplayLayerOptions["wrapProjectionStore"];
   readonly adapterRegistry?: Layer.Layer<ProviderAdapterRegistry.ProviderAdapterRegistryV2>;
   readonly providerRegistry?: Layer.Layer<ProviderRegistry.ProviderRegistry>;
+  /** Lets a finished delegated task wake its idle parent; dropped by default. */
+  readonly deliverContinuations?: boolean;
 }) => {
   const descriptor = options?.environmentDescriptor ?? defaultEnvironmentDescriptor;
-  const layerConfig = ServerConfig.layerTest(options?.baseDir ?? process.cwd(), {
-    prefix: options?.prefix ?? "t3-mcp-test-",
-  }).pipe(Layer.provide(NodeServices.layer));
+  const layerConfig =
+    options?.serverConfig ??
+    ServerConfig.layerTest(options?.baseDir ?? process.cwd(), {
+      prefix: options?.prefix ?? "t3-mcp-test-",
+    }).pipe(Layer.provide(NodeServices.layer));
   const layerDatabase =
     options?.databaseLayer ?? SqlitePersistence.layerMemory.pipe(Layer.provide(NodeServices.layer));
   const layerAdapters = options?.adapterRegistry ?? ProviderAdapterRegistry.layerFromAdapters([]);
@@ -206,10 +214,21 @@ export const makeMcpTestBaseLayer = (options?: {
         : { runEffectWorker: options?.runEffectWorker ?? false }),
       ...(options?.managedPolicy !== undefined ? { managedPolicy: options.managedPolicy } : {}),
       ...(options?.settings !== undefined ? { settings: options.settings } : {}),
-      continuationRequests: Layer.succeed(
-        ProviderContinuationRequests.ProviderContinuationRequests,
-        { offer: () => Effect.void, take: Effect.never },
-      ),
+      ...(options?.serverConfig !== undefined ? { serverConfig: options.serverConfig } : {}),
+      ...(options?.runtimePolicyOverlay !== undefined
+        ? { runtimePolicyOverlay: options.runtimePolicyOverlay }
+        : {}),
+      ...(options?.wrapProjectionStore !== undefined
+        ? { wrapProjectionStore: options.wrapProjectionStore }
+        : {}),
+      ...(options?.deliverContinuations === true
+        ? {}
+        : {
+            continuationRequests: Layer.succeed(
+              ProviderContinuationRequests.ProviderContinuationRequests,
+              { offer: () => Effect.void, take: Effect.never },
+            ),
+          }),
     },
   );
   const layerSecrets = ServerSecretStore.layer.pipe(

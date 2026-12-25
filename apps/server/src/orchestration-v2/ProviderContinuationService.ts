@@ -193,6 +193,26 @@ export const layer = Layer.effectDiscard(
             );
             return;
           }
+          const disposeDelivery = Effect.forEach(
+            delivery.taskIds,
+            (taskId) =>
+              ids.allocate
+                .command({
+                  fixtureName: "delegated-completion",
+                  commandName: "dispose-disabled",
+                })
+                .pipe(
+                  Effect.flatMap((disposeCommandId) =>
+                    threads.dispatch({
+                      type: "delegated_task.completion-delivery.dispose",
+                      commandId: disposeCommandId,
+                      parentThreadId: request.threadId,
+                      taskId,
+                    }),
+                  ),
+                ),
+            { discard: true },
+          ).pipe(Effect.andThen(clearWake(request)));
           const commandId = yield* ids.allocate.command({
             fixtureName: "delegated-completion",
             commandName: "dispatch",
@@ -224,31 +244,9 @@ export const layer = Layer.effectDiscard(
                       projectId: error.projectId,
                       instanceId: error.instanceId,
                     },
-                  ).pipe(
-                    Effect.andThen(
-                      Effect.forEach(
-                        delivery.taskIds,
-                        (taskId) =>
-                          ids.allocate
-                            .command({
-                              fixtureName: "delegated-completion",
-                              commandName: "dispose-disabled",
-                            })
-                            .pipe(
-                              Effect.flatMap((disposeCommandId) =>
-                                threads.dispatch({
-                                  type: "delegated_task.completion-delivery.dispose",
-                                  commandId: disposeCommandId,
-                                  parentThreadId: request.threadId,
-                                  taskId,
-                                }),
-                              ),
-                            ),
-                        { discard: true },
-                      ),
-                    ),
-                    Effect.andThen(clearWake(request)),
-                  ),
+                  ).pipe(Effect.andThen(disposeDelivery)),
+                // Dropped like the wakes a stop cancels: resuming starts nothing by itself.
+                OrchestratorInitiativeHaltedError: () => disposeDelivery,
               }),
             );
           retryAttempts.delete(retryKey);
@@ -290,6 +288,7 @@ export const layer = Layer.effectDiscard(
                 projectId: error.projectId,
                 instanceId: error.instanceId,
               }).pipe(Effect.andThen(request.clearIfCurrent?.() ?? Effect.void)),
+            OrchestratorInitiativeHaltedError: () => request.clearIfCurrent?.() ?? Effect.void,
           }),
         );
       },

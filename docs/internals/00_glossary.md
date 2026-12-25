@@ -14,6 +14,8 @@ Shared vocabulary across T3 Code. Architecture and lifecycle constraints belong 
 | Worktree       | A separate Git checkout a thread can use instead of the project's main checkout.                  |
 | Thread         | The durable conversation and work history for a project. Survives provider process exits.         |
 | Turn           | One user-to-agent cycle (a run). Provider work can end before checkpoint and diff work settles.   |
+| Initiative     | A long effort in a project: a coordinator, its workers, and their shared instructions and memory. |
+| Coordinator    | The thread that leads an initiative and delegates to its workers. Its id is the initiative id.    |
 | T3 home        | The base data directory. Runtime state normally lives under its `userdata` directory.             |
 
 ## Orchestration

@@ -1,0 +1,847 @@
+import type * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import {
+  ProjectId,
+  RunId,
+  RuntimeRequestId,
+  ScheduledTaskId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  ORCHESTRATION_V2_WS_METHODS,
+  type OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import type { ScheduledTask, ScheduledTaskListResult } from "@t3tools/contracts/scheduledTask";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
+
+import "~/index.css";
+
+import { openCommandPalette } from "~/commandPaletteBus";
+import { __setClientSettingsForTests } from "~/hooks/useSettings";
+import {
+  addThread,
+  answerRpc,
+  CLAUDE_PROVIDER,
+  CODEX_PROVIDER,
+  dispatchedCommands,
+  ENVIRONMENT_ID,
+  installFakeEnvironment,
+  liveValue,
+  PROJECT_ID,
+  threadWithHistory,
+  type FakeDriver,
+  type FakeThread,
+} from "../../../test/fakeEnvironment";
+import { openApp } from "../../../test/openApp";
+
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the socket is the only fake layer, and openApp needs it mocked from the test file
+vi.mock(
+  "../../../../../packages/client-runtime/src/connection/driver.ts",
+  async (importOriginal) => {
+    const [actual, { fakeDriver }, Layer] = await Promise.all([
+      importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
+      import("../../../test/fakeEnvironment"),
+      import("effect/Layer"),
+    ]);
+    return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
+  },
+);
+
+const TODO_CLI = ProjectId.make("project-todo-cli");
+const CODEX = ProviderInstanceId.make("codex");
+const AT = "2026-03-17T19:12:28.000Z";
+const CURSOR_PROVIDER = {
+  ...CODEX_PROVIDER,
+  instanceId: "cursor",
+  driver: "cursor",
+  models: [{ slug: "composer-2", name: "Composer 2", isCustom: false, capabilities: null }],
+};
+const todoCliProject = {
+  id: TODO_CLI,
+  title: "todo-cli",
+  defaultModelSelection: { instanceId: CODEX, model: "gpt-5.5" },
+};
+
+interface FakeInitiative {
+  readonly id: ThreadId;
+  readonly projectId: ProjectId;
+  readonly name: string;
+  readonly goal: string;
+  readonly status: "active" | "paused" | "archived";
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+const cleanup: FakeInitiative = {
+  id: ThreadId.make("todo-cleanup"),
+  projectId: TODO_CLI,
+  name: "Todo cleanup",
+  goal: "Make the CLI reliable enough to publish",
+  status: "active",
+  createdAt: AT,
+  updatedAt: AT,
+};
+
+const coordinator: FakeThread = {
+  ...threadWithHistory(cleanup.id, 1),
+  title: cleanup.name,
+  shell: { projectId: TODO_CLI },
+};
+
+const NO_TASKS: ScheduledTaskListResult = { tasks: [], timeZone: "UTC" };
+// Every open chat subscribes, and the app keeps that one subscription between tests, so the whole
+// file shares its answer. A test that changes it puts NO_TASKS back.
+const scheduledTasks = liveValue(NO_TASKS);
+answerRpc(WS_METHODS.scheduledTasksSubscribe, scheduledTasks.subscribe);
+
+const refusal = (reason: string, message: string) =>
+  Effect.fail(Object.assign(new Error(message), { _tag: "InitiativeError", reason }));
+
+/** Answers the initiative RPCs from `initiatives` and keeps what each one was sent. */
+function serveInitiatives(
+  initiatives: ReadonlyArray<FakeInitiative>,
+  options: {
+    readonly instructions?: string;
+    readonly memory?: string;
+    readonly create?: (input: Omit<FakeInitiative, "status">) => Effect.Effect<unknown, Error>;
+  } = {},
+) {
+  const list = liveValue({ initiatives });
+  const details = liveValue({
+    id: cleanup.id,
+    instructions: options.instructions ?? "",
+    memory: options.memory ?? "",
+    memoryRevision: "revision-1",
+  });
+  const calls: Array<{ readonly method: string; readonly input: unknown }> = [];
+  const answers = new DisposableStack();
+  const answer = <Input,>(method: string, reply: (input: Input) => Effect.Effect<unknown, Error>) =>
+    answers.use(
+      answerRpc(method, (input: Input) =>
+        Effect.suspend(() => {
+          calls.push({ method, input });
+          return reply(input);
+        }),
+      ),
+    );
+  const setDetails = (
+    change: Partial<{ instructions: string; memory: string; memoryRevision: string }>,
+  ) => details.update((current) => ({ ...current, ...change }));
+
+  answers.use(answerRpc("initiatives.subscribe", list.subscribe));
+  answers.use(answerRpc("initiatives.subscribeDetails", details.subscribe));
+  answer("initiatives.create", options.create ?? (() => Effect.never));
+  answer("initiatives.setInstructions", ({ instructions }: { readonly instructions: string }) =>
+    Effect.sync(() => setDetails({ instructions })),
+  );
+  answer("initiatives.saveMemory", ({ text }: { readonly text: string }) =>
+    Effect.sync(() => setDetails({ memory: text, memoryRevision: "revision-saved" })),
+  );
+  answer("initiatives.changeStatus", ({ id }: { readonly id: ThreadId }) =>
+    Effect.succeed(initiatives.find((entry) => entry.id === id)),
+  );
+  answer("initiatives.delete", (input) => Effect.succeed(input));
+  return {
+    calls,
+    setDetails,
+    setList: (next: ReadonlyArray<FakeInitiative>) => list.update(() => ({ initiatives: next })),
+    [Symbol.dispose]: () => answers.dispose(),
+  };
+}
+
+const installInitiatives = (
+  fixtures: ReadonlyArray<FakeThread>,
+  providers: ReadonlyArray<unknown> = [CODEX_PROVIDER],
+) =>
+  installFakeEnvironment(fixtures, {
+    initiatives: true,
+    acceptCommands: true,
+    providers,
+    extraProjects: [todoCliProject],
+  });
+
+const main = () => page.getByRole("main");
+async function openDesktopApp(path: string, beforeRender?: () => void) {
+  await page.viewport(1400, 900);
+  return openApp(path, beforeRender);
+}
+
+const threadPath = (id: ThreadId) => `/${ENVIRONMENT_ID}/${id}`;
+
+/** Opens the initiative from the Initiatives page and returns its right panel. */
+async function openOverview() {
+  const app = await openDesktopApp("/initiatives");
+  await main().getByText(cleanup.name, { exact: true }).click();
+  const panel = await vi.waitFor(() => {
+    expect(app.router.state.location.pathname).toBe(threadPath(cleanup.id));
+    const content = document.querySelector("[data-right-panel-surface-content]");
+    if (!(content instanceof HTMLElement)) throw new Error("The right panel is closed");
+    return page.elementLocator(content);
+  });
+  const show = (tab: string) => panel.getByRole("button", { name: tab, exact: true }).click();
+  return { app, panel, show };
+}
+
+const worker = (
+  id: string,
+  title: string,
+  shell: Partial<OrchestrationV2ThreadShell>,
+  options: Partial<FakeThread> = {},
+): FakeThread => ({
+  ...threadWithHistory(id, 1),
+  title,
+  workerOf: cleanup.id,
+  shell: { projectId: TODO_CLI, ...shell },
+  ...options,
+});
+
+const pullRequest = (
+  number: number,
+  state: "open" | "merged",
+): NonNullable<FakeThread["pullRequests"]>[number] => ({
+  host: "github.com",
+  repository: "acme/todo-cli",
+  number,
+  url: `https://github.com/acme/todo-cli/pull/${number}`,
+  source: "agent",
+  linkedAt: AT,
+  snapshot: {
+    state,
+    title: `Pull request ${number}`,
+    headBranch: `change-${number}`,
+    baseBranch: "main",
+    isDraft: false,
+    updatedAt: null,
+    syncedAt: AT,
+  },
+  stack: null,
+});
+
+it("a server without initiatives shows no way in", async () => {
+  using _environment = installFakeEnvironment([coordinator]);
+  await using _app = await openDesktopApp(threadPath(cleanup.id));
+  await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Usage", exact: true })).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Initiatives", exact: true }))
+    .not.toBeInTheDocument();
+  openCommandPalette({ query: "usage" });
+  await expect.element(page.getByRole("option", { name: /usage/i }).first()).toBeVisible();
+  openCommandPalette({ query: "initiative" });
+  await expect.element(page.getByRole("combobox").last()).toHaveValue("initiative");
+  await expect.element(page.getByRole("option", { name: /initiative/i })).not.toBeInTheDocument();
+});
+
+it("creating an initiative opens its empty chat and overview, and lists it as Active", async () => {
+  using _environment = installInitiatives([], [CURSOR_PROVIDER, CLAUDE_PROVIDER, CODEX_PROVIDER]);
+  using server = serveInitiatives([], {
+    create: (input) =>
+      Effect.sync(() => {
+        const created: FakeInitiative = {
+          id: input.id,
+          projectId: input.projectId,
+          name: input.name,
+          goal: input.goal,
+          status: "active",
+          createdAt: AT,
+          updatedAt: AT,
+        };
+        addThread({ ...coordinator, id: created.id, runs: [], items: [] });
+        server.setList([created]);
+        return created;
+      }),
+  });
+  await using app = await openDesktopApp("/initiatives");
+  await expect.element(main().getByText("No initiatives yet")).toBeVisible();
+  await main().getByRole("button", { name: "New initiative" }).first().click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("combobox", { name: "Project" }).click();
+  await page.getByRole("option", { name: "todo-cli" }).click();
+  await userEvent.fill(dialog.getByRole("textbox", { name: "Name" }), cleanup.name);
+  await userEvent.fill(dialog.getByRole("textbox", { name: "Goal" }), cleanup.goal);
+  await dialog.getByRole("button", { name: /^Create/ }).click();
+
+  await vi.waitFor(() => expect(server.calls).toHaveLength(1));
+  const input = server.calls[0]!.input as { readonly id: ThreadId };
+  expect(server.calls).toEqual([
+    {
+      method: "initiatives.create",
+      input: {
+        id: expect.any(String),
+        commandId: expect.any(String),
+        projectId: TODO_CLI,
+        name: cleanup.name,
+        goal: cleanup.goal,
+        modelSelection: { instanceId: CODEX, model: "gpt-5.5" },
+      },
+    },
+  ]);
+  await vi.waitFor(() => expect(app.router.state.location.pathname).toBe(threadPath(input.id)));
+  await expect.element(page.getByText("No workers yet")).toBeVisible();
+  expect(dispatchedCommands().filter(({ type }) => type === "message.dispatch")).toEqual([]);
+
+  app.router.history.push("/initiatives");
+  await expect.element(main()).toMatchTextContent(/todo-cli.*Todo cleanup.*Active/s);
+});
+
+it("a refused initiative says why and keeps what was typed", async () => {
+  using _environment = installInitiatives([]);
+  using server = serveInitiatives([], {
+    create: () => refusal("too-long", "The goal can be at most 4,000 characters."),
+  });
+  await using _app = await openDesktopApp("/initiatives");
+  await main().getByRole("button", { name: "New initiative" }).first().click();
+  const dialog = page.getByRole("dialog");
+  const name = dialog.getByRole("textbox", { name: "Name" });
+  const create = dialog.getByRole("button", { name: /^Create/ });
+  await userEvent.fill(name, "   ");
+  await create.click();
+  await expect.element(dialog.getByText("Enter a name for the initiative.")).toBeVisible();
+  expect(server.calls).toEqual([]);
+
+  await userEvent.fill(name, cleanup.name);
+  await create.click();
+  await expect.element(dialog.getByText("The goal can be at most 4,000 characters.")).toBeVisible();
+  await expect.element(name).toHaveValue(cleanup.name);
+});
+
+it("lists initiatives under their projects with archived ones last, to unarchive or delete", async () => {
+  using _environment = installInitiatives([coordinator]);
+  const sync = { ...cleanup, id: ThreadId.make("sync"), projectId: PROJECT_ID, name: "Fix sync" };
+  const old = { ...cleanup, id: ThreadId.make("old"), name: "Old docs" };
+  using server = serveInitiatives([
+    { ...old, status: "archived" },
+    { ...sync, status: "paused" },
+    cleanup,
+  ]);
+  await using _app = await openDesktopApp("/initiatives");
+  await expect.element(main()).toMatchTextContent(/render.*Fix sync.*Paused/s);
+  await expect.element(main()).toMatchTextContent(/todo-cli.*Todo cleanup.*Active/s);
+  await expect.element(main()).toMatchTextContent(/Fix sync.*Archived.*Old docs/s);
+  await expect.element(main()).toMatchTextContent(/Todo cleanup.*Archived.*Old docs/s);
+
+  await main()
+    .getByRole("button", { name: /^Unarchive/ })
+    .click();
+  await vi.waitFor(() =>
+    expect(server.calls).toEqual([
+      { method: "initiatives.changeStatus", input: { id: old.id, action: "unarchive" } },
+    ]),
+  );
+  await main()
+    .getByRole("button", { name: /^Delete/ })
+    .click();
+  const confirmation = page.getByRole("alertdialog");
+  await expect
+    .element(confirmation.getByRole("heading", { name: 'Delete "Old docs"?', exact: true }))
+    .toBeVisible();
+  await confirmation.getByRole("button", { name: "Confirm" }).click();
+  await vi.waitFor(() =>
+    expect(server.calls.slice(1)).toEqual([
+      { method: "initiatives.delete", input: { id: old.id } },
+    ]),
+  );
+});
+
+it("the overview groups this initiative's workers, opens them and marks them resolved", async () => {
+  const running = RunId.make("tests-run");
+  const json = worker(
+    "json",
+    "Add --json to todo list",
+    {},
+    { pullRequests: [pullRequest(12, "open")] },
+  );
+  const config = worker("config", "Rename the config file", {
+    settledOverride: "settled",
+    settledAt: DateTime.makeUnsafe(AT),
+  });
+  const dates = worker("dates", "Fix due-date time zones", {
+    status: "waiting",
+    pendingRuntimeRequest: {
+      id: RuntimeRequestId.make("request"),
+      kind: "command",
+      createdAt: DateTime.makeUnsafe(AT),
+    },
+  });
+  const tests = worker("tests", "Cover store.js with tests", {
+    status: "running",
+    latestRunId: running,
+    activeRunId: running,
+  });
+  using _environment = installInitiatives([
+    coordinator,
+    config,
+    tests,
+    json,
+    dates,
+    { ...worker("other", "Write the changelog", {}), workerOf: ThreadId.make("sync") },
+    { ...threadWithHistory("ordinary", 1), title: "Ordinary chat" },
+  ]);
+  using _server = serveInitiatives([cleanup]);
+  const { app, panel } = await openOverview();
+  await using _app = app;
+  await expect
+    .element(panel)
+    .toMatchTextContent(
+      /Waiting on you\s*\(?1\)?.*Fix due-date time zones.*Needs your approval.*Ready for review\s*\(?1\)?.*Add --json to todo list.*PR #12.*Working\s*\(?1\)?.*Cover store\.js with tests.*Resolved\s*\(?1\)?.*Rename the config file/s,
+    );
+  await expect.element(panel).not.toMatchTextContent(/Idle|Write the changelog|Ordinary chat/);
+
+  await panel.getByRole("button", { name: /^Mark resolved/ }).click();
+  await panel.getByRole("button", { name: /^Reopen/ }).click();
+  await vi.waitFor(() =>
+    expect(
+      dispatchedCommands()
+        .filter(({ type }) => type === "thread.settle" || type === "thread.unsettle")
+        .map((command) => [command.type, "threadId" in command && command.threadId]),
+    ).toEqual([
+      ["thread.settle", json.id],
+      ["thread.unsettle", config.id],
+    ]),
+  );
+
+  await panel.getByText(dates.title).click();
+  await vi.waitFor(() => expect(app.router.state.location.pathname).toBe(threadPath(dates.id)));
+});
+
+it("a pull request found from a worker's branch counts beside its linked ones", async () => {
+  const states = {
+    7: "open",
+    8: "merged",
+    9: "closed",
+    11: "open",
+    13: "open",
+    15: "merged",
+    16: "closed",
+    17: "merged",
+    19: "open",
+    20: "open",
+  } as const;
+  using _summaries = answerRpc(
+    WS_METHODS.pullRequestsSummary,
+    ({ number }: { readonly number: keyof typeof states }) =>
+      Effect.succeed({
+        provider: "github",
+        projectId: TODO_CLI,
+        repository: "acme/todo-cli",
+        number,
+        title: `Pull request ${number}`,
+        url: `https://github.com/acme/todo-cli/pull/${number}`,
+        state: states[number],
+        headBranch: `change-${number}`,
+        baseBranch: "main",
+        updatedAt: AT,
+      }),
+  );
+  const onBranch = (
+    number: keyof typeof states,
+    title: string,
+    linked: NonNullable<FakeThread["pullRequests"]> = [],
+  ) => {
+    const { repository, url } = pullRequest(number, "open");
+    return worker(
+      `branch-${number}`,
+      title,
+      {
+        // The same pull request can be spelled differently on its link.
+        branchPullRequest: {
+          projectId: TODO_CLI,
+          repository,
+          number,
+          url: url.replace("acme", "Acme"),
+        },
+        // The highest number is listed first in its group.
+        latestUserMessageAt: DateTime.add(DateTime.makeUnsafe(AT), { minutes: number }),
+      },
+      { pullRequests: linked },
+    );
+  };
+  const merged = onBranch(8, "Rename the config file");
+  using _environment = installInitiatives([
+    coordinator,
+    onBranch(7, "Fix due-date time zones"),
+    merged,
+    onBranch(9, "Drop the old parser"),
+    onBranch(11, "Sort the help text", [{ ...pullRequest(11, "open"), source: "stack-dismissed" }]),
+    onBranch(13, "Add --json to todo list", [pullRequest(14, "merged")]),
+    onBranch(15, "Cover store.js with tests", [pullRequest(14, "merged")]),
+    onBranch(16, "Color the output", [pullRequest(14, "merged")]),
+    onBranch(17, "Speed up startup", [pullRequest(18, "open")]),
+    onBranch(19, "Validate the input", [pullRequest(21, "open")]),
+    // Its link has the state, so what a lookup says about it does not count.
+    onBranch(20, "Write the release notes", [pullRequest(20, "merged")]),
+  ]);
+  using _server = serveInitiatives([cleanup]);
+  const { app, panel } = await openOverview();
+  await using _app = app;
+  await expect
+    .element(panel)
+    .toMatchTextContent(
+      /Ready for review\s*\(?4\)?.*Validate the input.*PR #21.*Speed up startup.*PR #18.*Add --json to todo list.*PR #13.*Fix due-date time zones.*PR #7.*Idle\s*\(?3\)?.*Color the output.*Sort the help text.*Drop the old parser.*Resolved\s*\(?3\)?.*Write the release notes.*Cover store\.js with tests.*Rename the config file/s,
+    );
+
+  await panel.getByRole("button", { name: `Reopen: ${merged.title}` }).click();
+  await expect
+    .element(panel)
+    .toMatchTextContent(
+      /Idle\s*\(?4\)?.*Drop the old parser.*Rename the config file.*Resolved\s*\(?2\)?.*Write the release notes.*Cover store\.js with tests/s,
+    );
+  expect(
+    dispatchedCommands()
+      .filter(({ type }) => type === "thread.unsettle")
+      .map((command) => "threadId" in command && command.threadId),
+  ).toEqual([merged.id]);
+});
+
+it("a worker waits on the user while its own worker needs an approval or an answer", async () => {
+  const dates = worker("dates", "Fix due-date time zones", {});
+  // It was woken for its worker's question and left it to the user.
+  const config = worker("config", "Rename the config file", {
+    latestRunRequestedAt: DateTime.makeUnsafe(AT),
+  });
+  const helper = (id: string, title: string, parent: ThreadId, kind: "command" | "user_input") =>
+    worker(
+      id,
+      title,
+      {
+        status: "waiting",
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make(`request-${id}`),
+          kind,
+          createdAt: DateTime.makeUnsafe(AT),
+        },
+        lineage: {
+          rootThreadId: cleanup.id,
+          parentThreadId: parent,
+          relationshipToParent: "subagent",
+        },
+      },
+      { workerOf: parent },
+    );
+  using _environment = installInitiatives([
+    coordinator,
+    dates,
+    config,
+    helper("zones", "List the time zones", dates.id, "command"),
+    helper("names", "Pick a file name", config.id, "user_input"),
+  ]);
+  using _server = serveInitiatives([cleanup]);
+  const { app, panel } = await openOverview();
+  await using _app = app;
+  await expect.element(panel).toMatchTextContent(/Waiting on you\s*\(?2\)?/);
+  await expect.element(panel).toMatchTextContent(/Fix due-date time zones\s*Needs your approval/);
+  await expect.element(panel).toMatchTextContent(/Rename the config file\s*Needs your answer/);
+  await expect
+    .element(panel)
+    .not.toMatchTextContent(/Working|Idle|List the time zones|Pick a file name/);
+});
+
+it("memory saves against the version on screen and keeps unsaved edits when it changes", async () => {
+  using _environment = installInitiatives([coordinator]);
+  using server = serveInitiatives([cleanup], { memory: "- Every change needs a test." });
+  const { app, panel, show } = await openOverview();
+  await using _app = app;
+  await show("Memory");
+  const memory = panel.getByRole("textbox");
+  await expect.element(memory).toHaveValue("- Every change needs a test.");
+  await userEvent.fill(memory, "- My edit.");
+  server.setDetails({ memory: "- A worker's note.", memoryRevision: "revision-2" });
+  await expect.element(panel.getByText("MEMORY.md changed")).toBeVisible();
+  await expect.element(memory).toHaveValue("- My edit.");
+
+  await panel.getByRole("button", { name: "Reload" }).click();
+  await expect.element(memory).toHaveValue("- A worker's note.");
+  await userEvent.fill(memory, "");
+  await panel.getByRole("button", { name: "Save" }).click();
+  await vi.waitFor(() =>
+    expect(server.calls).toEqual([
+      {
+        method: "initiatives.saveMemory",
+        input: { id: cleanup.id, text: "", expectedRevision: "revision-2" },
+      },
+    ]),
+  );
+});
+
+it("instructions of 16,000 characters save and one more shows the limit", async () => {
+  using _environment = installInitiatives([coordinator]);
+  using server = serveInitiatives([cleanup], { instructions: "Never add runtime dependencies" });
+  const { app, panel, show } = await openOverview();
+  await using _app = app;
+  await show("Instructions");
+  const instructions = panel.getByRole("textbox");
+  const limit = panel.getByText("Instructions can be at most 16,000 characters.");
+  await expect.element(instructions).toHaveValue("Never add runtime dependencies");
+  await userEvent.fill(instructions, "x".repeat(16_001));
+  await expect.element(limit).toBeVisible();
+  await userEvent.fill(instructions, "x".repeat(16_000));
+  await expect.element(limit).not.toBeInTheDocument();
+  await panel.getByRole("button", { name: "Save" }).click();
+  await vi.waitFor(() =>
+    expect(server.calls).toEqual([
+      {
+        method: "initiatives.setInstructions",
+        input: { id: cleanup.id, instructions: "x".repeat(16_000) },
+      },
+    ]),
+  );
+});
+
+it("pauses, resumes and archives, and deletes only once confirmed", async () => {
+  using _environment = installInitiatives([coordinator]);
+  using server = serveInitiatives([cleanup]);
+  const { app, panel } = await openOverview();
+  await using _app = app;
+  await panel.getByRole("button", { name: "Pause", exact: true }).click();
+  await vi.waitFor(() => expect(server.calls).toHaveLength(1));
+  server.setList([{ ...cleanup, status: "paused" }]);
+  await expect.element(panel.getByText("Paused", { exact: true })).toBeVisible();
+  await panel.getByRole("button", { name: "Resume", exact: true }).click();
+  await vi.waitFor(() => expect(server.calls).toHaveLength(2));
+  server.setList([cleanup]);
+  await expect.element(panel.getByText("Active", { exact: true })).toBeVisible();
+
+  const menu = panel.getByRole("button", { name: /^(More|Actions)/ });
+  await menu.click();
+  await page.getByRole("menuitem", { name: "Archive" }).click();
+  await vi.waitFor(() =>
+    expect(server.calls).toEqual(
+      ["pause", "resume", "archive"].map((action) => ({
+        method: "initiatives.changeStatus",
+        input: { id: cleanup.id, action },
+      })),
+    ),
+  );
+
+  await menu.click();
+  await page.getByRole("menuitem", { name: "Delete" }).click();
+  const confirmation = page.getByRole("alertdialog");
+  await expect
+    .element(confirmation.getByRole("heading", { name: 'Delete "Todo cleanup"?', exact: true }))
+    .toBeVisible();
+  await expect
+    .element(
+      confirmation.getByText(
+        "Its chat, workers, instructions, memory and scheduled tasks are deleted. Git branches, worktrees and pull requests stay.",
+        { exact: true },
+      ),
+    )
+    .toBeVisible();
+  await confirmation.getByRole("button", { name: "Cancel" }).click();
+  await expect.element(confirmation).not.toBeInTheDocument();
+  expect(server.calls).toHaveLength(3);
+
+  await menu.click();
+  await page.getByRole("menuitem", { name: "Delete" }).click();
+  await confirmation.getByRole("button", { name: "Confirm" }).click();
+  await vi.waitFor(() =>
+    expect(server.calls.slice(3)).toEqual([
+      { method: "initiatives.delete", input: { id: cleanup.id } },
+    ]),
+  );
+  await vi.waitFor(() => expect(app.router.state.location.pathname).toBe("/initiatives"));
+});
+
+const INITIATIVE_IS_LOST =
+  /Its chat, workers, instructions, memory and scheduled tasks are deleted\./;
+const deletions = (server: ReturnType<typeof serveInitiatives>) => [
+  ...dispatchedCommands().filter(({ type }) => type === "thread.delete"),
+  ...server.calls.filter(({ method }) => method === "initiatives.delete"),
+];
+
+it("the sidebar says what deleting an initiative's chat loses, and only for that chat", async () => {
+  const ordinary = { ...threadWithHistory("ordinary", 1), title: "Ordinary chat" };
+  using _environment = installInitiatives([coordinator, ordinary]);
+  using server = serveInitiatives([cleanup]);
+  await using _app = await openDesktopApp(threadPath(ordinary.id));
+  const askToDelete = async (title: string) => {
+    const row = page.getByTestId("sidebar-row-card").filter({ hasText: title });
+    await row.click({ button: "right" });
+    await page.getByRole("menuitem", { name: /^Delete/ }).click();
+  };
+  const confirmation = page.getByRole("alertdialog");
+  await askToDelete(ordinary.title);
+  await expect
+    .element(
+      confirmation.getByRole("heading", { name: 'Delete thread "Ordinary chat"?', exact: true }),
+    )
+    .toBeVisible();
+  await expect
+    .element(
+      confirmation.getByText("This permanently clears conversation history for this thread.", {
+        exact: true,
+      }),
+    )
+    .toBeVisible();
+  await confirmation.getByRole("button", { name: "Cancel" }).click();
+  await expect.element(confirmation).not.toBeInTheDocument();
+
+  await askToDelete(cleanup.name);
+  await expect.element(confirmation).toMatchTextContent(INITIATIVE_IS_LOST);
+  await confirmation.getByRole("button", { name: "Cancel" }).click();
+  await expect.element(confirmation).not.toBeInTheDocument();
+  expect(deletions(server)).toEqual([]);
+});
+
+it("the chat menu confirms deleting an initiative even when thread deletes are not confirmed", async () => {
+  // A chat of its own: commands to one thread run in order, also across this file's tests.
+  const docs = { ...cleanup, id: ThreadId.make("docs"), name: "Write the docs" };
+  using _environment = installInitiatives([{ ...coordinator, id: docs.id, title: docs.name }]);
+  using server = serveInitiatives([docs]);
+  // Deleting a thread first looks up its provider sessions to stop them.
+  using _sessions = answerRpc(ORCHESTRATION_V2_WS_METHODS.getThreadProjection, () =>
+    Effect.succeed({ providerSessions: [] }),
+  );
+  await using _app = await openDesktopApp(threadPath(docs.id), () =>
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: AT,
+      confirmThreadDelete: false,
+    }),
+  );
+  await main().getByRole("button", { name: "Thread actions for Write the docs" }).click();
+  await page.getByRole("menuitem", { name: /^Delete/ }).click();
+  const confirmation = page.getByRole("alertdialog");
+  await vi.waitFor(() =>
+    expect(confirmation.elements().length + deletions(server).length).toBeGreaterThan(0),
+  );
+  expect(deletions(server)).toEqual([]);
+  await expect.element(confirmation).toMatchTextContent(INITIATIVE_IS_LOST);
+  await confirmation.getByRole("button", { name: "Confirm" }).click();
+  await vi.waitFor(() => expect(deletions(server)).toHaveLength(1));
+});
+
+const dailyTask: ScheduledTask = {
+  id: ScheduledTaskId.make("daily"),
+  title: "Morning summary",
+  prompt: "Summarize what is left",
+  enabled: true,
+  schedule: { type: "interval", everyMs: 86_400_000 },
+  projectId: TODO_CLI,
+  threadId: cleanup.id,
+  threadMode: "continue",
+  sendMode: "queue",
+  workspaceStrategy: { type: "root" },
+  modelSelection: { instanceId: CODEX, model: "gpt-5.4" },
+  runtimeMode: "full-access",
+  interactionMode: "default",
+  createdBy: "user",
+  creationSource: "web",
+  createdAt: AT,
+  updatedAt: AT,
+  nextRunAt: null,
+  lastRunAt: null,
+  lastRunStatus: "never",
+  lastRunError: null,
+  runCount: 0,
+};
+
+it("the scheduled tasks tab adds, edits, turns off and deletes only this chat's tasks", async () => {
+  using _environment = installInitiatives([coordinator]);
+  using _server = serveInitiatives([cleanup]);
+  using answers = new DisposableStack();
+  const calls: Array<{ readonly method: string; readonly input: unknown }> = [];
+  for (const method of [
+    WS_METHODS.scheduledTasksUpsert,
+    WS_METHODS.scheduledTasksSetEnabled,
+    WS_METHODS.scheduledTasksDelete,
+  ]) {
+    answers.use(
+      answerRpc(method, (input: unknown) => {
+        calls.push({ method, input });
+        return Effect.succeed({ task: dailyTask });
+      }),
+    );
+  }
+  answers.defer(() => scheduledTasks.update(() => NO_TASKS));
+  scheduledTasks.update(() => ({
+    tasks: [
+      { ...dailyTask, id: ScheduledTaskId.make("other"), title: "Unrelated", threadId: null },
+      dailyTask,
+    ],
+    timeZone: "UTC",
+  }));
+  answers.use(
+    answerRpc(WS_METHODS.vcsListRefs, () =>
+      Effect.succeed({
+        refs: [],
+        isRepo: true,
+        hasPrimaryRemote: false,
+        nextCursor: null,
+        totalCount: 0,
+      }),
+    ),
+  );
+  const { app, panel, show } = await openOverview();
+  await using _app = app;
+  await show("Scheduled tasks");
+  await expect.element(panel.getByText("Morning summary")).toBeVisible();
+  await expect.element(panel.getByText("Unrelated")).not.toBeInTheDocument();
+
+  await panel.getByRole("button", { name: /^New/ }).click();
+  await userEvent.fill(page.getByRole("textbox", { name: "Name" }), "Evening check");
+  await userEvent.fill(
+    page.getByRole("textbox", { name: "Prompt", exact: true }),
+    "Check open pull requests",
+  );
+  await page.getByRole("button", { name: "Create task" }).click();
+  await vi.waitFor(() => expect(calls).toHaveLength(1));
+  expect(calls[0]).toMatchObject({
+    method: WS_METHODS.scheduledTasksUpsert,
+    input: {
+      title: "Evening check",
+      prompt: "Check open pull requests",
+      projectId: TODO_CLI,
+      threadId: cleanup.id,
+      threadMode: "continue",
+    },
+  });
+
+  await panel.getByRole("button", { name: "Actions for Morning summary" }).click();
+  await page.getByRole("menuitem", { name: "Edit" }).click();
+  await userEvent.fill(page.getByRole("textbox", { name: "Name" }), "Weekly summary");
+  await page.getByRole("button", { name: "Save task" }).click();
+  await vi.waitFor(() => expect(calls).toHaveLength(2));
+  expect(calls[1]).toMatchObject({
+    method: WS_METHODS.scheduledTasksUpsert,
+    input: { id: dailyTask.id, title: "Weekly summary", threadId: cleanup.id },
+  });
+
+  await panel.getByRole("switch", { name: "Enable Morning summary" }).click();
+  await vi.waitFor(() => expect(calls).toHaveLength(3));
+  await panel.getByRole("button", { name: "Actions for Morning summary" }).click();
+  await page.getByRole("menuitem", { name: "Delete" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Confirm" }).click();
+  await vi.waitFor(() =>
+    expect(calls.slice(2)).toEqual([
+      {
+        method: WS_METHODS.scheduledTasksSetEnabled,
+        input: { id: dailyTask.id, enabled: false },
+      },
+      { method: WS_METHODS.scheduledTasksDelete, input: { id: dailyTask.id } },
+    ]),
+  );
+});
+
+it("the sidebar and command palette lead to initiatives", async () => {
+  using _environment = installInitiatives([coordinator]);
+  using _server = serveInitiatives([cleanup]);
+  await using app = await openDesktopApp(threadPath(cleanup.id));
+  await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+  openCommandPalette({ query: "initiative overview" });
+  await page.getByRole("option", { name: /Open initiative overview/ }).click();
+  await expect.element(page.getByText("No workers yet")).toBeVisible();
+
+  await page.getByRole("button", { name: "Initiatives", exact: true }).click();
+  await vi.waitFor(() => expect(app.router.state.location.pathname).toBe("/initiatives"));
+  app.router.history.push(threadPath(cleanup.id));
+  await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+  openCommandPalette({ query: "Initiatives" });
+  await page.getByRole("option", { name: /^Initiatives/ }).click();
+  await vi.waitFor(() => expect(app.router.state.location.pathname).toBe("/initiatives"));
+});

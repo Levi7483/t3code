@@ -259,6 +259,57 @@ describe("runMigrations", () => {
       assert.deepStrictEqual(JSON.parse(event!.payload_json), JSON.parse(row!.payload_json));
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
+
+  it.effect("adds empty initiative tables and keeps the threads and schedules already saved", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 182 });
+      yield* sql`INSERT INTO orchestration_v2_projection_threads ${sql.insert({
+        thread_id: "thread-1",
+        project_id: "project-1",
+        title: "Todo cleanup",
+        default_provider: "codex",
+        runtime_mode: "full-access",
+        interaction_mode: "default",
+        created_at: "2026-12-01T00:00:00.000Z",
+        updated_at: "2026-12-01T00:00:00.000Z",
+        payload_json: '{"id":"thread-1","title":"Todo cleanup"}',
+      })}`;
+      yield* sql`INSERT INTO scheduled_tasks ${sql.insert({
+        task_id: "task-1",
+        title: "Morning check",
+        prompt: "Check the open work",
+        enabled: 1,
+        schedule_json: '{"type":"fixed_time","hour":9,"minute":0}',
+        project_id: "project-1",
+        thread_id: "thread-1",
+        workspace_strategy_json: '{"type":"root"}',
+        model_selection_json: '{"instanceId":"codex","model":"gpt-5"}',
+        runtime_mode: "full-access",
+        interaction_mode: "default",
+        created_by: "user",
+        creation_source: "web",
+        created_at: "2026-12-01T00:00:00.000Z",
+        updated_at: "2026-12-01T00:00:00.000Z",
+        next_run_at: "2026-12-02T09:00:00.000Z",
+        last_run_status: "never",
+        run_count: 0,
+      })}`;
+      const threads = sql`SELECT * FROM orchestration_v2_projection_threads`;
+      const tasks = sql`SELECT * FROM scheduled_tasks`;
+      const before = [yield* threads, yield* tasks];
+
+      yield* runMigrations();
+
+      assert.deepStrictEqual([yield* threads, yield* tasks], before);
+      assert.deepStrictEqual(
+        before.map((rows) => rows.length),
+        [1, 1],
+      );
+      assert.deepStrictEqual(yield* sql`SELECT * FROM initiatives`, []);
+      assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_workers`, []);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
 });
 
 // The npm launcher reads the highest migration id from these file names.

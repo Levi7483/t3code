@@ -86,4 +86,29 @@ describe("buildRuntimeInstructions", () => {
     assert.include(block, `\n- Not listed: ${128 - shown} more\n</workspace_folders>`);
     assert.isBelow(new TextEncoder().encode(block).length, 4000);
   });
+
+  it("ends with the initiative's text word for word, after any folder list", () => {
+    const base = {
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: "/work/app",
+    } as const;
+    const text =
+      '<initiative role="worker">\n## Instructions for this initiative\nNever add  runtime\tdependencies.\n</initiative>';
+    const initiative = { role: "worker", text } as const;
+    const workspace = {
+      folders: [{ name: "api", path: "/work/api", isGitRepository: true }],
+      extraRoots: [],
+    };
+    for (const runtimePolicy of [base, { ...base, workspace }]) {
+      assert.equal(
+        buildRuntimeInstructions({
+          harness: "Codex",
+          agentFeedback: "auto",
+          runtimePolicy: { ...runtimePolicy, initiative },
+        }),
+        `${buildRuntimeInstructions({ harness: "Codex", agentFeedback: "auto", runtimePolicy })}\n\n${text}`,
+      );
+    }
+  });
 });

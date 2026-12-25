@@ -335,6 +335,7 @@ import {
 import { holdBrowserTraceUploads } from "../state/browserTraceUpload";
 import { hostEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { FORK_UNAVAILABLE } from "@t3tools/client-runtime/state/composer-dispatch";
+import { useInitiative } from "../state/initiatives";
 import { environmentThreadDetails, threadEnvironment } from "../state/threads";
 import {
   resolveProviderMentionSkillsForCwd,
@@ -2424,6 +2425,7 @@ export default function ChatView(props: ChatViewProps) {
     childSubagentShells,
     reopenedRemoteTaskIds: reopenedRemoteTasks,
   });
+  const initiative = useInitiative(isServerThread ? activeThreadRef : null);
   const subagentsSurfaceAvailable =
     isServerThread &&
     activeThreadId !== null &&
@@ -2894,6 +2896,7 @@ export default function ChatView(props: ChatViewProps) {
     addPullRequestSurfaceStable,
     addPullRequestsSurfaceStable,
     addSubagentsSurfaceStable,
+    addInitiativeSurfaceStable,
     closePreviewPanelStable,
     copyRightPanelFilePathStable,
     createBrowserSurface,
@@ -4972,6 +4975,7 @@ export default function ChatView(props: ChatViewProps) {
           onAddPullRequests={addPullRequestsSurfaceStable}
           onAddDevice={addDeviceSurfaceStable}
           onAddSubagents={isServerThread ? addSubagentsSurfaceStable : undefined}
+          onAddInitiative={!initiative ? undefined : addInitiativeSurfaceStable}
           onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
           browserAvailable={canOperatePreview && browserAvailable}
           terminalAvailable={activeProject !== null && canOperateTerminal}

@@ -67,6 +67,7 @@ import { preloadThreadTerminalDrawer } from "./PersistentThreadTerminals";
 import { useEnvironmentQuery } from "../state/query";
 import {
   linkedPullRequestDetailAtom,
+  linkedPullRequestReference,
   useLinkedThreadPullRequestSummary,
   useSharedPullRequestSummary,
   useSharedThreadPullRequestBadge,
@@ -231,11 +232,6 @@ export function useThreadDisplayedPullRequest(
     number: currentLink?.number ?? pr?.number,
     url: currentLink?.url ?? pr?.url,
   };
-}
-
-function linkedPullRequestReference(fallback: ThreadLinkedPullRequest) {
-  const host = sourceControlClients.parseChangeRequestUrl(fallback.url)?.link.host;
-  return { ...fallback, ...(host === undefined ? {} : { host }) };
 }
 
 function changeRequestTerminologyForUrl(url: string | undefined) {

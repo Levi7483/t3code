@@ -1793,6 +1793,128 @@ it.effect("a task paused while the scheduler checks for a queued run does not st
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+it.effect("an initiative's daily task reaches its coordinator, except while it is halted", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const projectId = ProjectId.make("project:test");
+    const threadId = ThreadId.make("thread:coordinator");
+    const at = (day: number, hour: number, second = 0) =>
+      DateTime.makeZonedUnsafe(
+        { year: 2026, month: 9, day, hour, minute: 0, second, millisecond: 0 },
+        { timeZone: DateTime.zoneMakeLocal(), adjustForTimeZone: true },
+      );
+    const isoAt = (day: number, hour: number) => DateTime.formatIso(DateTime.toUtc(at(day, hour)));
+    const dueWork = yield* Ref.make<Effect.Effect<void>>(Effect.void);
+    const layer = makeScheduledTaskServiceLayer({
+      sql,
+      scheduler: {
+        register: <E, R>(name: string, work: Effect.Effect<void, E, R>) =>
+          name === "scheduled-tasks"
+            ? Effect.context<R>().pipe(
+                Effect.flatMap((context) =>
+                  Ref.set(dueWork, work.pipe(Effect.orDie, Effect.provideContext(context))),
+                ),
+              )
+            : Effect.void,
+      },
+    });
+    yield* TestClock.setTime(DateTime.toEpochMillis(at(9, 8)));
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+      yield* seedThread(threadId, projectId);
+      yield* sql`INSERT INTO initiatives ${sql.insert({
+        coordinator_thread_id: threadId,
+        goal: "",
+        paused_at: isoAt(9, 8),
+        created_at: isoAt(9, 8),
+        updated_at: isoAt(9, 8),
+      })}`;
+      const schedule = (id: string, when: ScheduledTaskUpsertInput["schedule"]) =>
+        service.upsert({
+          id: ScheduledTaskId.make(id),
+          title: id,
+          prompt: `Prompt of ${id}`,
+          enabled: true,
+          schedule: when,
+          projectId,
+          threadId,
+          threadMode: "continue",
+          workspaceStrategy: { type: "root" },
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+      yield* schedule("daily", { type: "fixed_time", timeOfDay: "09:00" });
+      yield* schedule("once", { type: "once", runAt: isoAt(9, 9) });
+
+      /** Runs the poll just after 09:00 and returns the tasks once the daily one moved on. */
+      const nineOClock = Effect.fn("nineOClock")(function* (day: number) {
+        yield* TestClock.setTime(DateTime.toEpochMillis(at(day, 9, 1)));
+        yield* yield* Ref.get(dueWork);
+        const settled = yield* service.subscribeList().pipe(
+          Stream.filter(({ tasks }) =>
+            tasks.every(
+              (task) =>
+                task.lastRunStatus !== "running" &&
+                (task.nextRunAt === null ||
+                  Date.parse(task.nextRunAt) > at(day, 9).epochMilliseconds),
+            ),
+          ),
+          Stream.runHead,
+        );
+        const { tasks } = Option.getOrThrow(settled);
+        return Object.fromEntries(
+          tasks.map((task) => [
+            task.id,
+            [task.lastRunStatus, task.lastRunError, task.nextRunAt, task.enabled],
+          ]),
+        );
+      });
+      const prompts = Effect.map(
+        threadManagement.getThreadRecords(threadId, ["messages"]),
+        ({ messages }) => messages.map(({ text, scheduledTaskId }) => [scheduledTaskId, text]),
+      );
+      const runNow = service.runNow({ id: ScheduledTaskId.make("daily") });
+
+      const paused = yield* nineOClock(9);
+      assert.deepEqual(paused.daily, ["never", null, isoAt(10, 9), true]);
+      assert.deepEqual(paused.once?.slice(0, 3), [
+        "failed",
+        "Skipped because the initiative was paused or archived.",
+        null,
+      ]);
+      assert.equal(
+        (yield* runNow.pipe(Effect.flip)).message,
+        "This initiative is paused. Resume it to continue.",
+      );
+
+      yield* sql`UPDATE initiatives SET paused_at = NULL`;
+      yield* threadManagement.dispatch({
+        type: "thread.archive",
+        commandId: CommandId.make("archive"),
+        threadId,
+      });
+      const archived = yield* nineOClock(10);
+      assert.deepEqual(archived.daily, ["never", null, isoAt(11, 9), true]);
+      assert.equal(
+        (yield* runNow.pipe(Effect.flip)).message,
+        "This initiative is archived. Unarchive it to continue.",
+      );
+      assert.deepEqual(yield* prompts, []);
+
+      yield* threadManagement.dispatch({
+        type: "thread.unarchive",
+        commandId: CommandId.make("unarchive"),
+        threadId,
+      });
+      const active = yield* nineOClock(11);
+      assert.deepEqual(active.daily, ["succeeded", null, isoAt(12, 9), true]);
+      assert.deepEqual(yield* prompts, [["daily", "Prompt of daily"]]);
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
 it.effect(
   "a worktree task in a plain folder that holds tracked repositories keeps its worktree",
   () =>

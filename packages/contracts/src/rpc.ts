@@ -506,6 +506,18 @@ import {
   HomeWidgetListResult,
 } from "./homeWidget.ts";
 import {
+  Initiative,
+  InitiativeChangeStatusInput,
+  InitiativeCreateInput,
+  InitiativeDetails,
+  InitiativeError,
+  InitiativeIdInput,
+  InitiativeListInput,
+  InitiativeListResult,
+  InitiativeSaveMemoryInput,
+  InitiativeSetInstructionsInput,
+} from "./initiative.ts";
+import {
   SecretRequestAnswerInput,
   SecretRequestError,
   SecretStorePastedInput,
@@ -724,6 +736,13 @@ export const WS_METHODS = {
   homeWidgetsSubscribe: "homeWidgets.subscribe",
   homeWidgetsDelete: "homeWidgets.delete",
   homeWidgetsApplyEdits: "homeWidgets.applyEdits",
+  initiativesSubscribe: "initiatives.subscribe",
+  initiativesSubscribeDetails: "initiatives.subscribeDetails",
+  initiativesCreate: "initiatives.create",
+  initiativesSetInstructions: "initiatives.setInstructions",
+  initiativesSaveMemory: "initiatives.saveMemory",
+  initiativesChangeStatus: "initiatives.changeStatus",
+  initiativesDelete: "initiatives.delete",
   scheduledTasksUpsert: "scheduledTasks.upsert",
   scheduledTasksSetEnabled: "scheduledTasks.setEnabled",
   scheduledTasksDelete: "scheduledTasks.delete",
@@ -2736,6 +2755,50 @@ const WsHomeWidgetsApplyEditsRpc = Rpc.make(WS_METHODS.homeWidgetsApplyEdits, {
   error: Schema.Union([HomeWidgetError, EnvironmentAuthorizationError]),
 });
 
+const WsInitiativesSubscribeRpc = Rpc.make(WS_METHODS.initiativesSubscribe, {
+  payload: InitiativeListInput,
+  success: InitiativeListResult,
+  error: Schema.Union([InitiativeError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsInitiativesSubscribeDetailsRpc = Rpc.make(WS_METHODS.initiativesSubscribeDetails, {
+  payload: InitiativeIdInput,
+  success: InitiativeDetails,
+  error: Schema.Union([InitiativeError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsInitiativesCreateRpc = Rpc.make(WS_METHODS.initiativesCreate, {
+  payload: InitiativeCreateInput,
+  success: Initiative,
+  error: Schema.Union([InitiativeError, EnvironmentAuthorizationError]),
+});
+
+const WsInitiativesSetInstructionsRpc = Rpc.make(WS_METHODS.initiativesSetInstructions, {
+  payload: InitiativeSetInstructionsInput,
+  success: InitiativeDetails,
+  error: Schema.Union([InitiativeError, EnvironmentAuthorizationError]),
+});
+
+const WsInitiativesSaveMemoryRpc = Rpc.make(WS_METHODS.initiativesSaveMemory, {
+  payload: InitiativeSaveMemoryInput,
+  success: InitiativeDetails,
+  error: Schema.Union([InitiativeError, EnvironmentAuthorizationError]),
+});
+
+const WsInitiativesChangeStatusRpc = Rpc.make(WS_METHODS.initiativesChangeStatus, {
+  payload: InitiativeChangeStatusInput,
+  success: Initiative,
+  error: Schema.Union([InitiativeError, EnvironmentAuthorizationError]),
+});
+
+const WsInitiativesDeleteRpc = Rpc.make(WS_METHODS.initiativesDelete, {
+  payload: InitiativeIdInput,
+  success: InitiativeIdInput,
+  error: Schema.Union([InitiativeError, EnvironmentAuthorizationError]),
+});
+
 const WsGuestShareCreateRpc = Rpc.make(WS_METHODS.guestShareCreate, {
   payload: GuestShareCreateInput,
   success: GuestShareCreateResult,
@@ -2901,6 +2964,13 @@ export const WsRpcGroup = RpcGroup.make(
   WsHomeWidgetsSubscribeRpc,
   WsHomeWidgetsDeleteRpc,
   WsHomeWidgetsApplyEditsRpc,
+  WsInitiativesSubscribeRpc,
+  WsInitiativesSubscribeDetailsRpc,
+  WsInitiativesCreateRpc,
+  WsInitiativesSetInstructionsRpc,
+  WsInitiativesSaveMemoryRpc,
+  WsInitiativesChangeStatusRpc,
+  WsInitiativesDeleteRpc,
   WsScheduledTasksUpsertRpc,
   WsScheduledTasksSetEnabledRpc,
   WsScheduledTasksDeleteRpc,

@@ -1,3 +1,5 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   CheckpointId,
@@ -25,6 +27,8 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as ServerConfig from "../config.ts";
+import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EffectWorker from "./EffectWorker.ts";
@@ -45,6 +49,10 @@ import {
 import { makePersistenceLayers } from "../../testkit/PersistenceLayers.ts";
 
 const { layerDatabase, layerEffectOutbox, layerAll: layerTest } = makePersistenceLayers();
+const layerInitiativeStore = InitiativeStore.layer.pipe(
+  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-effect-outbox-" })),
+  Layer.provide(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest)),
+);
 const layerIsolatedOutbox = Layer.fresh(EffectOutbox.layer.pipe(Layer.provideMerge(layerDatabase)));
 
 function makeWorkerLayer(
@@ -1184,7 +1192,12 @@ it.layer(layerTest)("EffectOutboxV2 and EffectWorkerV2", (it) => {
           threadId,
         );
         const recovery = yield* ProviderRuntimeRecovery.make.pipe(
-          Effect.provide(ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true })),
+          Effect.provide(
+            Layer.merge(
+              ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true }),
+              layerInitiativeStore,
+            ),
+          ),
         );
         yield* recovery.prepareForShutdown;
         yield* recovery.prepareForShutdown;

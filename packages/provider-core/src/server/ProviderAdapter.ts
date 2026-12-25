@@ -70,6 +70,12 @@ export const ProviderAdapterRuntimeWorkspace = Schema.Struct({
 });
 export type ProviderAdapterRuntimeWorkspace = typeof ProviderAdapterRuntimeWorkspace.Type;
 
+const ProviderAdapterRuntimeInitiative = Schema.Struct({
+  role: Schema.Literals(["coordinator", "worker"]),
+  /** The whole `<initiative>` block the agent is given, word for word. */
+  text: Schema.String,
+});
+
 export const ProviderAdapterRuntimePolicy = Schema.Struct({
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
@@ -88,6 +94,8 @@ export const ProviderAdapterRuntimePolicy = Schema.Struct({
    * A `Redacted` label names the account, so a renewed token is not taken for another login.
    */
   environment: Schema.optional(Schema.Record(Schema.String, Schema.Redacted(Schema.String))),
+  /** Set for a thread in an initiative. */
+  initiative: Schema.optional(ProviderAdapterRuntimeInitiative),
 });
 export type ProviderAdapterRuntimePolicy = typeof ProviderAdapterRuntimePolicy.Type;
 

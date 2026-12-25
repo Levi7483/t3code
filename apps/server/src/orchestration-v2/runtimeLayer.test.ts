@@ -83,6 +83,7 @@ import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.t
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
 import * as ModelManifest from "../provider/ModelManifest.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
@@ -529,6 +530,7 @@ const layerProjectDeletionTest = Layer.mergeAll(
   Layer.provideMerge(
     ResourceCleanupService.layer.pipe(
       Layer.provide(layerScheduledTasksForCleanup),
+      Layer.provide(InitiativeStore.layer),
       Layer.provide(PreviewManager.layer),
       Layer.provide(layerTerminalManagerTest),
     ),
@@ -543,7 +545,7 @@ const layerProjectDeletionTest = Layer.mergeAll(
   Layer.provide(layerGitWorkflowTest),
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provide(McpProviderSessions.layer),
-  Layer.provide(SqlitePersistence.layerMemory),
+  Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provide(layerCheckpointStoreTest),
   // Exposed so tests can reach the attachments directory that resource cleanup removes from.
   Layer.provideMerge(layerServerConfig),
@@ -572,6 +574,128 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         yield* cleanup.cleanupAttachments([attachmentId]);
         assert.isFalse(yield* fileSystem.exists(`${filePath}.txt`));
       }),
+  );
+
+  it.effect("deleting an initiative's chat removes everything saved for that initiative only", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const tasks = yield* ScheduledTaskService.ScheduledTaskService;
+      const store = yield* InitiativeStore.InitiativeStore;
+      const config = yield* ServerConfig.ServerConfig;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const sql = yield* SqlClient.SqlClient;
+      const now = yield* DateTime.now;
+      const projectId = ProjectId.make("initiative-delete-project");
+      const memoryFolder = (id: ThreadId) =>
+        path.join(config.stateDir, "initiatives", encodeURIComponent(id));
+      const start = Effect.fn("start")(function* (name: string) {
+        const id = ThreadId.make(`initiative:${name}`);
+        const workerId = ThreadId.make(`initiative:${name}:worker`);
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`create:${id}`),
+          createdBy: "user",
+          creationSource: "web",
+          threadId: id,
+          projectId,
+          title: name,
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+        const { thread } = yield* orchestrator.getThreadProjection(id);
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`created:${workerId}`),
+              type: "thread.created",
+              threadId: workerId,
+              occurredAt: now,
+              payload: {
+                ...thread,
+                id: workerId,
+                lineage: {
+                  parentThreadId: id,
+                  rootThreadId: id,
+                  relationshipToParent: "subagent",
+                },
+              },
+            },
+          ],
+        });
+        yield* store.insert({ id, goal: `Goal of ${name}` });
+        yield* store.setInstructions(id, `Rules of ${name}`);
+        yield* store.writeMemory({ id, text: `Notes of ${name}` });
+        // Reading a worker's text saves what it starts with.
+        yield* store.contextFor(workerId);
+        yield* tasks.upsert({
+          threadMode: "continue",
+          id: ScheduledTaskId.make(`task:${id}`),
+          title: name,
+          prompt: "Check progress",
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60_000 },
+          projectId,
+          threadId: id,
+          workspaceStrategy: { type: "root" },
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+        return { id, workerId };
+      });
+      const removed = yield* start("removed");
+      const kept = yield* start("kept");
+      const saved = Effect.gen(function* () {
+        const coordinators = yield* sql<{ readonly id: string }>`
+          SELECT coordinator_thread_id AS id FROM initiatives ORDER BY id`;
+        const workers = yield* sql<{ readonly id: string }>`
+          SELECT thread_id AS id FROM initiative_workers ORDER BY id`;
+        const ids: ReadonlyArray<string> = [removed.id, kept.id];
+        return {
+          coordinators: coordinators.map(({ id }) => id),
+          workers: workers.map(({ id }) => id),
+          folders: yield* Effect.filter([removed.id, kept.id], (id) =>
+            fileSystem.exists(memoryFolder(id)),
+          ),
+          tasks: (yield* tasks.list()).tasks
+            .map(({ threadId }) => threadId)
+            .filter((threadId) => threadId !== null && ids.includes(threadId))
+            .sort(),
+        };
+      });
+      assert.deepEqual(yield* saved, {
+        coordinators: [kept.id, removed.id],
+        workers: [kept.workerId, removed.workerId],
+        folders: [removed.id, kept.id],
+        tasks: [kept.id, removed.id],
+      });
+
+      yield* orchestrator.dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make("initiative-delete"),
+        threadId: removed.id,
+      });
+      yield* worker.drain();
+
+      assert.deepEqual(yield* saved, {
+        coordinators: [kept.id],
+        workers: [kept.workerId],
+        folders: [kept.id],
+        tasks: [kept.id],
+      });
+      assert.isNotNull(
+        (yield* orchestrator.getThreadProjection(removed.workerId)).thread.deletedAt,
+      );
+      const survivor = yield* store.details(kept.id);
+      assert.equal(survivor.instructions, "Rules of kept");
+      assert.equal(survivor.memory.trimEnd(), "Notes of kept");
+    }),
   );
 
   it.effect.each(["thread"] as const)(

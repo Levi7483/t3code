@@ -757,6 +757,34 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     assert.isNull(bare.extraArgs?.["plugin-dir"]);
   });
 
+  it.effect("starts Claude with its initiative's text and keeps it running when that changes", () =>
+    Effect.gen(function* () {
+      const append = (h: { readonly claude: { readonly latestOptions: () => unknown } }) =>
+        (h.claude.latestOptions() as { readonly systemPrompt: { readonly append: string } })
+          .systemPrompt.append;
+      const plain = yield* makeClaudeHarness();
+      yield* plain.startTurn("Request 1");
+      const h = yield* makeClaudeHarness();
+      const text = '<initiative role="coordinator">\nEvery change needs a test.\n</initiative>';
+      yield* h.startTurn("Request 1", {
+        runtimePolicy: { initiative: { role: "coordinator", text } },
+      });
+      assert.lengthOf(append(h).split(`\n\n${text}`), 2);
+      assert.equal(append(h).replace(`\n\n${text}`, ""), append(plain));
+
+      const options = h.claude.latestOptions();
+      yield* h.finishTurn();
+      yield* h.startTurn("Request 2", {
+        runtimePolicy: {
+          initiative: { role: "coordinator", text: text.replace("test", "review") },
+        },
+      });
+      // Restarting Claude for every saved note would end the background work it has running.
+      assert.strictEqual(h.claude.latestOptions(), options);
+      assert.lengthOf(h.claude.offers(), 2);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it("makes a resumed Claude session wait for its MCP servers before the first request", () => {
     const appThread = {
       lineage: {
@@ -919,7 +947,7 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     assert.include(readOnlyToolNames, "mcp__t3-code__t3_background_wait");
     assert.deepEqual(
       [...ClaudeAdapter.CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS].sort(),
-      readOnlyToolNames,
+      [...readOnlyToolNames, "mcp__t3-code__initiative_memory_read"].sort(),
     );
   });
 

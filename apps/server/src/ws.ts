@@ -180,6 +180,7 @@ import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.t
 import * as ServerConfig from "./config.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
+import * as InitiativeService from "./initiatives/InitiativeService.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
@@ -3490,6 +3491,7 @@ const layerWsRpc = (
         const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
         const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
         const homeWidgets = yield* HomeWidgets.HomeWidgetService;
+        const initiatives = yield* InitiativeService.InitiativeService;
         const workflows = yield* Workflows.Workflows;
         const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
         // The service's messages are built from its own attributes, so they are safe to send.
@@ -4091,6 +4093,30 @@ const layerWsRpc = (
           [WS_METHODS.homeWidgetsDelete]: (input) =>
             Effect.annotateCurrentSpan({ "home_widget.id": input.id }).pipe(
               Effect.andThen(homeWidgets.delete(input.id)),
+            ),
+          [WS_METHODS.initiativesSubscribe]: (_input) => initiatives.subscribeList(),
+          [WS_METHODS.initiativesSubscribeDetails]: (input) =>
+            initiatives.subscribeDetails(input.id),
+          [WS_METHODS.initiativesCreate]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.id }).pipe(
+              Effect.andThen(initiatives.create(input)),
+            ),
+          [WS_METHODS.initiativesSetInstructions]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.id }).pipe(
+              Effect.andThen(initiatives.setInstructions(input)),
+            ),
+          [WS_METHODS.initiativesSaveMemory]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.id }).pipe(
+              Effect.andThen(initiatives.saveMemory(input)),
+            ),
+          [WS_METHODS.initiativesChangeStatus]: (input) =>
+            Effect.annotateCurrentSpan({
+              "initiative.id": input.id,
+              "initiative.action": input.action,
+            }).pipe(Effect.andThen(initiatives.changeStatus(input))),
+          [WS_METHODS.initiativesDelete]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.id }).pipe(
+              Effect.andThen(initiatives.delete(input.id)),
             ),
           [WS_METHODS.scheduledTasksDelete]: (input) =>
             Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(

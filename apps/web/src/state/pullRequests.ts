@@ -38,7 +38,10 @@ import {
   type PullRequestRef,
   type PullRequestSummary,
 } from "@t3tools/contracts/pullRequest";
-import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
+import type {
+  ThreadLinkedPullRequest,
+  ThreadPullRequestLink,
+} from "@t3tools/contracts/threadPullRequest";
 import {
   resolveThreadPullRequestBadge,
   threadPullRequestKeyOf,
@@ -843,6 +846,35 @@ export function useSharedPullRequestSummary(
     sharedPullRequestSummaryAtom(environmentId, reference, options.restoreDetail),
   );
 }
+
+/** Names a pull request stored without its host the way every reader of its state must. */
+export function linkedPullRequestReference(fallback: ThreadLinkedPullRequest) {
+  const host = sourceControlClients.parseChangeRequestUrl(fallback.url)?.link.host;
+  return { ...fallback, ...(host === undefined ? {} : { host }) };
+}
+
+const branchPullRequestStates = Atom.family((key: string) => {
+  const [environmentId, reference] = JSON.parse(key) as [EnvironmentId, PullRequestRef];
+  return Atom.make((get) => {
+    // Read for its answers, which land in the shared summary.
+    get(linkedPullRequestDetailAtom({ environmentId, input: reference }));
+    return get(sharedPullRequestSummaryAtom(environmentId, reference))?.state ?? null;
+  });
+});
+
+/**
+ * The state of a pull request known only from a thread's branch, which carries none itself. It is
+ * looked up while this is read, and null until an answer arrives.
+ */
+export function branchPullRequestStateAtom(
+  environmentId: EnvironmentId,
+  pullRequest: ThreadLinkedPullRequest,
+) {
+  return branchPullRequestStates(
+    JSON.stringify([environmentId, linkedPullRequestReference(pullRequest)]),
+  );
+}
+
 type LinkedPullRequestIdentity = Pick<ThreadPullRequestLink, "host" | "repository" | "number">;
 
 export function linkedThreadPullRequestReference(

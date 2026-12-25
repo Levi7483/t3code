@@ -334,11 +334,12 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
             runId: created.event.runId,
           });
         }),
-        // Disabled instances, and threads above a policy ceiling, cannot resume; still run success
+        // Disabled instances, threads above a policy ceiling and halted initiatives cannot resume; still run success
         // cleanup so delegated children recover without futile retries.
         Effect.catchTags({
           ThreadManagementProviderInstanceDisabledError: () => skip("instance-disabled"),
           OrchestratorRuntimeModeAboveCeilingError: () => skip("above-ceiling"),
+          OrchestratorInitiativeHaltedError: () => skip("initiative-halted"),
         }),
       );
   },

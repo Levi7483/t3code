@@ -14,6 +14,7 @@ import {
 } from "./chat/threadContextDrag";
 import { discardComposerDraft } from "../lib/discardComposerDraft";
 import { requestCustomSnooze } from "./customSnoozeDialogStore";
+import { confirmThreadDeletion } from "./initiatives/confirmThreadDeletion";
 import { useAtomValue } from "@effect/atom-react";
 import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
@@ -3265,24 +3266,29 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         return;
       }
       if (clicked.value !== "delete") return;
-      if (confirmThreadDelete) {
-        const confirmed = await settlePromise(() =>
-          api.dialogs.confirm(
-            [
-              gt`${plural(
-                { count },
-                {
-                  one: part`Delete ${{ count }} thread?`,
-                  other: part`Delete ${{ count }} threads?`,
-                },
-              )}`,
-              gt`This permanently clears conversation history for these threads.`,
-            ].join("\n"),
-            { variant: "destructive" },
+      const deletedRefs = threadKeys.flatMap((threadKey) => parseScopedThreadKey(threadKey) ?? []);
+      const confirmed = await confirmThreadDeletion({
+        dialogs: api.dialogs,
+        environmentIds: deletedRefs.map((ref) => ref.environmentId),
+        includes: (environmentId, initiative) =>
+          deletedRefs.some(
+            (ref) => ref.environmentId === environmentId && ref.threadId === initiative.id,
           ),
-        );
-        if (confirmed._tag === "Failure" || !confirmed.value) return;
-      }
+        single: false,
+        message: [
+          gt`${plural(
+            { count },
+            {
+              one: part`Delete ${{ count }} thread?`,
+              other: part`Delete ${{ count }} threads?`,
+            },
+          )}`,
+          gt`This permanently clears conversation history for these threads.`,
+        ].join("\n"),
+        confirmOrdinary: confirmThreadDelete,
+        m: messages,
+      });
+      if (confirmed._tag === "Failure" || !confirmed.value) return;
       if (
         !checkThreadOperations(
           threadKeys.flatMap((threadKey) => {
@@ -3622,18 +3628,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             return;
           }
           case "delete": {
-            if (confirmThreadDelete) {
-              const confirmed = await settlePromise(() =>
-                api.dialogs.confirm(
-                  [
-                    gt`Delete thread "${{ title: thread.title }}"?`,
-                    gt`This permanently clears conversation history for this thread.`,
-                  ].join("\n"),
-                  { variant: "destructive" },
-                ),
-              );
-              if (confirmed._tag === "Failure" || !confirmed.value) return;
-            }
+            const confirmed = await confirmThreadDeletion({
+              dialogs: api.dialogs,
+              environmentIds: [threadRef.environmentId],
+              includes: (_, initiative) => initiative.id === threadRef.threadId,
+              single: true,
+              message: [
+                gt`Delete thread "${{ title: thread.title }}"?`,
+                gt`This permanently clears conversation history for this thread.`,
+              ].join("\n"),
+              confirmOrdinary: confirmThreadDelete,
+              m: messages,
+            });
+            if (confirmed._tag === "Failure" || !confirmed.value) return;
             const result = await deleteThread(threadRef);
             if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
               const error = squashAtomCommandFailure(result);

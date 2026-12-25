@@ -65,6 +65,10 @@ import { MCP_APP_OUTPUT_KEY, readMcpAppReference } from "@t3tools/shared/mcpApp"
 import { resolveAttachmentPath, resolveAttachmentPathById } from "../../attachmentStore.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
 import { isCodexAudio } from "../../provider/CodexAudio.ts";
+import {
+  buildCodexAdditionalContext,
+  CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
+} from "../../provider/CodexDeveloperInstructions.ts";
 import soundWire from "../../provider/testFixtures/codexSoundWire.json" with { type: "json" };
 import * as ModelManifest from "../../provider/ModelManifest.ts";
 import { resolveProviderCompatibility } from "../../provider/providerCompatibility.ts";
@@ -341,6 +345,75 @@ describe("CodexAdapter runtime policy", () => {
         autoAcceptEdits.additionalContext?.["t3_code_workspace"]?.value,
         "- api (Git repository): /work/api",
       );
+    }),
+  );
+
+  it.effect(
+    "splits an initiative's text into entries Codex does not cut, without T3's MCP too",
+    () =>
+      Effect.gen(function* () {
+        // Each character is 3 bytes and the first is 1, so a cut by bytes alone lands inside one.
+        const text = `<${Array.from({ length: 16_000 }, (_, index) => String.fromCodePoint(0x4e00 + index)).join("")}`;
+        const params = yield* CodexAdapter.buildCodexTurnStartParams({
+          nativeThreadId: "native-initiative-worker",
+          codexInput: [{ type: "text", text: "test" }],
+          runtimePolicy: {
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            cwd: null,
+            initiative: { role: "worker", text },
+          },
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          hasT3Mcp: false,
+        });
+        // Codex shows entries in key order.
+        const entries = Object.entries(params.additionalContext ?? {}).sort(([left], [right]) =>
+          left < right ? -1 : 1,
+        );
+        assert.equal(entries.map(([, entry]) => entry.value).join(""), text);
+        assert.deepEqual(
+          entries.filter(
+            ([key, entry]) =>
+              !/^t3_code_initiative_\d\d$/.test(key) ||
+              entry.kind !== "application" ||
+              new TextEncoder().encode(entry.value).length >
+                CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
+          ),
+          [],
+        );
+      }),
+  );
+
+  it.effect("tells only an initiative's coordinator that Codex has no subagents of its own", () =>
+    Effect.gen(function* () {
+      const context = (role?: "coordinator" | "worker") =>
+        CodexAdapter.buildCodexTurnStartParams({
+          nativeThreadId: "native-initiative-coordinator",
+          codexInput: [{ type: "text", text: "test" }],
+          runtimePolicy: {
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            cwd: null,
+            ...(role === undefined ? {} : { initiative: { role, text: `${role} text` } }),
+          },
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          hasT3Mcp: true,
+        }).pipe(Effect.map((params) => params.additionalContext));
+      const t3Context = (nativeSubagents: boolean) =>
+        buildCodexAdditionalContext(
+          { model: "gpt-5.4" },
+          { browser: true, device: false, nativeSubagents },
+        );
+      assert.notDeepEqual(t3Context(true), t3Context(false));
+      assert.deepEqual(yield* context(), t3Context(true));
+      assert.deepEqual(yield* context("worker"), {
+        ...t3Context(true),
+        t3_code_initiative_01: { kind: "application", value: "worker text" },
+      });
+      assert.deepEqual(yield* context("coordinator"), {
+        ...t3Context(false),
+        t3_code_initiative_01: { kind: "application", value: "coordinator text" },
+      });
     }),
   );
 
@@ -3512,6 +3585,50 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
         };
         assert.equal(req?.config?.["model_reasoning_effort"], "high");
       }
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("switches Codex's own subagents off in an initiative's coordinator only", () =>
+    Effect.gen(function* () {
+      const nativeSubagentConfig = Effect.fnUntraced(function* (role?: "coordinator" | "worker") {
+        const runtimePolicy = {
+          ...CODEX_TEST_RUNTIME_POLICY,
+          ...(role === undefined ? {} : { initiative: { role, text: "Initiative text" } }),
+        };
+        const { thread, controller } = yield* openCodexHarness({
+          scenario: `codex-initiative-${role ?? "none"}`,
+          runtimePolicy,
+        });
+        yield* thread.resume({ runtimePolicy });
+        const firstTurn = makeSourceTurn({
+          id: "provider-turn-first",
+          ordinal: 1,
+          nativeId: "native-turn-first",
+          providerThreadId: thread.currentProviderThread().id,
+          now: yield* DateTime.now,
+        });
+        yield* thread.fork({
+          sourceProviderTurns: [firstTurn],
+          providerTurnId: firstTurn.id,
+          targetThreadId: ThreadId.make(`thread-initiative-fork-${role ?? "none"}`),
+          runtimePolicy,
+        });
+        return (["thread/start", "thread/resume", "thread/fork"] as const).map((method) => {
+          const { config = {} } = controller.requests().find((r) => r.method === method)!
+            .params as { readonly config?: Record<string, unknown> };
+          return Object.fromEntries(
+            Object.entries(config).filter(([key]) => /multi_agent|^agents/.test(key)),
+          );
+        });
+      });
+      const off = {
+        "features.multi_agent": false,
+        "features.multi_agent_v2": false,
+        "agents.enabled": false,
+      };
+      assert.deepEqual(yield* nativeSubagentConfig("coordinator"), [off, off, off]);
+      assert.deepEqual(yield* nativeSubagentConfig("worker"), [{}, {}, {}]);
+      assert.deepEqual(yield* nativeSubagentConfig(), [{}, {}, {}]);
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 

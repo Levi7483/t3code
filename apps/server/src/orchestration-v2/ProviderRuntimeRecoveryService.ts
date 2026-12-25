@@ -28,6 +28,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { adoptStepTurn } from "../workflows/WorkflowStore.ts";
 import {
@@ -188,6 +189,7 @@ export const make = Effect.gen(function* () {
   const eventSink = yield* EventSink.EventSinkV2;
   const ids = yield* IdAllocator.IdAllocatorV2;
   const outbox = yield* EffectOutbox.EffectOutboxV2;
+  const initiatives = yield* InitiativeStore.InitiativeStore;
   const sql = yield* SqlClient.SqlClient;
   type RecoverySession = ProjectionStore.ProjectionRuntimeRecoveryState["providerSessions"][number];
   /** Shared sessions stop on their first recovered thread; later threads still decide wakes from pre-recovery liveness. */
@@ -414,6 +416,21 @@ export const make = Effect.gen(function* () {
               projection.nodes.some((node) => node.id === request.nodeId && node.runId === run.id),
           ),
       );
+      // In a halted initiative these end with the other cut runs, as the stop would have ended them.
+      const membership =
+        unstartedRuns.length === 0
+          ? null
+          : yield* initiatives.membershipOf(projection.thread.id).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProviderRuntimeRecoveryError({
+                    operation: "read-projections",
+                    threadId: projection.thread.id,
+                    cause,
+                  }),
+              ),
+            );
+      const resendableRuns = membership?.halt == null ? unstartedRuns : [];
       const queuedRuns = projection.runs.filter((run) => run.status === "queued");
       const pendingRuns = [...unstartedRuns, ...queuedRuns];
       const queuedMessages =
@@ -461,7 +478,7 @@ export const make = Effect.gen(function* () {
           .map((message) => message.id),
       );
       const resendCandidates = continueAfterRestart
-        ? unstartedRuns.filter((run) => {
+        ? resendableRuns.filter((run) => {
             if (retryableMessageIds.has(run.userMessageId)) {
               // Only the first send, before even a speculative start that recovery rewound.
               return (
@@ -573,7 +590,7 @@ export const make = Effect.gen(function* () {
           payload: run,
         });
       }
-      const retryableRuns = unstartedRuns.filter(
+      const retryableRuns = resendableRuns.filter(
         (run) => retryableMessageIds.has(run.userMessageId) && !resentRuns.includes(run),
       );
       const keptRuns = [...retryableRuns, ...resentRuns];

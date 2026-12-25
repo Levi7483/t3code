@@ -10,6 +10,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
@@ -121,6 +122,39 @@ export const layerEnforcingCeiling: Layer.Layer<
       resolve: Effect.fn("RuntimePolicyV2.resolveWithinCeiling")(function* (input) {
         yield* refuseAboveCeiling(managedPolicy, input.thread);
         return yield* base.resolve(input);
+      }),
+    });
+  }),
+);
+
+/** Lays what a thread's initiative tells it over another runtime policy. */
+export const layerWithInitiatives: Layer.Layer<
+  RuntimePolicyV2,
+  never,
+  RuntimePolicyV2 | InitiativeStore.InitiativeStore
+> = Layer.effect(
+  RuntimePolicyV2,
+  Effect.gen(function* () {
+    const base = yield* RuntimePolicyV2;
+    const initiatives = yield* InitiativeStore.InitiativeStore;
+    return RuntimePolicyV2.of({
+      resolve: Effect.fn("RuntimePolicyV2.resolveWithInitiative")(function* (input) {
+        const policy = yield* base.resolve(input);
+        if (input.includeWorkspace === false) return policy;
+        // A worker must not start without its rules, so a failed read fails the turn.
+        const initiative = yield* initiatives.contextFor(input.thread.id).pipe(
+          Effect.mapError(
+            (cause) =>
+              new RuntimePolicyResolveError({
+                projectId: input.thread.projectId,
+                providerInstanceId: input.modelSelection.instanceId,
+                cause,
+              }),
+          ),
+        );
+        return initiative === null
+          ? policy
+          : ProviderAdapter.ProviderAdapterRuntimePolicy.make({ ...policy, initiative });
       }),
     });
   }),

@@ -2907,6 +2907,7 @@ export function makeClaudeQueryOptions(input: {
   readonly cwd: string | null;
   /** The thread's other folders: listed in the system prompt and granted as directories. */
   readonly workspace?: ProviderAdapter.ProviderAdapterRuntimePolicy["workspace"];
+  readonly initiative?: ProviderAdapter.ProviderAdapterRuntimePolicy["initiative"];
   readonly attachmentsDir?: string;
   readonly settings?: ClaudeSettings;
   readonly promptSuggestions?: boolean;
@@ -3090,7 +3091,11 @@ export function makeClaudeQueryOptions(input: {
         buildRuntimeInstructions({
           harness: "Claude Code",
           agentFeedback,
-          runtimePolicy: { cwd: input.cwd, workspace: input.workspace },
+          runtimePolicy: {
+            cwd: input.cwd,
+            workspace: input.workspace,
+            initiative: input.initiative,
+          },
         }) +
           CLAUDE_BACKGROUND_MOVE_INSTRUCTIONS +
           (input.mcpServers?.[CLAUDE_T3_MCP_SERVER] === undefined
@@ -3212,6 +3217,7 @@ export const CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
   "mcp__t3-code__html_render",
   "mcp__t3-code__send_to_user",
   "mcp__t3-code__t3_submit_output",
+  "mcp__t3-code__initiative_memory_read",
 ];
 
 // The name this adapter registers T3's MCP server under, and so the one Claude gives for it.
@@ -16595,6 +16601,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ...(turnInput.runtimePolicy.workspace === undefined
               ? {}
               : { workspace: turnInput.runtimePolicy.workspace }),
+            // Not part of the reuse key: a process restart for every saved note would end its
+            // background work. Until the next start, `initiative_memory_read` is current.
+            ...(turnInput.runtimePolicy.initiative === undefined
+              ? {}
+              : { initiative: turnInput.runtimePolicy.initiative }),
             attachmentsDir,
             settings: adapterOptions.settings,
             promptSuggestions,
