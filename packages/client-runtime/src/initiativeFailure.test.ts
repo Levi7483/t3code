@@ -142,33 +142,118 @@ describe("describeInitiativeFailure", () => {
     ]);
   });
 
-  it("keeps a crash's own text out of the message and puts it in the report", () => {
-    const shown = failure(Cause.die(new TypeError("rows is not iterable")), "create");
-    expect([shown.kind, shown.message]).toEqual(["unexpected", "Something went wrong. Try again."]);
+  it.each([
+    ...(["pause", "resume", "archive", "unarchive"] as const).map((action) => ({
+      action,
+      message:
+        "Something went wrong, and T3 Code can't tell how far it got. Check the initiative's status, then try again.",
+    })),
+    ...(["create", "delete", "save-instructions", "save-memory"] as const).map((action) => ({
+      action,
+      message: "Something went wrong. Try again.",
+    })),
+  ])("a crash during $action says what is known of the result", ({ action, message }) => {
+    const shown = failure(Cause.die(new TypeError("rows is not iterable")), action);
+    expect([shown.kind, shown.message]).toEqual(["unexpected", message]);
     expect(shown.report?.split("\n").at(-1)).toBe("TypeError: rows is not iterable");
   });
 
+  /** What stands for a secret in the texts below. */
+  const SECRET = /hunter2|swordfish|tail1234|a1b2|dG9rZW4|eyJzdWIi/i;
   it.each([
-    ["a URL's host", "GET https://studio.tail1234.ts.net:3773/api failed", "tail1234"],
-    ["a URL's password", "GET https://me:hunter2@example.com/api failed", "hunter2"],
-    ["a password without a URL", "cannot reach me:hunter2@database", "hunter2"],
-    ["a query token", "GET /ws?wsToken=hunter2 failed", "hunter2"],
-    ["an authorization header", "sent Authorization: Basic aHVudGVyMg", "aHVudGVyMg"],
-    ["a bearer token", "sent Bearer hunter2", "hunter2"],
-    ["a labelled token", "token=hunter2 expired", "hunter2"],
-    ["a labelled secret", "secret: hunter2 expired", "hunter2"],
-    ["a labelled password", "password=hunter2 expired", "hunter2"],
-    ["a labelled API key", "api key: hunter2 expired", "hunter2"],
-    ["a JWT", "sent eyJhbGciOiJub25lIn0.eyJzdWIiOiJtZSJ9.c2lnbmF0dXJl", "eyJzdWIiOiJtZSJ9"],
-    ["an sk- key", `sent sk-${"a1".repeat(12)}`, "a1a1a1"],
-    ["a GitHub token", `sent ghp_${"a1".repeat(18)}`, "a1a1a1"],
-    ["a fine-grained GitHub token", `sent github_pat_${"a1".repeat(18)}`, "a1a1a1"],
-    ["a Slack token", `sent xoxb-${"a1".repeat(12)}`, "a1a1a1"],
-  ])("leaves %s out of the report and keeps the thread's id", (_, text, secret) => {
+    ["a URL's host", "GET https://studio.tail1234.ts.net:3773/api failed"],
+    ["a URL's password", "GET https://me:hunter2@example.com/api failed"],
+    [
+      "brackets in a URL's password",
+      "GET https://me:hunter2(swordfish)@studio.tail1234.ts.net/api",
+    ],
+    ["a quote in a URL's password", "GET https://me:hunter2'swordfish@studio.tail1234.ts.net/api"],
+    [
+      "a double quote in a URL's password",
+      'GET https://me:hunter2"swordfish@studio.tail1234.ts.net/api',
+    ],
+    ["a hash in a URL's password", "GET https://me:hunter2#swordfish@studio.tail1234.ts.net/api"],
+    ["a password without a URL", "cannot reach me:hunter2@database"],
+    ["a query token", "GET /ws?wsToken=hunter2 failed"],
+    ["an authorization header", "sent Authorization: Basic dG9rZW4"],
+    ["a quoted authorization header", 'sent {"authorization":"Basic dG9rZW4"}'],
+    ["a quoted bearer value", 'sent Authorization: Bearer "hunter2"'],
+    [
+      "every part of an authorization header",
+      'sent Authorization: Digest username="swordfish", realm="todo", response="hunter2"',
+    ],
+    [
+      "every part of a quoted authorization header",
+      String.raw`sent {"Authorization":"Digest username=\"swordfish\", response=\"hunter2\""}`,
+    ],
+    ["a bearer token", "sent Bearer hunter2"],
+    ["a quoted bearer token", 'sent Bearer "hunter2"'],
+    ["a cookie header", "sent Cookie: t3_session_3773_abc=hunter2; theme=swordfish"],
+    ["a cookie header being set", "got Set-Cookie: t3_session=hunter2; Path=/; HttpOnly"],
+    ["a quoted cookie header", 'sent {"cookie":"t3_session=hunter2; theme=swordfish"}'],
+    ["a labelled token", "token=hunter2 expired"],
+    ["a labelled secret", "secret: hunter2 expired"],
+    ["a labelled password", "password=hunter2 expired"],
+    ["a labelled passwd", "passwd=hunter2 expired"],
+    ["a labelled passphrase", "passphrase: hunter2 expired"],
+    ["a labelled credential", 'sent {"credential":"hunter2"}'],
+    ["a labelled API key", "api key: hunter2 expired"],
+    ["an API key with an underscore", "api_key=hunter2 expired"],
+    ["an API key header", "sent x-api-key: hunter2"],
+    ["a labelled access key", "access key: hunter2 expired"],
+    ["a labelled private key", "private_key=hunter2 expired"],
+    ["a private key with a hyphen", "Private-Key: hunter2 expired"],
+    ["an environment variable's token", "GITHUB_TOKEN=hunter2 expired"],
+    ["an environment variable's secret key", "AWS_SECRET_ACCESS_KEY=hunter2 expired"],
+    ["a label that goes on after the word", "secret_key=hunter2 expired"],
+    ["a label in mixed case", "Password: hunter2 expired"],
+    ["a camel-case label", 'sent {"accessToken":"hunter2"}'],
+    ["a JSON token", 'sent {"token":"hunter2"}'],
+    ["a quoted value of two words", 'password="hunter2 swordfish" expired'],
+    ["a value with an escaped quote", String.raw`sent {"password":"hunter2\"swordfish"}`],
+    ["a value in escaped JSON", String.raw`sent "{\"token\":\"hunter2 swordfish\"}"`],
+    [
+      "a value with an escaped quote in escaped JSON",
+      String.raw`sent "{\"password\":\"hunter2\\\"swordfish\"}"`,
+    ],
+    ["a JWT", "sent eyJhbGciOiJub25lIn0.eyJzdWIiOiJtZSJ9.c2lnbmF0dXJl"],
+    ["an sk- key", `sent sk-${"a1b2".repeat(6)}`],
+    ["a live Stripe key", `sent sk_live_${"a1b2".repeat(6)}`],
+    ["a test Stripe key", `sent sk_test_${"a1b2".repeat(6)}`],
+    ["a GitHub token", `sent ghp_${"a1b2".repeat(9)}`],
+    ["a fine-grained GitHub token", `sent github_pat_${"a1b2".repeat(9)}`],
+    ["a GitLab token", `sent glpat-${"a1b2".repeat(5)}`],
+    ["an npm token", `sent npm_${"a1b2".repeat(9)}`],
+    ["an AWS key", `sent AKIA${"A1B2".repeat(4)}`],
+    ["a temporary AWS key", `sent ASIA${"A1B2".repeat(4)}`],
+    ["a Google key", `sent AIza${"a1b2".repeat(9).slice(1)}`],
+    ["a Linear key", `sent lin_api_${"a1b2".repeat(10)}`],
+    ["a Slack token", `sent xoxb-${"a1b2".repeat(6)}`],
+  ])("leaves %s out of the report and keeps the thread's id", (_, text) => {
     const { report } = failure(
       Cause.fail(new Error("Request failed", { cause: new Error(`${initiativeId} ${text}`) })),
     );
     expect(report).toContain(`Caused by: Error: ${initiativeId} `);
-    expect(report).not.toContain(secret);
+    expect(report).not.toMatch(SECRET);
+  });
+
+  it.each([
+    "thread:0198f2c4-7d1e-7a53-9c1b-2f6e8a4b5c3d has no run",
+    "at refresh (/Users/me/todo-cli/src/token-store.ts:12:5)",
+    String.raw`at C:\Users\me\todo-cli\src\secrets.ts:12:5`,
+    "at run (/code/node_modules/.pnpm/effect@4.0.0/node_modules/effect/src/Cause.ts:12:5)",
+    "/Users/me/.t3/credentials/api-key.json does not exist",
+  ])("keeps ids and file paths in the report: %s", (text) => {
+    const { report } = failure(
+      Cause.fail(new Error("sent Authorization: Bearer hunter2", { cause: new Error(text) })),
+    );
+    expect(report?.split("\n").at(-1)).toBe(`Caused by: Error: ${text}`);
+  });
+
+  it("leaves out a secret that a long report is cut in the middle of", () => {
+    const text = `${"x".repeat(5_900)} me:${"hunter2".repeat(20)}@database`;
+    const { report } = failure(Cause.fail(new Error(text)));
+    expect(report).toContain("Error: xxx");
+    expect(report).not.toMatch(SECRET);
   });
 });

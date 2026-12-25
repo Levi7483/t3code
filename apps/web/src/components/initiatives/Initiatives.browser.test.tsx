@@ -1,6 +1,7 @@
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
 import {
   ProjectId,
   RunId,
@@ -34,7 +35,9 @@ import {
   answerRpc,
   CLAUDE_PROVIDER,
   CODEX_PROVIDER,
+  connectOtherEnvironment,
   dispatchedCommands,
+  dropConnection,
   ENVIRONMENT_ID,
   installFakeEnvironment,
   liveValue,
@@ -355,6 +358,18 @@ it("a refused initiative says why and keeps what was typed", async () => {
   await expect.element(name).toHaveValue(cleanup.name);
 });
 
+it("a new initiative asks for a project first when there is none", async () => {
+  using _environment = installFakeEnvironment([], { initiatives: true, withoutProjects: true });
+  using _server = serveInitiatives([]);
+  await using _app = await openDesktopApp("/initiatives");
+  await main().getByRole("button", { name: "New initiative" }).first().click();
+  const dialog = page.getByRole("dialog", { name: "New initiative" });
+  await expect
+    .element(dialog.getByText("Add a project first. An initiative belongs to one."))
+    .toBeVisible();
+  await expect.element(dialog.getByRole("textbox", { name: "Name" })).not.toBeInTheDocument();
+});
+
 /** Opens the New initiative dialog with todo-cli picked and the name and goal typed. */
 async function openCreateDialog() {
   const app = await openDesktopApp("/initiatives");
@@ -512,6 +527,98 @@ it("creating again after an unexpected failure or a lost connection asks for the
     id,
   ]);
 });
+
+it.each([
+  { alone: true, picked: true, connected: "the only environment" },
+  { alone: false, picked: true, connected: "one of two environments" },
+  { alone: false, picked: false, connected: "one of two environments, with no project picked" },
+])(
+  "losing $connected keeps the new initiative until creating it again opens it",
+  async ({ alone, picked }) => {
+    using _environment = installInitiatives([]);
+    const list = { initiatives: [{ ...cleanup, id: ThreadId.make("other"), name: "Elsewhere" }] };
+    await using environments = new AsyncDisposableStack();
+    if (!alone) {
+      environments.use(
+        await connectOtherEnvironment({
+          label: "Studio",
+          projectTitle: "notes-app",
+          answers: {
+            "initiatives.subscribe": () => Stream.concat(Stream.make(list), Stream.never),
+          },
+        }),
+      );
+    }
+    const drops: Array<ReturnType<typeof dropConnection>> = [];
+    using server = serveInitiatives([], {
+      create: (input) =>
+        Effect.suspend((): Effect.Effect<unknown, Error> => {
+          if (drops.length === 0) {
+            drops.push(environments.use(dropConnection()));
+            return Effect.interrupt;
+          }
+          addThread({ ...coordinator, id: input.id, runs: [], items: [] });
+          return Effect.succeed({ ...input, status: "active" });
+        }),
+    });
+    const app = environments.use(await openDesktopApp("/initiatives"));
+    if (!alone) await expect.element(main().getByText("Studio")).toBeVisible();
+    await main().getByRole("button", { name: "New initiative" }).first().click();
+    const dialog = page.getByRole("dialog", { name: "New initiative" });
+    const project = dialog.getByRole("combobox", { name: "Project" });
+    if (picked) {
+      await project.click();
+      await page.getByRole("option", { name: "todo-cli" }).click();
+      await expect.element(project).toHaveTextContent("todo-cli");
+    }
+    // The project it starts with is the one used last, so an earlier test can change it.
+    const projectTitle = project.element().textContent;
+    const name = dialog.getByRole("textbox", { name: "Name" });
+    const goal = dialog.getByRole("textbox", { name: "Goal" });
+    await userEvent.fill(name, cleanup.name);
+    await userEvent.fill(goal, cleanup.goal);
+    await dialog.getByRole("button", { name: /^GPT-/ }).click();
+    await page.getByRole("option", { name: /GPT-5\.4/ }).click();
+    const create = dialog.getByRole("button", { name: /^Create/ });
+    await create.click();
+
+    // The page behind the dialog shows that the connection is gone.
+    await (alone
+      ? expect.element(page.getByText("Initiatives are not available")).toBeInTheDocument()
+      : expect.element(page.getByText("Studio")).not.toBeInTheDocument());
+    await expect
+      .element(
+        dialog.getByText(
+          "The connection was lost before T3 Code knew whether the initiative was created. After reconnecting, select Create initiative again. If it was created, it opens.",
+        ),
+      )
+      .toBeVisible();
+    await expect.element(project).toHaveTextContent(projectTitle);
+    await expect.element(name).toHaveValue(cleanup.name);
+    await expect.element(goal).toHaveValue(cleanup.goal);
+
+    await drops[0]!.reconnect();
+    await (alone
+      ? expect.element(page.getByText("No initiatives yet")).toBeInTheDocument()
+      : expect.element(page.getByText("Studio")).toBeInTheDocument());
+    await create.click();
+    await vi.waitFor(() => expect(server.calls).toHaveLength(2));
+    const { id } = server.calls[0]!.input as { readonly id: ThreadId };
+    const sent = {
+      method: "initiatives.create",
+      input: {
+        id,
+        commandId: expect.any(String),
+        projectId: projectTitle === "render" ? PROJECT_ID : TODO_CLI,
+        name: cleanup.name,
+        goal: cleanup.goal,
+        modelSelection: { instanceId: CODEX, model: "gpt-5.4" },
+      },
+    };
+    expect(server.calls).toEqual([sent, sent]);
+    await vi.waitFor(() => expect(app.router.state.location.pathname).toBe(threadPath(id)));
+  },
+);
 
 it("lists initiatives under their projects with archived ones last, to unarchive or delete", async () => {
   using _environment = installInitiatives([coordinator]);
@@ -879,7 +986,7 @@ it("a pause that did not stop everything names what still runs until trying agai
   const { app, panel } = await openOverview(initiative);
   await using _app = app;
   await panel.getByRole("button", { name: "Pause", exact: true }).click();
-  const notice = page.getByRole("alert").filter({ hasText: "Pausing did not finish" });
+  const notice = page.getByRole("alert").filter({ hasText: "Pausing ran into a problem" });
   await expect.element(notice.getByText(message)).toBeVisible();
   await expect.element(notice.getByText("Running", { exact: true })).toBeVisible();
   await expect.element(notice.getByRole("button", { name: "Copy details" })).toBeVisible();
@@ -896,6 +1003,44 @@ it("a pause that did not stop everything names what still runs until trying agai
       input: { id: initiative.id, action },
     })),
   );
+});
+
+it("a failed resume, unarchive or delete shows the server's reason", async () => {
+  const paused = separateInitiative("resumed", "Drop old Node versions");
+  const archived = separateInitiative("shelved", "Rewrite the parser");
+  using _environment = installInitiatives([paused.chat, archived.chat]);
+  const message = (action: string) => `The initiative could not be changed: ${action}.`;
+  using _server = serveInitiatives(
+    [
+      { ...paused.initiative, status: "paused" },
+      { ...archived.initiative, status: "archived" },
+    ],
+    { changeStatus: ({ action }) => refusal({ reason: "failed", message: message(action) }) },
+  );
+  using _deleting = answerRpc("initiatives.delete", () =>
+    refusal({ reason: "failed", message: message("delete") }),
+  );
+  await using app = await openDesktopApp("/initiatives");
+  const failure = async (title: string, action: string) => {
+    const notification = page.getByRole("dialog").filter({ hasText: message(action) });
+    await expect.element(notification.getByText(title, { exact: true })).toBeVisible();
+  };
+  const archivedName = archived.initiative.name;
+  await main()
+    .getByRole("button", { name: `Unarchive ${archivedName}` })
+    .click();
+  await failure("Unarchiving ran into a problem", "unarchive");
+  await main()
+    .getByRole("button", { name: `Delete ${archivedName}` })
+    .click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Confirm" }).click();
+  await failure("Deleting ran into a problem", "delete");
+  await main().getByText(paused.initiative.name, { exact: true }).click();
+  await vi.waitFor(() =>
+    expect(app.router.state.location.pathname).toBe(threadPath(paused.initiative.id)),
+  );
+  await page.getByRole("button", { name: "Resume", exact: true }).click();
+  await failure("Resuming ran into a problem", "resume");
 });
 
 it("a blocked archive names every worker to clear and stays until dismissed", async () => {
@@ -920,7 +1065,7 @@ it("a blocked archive names every worker to clear and stays until dismissed", as
   await using _app = app;
   await panel.getByRole("button", { name: "More actions" }).click();
   await page.getByRole("menuitem", { name: "Archive" }).click();
-  const notice = page.getByRole("alert").filter({ hasText: "Archiving did not finish" });
+  const notice = page.getByRole("alert").filter({ hasText: "Archiving ran into a problem" });
   await expect.element(notice.getByText(message)).toBeVisible();
   await expect
     .element(notice)

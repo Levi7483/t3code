@@ -160,6 +160,17 @@ const endTurn = Effect.fn("endTurn")(function* (
   ]);
 });
 
+/** Reports a command the agent leaves running to be woken by. */
+const reportAwaitedCommand = ({ turn, events }: StartedTurn) =>
+  Queue.offer(events, {
+    type: "provider_thread.updated",
+    driver: turn.providerThread.driver,
+    providerThread: {
+      ...turn.providerThread,
+      pendingBackgroundTasks: [{ taskId: "slow-tests", kind: "command", awaited: true }],
+    },
+  });
+
 /** Ends a turn the way a provider does when the account runs out of usage for a minute. */
 const hitUsageLimit = Effect.fn("hitUsageLimit")(function* ({ turn, events }: StartedTurn) {
   const now = yield* DateTime.now;
@@ -793,6 +804,9 @@ const databaseFailure = (errcode: number) =>
     }),
   });
 
+const DISK_FULL =
+  "The T3 Code server could not save this change because its database or disk is full (SQLITE_FULL). Free space on the machine running the server, then retry. If space is available, check the server logs for a database size limit.";
+
 it.effect("an initiative that cannot be created says why and leaves nothing behind", () =>
   scenario(
     Effect.gen(function* () {
@@ -860,10 +874,7 @@ it.effect("an initiative that cannot be created says why and leaves nothing behi
         }
 
         for (const [errcode, message] of [
-          [
-            13,
-            "The T3 Code server could not save this change because its database or disk is full (SQLITE_FULL). Free space on the machine running the server, then retry. If space is available, check the server logs for a database size limit.",
-          ],
+          [13, DISK_FULL],
           [
             5,
             "The T3 Code server database is busy (SQLITE_BUSY). Wait a moment, then retry. If this keeps happening, check for another T3 Code process using the same data directory on the server.",
@@ -928,48 +939,110 @@ it.effect("an initiative that cannot be created says why and leaves nothing behi
   ),
 );
 
-it.effect(
-  "creating again opens the initiative whose chat was made before the first try failed",
-  () =>
+const CREATE_FAILED = "Could not create the initiative. Try again.";
+const CREATED_BUT_NOT_OPENED =
+  "The initiative was created, but T3 Code could not open it. Select Create initiative again to open it.";
+
+it.effect.each<{
+  readonly step: string;
+  readonly fails: "making the chat" | "reading the new chat" | "reading the initiative";
+  readonly lookupFails?: true;
+  readonly message: string;
+  /** The goal sent the second time, which only an initiative without a chat yet takes over. */
+  readonly secondGoal: string;
+}>([
+  {
+    step: "reading the new chat",
+    fails: "reading the new chat",
+    message: CREATED_BUT_NOT_OPENED,
+    secondGoal: "Publish the CLI",
+  },
+  {
+    step: "reading the new initiative",
+    fails: "reading the initiative",
+    message: CREATED_BUT_NOT_OPENED,
+    secondGoal: "Publish the CLI",
+  },
+  {
+    step: "reading the new chat and then looking for it",
+    fails: "reading the new chat",
+    lookupFails: true,
+    message: CREATE_FAILED,
+    secondGoal: "Publish the CLI",
+  },
+  {
+    step: "making the chat and then looking for it",
+    fails: "making the chat",
+    lookupFails: true,
+    message: CREATE_FAILED,
+    secondGoal: "Publish the CLI in June",
+  },
+])(
+  "creating again after $step failed opens the one initiative",
+  ({ fails, lookupFails, message, secondGoal }) =>
     scenario(
       Effect.gen(function* () {
         const install = yield* makeInstall();
         yield* Effect.gen(function* () {
           const t3 = yield* useServer(install.turns);
+          const { threads } = t3;
           yield* t3.addProject(install.checkout);
           const id = ThreadId.make("thread:Todo cleanup");
-          const create = (attempt: number) =>
+          const create = (attempt: number, goal: string) =>
             t3.initiatives.create({
               id,
               commandId: CommandId.make(`create:${attempt}`),
               projectId,
               name: "Todo cleanup",
-              goal: "Publish the CLI",
+              goal,
               modelSelection: modelOf(claude),
             });
-          // The launch reads the chat it has just saved.
-          vi.spyOn(t3.threads, "getThreadProjection").mockImplementationOnce(() =>
+          const lost = () =>
             Effect.fail(
               new Orchestrator.OrchestratorProjectionError({ threadId: id, cause: "Lost" }),
-            ),
+            );
+          const store = yield* InitiativeStore.InitiativeStore;
+          if (fails === "reading the initiative") {
+            readingBackFails("active")({ id, store, threads });
+          } else if (fails === "reading the new chat") {
+            // The launch reads the chat it has just saved.
+            vi.spyOn(threads, "getThreadProjection").mockImplementationOnce(lost);
+          } else {
+            vi.spyOn(threads, "dispatch").mockImplementationOnce((command) =>
+              Effect.fail(
+                new Orchestrator.OrchestratorDispatchError({
+                  commandId: command.commandId,
+                  commandType: command.type,
+                  cause: "The chat was not saved.",
+                }),
+              ),
+            );
+          }
+          const { getThreadShell } = threads;
+          let lookups = 0;
+          const lookup = vi.spyOn(threads, "getThreadShell").mockImplementation((threadId) => {
+            lookups += 1;
+            // The first one, before anything is saved, checks that the id is free.
+            return lookupFails && lookups > 1 ? lost() : getThreadShell(threadId);
+          });
+          const failed = yield* create(1, "Publish the CLI").pipe(Effect.flip);
+          lookup.mockRestore();
+          expect([failed.reason, failed.message]).toEqual(["failed", message]);
+          expect(failed.cause).toBeDefined();
+          expect((yield* t3.orchestrator.getThreadShell(id)) !== null).toBe(
+            fails !== "making the chat",
           );
-          const failed = yield* create(1).pipe(Effect.flip);
-          expect([failed.reason, failed.message]).toEqual([
-            "failed",
-            "Could not create the initiative. Try again.",
-          ]);
-          expect(yield* t3.orchestrator.getThreadShell(id)).not.toBeNull();
 
-          const created = yield* create(2);
+          const created = yield* create(2, secondGoal);
           expect(created).toMatchObject({
             id,
             projectId,
             name: "Todo cleanup",
-            goal: "Publish the CLI",
+            goal: secondGoal,
             status: "active",
           });
           expect(yield* t3.list).toEqual([created]);
-          const chats = yield* t3.threads.listProjectThreads({ projectId, includeSubagents: true });
+          const chats = yield* threads.listProjectThreads({ projectId, includeSubagents: true });
           expect(chats.map((chat) => chat.id)).toEqual([id]);
           yield* t3.send(id, "Where do we start?");
           expect((yield* t3.turnOf(id, 1)).turn.runtimePolicy.initiative?.role).toBe("coordinator");
@@ -1606,6 +1679,13 @@ const savingPauseFails = ({ store }: StatusFaults) => {
     storeFailure("Could not save the initiative."),
   );
 };
+const diskFull = () => Effect.fail(databaseFailure(13));
+const diskFullOnPause = ({ store }: StatusFaults) => {
+  vi.spyOn(store, "setPaused").mockImplementationOnce(diskFull);
+};
+const diskFullOnArchive = ({ store }: StatusFaults) => {
+  vi.spyOn(store, "setArchiving").mockImplementationOnce(diskFull);
+};
 const firstReadFails = ({ store }: StatusFaults) => {
   vi.spyOn(store, "list").mockImplementationOnce(() =>
     storeFailure("Could not read the initiative."),
@@ -1658,6 +1738,7 @@ const readingBackFails =
     );
   };
 
+const NOT_CHECKED = "T3 Code could not check the initiative, so nothing changed. Try again.";
 const PAUSED_BUT_MAY_RUN =
   "The initiative is paused and no new work will start, but some work may still be running. Try again to stop it.";
 
@@ -1671,6 +1752,10 @@ it.effect.each<{
   /** Whether the coordinator and its worker still run. */
   readonly running: readonly [boolean, boolean];
   readonly namesWorker?: true;
+  /** The worker still runs, as the pause before could not stop it. */
+  readonly halfPaused?: true;
+  /** T3 Code can explain the failure, so there is no cause to report. */
+  readonly explained?: true;
   readonly afterRetry: "active" | "paused" | "archived";
 }>([
   {
@@ -1678,10 +1763,51 @@ it.effect.each<{
     action: "pause",
     from: "active",
     fails: firstReadFails,
-    message: "The initiative was not paused. Nothing changed. Try again.",
+    message: NOT_CHECKED,
     status: "active",
     running: [true, true],
     afterRetry: "paused",
+  },
+  {
+    step: "reading it after an earlier pause stopped only part of the work",
+    action: "pause",
+    from: "paused",
+    halfPaused: true,
+    fails: firstReadFails,
+    message: NOT_CHECKED,
+    status: "paused",
+    running: [false, true],
+    afterRetry: "paused",
+  },
+  {
+    step: "reading it",
+    action: "archive",
+    from: "active",
+    fails: firstReadFails,
+    message: NOT_CHECKED,
+    status: "active",
+    running: [true, true],
+    afterRetry: "archived",
+  },
+  {
+    step: "reading it",
+    action: "archive",
+    from: "paused",
+    fails: firstReadFails,
+    message: NOT_CHECKED,
+    status: "paused",
+    running: [false, false],
+    afterRetry: "archived",
+  },
+  {
+    step: "reading it",
+    action: "archive",
+    from: "archived",
+    fails: firstReadFails,
+    message: NOT_CHECKED,
+    status: "archived",
+    running: [false, false],
+    afterRetry: "archived",
   },
   {
     step: "saving the pause",
@@ -1702,6 +1828,40 @@ it.effect.each<{
     status: "paused",
     running: [false, false],
     afterRetry: "paused",
+  },
+  {
+    step: "saving the pause after an earlier one stopped only part of the work",
+    action: "pause",
+    from: "paused",
+    halfPaused: true,
+    fails: savingPauseFails,
+    message: PAUSED_BUT_MAY_RUN,
+    status: "paused",
+    running: [false, true],
+    namesWorker: true,
+    afterRetry: "paused",
+  },
+  {
+    step: "saving the pause to a full disk",
+    action: "pause",
+    from: "active",
+    fails: diskFullOnPause,
+    message: `The initiative was not paused. Nothing changed. ${DISK_FULL}`,
+    explained: true,
+    status: "active",
+    running: [true, true],
+    afterRetry: "paused",
+  },
+  {
+    step: "refusing new work on a full disk",
+    action: "archive",
+    from: "active",
+    fails: diskFullOnArchive,
+    message: `The initiative was not archived. It is still active and nothing changed. ${DISK_FULL}`,
+    explained: true,
+    status: "active",
+    running: [true, true],
+    afterRetry: "archived",
   },
   {
     step: "stopping the work",
@@ -1820,7 +1980,18 @@ it.effect.each<{
   },
 ])(
   "$action while $from that fails at $step says how it left things",
-  ({ action, from, fails, message, status, running, namesWorker, afterRetry }) =>
+  ({
+    action,
+    from,
+    fails,
+    message,
+    status,
+    running,
+    namesWorker,
+    halfPaused,
+    explained,
+    afterRetry,
+  }) =>
     scenario(
       Effect.gen(function* () {
         const install = yield* makeInstall();
@@ -1831,17 +2002,24 @@ it.effect.each<{
           yield* t3.send(id, "Go");
           const coordinator = yield* t3.turnOf(id, 1);
           const worker = yield* t3.delegate(coordinator, "Fix time zones");
+          const faults = {
+            id,
+            threads: t3.threads,
+            store: yield* InitiativeStore.InitiativeStore,
+          };
+          if (halfPaused) stoppingFails(faults);
           if (from !== "active") {
-            yield* t3.initiatives.changeStatus({
+            const earlier = t3.initiatives.changeStatus({
               id,
               action: from === "paused" ? "pause" : "archive",
             });
+            yield* halfPaused ? Effect.asVoid(Effect.flip(earlier)) : Effect.asVoid(earlier);
           }
 
-          fails({ id, threads: t3.threads, store: yield* InitiativeStore.InitiativeStore });
+          fails(faults);
           const error = yield* t3.initiatives.changeStatus({ id, action }).pipe(Effect.flip);
           expect([error.reason, error.message]).toEqual(["failed", message]);
-          expect(error.cause).toBeDefined();
+          expect(error.cause === undefined).toBe(explained === true);
           if (namesWorker) {
             expect(error.workers).toEqual([
               { id: worker.turn.threadId, title: "Fix time zones", hasQueuedMessage: false },
@@ -1880,22 +2058,59 @@ it.effect("an initiative a failed archive left refusing messages says so and can
               ? setArchiving(threadId, archiving)
               : storeFailure("Could not save the initiative."),
           );
-        const error = yield* t3.initiatives
-          .changeStatus({ id, action: "archive" })
-          .pipe(Effect.flip);
+        const refused = Effect.fn("refused")(function* () {
+          const { reason, message, cause } = yield* t3.initiatives
+            .changeStatus({ id, action: "archive" })
+            .pipe(Effect.flip);
+          expect([reason, message]).toEqual([
+            "failed",
+            "The initiative was not archived, and it can't take messages until you try archiving again.",
+          ]);
+          expect(cause).toBeDefined();
+          expect((yield* t3.list).map(({ status }) => status)).toEqual(["active"]);
+          yield* t3.send(id, "Are you there?").pipe(Effect.flip);
+        });
+        yield* refused();
         clearing.mockRestore();
-        expect([error.reason, error.message]).toEqual([
-          "failed",
-          "The initiative was not archived, and it can't take messages until you try archiving again.",
-        ]);
-        expect(error.cause).toBeDefined();
-        expect((yield* t3.list).map(({ status }) => status)).toEqual(["active"]);
-        yield* t3.send(id, "Are you there?").pipe(Effect.flip);
+        // The archive tried again fails before it has done anything itself.
+        markingFails({ id, store, threads: t3.threads });
+        yield* refused();
 
         expect((yield* t3.initiatives.changeStatus({ id, action: "archive" })).status).toBe(
           "archived",
         );
         yield* t3.initiatives.changeStatus({ id, action: "unarchive" });
+        yield* t3.send(id, "Carry on");
+        expect((yield* t3.turnOf(id, 1)).turn.message.text).toBe("Carry on");
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("unarchiving takes messages again although the archive could not tidy up", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        const store = yield* InitiativeStore.InitiativeStore;
+        yield* t3.addProject(install.checkout);
+        const { id } = yield* t3.create("Todo cleanup");
+        const { setArchiving } = store;
+        const clearing = vi
+          .spyOn(store, "setArchiving")
+          .mockImplementation((threadId, archiving) =>
+            archiving
+              ? setArchiving(threadId, archiving)
+              : storeFailure("Could not save the initiative."),
+          );
+        expect((yield* t3.initiatives.changeStatus({ id, action: "archive" })).status).toBe(
+          "archived",
+        );
+        clearing.mockRestore();
+        expect((yield* t3.initiatives.changeStatus({ id, action: "unarchive" })).status).toBe(
+          "active",
+        );
         yield* t3.send(id, "Carry on");
         expect((yield* t3.turnOf(id, 1)).turn.message.text).toBe("Carry on");
       }).pipe(Effect.provide(install.server({ restarted: false })));
@@ -2195,71 +2410,126 @@ it.effect.each([
   { busy: "a worker on a scheduled message", nested: false, helperDone: false },
   { busy: "a worker's own worker", nested: true, helperDone: false },
   { busy: "an idle worker's own busy worker", nested: true, helperDone: true },
-])("the coordinator cannot be archived as a thread over $busy", ({ onTask, nested, helperDone }) =>
-  scenario(
-    Effect.gen(function* () {
-      const install = yield* makeInstall();
-      yield* Effect.gen(function* () {
-        const t3 = yield* useServer(install.turns);
-        yield* t3.addProject(install.checkout);
-        /** Leaves the thread idle with its delegated task done, and work running below it. */
-        const leaveBusy = Effect.fn("leaveBusy")(function* (threadId: ThreadId) {
-          yield* t3.send(threadId, "Go");
-          const parent = yield* t3.turnOf(threadId, 1);
-          const worker = yield* t3.delegate(parent, "Fix time zones");
-          yield* t3.finish(parent);
-          if (onTask) return worker;
-          yield* t3.finish(worker, "Fixed.");
-          yield* t3.finish(yield* t3.turnOf(threadId, 2));
-          yield* t3.send(worker.turn.threadId, "Check the tests too", "schedule");
-          const again = yield* t3.turnOf(worker.turn.threadId, 2);
-          if (!nested) return again;
-          const helper = yield* t3.delegate(again, "Check the slow tests");
-          yield* t3.finish(again);
-          if (!helperDone) return helper;
-          yield* t3.finish(helper, "They pass.");
-          yield* t3.finish(yield* t3.turnOf(worker.turn.threadId, 3));
-          yield* t3.send(helper.turn.threadId, "Check them again", "schedule");
-          return yield* t3.turnOf(helper.turn.threadId, 2);
-        });
-        const archiveThread = (threadId: ThreadId) =>
-          t3.orchestrator.dispatch({
-            type: "thread.archive",
-            commandId: CommandId.make(`archive:${threadId}`),
-            threadId,
+  { busy: "a worker's awaited command", nested: false, helperDone: false, awaitsCommand: true },
+])(
+  "the coordinator cannot be archived as a thread over $busy",
+  ({ onTask, nested, helperDone, awaitsCommand }) =>
+    scenario(
+      Effect.gen(function* () {
+        const install = yield* makeInstall();
+        yield* Effect.gen(function* () {
+          const t3 = yield* useServer(install.turns);
+          yield* t3.addProject(install.checkout);
+          /** Leaves the thread idle with its delegated task done, and work running below it. */
+          const leaveBusy = Effect.fn("leaveBusy")(function* (threadId: ThreadId) {
+            yield* t3.send(threadId, "Go");
+            const parent = yield* t3.turnOf(threadId, 1);
+            const worker = yield* t3.delegate(parent, "Fix time zones");
+            yield* t3.finish(parent);
+            if (onTask) return worker;
+            yield* t3.finish(worker, "Fixed.");
+            yield* t3.finish(yield* t3.turnOf(threadId, 2));
+            yield* t3.send(worker.turn.threadId, "Check the tests too", "schedule");
+            const again = yield* t3.turnOf(worker.turn.threadId, 2);
+            if (awaitsCommand) {
+              yield* reportAwaitedCommand(again);
+              yield* t3.finish(again);
+            }
+            if (!nested) return again;
+            const helper = yield* t3.delegate(again, "Check the slow tests");
+            yield* t3.finish(again);
+            if (!helperDone) return helper;
+            yield* t3.finish(helper, "They pass.");
+            yield* t3.finish(yield* t3.turnOf(worker.turn.threadId, 3));
+            yield* t3.send(helper.turn.threadId, "Check them again", "schedule");
+            return yield* t3.turnOf(helper.turn.threadId, 2);
           });
-        const ordinary = ThreadId.make("thread:ordinary");
-        yield* t3.createOrdinaryThread(ordinary);
-        yield* leaveBusy(ordinary);
-        const refusalOf = (threadId: ThreadId) =>
-          archiveThread(threadId).pipe(
-            Effect.flip,
-            Effect.map((refused) => ("cause" in refused ? refused.cause : refused)),
+          const archiveThread = (threadId: ThreadId) =>
+            t3.orchestrator.dispatch({
+              type: "thread.archive",
+              commandId: CommandId.make(`archive:${threadId}`),
+              threadId,
+            });
+          const ordinary = ThreadId.make("thread:ordinary");
+          yield* t3.createOrdinaryThread(ordinary);
+          yield* leaveBusy(ordinary);
+          const refusalOf = (threadId: ThreadId) =>
+            archiveThread(threadId).pipe(
+              Effect.flip,
+              Effect.map((refused) => ("cause" in refused ? refused.cause : refused)),
+            );
+          // An ordinary chat waits only for the tasks it delegated itself.
+          if (onTask) {
+            expect(yield* refusalOf(ordinary)).toBe(
+              "Thread thread:ordinary has running delegated tasks. Wait for them or cancel them before archiving.",
+            );
+          } else {
+            yield* archiveThread(ordinary);
+          }
+
+          const { id } = yield* t3.create("Todo cleanup");
+          const running = yield* leaveBusy(id);
+
+          expect(yield* refusalOf(id)).toBe(
+            "This chat runs an initiative with active workers. Archive it from the initiative's Overview, which stops them first.",
           );
-        // An ordinary chat waits only for the tasks it delegated itself.
-        if (onTask) {
-          expect(yield* refusalOf(ordinary)).toBe(
-            "Thread thread:ordinary has running delegated tasks. Wait for them or cancel them before archiving.",
+          expect((yield* t3.list).map(({ status }) => status)).toEqual(["active"]);
+
+          expect((yield* t3.initiatives.changeStatus({ id, action: "archive" })).status).toBe(
+            "archived",
           );
-        } else {
-          yield* archiveThread(ordinary);
-        }
+          expect(yield* t3.runningIn(running.turn.threadId)).toEqual([]);
+        }).pipe(Effect.provide(install.server({ restarted: false })));
+      }),
+    ),
+);
 
-        const { id } = yield* t3.create("Todo cleanup");
-        const running = yield* leaveBusy(id);
+it.effect(
+  "the coordinator cannot be archived as a thread over a worker's message that is yet to start",
+  () =>
+    scenario(
+      Effect.gen(function* () {
+        const install = yield* makeInstall();
+        yield* Effect.gen(function* () {
+          const t3 = yield* useServer(install.turns);
+          yield* t3.addProject(install.checkout);
+          const { id } = yield* t3.create("Todo cleanup");
+          yield* t3.send(id, "Go");
+          const coordinator = yield* t3.turnOf(id, 1);
+          const worker = yield* t3.delegate(coordinator, "Fix time zones");
+          yield* t3.finish(coordinator);
+          yield* t3.finish(worker, "Fixed.");
+          yield* t3.finish(yield* t3.turnOf(id, 2));
 
-        expect(yield* refusalOf(id)).toBe(
-          "This chat runs an initiative with active workers. Archive it from the initiative's Overview, which stops them first.",
-        );
-        expect((yield* t3.list).map(({ status }) => status)).toEqual(["active"]);
-
-        expect((yield* t3.initiatives.changeStatus({ id, action: "archive" })).status).toBe(
-          "archived",
-        );
-        expect(yield* t3.runningIn(running.turn.threadId)).toEqual([]);
-      }).pipe(Effect.provide(install.server({ restarted: false })));
-    }),
-  ),
+          const { threadId } = worker.turn;
+          yield* t3.send(threadId, "Check the tests too", "schedule");
+          const again = yield* t3.turnOf(threadId, 2);
+          yield* t3.send(threadId, "Update the changelog", "schedule", "queue_after_active");
+          // The message stays queued, though nobody holds it back.
+          const failedToStart = yield* Deferred.make<void>();
+          install.beforeRead.set(
+            `canStartQueuedRun:${threadId}`,
+            Deferred.succeed(failedToStart, undefined).pipe(
+              Effect.andThen(Effect.die("disk I/O error")),
+            ),
+          );
+          yield* t3.finish(again);
+          yield* Deferred.await(failedToStart);
+          const { runs } = yield* t3.orchestrator.getThreadProjection(threadId);
+          expect(runs.map(({ status }) => status)).toEqual(["completed", "completed", "queued"]);
+          const refused = yield* t3.orchestrator
+            .dispatch({
+              type: "thread.archive",
+              commandId: CommandId.make("archive-coordinator"),
+              threadId: id,
+            })
+            .pipe(Effect.flip);
+          expect("cause" in refused ? refused.cause : refused).toBe(
+            "This chat runs an initiative with active workers. Archive it from the initiative's Overview, which stops them first.",
+          );
+        }).pipe(Effect.provide(install.server({ restarted: false })));
+      }),
+    ),
 );
 
 it.effect("deleting an initiative keeps its workers' branches and worktrees", () =>
