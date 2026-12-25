@@ -1,0 +1,140 @@
+fragment LinearProject on Project {
+  id
+  name
+  url
+  status {
+    name
+    type
+  }
+  archivedAt
+  trashed
+  updatedAt
+}
+
+fragment LinearProjectIssue on Issue {
+  id
+  identifier
+  title
+  description
+  url
+  updatedAt
+  canceledAt
+  archivedAt
+  trashed
+  state {
+    name
+    type
+  }
+  parent {
+    id
+  }
+  project {
+    id
+  }
+}
+
+fragment LinearPostedComment on Comment {
+  id
+  url
+  issue {
+    id
+  }
+}
+
+fragment LinearPostedProjectUpdate on ProjectUpdate {
+  id
+  url
+  project {
+    id
+  }
+}
+
+query T3Projects(
+  $first: Int!
+  $after: String
+  $filter: ProjectFilter!
+  $includeArchived: Boolean!
+) {
+  projects(
+    first: $first
+    after: $after
+    filter: $filter
+    includeArchived: $includeArchived
+    orderBy: createdAt
+  ) {
+    nodes {
+      ...LinearProject
+    }
+    pageInfo {
+      ...LinearPageInfo
+    }
+  }
+}
+
+query T3Project($id: String!) {
+  project(id: $id) {
+    ...LinearProject
+  }
+}
+
+query T3ProjectIssues($id: String!, $first: Int!, $after: String) {
+  project(id: $id) {
+    id
+    trashed
+    issues(first: $first, after: $after, includeArchived: true, orderBy: createdAt) {
+      nodes {
+        ...LinearProjectIssue
+      }
+      pageInfo {
+        ...LinearPageInfo
+      }
+    }
+  }
+}
+
+query T3IssuesById($ids: [ID!]!, $first: Int!, $after: String) {
+  issues(
+    filter: { id: { in: $ids } }
+    first: $first
+    after: $after
+    includeArchived: true
+    orderBy: createdAt
+  ) {
+    nodes {
+      ...LinearProjectIssue
+    }
+    pageInfo {
+      ...LinearPageInfo
+    }
+  }
+}
+
+mutation T3CommentPost($input: CommentCreateInput!) {
+  commentCreate(input: $input) {
+    success
+    comment {
+      ...LinearPostedComment
+    }
+  }
+}
+
+query T3PostedComment($id: String!) {
+  comment(id: $id) {
+    ...LinearPostedComment
+  }
+}
+
+mutation T3ProjectUpdatePost($input: ProjectUpdateCreateInput!) {
+  projectUpdateCreate(input: $input) {
+    success
+    projectUpdate {
+      ...LinearPostedProjectUpdate
+    }
+  }
+}
+
+query T3PostedProjectUpdate($id: String!) {
+  projectUpdate(id: $id) {
+    ...LinearPostedProjectUpdate
+  }
+}

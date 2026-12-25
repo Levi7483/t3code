@@ -158,11 +158,11 @@ export class LinearApi extends Context.Service<
 >()("@t3tools/issue-tracker-linear/server/LinearApi") {}
 
 /** The API key a call is sent with: the stored one, or a new one being vetted. */
-class LinearToken extends Context.Service<LinearToken, string>()(
+export class LinearToken extends Context.Service<LinearToken, string>()(
   "@t3tools/issue-tracker-linear/server/LinearApi/LinearToken",
 ) {}
 
-class LinearAuth extends GraphQLMiddleware.Service<LinearAuth, { requires: LinearToken }>()(
+export class LinearAuth extends GraphQLMiddleware.Service<LinearAuth, { requires: LinearToken }>()(
   "@t3tools/issue-tracker-linear/server/LinearApi/LinearAuth",
 ) {}
 
@@ -232,15 +232,13 @@ const nextCursor = (pageInfo: {
   readonly endCursor: string | null;
 }) => (pageInfo.hasNextPage ? pageInfo.endCursor : null);
 
-export const make = Effect.gen(function* () {
-  // Only a default-carrying string: nothing in the environment can make it fail.
-  const config = yield* LinearApiConfig.pipe(Effect.orDie);
-  const httpClient = yield* HttpClient.HttpClient;
-  const host = yield* IssueTrackerHost.IssueTrackerHost;
-
-  const client = yield* GraphQLClient.make(LinearGroup).pipe(
-    Effect.provide(
-      Layer.mergeAll(
+/** Signs each request with the `LinearToken` it is sent under, and posts it to Linear. */
+export const layerClient = (httpClient: HttpClient.HttpClient) =>
+  Layer.unwrap(
+    Effect.gen(function* () {
+      // Only a default-carrying string: nothing in the environment can make it fail.
+      const config = yield* LinearApiConfig.pipe(Effect.orDie);
+      return Layer.mergeAll(
         Layer.succeed(
           LinearAuth,
           GraphQLMiddleware.mapRequest((request) =>
@@ -254,8 +252,16 @@ export const make = Effect.gen(function* () {
         GraphQLProtocol.layerHttp({ url: config.apiUrl }).pipe(
           Layer.provide(Layer.succeed(HttpClient.HttpClient, httpClient)),
         ),
-      ),
-    ),
+      );
+    }),
+  );
+
+export const make = Effect.gen(function* () {
+  const httpClient = yield* HttpClient.HttpClient;
+  const host = yield* IssueTrackerHost.IssueTrackerHost;
+
+  const client = yield* GraphQLClient.make(LinearGroup).pipe(
+    Effect.provide(layerClient(httpClient)),
   );
 
   const storedToken = (operation: string) =>
