@@ -140,6 +140,7 @@ export function WorkerRequests({
     >
       {cards.map((card) => {
         const { thread } = card;
+        const from = <OpenThreadLink thread={thread} onOpenThread={context.onOpenThread} />;
         return (
           <LandedClickGuard key={card.key} guarded={isNew(card.key)}>
             {card.approval !== null ? (
@@ -156,10 +157,7 @@ export function WorkerRequests({
                 {thread.id === worker.id ? null : (
                   <p className="mb-2 text-xs text-muted-foreground">
                     <T>
-                      Question from{" "}
-                      <Var>
-                        <OpenThreadLink thread={thread} onOpenThread={context.onOpenThread} />
-                      </Var>
+                      Question from <Var>{from}</Var>
                     </T>
                   </p>
                 )}
