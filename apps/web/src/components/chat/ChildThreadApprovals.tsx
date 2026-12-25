@@ -18,12 +18,13 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { ApprovalText } from "./ApprovalText";
 import { InlineButton } from "../ui/button";
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
-import { LandedClickGuard } from "./LandedClickGuard";
+import { LandedClickGuard, useLandedClicks } from "./LandedClickGuard";
 import { PushHooksApprovalDetails } from "./PushHooksApprovalDetails";
 import {
-  isRequestSending,
+  finishResponse,
+  isAnswered,
   requestResponseKey,
-  setRequestResponse,
+  startResponse,
   useRequestResponses,
 } from "./requestResponses";
 
@@ -83,22 +84,21 @@ export function ChildApproval({
         <ComposerPendingApprovalActions
           environmentId={entry.thread.environmentId}
           requestId={approval.requestId}
-          isResponding={response?.status === "sending"}
+          isResponding={isAnswered(response)}
           canRespond={approval.responseCapability === "live"}
           disabled={!canRespond}
           options={approval.options}
           onRespondToApproval={async (requestId, decision) => {
-            if (!canRespond || isRequestSending(responseKey)) return;
-            setRequestResponse(responseKey, { status: "sending" });
+            if (!canRespond || !startResponse(responseKey)) return;
             const result = await respond({
               environmentId: entry.thread.environmentId,
               input: { threadId: entry.thread.threadId, requestId, decision },
             });
-            if (result._tag !== "Failure") setRequestResponse(responseKey, { status: "sent" });
-            else if (isAtomCommandInterrupted(result)) setRequestResponse(responseKey, null);
+            if (result._tag !== "Failure") finishResponse(responseKey, { status: "sent" });
+            else if (isAtomCommandInterrupted(result)) finishResponse(responseKey, null);
             else {
               const failure = squashAtomCommandFailure(result);
-              setRequestResponse(responseKey, {
+              finishResponse(responseKey, {
                 status: "failed",
                 error:
                   failure instanceof Error
@@ -127,18 +127,15 @@ export function ChildThreadApprovals({
   onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
 }) {
   const approvals = useAtomValue(childThreadApprovalsAtom(threadRef));
+  const { moved } = useLandedClicks(approvals.map(approvalKey));
   if (approvals.length === 0) return null;
   return (
-    <div className="mb-2 flex max-h-80 flex-col gap-2 overflow-auto">
-      {approvals.map((entry, index) => (
-        <LandedClickGuard
-          key={approvalKey(entry)}
-          after={index === 0 ? null : approvalKey(approvals[index - 1]!)}
-          arrived={false}
-        >
-          <ChildApproval entry={entry} onOpenThread={onOpenThread} />
-        </LandedClickGuard>
-      ))}
+    <div className="mb-2 max-h-80 overflow-auto">
+      <LandedClickGuard guarded={moved} className="flex flex-col gap-2">
+        {approvals.map((entry) => (
+          <ChildApproval key={approvalKey(entry)} entry={entry} onOpenThread={onOpenThread} />
+        ))}
+      </LandedClickGuard>
     </div>
   );
 }

@@ -72,9 +72,10 @@ import type { ChatComposerHandle } from "./ChatComposer";
 import { returnPreparingComposerImagesFromThread } from "./preparingComposerImages";
 import { notifyIfDraftWorkPending } from "./pendingDraftWork";
 import {
-  isRequestSending,
+  finishResponse,
+  isAnswered,
   requestResponseKey,
-  setRequestResponse,
+  startResponse,
   useRequestResponses,
 } from "./requestResponses";
 
@@ -372,19 +373,18 @@ export function usePendingThreadRequests(input: {
   const respondingRequestIds = useRequestResponses(
     useShallow((responses) =>
       pendingApprovals.flatMap(({ requestId }) =>
-        responses[requestResponseKey(environmentId, activeThreadId, requestId)]?.status ===
-        "sending"
+        isAnswered(responses[requestResponseKey(environmentId, activeThreadId, requestId)])
           ? [requestId]
           : [],
       ),
     ),
   );
-  const isAnswerSending = useRequestResponses(
-    (responses) => responses[activePendingRequestKey]?.status === "sending",
+  const isUserInputAnswered = useRequestResponses((responses) =>
+    isAnswered(responses[activePendingRequestKey]),
   );
   const activePendingIsResponding =
     activePendingUserInput !== null &&
-    (activePendingUserInput.responseCapability === "not_resumable" || isAnswerSending);
+    (activePendingUserInput.responseCapability === "not_resumable" || isUserInputAnswered);
   const activePendingApproval = pendingApprovals[0] ?? null;
 
   const onRespondToApproval = async (
@@ -400,9 +400,8 @@ export function usePendingThreadRequests(input: {
     )
       return;
     const responseKey = requestResponseKey(environmentId, activeThreadId, requestId);
-    if (isRequestSending(responseKey)) return;
+    if (!startResponse(responseKey)) return;
 
-    setRequestResponse(responseKey, { status: "sending" });
     const result = await respondToThreadApproval({
       environmentId,
       input: {
@@ -412,13 +411,13 @@ export function usePendingThreadRequests(input: {
         ...(feedback === undefined ? {} : { feedback }),
       },
     });
-    if (result._tag !== "Failure") setRequestResponse(responseKey, { status: "sent" });
-    else if (isAtomCommandInterrupted(result)) setRequestResponse(responseKey, null);
+    if (result._tag !== "Failure") finishResponse(responseKey, { status: "sent" });
+    else if (isAtomCommandInterrupted(result)) finishResponse(responseKey, null);
     else {
       const error =
         thrownErrorMessage(squashAtomCommandFailure(result), m) ??
         m(msg("Failed to submit approval decision."));
-      setRequestResponse(responseKey, { status: "failed", error });
+      finishResponse(responseKey, { status: "failed", error });
       setThreadError(activeThreadId, error);
     }
     return result;
@@ -434,10 +433,9 @@ export function usePendingThreadRequests(input: {
     const pendingInput = pendingUserInputs.find((input) => input.requestId === requestId);
     if (!pendingInput || pendingInput.responseCapability === "not_resumable") return;
     const responseKey = requestResponseKey(environmentId, activeThreadId, requestId);
-    if (isRequestSending(responseKey)) return;
-    setRequestResponse(responseKey, { status: "sending" });
+    if (!startResponse(responseKey)) return;
     const fail = (error: string) => {
-      setRequestResponse(responseKey, { status: "failed", error });
+      finishResponse(responseKey, { status: "failed", error });
       setThreadError(activeThreadId, error);
     };
     const answerDraftKey = userInputDraftKey(environmentId, activeThreadId, requestId);
@@ -521,7 +519,7 @@ export function usePendingThreadRequests(input: {
             : {}),
         },
       });
-      if (result._tag !== "Failure") setRequestResponse(responseKey, { status: "sent" });
+      if (result._tag !== "Failure") finishResponse(responseKey, { status: "sent" });
       else if (!isAtomCommandInterrupted(result)) {
         fail(
           thrownErrorMessage(squashAtomCommandFailure(result), m) ??
@@ -531,27 +529,28 @@ export function usePendingThreadRequests(input: {
       return result;
     };
     return prepareAndRespond().finally(() => {
-      if (isRequestSending(responseKey)) setRequestResponse(responseKey, null);
+      // Stopped before anything was sent, or the outcome is unknown.
+      if (useRequestResponses.getState()[responseKey]?.status === "sending")
+        finishResponse(responseKey, null);
     });
   };
 
   const onDismissUserInput = async (requestId: RuntimeRequestId) => {
     if (!activeThreadId) return;
     const responseKey = requestResponseKey(environmentId, activeThreadId, requestId);
-    if (isRequestSending(responseKey)) return;
+    if (!startResponse(responseKey)) return;
 
-    setRequestResponse(responseKey, { status: "sending" });
     const result = await dismissThreadUserInput({
       environmentId,
       input: { threadId: activeThreadId, requestId },
     });
-    if (result._tag !== "Failure") setRequestResponse(responseKey, { status: "sent" });
-    else if (isAtomCommandInterrupted(result)) setRequestResponse(responseKey, null);
+    if (result._tag !== "Failure") finishResponse(responseKey, { status: "sent" });
+    else if (isAtomCommandInterrupted(result)) finishResponse(responseKey, null);
     else {
       const error =
         thrownErrorMessage(squashAtomCommandFailure(result), m) ??
         m(msg("Failed to dismiss the question."));
-      setRequestResponse(responseKey, { status: "failed", error });
+      finishResponse(responseKey, { status: "failed", error });
       setThreadError(activeThreadId, error);
     }
     return result;

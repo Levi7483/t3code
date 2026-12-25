@@ -3,31 +3,47 @@ import { type ReactNode, useEffect, useState } from "react";
 const LANDED_CLICK_GUARD_MS = 500;
 
 /**
- * Ignores clicks and Enter for a moment after a request takes the place of an answered one, so
- * the rest of a double-click cannot answer a request nobody has read.
+ * Watches the ordered list of everything that can take another's place on screen. For a moment
+ * after one leaves, the rest may have moved under the pointer, so the remains of a double-click
+ * must not activate them.
  */
+export function useLandedClicks(visible: ReadonlyArray<string>) {
+  const [settled, setSettled] = useState<ReadonlyArray<string>>([]);
+  const changed =
+    settled.length !== visible.length || settled.some((id, index) => id !== visible[index]);
+  const key = JSON.stringify(visible);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- timer that ends the landed click guard, restarted by every change
+  useEffect(() => {
+    if (!changed) return;
+    const timeout = setTimeout(
+      () => setSettled(JSON.parse(key) as ReadonlyArray<string>),
+      LANDED_CLICK_GUARD_MS,
+    );
+    return () => clearTimeout(timeout);
+  }, [changed, key]);
+  return {
+    /** Something left, so anything may have moved. */
+    moved: settled.some((id) => !visible.includes(id)),
+    /** It appeared a moment ago. */
+    isNew: (id: string) => !settled.includes(id),
+    /** The user rearranged the list, so nothing moved unexpectedly. */
+    reset: () => setSettled([]),
+  };
+}
+
+/** Ignores clicks, and Enter on a control, while `guarded`. Typing goes on. */
 export function LandedClickGuard({
-  after,
-  arrived,
+  guarded,
+  className = "",
   children,
 }: {
-  /** What stands above the request. When that goes, the request moves into its place. */
-  readonly after: string | null;
-  /** The request appeared by itself, rather than because the user opened it. */
-  readonly arrived: boolean;
+  readonly guarded: boolean;
+  readonly className?: string;
   readonly children: ReactNode;
 }) {
-  const [settledAfter, setSettledAfter] = useState(arrived ? undefined : after);
-  const guarded = settledAfter !== after;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- timer that ends the landed click guard
-  useEffect(() => {
-    if (!guarded) return;
-    const timeout = setTimeout(() => setSettledAfter(after), LANDED_CLICK_GUARD_MS);
-    return () => clearTimeout(timeout);
-  }, [after, guarded]);
   return (
     <div
-      className={guarded ? "pointer-events-none" : undefined}
+      className={guarded ? `pointer-events-none ${className}` : className}
       onClickCapture={(event) => {
         if (!guarded) return;
         event.preventDefault();

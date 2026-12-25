@@ -37,7 +37,8 @@ import {
   Trash2Icon,
   XIcon,
 } from "lucide-react";
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { type KeyboardEvent, useRef, useState, type ReactNode } from "react";
+import { useShallow } from "zustand/react/shallow";
 
 import { useThreadActions } from "~/hooks/useThreadActions";
 import { cn } from "~/lib/utils";
@@ -58,7 +59,8 @@ import { SettingsGroup } from "../settings/SettingsGroup";
 import { SettingsScopeProvider } from "../settings/SettingsScopeContext";
 import { useSettingsProjectGroups } from "../settings/useSettingsProjectGroups";
 import { useOpenThreadFamily } from "../ThreadRouteView";
-import { requestResponseKey, useRequestResponses } from "../chat/requestResponses";
+import { LandedClickGuard, useLandedClicks } from "../chat/LandedClickGuard";
+import { useRequestResponses } from "../chat/requestResponses";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { sidebarProviderEntriesAtom } from "../Sidebar";
 import { resolveThreadLastVisitedAt } from "../Sidebar.logic";
@@ -75,10 +77,11 @@ import { Spinner } from "../ui/spinner";
 import { Textarea } from "../ui/textarea";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
-import { hasLostFocus, WorkerRequests } from "./WorkerRequests";
+import { useAskingRequests, WorkerRequests } from "./WorkerRequests";
 import { InitiativeStatusBadge } from "./InitiativeStatusBadge";
 import { useInitiativeDraft } from "./initiativeDrafts";
 import { useArrivalOrder } from "./useArrivalOrder";
+import { usePanelFocus } from "./usePanelFocus";
 import { useInitiativeActions } from "./useInitiativeActions";
 
 const TABS = ["threads", "memory", "instructions", "tasks"] as const;
@@ -142,8 +145,16 @@ function InitiativeOverview({
     initiative,
   );
   const { name, status } = initiative;
+  const panelRef = useRef<HTMLDivElement>(null);
+  const panelFocus = usePanelFocus(panelRef);
   return (
-    <div tabIndex={-1} data-keeps-typing className="flex min-h-0 flex-1 flex-col outline-none">
+    <div
+      ref={panelRef}
+      tabIndex={-1}
+      data-keeps-typing
+      className="flex min-h-0 flex-1 flex-col outline-none"
+      {...panelFocus}
+    >
       <div className="flex shrink-0 flex-col gap-3 border-b border-border/60 p-3">
         <div className="flex min-w-0 items-center gap-2">
           <h2 className="min-w-0 truncate text-sm font-medium" dir={textDirection(name)}>
@@ -298,35 +309,31 @@ const hasRequest = ({ shell, reason, pendingSubagentRequest }: Worker) =>
   pendingSubagentRequest !== null ||
   (reason === "answer" && shell.pendingRuntimeRequest !== null);
 
-/** The worker whose request is open, as last seen, to say what became of it once it is gone. */
-interface OpenRequest {
+interface OpenWorker {
   readonly id: ThreadId;
   readonly title: string;
-  readonly reason: Worker["reason"];
-  readonly responseKeys: ReadonlyArray<string>;
-  /** Opened by itself while the panel was on screen. */
-  readonly arrived: boolean;
-  /** Opened because the previous request was answered here. */
+  /** The requests it last showed, to say what became of them once the worker is gone. */
+  readonly shown: ReadonlyArray<{ readonly key: string; readonly isQuestion: boolean }>;
+  /** The ones among them that were answered here. */
+  readonly answered: ReadonlyArray<string>;
+  /** It opened because the previous worker was answered here. */
   readonly advanced: boolean;
 }
 
-const seenRequest = (environmentId: EnvironmentId, { shell, reason, askingBelow }: Worker) => ({
+const openWorkerOf = ({ shell }: Worker, advanced: boolean): OpenWorker => ({
   id: shell.id,
   title: formatSubagentDisplayTitle(shell.title),
-  reason,
-  responseKeys: [
-    { environmentId, id: shell.id, request: shell.pendingRuntimeRequest },
-    ...askingBelow.map((below) => ({
-      environmentId: below.environmentId,
-      id: below.id,
-      request: below.source.pendingRuntimeRequest,
-    })),
-  ].flatMap((entry) =>
-    entry.request === null
-      ? []
-      : [requestResponseKey(entry.environmentId, entry.id, entry.request.id)],
-  ),
+  shown: [],
+  answered: [],
+  advanced,
 });
+
+/** Holding Enter down answers one request, not the ones that follow it. */
+function ignoreHeldEnter(event: KeyboardEvent) {
+  if (event.repeat && event.key === "Enter" && !(event.target instanceof HTMLTextAreaElement)) {
+    event.preventDefault();
+  }
+}
 
 function WorkerGroups({
   threadRef,
@@ -348,43 +355,51 @@ function WorkerGroups({
     entry.group === "waiting" ? { ...entry, workers: waiting } : entry,
   );
   const asking = waiting.filter(hasRequest);
-  const nextRequest = (how: Pick<OpenRequest, "arrived" | "advanced">): OpenRequest | null =>
-    asking[0] === undefined ? null : { ...seenRequest(environmentId, asking[0]), ...how };
-  const [open, setOpen] = useState(() => nextRequest({ arrived: false, advanced: false }));
+  const next = (advanced: boolean) =>
+    asking[0] === undefined ? null : openWorkerOf(asking[0], advanced);
+  const [open, setOpen] = useState(() => next(false));
   const [closedByUser, setClosedByUser] = useState(false);
   const [resolvedElsewhere, setResolvedElsewhere] = useState<string | null>(null);
-  const responses = useRequestResponses();
+  const requests = useAskingRequests(open && scopeThreadRef(environmentId, open.id));
+  const clicks = useLandedClicks([
+    ...asking.map(({ shell }) => shell.id),
+    ...requests.cards.map(({ key }) => key),
+  ]);
+  // A response is dropped with its request, so what was answered here is noted while it is there.
+  const responses = useRequestResponses(
+    useShallow((state) => requests.cards.map(({ key }) => state[key]?.status)),
+  );
 
-  const openWorker = asking.find(({ shell }) => shell.id === open?.id);
   if (open === null) {
-    if (!closedByUser && asking.length > 0) {
-      setOpen(nextRequest({ arrived: true, advanced: false }));
-    }
-  } else if (openWorker === undefined) {
-    const answeredHere = open.responseKeys.some(
-      (key) => responses[key]?.status === "sending" || responses[key]?.status === "sent",
+    if (!closedByUser && asking.length > 0) setOpen(next(false));
+  } else if (!asking.some(({ shell }) => shell.id === open.id)) {
+    const elsewhere = open.shown.some(
+      ({ key, isQuestion }) => isQuestion && !open.answered.includes(key),
     );
-    if (answeredHere) setResolvedElsewhere(null);
-    else if (open.reason === "answer") setResolvedElsewhere(open.title);
-    setOpen(nextRequest({ arrived: true, advanced: answeredHere }));
-  } else {
-    const seen = seenRequest(environmentId, openWorker);
-    if (seen.responseKeys.join() !== open.responseKeys.join()) setOpen({ ...open, ...seen });
+    setResolvedElsewhere(elsewhere ? open.title : null);
+    setOpen(next(open.answered.length > 0));
+  } else if (requests.cards.length > 0) {
+    const shown = requests.cards.map(({ key, approval }) => ({
+      key,
+      isQuestion: approval === null,
+    }));
+    const failed = shown.filter((_, index) => responses[index] === "failed");
+    const answered = [
+      ...open.answered.filter((key) => !failed.some((card) => card.key === key)),
+      ...shown.flatMap(({ key }, index) =>
+        (responses[index] === "sending" || responses[index] === "sent") &&
+        !open.answered.includes(key)
+          ? [key]
+          : [],
+      ),
+    ];
+    if (
+      answered.join() !== open.answered.join() ||
+      shown.map(({ key }) => key).join() !== open.shown.map(({ key }) => key).join()
+    ) {
+      setOpen({ ...open, shown, answered });
+    }
   }
-
-  const listRef = useRef<HTMLDivElement>(null);
-  const openId = open?.id ?? null;
-  const lastOpenId = useRef(openId);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a closed request takes DOM focus with it, and the next keys would go to the coordinator's message box
-  useLayoutEffect(() => {
-    const replaced = lastOpenId.current !== null && lastOpenId.current !== openId;
-    lastOpenId.current = openId;
-    const list = listRef.current;
-    if (!replaced || list === null || !hasLostFocus(list)) return;
-    // The request as a whole, not a control in it: Enter there would answer it unread.
-    const target = list.querySelector<HTMLElement>("[data-workspace-focus-default]") ?? list;
-    target.focus({ preventScroll: true });
-  }, [openId]);
 
   const openThread = (threadId: ThreadId, target: EnvironmentId = environmentId) =>
     void navigate({
@@ -393,55 +408,54 @@ function WorkerGroups({
     });
   return (
     <div
-      ref={listRef}
       tabIndex={-1}
-      // Answering removes the control in use. Focus lands on the next request, or here, not on Pause.
+      // Where focus goes when the control in use is gone: the open requests, or here, not Pause.
       data-workspace-focus-default={open === null ? "" : undefined}
-      className="scrollbar-gutter-both min-h-0 flex-1 space-y-4 overflow-y-auto p-3 outline-none"
+      onKeyDownCapture={ignoreHeldEnter}
+      className="scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto p-3 outline-none"
     >
-      {resolvedElsewhere === null ? null : (
-        <div className="flex items-start gap-2 rounded-md bg-muted/50 py-1.5 pr-1 pl-2 text-xs text-muted-foreground">
-          <p role="status" className="min-w-0 flex-1 py-1 wrap-anywhere">
-            {gt`${{ title: resolvedElsewhere }} no longer needs your answer. It was answered elsewhere, or the agent moved on.`}
-          </p>
-          <Button
-            size="icon-xs"
-            variant="ghost-muted"
-            aria-label={gt`Dismiss`}
-            onClick={() => setResolvedElsewhere(null)}
-          >
-            <XIcon />
-          </Button>
-        </div>
-      )}
-      {groups.map(({ group, workers: rows }) => (
-        <section key={group} className="space-y-1">
-          <h3 className="px-2 text-xs font-medium text-muted-foreground">
-            {m(GROUP_LABELS[group])} ({rows.length})
-          </h3>
-          {rows.map((worker) => (
-            <WorkerRow
-              key={worker.shell.id}
-              threadRef={threadRef}
-              worker={worker}
-              group={group}
-              isOpen={openId === worker.shell.id}
-              arrived={open?.arrived === true}
-              advanced={open?.advanced === true}
-              onToggle={(next) => {
-                setClosedByUser(!next);
-                setResolvedElsewhere(null);
-                setOpen(
-                  next
-                    ? { ...seenRequest(environmentId, worker), arrived: false, advanced: false }
-                    : null,
-                );
-              }}
-              onOpenThread={openThread}
-            />
-          ))}
-        </section>
-      ))}
+      <LandedClickGuard guarded={clicks.moved} className="space-y-4">
+        {resolvedElsewhere === null ? null : (
+          <div className="flex items-start gap-2 rounded-md bg-muted/50 py-1.5 pr-1 pl-2 text-xs text-muted-foreground">
+            <p role="status" className="min-w-0 flex-1 py-1 wrap-anywhere">
+              {gt`${{ title: resolvedElsewhere }} no longer needs your answer. It was answered elsewhere, or the agent moved on.`}
+            </p>
+            <Button
+              size="icon-xs"
+              variant="ghost-muted"
+              aria-label={gt`Dismiss`}
+              onClick={() => setResolvedElsewhere(null)}
+            >
+              <XIcon />
+            </Button>
+          </div>
+        )}
+        {groups.map(({ group, workers: rows }) => (
+          <section key={group} className="space-y-1">
+            <h3 className="px-2 text-xs font-medium text-muted-foreground">
+              {m(GROUP_LABELS[group])} ({rows.length})
+            </h3>
+            {rows.map((worker) => (
+              <WorkerRow
+                key={worker.shell.id}
+                threadRef={threadRef}
+                worker={worker}
+                group={group}
+                asking={open?.id === worker.shell.id ? requests : null}
+                isNew={clicks.isNew}
+                advanced={open !== null && (open.advanced || open.answered.length > 0)}
+                onToggle={(opened) => {
+                  setClosedByUser(!opened);
+                  setResolvedElsewhere(null);
+                  setOpen(opened ? openWorkerOf(worker, false) : null);
+                  clicks.reset();
+                }}
+                onOpenThread={openThread}
+              />
+            ))}
+          </section>
+        ))}
+      </LandedClickGuard>
     </div>
   );
 }
@@ -452,8 +466,8 @@ function WorkerRow({
   threadRef: coordinatorRef,
   worker,
   group,
-  isOpen,
-  arrived,
+  asking,
+  isNew,
   advanced,
   onToggle,
   onOpenThread,
@@ -461,13 +475,15 @@ function WorkerRow({
   readonly threadRef: ScopedThreadRef;
   readonly worker: Worker;
   readonly group: InitiativeGroup;
-  readonly isOpen: boolean;
-  readonly arrived: boolean;
+  /** What it asks, while its requests are open. */
+  readonly asking: ReturnType<typeof useAskingRequests> | null;
+  readonly isNew: (key: string) => boolean;
   readonly advanced: boolean;
   readonly onToggle: (open: boolean) => void;
   readonly onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
 }) {
   const gt = useGT();
+  const isOpen = asking !== null;
   const { environmentId } = coordinatorRef;
   const { shell, reason, pendingSubagentRequest, activityAt } = worker;
   const { settleThread, unsettleThread } = useThreadActions();
@@ -600,9 +616,10 @@ function WorkerRow({
           </Button>
         ) : null}
       </div>
-      {isOpen ? (
+      {asking !== null ? (
         <WorkerRequests
-          arrived={arrived}
+          asking={asking}
+          isNew={isNew}
           advanced={advanced}
           worker={thread}
           coordinatorRef={coordinatorRef}

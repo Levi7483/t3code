@@ -2,6 +2,7 @@ import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import {
+  EventId,
   ProjectId,
   NodeId,
   ProviderSessionId,
@@ -40,6 +41,7 @@ import {
   installFakeEnvironment,
   liveValue,
   PROJECT_ID,
+  pushThreadEvent,
   rejectPendingCommand,
   threadWithHistory,
   type FakeDriver,
@@ -504,11 +506,14 @@ it("a pull request found from a worker's branch counts beside its linked ones", 
     .toMatchTextContent(
       /Done\s*\(?4\)?.*Drop the old parser.*Rename the config file.*Resolved\s*\(?2\)?.*Write the release notes.*Cover store\.js with tests/s,
     );
-  expect(
-    dispatchedCommands()
-      .filter(({ type }) => type === "thread.unsettle")
-      .map((command) => "threadId" in command && command.threadId),
-  ).toEqual([merged.id]);
+  // The row moves before the command goes out.
+  await expect
+    .poll(() =>
+      dispatchedCommands()
+        .filter(({ type }) => type === "thread.unsettle")
+        .map((command) => "threadId" in command && command.threadId),
+    )
+    .toEqual([merged.id]);
 });
 
 it("a worker waits on the user while its own worker needs an approval or an answer", async () => {
@@ -751,7 +756,12 @@ const composerText = () => page.getByTestId("composer-editor").element().textCon
 /** The worker once its request is over and its run goes on. */
 const runningWorker = ({ id, title }: FakeThread) => {
   const running = RunId.make(`${id}-run`);
-  return worker(id, title, { status: "running", latestRunId: running, activeRunId: running });
+  return worker(id, title, {
+    status: "running",
+    latestRunId: running,
+    activeRunId: running,
+    pendingRuntimeRequest: null,
+  });
 };
 
 it("typing in the panel never lands in the coordinator's message box", async () => {
@@ -798,36 +808,193 @@ it("typing in the panel never lands in the coordinator's message box", async () 
   expect(dispatchedCommands().filter(({ type }) => type === "message.dispatch")).toEqual([]);
 });
 
-it("a second click or key press cannot approve the request that opens next", async () => {
-  const first = askingWorker("first", "Publish the package");
-  const second = askingWorker("second", "Delete the old tags", [], 5);
-  using _environment = installInitiatives([coordinator, first, second]);
+/** `newer` asks in the thread `older` already asks in. */
+const alsoAsking = (older: FakeThread, newer: FakeThread): FakeThread => ({
+  ...older,
+  shell: { ...older.shell, pendingRuntimeRequest: newer.shell?.pendingRuntimeRequest ?? null },
+  items: [...older.items, { ...newer.items.at(-1)!, threadId: older.id }],
+  runtimeRequests: [...(older.runtimeRequests ?? []), ...(newer.runtimeRequests ?? [])],
+});
+
+const below = (parent: FakeThread, thread: FakeThread): FakeThread => ({
+  ...thread,
+  workerOf: parent.id,
+  shell: {
+    ...thread.shell,
+    lineage: {
+      rootThreadId: cleanup.id,
+      parentThreadId: parent.id,
+      relationshipToParent: "subagent",
+    },
+  },
+});
+
+/** The server closes the thread's oldest request: first in the loaded thread, then its summary. */
+function closeRequest(thread: FakeThread) {
+  const [request, ...others] = thread.runtimeRequests ?? [];
+  if (request === undefined) throw new Error(`${thread.id} asks nothing`);
+  pushThreadEvent({
+    id: EventId.make(`closed-${request.id}`),
+    type: "runtime-request.updated",
+    threadId: thread.id,
+    nodeId: request.nodeId,
+    occurredAt: request.createdAt,
+    payload: { ...request, status: "resolved", resolvedAt: request.createdAt },
+  });
+  addThread({
+    ...thread,
+    runtimeRequests: others,
+    shell:
+      others.length > 0 ? { ...thread.shell } : { ...thread.shell, ...runningWorker(thread).shell },
+  });
+}
+
+/** It was woken for its workers' questions and left them to the user. */
+const parentOf = (id: string) =>
+  worker(id, "Release helper", {
+    latestRunRequestedAt: DateTime.add(DateTime.makeUnsafe(AT), { minutes: 10 }),
+  });
+const approvalOf = (id: string, minutes = 0) => askingWorker(id, `Approval ${id}`, [], minutes);
+const questionOf = (id: string, minutes = 0) =>
+  askingWorker(id, `Question ${id}`, [zoneQuestion], minutes);
+
+it.each<{
+  readonly name: string;
+  /** Threads on the server; the first request of `leaves` closes. */
+  readonly threads: () => ReadonlyArray<FakeThread>;
+  readonly leaves: string;
+  readonly elsewhere?: boolean;
+}>([
+  {
+    name: "two approvals in one thread",
+    threads: () => [alsoAsking(approvalOf("same-a"), approvalOf("same-b", 5))],
+    leaves: "same-a",
+  },
+  {
+    name: "approvals in two threads below one worker",
+    threads: () => {
+      const parent = parentOf("nested");
+      return [
+        parent,
+        below(parent, approvalOf("nested-a")),
+        below(parent, approvalOf("nested-b", 5)),
+      ];
+    },
+    leaves: "nested-a",
+  },
+  {
+    name: "approvals of two workers",
+    threads: () => [approvalOf("other-a"), approvalOf("other-b", 5)],
+    leaves: "other-a",
+  },
+  {
+    name: "an approval above a question in one thread",
+    threads: () => [alsoAsking(approvalOf("mixed-a"), questionOf("mixed-b", 5))],
+    leaves: "mixed-a",
+  },
+  {
+    name: "an approval above a question in another thread below the worker",
+    threads: () => {
+      const parent = parentOf("deep");
+      return [parent, below(parent, approvalOf("deep-a")), below(parent, questionOf("deep-b", 5))];
+    },
+    leaves: "deep-a",
+  },
+  {
+    name: "an approval answered elsewhere",
+    threads: () => {
+      const parent = parentOf("away");
+      return [parent, below(parent, approvalOf("away-a")), below(parent, approvalOf("away-b", 5))];
+    },
+    leaves: "away-a",
+    elsewhere: true,
+  },
+])(
+  "the next request gets neither the rest of a click nor the typing: $name",
+  async ({ threads, leaves, elsewhere = false }) => {
+    const served = threads();
+    using _environment = installInitiatives([coordinator, ...served]);
+    using _server = serveInitiatives([cleanup]);
+    const { app, panel } = await openOverview();
+    await using _app = app;
+    const approve = panel.getByRole("button", { name: "Approve", exact: true }).first();
+    await expect.element(approve).toBeVisible();
+    const leaving = approve.element();
+    const { x, y, width, height } = leaving.getBoundingClientRect();
+    const controls = () =>
+      [...panel.element().querySelectorAll<HTMLElement>("[data-worker-row] button")].filter(
+        ({ textContent }) => /^(Approve|Local|Server)/.test(textContent),
+      );
+    if (elsewhere) await panel.getByText("npm publish").first().click();
+    else await approve.click();
+    const answered = elsewhere ? 0 : 1;
+    await vi.waitFor(() => expect(responses()).toHaveLength(answered));
+    await userEvent.keyboard("x{Enter}");
+    closeRequest(served.find(({ id }) => id === leaves)!);
+    await vi.waitFor(() => {
+      const next = controls();
+      expect(leaving.isConnected).toBe(false);
+      expect(next.length).toBeGreaterThan(0);
+      const under = document.elementFromPoint(x + width / 2, y + height / 2);
+      if (under instanceof HTMLElement) under.click();
+      for (const control of next) control.click();
+    });
+    await userEvent.keyboard("yes{Enter}");
+    expect(responses()).toHaveLength(answered);
+    expect(composerText()).toBe("");
+    expect(dispatchedCommands().filter(({ type }) => type === "message.dispatch")).toEqual([]);
+    expect(Object.keys(useRequestResponses.getState())).toEqual([]);
+
+    await panel.getByRole("button", { name: /^(Approve|Local)/ }).click();
+    await vi.waitFor(() => expect(responses()).toHaveLength(answered + 1));
+  },
+);
+
+it("a failed approval keeps typing in the panel, and an accepted one cannot be sent again", async () => {
+  const release = askingWorker("retried", "Publish the package");
+  let offline = true;
+  using _environment = installInitiatives(
+    [coordinator, release],
+    undefined,
+    ({ type }) => offline && type === "runtime-request.respond",
+  );
   using _server = serveInitiatives([cleanup]);
   const { app, panel } = await openOverview();
   await using _app = app;
   const approve = panel.getByRole("button", { name: "Approve", exact: true });
-  await expect.element(approve).toBeVisible();
-  const { x, y, width, height } = approve.element().getBoundingClientRect();
   await approve.click();
   await vi.waitFor(() => expect(responses()).toHaveLength(1));
-  addThread(runningWorker(first));
-  await vi.waitFor(() => {
-    const next = panel.getByRole("region", { name: `Approval from ${second.title}` }).element();
-    const under = document.elementFromPoint(x + width / 2, y + height / 2);
-    if (under instanceof HTMLElement) under.click();
-    const button = [...next.querySelectorAll("button")].find(
-      ({ textContent }) => textContent === "Approve",
-    )!;
-    button.focus();
-    button.click();
-  });
-  await expect.element(panel.getByText("npm publish")).toBeVisible();
-  expect(responses().map(({ threadId }) => threadId)).toEqual([first.id]);
+  await userEvent.keyboard("still sending{Enter}");
+  await rejectPendingCommand("The worker is offline.");
+  await expect.element(panel.getByRole("alert")).toMatchTextContent(/The worker is offline\./);
+  await userEvent.keyboard("failed{Enter}");
+  expect(composerText()).toBe("");
+  expect(responses()).toHaveLength(1);
 
+  offline = false;
   await approve.click();
   await vi.waitFor(() =>
-    expect(responses().map(({ threadId }) => threadId)).toEqual([first.id, second.id]),
+    expect(Object.values(useRequestResponses.getState())).toEqual([{ status: "sent" }]),
   );
+  await expect.element(approve).toBeDisabled();
+  await expect
+    .element(page.getByRole("button", { name: "Approve", exact: true }).first())
+    .toBeDisabled();
+});
+
+it("a request answered elsewhere leaves focus alone while the user is not in the panel", async () => {
+  const dates = questionOf("unattended");
+  using _environment = installInitiatives([coordinator, dates]);
+  using _server = serveInitiatives([cleanup]);
+  const { app, panel } = await openOverview();
+  await using _app = app;
+  await expect.element(panel.getByText(zoneQuestion.question)).toBeVisible();
+  await page.getByTestId("composer-editor").click();
+  page.getByTestId("composer-editor").element().blur();
+  closeRequest(dates);
+  await expect.element(panel.getByRole("status")).toBeVisible();
+  await userEvent.keyboard("hello");
+  await vi.waitFor(() => expect(composerText()).toBe("hello"));
 });
 
 it("one approval shown twice is sent once, and both copies show that it failed", async () => {
