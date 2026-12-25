@@ -75,6 +75,15 @@ export const InitiativeChangeStatusInput = Schema.Struct({
 });
 export type InitiativeChangeStatusInput = typeof InitiativeChangeStatusInput.Type;
 
+/** A worker that keeps an initiative from stopping. */
+export const InitiativeBlockingWorker = Schema.Struct({
+  id: ThreadId,
+  title: Schema.String,
+  /** It is not running, but holds a message that would start it again. */
+  hasQueuedMessage: Schema.Boolean,
+});
+export type InitiativeBlockingWorker = typeof InitiativeBlockingWorker.Type;
+
 export class InitiativeError extends Schema.TaggedError<InitiativeError>()("InitiativeError", {
   reason: Schema.Literals([
     "invalid",
@@ -85,5 +94,8 @@ export class InitiativeError extends Schema.TaggedError<InitiativeError>()("Init
     "failed",
   ]),
   message: Schema.String,
+  /** Set only for an unexpected failure. Clients offer to copy it. */
   cause: Schema.optional(Schema.Defect()),
+  /** The workers in the way of a pause or archive. Older servers omit it. */
+  workers: Schema.optional(Schema.Array(InitiativeBlockingWorker)),
 }) {}

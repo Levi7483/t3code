@@ -62,6 +62,7 @@ import {
   readThreadShells,
   waitForThreadShell,
 } from "../state/entities";
+import { readInitiatives } from "../state/initiatives";
 import { useUiStateStore } from "../uiStateStore";
 import { useDiffPanelStore } from "../diffPanelStore";
 import { usePreviewMiniPlayerStore } from "../previewMiniPlayerStore";
@@ -84,6 +85,7 @@ export class ThreadArchiveBlockedError extends Schema.TaggedError<ThreadArchiveB
   {
     environmentId: EnvironmentId,
     threadId: ThreadId,
+    coordinatesInitiative: Schema.Boolean,
   },
 ) {
   override get message(): string {
@@ -91,7 +93,13 @@ export class ThreadArchiveBlockedError extends Schema.TaggedError<ThreadArchiveB
   }
 
   get i18nMessage(): MarkedText {
-    return [msg("Cannot archive while the provider is active.")];
+    return [
+      this.coordinatesInitiative
+        ? msg(
+            "This chat runs an initiative that is still working. Archive it from the initiative's Overview, which stops the work first.",
+          )
+        : msg("Cannot archive while the provider is active."),
+    ];
   }
 }
 
@@ -495,11 +503,14 @@ export function useThreadActions() {
     if (!resolved) return AsyncResult.success(undefined);
     const { thread, threadRef } = resolved;
     if (!threadRuntimeCanArchive(thread.runtime)) {
+      const initiatives = await readInitiatives(threadRef.environmentId);
       return AsyncResult.failure(
         Cause.fail(
           new ThreadArchiveBlockedError({
             environmentId: threadRef.environmentId,
             threadId: threadRef.threadId,
+            coordinatesInitiative:
+              initiatives?.some((initiative) => initiative.id === threadRef.threadId) === true,
           }),
         ),
       );

@@ -1,6 +1,7 @@
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
 import {
   EventId,
   ProjectId,
@@ -12,16 +13,22 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
+import { type InitiativeChangeStatusInput, InitiativeError } from "@t3tools/contracts/initiative";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
+import type { ProjectCloneSnapshot } from "@t3tools/contracts/projectClone";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type { ScheduledTask, ScheduledTaskListResult } from "@t3tools/contracts/scheduledTask";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import {
+  SourceControlProviderKind,
+  SourceControlRepositoryError,
+} from "@t3tools/contracts/sourceControl";
 import { expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { type Locator, page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
@@ -29,6 +36,7 @@ import { openCommandPalette } from "~/commandPaletteBus";
 import { useRequestResponses } from "~/components/chat/requestResponses";
 import { useComposerDraftStore } from "~/composerDraftStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
+import { RESIZABLE_WIDTH_PROPERTY } from "~/hooks/useResizableWidth";
 import { useAttachmentUploadStore } from "~/lib/attachmentUploadQueue";
 import { questionAttachmentDraftId } from "~/questionAttachments";
 import {
@@ -36,7 +44,9 @@ import {
   answerRpc,
   CLAUDE_PROVIDER,
   CODEX_PROVIDER,
+  connectOtherEnvironment,
   dispatchedCommands,
+  dropConnection,
   ENVIRONMENT_ID,
   installFakeEnvironment,
   liveValue,
@@ -109,8 +119,39 @@ const NO_TASKS: ScheduledTaskListResult = { tasks: [], timeZone: "UTC" };
 const scheduledTasks = liveValue(NO_TASKS);
 answerRpc(WS_METHODS.scheduledTasksSubscribe, scheduledTasks.subscribe);
 
-const refusal = (reason: string, message: string) =>
-  Effect.fail(Object.assign(new Error(message), { _tag: "InitiativeError", reason }));
+// The same holds for the projects' clones.
+const projectClones = liveValue<ReadonlyArray<ProjectCloneSnapshot>>([]);
+answerRpc(WS_METHODS.subscribeProjectClones, projectClones.subscribe);
+
+/** Reports the clone of todo-cli until disposed. */
+function serveClone(phase: ProjectCloneSnapshot["phase"], error: string | null = null) {
+  const show = (
+    next: ProjectCloneSnapshot["phase"],
+    { error = null, stalled = false }: { error?: string | null; stalled?: boolean } = {},
+  ) =>
+    projectClones.update((current) => [
+      {
+        projectId: TODO_CLI,
+        remoteUrl: "https://github.com/acme/todo-cli.git",
+        destinationPath: "/workspace/todo-cli",
+        repository: null,
+        phase: next,
+        stage: "receiving",
+        percent: 40,
+        detail: null,
+        stalled,
+        error,
+        startedAt: AT,
+        endedAt: next === "running" ? null : AT,
+        sequence: (current[0]?.sequence ?? 0) + 1,
+      },
+    ]);
+  show(phase, { error });
+  return { show, [Symbol.dispose]: () => void projectClones.update(() => []) };
+}
+
+const refusal = (error: ConstructorParameters<typeof InitiativeError>[0]) =>
+  Effect.fail(new InitiativeError(error));
 
 /** Answers the initiative RPCs from `initiatives` and keeps what each one was sent. */
 function serveInitiatives(
@@ -119,6 +160,7 @@ function serveInitiatives(
     readonly instructions?: string;
     readonly memory?: string;
     readonly create?: (input: Omit<FakeInitiative, "status">) => Effect.Effect<unknown, Error>;
+    readonly changeStatus?: (input: InitiativeChangeStatusInput) => Effect.Effect<unknown, Error>;
   } = {},
 ) {
   const list = liveValue({ initiatives });
@@ -152,8 +194,11 @@ function serveInitiatives(
   answer("initiatives.saveMemory", ({ text }: { readonly text: string }) =>
     Effect.sync(() => setDetails({ memory: text, memoryRevision: "revision-saved" })),
   );
-  answer("initiatives.changeStatus", ({ id }: { readonly id: ThreadId }) =>
-    Effect.succeed(initiatives.find((entry) => entry.id === id)),
+  answer(
+    "initiatives.changeStatus",
+    options.changeStatus ??
+      (({ id }: InitiativeChangeStatusInput) =>
+        Effect.succeed(initiatives.find((entry) => entry.id === id))),
   );
   answer("initiatives.delete", (input) => Effect.succeed(input));
   return {
@@ -189,11 +234,11 @@ async function openDesktopApp(path: string, beforeRender?: () => void) {
 const threadPath = (id: ThreadId) => `/${ENVIRONMENT_ID}/${id}`;
 
 /** Opens the initiative from the Initiatives page and returns its right panel. */
-async function openOverview() {
+async function openOverview(initiative = cleanup) {
   const app = await openDesktopApp("/initiatives");
-  await main().getByText(cleanup.name, { exact: true }).click();
+  await main().getByText(initiative.name, { exact: true }).click();
   const panel = await vi.waitFor(() => {
-    expect(app.router.state.location.pathname).toBe(threadPath(cleanup.id));
+    expect(app.router.state.location.pathname).toBe(threadPath(initiative.id));
     const content = document.querySelector("[data-right-panel-surface-content]");
     if (!(content instanceof HTMLElement)) throw new Error("The right panel is closed");
     return page.elementLocator(content);
@@ -307,7 +352,8 @@ it("creating an initiative opens its empty chat and overview, and lists it as Ac
 it("a refused initiative says why and keeps what was typed", async () => {
   using _environment = installInitiatives([]);
   using server = serveInitiatives([], {
-    create: () => refusal("too-long", "The goal can be at most 4,000 characters."),
+    create: () =>
+      refusal({ reason: "too-long", message: "The goal can be at most 4,000 characters." }),
   });
   await using _app = await openDesktopApp("/initiatives");
   await main().getByRole("button", { name: "New initiative" }).first().click();
@@ -317,13 +363,297 @@ it("a refused initiative says why and keeps what was typed", async () => {
   await userEvent.fill(name, "   ");
   await create.click();
   await expect.element(dialog.getByText("Enter a name for the initiative.")).toBeVisible();
+  const copyDetails = dialog.getByRole("button", { name: "Copy details" });
+  await expect.element(copyDetails).not.toBeInTheDocument();
   expect(server.calls).toEqual([]);
 
   await userEvent.fill(name, cleanup.name);
   await create.click();
   await expect.element(dialog.getByText("The goal can be at most 4,000 characters.")).toBeVisible();
+  await expect.element(copyDetails).not.toBeInTheDocument();
   await expect.element(name).toHaveValue(cleanup.name);
 });
+
+it("a new initiative asks for a project first when there is none", async () => {
+  using _environment = installFakeEnvironment([], { initiatives: true, withoutProjects: true });
+  using _server = serveInitiatives([]);
+  await using _app = await openDesktopApp("/initiatives");
+  await main().getByRole("button", { name: "New initiative" }).first().click();
+  const dialog = page.getByRole("dialog", { name: "New initiative" });
+  await expect
+    .element(dialog.getByText("Add a project first. An initiative belongs to one."))
+    .toBeVisible();
+  await expect.element(dialog.getByRole("textbox", { name: "Name" })).not.toBeInTheDocument();
+});
+
+/** Opens the New initiative dialog with todo-cli picked and the name and goal typed. */
+async function openCreateDialog() {
+  const app = await openDesktopApp("/initiatives");
+  await main().getByRole("button", { name: "New initiative" }).first().click();
+  const dialog = page.getByRole("dialog", { name: "New initiative" });
+  await dialog.getByRole("combobox", { name: "Project" }).click();
+  await page.getByRole("option", { name: "todo-cli" }).click();
+  const name = dialog.getByRole("textbox", { name: "Name" });
+  await userEvent.fill(name, cleanup.name);
+  await userEvent.fill(dialog.getByRole("textbox", { name: "Goal" }), cleanup.goal);
+  return { app, dialog, name, create: dialog.getByRole("button", { name: /^Create/ }) };
+}
+
+const STILL_CLONING =
+  "This project's repo is still cloning. You can create the initiative when it finishes.";
+
+it("creating waits for the project's clone and keeps what was typed", async () => {
+  using _environment = installInitiatives([]);
+  using server = serveInitiatives([], {
+    create: () => refusal({ reason: "invalid", message: "Not today." }),
+  });
+  using clone = serveClone("running");
+  const { app, dialog, name, create } = await openCreateDialog();
+  await using _app = app;
+  await dialog.getByRole("button", { name: "GPT-5.5" }).click();
+  await page.getByRole("option", { name: /GPT-5\.4/ }).click();
+  await expect.element(dialog.getByRole("status")).toHaveTextContent(STILL_CLONING);
+  await expect.element(create).toBeDisabled();
+  await expect
+    .element(dialog.getByRole("button", { name: "Copy details" }))
+    .not.toBeInTheDocument();
+  await userEvent.type(name, "{Enter}");
+  clone.show("running", { stalled: true });
+  await expect.element(dialog.getByText(STILL_CLONING)).toBeVisible();
+  await expect.element(create).toBeDisabled();
+
+  clone.show("done");
+  await expect.element(dialog.getByText(STILL_CLONING)).not.toBeInTheDocument();
+  await create.click();
+  await expect.element(dialog.getByText("Not today.")).toBeVisible();
+  expect(server.calls).toEqual([
+    {
+      method: "initiatives.create",
+      input: {
+        id: expect.any(String),
+        commandId: expect.any(String),
+        projectId: TODO_CLI,
+        name: cleanup.name,
+        goal: cleanup.goal,
+        modelSelection: { instanceId: CODEX, model: "gpt-5.4" },
+      },
+    },
+  ]);
+});
+
+it("a clone that did not finish says why and can be retried from the dialog", async () => {
+  using _environment = installInitiatives([]);
+  using server = serveInitiatives([]);
+  using clone = serveClone("failed", "fatal: repository not found");
+  const folderBusy = new SourceControlRepositoryError({
+    provider: SourceControlProviderKind.make("github"),
+    operation: "discardClone",
+    detail: "The folder is in use.",
+  });
+  const replies = [
+    Effect.succeed({ applied: false }),
+    Effect.fail(folderBusy),
+    Effect.sync(() => {
+      clone.show("running");
+      return { applied: true };
+    }),
+  ];
+  const retried: Array<unknown> = [];
+  using _retry = answerRpc(WS_METHODS.projectCloneRetry, (input: unknown) =>
+    Effect.suspend((): Effect.Effect<unknown, Error> => replies[retried.push(input) - 1]!),
+  );
+  const { app, dialog, name, create } = await openCreateDialog();
+  await using _app = app;
+  const retry = dialog.getByRole("button", { name: "Retry clone" });
+  await expect.element(dialog.getByText("This project's repo wasn't cloned.")).toBeVisible();
+  await expect.element(dialog.getByText("fatal: repository not found")).toBeVisible();
+  await expect.element(create).toBeDisabled();
+
+  await retry.click();
+  await expect
+    .element(dialog.getByText("There is no failed clone to retry for this project."))
+    .toBeVisible();
+  await retry.click();
+  await expect.element(dialog.getByText(folderBusy.message)).toBeVisible();
+  await retry.click();
+  await expect.element(dialog.getByText(STILL_CLONING)).toBeVisible();
+  await expect.element(retry).not.toBeInTheDocument();
+  await expect.element(create).toBeDisabled();
+  expect(retried).toEqual([TODO_CLI, TODO_CLI, TODO_CLI].map((projectId) => ({ projectId })));
+
+  clone.show("cancelled");
+  await expect
+    .element(dialog.getByText("This project's repo wasn't cloned because the clone was cancelled."))
+    .toBeVisible();
+  await expect.element(retry).toBeEnabled();
+  await userEvent.type(name, "{Enter}");
+  await expect.element(create).toBeDisabled();
+  clone.show("done");
+  await expect.element(create).toBeEnabled();
+  await expect.element(retry).not.toBeInTheDocument();
+  expect(server.calls).toEqual([]);
+});
+
+it("deleting the picked project elsewhere keeps the new initiative and its project", async () => {
+  using _environment = installInitiatives([]);
+  using _server = serveInitiatives([]);
+  const { app, dialog, name } = await openCreateDialog();
+  await using _app = app;
+  const project = dialog.getByRole("combobox", { name: "Project" });
+  // The same environment without todo-cli.
+  using _deleted = installFakeEnvironment([], { initiatives: true });
+  await project.click();
+  await expect.element(page.getByRole("option", { name: "render" })).toBeVisible();
+  await expect.element(page.getByRole("option", { name: "todo-cli" })).not.toBeInTheDocument();
+  await expect.element(project).toHaveTextContent("todo-cli");
+  await page.getByRole("option", { name: "render" }).click();
+  await expect.element(project).toHaveTextContent("render");
+  await expect.element(name).toHaveValue(cleanup.name);
+  await expect.element(dialog.getByRole("textbox", { name: "Goal" })).toHaveValue(cleanup.goal);
+});
+
+it("creating again after an unexpected failure or a lost connection asks for the same initiative", async () => {
+  using _environment = installInitiatives([]);
+  const replies = [
+    refusal({
+      reason: "failed",
+      message: "Could not create the initiative. Try again.",
+      cause: new Error("disk I/O error from https://studio.tail1234.ts.net/db"),
+    }),
+    Effect.interrupt,
+    refusal({ reason: "invalid", message: "Not today." }),
+  ];
+  using server = serveInitiatives([], {
+    create: () => replies[server.calls.length - 1]!,
+  });
+  using writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  const { app, dialog, create } = await openCreateDialog();
+  await using _app = app;
+  await create.click();
+  await expect
+    .element(dialog.getByText("Could not create the initiative. Try again."))
+    .toBeVisible();
+  await expect.element(dialog).not.toMatchTextContent(/disk I\/O error/);
+  const copyDetails = dialog.getByRole("button", { name: "Copy details" });
+  await copyDetails.click();
+  await expect.element(dialog.getByRole("button", { name: "Copied" })).toBeVisible();
+  const { id } = server.calls[0]!.input as { readonly id: ThreadId };
+  const report = String(writeText.mock.calls[0]?.[0]).split("\n");
+  expect(report).toContain("Action: create");
+  expect(report).toContain(`Initiative: ${id}`);
+  expect(report).toContain("InitiativeError: Could not create the initiative. Try again.");
+  expect(report).toContain("Caused by: Error");
+  expect(report.join("\n")).not.toMatch(/disk I\/O error|tail1234/);
+
+  await create.click();
+  await expect
+    .element(
+      dialog.getByText(
+        "The connection was lost before T3 Code knew whether the initiative was created. After reconnecting, select Create initiative again. If it was created, it opens.",
+      ),
+    )
+    .toBeVisible();
+  await expect.element(copyDetails).not.toBeInTheDocument();
+  await create.click();
+  await expect.element(dialog.getByText("Not today.")).toBeVisible();
+  expect(server.calls.map(({ input }) => (input as { readonly id: ThreadId }).id)).toEqual([
+    id,
+    id,
+    id,
+  ]);
+});
+
+it.each([
+  { alone: true, picked: true, connected: "the only environment" },
+  { alone: false, picked: true, connected: "one of two environments" },
+  { alone: false, picked: false, connected: "one of two environments, with no project picked" },
+])(
+  "losing $connected keeps the new initiative until creating it again opens it",
+  async ({ alone, picked }) => {
+    using _environment = installInitiatives([]);
+    const list = { initiatives: [{ ...cleanup, id: ThreadId.make("other"), name: "Elsewhere" }] };
+    await using environments = new AsyncDisposableStack();
+    if (!alone) {
+      environments.use(
+        await connectOtherEnvironment({
+          label: "Studio",
+          projectTitle: "notes-app",
+          answers: {
+            "initiatives.subscribe": () => Stream.concat(Stream.make(list), Stream.never),
+          },
+        }),
+      );
+    }
+    const drops: Array<ReturnType<typeof dropConnection>> = [];
+    using server = serveInitiatives([], {
+      create: (input) =>
+        Effect.suspend((): Effect.Effect<unknown, Error> => {
+          if (drops.length === 0) {
+            drops.push(environments.use(dropConnection()));
+            return Effect.interrupt;
+          }
+          addThread({ ...coordinator, id: input.id, runs: [], items: [] });
+          return Effect.succeed({ ...input, status: "active" });
+        }),
+    });
+    const app = environments.use(await openDesktopApp("/initiatives"));
+    if (!alone) await expect.element(main().getByText("Studio")).toBeVisible();
+    await main().getByRole("button", { name: "New initiative" }).first().click();
+    const dialog = page.getByRole("dialog", { name: "New initiative" });
+    const project = dialog.getByRole("combobox", { name: "Project" });
+    if (picked) {
+      await project.click();
+      await page.getByRole("option", { name: "todo-cli" }).click();
+      await expect.element(project).toHaveTextContent("todo-cli");
+    }
+    // The project it starts with is the one used last, so an earlier test can change it.
+    const projectTitle = project.element().textContent;
+    const name = dialog.getByRole("textbox", { name: "Name" });
+    const goal = dialog.getByRole("textbox", { name: "Goal" });
+    await userEvent.fill(name, cleanup.name);
+    await userEvent.fill(goal, cleanup.goal);
+    await dialog.getByRole("button", { name: /^GPT-/ }).click();
+    await page.getByRole("option", { name: /GPT-5\.4/ }).click();
+    const create = dialog.getByRole("button", { name: /^Create/ });
+    await create.click();
+
+    // The page behind the dialog shows that the connection is gone.
+    await (alone
+      ? expect.element(page.getByText("Initiatives are not available")).toBeInTheDocument()
+      : expect.element(page.getByText("Studio")).not.toBeInTheDocument());
+    await expect
+      .element(
+        dialog.getByText(
+          "The connection was lost before T3 Code knew whether the initiative was created. After reconnecting, select Create initiative again. If it was created, it opens.",
+        ),
+      )
+      .toBeVisible();
+    await expect.element(project).toHaveTextContent(projectTitle);
+    await expect.element(name).toHaveValue(cleanup.name);
+    await expect.element(goal).toHaveValue(cleanup.goal);
+
+    await drops[0]!.reconnect();
+    await (alone
+      ? expect.element(page.getByText("No initiatives yet")).toBeInTheDocument()
+      : expect.element(page.getByText("Studio")).toBeInTheDocument());
+    await create.click();
+    await vi.waitFor(() => expect(server.calls).toHaveLength(2));
+    const { id } = server.calls[0]!.input as { readonly id: ThreadId };
+    const sent = {
+      method: "initiatives.create",
+      input: {
+        id,
+        commandId: expect.any(String),
+        projectId: projectTitle === "render" ? PROJECT_ID : TODO_CLI,
+        name: cleanup.name,
+        goal: cleanup.goal,
+        modelSelection: { instanceId: CODEX, model: "gpt-5.4" },
+      },
+    };
+    expect(server.calls).toEqual([sent, sent]);
+    await vi.waitFor(() => expect(app.router.state.location.pathname).toBe(threadPath(id)));
+  },
+);
 
 it("lists initiatives under their projects with archived ones last, to unarchive or delete", async () => {
   using _environment = installInitiatives([coordinator]);
@@ -1116,6 +1446,33 @@ it("instructions of 16,000 characters save and one more shows the limit", async 
   );
 });
 
+it("a save whose connection was lost says so and keeps the edits", async () => {
+  const { initiative, chat } = separateInitiative("lost-save", "Tidy the tests");
+  using _environment = installInitiatives([chat]);
+  using _server = serveInitiatives([initiative]);
+  using _memory = answerRpc("initiatives.saveMemory", () => Effect.interrupt);
+  using _instructions = answerRpc("initiatives.setInstructions", () => Effect.interrupt);
+  const { app, panel, show } = await openOverview(initiative);
+  await using _app = app;
+  const popUp = page.getByRole("dialog").filter({ hasText: "Connection lost" });
+  for (const tab of ["Memory", "Instructions"]) {
+    await show(tab);
+    const text = panel.getByRole("textbox", { name: `Initiative ${tab.toLowerCase()}` });
+    await userEvent.fill(text, "- My edit.");
+    await panel.getByRole("button", { name: "Save" }).click();
+    await expect
+      .element(
+        popUp.getByText(
+          "The connection was lost before T3 Code knew whether your changes were saved. After reconnecting, check them and save again.",
+        ),
+      )
+      .toBeVisible();
+    await expect.element(text).toHaveValue("- My edit.");
+    await popUp.getByRole("button", { name: "Dismiss notification" }).click();
+    await expect.element(popUp).not.toBeInTheDocument();
+  }
+});
+
 it("pauses, resumes and archives, and deletes only once confirmed", async () => {
   using _environment = installInitiatives([coordinator]);
   using server = serveInitiatives([cleanup]);
@@ -1169,6 +1526,511 @@ it("pauses, resumes and archives, and deletes only once confirmed", async () => 
     ]),
   );
   await vi.waitFor(() => expect(app.router.state.location.pathname).toBe("/initiatives"));
+});
+
+/** An initiative of its own: a notice stays for the session, so also between this file's tests. */
+const separateInitiative = (id: string, name: string) => {
+  const initiative = { ...cleanup, id: ThreadId.make(id), name };
+  return { initiative, chat: { ...coordinator, id: initiative.id, title: name } };
+};
+
+it("a pause that did not stop everything names what still runs until trying again works", async () => {
+  const { initiative, chat } = separateInitiative("halfway", "Fix sync");
+  const dates = worker("dates", "Fix due-date time zones", {}, { workerOf: initiative.id });
+  using _environment = installInitiatives([chat, dates]);
+  const message =
+    "The initiative is paused and no new work will start, but some work may still be running. Try again to stop it.";
+  using server = serveInitiatives([initiative], {
+    changeStatus: () =>
+      Effect.suspend(() => {
+        server.setList([{ ...initiative, status: "paused" }]);
+        return server.calls.length > 1
+          ? Effect.succeed({ ...initiative, status: "paused" })
+          : refusal({
+              reason: "failed",
+              message,
+              cause: new Error("disk I/O error"),
+              workers: [{ id: dates.id, title: dates.title, hasQueuedMessage: false }],
+            });
+      }),
+  });
+  const { app, panel } = await openOverview(initiative);
+  await using _app = app;
+  await panel.getByRole("button", { name: "Pause", exact: true }).click();
+  const notice = page.getByRole("alert").filter({ hasText: "Pausing ran into a problem" });
+  await expect.element(notice.getByText(message)).toBeVisible();
+  await expect.element(notice.getByText("Running", { exact: true })).toBeVisible();
+  await expect.element(notice.getByRole("button", { name: "Copy details" })).toBeVisible();
+  await expect.element(notice).not.toMatchTextContent(/disk I\/O error/);
+
+  await notice.getByRole("button", { name: dates.title, exact: true }).click();
+  await vi.waitFor(() => expect(app.router.state.location.pathname).toBe(threadPath(dates.id)));
+  app.router.history.push(threadPath(initiative.id));
+  await notice.getByRole("button", { name: "Try again" }).click();
+  await expect.element(notice).not.toBeInTheDocument();
+  expect(server.calls).toEqual(
+    ["pause", "pause"].map((action) => ({
+      method: "initiatives.changeStatus",
+      input: { id: initiative.id, action },
+    })),
+  );
+});
+
+/**
+ * Opens an initiative whose worker asks the user something, below where its failed pauses show.
+ * `fail` answers the pause that is waiting for the server.
+ */
+async function openPausing(id: string) {
+  const { initiative, chat } = separateInitiative(id, `Initiative ${id}`);
+  const asking = askingWorker(`${id}-worker`, `Worker ${id}`, [
+    { ...zoneQuestion, multiSelect: true },
+  ]);
+  const stack = new AsyncDisposableStack();
+  stack.use(installInitiatives([chat, { ...asking, workerOf: initiative.id }]));
+  const waiting: Array<(result: Effect.Effect<unknown, Error>) => void> = [];
+  const server = stack.use(
+    serveInitiatives([initiative], {
+      changeStatus: () =>
+        Effect.callback<unknown, Error>((resume) => {
+          waiting.push(resume);
+        }),
+    }),
+  );
+  const { app, panel } = await openOverview(initiative);
+  stack.use(app);
+  const reply = async (result: Effect.Effect<unknown, Error>) => {
+    await vi.waitFor(() => expect(waiting).toHaveLength(1));
+    waiting.shift()!(result);
+  };
+  const notice = panel.getByRole("alert").filter({ hasText: "Pausing ran into a problem" });
+  const retry = notice.getByRole("button", { name: "Try again" });
+  /** With a cause, the failure is one to report. */
+  const fail = (message: string, cause?: Error) =>
+    reply(refusal({ reason: "failed", message, cause }));
+  return {
+    app,
+    panel,
+    server,
+    notice,
+    retry,
+    fail,
+    succeed: () => reply(Effect.succeed(initiative)),
+    pause: panel.getByRole("button", { name: "Pause", exact: true }),
+    dismiss: notice.getByRole("button", { name: "Dismiss" }),
+    answer: panel.getByRole("textbox", { name: "Your answer" }),
+    option: panel.getByRole("button", { name: /Local/ }),
+    /** Tries the pause again, which fails with `message`, and waits until that shows. */
+    failAgain: async (message: string) => {
+      await retry.click();
+      await fail(message);
+      await expect.element(notice.getByText(message)).toBeVisible();
+      await expect.element(retry).toBeEnabled();
+    },
+    [Symbol.asyncDispose]: () => stack.disposeAsync(),
+  };
+}
+
+const heightOf = (target: Locator) => target.element().getBoundingClientRect().height;
+
+/** Makes the right panel this much wider, as dragging its edge does. */
+function widenPanel(pixels: number) {
+  const host = document
+    .querySelector("[data-right-panel-surface-content]")
+    ?.closest<HTMLElement>("[data-preview-panel-mode]");
+  if (host == null) throw new Error("The right panel is closed");
+  const width = host.getBoundingClientRect().width + pixels;
+  host.style.setProperty(RESIZABLE_WIDTH_PROPERTY, `${width}px`);
+}
+
+/** Whether a click in the middle of `target` would reach it. */
+function takesClicks(target: Locator) {
+  const element = target.element();
+  const { x, y, width, height } = element.getBoundingClientRect();
+  return element.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+}
+
+/** Clicks without waiting until `target` takes clicks. */
+function clickNow(target: Locator) {
+  const element = target.element();
+  if (element instanceof HTMLElement) element.click();
+}
+
+const attempt = (number: number) => `Pausing failed on attempt ${number}.`;
+const LONG_FAILURE = "The initiative is paused, but some work may still be running. "
+  .repeat(4)
+  .trim();
+
+it("a request the failure notice moves ignores clicks for a moment", async () => {
+  await using opened = await openPausing("moving");
+  const { panel, notice, option, pause, retry, dismiss, fail } = opened;
+  const pressed = () => option.element().getAttribute("aria-pressed");
+  const movedBy = async (change: () => Promise<unknown>) => {
+    // Playwright waits until the option takes clicks, which also ends the guard of the last move.
+    await option.click();
+    await expect.element(option).toHaveAttribute("aria-pressed", "true");
+    const top = option.element().getBoundingClientRect().top;
+    await change();
+    await vi.waitFor(() => {
+      expect(option.element().getBoundingClientRect().top).not.toBe(top);
+      expect(takesClicks(option)).toBe(false);
+      clickNow(option);
+    });
+    expect(pressed()).toBe("true");
+    await option.click();
+    await expect.element(option).toHaveAttribute("aria-pressed", "false");
+  };
+
+  await movedBy(async () => {
+    await pause.click();
+    await fail(attempt(1));
+  });
+  const short = heightOf(notice);
+  await movedBy(async () => {
+    await retry.click();
+    await fail(LONG_FAILURE);
+  });
+  expect(heightOf(notice)).toBeGreaterThan(short);
+  await movedBy(async () => {
+    await retry.click();
+    await fail(attempt(2));
+  });
+  expect(heightOf(notice)).toBe(short);
+  await movedBy(() => dismiss.click());
+  await expect.element(panel.getByRole("alert")).not.toBeInTheDocument();
+});
+
+it.each([
+  { id: "same", again: "in the same way", messages: [attempt(1), attempt(1), attempt(1)] },
+  {
+    id: "alike",
+    again: "with a message of the same height",
+    messages: [attempt(2), attempt(3), attempt(4)],
+  },
+])("a request takes clicks at once when pausing fails again $again", async ({ id, messages }) => {
+  await using opened = await openPausing(id);
+  const { notice, option, pause, fail, failAgain } = opened;
+  await pause.click();
+  await fail(attempt(1));
+  await expect.element(notice.getByText(attempt(1))).toBeVisible();
+  // Playwright waits until the option takes clicks again.
+  await option.click();
+  const height = heightOf(notice);
+  const { top } = option.element().getBoundingClientRect();
+  let pressed = true;
+  for (const message of messages) {
+    await failAgain(message);
+    expect(takesClicks(option)).toBe(true);
+    clickNow(option);
+    pressed = !pressed;
+    await expect.element(option).toHaveAttribute("aria-pressed", String(pressed));
+    expect(heightOf(notice)).toBe(height);
+    expect(option.element().getBoundingClientRect().top).toBe(top);
+  }
+});
+
+it("failures that keep coming without moving a request do not keep it from taking clicks", async () => {
+  await using opened = await openPausing("repeating");
+  const { notice, option, pause, fail, failAgain } = opened;
+  await expect.element(option).toBeVisible();
+  await pause.click();
+  await fail(attempt(1));
+  await expect.element(notice.getByText(attempt(1))).toBeVisible();
+  const height = heightOf(notice);
+  let failures = 1;
+  // Each round takes less than the moment after a move, so only the first notice may block it.
+  await vi.waitFor(
+    async () => {
+      failures += 1;
+      await failAgain(attempt((failures % 9) + 1));
+      expect(heightOf(notice)).toBe(height);
+      expect(takesClicks(option)).toBe(true);
+    },
+    { timeout: 5_000 },
+  );
+});
+
+it("resizing the panel does not keep a request from taking clicks, nor does the next failure", async () => {
+  await using opened = await openPausing("resized");
+  const { notice, option, pause, fail, failAgain } = opened;
+  await pause.click();
+  await fail(LONG_FAILURE);
+  await expect.element(notice.getByText(LONG_FAILURE)).toBeVisible();
+  // Playwright waits until the option takes clicks again.
+  await option.click();
+  const height = heightOf(notice);
+  widenPanel(-110);
+  // Observers hear of a resize in the order they were made, so the app has when this one does.
+  await new Promise<void>((resolve) => {
+    const observer = new ResizeObserver(() => {
+      observer.disconnect();
+      resolve();
+    });
+    observer.observe(notice.element());
+  });
+  expect(heightOf(notice)).toBeGreaterThan(height);
+  expect(takesClicks(option)).toBe(true);
+
+  await failAgain(LONG_FAILURE);
+  expect(takesClicks(option)).toBe(true);
+});
+
+it("copying the details does not move a request", async () => {
+  await using opened = await openPausing("copying");
+  const { notice, option, pause, retry, fail } = opened;
+  using _writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  await pause.click();
+  // Long enough to take all the width there is, which the buttons then share.
+  await fail(LONG_FAILURE, new Error("disk I/O error"));
+  const copy = notice.getByRole("button", { name: "Copy details", exact: true });
+  await expect.element(copy).toBeVisible();
+  const boxOf = (target: Locator) => target.element().getBoundingClientRect();
+  // Just too narrow for both buttons on one row, so a button that shrinks would join the other.
+  const row = retry.element().parentElement!;
+  const gap = boxOf(copy).left - boxOf(retry).right;
+  const needed = boxOf(retry).width + gap + boxOf(copy).width;
+  widenPanel(needed - 2 - row.getBoundingClientRect().width);
+  await vi.waitFor(() => expect(boxOf(copy).top).toBeGreaterThan(boxOf(retry).bottom));
+  const layout = () => ({ height: heightOf(notice), top: boxOf(option).top });
+  const before = layout();
+
+  await copy.click();
+  await expect.element(notice.getByRole("button", { name: "Copied", exact: true })).toBeVisible();
+  expect(layout()).toEqual(before);
+  await expect.element(copy).toBeVisible();
+  expect(layout()).toEqual(before);
+});
+
+it.each([
+  { where: "an answer in the panel", inPanel: true },
+  { where: "a message to the coordinator", inPanel: false },
+])("a failure notice does not interrupt typing $where", async ({ inPanel }) => {
+  await using opened = await openPausing(inPanel ? "typing-answer" : "typing-message");
+  const { panel, server, notice, answer, pause, retry, fail } = opened;
+  const field = inPanel ? answer : page.getByTestId("composer-editor");
+  await expect.element(panel.getByText(zoneQuestion.question)).toBeVisible();
+
+  await pause.click();
+  await vi.waitFor(() => expect(server.calls).toHaveLength(1));
+  await field.click();
+  await userEvent.keyboard("a");
+  await fail(attempt(1));
+  await expect.element(notice.getByText(attempt(1))).toBeVisible();
+  await userEvent.keyboard("b");
+  await expect.element(field).toHaveFocus();
+
+  await retry.click();
+  await vi.waitFor(() => expect(server.calls).toHaveLength(2));
+  await field.click();
+  await userEvent.keyboard("{End}c");
+  await fail(LONG_FAILURE);
+  await expect.element(notice.getByText(LONG_FAILURE)).toBeVisible();
+  await userEvent.keyboard("d");
+  await expect.element(field).toHaveFocus();
+  await (inPanel
+    ? expect.element(answer).toHaveValue("abcd")
+    : vi.waitFor(() => expect(composerText()).toBe("abcd")));
+});
+
+it.each([
+  { id: "keys-dismiss", key: "Dismiss", outcome: "removes the notice" },
+  { id: "keys-works", key: "Try again", outcome: "works" },
+  { id: "keys-fails", key: "Try again", outcome: "fails again" },
+])("keys typed after $key, which $outcome, stay in the panel", async ({ id, key, outcome }) => {
+  await using opened = await openPausing(id);
+  const { panel, server, notice, answer, option, pause, retry, dismiss, fail, succeed } = opened;
+  await expect.element(answer).toBeVisible();
+  await pause.click();
+  await fail(attempt(1));
+  const control = key === "Dismiss" ? dismiss : retry;
+  await expect.element(control).toBeEnabled();
+  control.element().focus();
+  const typeOn = async () => {
+    await vi.waitFor(() => {
+      expect(document.activeElement).not.toBe(document.body);
+      expect(panel.element().contains(document.activeElement)).toBe(true);
+    });
+    await userEvent.keyboard("hello");
+    expect(composerText()).toBe("");
+    await expect.element(answer).toHaveValue("");
+    await expect.element(option).toHaveAttribute("aria-pressed", "false");
+  };
+  await userEvent.keyboard("{Enter}");
+  if (key === "Try again") {
+    await vi.waitFor(() => expect(server.calls).toHaveLength(2));
+    await expect.element(retry).toBeDisabled();
+    await typeOn();
+    await (outcome === "works" ? succeed() : fail(attempt(2)));
+  }
+  await (outcome === "fails again"
+    ? expect.element(notice.getByText(attempt(2))).toBeVisible()
+    : expect.element(notice).not.toBeInTheDocument());
+  await typeOn();
+  expect(responses()).toEqual([]);
+});
+
+it("a pause that fails after the user left the Overview says so in a pop-up", async () => {
+  await using opened = await openPausing("left");
+  const { app, server, notice, pause, fail } = opened;
+  await pause.click();
+  await vi.waitFor(() => expect(server.calls).toHaveLength(1));
+  app.router.history.push("/initiatives");
+  await expect.element(pause).not.toBeInTheDocument();
+  await fail(attempt(1));
+  const popUp = page.getByRole("dialog").filter({ hasText: attempt(1) });
+  await expect.element(popUp.getByText("Pausing ran into a problem")).toBeVisible();
+  await expect.element(notice).not.toBeInTheDocument();
+});
+
+it("a failed resume, unarchive or delete shows the server's reason", async () => {
+  const paused = separateInitiative("resumed", "Drop old Node versions");
+  const archived = separateInitiative("shelved", "Rewrite the parser");
+  using _environment = installInitiatives([paused.chat, archived.chat]);
+  const message = (action: string) => `The initiative could not be changed: ${action}.`;
+  using _server = serveInitiatives(
+    [
+      { ...paused.initiative, status: "paused" },
+      { ...archived.initiative, status: "archived" },
+    ],
+    { changeStatus: ({ action }) => refusal({ reason: "failed", message: message(action) }) },
+  );
+  using _deleting = answerRpc("initiatives.delete", () =>
+    refusal({ reason: "failed", message: message("delete") }),
+  );
+  await using app = await openDesktopApp("/initiatives");
+  const failure = async (title: string, action: string) => {
+    const notification = page.getByRole("dialog").filter({ hasText: message(action) });
+    await expect.element(notification.getByText(title, { exact: true })).toBeVisible();
+  };
+  const archivedName = archived.initiative.name;
+  await main()
+    .getByRole("button", { name: `Unarchive ${archivedName}` })
+    .click();
+  await failure("Unarchiving ran into a problem", "unarchive");
+  await main()
+    .getByRole("button", { name: `Delete ${archivedName}` })
+    .click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Confirm" }).click();
+  await failure("Deleting ran into a problem", "delete");
+  await main().getByText(paused.initiative.name, { exact: true }).click();
+  await vi.waitFor(() =>
+    expect(app.router.state.location.pathname).toBe(threadPath(paused.initiative.id)),
+  );
+  await page.getByRole("button", { name: "Resume", exact: true }).click();
+  await failure("Resuming ran into a problem", "resume");
+});
+
+it("a blocked archive names every worker to clear and stays until dismissed", async () => {
+  const { initiative, chat } = separateInitiative("blocked", "Ship the beta");
+  const dates = worker("dates", "Fix due-date time zones", {}, { workerOf: initiative.id });
+  const notes = worker("notes", "Write the release notes", {}, { workerOf: initiative.id });
+  using _environment = installInitiatives([chat, dates, notes]);
+  const message =
+    "The initiative was not archived. It is still active, but some of its work may have been stopped. Some workers are still running or have a queued message. Stop them and remove the queued messages, then archive again.";
+  using server = serveInitiatives([initiative], {
+    changeStatus: () =>
+      refusal({
+        reason: "failed",
+        message,
+        workers: [
+          { id: dates.id, title: dates.title, hasQueuedMessage: false },
+          { id: notes.id, title: notes.title, hasQueuedMessage: true },
+        ],
+      }),
+  });
+  const { app, panel } = await openOverview(initiative);
+  await using _app = app;
+  await panel.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Archive" }).click();
+  const notice = page.getByRole("alert").filter({ hasText: "Archiving ran into a problem" });
+  await expect.element(notice.getByText(message)).toBeVisible();
+  await expect
+    .element(notice)
+    .toMatchTextContent(
+      /Fix due-date time zones\s*Running.*Write the release notes\s*Queued message/s,
+    );
+  await expect
+    .element(notice.getByRole("button", { name: "Copy details" }))
+    .not.toBeInTheDocument();
+  await notice.getByRole("button", { name: "Try again" }).click();
+  await vi.waitFor(() =>
+    expect(server.calls).toEqual(
+      ["archive", "archive"].map((action) => ({
+        method: "initiatives.changeStatus",
+        input: { id: initiative.id, action },
+      })),
+    ),
+  );
+  await expect.element(notice.getByRole("button", { name: "Dismiss" })).toBeEnabled();
+
+  await notice.getByRole("button", { name: notes.title, exact: true }).click();
+  await vi.waitFor(() => expect(app.router.state.location.pathname).toBe(threadPath(notes.id)));
+  app.router.history.push(threadPath(initiative.id));
+  await notice.getByRole("button", { name: "Dismiss" }).click();
+  await expect.element(notice).not.toBeInTheDocument();
+});
+
+it("a pause whose connection was lost says to check the initiative's status", async () => {
+  const { initiative, chat } = separateInitiative("lost", "Tidy the docs");
+  using _environment = installInitiatives([chat]);
+  using server = serveInitiatives([initiative], {
+    changeStatus: () => (server.calls.length > 1 ? Effect.succeed(initiative) : Effect.interrupt),
+  });
+  const { app, panel } = await openOverview(initiative);
+  await using _app = app;
+  const pause = panel.getByRole("button", { name: "Pause", exact: true });
+  await pause.click();
+  const notice = page.getByRole("alert").filter({ hasText: "Connection lost" });
+  await expect
+    .element(
+      notice.getByText(
+        "The connection was lost before T3 Code knew the result. After reconnecting, check the initiative's status.",
+      ),
+    )
+    .toBeVisible();
+  await expect.element(notice.getByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+  await pause.click();
+  await expect.element(notice).not.toBeInTheDocument();
+});
+
+it.each([
+  {
+    chat: "an initiative's chat",
+    id: "busy-coordinator",
+    refused:
+      "This chat runs an initiative that is still working. Archive it from the initiative's Overview, which stops the work first.",
+  },
+  {
+    chat: "an ordinary chat",
+    id: "busy-ordinary",
+    refused: "Cannot archive while the provider is active.",
+  },
+])("the sidebar says why $chat that is working cannot be archived", async ({ id, refused }) => {
+  const { initiative, chat } = separateInitiative("busy-coordinator", "Speed up startup");
+  const ordinary = { ...threadWithHistory("busy-ordinary", 1), title: "Ordinary chat" };
+  using _environment = installInitiatives([chat, ordinary]);
+  using _server = serveInitiatives([initiative]);
+  await using _app = await openDesktopApp(threadPath(ordinary.id), () =>
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: AT,
+      confirmThreadArchive: true,
+    }),
+  );
+  const archived = id === ordinary.id ? ordinary : chat;
+  const row = page.getByTestId("sidebar-row-card").filter({ hasText: archived.title });
+  await row.click({ button: "right" });
+  await page.getByRole("menuitem", { name: /^Archive/ }).click();
+  const confirm = page.getByRole("alertdialog").getByRole("button", { name: "Confirm" });
+  await expect.element(confirm).toBeVisible();
+  // The menu offers no archive for a busy chat, but this one starts working behind the question.
+  const running = RunId.make(`${id}-run`);
+  addThread({
+    ...archived,
+    shell: { ...archived.shell, status: "running", latestRunId: running, activeRunId: running },
+  });
+  await confirm.click();
+  await expect.element(page.getByText(refused)).toBeVisible();
+  expect(dispatchedCommands().filter(({ type }) => type === "thread.archive")).toEqual([]);
 });
 
 const INITIATIVE_IS_LOST =
