@@ -56,6 +56,8 @@ const json = (body: unknown, status = 200, headers: Record<string, string> = {})
 const data = (value: unknown) => json({ data: value });
 const refusal = (message: string, code?: unknown, status = 200) =>
   json({ errors: [{ message, ...(code === undefined ? {} : { extensions: { code } }) }] }, status);
+const partial = (value: unknown, code: string) =>
+  json({ data: value, errors: [{ message: "No", extensions: { code } }] });
 const html = (status: number) =>
   new Response("<html>gateway</html>", { status, headers: { "content-type": "text/html" } });
 const dropped =
@@ -332,6 +334,7 @@ const COMMENT = {
   mutation: "T3CommentPost",
   lookup: "T3PostedComment",
   url: COMMENT_URL,
+  nothing: { commentCreate: null },
   post: (writer: Writer) => writer.postComment({ id: POST, issueId: ISSUE, body: "Shipped" }),
   created: (success: boolean, where: "target" | "elsewhere") => ({
     commentCreate: { success, comment: linearComment(where === "target" ? ISSUE : OTHER_ISSUE) },
@@ -345,6 +348,7 @@ const UPDATE = {
   mutation: "T3ProjectUpdatePost",
   lookup: "T3PostedProjectUpdate",
   url: UPDATE_URL,
+  nothing: { projectUpdateCreate: null },
   post: (writer: Writer) =>
     writer.postProjectUpdate({ id: POST, projectId: PROJECT, body: "Shipped" }),
   created: (success: boolean, where: "target" | "elsewhere") => ({
@@ -913,7 +917,19 @@ describe("LinearProjectReader", () => {
             networkCode: "ECONNREFUSED",
           },
         ],
+        [
+          "rate limit code beside data",
+          () => partial({ project: linearProject() }, "RATELIMITED"),
+          { ...RATE_LIMITED, status: 200, code: "RATELIMITED" },
+        ],
+        [
+          "authentication code beside data",
+          () => partial({ project: linearProject() }, "AUTHENTICATION_ERROR"),
+          { ...KEY_REJECTED, status: 200, code: "AUTHENTICATION_ERROR" },
+        ],
         ["500", () => json({}, 500), serverError(500)],
+        ["504", () => html(504), serverError(504)],
+        ["599", () => html(599), serverError(599)],
         ["502 almost shaped like GraphQL", () => json({ errors: [{}] }, 502), serverError(502)],
         [
           "503 with a GraphQL error",
@@ -1253,6 +1269,15 @@ describe("LinearProjectWriter", () => {
             { ...REFUSED, status: 400, code: "INPUT_ERROR" },
             refused,
           ],
+          ...[null, kind.nothing].map(
+            (value) =>
+              [
+                `refused beside ${JSON.stringify(value)}`,
+                () => partial(value, "INPUT_ERROR"),
+                { ...REFUSED, status: 200, code: "INPUT_ERROR" },
+                refused,
+              ] as const,
+          ),
           [
             "not applied",
             () => data(kind.created(false, "target")),
@@ -1348,6 +1373,11 @@ describe("LinearProjectWriter", () => {
             () => json({ data: kind.created(true, "elsewhere") }, 201),
             () => json({}, 429),
             () => refusal("No", "AUTHENTICATION_ERROR"),
+            // Null data is no sign that the post was made.
+            () => partial(null, "RATELIMITED"),
+            () => partial(kind.nothing, "RATELIMITED"),
+            () => partial(null, "AUTHENTICATION_ERROR"),
+            () => partial(kind.nothing, "AUTHENTICATION_ERROR"),
           ],
           (answer) =>
             Effect.gen(function* () {
@@ -1363,6 +1393,10 @@ describe("LinearProjectWriter", () => {
         POSTS.map(({ operation, mutation }) => [
           [{ ...ID_IN_USE, operation, status: 201 }, [mutation]],
           [{ ...RATE_LIMITED, operation, status: 429 }, [mutation]],
+          [{ ...KEY_REJECTED, operation, status: 200, code: "AUTHENTICATION_ERROR" }, [mutation]],
+          [{ ...RATE_LIMITED, operation, status: 200, code: "RATELIMITED" }, [mutation]],
+          [{ ...RATE_LIMITED, operation, status: 200, code: "RATELIMITED" }, [mutation]],
+          [{ ...KEY_REJECTED, operation, status: 200, code: "AUTHENTICATION_ERROR" }, [mutation]],
           [{ ...KEY_REJECTED, operation, status: 200, code: "AUTHENTICATION_ERROR" }, [mutation]],
         ]),
       );
