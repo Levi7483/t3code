@@ -239,13 +239,22 @@ const make = Effect.gen(function* () {
     }>`
       SELECT t.thread_id AS "id", t.archived_at AS "archivedAt", t.deleted_at AS "deletedAt",
         t.payload_json AS "payload",
+        -- The first stop since the presented run. A stop is recorded on the thread's latest run,
+        -- which can be a queued message cancelled before it started, and that is not presented.
         (
           SELECT json_extract(stop_request.payload_json, '$.afterTurn')
-          FROM orchestration_v2_projection_turn_items stop_request
+          FROM orchestration_v2_projection_runs run
+          CROSS JOIN orchestration_v2_projection_turn_items stop_request
             INDEXED BY orchestration_v2_projection_turn_items_stop_request_idx
-          WHERE stop_request.thread_id = t.thread_id
-            AND stop_request.run_id = ${presentedShellRunId(sql.literal("t.thread_id"))}
+          WHERE run.thread_id = t.thread_id
+            AND run.ordinal >= (
+              SELECT presented.ordinal FROM orchestration_v2_projection_runs presented
+              WHERE presented.run_id = ${presentedShellRunId(sql.literal("t.thread_id"))}
+            )
+            AND stop_request.thread_id = run.thread_id AND stop_request.run_id = run.run_id
             AND stop_request.type = 'run_interrupt_request' AND stop_request.status <> 'cancelled'
+          ORDER BY run.ordinal
+          LIMIT 1
         ) AS "stoppedAfterTurn"
       FROM orchestration_v2_projection_threads t WHERE t.thread_id IN ${sql.in(ids)}
     `;

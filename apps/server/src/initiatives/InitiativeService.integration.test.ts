@@ -485,6 +485,28 @@ const useServer = Effect.fn("useServer")(function* (turns: ReadonlyArray<Started
       creationSource: sender === "agent" ? "mcp" : "web",
       ...(sender === "schedule" ? { scheduledTaskId: ScheduledTaskId.make("daily") } : {}),
     });
+  /** A message that waits for the running turn, and is cancelled while it still waits. */
+  const queueAndCancel = Effect.fn("queueAndCancel")(function* ({ turn }: StartedTurn) {
+    const { threadId } = turn;
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make(`queue:${threadId}`),
+      threadId,
+      messageId: MessageId.make(`queued:${threadId}`),
+      text: "Also update the docs",
+      attachments: [],
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const { runs } = yield* orchestrator.getThreadProjection(threadId);
+    yield* orchestrator.dispatch({
+      type: "queued-run.cancel",
+      commandId: CommandId.make(`cancel:${threadId}`),
+      threadId,
+      runId: runs.find((run) => run.status === "queued")!.id,
+    });
+  });
   /** A delegation the server takes as is, unlike `delegate`, which first makes a worktree. */
   const requestWorker = ({ turn }: StartedTurn, task: string) =>
     orchestrator.dispatch({
@@ -585,6 +607,7 @@ const useServer = Effect.fn("useServer")(function* (turns: ReadonlyArray<Started
     runEnds,
     turnOf,
     send,
+    queueAndCancel,
     requestWorker,
     runningIn,
     overtake,
@@ -1334,6 +1357,8 @@ it.effect(
           const serving = yield* startWorker("serving");
           const unsaved = yield* startWorker("serving, checkpoint not saved");
           const working = yield* startWorker("working");
+          const awaitingAlone = yield* startWorker("awaiting, follow-up cancelled");
+          const servingAlone = yield* startWorker("serving, follow-up cancelled");
           const live = yield* Queue.unbounded<InitiativeTaskListResult>();
           yield* tasks.subscribeList(id).pipe(
             Stream.runForEach((result) => Queue.offer(live, result)),
@@ -1355,21 +1380,27 @@ it.effect(
           yield* leaveCommandRunning(awaiting, "npm run test:slow", true);
           yield* leaveCommandRunning(serving, "npm run dev");
           yield* leaveCommandRunning(unsaved, "npm run dev");
+          yield* leaveCommandRunning(awaitingAlone, "npm run test:slow", true);
+          yield* leaveCommandRunning(servingAlone, "npm run dev");
+          yield* Effect.forEach([awaitingAlone, servingAlone], t3.queueAndCancel);
           const checkpoint = yield* install.holdAt(
             "getCheckpointCaptureContext",
             unsaved.turn.threadId,
           );
-          yield* Effect.forEach([delegating, awaiting, serving, unsaved, coordinator], (started) =>
+          const saved = [serving, awaitingAlone, servingAlone];
+          yield* Effect.forEach([delegating, awaiting, unsaved, ...saved, coordinator], (started) =>
             t3.finish(started),
           );
           yield* checkpoint.reached;
-          yield* t3.recorded(
-            ({ type, payload }) =>
-              type === "run.updated" &&
-              payload.id === serving.turn.runId &&
-              payload.checkpointId !== null,
+          yield* Effect.forEach(saved, ({ turn }) =>
+            t3.recorded(
+              ({ type, payload }) =>
+                type === "run.updated" &&
+                payload.id === turn.runId &&
+                payload.checkpointId !== null,
+            ),
           );
-          expect(stoppedAfterTurn(yield* tasks.list(id))).toEqual([null, null, null, null, null]);
+          expect(stoppedAfterTurn(yield* tasks.list(id))).toEqual(Array(7).fill(null));
 
           yield* t3.initiatives.changeStatus({ id, action: "pause" });
           yield* checkpoint.release;
@@ -1382,7 +1413,15 @@ it.effect(
             Effect.map(t3.orchestrator.getThreadShell(turn.threadId), (shell) => shell?.status),
           );
           expect(statuses).toEqual(["completed", "interrupted"]);
-          const afterPause = ["waiting", "waiting", "leftover", "leftover", null];
+          const afterPause = [
+            "waiting",
+            "waiting",
+            "leftover",
+            "leftover",
+            null,
+            "waiting",
+            "leftover",
+          ];
           expect(stoppedAfterTurn(yield* tasks.list(id))).toEqual(afterPause);
 
           yield* t3.initiatives.changeStatus({ id, action: "resume" });

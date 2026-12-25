@@ -1022,6 +1022,10 @@ type StoppedAfterTurn = NonNullable<
   Extract<OrchestrationV2TurnItem, { readonly type: "run_interrupt_request" }>["afterTurn"]
 >;
 
+/** Stop reaches a queued message cancelled before it started when that is the thread's latest run. */
+const hadNoTurnRunning = (run: Pick<OrchestrationV2Run, "status" | "startedAt">) =>
+  run.status === "completed" || (run.status === "cancelled" && run.startedAt === null);
+
 const stoppedAfterTurn = (
   pendingWork: Parameters<typeof backgroundWorkHoldsCompletion>[0],
 ): StoppedAfterTurn => (backgroundWorkHoldsCompletion(pendingWork) ? "waiting" : "leftover");
@@ -16094,7 +16098,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly events: Ref.Ref<Array<OrchestrationV2DomainEvent>>;
     readonly thread: OrchestrationV2AppThread;
     readonly run: OrchestrationV2Run;
-    /** What Stop ended if the run had completed. */
+    /** What Stop ended if the run had no turn running. */
     readonly afterTurn: StoppedAfterTurn;
     readonly now: DateTime.Utc;
     readonly cleanup?: true;
@@ -16139,7 +16143,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         type: "run_interrupt_request",
         message: command.reason ?? RUN_STOPPED_BY_USER_REASON,
         ...(command.stoppedBy === undefined ? {} : { stoppedBy: command.stoppedBy }),
-        ...(run.status === "completed" ? { afterTurn: input.afterTurn } : {}),
+        ...(hadNoTurnRunning(run) ? { afterTurn: input.afterTurn } : {}),
       },
     });
   });
@@ -16815,7 +16819,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // This request replaces the run's earlier one, whose Stop already ended what the run waited on.
     // A checkpoint can have marked that run interrupted since.
     const earlierRequest =
-      run.status === "completed" || run.status === "interrupted"
+      hadNoTurnRunning(run) || run.status === "interrupted"
         ? (yield* loadProjectionForCommand(command, ["turnItems"], {
             turnItemTypes: ["run_interrupt_request"],
             turnItemRunIds: [run.id],
@@ -16826,9 +16830,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const afterTurn =
       earlierRequest?.type === "run_interrupt_request"
         ? earlierRequest.afterTurn
-        : run.status === "completed"
-          ? stoppedAfterTurn(backgroundWork)
-          : undefined;
+        : !hadNoTurnRunning(run)
+          ? undefined
+          : (yield* awaitsRestartContinuation(run).pipe(mapDispatchError(command))) ||
+              (yield* awaitsRecoveredQuestion(command.threadId, run).pipe(
+                mapDispatchError(command),
+              ))
+            ? "waiting"
+            : stoppedAfterTurn(backgroundWork);
     const interruptRequestItem: OrchestrationV2TurnItem = {
       id: idAllocator.derive.runSignalTurnItem({
         runId: run.id,
@@ -17516,8 +17525,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         events,
         thread: projection.thread,
         run,
-        afterTurn:
-          run.id === target?.id ? stoppedAfterTurn(backgroundWork) : ended ? "leftover" : "waiting",
+        afterTurn: ended || run.id === target?.id ? stoppedAfterTurn(backgroundWork) : "waiting",
         now,
         ...(ended ? { cleanup: true as const } : {}),
       });

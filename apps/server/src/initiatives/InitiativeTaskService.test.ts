@@ -575,12 +575,13 @@ it.effect("a stop after a worker's turn shows on its task until the worker's nex
       name: string,
       afterTurn?: AfterTurn,
       status: OrchestrationV2TurnItem["status"] = "completed",
+      runId = RunId.make(`run:${name}`),
     ) {
       const threadId = ThreadId.make(name);
       const payload: OrchestrationV2TurnItem = {
-        id: TurnItemId.make(`stop:${name}`),
+        id: TurnItemId.make(`stop:${runId}`),
         threadId,
-        runId: RunId.make(`run:${name}`),
+        runId,
         nodeId: null,
         providerThreadId: null,
         providerTurnId: null,
@@ -600,7 +601,22 @@ it.effect("a stop after a worker's turn shows on its task until the worker's nex
         events: [{ ...(yield* nextEvent), type: "turn-item.updated", threadId, payload }],
       });
     });
-    for (const name of ["waiting", "leftover", "mid-turn", "withdrawn", "held", "later"]) {
+    /** Stops the worker when its latest run is a queued message that was cancelled unstarted. */
+    const stopOnCancelled = Effect.fn("stopOnCancelled")(function* (
+      name: string,
+      afterTurn: AfterTurn,
+    ) {
+      const { id: runId } = yield* startRun(ThreadId.make(name), {
+        id: RunId.make(`cancelled:${name}`),
+        ordinal: 2,
+        userMessageId: MessageId.make(`message:cancelled:${name}`),
+        status: "cancelled",
+        completedAt: now,
+      });
+      yield* stop(name, afterTurn, "completed", runId);
+    });
+    const names = ["waiting", "leftover", "mid-turn", "withdrawn", "held", "later"];
+    for (const name of [...names, "follow-up", "mid-turn, follow-up"]) {
       const { id: worker } = yield* createThread(name, cleanup.initiativeId);
       yield* startRun(worker, { status: "completed", completedAt: now });
       yield* cleanup.create(name, { worker });
@@ -610,6 +626,9 @@ it.effect("a stop after a worker's turn shows on its task until the worker's nex
     yield* stop("mid-turn");
     yield* stop("withdrawn", "waiting", "cancelled");
     yield* stop("held", "waiting");
+    yield* stopOnCancelled("follow-up", "waiting");
+    yield* stop("mid-turn, follow-up");
+    yield* stopOnCancelled("mid-turn, follow-up", "leftover");
     const threadId = ThreadId.make("held");
     const held = yield* startRun(threadId, {
       id: RunId.make("run:held message"),
@@ -623,14 +642,41 @@ it.effect("a stop after a worker's turn shows on its task until the worker's nex
     const shown = Effect.map(client.next, (list) =>
       list.tasks.map((task) => task.worker?.stoppedAfterTurn),
     );
-    expect(yield* shown).toEqual(["waiting", "leftover", null, null, "waiting", null]);
+    expect(yield* shown).toEqual([
+      "waiting",
+      "leftover",
+      null,
+      null,
+      "waiting",
+      null,
+      "waiting",
+      null,
+    ]);
     yield* stop("later", "leftover");
-    expect(yield* shown).toEqual(["waiting", "leftover", null, null, "waiting", "leftover"]);
+    expect(yield* shown).toEqual([
+      "waiting",
+      "leftover",
+      null,
+      null,
+      "waiting",
+      "leftover",
+      "waiting",
+      null,
+    ]);
     const released = { ...held, queueHeld: false };
     yield* eventSink.write({
       events: [{ ...(yield* nextEvent), type: "run.updated", threadId, payload: released }],
     });
-    expect(yield* shown).toEqual(["waiting", "leftover", null, null, null, "leftover"]);
+    expect(yield* shown).toEqual([
+      "waiting",
+      "leftover",
+      null,
+      null,
+      null,
+      "leftover",
+      "waiting",
+      null,
+    ]);
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
