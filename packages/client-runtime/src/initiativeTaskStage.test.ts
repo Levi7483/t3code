@@ -32,7 +32,14 @@ const projectId = ProjectId.make("project");
 type Worker = NonNullable<Task["worker"]>;
 const task = (worker: Partial<Worker> = {}, outcome?: "done" | "canceled"): Task => ({
   resolution: outcome ? { outcome, at } : null,
-  worker: { threadId, gone: null, resolved: false, cutShort: false, pullRequests: [], ...worker },
+  worker: {
+    threadId,
+    gone: null,
+    resolved: false,
+    stoppedAfterTurn: null,
+    pullRequests: [],
+    ...worker,
+  },
 });
 const gone = (kind: "archived" | "deleted", states: ReadonlyArray<State>, resolved = false) =>
   task({
@@ -40,8 +47,9 @@ const gone = (kind: "archived" | "deleted", states: ReadonlyArray<State>, resolv
     resolved,
     pullRequests: states.map((state, index) => ({ ...pullRequest(index), projectId, state })),
   });
-/** Work it had handed on was stopped after its own run ended. */
-const cutShort = { cutShort: true } as const;
+/** Its turn had ended: it waited on work it had started, or had only left a command running. */
+const waiting = { stoppedAfterTurn: "waiting" } as const;
+const leftover = { stoppedAfterTurn: "leftover" } as const;
 const archived = (...states: ReadonlyArray<State>) => gone("archived", states);
 const deleted = (...states: ReadonlyArray<State>) => gone("deleted", states);
 
@@ -68,7 +76,7 @@ const failed = { status: "failed" } as const;
 const stopped = { status: "interrupted" } as const;
 const cancelled = { status: "cancelled" } as const;
 const rolledBack = { status: "rolled_back" } as const;
-/** Stop was asked for after its run, which also happens when only a leftover command was ended. */
+/** Stop was asked for after its run had completed. */
 const stoppedLater = { latestRunStopRequested: true } as const;
 const neverRan = { latestRunId: null, status: "idle" } as const;
 const outOfUsage = { ...failed, lastErrorClass: "usage_limit" } as const;
@@ -99,14 +107,18 @@ it.each<[string, Task, OrchestrationV2ThreadShell | null, ReturnType<typeof init
   ["stopped", task(), shell(stopped), "needs-you"],
   ["cancelled, one closed", task(), shell(cancelled, "closed"), "needs-you"],
   ["rolled back", task(), shell(rolledBack), "needs-you"],
-  ["only a leftover command stopped", task(), shell(stoppedLater), "in-review"],
-  ["cut short", task(cutShort), shell(stoppedLater), "needs-you"],
-  ["cut short, running again", task(cutShort), shell(running), "working"],
-  ["cut short, one open", task(cutShort), shell(stoppedLater, "open"), "in-review"],
-  ["cut short, all merged", task(cutShort), shell(stoppedLater, "merged"), "done"],
-  ["cut short, resolved", task(cutShort), shell({ ...stoppedLater, ...settled }), "done"],
-  ["cut short, archived", task({ ...cutShort, gone: "archived" }), null, "in-review"],
-  ["cut short, deleted", task({ ...cutShort, gone: "deleted" }), null, "todo"],
+  ["stop asked, but not why", task(), shell(stoppedLater), "in-review"],
+  ["leftover stopped", task(leftover), shell(stoppedLater), "in-review"],
+  ["leftover stopped before the checkpoint", task(leftover), shell(stopped), "in-review"],
+  ["leftover stopped, rolled back", task(leftover), shell(rolledBack), "needs-you"],
+  ["stopped while waiting", task(waiting), shell(stoppedLater), "needs-you"],
+  ["stopped while waiting, before the checkpoint", task(waiting), shell(stopped), "needs-you"],
+  ["stopped while waiting, running again", task(waiting), shell(running), "working"],
+  ["stopped while waiting, one open", task(waiting), shell(stoppedLater, "open"), "in-review"],
+  ["stopped while waiting, all merged", task(waiting), shell(stoppedLater, "merged"), "done"],
+  ["stopped while waiting, resolved", task(waiting), shell(settled), "done"],
+  ["stopped while waiting, archived", task({ ...waiting, gone: "archived" }), null, "in-review"],
+  ["stopped while waiting, deleted", task({ ...waiting, gone: "deleted" }), null, "todo"],
   ["never ran", task(), shell(neverRan), "needs-you"],
   ["finished without one", task(), shell(), "in-review"],
   ["finished, merged and closed", task(), shell({}, "merged", "closed"), "in-review"],

@@ -2387,6 +2387,11 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       stoppedBy: Schema.optional(OrchestrationV2ThreadReference),
       /** Set when the provider did not confirm the stop in time; clients then offer Force stop. */
       unresponsiveAt: Schema.optionalKey(timestamp),
+      /**
+       * The run had already completed: it still waited on work it had started, or had only left
+       * something running, if anything. Absent for a stop during a turn and on older records.
+       */
+      afterTurn: Schema.optionalKey(Schema.Literals(["waiting", "leftover"])),
     }),
     Schema.Struct({
       ...base,

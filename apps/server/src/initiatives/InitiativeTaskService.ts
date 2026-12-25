@@ -54,18 +54,18 @@ const THREAD_CHANGES = [
   "thread.archived",
   "thread.unarchived",
   "thread.deleted",
-  "subagent.updated",
+  "turn-item.updated",
   "run.created",
   "run.updated",
 ] as const;
 
-/** Leaves out progress, which would re-read the list for every step a worker's subagent takes. */
+/** Leaves out progress, which would re-read the list for every step a worker takes. */
 const changesList = (event: OrchestrationV2DomainEvent) => {
   switch (event.type) {
-    case "subagent.updated":
-      return event.payload.status === "cancelled" || event.payload.status === "interrupted";
+    case "turn-item.updated":
+      return event.payload.type === "run_interrupt_request";
     case "run.updated":
-      // The others leave the thread's latest run and its stop request as they were.
+      // The others leave the run the thread presents as it was.
       return ["queued", "preparing", "starting", "failed", "cancelled"].includes(
         event.payload.status,
       );
@@ -234,24 +234,19 @@ const make = Effect.gen(function* () {
       readonly id: string;
       readonly archivedAt: string | null;
       readonly deletedAt: string | null;
-      readonly cutShort: number;
+      readonly stoppedAfterTurn: InitiativeTaskWorker["stoppedAfterTurn"];
       readonly payload: string;
     }>`
       SELECT t.thread_id AS "id", t.archived_at AS "archivedAt", t.deleted_at AS "deletedAt",
         t.payload_json AS "payload",
-        -- Compared with the stop, not the run's end: a subagent the worker cancelled itself can
-        -- be recorded as interrupted just after the run ends.
-        EXISTS (
-          SELECT 1 FROM orchestration_v2_projection_turn_items stop_request
+        (
+          SELECT json_extract(stop_request.payload_json, '$.afterTurn')
+          FROM orchestration_v2_projection_turn_items stop_request
             INDEXED BY orchestration_v2_projection_turn_items_stop_request_idx
-          JOIN orchestration_v2_projection_subagents subagent
-            ON subagent.thread_id = stop_request.thread_id
           WHERE stop_request.thread_id = t.thread_id
             AND stop_request.run_id = ${presentedShellRunId(sql.literal("t.thread_id"))}
             AND stop_request.type = 'run_interrupt_request' AND stop_request.status <> 'cancelled'
-            AND subagent.status IN ('cancelled', 'interrupted')
-            AND subagent.completed_at >= json_extract(stop_request.payload_json, '$.startedAt')
-        ) AS "cutShort"
+        ) AS "stoppedAfterTurn"
       FROM orchestration_v2_projection_threads t WHERE t.thread_id IN ${sql.in(ids)}
     `;
     return yield* Effect.forEach(rows, ({ payload, ...row }) =>
@@ -273,13 +268,19 @@ const make = Effect.gen(function* () {
     const workerIds = new Set(rows.flatMap(({ workerId }) => workerId ?? []));
     const workers = new Map(
       (yield* readThreads([...workerIds])).map(
-        ({ id, archivedAt, deletedAt, cutShort, thread }): [string, InitiativeTaskWorker] => [
+        ({
+          id,
+          archivedAt,
+          deletedAt,
+          stoppedAfterTurn,
+          thread,
+        }): [string, InitiativeTaskWorker] => [
           id,
           {
             threadId: ThreadId.make(id),
             gone: deletedAt !== null ? "deleted" : archivedAt !== null ? "archived" : null,
             resolved: thread.settledOverride === "settled",
-            cutShort: cutShort === 1,
+            stoppedAfterTurn,
             pullRequests: workerPullRequests(thread),
           },
         ],
@@ -290,7 +291,7 @@ const make = Effect.gen(function* () {
         threadId: ThreadId.make(threadId),
         gone: "deleted",
         resolved: false,
-        cutShort: false,
+        stoppedAfterTurn: null,
         pullRequests: [],
       };
     return yield* Effect.forEach(rows, (row) =>

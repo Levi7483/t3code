@@ -2115,7 +2115,7 @@ export const t3Default = (
               threadId: input.worker,
               gone: null,
               resolved: false,
-              cutShort: false,
+              stoppedAfterTurn: null,
               pullRequests: [],
             }
           : null,

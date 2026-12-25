@@ -192,6 +192,7 @@ const startUsageLimitRecovery = Effect.gen(function* () {
 });
 
 type InterceptedRead =
+  | "getCheckpointCaptureContext"
   | "canStartQueuedRun"
   | "getRunProviderRecords"
   | "getThreadAttachmentIds"
@@ -306,6 +307,11 @@ const makeInstall = Effect.fn("makeInstall")(function* (
                 intercept("getRunProviderRecords", threadId),
                 store.getRunProviderRecords(threadId, ...rest),
               ),
+            getCheckpointCaptureContext: (threadId, ...rest) =>
+              Effect.andThen(
+                intercept("getCheckpointCaptureContext", threadId),
+                store.getCheckpointCaptureContext(threadId, ...rest),
+              ),
             getThreadAttachmentIds: (threadId) =>
               Effect.andThen(
                 intercept("getThreadAttachmentIds", threadId),
@@ -377,24 +383,29 @@ const scopeOf = (started: StartedTurn): McpInvocationScope => ({
   issuedAt: 1,
 });
 
-/** The turn starts a command, such as a dev server, that keeps going after the turn ends. */
+/**
+ * The turn starts a command that keeps going after the turn ends: a dev server, or with `awaited`
+ * one the agent waits for.
+ */
 const leaveCommandRunning = Effect.fn("leaveCommandRunning")(function* (
   { turn, events }: StartedTurn,
   input: string,
+  awaited = false,
 ) {
   const now = yield* DateTime.now;
   const driver = turn.providerThread.driver;
+  const nativeId = `command:${turn.attemptId}`;
   yield* Queue.offer(events, {
     type: "turn_item.updated",
     driver,
     turnItem: {
-      id: TurnItemId.make(`command:${turn.attemptId}`),
+      id: TurnItemId.make(nativeId),
       threadId: turn.threadId,
       runId: turn.runId,
       nodeId: turn.rootNodeId,
       providerThreadId: turn.providerThread.id,
       providerTurnId: ProviderTurnId.make(`provider-turn:${turn.attemptId}`),
-      nativeItemRef: { driver, nativeId: `command:${turn.attemptId}`, strength: "strong" },
+      nativeItemRef: { driver, nativeId, strength: "strong" },
       parentItemId: null,
       ordinal: turn.runOrdinal * 100 + 2,
       type: "command_execution",
@@ -406,6 +417,18 @@ const leaveCommandRunning = Effect.fn("leaveCommandRunning")(function* (
       completedAt: null,
       updatedAt: now,
     },
+  });
+  if (!awaited) return;
+  yield* Queue.offer(events, {
+    type: "provider_thread.updated",
+    driver,
+    providerThread: {
+      ...turn.providerThread,
+      status: "active",
+      pendingBackgroundTasks: [{ kind: "command", taskId: nativeId, command: input, awaited }],
+      updatedAt: now,
+    },
+    pendingBackgroundWork: true,
   });
 });
 
@@ -1281,87 +1304,95 @@ it.effect("pausing stops everyone and refuses new work until resumed", () =>
   ),
 );
 
-it.effect("a task says its worker was cut short only when a stop ended work it had handed on", () =>
-  scenario(
-    Effect.gen(function* () {
-      const install = yield* makeInstall();
-      yield* Effect.gen(function* () {
-        const t3 = yield* useServer(install.turns);
-        const tasks = yield* InitiativeTaskService.InitiativeTaskService;
-        yield* t3.addProject(install.checkout);
-        const { id } = yield* t3.create("Todo cleanup");
-        yield* t3.send(id, "Go");
-        const coordinator = yield* t3.turnOf(id, 1);
-        const delegating = yield* t3.delegate(coordinator, "Fix time zones");
-        const serving = yield* t3.delegate(coordinator, "Add --json");
-        for (const [name, { turn }] of Object.entries({ delegating, serving })) {
-          yield* tasks.create({
-            initiativeId: id,
-            id: InitiativeTaskId.make(name),
-            title: name,
-            worker: turn.threadId,
+it.effect(
+  "a task says what a stop ended after its worker's turn, until that worker runs again",
+  () =>
+    scenario(
+      Effect.gen(function* () {
+        const install = yield* makeInstall();
+        yield* Effect.gen(function* () {
+          const t3 = yield* useServer(install.turns);
+          const tasks = yield* InitiativeTaskService.InitiativeTaskService;
+          yield* t3.addProject(install.checkout);
+          const { id } = yield* t3.create("Todo cleanup");
+          yield* t3.send(id, "Go");
+          const coordinator = yield* t3.turnOf(id, 1);
+          const startWorker = Effect.fn("startWorker")(function* (name: string) {
+            const started = yield* t3.delegate(coordinator, name);
+            const worker = started.turn.threadId;
+            yield* tasks.create({
+              initiativeId: id,
+              id: InitiativeTaskId.make(name),
+              title: name,
+              worker,
+            });
+            return started;
           });
-        }
-        const cutShort = (result: InitiativeTaskListResult) =>
-          result.tasks.map((task) => [task.id, task.worker?.cutShort]);
-        const only = (...names: ReadonlyArray<string>) =>
-          ["delegating", "serving"].map((name) => [name, names.includes(name)]);
-        const live = yield* Queue.unbounded<InitiativeTaskListResult>();
-        yield* tasks.subscribeList(id).pipe(
-          Stream.runForEach((result) => Queue.offer(live, result)),
-          Effect.forkScoped,
-        );
-        const shown = (delegatingCutShort: boolean) =>
-          Queue.take(live).pipe(
-            Effect.repeat({
-              until: ({ tasks: [first] }) => first?.worker?.cutShort === delegatingCutShort,
-            }),
-            Effect.map(cutShort),
+          const delegating = yield* startWorker("delegating");
+          const awaiting = yield* startWorker("awaiting");
+          const serving = yield* startWorker("serving");
+          const unsaved = yield* startWorker("serving, checkpoint not saved");
+          const working = yield* startWorker("working");
+          const live = yield* Queue.unbounded<InitiativeTaskListResult>();
+          yield* tasks.subscribeList(id).pipe(
+            Stream.runForEach((result) => Queue.offer(live, result)),
+            Effect.forkScoped,
           );
+          const stoppedAfterTurn = (result: InitiativeTaskListResult) =>
+            result.tasks.map((task) => task.worker?.stoppedAfterTurn);
+          const sees = (delegatingValue: "waiting" | null) =>
+            Queue.take(live).pipe(
+              Effect.repeat({ until: (result) => stoppedAfterTurn(result)[0] === delegatingValue }),
+            );
 
-        const helper = yield* t3.delegate(delegating, "Cover DST");
-        const dropped = yield* t3.delegate(serving, "Try YAML");
-        const [droppedTask] = (yield* t3.orchestrator.getThreadProjection(serving.turn.threadId))
-          .subagents;
-        yield* t3.agents.cancelTask(scopeOf(serving), { taskId: droppedTask!.id });
-        yield* t3.runEnds(dropped, "interrupted");
-        yield* t3.recorded(
-          ({ type, payload }) =>
-            type === "subagent.updated" &&
-            payload.id === droppedTask!.id &&
-            payload.status === "interrupted",
-        );
-        yield* TestClock.adjust("1 second");
-        yield* leaveCommandRunning(serving, "npm run dev");
-        yield* Effect.forEach([delegating, serving, coordinator], (started) => t3.finish(started));
-        // Until its checkpoint is saved, a stop still counts as interrupting the finished run.
-        yield* Effect.forEach([delegating, serving], ({ turn }) =>
-          t3.recorded(
+          const helper = yield* t3.delegate(delegating, "Cover DST");
+          const dropped = yield* t3.delegate(serving, "Try YAML");
+          const [droppedTask] = (yield* t3.orchestrator.getThreadProjection(serving.turn.threadId))
+            .subagents;
+          yield* t3.agents.cancelTask(scopeOf(serving), { taskId: droppedTask!.id });
+          yield* t3.runEnds(dropped, "interrupted");
+          yield* leaveCommandRunning(awaiting, "npm run test:slow", true);
+          yield* leaveCommandRunning(serving, "npm run dev");
+          yield* leaveCommandRunning(unsaved, "npm run dev");
+          const checkpoint = yield* install.holdAt(
+            "getCheckpointCaptureContext",
+            unsaved.turn.threadId,
+          );
+          yield* Effect.forEach([delegating, awaiting, serving, unsaved, coordinator], (started) =>
+            t3.finish(started),
+          );
+          yield* checkpoint.reached;
+          yield* t3.recorded(
             ({ type, payload }) =>
-              type === "run.updated" && payload.id === turn.runId && payload.checkpointId !== null,
-          ),
-        );
-        expect(cutShort(yield* tasks.list(id))).toEqual(only());
+              type === "run.updated" &&
+              payload.id === serving.turn.runId &&
+              payload.checkpointId !== null,
+          );
+          expect(stoppedAfterTurn(yield* tasks.list(id))).toEqual([null, null, null, null, null]);
 
-        yield* TestClock.adjust("1 second");
-        yield* t3.initiatives.changeStatus({ id, action: "pause" });
-        yield* t3.runEnds(helper, "interrupted");
-        expect(yield* shown(true)).toEqual(only("delegating"));
-        yield* t3.effects.drain();
-        const stopped = yield* t3.orchestrator.getThreadShell(serving.turn.threadId);
-        expect(stopped).toMatchObject({ status: "completed", latestRunStopRequested: true });
-        expect(cutShort(yield* tasks.list(id))).toEqual(only("delegating"));
+          yield* t3.initiatives.changeStatus({ id, action: "pause" });
+          yield* checkpoint.release;
+          yield* Effect.forEach([helper, unsaved, working], (started) =>
+            t3.runEnds(started, "interrupted"),
+          );
+          yield* sees("waiting");
+          yield* t3.effects.drain();
+          const statuses = yield* Effect.forEach([serving, unsaved], ({ turn }) =>
+            Effect.map(t3.orchestrator.getThreadShell(turn.threadId), (shell) => shell?.status),
+          );
+          expect(statuses).toEqual(["completed", "interrupted"]);
+          const afterPause = ["waiting", "waiting", "leftover", "leftover", null];
+          expect(stoppedAfterTurn(yield* tasks.list(id))).toEqual(afterPause);
 
-        yield* TestClock.adjust("1 second");
-        yield* t3.initiatives.changeStatus({ id, action: "resume" });
-        yield* t3.send(delegating.turn.threadId, "Carry on");
-        yield* t3.finish(yield* t3.turnOf(delegating.turn.threadId, 2));
-        yield* t3.effects.drain();
-        expect(yield* shown(false)).toEqual(only());
-        expect(cutShort(yield* tasks.list(id))).toEqual(only());
-      }).pipe(Effect.provide(install.server({ restarted: false })));
-    }),
-  ),
+          yield* t3.initiatives.changeStatus({ id, action: "resume" });
+          yield* t3.send(delegating.turn.threadId, "Carry on");
+          yield* t3.finish(yield* t3.turnOf(delegating.turn.threadId, 2));
+          yield* t3.effects.drain();
+          yield* sees(null);
+          expect(stoppedAfterTurn(yield* tasks.list(id))).toEqual([null, ...afterPause.slice(1)]);
+        }).pipe(Effect.provide(install.server({ restarted: false })));
+      }),
+    ),
 );
 
 it.effect("a stop that was still ending when resumed leaves new work alone", () =>
