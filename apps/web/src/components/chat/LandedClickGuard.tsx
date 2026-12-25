@@ -2,32 +2,50 @@ import { type ReactNode, useEffect, useState } from "react";
 
 const LANDED_CLICK_GUARD_MS = 500;
 
+interface Change {
+  readonly arrived: ReadonlyArray<string>;
+  readonly left: boolean;
+}
+
+interface Watched {
+  readonly visible: ReadonlyArray<string>;
+  /** The changes of the last moment, oldest first. Each ends on its own. */
+  readonly recent: ReadonlyArray<Change>;
+}
+
+const NOTHING_WATCHED: Watched = { visible: [], recent: [] };
+
 /**
- * Watches the ordered list of everything that can take another's place on screen. For a moment
- * after one leaves, the rest may have moved under the pointer, so the remains of a double-click
- * must not activate them.
+ * Watches everything that can take another's place on screen. For a moment after one leaves, the
+ * rest may have moved under the pointer, so the remains of a double-click must not activate them.
  */
 export function useLandedClicks(visible: ReadonlyArray<string>) {
-  const [settled, setSettled] = useState<ReadonlyArray<string>>([]);
-  const changed =
-    settled.length !== visible.length || settled.some((id, index) => id !== visible[index]);
-  const key = JSON.stringify(visible);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- timer that ends the landed click guard, restarted by every change
+  const [watched, setWatched] = useState(NOTHING_WATCHED);
+  const arrived = visible.filter((id) => !watched.visible.includes(id));
+  const left = watched.visible.some((id) => !visible.includes(id));
+  if (arrived.length > 0 || left) {
+    setWatched({ visible, recent: [...watched.recent, { arrived, left }] });
+  }
+  const latest = watched.recent.at(-1);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- timer that ends each change; a later change must not cancel it
   useEffect(() => {
-    if (!changed) return;
-    const timeout = setTimeout(
-      () => setSettled(JSON.parse(key) as ReadonlyArray<string>),
+    if (latest === undefined) return;
+    setTimeout(
+      () =>
+        setWatched((current) => ({
+          ...current,
+          recent: current.recent.slice(current.recent.indexOf(latest) + 1),
+        })),
       LANDED_CLICK_GUARD_MS,
     );
-    return () => clearTimeout(timeout);
-  }, [changed, key]);
+  }, [latest]);
   return {
     /** Something left, so anything may have moved. */
-    moved: settled.some((id) => !visible.includes(id)),
+    moved: watched.recent.some((change) => change.left),
     /** It appeared a moment ago. */
-    isNew: (id: string) => !settled.includes(id),
+    isNew: (id: string) => watched.recent.some((change) => change.arrived.includes(id)),
     /** The user rearranged the list, so nothing moved unexpectedly. */
-    reset: () => setSettled([]),
+    reset: () => setWatched(NOTHING_WATCHED),
   };
 }
 

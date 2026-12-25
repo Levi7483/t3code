@@ -127,14 +127,19 @@ export function ChildThreadApprovals({
   onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
 }) {
   const approvals = useAtomValue(childThreadApprovalsAtom(threadRef));
-  const { moved } = useLandedClicks(approvals.map(approvalKey));
+  const { moved, isNew } = useLandedClicks(approvals.map(approvalKey));
   if (approvals.length === 0) return null;
   return (
     <div className="mb-2 max-h-80 overflow-auto">
       <LandedClickGuard guarded={moved} className="flex flex-col gap-2">
-        {approvals.map((entry) => (
-          <ChildApproval key={approvalKey(entry)} entry={entry} onOpenThread={onOpenThread} />
-        ))}
+        {approvals.map((entry) => {
+          const key = approvalKey(entry);
+          return (
+            <LandedClickGuard key={key} guarded={isNew(key)}>
+              <ChildApproval entry={entry} onOpenThread={onOpenThread} />
+            </LandedClickGuard>
+          );
+        })}
       </LandedClickGuard>
     </div>
   );
