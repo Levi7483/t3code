@@ -9,6 +9,7 @@ import {
   type InitiativeListResult,
   type InitiativeSaveMemoryInput,
   type InitiativeSetInstructionsInput,
+  type InitiativeStatus,
   INITIATIVE_GOAL_MAX_CHARS,
   INITIATIVE_NAME_MAX_CHARS,
 } from "@t3tools/contracts/initiative";
@@ -22,14 +23,22 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import { hasActiveDelegatedWork, threadIdsBelow } from "../orchestration-v2/DelegatedWork.ts";
+import {
+  hasActiveDelegatedWork,
+  listActiveDelegatedWorkers,
+  threadIdsBelow,
+} from "../orchestration-v2/DelegatedWork.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { specificDatabaseErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
+import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
+import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
@@ -68,10 +77,35 @@ export class InitiativeService extends Context.Service<
 const failed = (message: string) => (cause: unknown) =>
   new InitiativeError({ reason: "failed", message, cause });
 
+const invalid = (message: string) => new InitiativeError({ reason: "invalid", message });
+
+const isInitiativeError = Schema.is(InitiativeError);
+
+/** Says how a failure left the initiative. A refusal already explains itself. */
+const leaving = (message: string) => (error: InitiativeError) =>
+  error.reason === "failed" ? failed(message)(error) : error;
+
+const NOT_CHANGED = {
+  pause: "The initiative was not paused. Nothing changed. Try again.",
+  archive: "The initiative was not archived. Nothing changed. Try again.",
+} as const;
+
+const PAUSED_BUT_MAY_RUN =
+  "The initiative is paused and no new work will start, but some work may still be running. Try again to stop it.";
+
+const CHANGED = {
+  pause: "paused",
+  resume: "resumed",
+  archive: "archived",
+  unarchive: "unarchived",
+} satisfies Record<InitiativeChangeStatusInput["action"], string>;
+
 const make = Effect.gen(function* () {
   const store = yield* InitiativeStore.InitiativeStore;
   const launcher = yield* ThreadLaunchService.ThreadLaunchService;
   const threads = yield* ThreadManagementService.ThreadManagementService;
+  const projects = yield* ProjectService.ProjectService;
+  const cloneTracker = yield* ProjectCloneTracker.ProjectCloneTracker;
   const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const eventSink = yield* EventSink.EventSinkV2;
@@ -153,7 +187,7 @@ const make = Effect.gen(function* () {
           message: "Choose a Claude or Codex model for the coordinator.",
         });
       }
-      const createFailed = failed("Could not create the initiative.");
+      const createFailed = failed("Could not create the initiative. Try again.");
       const { settings } = yield* serverSettings.getSettings.pipe(
         Effect.map((current) => resolveProjectSettings(current, input.projectId)),
         Effect.mapError(createFailed),
@@ -163,13 +197,22 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const existing = yield* find(input.id);
           if (existing !== undefined) return existing;
-          if (
-            (yield* threads.getThreadShell(input.id).pipe(Effect.mapError(createFailed))) !== null
-          ) {
+          if ((yield* threads.getThreadShell(input.id)) !== null) {
             return yield* new InitiativeError({
               reason: "failed",
-              message: "Could not create the initiative.",
+              message: "Could not create the initiative. Close this dialog and start again.",
             });
+          }
+          if (Option.isNone(yield* projects.getById(input.projectId))) {
+            return yield* invalid("This project no longer exists. Choose another project.");
+          }
+          const clone = yield* cloneTracker.get(input.projectId);
+          if (clone !== null && clone.phase !== "done") {
+            return yield* invalid(
+              clone.phase === "running"
+                ? "This project's repo is still being cloned. Wait for it to finish, then create the initiative."
+                : "This project's repo wasn't cloned. Retry the clone, then create the initiative.",
+            );
           }
           // Saved before the chat exists, so its first turn already has the initiative's text.
           yield* store.insert({ id: input.id, goal });
@@ -188,15 +231,40 @@ const make = Effect.gen(function* () {
               creationSource: "web",
             })
             .pipe(
-              Effect.mapError((cause) =>
-                cause._tag === "ThreadManagementProviderInstanceDisabledError"
-                  ? new InitiativeError({ reason: "invalid", message: cause.message, cause })
-                  : createFailed(cause),
+              Effect.catchTags({
+                ThreadManagementProviderInstanceDisabledError: () =>
+                  Effect.fail(
+                    invalid(
+                      `${provider.displayName ?? provider.instanceId} is disabled for this project. Choose another model, or enable it in the project's settings.`,
+                    ),
+                  ),
+              }),
+              // Without its row a chat that was made is an ordinary one, so trying again opens it.
+              Effect.onError(() =>
+                threads.getThreadShell(input.id).pipe(
+                  Effect.flatMap((chat) =>
+                    chat === null ? store.deleteForThread(input.id) : Effect.void,
+                  ),
+                  Effect.ignore({ log: true }),
+                ),
               ),
-              Effect.onError(() => Effect.ignore(store.deleteForThread(input.id))),
             );
           return yield* get(input.id);
-        }).pipe(Effect.uninterruptible),
+        }).pipe(
+          Effect.catch((error) => {
+            if (isInitiativeError(error) && error.cause === undefined) return Effect.fail(error);
+            const message = specificDatabaseErrorMessage(error);
+            return message === undefined
+              ? Effect.fail(createFailed(error))
+              : Effect.logWarning("Could not create an initiative", {
+                  initiativeId: input.id,
+                  cause: error,
+                }).pipe(
+                  Effect.andThen(Effect.fail(new InitiativeError({ reason: "failed", message }))),
+                );
+          }),
+          Effect.uninterruptible,
+        ),
       );
     },
   );
@@ -241,29 +309,53 @@ const make = Effect.gen(function* () {
     action: "pause" | "archive",
     id: ThreadId,
   ) {
-    const stopFailed = failed("Could not stop the initiative's work. Try again.");
-    yield* threads
-      .dispatch({
-        type: "thread.stop",
-        commandId: yield* allocateCommandId(action, id),
-        threadId: id,
-        // The queued pass would run once the coordinator has ended, maybe after a resume.
-        stopDelegatedTasks: false,
-      })
-      .pipe(Effect.mapError(stopFailed));
-    yield* awaitAcceptedWork(id).pipe(Effect.mapError(stopFailed));
-    yield* threads
-      .stopDelegatedTasks({
-        threadId: id,
-        commandId: yield* allocateCommandId(`${action}-workers`, id),
-      })
-      .pipe(Effect.mapError(stopFailed));
+    yield* threads.dispatch({
+      type: "thread.stop",
+      commandId: yield* allocateCommandId(action, id),
+      threadId: id,
+      // The queued pass would run once the coordinator has ended, maybe after a resume.
+      stopDelegatedTasks: false,
+    });
+    yield* awaitAcceptedWork(id);
+    yield* threads.stopDelegatedTasks({
+      threadId: id,
+      commandId: yield* allocateCommandId(`${action}-workers`, id),
+    });
+  });
+
+  const pause = Effect.fn("InitiativeService.pause")(function* (
+    id: ThreadId,
+    status: Exclude<InitiativeStatus, "archived">,
+  ) {
+    yield* store
+      .setPaused(id, true)
+      .pipe(Effect.mapError(leaving(status === "paused" ? PAUSED_BUT_MAY_RUN : NOT_CHANGED.pause)));
+    yield* stopWork("pause", id).pipe(
+      Effect.catch((cause) =>
+        listActiveDelegatedWorkers(projections, id).pipe(
+          // A pause keeps queued messages, so only what runs is worth naming.
+          Effect.map((workers) => workers.filter(({ hasQueuedMessage }) => !hasQueuedMessage)),
+          Effect.orElseSucceed(() => []),
+          Effect.flatMap((workers) =>
+            Effect.fail(
+              new InitiativeError({
+                reason: "failed",
+                message: PAUSED_BUT_MAY_RUN,
+                cause,
+                workers,
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
   });
 
   const awaitWorkersStopped = Effect.fn("InitiativeService.awaitWorkersStopped")(function* (
     id: ThreadId,
+    notArchived: string,
   ) {
-    const waitFailed = failed("Could not archive the initiative.");
+    const waitFailed = failed(`${notArchived} Try again.`);
     const afterSequence = yield* eventSink.latestSequence().pipe(Effect.mapError(waitFailed));
     const stopped = yield* Stream.concat(
       Stream.make(undefined),
@@ -276,29 +368,77 @@ const make = Effect.gen(function* () {
       Effect.timeoutOption("30 seconds"),
       Effect.mapError(waitFailed),
     );
-    if (Option.isNone(stopped)) {
-      return yield* new InitiativeError({
-        reason: "failed",
-        message: "Some work is still running. Stop it, then archive again.",
-      });
-    }
+    if (Option.isSome(stopped)) return;
+    const workers = yield* listActiveDelegatedWorkers(projections, id).pipe(
+      Effect.mapError(waitFailed),
+    );
+    const queued = workers.some(({ hasQueuedMessage }) => hasQueuedMessage);
+    const running = !queued || workers.some(({ hasQueuedMessage }) => !hasQueuedMessage);
+    const toClear = !queued
+      ? "Some workers are still running. Stop them, then archive again."
+      : running
+        ? "Some workers are still running or have a queued message. Stop them and remove the queued messages, then archive again."
+        : "Some workers have a queued message. Remove it, then archive again.";
+    return yield* new InitiativeError({
+      reason: "failed",
+      message: `${notArchived} ${toClear}`,
+      workers,
+    });
   });
 
-  const archive = Effect.fn("InitiativeService.archive")(function* (id: ThreadId) {
+  const archive = Effect.fn("InitiativeService.archive")(function* (
+    id: ThreadId,
+    status: Exclude<InitiativeStatus, "archived">,
+  ) {
+    const notArchived = `The initiative was not archived. It is still ${status}`;
+    const partlyStopped = `${notArchived}, but some of its work may have been stopped.`;
+    let clearFailure: InitiativeError | undefined;
     yield* Effect.acquireUseRelease(
-      store.setArchiving(id, true),
+      store
+        .setArchiving(id, true)
+        .pipe(Effect.mapError(leaving(`${notArchived} and nothing changed. Try again.`))),
       Effect.fnUntraced(function* () {
-        yield* stopWork("archive", id);
-        yield* awaitWorkersStopped(id);
-        yield* threads
-          .dispatch({
-            type: "thread.archive",
-            commandId: yield* allocateCommandId("archive-chat", id),
-            threadId: id,
-          })
-          .pipe(Effect.mapError(failed("Could not archive the initiative.")));
+        yield* stopWork("archive", id).pipe(Effect.mapError(failed(`${partlyStopped} Try again.`)));
+        yield* awaitWorkersStopped(id, partlyStopped);
+        yield* allocateCommandId("archive-chat", id).pipe(
+          Effect.flatMap((commandId) =>
+            threads.dispatch({ type: "thread.archive", commandId, threadId: id }),
+          ),
+          Effect.mapError(failed(`${notArchived}, but its work was stopped. Try again.`)),
+        );
       }),
-      () => Effect.ignore(store.setArchiving(id, false), { log: true }),
+      () =>
+        store.setArchiving(id, false).pipe(
+          Effect.tapError((error) =>
+            Effect.sync(() => {
+              // An initiative deleted meanwhile has no mark left to clear.
+              if (error.reason === "failed") clearFailure = error;
+            }),
+          ),
+          Effect.ignore({ log: true }),
+        ),
+    ).pipe(
+      // Failing the release instead would merge both errors, and clients show only the first.
+      Effect.catch((error) =>
+        clearFailure === undefined
+          ? Effect.fail(error)
+          : Effect.logWarning("Archiving an initiative failed and left it refusing messages", {
+              initiativeId: id,
+              cause: error,
+            }).pipe(
+              Effect.andThen(
+                Effect.fail(
+                  new InitiativeError({
+                    reason: "failed",
+                    message:
+                      "The initiative was not archived, and it can't take messages until you try archiving again.",
+                    cause: clearFailure,
+                    workers: error.workers,
+                  }),
+                ),
+              ),
+            ),
+      ),
     );
   });
 
@@ -308,7 +448,13 @@ const make = Effect.gen(function* () {
     const changing = lifecycle.withLock(
       id,
       Effect.gen(function* () {
-        const { status } = yield* get(id);
+        const { status } = yield* get(id).pipe(
+          Effect.mapError((error) =>
+            action === "pause" || action === "archive"
+              ? leaving(NOT_CHANGED[action])(error)
+              : error,
+          ),
+        );
         if (status === "archived" && (action === "pause" || action === "resume")) {
           return yield* new InitiativeError({
             reason: "wrong-status",
@@ -317,14 +463,13 @@ const make = Effect.gen(function* () {
         }
         switch (action) {
           case "pause":
-            yield* store.setPaused(id, true);
-            yield* stopWork("pause", id);
+            if (status !== "archived") yield* pause(id, status);
             break;
           case "resume":
             yield* store.setPaused(id, false);
             break;
           case "archive":
-            if (status !== "archived") yield* archive(id);
+            if (status !== "archived") yield* archive(id, status);
             break;
           case "unarchive":
             if (status === "archived") {
@@ -338,7 +483,13 @@ const make = Effect.gen(function* () {
             }
             break;
         }
-        return yield* get(id);
+        return yield* get(id).pipe(
+          Effect.mapError(
+            leaving(
+              `The initiative was ${CHANGED[action]}, but T3 Code could not load its latest state.`,
+            ),
+          ),
+        );
       }),
     );
     // A client that disconnects interrupts its request, which must not cut a halt short.

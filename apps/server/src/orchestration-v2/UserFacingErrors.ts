@@ -20,35 +20,46 @@ const SQLITE_RECOVERY_MESSAGES: Readonly<Record<number, string>> = {
   26: "The T3 Code server could not read its database file (SQLITE_NOTADB). Preserve the server data directory and check the configured database path and server logs before restoring a database backup.",
 };
 
-function databaseErrorMessage(value: unknown): string | undefined {
-  if (!SqlError.isSqlError(value)) return undefined;
-
-  let cause: unknown = value.cause;
+/** The first message `read` finds in an error or the causes below it. */
+function firstMessageInCauses(
+  error: unknown,
+  read: (value: { readonly [key: PropertyKey]: unknown }) => string | undefined,
+): string | undefined {
   const seen = new Set<unknown>();
-  while (Predicate.isObject(cause) && !seen.has(cause)) {
-    seen.add(cause);
-    // node:sqlite uses extended result codes; their low byte is the primary code.
-    if (typeof cause.errcode === "number" && Number.isInteger(cause.errcode) && cause.errcode > 0) {
-      const message = SQLITE_RECOVERY_MESSAGES[cause.errcode & 0xff];
-      if (message !== undefined) return message;
-    }
-    cause = cause.cause;
-  }
-
-  return "The T3 Code server could not complete this database request. Retry once; if it still fails, check the server logs for the database error.";
-}
-
-export function userFacingDatabaseErrorMessage(cause: unknown): string | undefined {
-  const seen = new Set<unknown>();
-  let value = cause;
+  let value = error;
   while (Predicate.isObject(value) && !seen.has(value)) {
     seen.add(value);
-    const message = databaseErrorMessage(value);
+    const message = read(value);
     if (message !== undefined) return message;
     value = value.cause;
   }
   return undefined;
 }
+
+function sqliteRecoveryMessage(value: unknown): string | undefined {
+  if (!SqlError.isSqlError(value)) return undefined;
+  return firstMessageInCauses(value.cause, ({ errcode }) =>
+    // node:sqlite uses extended result codes; their low byte is the primary code.
+    typeof errcode === "number" && Number.isInteger(errcode) && errcode > 0
+      ? SQLITE_RECOVERY_MESSAGES[errcode & 0xff]
+      : undefined,
+  );
+}
+
+function databaseErrorMessage(value: unknown): string | undefined {
+  if (!SqlError.isSqlError(value)) return undefined;
+  return (
+    sqliteRecoveryMessage(value) ??
+    "The T3 Code server could not complete this database request. Retry once; if it still fails, check the server logs for the database error."
+  );
+}
+
+export const userFacingDatabaseErrorMessage = (cause: unknown): string | undefined =>
+  firstMessageInCauses(cause, databaseErrorMessage);
+
+/** Like `userFacingDatabaseErrorMessage`, but only when SQLite's reason has its own explanation. */
+export const specificDatabaseErrorMessage = (cause: unknown): string | undefined =>
+  firstMessageInCauses(cause, sqliteRecoveryMessage);
 
 const CAPABILITY_REJECTION_MESSAGES: Record<string, (provider: string) => string> = {
   queued_messages: (p) => `${p} cannot queue messages behind an active run.`,

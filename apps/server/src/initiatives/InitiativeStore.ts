@@ -55,6 +55,7 @@ export class InitiativeStore extends Context.Service<
     >;
     readonly list: () => Effect.Effect<InitiativeListResult, InitiativeError>;
     readonly details: (id: ThreadId) => Effect.Effect<InitiativeDetails, InitiativeError>;
+    /** Replaces the goal a failed create left behind. */
     readonly insert: (input: {
       readonly id: ThreadId;
       readonly goal: string;
@@ -253,6 +254,8 @@ const make = Effect.gen(function* () {
       yield* sql`
         INSERT INTO initiatives (coordinator_thread_id, goal, created_at, updated_at)
         VALUES (${id}, ${goal}, ${at}, ${at})
+        ON CONFLICT (coordinator_thread_id)
+        DO UPDATE SET goal = excluded.goal, updated_at = excluded.updated_at
       `.pipe(Effect.mapError(saveFailed), Effect.andThen(notifyChanged), Effect.uninterruptible);
     },
   );

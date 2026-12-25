@@ -1,4 +1,5 @@
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { InitiativeBlockingWorker } from "@t3tools/contracts/initiative";
 import {
   isOrchestrationV2WorkActive,
   type OrchestrationV2Subagent,
@@ -36,18 +37,43 @@ export function threadIdsBelow(
   return queue.slice(threadIds.length);
 }
 
+type DelegatedWorkReads = Pick<
+  ProjectionStoreV2Shape,
+  | "getThreadRecords"
+  | "getThreadShell"
+  | "listAppOwnedChildThreadIds"
+  | "listIdleAppOwnedChildThreadIds"
+>;
+
+/** What a delegated thread itself is doing, null once it is deleted. Part of its caller's span. */
+const readOwnWork = Effect.fnUntraced(function* (
+  projections: DelegatedWorkReads,
+  threadId: ThreadId,
+) {
+  const shell = yield* projections.getThreadShell(threadId);
+  if (shell === null || shell.deletedAt !== null) return null;
+  const { runs } = yield* projections.getThreadRecords(threadId, ["runs"], {
+    runStatuses: ["queued", "preparing", "starting", "running", "waiting"],
+  });
+  const isHeld = (run: (typeof runs)[number]) => run.status === "queued" && run.queueHeld === true;
+  return {
+    title: shell.title,
+    active:
+      runs.some((run) => !isHeld(run)) ||
+      // A delegated thread's watch only waits on the host and is ended without waking it.
+      backgroundWorkHoldsCompletion(
+        (shell.pendingBackgroundTasks ?? []).filter((task) => !isPullRequestWatchTask(task)),
+      ),
+    hasHeldMessage: runs.some(isHeld),
+  };
+});
+
 /**
  * Whether any thread this one delegated to, at any depth, is working. Unlike the task records,
  * this also sees a worker that is busy with a message of its own.
  */
 export const hasActiveDelegatedWork = Effect.fn("DelegatedWork.hasActiveDelegatedWork")(function* (
-  projections: Pick<
-    ProjectionStoreV2Shape,
-    | "getThreadRecords"
-    | "getThreadShell"
-    | "listAppOwnedChildThreadIds"
-    | "listIdleAppOwnedChildThreadIds"
-  >,
+  projections: DelegatedWorkReads,
   threadId: ThreadId,
 ) {
   const visited = new Set([threadId]);
@@ -61,22 +87,44 @@ export const hasActiveDelegatedWork = Effect.fn("DelegatedWork.hasActiveDelegate
     const idle = new Set(yield* projections.listIdleAppOwnedChildThreadIds(parentId));
     for (const childId of childIds) {
       if (idle.has(childId) || visited.has(childId)) continue;
-      const shell = yield* projections.getThreadShell(childId);
-      if (shell === null || shell.deletedAt !== null) continue;
-      const { runs } = yield* projections.getThreadRecords(childId, ["runs"], {
-        runStatuses: ["queued", "preparing", "starting", "running", "waiting"],
-      });
-      if (
-        runs.some((run) => run.status !== "queued" || run.queueHeld !== true) ||
-        // A delegated thread's watch only waits on the host and is ended without waking it.
-        backgroundWorkHoldsCompletion(
-          (shell.pendingBackgroundTasks ?? []).filter((task) => !isPullRequestWatchTask(task)),
-        )
-      ) {
-        return true;
-      }
+      const work = yield* readOwnWork(projections, childId);
+      if (work === null) continue;
+      if (work.active) return true;
       visited.add(childId);
     }
   }
   return false;
 });
+
+/**
+ * The workers, at any depth, that `hasActiveDelegatedWork` waits for. A parent that is itself busy
+ * has not recorded yet that its worker stopped, so a task record alone does not name one.
+ */
+export const listActiveDelegatedWorkers = Effect.fn("DelegatedWork.listActiveDelegatedWorkers")(
+  function* (projections: DelegatedWorkReads, threadId: ThreadId) {
+    const workers: Array<InitiativeBlockingWorker> = [];
+    const recordedOnly: Array<InitiativeBlockingWorker> = [];
+    const visited = new Set([threadId]);
+    for (const parentId of visited) {
+      const { subagents } = yield* projections.getThreadRecords(parentId, ["subagents"], {
+        omitSettledSubagents: true,
+      });
+      for (const childId of yield* projections.listAppOwnedChildThreadIds(parentId)) {
+        if (visited.has(childId)) continue;
+        const work = yield* readOwnWork(projections, childId);
+        if (work === null) continue;
+        visited.add(childId);
+        const recorded = hasRunningDelegatedTasks(
+          subagents.filter((task) => task.childThreadId === childId),
+        );
+        const worker = { id: childId, title: work.title, hasQueuedMessage: false };
+        if (work.active) workers.push(worker);
+        else if (recorded && work.hasHeldMessage) {
+          workers.push({ ...worker, hasQueuedMessage: true });
+        } else if (recorded) recordedOnly.push(worker);
+      }
+    }
+    // Something still blocks, so name the best guess rather than nothing.
+    return workers.length > 0 ? workers : recordedOnly;
+  },
+);
