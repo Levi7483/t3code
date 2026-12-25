@@ -5,9 +5,11 @@ import {
   EnvironmentId,
   EventId,
   MessageId,
+  NodeId,
   ProjectId,
   RunId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import {
   type InitiativeTask,
@@ -21,8 +23,11 @@ import { IssueTrackerKind } from "@t3tools/contracts/issue";
 import type {
   OrchestrationV2AppThread,
   OrchestrationV2DomainEvent,
+  OrchestrationV2Run,
+  OrchestrationV2Subagent,
+  OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { PullRequestState } from "@t3tools/contracts/pullRequest";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import * as DateTime from "effect/DateTime";
@@ -176,11 +181,14 @@ const useTasks = Effect.gen(function* () {
     });
     return payload;
   });
-  const startRun = Effect.fn("startRun")(function* (threadId: ThreadId) {
+  const startRun = Effect.fn("startRun")(function* (
+    threadId: ThreadId,
+    overrides: Partial<OrchestrationV2Run> = {},
+  ) {
     const { providerInstanceId, modelSelection } = liveThreadShell(threadId);
     const event = yield* nextEvent;
     const runId = RunId.make(`run:${threadId}`);
-    const payload = {
+    const payload: OrchestrationV2Run = {
       id: runId,
       threadId,
       ordinal: 1,
@@ -196,10 +204,12 @@ const useTasks = Effect.gen(function* () {
       completedAt: null,
       checkpointId: null,
       contextHandoffId: null,
-    } as const;
+      ...overrides,
+    };
     yield* eventSink.write({
-      events: [{ ...event, type: "run.created", threadId, runId, payload }],
+      events: [{ ...event, type: "run.created", threadId, runId: payload.id, payload }],
     });
+    return payload;
   });
   const createInitiative = Effect.fn("createInitiative")(function* (name: string) {
     const { id: initiativeId } = yield* createThread(name);
@@ -216,7 +226,7 @@ const useTasks = Effect.gen(function* () {
       order: Effect.map(list, (all) => all.map(({ id }) => id)),
     };
   });
-  return { tasks, store, eventSink, save, createThread, startRun, createInitiative };
+  return { tasks, store, eventSink, nextEvent, save, createThread, startRun, createInitiative };
 });
 
 /** A client that stays subscribed: `next` is each value it is sent, `ended` why it stopped. */
@@ -556,6 +566,94 @@ it.effect("every task of a worker follows that worker's own thread, also once it
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
+it.effect(
+  "a stop cuts a worker short only by ending its subagent, until the worker's next run",
+  () =>
+    Effect.gen(function* () {
+      const { tasks, eventSink, nextEvent, createInitiative, createThread, startRun } =
+        yield* useTasks;
+      const cleanup = yield* createInitiative("cleanup");
+      const now = yield* DateTime.now;
+      const later = DateTime.add(now, { seconds: 1 });
+      const ran = { startedAt: now };
+      const cases: ReadonlyArray<
+        [string, boolean, Partial<OrchestrationV2Subagent>, OrchestrationV2TurnItem["status"]?]
+      > = [
+        ["interrupted", true, { ...ran, status: "interrupted" }],
+        ["cancelled before it ran", true, { status: "cancelled" }],
+        ["completed anyway", false, { ...ran, status: "completed" }],
+        ["failed anyway", false, { ...ran, status: "failed" }],
+        ["stop withdrawn", false, { ...ran, status: "interrupted" }, "cancelled"],
+        ["message held", true, { ...ran, status: "interrupted" }],
+      ];
+      for (const [name, , outcome, stop = "completed"] of cases) {
+        const { id: threadId } = yield* createThread(name, cleanup.initiativeId);
+        const { id: runId } = yield* startRun(threadId, { status: "completed", completedAt: now });
+        const rootNodeId = NodeId.make(`root:${name}`);
+        const inRun = { threadId, runId, providerThreadId: null, title: null, startedAt: null };
+        const stopRequest: OrchestrationV2TurnItem = {
+          ...inRun,
+          id: TurnItemId.make(`stop:${name}`),
+          nodeId: rootNodeId,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          type: "run_interrupt_request",
+          status: stop,
+          message: "Stopped by user",
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+        };
+        const subagent: OrchestrationV2Subagent = {
+          ...inRun,
+          id: NodeId.make(`subagent:${name}`),
+          parentNodeId: rootNodeId,
+          origin: "app_owned",
+          createdBy: "agent",
+          driver: ProviderDriverKind.make("codex"),
+          providerInstanceId,
+          childThreadId: null,
+          nativeTaskRef: null,
+          prompt: "Cover DST",
+          model: null,
+          status: "pending",
+          result: null,
+          completedAt: later,
+          updatedAt: later,
+          ...outcome,
+        };
+        yield* eventSink.write({
+          events: [
+            { ...(yield* nextEvent), type: "turn-item.updated", threadId, payload: stopRequest },
+            { ...(yield* nextEvent), type: "subagent.updated", threadId, payload: subagent },
+          ],
+        });
+        yield* cleanup.create(name, { worker: threadId });
+      }
+      const threadId = ThreadId.make("message held");
+      const held = yield* startRun(threadId, {
+        id: RunId.make("run:held"),
+        ordinal: 2,
+        userMessageId: MessageId.make("message:held"),
+        status: "queued",
+        queueHeld: true,
+      });
+      const client = yield* follow(tasks.subscribeList(cleanup.initiativeId));
+      const shown = Effect.map(client.next, (list) =>
+        list.tasks.map((task) => [task.id, task.worker?.cutShort]),
+      );
+      const expected = cases.map(([name, cutShort]) => [name, cutShort]);
+      expect(yield* shown).toEqual(expected);
+      const released = { ...held, queueHeld: false };
+      yield* eventSink.write({
+        events: [{ ...(yield* nextEvent), type: "run.updated", threadId, payload: released }],
+      });
+      expect(yield* shown).toEqual([...expected.slice(0, -1), ["message held", false]]);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
 it.effect("finishing leaves the worker alone, and only an archive closes the list to changes", () =>
   Effect.gen(function* () {
     const { store, eventSink, createInitiative, createThread, startRun } = yield* useTasks;
@@ -800,7 +898,7 @@ it.effect(
         nested.id,
         ordinary.id,
       ];
-      yield* Effect.forEach(callers, startRun);
+      yield* Effect.forEach(callers, (caller) => startRun(caller));
       const [lead, otherLead, helper, nestedHelper, stranger] = yield* Effect.forEach(
         callers,
         yield* serveTaskTools,
