@@ -279,6 +279,8 @@ describe("describeInitiativeFailure", () => {
     "Token exchange failed: ECONNREFUSED",
     "password check failed: timeout",
     'got {"error":"Token exchange failed: ECONNREFUSED"}',
+    `SyntaxError: Unexpected token ':', "{"a"::1}" is not valid JSON`,
+    "TokenExpiredError: jwt expired",
   ])("keeps ids, file paths and ordinary reasons in the report: %s", (text) => {
     const { report } = failure(
       Cause.fail(new Error("sent Authorization: Bearer hunter2", { cause: new Error(text) })),
