@@ -67,6 +67,15 @@ describe("describeInitiativeFailure", () => {
       workers: [],
       report: null,
     });
+    for (const action of ["save-instructions", "save-memory"] as const) {
+      expect(failure(cause, action)).toEqual({
+        kind: "lost",
+        message:
+          "The connection was lost before T3 Code knew whether your changes were saved. After reconnecting, check them and save again.",
+        workers: [],
+        report: null,
+      });
+    }
   });
 
   const blocked = "The initiative was not archived. It is still active.";
@@ -162,6 +171,7 @@ describe("describeInitiativeFailure", () => {
   const SECRET = /hunter2|swordfish|tail1234|a1b2|dG9rZW4|eyJzdWIi/i;
   it.each([
     ["a URL's host", "GET https://studio.tail1234.ts.net:3773/api failed"],
+    ["a host in capitals", "GET HTTPS://HUNTER2.example.com/api failed"],
     ["a URL's password", "GET https://me:hunter2@example.com/api failed"],
     [
       "brackets in a URL's password",
@@ -191,7 +201,15 @@ describe("describeInitiativeFailure", () => {
     ["a cookie header", "sent Cookie: t3_session_3773_abc=hunter2; theme=swordfish"],
     ["a cookie header being set", "got Set-Cookie: t3_session=hunter2; Path=/; HttpOnly"],
     ["a quoted cookie header", 'sent {"cookie":"t3_session=hunter2; theme=swordfish"}'],
+    ["a cookie header with a label inside", "sent Cookie: a=1; token=x; b=hunter2"],
+    ["a list of cookies", "cookies: a=hunter2"],
+    [
+      "a private key",
+      "read -----BEGIN RSA PRIVATE KEY-----\nhunter2\nswordfish\n-----END RSA PRIVATE KEY----- twice",
+    ],
+    ["a private key that was cut off", "read -----BEGIN PRIVATE KEY-----\nhunter2\nswordfish"],
     ["a labelled token", "token=hunter2 expired"],
+    ["a labelled token with its scheme", "token: Basic hunter2"],
     ["a labelled secret", "secret: hunter2 expired"],
     ["a labelled password", "password=hunter2 expired"],
     ["a labelled passwd", "passwd=hunter2 expired"],
@@ -206,10 +224,23 @@ describe("describeInitiativeFailure", () => {
     ["an environment variable's token", "GITHUB_TOKEN=hunter2 expired"],
     ["an environment variable's secret key", "AWS_SECRET_ACCESS_KEY=hunter2 expired"],
     ["a label that goes on after the word", "secret_key=hunter2 expired"],
+    ["a label of two words", "Secret Key: hunter2 expired"],
+    ["a label with a naming word", "Access Token Value: hunter2 expired"],
+    ["a label with another naming word", "password string=hunter2 expired"],
+    ["a key that ends in a naming word", 'sent {"client secret value":"hunter2 swordfish"}'],
+    ["a key with other words", 'sent {"the password for staging":"hunter2 swordfish"}'],
+    [
+      "a key with other words in escaped JSON",
+      String.raw`sent "{\"client secret value\":\"hunter2 swordfish\"}"`,
+    ],
     ["a label in mixed case", "Password: hunter2 expired"],
     ["a camel-case label", 'sent {"accessToken":"hunter2"}'],
     ["a JSON token", 'sent {"token":"hunter2"}'],
+    ["a value after an arrow", 'sent {"password"=>"hunter2"}'],
     ["a quoted value of two words", 'password="hunter2 swordfish" expired'],
+    ["a value in backticks", "password=`hunter2 swordfish` expired"],
+    ["a value with an apostrophe", `password="it's hunter2" expired`],
+    ["a value whose quote never closes", 'sent {"password":"hunter2 swordfish'],
     ["a value with an escaped quote", String.raw`sent {"password":"hunter2\"swordfish"}`],
     ["a value in escaped JSON", String.raw`sent "{\"token\":\"hunter2 swordfish\"}"`],
     [
@@ -217,9 +248,11 @@ describe("describeInitiativeFailure", () => {
       String.raw`sent "{\"password\":\"hunter2\\\"swordfish\"}"`,
     ],
     ["a JWT", "sent eyJhbGciOiJub25lIn0.eyJzdWIiOiJtZSJ9.c2lnbmF0dXJl"],
+    ["a JWT's signature", "sent eyJhbGciOiJub25lIn0.eyJzdWIiOiJtZSJ9.hunter2"],
     ["an sk- key", `sent sk-${"a1b2".repeat(6)}`],
     ["a live Stripe key", `sent sk_live_${"a1b2".repeat(6)}`],
     ["a test Stripe key", `sent sk_test_${"a1b2".repeat(6)}`],
+    ["a restricted Stripe key", `sent rk_live_${"a1b2".repeat(6)}`],
     ["a GitHub token", `sent ghp_${"a1b2".repeat(9)}`],
     ["a fine-grained GitHub token", `sent github_pat_${"a1b2".repeat(9)}`],
     ["a GitLab token", `sent glpat-${"a1b2".repeat(5)}`],
@@ -243,7 +276,10 @@ describe("describeInitiativeFailure", () => {
     String.raw`at C:\Users\me\todo-cli\src\secrets.ts:12:5`,
     "at run (/code/node_modules/.pnpm/effect@4.0.0/node_modules/effect/src/Cause.ts:12:5)",
     "/Users/me/.t3/credentials/api-key.json does not exist",
-  ])("keeps ids and file paths in the report: %s", (text) => {
+    "Token exchange failed: ECONNREFUSED",
+    "password check failed: timeout",
+    'got {"error":"Token exchange failed: ECONNREFUSED"}',
+  ])("keeps ids, file paths and ordinary reasons in the report: %s", (text) => {
     const { report } = failure(
       Cause.fail(new Error("sent Authorization: Bearer hunter2", { cause: new Error(text) })),
     );

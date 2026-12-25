@@ -806,6 +806,8 @@ const databaseFailure = (errcode: number) =>
 
 const DISK_FULL =
   "The T3 Code server could not save this change because its database or disk is full (SQLITE_FULL). Free space on the machine running the server, then retry. If space is available, check the server logs for a database size limit.";
+const DATABASE_BUSY =
+  "The T3 Code server database is busy (SQLITE_BUSY). Wait a moment, then retry. If this keeps happening, check for another T3 Code process using the same data directory on the server.";
 
 it.effect("an initiative that cannot be created says why and leaves nothing behind", () =>
   scenario(
@@ -875,10 +877,7 @@ it.effect("an initiative that cannot be created says why and leaves nothing behi
 
         for (const [errcode, message] of [
           [13, DISK_FULL],
-          [
-            5,
-            "The T3 Code server database is busy (SQLITE_BUSY). Wait a moment, then retry. If this keeps happening, check for another T3 Code process using the same data directory on the server.",
-          ],
+          [5, DATABASE_BUSY],
           [
             11,
             "The T3 Code server database appears damaged (SQLITE_CORRUPT). Preserve the server data directory and check the server logs before restoring a database backup.",
@@ -947,6 +946,8 @@ it.effect.each<{
   readonly step: string;
   readonly fails: "making the chat" | "reading the new chat" | "reading the initiative";
   readonly lookupFails?: true;
+  /** T3 Code can explain the failure, so there is no cause to report. */
+  readonly explained?: true;
   readonly message: string;
   /** The goal sent the second time, which only an initiative without a chat yet takes over. */
   readonly secondGoal: string;
@@ -961,6 +962,13 @@ it.effect.each<{
     step: "reading the new initiative",
     fails: "reading the initiative",
     message: CREATED_BUT_NOT_OPENED,
+    secondGoal: "Publish the CLI",
+  },
+  {
+    step: "reading the new initiative from a busy database",
+    fails: "reading the initiative",
+    explained: true,
+    message: `${CREATED_BUT_NOT_OPENED} ${DATABASE_BUSY}`,
     secondGoal: "Publish the CLI",
   },
   {
@@ -979,7 +987,7 @@ it.effect.each<{
   },
 ])(
   "creating again after $step failed opens the one initiative",
-  ({ fails, lookupFails, message, secondGoal }) =>
+  ({ fails, lookupFails, explained, message, secondGoal }) =>
     scenario(
       Effect.gen(function* () {
         const install = yield* makeInstall();
@@ -1003,7 +1011,7 @@ it.effect.each<{
             );
           const store = yield* InitiativeStore.InitiativeStore;
           if (fails === "reading the initiative") {
-            readingBackFails("active")({ id, store, threads });
+            readingBackFails("active", explained && databaseFailure(5))({ id, store, threads });
           } else if (fails === "reading the new chat") {
             // The launch reads the chat it has just saved.
             vi.spyOn(threads, "getThreadProjection").mockImplementationOnce(lost);
@@ -1028,7 +1036,7 @@ it.effect.each<{
           const failed = yield* create(1, "Publish the CLI").pipe(Effect.flip);
           lookup.mockRestore();
           expect([failed.reason, failed.message]).toEqual(["failed", message]);
-          expect(failed.cause).toBeDefined();
+          expect(failed.cause === undefined).toBe(explained === true);
           expect((yield* t3.orchestrator.getThreadShell(id)) !== null).toBe(
             fails !== "making the chat",
           );
@@ -1691,6 +1699,11 @@ const firstReadFails = ({ store }: StatusFaults) => {
     storeFailure("Could not read the initiative."),
   );
 };
+const readingMarkFails = ({ store }: StatusFaults) => {
+  vi.spyOn(store, "membershipOf").mockImplementationOnce(() =>
+    storeFailure("Could not read the initiative."),
+  );
+};
 const markingFails = ({ store }: StatusFaults) => {
   vi.spyOn(store, "setArchiving").mockImplementationOnce(() =>
     storeFailure("Could not save the initiative."),
@@ -1723,7 +1736,7 @@ const archivingChatFails = ({ threads }: StatusFaults) => {
 };
 /** Fails the first read that shows the initiative with this status. */
 const readingBackFails =
-  (status: "active" | "paused" | "archived") =>
+  (status: "active" | "paused" | "archived", error?: InitiativeError) =>
   ({ id, store }: StatusFaults) => {
     const { list } = store;
     let failed = false;
@@ -1733,7 +1746,9 @@ const readingBackFails =
           return Effect.succeed(result);
         }
         failed = true;
-        return storeFailure("Could not read the initiative.");
+        return error === undefined
+          ? storeFailure("Could not read the initiative.")
+          : Effect.fail(error);
       }),
     );
   };
@@ -1807,6 +1822,16 @@ it.effect.each<{
     message: NOT_CHECKED,
     status: "archived",
     running: [false, false],
+    afterRetry: "archived",
+  },
+  {
+    step: "looking for an earlier archive",
+    action: "archive",
+    from: "active",
+    fails: readingMarkFails,
+    message: NOT_CHECKED,
+    status: "active",
+    running: [true, true],
     afterRetry: "archived",
   },
   {
@@ -2107,6 +2132,14 @@ it.effect("unarchiving takes messages again although the archive could not tidy 
         expect((yield* t3.initiatives.changeStatus({ id, action: "archive" })).status).toBe(
           "archived",
         );
+        const stillMarked = yield* t3.initiatives
+          .changeStatus({ id, action: "unarchive" })
+          .pipe(Effect.flip);
+        expect([stillMarked.reason, stillMarked.message]).toEqual([
+          "failed",
+          "Could not unarchive the initiative.",
+        ]);
+        expect((yield* t3.list).map(({ status }) => status)).toEqual(["archived"]);
         clearing.mockRestore();
         expect((yield* t3.initiatives.changeStatus({ id, action: "unarchive" })).status).toBe(
           "active",
@@ -2121,6 +2154,7 @@ it.effect("unarchiving takes messages again although the archive could not tidy 
 it.effect.each([
   { blockers: "running workers", from: "active" },
   { blockers: "running workers", from: "paused" },
+  { blockers: "a stopped worker its coordinator has not heard of", from: "active" },
   { blockers: "a queued message", from: "active" },
   { blockers: "a queued message", from: "paused" },
   { blockers: "running workers and a queued message", from: "active" },
@@ -2144,7 +2178,17 @@ it.effect.each([
           }> = [];
           const stopped: Array<StartedTurn> = [];
 
-          if (blockers !== "a queued message") {
+          const onlyStopped = blockers === "a stopped worker its coordinator has not heard of";
+          if (onlyStopped) {
+            const worker = yield* t3.delegate(coordinator, "Fix time zones");
+            stopped.push(worker);
+            yield* install.holdStopOf(id);
+            expected.push({
+              id: worker.turn.threadId,
+              title: "Fix time zones",
+              hasQueuedMessage: false,
+            });
+          } else if (blockers !== "a queued message") {
             const worker = yield* t3.delegate(coordinator, "Fix time zones");
             const helper = yield* t3.delegate(worker, "List the time zones");
             // Stops when told to, though its busy parent has not heard of it yet.
@@ -2157,7 +2201,7 @@ it.effect.each([
             );
           }
           const waiting =
-            blockers === "running workers"
+            onlyStopped || blockers === "running workers"
               ? null
               : yield* t3.delegate(coordinator, "Write the release notes");
           if (waiting !== null) {
@@ -2173,8 +2217,10 @@ it.effect.each([
           if (from === "paused") yield* t3.initiatives.changeStatus({ id, action: "pause" });
 
           const error = yield* t3.archiveUntilRefused(install, id, stopped);
+          const stillRunning = "Some workers are still running. Stop them, then archive again.";
           const clear = {
-            "running workers": "Some workers are still running. Stop them, then archive again.",
+            "running workers": stillRunning,
+            "a stopped worker its coordinator has not heard of": stillRunning,
             "a queued message":
               "Some workers have a queued message. Remove it, then archive again.",
             "running workers and a queued message":

@@ -36,6 +36,7 @@ import { openCommandPalette } from "~/commandPaletteBus";
 import { useRequestResponses } from "~/components/chat/requestResponses";
 import { useComposerDraftStore } from "~/composerDraftStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
+import { RESIZABLE_WIDTH_PROPERTY } from "~/hooks/useResizableWidth";
 import { useAttachmentUploadStore } from "~/lib/attachmentUploadQueue";
 import { questionAttachmentDraftId } from "~/questionAttachments";
 import {
@@ -491,6 +492,24 @@ it("a clone that did not finish says why and can be retried from the dialog", as
   await expect.element(create).toBeEnabled();
   await expect.element(retry).not.toBeInTheDocument();
   expect(server.calls).toEqual([]);
+});
+
+it("deleting the picked project elsewhere keeps the new initiative and its project", async () => {
+  using _environment = installInitiatives([]);
+  using _server = serveInitiatives([]);
+  const { app, dialog, name } = await openCreateDialog();
+  await using _app = app;
+  const project = dialog.getByRole("combobox", { name: "Project" });
+  // The same environment without todo-cli.
+  using _deleted = installFakeEnvironment([], { initiatives: true });
+  await project.click();
+  await expect.element(page.getByRole("option", { name: "render" })).toBeVisible();
+  await expect.element(page.getByRole("option", { name: "todo-cli" })).not.toBeInTheDocument();
+  await expect.element(project).toHaveTextContent("todo-cli");
+  await page.getByRole("option", { name: "render" }).click();
+  await expect.element(project).toHaveTextContent("render");
+  await expect.element(name).toHaveValue(cleanup.name);
+  await expect.element(dialog.getByRole("textbox", { name: "Goal" })).toHaveValue(cleanup.goal);
 });
 
 it("creating again after an unexpected failure or a lost connection asks for the same initiative", async () => {
@@ -1426,6 +1445,33 @@ it("instructions of 16,000 characters save and one more shows the limit", async 
   );
 });
 
+it("a save whose connection was lost says so and keeps the edits", async () => {
+  const { initiative, chat } = separateInitiative("lost-save", "Tidy the tests");
+  using _environment = installInitiatives([chat]);
+  using _server = serveInitiatives([initiative]);
+  using _memory = answerRpc("initiatives.saveMemory", () => Effect.interrupt);
+  using _instructions = answerRpc("initiatives.setInstructions", () => Effect.interrupt);
+  const { app, panel, show } = await openOverview(initiative);
+  await using _app = app;
+  const popUp = page.getByRole("dialog").filter({ hasText: "Connection lost" });
+  for (const tab of ["Memory", "Instructions"]) {
+    await show(tab);
+    const text = panel.getByRole("textbox", { name: `Initiative ${tab.toLowerCase()}` });
+    await userEvent.fill(text, "- My edit.");
+    await panel.getByRole("button", { name: "Save" }).click();
+    await expect
+      .element(
+        popUp.getByText(
+          "The connection was lost before T3 Code knew whether your changes were saved. After reconnecting, check them and save again.",
+        ),
+      )
+      .toBeVisible();
+    await expect.element(text).toHaveValue("- My edit.");
+    await popUp.getByRole("button", { name: "Dismiss notification" }).click();
+    await expect.element(popUp).not.toBeInTheDocument();
+  }
+});
+
 it("pauses, resumes and archives, and deletes only once confirmed", async () => {
   using _environment = installInitiatives([coordinator]);
   using server = serveInitiatives([cleanup]);
@@ -1557,7 +1603,9 @@ async function openPausing(id: string) {
   };
   const notice = panel.getByRole("alert").filter({ hasText: "Pausing ran into a problem" });
   const retry = notice.getByRole("button", { name: "Try again" });
-  const fail = (message: string) => reply(refusal({ reason: "failed", message }));
+  /** With a cause, the failure is one to report. */
+  const fail = (message: string, cause?: Error) =>
+    reply(refusal({ reason: "failed", message, cause }));
   return {
     app,
     panel,
@@ -1582,6 +1630,16 @@ async function openPausing(id: string) {
 }
 
 const heightOf = (target: Locator) => target.element().getBoundingClientRect().height;
+
+/** Makes the right panel this much wider, as dragging its edge does. */
+function widenPanel(pixels: number) {
+  const host = document
+    .querySelector("[data-right-panel-surface-content]")
+    ?.closest<HTMLElement>("[data-preview-panel-mode]");
+  if (host == null) throw new Error("The right panel is closed");
+  const width = host.getBoundingClientRect().width + pixels;
+  host.style.setProperty(RESIZABLE_WIDTH_PROPERTY, `${width}px`);
+}
 
 /** Whether a click in the middle of `target` would reach it. */
 function takesClicks(target: Locator) {
@@ -1631,6 +1689,11 @@ it("a request the failure notice moves ignores clicks for a moment", async () =>
     await fail(LONG_FAILURE);
   });
   expect(heightOf(notice)).toBeGreaterThan(short);
+  await movedBy(async () => {
+    await retry.click();
+    await fail(attempt(2));
+  });
+  expect(heightOf(notice)).toBe(short);
   await movedBy(() => dismiss.click());
   await expect.element(panel.getByRole("alert")).not.toBeInTheDocument();
 });
@@ -1683,6 +1746,57 @@ it("failures that keep coming without moving a request do not keep it from takin
     },
     { timeout: 5_000 },
   );
+});
+
+it("resizing the panel does not keep a request from taking clicks, nor does the next failure", async () => {
+  await using opened = await openPausing("resized");
+  const { notice, option, pause, fail, failAgain } = opened;
+  await pause.click();
+  await fail(LONG_FAILURE);
+  await expect.element(notice.getByText(LONG_FAILURE)).toBeVisible();
+  // Playwright waits until the option takes clicks again.
+  await option.click();
+  const height = heightOf(notice);
+  widenPanel(-110);
+  // Observers hear of a resize in the order they were made, so the app has when this one does.
+  await new Promise<void>((resolve) => {
+    const observer = new ResizeObserver(() => {
+      observer.disconnect();
+      resolve();
+    });
+    observer.observe(notice.element());
+  });
+  expect(heightOf(notice)).toBeGreaterThan(height);
+  expect(takesClicks(option)).toBe(true);
+
+  await failAgain(LONG_FAILURE);
+  expect(takesClicks(option)).toBe(true);
+});
+
+it("copying the details does not move a request", async () => {
+  await using opened = await openPausing("copying");
+  const { notice, option, pause, retry, fail } = opened;
+  using _writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  await pause.click();
+  // Long enough to take all the width there is, which the buttons then share.
+  await fail(LONG_FAILURE, new Error("disk I/O error"));
+  const copy = notice.getByRole("button", { name: "Copy details", exact: true });
+  await expect.element(copy).toBeVisible();
+  const boxOf = (target: Locator) => target.element().getBoundingClientRect();
+  // Just too narrow for both buttons on one row, so a button that shrinks would join the other.
+  const row = retry.element().parentElement!;
+  const gap = boxOf(copy).left - boxOf(retry).right;
+  const needed = boxOf(retry).width + gap + boxOf(copy).width;
+  widenPanel(needed - 2 - row.getBoundingClientRect().width);
+  await vi.waitFor(() => expect(boxOf(copy).top).toBeGreaterThan(boxOf(retry).bottom));
+  const layout = () => ({ height: heightOf(notice), top: boxOf(option).top });
+  const before = layout();
+
+  await copy.click();
+  await expect.element(notice.getByRole("button", { name: "Copied", exact: true })).toBeVisible();
+  expect(layout()).toEqual(before);
+  await expect.element(copy).toBeVisible();
+  expect(layout()).toEqual(before);
 });
 
 it.each([
