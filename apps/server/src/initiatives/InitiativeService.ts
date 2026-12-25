@@ -17,6 +17,7 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
@@ -75,6 +76,7 @@ const make = Effect.gen(function* () {
   const providers = yield* ProviderRegistry.ProviderRegistry;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const random = yield* SecureRandom.SecureRandom;
+  const serviceScope = yield* Effect.scope;
   // A resume must not overtake a pause that is still stopping the workers.
   const lifecycle = yield* KeyedLock.make<ThreadId>();
 
@@ -281,24 +283,27 @@ const make = Effect.gen(function* () {
   });
 
   const archive = Effect.fn("InitiativeService.archive")(function* (id: ThreadId) {
-    yield* store.setArchiving(id, true);
-    yield* Effect.gen(function* () {
-      yield* stopWork("archive", id);
-      yield* awaitWorkersStopped(id);
-      yield* threads
-        .dispatch({
-          type: "thread.archive",
-          commandId: yield* allocateCommandId("archive-chat", id),
-          threadId: id,
-        })
-        .pipe(Effect.mapError(failed("Could not archive the initiative.")));
-    }).pipe(Effect.ensuring(Effect.ignore(store.setArchiving(id, false), { log: true })));
+    yield* Effect.acquireUseRelease(
+      store.setArchiving(id, true),
+      Effect.fnUntraced(function* () {
+        yield* stopWork("archive", id);
+        yield* awaitWorkersStopped(id);
+        yield* threads
+          .dispatch({
+            type: "thread.archive",
+            commandId: yield* allocateCommandId("archive-chat", id),
+            threadId: id,
+          })
+          .pipe(Effect.mapError(failed("Could not archive the initiative.")));
+      }),
+      () => Effect.ignore(store.setArchiving(id, false), { log: true }),
+    );
   });
 
   const changeStatus: InitiativeService["Service"]["changeStatus"] = Effect.fn(
     "InitiativeService.changeStatus",
   )(function* ({ id, action }) {
-    return yield* lifecycle.withLock(
+    const changing = lifecycle.withLock(
       id,
       Effect.gen(function* () {
         const { status } = yield* get(id);
@@ -334,6 +339,8 @@ const make = Effect.gen(function* () {
         return yield* get(id);
       }),
     );
+    // A client that disconnects interrupts its request, which must not cut a halt short.
+    return yield* Fiber.join(yield* Effect.forkIn(changing, serviceScope));
   });
 
   const remove: InitiativeService["Service"]["delete"] = Effect.fn("InitiativeService.delete")(

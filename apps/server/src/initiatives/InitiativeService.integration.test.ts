@@ -189,7 +189,11 @@ const startUsageLimitRecovery = Effect.gen(function* () {
   return yield* Queue.take(registered);
 });
 
-type InterceptedRead = "canStartQueuedRun" | "getRunProviderRecords" | "getThreadAttachmentIds";
+type InterceptedRead =
+  | "canStartQueuedRun"
+  | "getRunProviderRecords"
+  | "getThreadAttachmentIds"
+  | "listLiveNestedThreads";
 
 /** One T3 Code data folder and repository. Each `server` build is a server started on them. */
 const makeInstall = Effect.fn("makeInstall")(function* (
@@ -304,6 +308,11 @@ const makeInstall = Effect.fn("makeInstall")(function* (
               Effect.andThen(
                 intercept("getThreadAttachmentIds", threadId),
                 store.getThreadAttachmentIds(threadId),
+              ),
+            listLiveNestedThreads: (threadId) =>
+              Effect.andThen(
+                intercept("listLiveNestedThreads", threadId),
+                store.listLiveNestedThreads(threadId),
               ),
           }),
           deliverContinuations: true,
@@ -1297,6 +1306,51 @@ it.effect.each([{ action: "pause" }, { action: "archive" }] as const)(
             t3.initiatives.changeStatus({ id, action }),
           );
           expect(yield* t3.runningIn(threadId)).toEqual([]);
+        }).pipe(Effect.provide(install.server({ restarted: false })));
+      }),
+    ),
+);
+
+it.effect.each([
+  { action: "pause", during: "paused", afterResume: "active" },
+  { action: "archive", during: "active", afterResume: "archived" },
+] as const)(
+  "$action finishes, ahead of a resume, when the client disconnects partway",
+  ({ action, during, afterResume }) =>
+    scenario(
+      Effect.gen(function* () {
+        const install = yield* makeInstall();
+        yield* Effect.gen(function* () {
+          const t3 = yield* useServer(install.turns);
+          yield* t3.addProject(install.checkout);
+          const { id } = yield* t3.create("Todo cleanup");
+          yield* t3.send(id, "Go");
+          const coordinator = yield* t3.turnOf(id, 1);
+          const first = yield* t3.delegate(coordinator, "Fix time zones");
+          const second = yield* t3.delegate(coordinator, "Add --json");
+
+          // The halt is saved and the coordinator told to stop, but no worker yet.
+          const stopping = yield* install.holdAt("listLiveNestedThreads", id);
+          const request = yield* Effect.forkScoped(t3.initiatives.changeStatus({ id, action }));
+          yield* stopping.reached;
+          yield* Fiber.interrupt(request);
+          expect((yield* t3.list).map(({ status }) => status)).toEqual([during]);
+
+          const resuming = yield* Effect.forkScoped(
+            t3.initiatives.changeStatus({ id, action: "resume" }),
+            { startImmediately: true },
+          );
+          yield* stopping.release;
+          // An archived initiative refuses the resume.
+          yield* Fiber.await(resuming);
+          const running = yield* Effect.forEach([coordinator, first, second], ({ turn }) =>
+            t3.runningIn(turn.threadId),
+          );
+          expect(running.map((runs) => runs.length)).toEqual([0, 0, 0]);
+          expect((yield* t3.list).map(({ status }) => status)).toEqual([afterResume]);
+          yield* Effect.forEach([coordinator, first, second], (started) =>
+            t3.runEnds(started, "interrupted"),
+          );
         }).pipe(Effect.provide(install.server({ restarted: false })));
       }),
     ),
