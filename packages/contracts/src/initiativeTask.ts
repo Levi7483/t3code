@@ -46,11 +46,8 @@ export const InitiativeTaskWorker = Schema.Struct({
   gone: ForwardCompatibleNullable(Schema.Literals(["archived", "deleted"])),
   /** The user marked the thread resolved. */
   resolved: Schema.Boolean,
-  /**
-   * What a stop after its latest turn ended: work it still waited on, or only something it had
-   * left running. Null without such a stop.
-   */
-  stoppedAfterTurn: ForwardCompatibleNullable(Schema.Literals(["waiting", "leftover"])),
+  /** Its last turn was cut short, or it has not run one. */
+  unfinished: Schema.Boolean,
   pullRequests: Schema.Array(InitiativeTaskPullRequest),
 });
 export type InitiativeTaskWorker = typeof InitiativeTaskWorker.Type;

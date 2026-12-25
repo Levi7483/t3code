@@ -729,11 +729,13 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
       assert.deepEqual(afterWorker.workers, []);
       assert.deepEqual(afterWorker.initiativeTasks, ["Task of kept"]);
       const [task] = (yield* initiativeTasks.list(kept.id)).tasks;
-      assert.deepEqual(task?.worker, {
+      // Nothing reads whether a deleted worker finished.
+      const { unfinished, ...deletedWorker } = task!.worker!;
+      assert.isBoolean(unfinished);
+      assert.deepEqual(deletedWorker, {
         threadId: kept.workerId,
         gone: "deleted",
         resolved: false,
-        stoppedAfterTurn: null,
         pullRequests: [],
       });
     }),

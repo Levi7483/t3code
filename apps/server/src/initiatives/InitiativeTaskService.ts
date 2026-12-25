@@ -20,6 +20,7 @@ import {
   isProviderNativeSubagentThread,
   OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2Run,
 } from "@t3tools/contracts/orchestrationV2";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { isWebUrl } from "@t3tools/shared/url";
@@ -65,10 +66,7 @@ const changesList = (event: OrchestrationV2DomainEvent) => {
     case "turn-item.updated":
       return event.payload.type === "run_interrupt_request";
     case "run.updated":
-      // The others leave the run the thread presents as it was.
-      return ["queued", "preparing", "starting", "failed", "cancelled"].includes(
-        event.payload.status,
-      );
+      return !["queued", "running", "waiting"].includes(event.payload.status);
     default:
       return true;
   }
@@ -108,6 +106,12 @@ interface StoredTask {
   readonly resolvedAt: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
+}
+
+interface LastTurn {
+  readonly lastTurnStatus: OrchestrationV2Run["status"] | null;
+  /** What stops after that turn ended. */
+  readonly stopEnded: "waiting" | "leftover" | null;
 }
 
 const { fields } = OrchestrationV2AppThread;
@@ -192,9 +196,27 @@ const workerPullRequests = (
     : [...shown, { ...branch, state: null }];
 };
 
+/** Its last turn was cut short, or it has not run one. */
+const isUnfinished = ({ lastTurnStatus, stopEnded }: LastTurn) => {
+  switch (lastTurnStatus) {
+    case "preparing":
+    case "starting":
+    case "running":
+    case "waiting":
+      return false;
+    case "completed":
+      return stopEnded === "waiting";
+    case "interrupted":
+      // A stop between a turn's end and its checkpoint marks the finished turn interrupted.
+      return stopEnded !== "leftover";
+    default:
+      return true;
+  }
+};
+
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const { presentedShellRunId } = shellRunSql(sql);
+  const { isSilentShellRun } = shellRunSql(sql);
   const eventSink = yield* EventSink.EventSinkV2;
   // Subscribers re-read, so a slow one needs only the newest signal.
   const changes = yield* PubSub.sliding<void>(1);
@@ -230,27 +252,40 @@ const make = Effect.gen(function* () {
 
   const readThreads = Effect.fnUntraced(function* (ids: ReadonlyArray<string>) {
     if (ids.length === 0) return [];
-    const rows = yield* sql<{
-      readonly id: string;
-      readonly archivedAt: string | null;
-      readonly deletedAt: string | null;
-      readonly stoppedAfterTurn: InitiativeTaskWorker["stoppedAfterTurn"];
-      readonly payload: string;
-    }>`
+    const rows = yield* sql<
+      LastTurn & {
+        readonly id: string;
+        readonly archivedAt: string | null;
+        readonly deletedAt: string | null;
+        readonly payload: string;
+      }
+    >`
       SELECT t.thread_id AS "id", t.archived_at AS "archivedAt", t.deleted_at AS "deletedAt",
         t.payload_json AS "payload",
-        -- Every stop that came after the presented turn, whichever run it is recorded on. A later
-        -- one finds less to end, so 'waiting' wins, which max() picks over 'leftover'.
+        last_turn.status AS "lastTurnStatus",
+        -- The stop can be recorded on another run. A later one finds less to end, so 'waiting'
+        -- wins, which max() picks over 'leftover'.
         (
           SELECT max(json_extract(stop_request.payload_json, '$.afterTurn.ended'))
           FROM orchestration_v2_projection_turn_items stop_request
             INDEXED BY orchestration_v2_projection_turn_items_stop_request_idx
           WHERE stop_request.thread_id = t.thread_id
             AND stop_request.type = 'run_interrupt_request' AND stop_request.status <> 'cancelled'
-            AND json_extract(stop_request.payload_json, '$.afterTurn.runId')
-              = ${presentedShellRunId(sql.literal("t.thread_id"))}
-        ) AS "stoppedAfterTurn"
-      FROM orchestration_v2_projection_threads t WHERE t.thread_id IN ${sql.in(ids)}
+            AND json_extract(stop_request.payload_json, '$.afterTurn.runId') = last_turn.run_id
+        ) AS "stopEnded"
+      FROM orchestration_v2_projection_threads t
+      LEFT JOIN orchestration_v2_projection_runs last_turn ON last_turn.run_id = (
+        SELECT run.run_id FROM orchestration_v2_projection_runs run
+        WHERE run.thread_id = t.thread_id
+          AND run.status <> 'queued'
+          AND NOT (run.status = 'cancelled' AND json_extract(run.payload_json, '$.startedAt') IS NULL)
+          AND NOT ${isSilentShellRun("run")}
+        -- latestExecutedRun: the run that ended last (runRanAfter).
+        ORDER BY run.completed_at IS NULL DESC, run.completed_at DESC, run.ordinal DESC,
+          run.run_id DESC
+        LIMIT 1
+      )
+      WHERE t.thread_id IN ${sql.in(ids)}
     `;
     return yield* Effect.forEach(rows, ({ payload, ...row }) =>
       Effect.map(decodeWorkerThread(payload), (thread) => ({ ...row, thread })),
@@ -271,19 +306,13 @@ const make = Effect.gen(function* () {
     const workerIds = new Set(rows.flatMap(({ workerId }) => workerId ?? []));
     const workers = new Map(
       (yield* readThreads([...workerIds])).map(
-        ({
-          id,
-          archivedAt,
-          deletedAt,
-          stoppedAfterTurn,
-          thread,
-        }): [string, InitiativeTaskWorker] => [
+        ({ id, archivedAt, deletedAt, thread, ...lastTurn }): [string, InitiativeTaskWorker] => [
           id,
           {
             threadId: ThreadId.make(id),
             gone: deletedAt !== null ? "deleted" : archivedAt !== null ? "archived" : null,
             resolved: thread.settledOverride === "settled",
-            stoppedAfterTurn,
+            unfinished: isUnfinished(lastTurn),
             pullRequests: workerPullRequests(thread),
           },
         ],
@@ -294,7 +323,7 @@ const make = Effect.gen(function* () {
         threadId: ThreadId.make(threadId),
         gone: "deleted",
         resolved: false,
-        stoppedAfterTurn: null,
+        unfinished: true,
         pullRequests: [],
       };
     return yield* Effect.forEach(rows, (row) =>

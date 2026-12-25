@@ -3153,7 +3153,7 @@ const withStepNodes = (
   return rebuilt.length === 0 ? nodes : [...nodes, ...rebuilt];
 };
 
-/** How the thread shell picks the run it presents, for queries that must agree with it. */
+/** Which runs the thread shell leaves out, for queries that must agree with it. */
 export const shellRunSql = (sql: SqlClient.SqlClient) => {
   // A message's text trimmed of JavaScript trim whitespace.
   const trimmedMessageText = (alias: string) =>
@@ -3194,41 +3194,8 @@ export const shellRunSql = (sql: SqlClient.SqlClient) => {
       )
     )`;
   };
-  // The newest run not held or outlived before it started, matching latestUnheldRun.
-  const presentedShellRunId = (threadId: Statement.Fragment) => sql`(
-    SELECT candidate.run_id
-    FROM orchestration_v2_projection_runs candidate
-    WHERE candidate.thread_id = ${threadId}
-      AND NOT (
-        candidate.status = 'queued'
-        AND json_extract(candidate.payload_json, '$.queueHeld') IS 1
-      )
-      AND NOT (
-        candidate.status = 'cancelled'
-        AND json_extract(candidate.payload_json, '$.startedAt') IS NULL
-        AND candidate.completed_at IS NOT NULL
-        -- A scalar subquery keeps ORDER BY, so the walk starts at the nearest earlier run,
-        -- which usually settles it; EXISTS would scan from the oldest.
-        AND (
-          SELECT 1 FROM orchestration_v2_projection_runs earlier
-          WHERE earlier.thread_id = candidate.thread_id
-            AND earlier.ordinal < candidate.ordinal
-            AND earlier.status <> 'queued'
-            AND NOT ${isSilentShellRun("earlier")}
-            AND (
-              earlier.completed_at IS NULL
-              OR julianday(earlier.completed_at) >= julianday(candidate.completed_at)
-            )
-          ORDER BY earlier.ordinal DESC
-          LIMIT 1
-        ) IS NOT NULL
-      )
-      AND NOT ${isSilentShellRun("candidate")}
-    ORDER BY candidate.ordinal DESC, candidate.run_id DESC
-    LIMIT 1
-  )`;
 
-  return { trimmedMessageText, isIdleCompactionMessage, isSilentShellRun, presentedShellRunId };
+  return { trimmedMessageText, isIdleCompactionMessage, isSilentShellRun };
 };
 
 export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreServices> = Layer.effect(
@@ -13068,8 +13035,40 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ),
         );
 
-    const { trimmedMessageText, isIdleCompactionMessage, isSilentShellRun, presentedShellRunId } =
-      shellRunSql(sql);
+    const { trimmedMessageText, isIdleCompactionMessage, isSilentShellRun } = shellRunSql(sql);
+    // The newest run not held or outlived before it started, matching latestUnheldRun.
+    const presentedShellRunId = (threadId: Statement.Fragment) => sql`(
+      SELECT candidate.run_id
+      FROM orchestration_v2_projection_runs candidate
+      WHERE candidate.thread_id = ${threadId}
+        AND NOT (
+          candidate.status = 'queued'
+          AND json_extract(candidate.payload_json, '$.queueHeld') IS 1
+        )
+        AND NOT (
+          candidate.status = 'cancelled'
+          AND json_extract(candidate.payload_json, '$.startedAt') IS NULL
+          AND candidate.completed_at IS NOT NULL
+          -- A scalar subquery keeps ORDER BY, so the walk starts at the nearest earlier run,
+          -- which usually settles it; EXISTS would scan from the oldest.
+          AND (
+            SELECT 1 FROM orchestration_v2_projection_runs earlier
+            WHERE earlier.thread_id = candidate.thread_id
+              AND earlier.ordinal < candidate.ordinal
+              AND earlier.status <> 'queued'
+              AND NOT ${isSilentShellRun("earlier")}
+              AND (
+                earlier.completed_at IS NULL
+                OR julianday(earlier.completed_at) >= julianday(candidate.completed_at)
+              )
+            ORDER BY earlier.ordinal DESC
+            LIMIT 1
+          ) IS NOT NULL
+        )
+        AND NOT ${isSilentShellRun("candidate")}
+      ORDER BY candidate.ordinal DESC, candidate.run_id DESC
+      LIMIT 1
+    )`;
 
     // Mirrors isBackgroundWakeRunForShell. Stored sources keep the legacy encoding, where a
     // command is background_command and a subagent is background_task with work "subagent".

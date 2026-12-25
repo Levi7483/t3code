@@ -44,6 +44,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as Tracer from "effect/Tracer";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
@@ -125,7 +126,8 @@ const workerFacts = (threadId: ThreadId, facts: Partial<InitiativeTask["worker"]
   threadId,
   gone: null,
   resolved: false,
-  stoppedAfterTurn: null,
+  // These fixtures' workers have run nothing, unless a test starts a run.
+  unfinished: true,
   pullRequests: [],
   ...facts,
 });
@@ -564,110 +566,294 @@ it.effect("every task of a worker follows that worker's own thread, also once it
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
-it.effect("a stop after a worker's turn shows on its task until the worker's next run", () =>
-  Effect.gen(function* () {
-    const { tasks, eventSink, nextEvent, createInitiative, createThread, startRun } =
-      yield* useTasks;
-    const cleanup = yield* createInitiative("cleanup");
-    const now = yield* DateTime.now;
-    /** Records a stop on the worker's first run, or on `runId`. With `ended` it came after the first. */
-    const stop = Effect.fn("stop")(function* (
-      name: string,
-      ended?: "waiting" | "leftover",
-      runId = RunId.make(`run:${name}`),
-      status: OrchestrationV2TurnItem["status"] = "completed",
-    ) {
-      const threadId = ThreadId.make(name);
-      const payload: OrchestrationV2TurnItem = {
-        id: TurnItemId.make(`stop:${runId}`),
-        threadId,
-        runId,
-        nodeId: null,
-        providerThreadId: null,
-        providerTurnId: null,
-        nativeItemRef: null,
-        parentItemId: null,
-        ordinal: 1,
-        title: null,
-        type: "run_interrupt_request",
-        status,
-        message: "Stopped by user",
-        ...(ended === undefined ? {} : { afterTurn: { runId: RunId.make(`run:${name}`), ended } }),
-        startedAt: now,
-        completedAt: now,
-        updatedAt: now,
-      };
-      yield* eventSink.write({
-        events: [{ ...(yield* nextEvent), type: "turn-item.updated", threadId, payload }],
-      });
+/** Writes a worker's history as the orchestrator records it. */
+const useHistory = Effect.gen(function* () {
+  const fixtures = yield* useTasks;
+  const { eventSink, nextEvent, startRun } = fixtures;
+  const minute = (count: number) => DateTime.makeUnsafe(count * 60_000);
+  const runId = (worker: ThreadId, ordinal: number) => RunId.make(`run ${ordinal}:${worker}`);
+  const isGoing = (status: OrchestrationV2Run["status"]) =>
+    ["queued", "preparing", "starting", "running", "waiting"].includes(status);
+  /** `endedAt` is in minutes. By default runs end in the order they were sent. */
+  const addRun = (
+    threadId: ThreadId,
+    ordinal: number,
+    status: OrchestrationV2Run["status"],
+    endedAt = ordinal,
+    overrides: Partial<OrchestrationV2Run> = {},
+  ) =>
+    startRun(threadId, {
+      id: runId(threadId, ordinal),
+      ordinal,
+      userMessageId: MessageId.make(`message ${ordinal}:${threadId}`),
+      status,
+      startedAt: status === "queued" ? null : minute(0),
+      completedAt: isGoing(status) ? null : minute(endedAt),
+      ...overrides,
     });
-    /** A later run of the worker: unless told otherwise, a message cancelled before it started. */
-    const laterRun = (name: string, overrides: Partial<OrchestrationV2Run> = {}) => {
-      const { ordinal = 2 } = overrides;
-      return startRun(ThreadId.make(name), {
-        id: RunId.make(`run ${ordinal}:${name}`),
-        ordinal,
-        userMessageId: MessageId.make(`message ${ordinal}:${name}`),
-        status: "cancelled",
-        completedAt: now,
-        ...overrides,
-      });
-    };
-    const expected = {
-      waiting: "waiting",
-      leftover: "leftover",
-      "mid-turn": null,
-      withdrawn: null,
-      held: "waiting",
-      later: null,
-      "on a cancelled follow-up": "waiting",
-      "waiting, then leftover": "waiting",
-      "leftover, then waiting": "waiting",
-      crashed: null,
-      "of an earlier turn": null,
-    };
-    for (const name of Object.keys(expected)) {
+  const saveRun = Effect.fn("saveRun")(function* (payload: OrchestrationV2Run) {
+    const event = yield* nextEvent;
+    const { threadId } = payload;
+    yield* eventSink.write({ events: [{ ...event, type: "run.updated", threadId, payload }] });
+  });
+  const saveItem = Effect.fn("saveItem")(function* (payload: OrchestrationV2TurnItem) {
+    const event = yield* nextEvent;
+    const { threadId } = payload;
+    yield* eventSink.write({
+      events: [{ ...event, type: "turn-item.updated", threadId, payload }],
+    });
+  });
+  const itemOf = (threadId: ThreadId, ordinal: number, kind: string) => ({
+    id: TurnItemId.make(`${kind}:${runId(threadId, ordinal)}`),
+    threadId,
+    runId: runId(threadId, ordinal),
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    title: null,
+    status: "completed" as const,
+    startedAt: minute(0),
+    completedAt: minute(0),
+    updatedAt: minute(0),
+  });
+  /** A stop recorded on run `on`. With `ended` it came after run `named`. */
+  const stop = (
+    threadId: ThreadId,
+    on: number,
+    ended?: "waiting" | "leftover",
+    named = on,
+    status: OrchestrationV2TurnItem["status"] = "completed",
+  ) =>
+    saveItem({
+      ...itemOf(threadId, on, "stop"),
+      type: "run_interrupt_request",
+      status,
+      message: "Stopped by user",
+      ...(ended === undefined ? {} : { afterTurn: { runId: runId(threadId, named), ended } }),
+    });
+  /** Run `ordinal`'s message: `/compact`, sent by T3 Code itself or typed by the user. */
+  const compactMessage = Effect.fn("compactMessage")(function* (
+    threadId: ThreadId,
+    ordinal: number,
+    sender: "T3 Code" | "user",
+  ) {
+    const event = yield* nextEvent;
+    yield* eventSink.write({
+      events: [
+        {
+          ...event,
+          type: "message.updated",
+          threadId,
+          payload: {
+            id: MessageId.make(`message ${ordinal}:${threadId}`),
+            threadId,
+            runId: runId(threadId, ordinal),
+            nodeId: null,
+            role: "user",
+            text: "/compact",
+            attachments: [],
+            streaming: false,
+            createdBy: "user",
+            creationSource: "web",
+            ...(sender === "user" ? {} : { idleCompaction: "onReturn" }),
+            createdAt: minute(0),
+            updatedAt: minute(0),
+          },
+        },
+      ],
+    });
+  });
+  return { ...fixtures, addRun, saveRun, saveItem, itemOf, stop, compactMessage };
+});
+
+it.effect("a worker is unfinished when the last turn that really ran was cut short", () =>
+  Effect.gen(function* () {
+    const { createInitiative, createThread, addRun, stop, compactMessage } = yield* useHistory;
+    const cleanup = yield* createInitiative("cleanup");
+    type History = (
+      worker: ThreadId,
+    ) => ReadonlyArray<Effect.Effect<unknown, EventSink.EventSinkV2Error>>;
+    const neverStarted = { startedAt: null };
+    const lastTurns: ReadonlyArray<[string, boolean, History]> = [
+      ["none", true, () => []],
+      ["completed", false, (worker) => [addRun(worker, 1, "completed")]],
+      ["interrupted", true, (worker) => [addRun(worker, 1, "interrupted")]],
+      ["failed", true, (worker) => [addRun(worker, 1, "failed")]],
+      ["cancelled after starting", true, (worker) => [addRun(worker, 1, "cancelled")]],
+      ["rolled back", true, (worker) => [addRun(worker, 1, "rolled_back")]],
+      ["preparing", false, (worker) => [addRun(worker, 1, "preparing")]],
+      ["starting", false, (worker) => [addRun(worker, 1, "starting")]],
+      ["running", false, (worker) => [addRun(worker, 1, "running")]],
+      ["waiting", false, (worker) => [addRun(worker, 1, "waiting")]],
+    ];
+    const cases: ReadonlyArray<[string, boolean, History]> = [
+      ...lastTurns.flatMap(([name, unfinished, history]): typeof lastTurns => [
+        [name, unfinished, history],
+        [
+          `${name}, then a message cancelled before it started`,
+          unfinished,
+          (worker) => [...history(worker), addRun(worker, 2, "cancelled", 9, neverStarted)],
+        ],
+        [
+          `${name}, then a held message`,
+          unfinished,
+          (worker) => [...history(worker), addRun(worker, 2, "queued", 9, { queueHeld: true })],
+        ],
+      ]),
+      ...(
+        [
+          ["completed", ["waiting"], true],
+          ["completed", ["leftover"], false],
+          ["completed", ["waiting", "leftover"], true],
+          ["completed", ["leftover", "waiting"], true],
+          ["interrupted", ["waiting"], true],
+          ["interrupted", ["leftover"], false],
+          ["interrupted", ["waiting", "leftover"], true],
+          ["interrupted", ["leftover", "waiting"], true],
+          ["failed", ["leftover"], true],
+          ["cancelled", ["leftover"], true],
+          ["rolled_back", ["leftover"], true],
+          ["running", ["waiting"], false],
+        ] as const
+      ).map(([status, [onFollowUp, onTurn], unfinished]): (typeof lastTurns)[number] => [
+        `${status}, stopped: ${onFollowUp}${onTurn === undefined ? "" : `, then ${onTurn}`}`,
+        unfinished,
+        (worker) => [
+          addRun(worker, 1, status),
+          addRun(worker, 2, "cancelled", 9, neverStarted),
+          stop(worker, 2, onFollowUp, 1),
+          ...(onTurn === undefined ? [] : [stop(worker, 1, onTurn)]),
+        ],
+      ]),
+      [
+        "completed although a stop came mid-turn",
+        false,
+        (worker) => [addRun(worker, 1, "completed"), stop(worker, 1)],
+      ],
+      [
+        "interrupted by a stop mid-turn",
+        true,
+        (worker) => [addRun(worker, 1, "interrupted"), stop(worker, 1)],
+      ],
+      [
+        "completed, waiting stop withdrawn",
+        false,
+        (worker) => [addRun(worker, 1, "completed"), stop(worker, 1, "waiting", 1, "cancelled")],
+      ],
+      [
+        "interrupted, leftover stop withdrawn",
+        true,
+        (worker) => [addRun(worker, 1, "interrupted"), stop(worker, 1, "leftover", 1, "cancelled")],
+      ],
+      [
+        "completed, an earlier turn stopped while waiting",
+        false,
+        (worker) => [
+          addRun(worker, 1, "completed"),
+          addRun(worker, 2, "completed"),
+          addRun(worker, 3, "cancelled", 9, neverStarted),
+          stop(worker, 3, "waiting", 1),
+        ],
+      ],
+      [
+        "interrupted, an earlier turn stopped with leftovers",
+        true,
+        (worker) => [
+          addRun(worker, 1, "completed"),
+          addRun(worker, 2, "interrupted"),
+          stop(worker, 1, "leftover"),
+        ],
+      ],
+      [
+        "interrupted last, sent before the one that completed",
+        true,
+        (worker) => [addRun(worker, 1, "interrupted", 5), addRun(worker, 2, "completed", 3)],
+      ],
+      [
+        "completed last, sent before the one that was interrupted",
+        false,
+        (worker) => [addRun(worker, 1, "completed", 5), addRun(worker, 2, "interrupted", 3)],
+      ],
+      [
+        "running, sent before the one that was interrupted",
+        false,
+        (worker) => [addRun(worker, 1, "running"), addRun(worker, 2, "interrupted", 3)],
+      ],
+      [
+        "both ended at once, the one sent last was interrupted",
+        true,
+        (worker) => [addRun(worker, 1, "completed", 5), addRun(worker, 2, "interrupted", 5)],
+      ],
+      ...(
+        [
+          ["interrupted", "T3 Code", "completed", true],
+          ["completed", "T3 Code", "interrupted", false],
+          ["interrupted", "user", "completed", false],
+        ] as const
+      ).map(([status, sender, compaction, unfinished]): (typeof lastTurns)[number] => [
+        `${status}, then /compact by ${sender} ${compaction}`,
+        unfinished,
+        (worker) => [
+          addRun(worker, 1, status),
+          compactMessage(worker, 2, sender),
+          addRun(worker, 2, compaction),
+          addRun(worker, 3, "cancelled", 9, neverStarted),
+        ],
+      ]),
+    ];
+    for (const [name, , history] of cases) {
       const { id: worker } = yield* createThread(name, cleanup.initiativeId);
-      yield* startRun(worker, {
-        status: name === "crashed" ? "interrupted" : "completed",
-        startedAt: now,
-        completedAt: now,
-      });
+      yield* Effect.all(history(worker));
       yield* cleanup.create(name, { worker });
     }
-    yield* stop("waiting", "waiting");
-    yield* stop("leftover", "leftover");
-    yield* stop("mid-turn");
-    yield* stop("withdrawn", "waiting", undefined, "cancelled");
-    yield* stop("held", "waiting");
-    for (const [name, first, onFirstRun] of [
-      ["on a cancelled follow-up", "waiting"],
-      ["waiting, then leftover", "waiting", "leftover"],
-      ["leftover, then waiting", "leftover", "waiting"],
-      ["crashed"],
-    ] as const) {
-      const { id: runId } = yield* laterRun(name);
-      yield* stop(name, first, runId);
-      if (onFirstRun !== undefined) yield* stop(name, onFirstRun);
-    }
-    yield* laterRun("of an earlier turn", { status: "completed", startedAt: now });
-    const { id: lastRunId } = yield* laterRun("of an earlier turn", { ordinal: 3 });
-    yield* stop("of an earlier turn", "waiting", lastRunId);
-    const threadId = ThreadId.make("held");
-    const held = yield* laterRun("held", { status: "queued", completedAt: null, queueHeld: true });
+    expect(
+      Object.fromEntries((yield* cleanup.list).map(({ id, worker }) => [id, worker?.unfinished])),
+    ).toEqual(Object.fromEntries(cases.map(([name, unfinished]) => [name, unfinished])));
+  }).pipe(Effect.provide(layerTest)),
+);
 
-    const client = yield* follow(tasks.subscribeList(cleanup.initiativeId));
-    const shown = Effect.map(client.next, (list) =>
-      Object.fromEntries(list.tasks.map((task) => [task.id, task.worker?.stoppedAfterTurn])),
-    );
-    expect(yield* shown).toEqual(expected);
-    yield* stop("later", "leftover");
-    expect(yield* shown).toEqual({ ...expected, later: "leftover" });
-    const released = { ...held, queueHeld: false };
-    yield* eventSink.write({
-      events: [{ ...(yield* nextEvent), type: "run.updated", threadId, payload: released }],
+it.effect("a worker's ended turn reaches the list by itself, and its steps do not re-read it", () =>
+  Effect.gen(function* () {
+    const { tasks, createInitiative, createThread, addRun, saveRun, saveItem, itemOf, stop } =
+      yield* useHistory;
+    const cleanup = yield* createInitiative("cleanup");
+    const { id: worker } = yield* createThread("worker", cleanup.initiativeId);
+    yield* cleanup.create("dates", { worker });
+    let reads = 0;
+    const tracer = Tracer.make({
+      span: (options) => {
+        if (options.name === "InitiativeTaskService.list") reads += 1;
+        return new Tracer.NativeSpan(options);
+      },
     });
-    expect(yield* shown).toEqual({ ...expected, later: "leftover", held: null });
+    const client = yield* follow(tasks.subscribeList(cleanup.initiativeId)).pipe(
+      Effect.withTracer(tracer),
+    );
+    const shown = Effect.map(client.next, (list) => [list.tasks[0]?.worker?.unfinished, reads]);
+    expect(yield* shown).toEqual([true, 1]);
+    const first = yield* addRun(worker, 1, "running");
+    expect(yield* shown).toEqual([false, 2]);
+
+    // Events of one type arrive in order, so a step that re-read the list would show in the count.
+    yield* Effect.replicateEffect(saveRun(first), 3);
+    const ended = { completedAt: yield* DateTime.now };
+    yield* saveRun({ ...first, ...ended, status: "interrupted" });
+    expect(yield* shown).toEqual([true, 3]);
+    yield* addRun(worker, 2, "completed");
+    expect(yield* shown).toEqual([false, 4]);
+    const step = { type: "reasoning", streaming: false } as const;
+    for (const text of ["Reading", "Reading store.js", "Reading store.js and dates.js"]) {
+      yield* saveItem({ ...itemOf(worker, 2, "step"), ...step, text });
+    }
+    yield* stop(worker, 2, "waiting");
+    expect(yield* shown).toEqual([true, 5]);
+    const third = yield* addRun(worker, 3, "completed");
+    expect(yield* shown).toEqual([false, 6]);
+    yield* saveRun({ ...third, status: "rolled_back" });
+    expect(yield* shown).toEqual([true, 7]);
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
@@ -937,7 +1123,7 @@ it.effect(
       const foreign = yield* create(otherLead, { title: "Tag v2", clientRequestId: "1" });
       const added = yield* create(lead, { title: "Add --json", worker: worker.id, after: null });
       expect([yield* cleanup.list, yield* release.list]).toEqual([[added, created], [foreign]]);
-      expect(added.worker).toEqual(workerFacts(worker.id));
+      expect(added.worker).toEqual(workerFacts(worker.id, { unfinished: false }));
 
       const update = (input: object) => lead.call("update", { id: added.id, ...input });
       const resolution = { outcome: "done", at: "1970-01-01T00:00:00.000Z" };

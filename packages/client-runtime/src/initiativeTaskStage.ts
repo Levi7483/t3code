@@ -52,16 +52,6 @@ export function initiativeTaskStage(
     case "ready":
       return "in-review";
     case "idle":
-      if (workerShell.latestRunId === null || workerShell.status === "rolled_back") {
-        return "needs-you";
-      }
-      // Asked before the status: a stop between a run's end and its checkpoint marks the finished
-      // run interrupted, and a later one leaves it completed.
-      if (worker.stoppedAfterTurn !== null) {
-        return worker.stoppedAfterTurn === "waiting" ? "needs-you" : "in-review";
-      }
-      return workerShell.status === "interrupted" || workerShell.status === "cancelled"
-        ? "needs-you"
-        : "in-review";
+      return worker.unfinished ? "needs-you" : "in-review";
   }
 }
