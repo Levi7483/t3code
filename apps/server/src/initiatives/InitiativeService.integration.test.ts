@@ -2270,6 +2270,44 @@ it.effect.each([
     ),
 );
 
+it.effect(
+  "a refused archive names a worker busy after its task, not one that only holds a message",
+  () =>
+    scenario(
+      Effect.gen(function* () {
+        const install = yield* makeInstall();
+        yield* Effect.gen(function* () {
+          const t3 = yield* useServer(install.turns);
+          yield* t3.addProject(install.checkout);
+          const { id } = yield* t3.create("Todo cleanup");
+          yield* t3.send(id, "Go");
+          const coordinator = yield* t3.turnOf(id, 1);
+          const busy = yield* t3.delegate(coordinator, "Fix time zones");
+          const holding = yield* t3.delegate(coordinator, "Write the release notes");
+          yield* t3.finish(coordinator);
+          yield* t3.finish(busy, "Fixed.");
+          yield* t3.finish(yield* t3.turnOf(id, 2));
+          yield* t3.finish(holding, "Written.");
+          yield* t3.finish(yield* t3.turnOf(id, 3));
+          yield* t3.send(busy.turn.threadId, "Check the tests too", "schedule");
+          yield* t3.turnOf(busy.turn.threadId, 2);
+          yield* install.holdStopOf(busy.turn.threadId);
+          yield* t3.send(holding.turn.threadId, "Check the links too", "schedule");
+          const followUp = yield* t3.turnOf(holding.turn.threadId, 2);
+          yield* t3.send(holding.turn.threadId, "Then translate it", "user", "queue_after_active");
+
+          const error = yield* t3.archiveUntilRefused(install, id, [followUp]);
+          expect(error.message).toBe(
+            "The initiative was not archived. It is still active, but some of its work may have been stopped. Some workers are still running. Stop them, then archive again.",
+          );
+          expect(error.workers).toEqual([
+            { id: busy.turn.threadId, title: "Fix time zones", hasQueuedMessage: false },
+          ]);
+        }).pipe(Effect.provide(install.server({ restarted: false })));
+      }),
+    ),
+);
+
 it.effect("a paused initiative starts nothing when the server comes back from a crash", () =>
   scenario(
     Effect.gen(function* () {
