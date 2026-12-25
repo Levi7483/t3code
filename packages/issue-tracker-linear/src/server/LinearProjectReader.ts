@@ -213,7 +213,9 @@ const make = Effect.gen(function* () {
           includeArchived: input.includeArchived ?? false,
         }),
       ({ projects: { pageInfo } }) =>
-        pageInfo.hasNextPage && pageInfo.endCursor === null ? "unexpected" : undefined,
+        pageInfo.hasNextPage && (pageInfo.endCursor === null || pageInfo.endCursor === input.cursor)
+          ? "unexpected"
+          : undefined,
     );
     return {
       projects: projects.nodes.filter((project) => project.trashed !== true).map(toSummary),

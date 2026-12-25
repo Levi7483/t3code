@@ -25,11 +25,13 @@ import * as LinearProjectReader from "./LinearProjectReader.ts";
 import * as LinearProjectWriter from "./LinearProjectWriter.ts";
 
 const NOW = 1_800_000_000_000;
+const PROJECT_SLUG = "roadmap-1a2b";
 const PROJECT = "3f0c6f0e-8a55-4c0e-9d0b-1f6f5f0a7c11";
 const OTHER_PROJECT = "a4c1f3f2-5b7e-4a39-8c55-0d9b6f2e8d22";
 const ISSUE = "c9d2b8a1-7e64-4f1b-a3d7-5e8c4b1f9e33";
 const OTHER_ISSUE = "e1b7d4c6-2a93-4d58-b6f0-9c3a7e5d2f44";
 const POST = "7b9e2d15-4c86-4a7f-8e21-6d5f3c0b8a55";
+const OTHER_POST = "2c4f8a63-9d1e-4b57-a0c8-3e7b6f5d1a66";
 
 type Reader = LinearProjectReader.LinearProjectReader["Service"];
 type Writer = LinearProjectWriter.LinearProjectWriter["Service"];
@@ -200,6 +202,8 @@ const visible = (call: Call, issues: ReadonlyArray<LinearIssueNode>) =>
   /includeArchived:\s*true/.test(call.query)
     ? issues
     : issues.filter((issue) => issue.archivedAt === null);
+/** `createdAt` is also Linear's default. */
+const requestedOrder = (call: Call) => /orderBy:\s*(\w+)/.exec(call.query)?.[1] ?? "createdAt";
 const projectIssues =
   (...pages: ReadonlyArray<ReadonlyArray<LinearIssueNode>>): Answer =>
   (call) =>
@@ -233,18 +237,19 @@ const ERROR_FIELDS = [
   "networkCode",
   "field",
   "postId",
+  "cause",
+  "lookupFailure",
 ] as const;
 /** Everything a caller can read off a failure, so an unexpected field shows up too. */
 const described = (error: object): Record<string, unknown> => {
-  const cause: unknown = Reflect.get(error, "cause");
-  return {
-    ...Object.fromEntries(
-      ERROR_FIELDS.map((field) => [field, Reflect.get(error, field)] as const).filter(
-        ([, value]) => value !== undefined,
-      ),
-    ),
-    ...(typeof cause === "object" && cause !== null ? { cause: described(cause) } : {}),
-  };
+  return Object.fromEntries(
+    ERROR_FIELDS.map((field) => [field, Reflect.get(error, field) as unknown] as const)
+      .filter(([, value]) => value !== undefined)
+      .map(([field, value]) => [
+        field,
+        typeof value === "object" && value !== null ? described(value) : value,
+      ]),
+  );
 };
 const outcome = <A, E extends object, R>(effect: Effect.Effect<A, E, R>) =>
   effect.pipe(Effect.match({ onFailure: described, onSuccess: (value): unknown => value }));
@@ -298,8 +303,7 @@ const POST_NOT_FOUND = {
 };
 const OUTCOME_UNKNOWN = {
   _tag: "LinearPostOutcomeUnknownError",
-  message:
-    "Linear's answer was lost, so the post may or may not have gone through. Retry with the same id.",
+  message: "T3 could not confirm whether the post went through. Retry with the same id.",
   postId: POST,
 };
 const ID_IN_USE = {
@@ -316,8 +320,8 @@ const linearComment = (issueId: string | null, id = POST) => ({
   url: COMMENT_URL,
   issue: issueId === null ? null : { id: issueId },
 });
-const linearUpdate = (projectId: string) => ({
-  id: POST,
+const linearUpdate = (projectId: string, id = POST) => ({
+  id,
   url: UPDATE_URL,
   project: { id: projectId },
 });
@@ -332,8 +336,8 @@ const COMMENT = {
   created: (success: boolean, where: "target" | "elsewhere") => ({
     commentCreate: { success, comment: linearComment(where === "target" ? ISSUE : OTHER_ISSUE) },
   }),
-  found: (where: "target" | "elsewhere") => ({
-    comment: linearComment(where === "target" ? ISSUE : OTHER_ISSUE),
+  found: (where: "target" | "elsewhere", id = POST) => ({
+    comment: linearComment(where === "target" ? ISSUE : OTHER_ISSUE, id),
   }),
 };
 const UPDATE = {
@@ -349,8 +353,8 @@ const UPDATE = {
       projectUpdate: linearUpdate(where === "target" ? PROJECT : OTHER_PROJECT),
     },
   }),
-  found: (where: "target" | "elsewhere") => ({
-    projectUpdate: linearUpdate(where === "target" ? PROJECT : OTHER_PROJECT),
+  found: (where: "target" | "elsewhere", id = POST) => ({
+    projectUpdate: linearUpdate(where === "target" ? PROJECT : OTHER_PROJECT, id),
   }),
 };
 const POSTS = [COMMENT, UPDATE];
@@ -408,6 +412,9 @@ describe("LinearProjectReader", () => {
         },
       ]);
 
+      // By updated time, a project edited between pages would be skipped.
+      expect(calls.map(requestedOrder)).toEqual(["createdAt", "createdAt", "createdAt"]);
+
       const none = yield* fakeLinear({ T3Projects: () => data({ projects: connection([]) }) });
       expect(yield* none.reader.listProjects({ search: "nothing" })).toEqual({
         projects: [],
@@ -454,6 +461,47 @@ describe("LinearProjectReader", () => {
         { id: PROJECT, first: 100, after: "cur_2" },
       ]);
 
+      const day = (number: number) => `2026-07-0${number}T00:00:00.000Z`;
+      let stored = [1, 2, 3, 4].map((number) => ({
+        createdAt: day(number),
+        node: linearIssue(number, { updatedAt: day(number) }),
+      }));
+      // Newest first by the requested field, two at a time; the oldest is edited after page one.
+      const edited = yield* fakeLinear({
+        T3ProjectIssues: (call) => {
+          const { after } = call.variables;
+          const rest = stored
+            .map(({ createdAt, node }) => ({
+              node,
+              at: requestedOrder(call) === "updatedAt" ? node.updatedAt : createdAt,
+            }))
+            .filter(({ at }) => after === null || at < String(after))
+            .toSorted((left, right) => right.at.localeCompare(left.at));
+          const page = rest.slice(0, 2);
+          stored = stored.map((issue) =>
+            issue.createdAt === day(1)
+              ? { ...issue, node: linearIssue(1, { updatedAt: day(9), title: "Edited" }) }
+              : issue,
+          );
+          return data({
+            project: {
+              id: PROJECT,
+              trashed: null,
+              issues: connection(
+                page.map(({ node }) => node),
+                rest.length > 2 ? (page.at(-1)?.at ?? null) : null,
+              ),
+            },
+          });
+        },
+      });
+      expect(yield* edited.reader.listIssues({ projectId: PROJECT })).toEqual([
+        readIssue(4, { updatedAt: day(4) }),
+        readIssue(3, { updatedAt: day(3) }),
+        readIssue(2, { updatedAt: day(2) }),
+        readIssue(1, { updatedAt: day(9), title: "Edited" }),
+      ]);
+
       const empty = yield* fakeLinear({ T3ProjectIssues: projectIssues([]) });
       expect(yield* empty.reader.listIssues({ projectId: PROJECT })).toEqual([]);
     }),
@@ -471,9 +519,10 @@ describe("LinearProjectReader", () => {
         archived: true,
       });
       expect(calls[0]?.variables).toEqual({ id: PROJECT });
-      expect(yield* reader.listIssues({ projectId: PROJECT })).toEqual([
-        readIssue(1, { archivedAt }),
-      ]);
+      const issues = [readIssue(1, { archivedAt })];
+      expect(yield* reader.listIssues({ projectId: PROJECT })).toEqual(issues);
+      // Linear also finds a project by the slug in its URL; its issues still name the id.
+      expect(yield* reader.listIssues({ projectId: PROJECT_SLUG })).toEqual(issues);
     }),
   );
 
@@ -634,7 +683,7 @@ describe("LinearProjectReader", () => {
         },
       });
       const refresh = yield* reader.refreshIssues({
-        projectId: PROJECT,
+        projectId: PROJECT_SLUG,
         previous: numbers.map((number) => readIssue(number)),
       });
       expect(refresh).toEqual({
@@ -707,6 +756,14 @@ describe("LinearProjectReader", () => {
           "projects without a cursor",
           (reader) => reader.listProjects({}),
           { T3Projects: () => data({ projects: { ...noCursor, nodes: [linearProject()] } }) },
+          "listProjects",
+          UNEXPECTED._tag,
+          1,
+        ],
+        [
+          "projects leading back to the page asked for",
+          (reader) => reader.listProjects({ cursor: "cur_1" }),
+          { T3Projects: () => data({ projects: connection([linearProject()], "cur_1") }) },
           "listProjects",
           UNEXPECTED._tag,
           1,
@@ -860,7 +917,7 @@ describe("LinearProjectReader", () => {
         ["502 almost shaped like GraphQL", () => json({ errors: [{}] }, 502), serverError(502)],
         [
           "503 with a GraphQL error",
-          () => refusal("Oops", "INTERNAL_SERVER_ERROR", 503),
+          () => refusal("Upstream service not found", "INTERNAL_SERVER_ERROR", 503),
           { ...serverError(503), code: "INTERNAL_SERVER_ERROR" },
         ],
         [
@@ -870,6 +927,11 @@ describe("LinearProjectReader", () => {
         ],
         ["no code", () => refusal("Bad"), { ...REFUSED, status: 200 }],
         ["a code that is not text", () => refusal("Bad", 42), { ...REFUSED, status: 200 }],
+        [
+          "a code that is not upper case",
+          () => refusal("Bad", "Shipped"),
+          { ...REFUSED, status: 200 },
+        ],
         ["a code that is prose", () => refusal("Bad", "my issue"), { ...REFUSED, status: 200 }],
         [
           "bad JSON",
@@ -1097,6 +1159,22 @@ describe("LinearProjectWriter", () => {
 
   it.effect("looks a post up by its id when the answer leaves it in doubt", () =>
     Effect.gen(function* () {
+      yield* TestClock.setTime(NOW);
+      const failedLookups: ReadonlyArray<
+        readonly [
+          answer: (kind: (typeof POSTS)[number]) => Response,
+          error: Record<string, unknown>,
+        ]
+      > = [
+        [() => refusal("Upstream service not found", undefined, 503), serverError(503)],
+        [
+          () => json({}, 429, { "retry-after": "120" }),
+          { ...RATE_LIMITED, status: 429, retryAt: NOW + 120_000 },
+        ],
+        [() => refusal("No", "FORBIDDEN"), { ...ACCESS_DENIED, status: 200, code: "FORBIDDEN" }],
+        // Another post on the same target proves nothing about this one.
+        [(kind) => data(kind.found("target", OTHER_POST)), { ...UNEXPECTED, status: 200 }],
+      ];
       const inDoubt = [POST_NOT_FOUND, OUTCOME_UNKNOWN];
       const refused = [undefined, OUTCOME_UNKNOWN];
       const denied = [undefined, undefined];
@@ -1119,16 +1197,19 @@ describe("LinearProjectWriter", () => {
             inDoubt,
           ],
           ["no data", () => data(null), { ...UNEXPECTED, status: 200 }, inDoubt],
-          [
-            "data beside an error",
-            () =>
-              json({
-                data: kind.created(true, "target"),
-                errors: [{ message: "Notify failed", extensions: { code: "INPUT_ERROR" } }],
-              }),
-            { ...UNEXPECTED, status: 200, code: "INPUT_ERROR" },
-            inDoubt,
-          ],
+          ...["INPUT_ERROR", "RATELIMITED", "AUTHENTICATION_ERROR"].map(
+            (code) =>
+              [
+                `data beside ${code}`,
+                () =>
+                  json({
+                    data: kind.created(true, "target"),
+                    errors: [{ message: "Notify failed", extensions: { code } }],
+                  }),
+                { ...UNEXPECTED, status: 200, code },
+                inDoubt,
+              ] as const,
+          ),
           [
             "refused",
             () => refusal("Id already used", "INPUT_ERROR", 400),
@@ -1152,7 +1233,10 @@ describe("LinearProjectWriter", () => {
         return rows.map(([name, answer, first, [missing, unknown]]) => {
           const error = { ...first, operation: kind.operation };
           const { status, code } = first;
-          const wrapped = (wrapper: Record<string, unknown> | undefined) =>
+          const wrapped = (
+            wrapper: Record<string, unknown> | undefined,
+            lookupFailure?: Record<string, unknown>,
+          ) =>
             wrapper === undefined
               ? error
               : {
@@ -1161,19 +1245,20 @@ describe("LinearProjectWriter", () => {
                   ...(status === undefined ? {} : { status }),
                   ...(code === undefined ? {} : { code }),
                   cause: error,
+                  ...(lookupFailure === undefined
+                    ? {}
+                    : { lookupFailure: { ...lookupFailure, operation: kind.operation } }),
                 };
-          const lookupFailed = wrapped(unknown);
           return {
             name: `${kind.operation}: ${name}`,
             kind,
             answer,
             expected: [
               { id: POST, url: kind.url, alreadyPosted: true },
+              { id: POST.toUpperCase(), url: kind.url, alreadyPosted: true },
               { ...ID_IN_USE, operation: kind.operation },
               wrapped(missing),
-              lookupFailed,
-              lookupFailed,
-              lookupFailed,
+              ...failedLookups.map(([, lookupFailure]) => wrapped(unknown, lookupFailure)),
             ],
           };
         });
@@ -1183,11 +1268,14 @@ describe("LinearProjectWriter", () => {
         Effect.gen(function* () {
           const lookups: ReadonlyArray<Answer> = [
             () => data(kind.found("target")),
+            () => data(kind.found("target", POST.toUpperCase())),
             () => data(kind.found("elsewhere")),
             () => refusal("Entity not found: Comment", "INPUT_ERROR", 400),
-            () => html(503),
-            () => json({}, 429),
-            () => refusal("No", "FORBIDDEN"),
+            ...failedLookups.map(
+              ([lookup]) =>
+                () =>
+                  lookup(kind),
+            ),
           ];
           const outcomes = yield* Effect.forEach(lookups, (lookup) =>
             Effect.gen(function* () {
@@ -1293,15 +1381,16 @@ describe("LinearProjectWriter", () => {
       );
       expect(results).toEqual(
         POSTS.flatMap(({ operation, mutation, lookup, url }) => {
-          const expected = {
+          const timedOut = { ...TIMED_OUT, operation };
+          const expected = (lookupFailure: Record<string, unknown>) => ({
             found: { id: POST, url, alreadyPosted: true },
-            unknown: { ...OUTCOME_UNKNOWN, operation, cause: { ...TIMED_OUT, operation } },
+            unknown: { ...OUTCOME_UNKNOWN, operation, cause: timedOut, lookupFailure },
             operations: [
               [mutation, lookup],
               [mutation, lookup],
             ],
-          };
-          return [expected, expected];
+          });
+          return [expected(timedOut), expected({ ...timedOut, status: 200 })];
         }),
       );
     }),
@@ -1328,6 +1417,7 @@ describe("LinearProjectWriter", () => {
         ...OUTCOME_UNKNOWN,
         operation: "postComment",
         cause: { ...UNREACHABLE, operation: "postComment" },
+        lookupFailure: { ...UNREACHABLE, operation: "postComment" },
       });
       reachable = true;
       expect(yield* COMMENT.post(writer)).toEqual({
@@ -1455,11 +1545,11 @@ describe("Linear project services", () => {
 
   it.effect("keep the key, posted text, issue text and Linear's words out of failures", () =>
     Effect.gen(function* () {
-      const key = "lin_api_\nKEYMARKER";
-      const body = "BODYMARKER";
+      const key = "lin_api_KEYMARKER";
+      const body = "Bodymarker";
       const secret = { title: "ISSUEMARKER", description: "ISSUEMARKER" };
       const echo = `LINEARMARKER ${key} ${body} ${secret.title}`;
-      const markers = ["KEYMARKER", "BODYMARKER", "ISSUEMARKER", "LINEARMARKER"];
+      const markers = ["KEYMARKER", "Bodymarker", "ISSUEMARKER", "LINEARMARKER"];
       const echoed =
         (code?: string, status?: number): Answer =>
         () =>
@@ -1472,7 +1562,8 @@ describe("Linear project services", () => {
         ["server error", echoed(undefined, 503)],
         ["refused", echoed("INPUT_ERROR", 400)],
         ["text as the code", echoed(echo)],
-        ["one word as the code", echoed("not a code: BODYMARKER")],
+        ["one word as the code", echoed(body)],
+        ["the key as the code", echoed(key)],
         [
           "network",
           dropped((call) => new TypeError(`"${call.authorization}" is invalid: ${echo}`)),

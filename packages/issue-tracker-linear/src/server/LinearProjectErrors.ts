@@ -110,6 +110,19 @@ export class LinearUnexpectedAnswerError extends Schema.TaggedError<LinearUnexpe
   }
 }
 
+export const LinearRequestError = Schema.Union([
+  LinearNotConnectedError,
+  LinearKeyUnreadableError,
+  LinearKeyRejectedError,
+  LinearAccessDeniedError,
+  LinearNotFoundError,
+  LinearRateLimitedError,
+  LinearUnavailableError,
+  LinearRequestRefusedError,
+  LinearUnexpectedAnswerError,
+]);
+export type LinearRequestError = typeof LinearRequestError.Type;
+
 export class LinearEmptyBodyError extends Schema.TaggedError<LinearEmptyBodyError>()(
   "LinearEmptyBodyError",
   { operation: Schema.String },
@@ -141,10 +154,17 @@ export class LinearPostNotFoundError extends Schema.TaggedError<LinearPostNotFou
 
 export class LinearPostOutcomeUnknownError extends Schema.TaggedError<LinearPostOutcomeUnknownError>()(
   "LinearPostOutcomeUnknownError",
-  { ...answerFields, postId: Schema.String, cause: Schema.Defect() },
+  {
+    ...answerFields,
+    postId: Schema.String,
+    /** Why the post is in doubt; `status` and `code` are from here. */
+    cause: Schema.Defect(),
+    /** Why looking the post up by its id didn't settle it. */
+    lookupFailure: LinearRequestError,
+  },
 ) {
   override get message(): string {
-    return "Linear's answer was lost, so the post may or may not have gone through. Retry with the same id.";
+    return "T3 could not confirm whether the post went through. Retry with the same id.";
   }
 }
 
@@ -156,17 +176,6 @@ export class LinearPostIdInUseError extends Schema.TaggedError<LinearPostIdInUse
     return "This post id is already used somewhere else in Linear. Nothing was confirmed as posted.";
   }
 }
-
-export type LinearRequestError =
-  | LinearNotConnectedError
-  | LinearKeyUnreadableError
-  | LinearKeyRejectedError
-  | LinearAccessDeniedError
-  | LinearNotFoundError
-  | LinearRateLimitedError
-  | LinearUnavailableError
-  | LinearRequestRefusedError
-  | LinearUnexpectedAnswerError;
 
 export type LinearReadError = LinearRequestError;
 

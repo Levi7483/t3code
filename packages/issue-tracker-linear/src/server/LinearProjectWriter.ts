@@ -102,7 +102,11 @@ const make = Effect.gen(function* () {
     }
 
     // Refusals are looked up too: that may be how Linear answers an id it already has.
-    const found = yield* Effect.result(send("read", input.lookUp));
+    const found = yield* Effect.result(
+      send("read", input.lookUp, ({ id }) =>
+        id.toLowerCase() === postId.toLowerCase() ? undefined : "unexpected",
+      ),
+    );
     if (Result.isSuccess(found)) return yield* onTarget(found.success, true);
 
     if (first._tag === "LinearAccessDeniedError" || first._tag === "LinearNotFoundError") {
@@ -110,7 +114,10 @@ const make = Effect.gen(function* () {
     }
     const lost = { operation, postId, status: first.status, code: first.code, cause: first };
     if (found.failure._tag !== "LinearNotFoundError") {
-      return yield* new LinearProjectErrors.LinearPostOutcomeUnknownError(lost);
+      return yield* new LinearProjectErrors.LinearPostOutcomeUnknownError({
+        ...lost,
+        lookupFailure: found.failure,
+      });
     }
     return yield* first._tag === "LinearRequestRefusedError"
       ? first
