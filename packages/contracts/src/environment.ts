@@ -252,6 +252,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   scheduledTaskGateScripts: Schema.optionalKey(Schema.Boolean),
   /** Server runs initiatives: a coordinator chat with workers, shared instructions and memory. */
   initiatives: Schema.optionalKey(Schema.Boolean),
+  /** Server keeps each initiative's tasks; older servers answer their calls with a defect. */
+  initiativeTasks: Schema.optionalKey(Schema.Boolean),
   /** Server can transcribe 16 kHz mono PCM audio on the environment machine. */
   voiceTranscription: Schema.optionalKey(Schema.Boolean),
   cloudVoiceTranscription: Schema.optionalKey(Schema.Boolean),

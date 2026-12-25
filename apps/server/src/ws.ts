@@ -181,6 +181,7 @@ import * as ServerConfig from "./config.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
 import * as InitiativeService from "./initiatives/InitiativeService.ts";
+import * as InitiativeTaskService from "./initiatives/InitiativeTaskService.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ThreadManagementService from "./orchestration-v2/ThreadManagementService.ts";
@@ -3492,6 +3493,7 @@ const layerWsRpc = (
         const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
         const homeWidgets = yield* HomeWidgets.HomeWidgetService;
         const initiatives = yield* InitiativeService.InitiativeService;
+        const initiativeTasks = yield* InitiativeTaskService.InitiativeTaskService;
         const workflows = yield* Workflows.Workflows;
         const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
         // The service's messages are built from its own attributes, so they are safe to send.
@@ -4118,6 +4120,20 @@ const layerWsRpc = (
             Effect.annotateCurrentSpan({ "initiative.id": input.id }).pipe(
               Effect.andThen(initiatives.delete(input.id)),
             ),
+          [WS_METHODS.initiativeTasksSubscribe]: (input) =>
+            initiativeTasks.subscribeList(input.initiativeId),
+          [WS_METHODS.initiativeTasksSubscribeDetails]: (input) =>
+            initiativeTasks.subscribeDetails(input),
+          [WS_METHODS.initiativeTasksCreate]: (input) =>
+            Effect.annotateCurrentSpan({
+              "initiative.id": input.initiativeId,
+              "initiative_task.id": input.id,
+            }).pipe(Effect.andThen(initiativeTasks.create(input))),
+          [WS_METHODS.initiativeTasksUpdate]: (input) =>
+            Effect.annotateCurrentSpan({
+              "initiative.id": input.initiativeId,
+              "initiative_task.id": input.id,
+            }).pipe(Effect.andThen(initiativeTasks.update(input))),
           [WS_METHODS.scheduledTasksDelete]: (input) =>
             Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
               Effect.andThen(scheduledTasks.delete(input)),

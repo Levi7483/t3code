@@ -96,6 +96,8 @@ import * as ThemeHandlers from "./toolkits/theme/handlers.ts";
 import { HomeWidgetToolkit } from "./toolkits/homeWidgets/tools.ts";
 import * as HomeWidgetHandlers from "./toolkits/homeWidgets/handlers.ts";
 import { InitiativeToolkit } from "./toolkits/initiative/tools.ts";
+import * as InitiativeTaskHandlers from "./toolkits/initiativeTasks/handlers.ts";
+import { InitiativeTaskToolkit } from "./toolkits/initiativeTasks/tools.ts";
 import * as InitiativeHandlers from "./toolkits/initiative/handlers.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import * as ProjectHandlers from "./toolkits/project/handlers.ts";
@@ -486,12 +488,12 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       limited.thread === undefined ? undefined : yield* lookupForge(limited.thread.threadId);
     const initiative =
       limited.thread === undefined || Option.isNone(initiatives)
-        ? false
+        ? undefined
         : yield* initiatives.value.membershipOf(limited.thread.threadId).pipe(
-            Effect.map((membership) => membership !== null),
+            Effect.map((membership) => membership?.role),
             Effect.catch((cause) =>
               Effect.logWarning("Could not read the calling thread's initiative", { cause }).pipe(
-                Effect.as(false),
+                Effect.as(undefined),
               ),
             ),
           );
@@ -1706,6 +1708,11 @@ const layerInitiativeToolkit = servedToolkitRegistration(
   InitiativeHandlers.layer,
 );
 
+const layerInitiativeTaskToolkit = servedToolkitRegistration(
+  InitiativeTaskToolkit,
+  InitiativeTaskHandlers.layer,
+);
+
 export const layerProjectRegistration = servedToolkitRegistration(
   ProjectToolkit,
   ProjectHandlers.layer,
@@ -1794,6 +1801,7 @@ export const layerTools = Layer.mergeAll(
   layerThemeToolkit,
   layerHomeWidgetToolkit,
   layerInitiativeToolkit,
+  layerInitiativeTaskToolkit,
   layerPreviewControlsRegistration,
   layerWorktreeToolkitRegistration,
   layerPullRequestsToolkit,
