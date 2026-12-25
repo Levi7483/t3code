@@ -16812,6 +16812,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
 
     const emitEvent = emit(events, command);
+    // This request replaces the run's earlier one, whose Stop already ended what the run waited on.
+    // A checkpoint can have marked that run interrupted since.
+    const earlierRequest =
+      run.status === "completed" || run.status === "interrupted"
+        ? (yield* loadProjectionForCommand(command, ["turnItems"], {
+            turnItemTypes: ["run_interrupt_request"],
+            turnItemRunIds: [run.id],
+          })).turnItems.find(
+            (item) => item.type === "run_interrupt_request" && item.status !== "cancelled",
+          )
+        : undefined;
+    const afterTurn =
+      earlierRequest?.type === "run_interrupt_request"
+        ? earlierRequest.afterTurn
+        : run.status === "completed"
+          ? stoppedAfterTurn(backgroundWork)
+          : undefined;
     const interruptRequestItem: OrchestrationV2TurnItem = {
       id: idAllocator.derive.runSignalTurnItem({
         runId: run.id,
@@ -16833,7 +16850,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       type: "run_interrupt_request",
       message: command.reason ?? RUN_STOPPED_BY_USER_REASON,
       ...(command.stoppedBy === undefined ? {} : { stoppedBy: command.stoppedBy }),
-      ...(run.status === "completed" ? { afterTurn: stoppedAfterTurn(backgroundWork) } : {}),
+      ...(afterTurn === undefined ? {} : { afterTurn }),
     };
 
     const otherProviderInterrupts: Array<PendingOrchestrationEffectV2> = [];
