@@ -1769,6 +1769,8 @@ it.effect.each<{
   readonly namesWorker?: true;
   /** The worker still runs, as the pause before could not stop it. */
   readonly halfPaused?: true;
+  /** The pause before stopped the worker, but its busy coordinator has not heard of it yet. */
+  readonly stopUnheard?: true;
   /** T3 Code can explain the failure, so there is no cause to report. */
   readonly explained?: true;
   readonly afterRetry: "active" | "paused" | "archived";
@@ -1864,6 +1866,17 @@ it.effect.each<{
     status: "paused",
     running: [false, true],
     namesWorker: true,
+    afterRetry: "paused",
+  },
+  {
+    step: "saving the pause before the coordinator has heard that its worker stopped",
+    action: "pause",
+    from: "paused",
+    stopUnheard: true,
+    fails: savingPauseFails,
+    message: PAUSED_BUT_MAY_RUN,
+    status: "paused",
+    running: [false, false],
     afterRetry: "paused",
   },
   {
@@ -2014,6 +2027,7 @@ it.effect.each<{
     running,
     namesWorker,
     halfPaused,
+    stopUnheard,
     explained,
     afterRetry,
   }) =>
@@ -2033,6 +2047,7 @@ it.effect.each<{
             store: yield* InitiativeStore.InitiativeStore,
           };
           if (halfPaused) stoppingFails(faults);
+          if (stopUnheard) yield* install.holdStopOf(id);
           if (from !== "active") {
             const earlier = t3.initiatives.changeStatus({
               id,
@@ -2040,6 +2055,7 @@ it.effect.each<{
             });
             yield* halfPaused ? Effect.asVoid(Effect.flip(earlier)) : Effect.asVoid(earlier);
           }
+          if (stopUnheard) yield* t3.runEnds(worker, "interrupted");
 
           fails(faults);
           const error = yield* t3.initiatives.changeStatus({ id, action }).pipe(Effect.flip);
@@ -2050,6 +2066,7 @@ it.effect.each<{
               { id: worker.turn.threadId, title: "Fix time zones", hasQueuedMessage: false },
             ]);
           }
+          if (stopUnheard) expect(error.workers ?? []).toEqual([]);
           expect((yield* t3.list).map((initiative) => initiative.status)).toEqual([status]);
           const stillRunning = yield* Effect.forEach([coordinator, worker], ({ turn }) =>
             t3.runningIn(turn.threadId),
@@ -2183,11 +2200,6 @@ it.effect.each([
             const worker = yield* t3.delegate(coordinator, "Fix time zones");
             stopped.push(worker);
             yield* install.holdStopOf(id);
-            expected.push({
-              id: worker.turn.threadId,
-              title: "Fix time zones",
-              hasQueuedMessage: false,
-            });
           } else if (blockers !== "a queued message") {
             const worker = yield* t3.delegate(coordinator, "Fix time zones");
             const helper = yield* t3.delegate(worker, "List the time zones");
@@ -2217,10 +2229,10 @@ it.effect.each([
           if (from === "paused") yield* t3.initiatives.changeStatus({ id, action: "pause" });
 
           const error = yield* t3.archiveUntilRefused(install, id, stopped);
-          const stillRunning = "Some workers are still running. Stop them, then archive again.";
           const clear = {
-            "running workers": stillRunning,
-            "a stopped worker its coordinator has not heard of": stillRunning,
+            "running workers": "Some workers are still running. Stop them, then archive again.",
+            "a stopped worker its coordinator has not heard of":
+              "Its work is still stopping. Try again in a moment.",
             "a queued message":
               "Some workers have a queued message. Remove it, then archive again.",
             "running workers and a queued message":

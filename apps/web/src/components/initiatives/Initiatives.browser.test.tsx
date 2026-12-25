@@ -542,7 +542,8 @@ it("creating again after an unexpected failure or a lost connection asks for the
   expect(report).toContain("Action: create");
   expect(report).toContain(`Initiative: ${id}`);
   expect(report).toContain("InitiativeError: Could not create the initiative. Try again.");
-  expect(report).toContain("Caused by: Error: disk I/O error from /db");
+  expect(report).toContain("Caused by: Error");
+  expect(report.join("\n")).not.toMatch(/disk I\/O error|tail1234/);
 
   await create.click();
   await expect
