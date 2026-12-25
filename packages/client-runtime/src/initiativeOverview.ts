@@ -5,6 +5,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import type { PullRequestState } from "@t3tools/contracts/pullRequest";
 import type { ThreadLinkedPullRequest } from "@t3tools/contracts/threadPullRequest";
+import * as DateTime from "effect/DateTime";
 
 import { type PendingSubagentRequest, presentThreadShell } from "./state/models.ts";
 import { resolveThreadActivityTimestamp } from "./state/threadSort.ts";
@@ -120,7 +121,15 @@ export function initiativeWorkerPlacement(
   };
 }
 
-/** The groups that have workers, in reading order, each with the newest activity first. */
+const askedAtMs = ({ shell, activityAt }: InitiativeWorkerRow) =>
+  shell.pendingRuntimeRequest === null
+    ? Date.parse(activityAt)
+    : DateTime.toEpochMillis(shell.pendingRuntimeRequest.createdAt);
+
+/**
+ * The groups that have workers, in reading order, each with the newest activity first. Workers
+ * waiting on you queue oldest request first, so a new one never moves the one being answered.
+ */
 export function groupInitiativeWorkers(
   shells: ReadonlyArray<OrchestrationV2ThreadShell>,
   pendingSubagentRequests: ReadonlyMap<ThreadId, PendingSubagentRequest> = new Map(),
@@ -143,6 +152,7 @@ export function groupInitiativeWorkers(
   placed.sort((left, right) => Date.parse(right.activityAt) - Date.parse(left.activityAt));
   return DISPLAY_ORDER.flatMap((group) => {
     const workers = placed.filter((worker) => worker.group === group);
+    if (group === "waiting") workers.sort((left, right) => askedAtMs(left) - askedAtMs(right));
     return workers.length === 0 ? [] : [{ group, workers }];
   });
 }

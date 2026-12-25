@@ -556,11 +556,12 @@ function askingWorker(
   id: string,
   title: string,
   questions: ReadonlyArray<Question> = [],
+  askedAtMinutes = 0,
 ): FakeThread {
   const kind = questions.length > 0 ? "user_input" : "command";
   const requestId = RuntimeRequestId.make(`request-${id}`);
   const nodeId = NodeId.make(`node-${id}`);
-  const createdAt = DateTime.makeUnsafe(AT);
+  const createdAt = DateTime.add(DateTime.makeUnsafe(AT), { minutes: askedAtMinutes });
   const base = worker(id, title, {
     status: "waiting",
     pendingRuntimeRequest: { id: requestId, kind, createdAt },
@@ -630,7 +631,7 @@ it("answers a worker's questions in the panel, then opens the next request", asy
       ],
     },
   ]);
-  const release = askingWorker("release", "Publish the package");
+  const release = askingWorker("release", "Publish the package", [], 5);
   let offline = true;
   using _environment = installInitiatives(
     [coordinator, dates, release],
@@ -640,15 +641,12 @@ it("answers a worker's questions in the panel, then opens the next request", asy
   using _server = serveInitiatives([cleanup]);
   const { app, panel, show } = await openOverview();
   await using _app = app;
-  const answerDates = panel.getByRole("button", { name: `Answer: ${dates.title}` });
-  if (answerDates.query()) await answerDates.click();
 
   await expect.element(panel.getByText("Follows the computer")).toBeVisible();
   const typed = panel.getByRole("textbox", { name: "Your answer" });
   await userEvent.fill(typed, "UTC");
   await show("Memory");
   await show("Threads");
-  if (answerDates.query()) await answerDates.click();
   await expect.element(typed).toHaveValue("UTC");
   await typed.click();
   await userEvent.keyboard("{Enter}");
@@ -693,6 +691,26 @@ it("answers a worker's questions in the panel, then opens the next request", asy
     expect(responses()[2]).toMatchObject({ threadId: release.id, decision: "accept" }),
   );
   expect(app.router.state.location.pathname).toBe(threadPath(cleanup.id));
+});
+
+it("a new request neither replaces, moves nor takes focus from the question being answered", async () => {
+  const dates = askingWorker("dates", "Fix due-date time zones", [zoneQuestion]);
+  using _environment = installInitiatives([coordinator, dates]);
+  using _server = serveInitiatives([cleanup]);
+  const { app, panel } = await openOverview();
+  await using _app = app;
+  const typed = panel.getByRole("textbox", { name: "Your answer" });
+  await userEvent.fill(typed, "UT");
+  const release = askingWorker("release", "Publish the package", [], 5);
+  addThread(release);
+  await expect
+    .element(panel)
+    .toMatchTextContent(
+      /Waiting on you\s*\(?2\)?.*Fix due-date time zones.*Which time zone.*Publish the package/s,
+    );
+  await userEvent.keyboard("C");
+  await expect.element(typed).toHaveValue("UTC");
+  await expect.element(typed).toHaveFocus();
 });
 
 it("says when a question open in the panel was answered elsewhere", async () => {

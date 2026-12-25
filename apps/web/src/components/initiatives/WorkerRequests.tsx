@@ -3,8 +3,9 @@ import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environ
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { PendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import * as DateTime from "effect/DateTime";
 import { T, useGT, Var } from "gt-react";
 import { type KeyboardEvent, useRef, useState } from "react";
 
@@ -38,6 +39,11 @@ interface RequestContext {
 const asksHere = (thread: EnvironmentThreadShell) =>
   thread.hasPendingApprovals || thread.hasPendingUserInput;
 
+const askedAtMs = ({ source }: EnvironmentThreadShell) =>
+  source.pendingRuntimeRequest === null
+    ? 0
+    : DateTime.toEpochMillis(source.pendingRuntimeRequest.createdAt);
+
 /** What a worker, or a thread below it, waits on you for. Only those threads are loaded. */
 export function WorkerRequests({
   worker,
@@ -50,7 +56,10 @@ export function WorkerRequests({
 }) {
   const gt = useGT();
   const below = useChildThreadInputs(scopeThreadRef(worker.environmentId, worker.id));
-  const asking = asksHere(worker) ? [worker, ...below] : below;
+  // Longest waiting first, so a new request never moves the one being answered.
+  const asking = (asksHere(worker) ? [worker, ...below] : [...below]).sort(
+    (left, right) => askedAtMs(left) - askedAtMs(right),
+  );
   return (
     <div
       role="group"
@@ -69,6 +78,7 @@ export function WorkerRequests({
           key={`${thread.environmentId}:${thread.id}`}
           thread={thread}
           isWorker={thread === worker}
+          advanced={takeFocus}
           {...context}
         />
       ))}
@@ -79,8 +89,15 @@ export function WorkerRequests({
 function ThreadRequests({
   thread,
   isWorker,
+  advanced,
   ...context
-}: RequestContext & { readonly thread: EnvironmentThreadShell; readonly isWorker: boolean }) {
+}: RequestContext & {
+  readonly thread: EnvironmentThreadShell;
+  readonly isWorker: boolean;
+  /** Opened because the previous request was answered here. */
+  readonly advanced: boolean;
+}) {
+  const [answeredId, setAnsweredId] = useState<RuntimeRequestId | null>(null);
   const threadRef = scopeThreadRef(thread.environmentId, thread.id);
   const requests = useAtomValue(environmentThreadDetails.pendingRequestsAtom(threadRef));
   const error = useThreadError(threadRef);
@@ -113,6 +130,7 @@ function ThreadRequests({
       </p>
     );
   }
+  const questionId = requests.userInputs[0]?.requestId;
   return (
     <>
       {isWorker || requests.userInputs.length === 0 ? null : (
@@ -131,7 +149,17 @@ function ThreadRequests({
         />
       ))}
       {requests.userInputs.length === 0 ? null : (
-        <WorkerQuestion thread={thread} requests={requests} {...context} />
+        <WorkerQuestion
+          key={questionId}
+          thread={thread}
+          requests={requests}
+          advanced={advanced || (answeredId !== null && answeredId !== questionId)}
+          {...context}
+          onAnswering={(answering) => {
+            setAnsweredId(answering ? (questionId ?? null) : null);
+            context.onAnswering(answering);
+          }}
+        />
       )}
     </>
   );
@@ -141,12 +169,14 @@ function ThreadRequests({
 function WorkerQuestion({
   thread,
   requests,
+  advanced,
   coordinatorRef,
   onOpenThread,
   onAnswering,
 }: RequestContext & {
   readonly thread: EnvironmentThreadShell;
   readonly requests: PendingThreadRequests;
+  readonly advanced: boolean;
 }) {
   const gt = useGT();
   const { environmentId, id: threadId } = thread;
@@ -209,6 +239,15 @@ function WorkerQuestion({
   };
   return (
     <form
+      tabIndex={-1}
+      className="outline-none"
+      ref={(node) => {
+        if (!advanced || node === null) return;
+        const { activeElement, body } = node.ownerDocument;
+        // Not on an option: a repeated Enter would answer a question nobody has read.
+        if (activeElement === null || activeElement === body) node.focus({ preventScroll: true });
+        node.closest("[data-worker-row]")?.scrollIntoView({ block: "nearest" });
+      }}
       onSubmit={(event) => {
         event.preventDefault();
         advance();
@@ -220,7 +259,7 @@ function WorkerQuestion({
           cwd={thread.worktreePath ?? project?.workspaceRoot}
           threadRef={threadRef}
           disabled={!canOperate}
-          shortcuts={false}
+          inSidePanel
           respondingRequestIds={activePendingIsResponding ? [activePendingUserInput.requestId] : []}
           answers={activePendingDraftAnswers}
           questionIndex={activePendingQuestionIndex}

@@ -59,9 +59,13 @@ const pullRequest = (
   stack: null,
 });
 
-const asks = (kind: "command" | "user_input") => ({
+const asks = (kind: "command" | "user_input", minutes = 0) => ({
   status: "waiting" as const,
-  pendingRuntimeRequest: { id: RuntimeRequestId.make("request"), kind, createdAt: v2Now },
+  pendingRuntimeRequest: {
+    id: RuntimeRequestId.make("request"),
+    kind,
+    createdAt: DateTime.add(v2Now, { minutes }),
+  },
 });
 
 const settled = { settledOverride: "settled", settledAt: v2Now } as const;
@@ -173,7 +177,7 @@ describe("groupInitiativeWorkers", () => {
     return { updatedAt, latestRunCompletedAt: updatedAt, latestUserMessageAt: updatedAt };
   };
 
-  it("shows each worker once, groups in reading order and newest first, without empty groups", () => {
+  it("shows each worker once, groups in reading order and newest first, the longest waiting first, without empty groups", () => {
     const groups = (shells: ReadonlyArray<OrchestrationV2ThreadShell>) =>
       groupInitiativeWorkers(shells).map(({ group, workers }) => [
         group,
@@ -186,10 +190,17 @@ describe("groupInitiativeWorkers", () => {
         worker("working", { ...at(7), status: "running" }),
         worker("ready-older", { ...at(1), pullRequests: [pullRequest(12, "open")] }),
         worker("ready-newer", { ...at(2), pullRequests: [pullRequest(13, "open")] }),
-        worker("waiting", { ...at(0), ...asks("command") }),
+        worker("waiting-newer", { ...at(0), ...asks("command", 5) }),
+        worker("waiting-older", { ...at(3), ...asks("command", 4) }),
       ]),
     ).toEqual([
-      ["waiting", [["waiting", "approval"]]],
+      [
+        "waiting",
+        [
+          ["waiting-older", "approval"],
+          ["waiting-newer", "approval"],
+        ],
+      ],
       [
         "ready",
         [

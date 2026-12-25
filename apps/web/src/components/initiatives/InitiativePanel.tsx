@@ -443,8 +443,14 @@ function WorkerRow({
     );
   };
   return (
-    <div className={cn("rounded-md", isOpen ? "bg-sidebar-row-active" : undefined)}>
-      <div className="flex min-w-0 items-center gap-1 rounded-md pr-2 hover:bg-accent/50">
+    <div data-worker-row className={cn("rounded-md", isOpen ? "bg-sidebar-row-active" : undefined)}>
+      <div
+        className={cn(
+          "flex min-w-0 items-center gap-1 rounded-md pr-2 hover:bg-accent/50",
+          // The worker's name stays in view while its question scrolls.
+          isOpen ? "sticky -top-3 z-10 bg-popover hover:bg-popover" : undefined,
+        )}
+      >
         <button
           type="button"
           className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 rounded-md px-2 py-1.5 text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"

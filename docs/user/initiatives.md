@@ -18,7 +18,7 @@ In the mobile app, the coordinator and its workers open as ordinary threads. Cre
 
 The **Overview** panel beside the coordinator chat groups the workers by what they need: waiting on you, ready for review, working, done or resolved. Select a worker to open its thread.
 
-When a worker asks a question or needs an approval, answer it right in the panel. The next request then opens by itself, and the worker moves down the list as it works and finishes. To attach a file to an answer, open the worker's thread; anything you typed in the panel is there too.
+When a worker asks a question or needs an approval, answer it right in the panel. Once your answer is accepted, the request that has waited longest opens by itself. Requests that arrive while you answer wait their turn below. Drag the panel's left edge to make room for long questions. To attach a file to an answer, open the worker's thread; anything you typed in the panel is there too.
 
 In the sidebar, the target icon marks coordinator chats, so you can tell them from ordinary threads.
 
