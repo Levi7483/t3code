@@ -27,6 +27,7 @@ import type { PullRequestState } from "@t3tools/contracts/pullRequest";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as HttpBody from "effect/http/HttpBody";
@@ -35,7 +36,9 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -76,6 +79,15 @@ const server = (
     ),
     Layer.fresh,
   );
+/** The database as a file, which more than one server can open. */
+const fileDatabase = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const folder = yield* fs.makeTempDirectoryScoped({ prefix: "t3-initiative-tasks-" });
+  return SqlitePersistence.layerFromPath(path.join(folder, "state.sqlite")).pipe(
+    Layer.provide(NodeServices.layer),
+  );
+});
 const layerTest = Layer.unwrap(Effect.sync(() => Layer.merge(server(), NodeHttpServer.layerTest)));
 
 const shownPullRequest = (number: number, state: PullRequestState | null) => ({
@@ -526,6 +538,9 @@ it.effect("every task of a worker follows that worker's own thread, also once it
       ],
       ["thread.pull-request-synced", landed, { pullRequests: [merged] }],
       ["thread.settled", settled, { resolved: true, pullRequests: [merged] }],
+      // Pinning a resolved thread reopens it.
+      ["thread.pinned", { ...reopened, pinnedAt: now }, { pullRequests: [merged] }],
+      ["thread.settled", settled, { resolved: true, pullRequests: [merged] }],
       ["thread.unsettled", reopened, { pullRequests: [merged] }],
       ["thread.archived", { archivedAt: now }, { gone: "archived", pullRequests: [merged] }],
       ["thread.unarchived", { archivedAt: null }, { pullRequests: [merged] }],
@@ -630,6 +645,7 @@ it.effect("one issue is on one task per initiative, however its address ends", (
     const duplicates = [
       issue,
       renamed,
+      linear("ENG-123", "acme/issue/ENG-123/eng-123"),
       linear("ENG-123", "acme/issue/ENG-123?view=board#comment"),
       // The issue moved to another workspace address, but it is the same one.
       linear("ENG-123", "acme-inc/issue/ENG-123", "uuid-1"),
@@ -649,8 +665,13 @@ it.effect("one issue is on one task per initiative, however its address ends", (
     );
     expect((yield* cleanup.list).map((task) => task.issue)).toEqual([issue, null]);
 
-    expect((yield* cleanup.update("dates", { issue: renamed })).issue).toEqual(renamed);
+    // Naming the same issue again without its permanent id does not lose the id.
+    expect((yield* cleanup.update("dates", { issue: renamed })).issue).toEqual({
+      ...renamed,
+      externalId: "uuid-1",
+    });
     for (const different of [
+      linear("ENG-7", "acme/issue/ENG-7/add-json", "uuid-7"),
       linear("ENG-123", "globex/issue/ENG-123/fix-dates"),
       linear("ENG-1234", "acme/issue/ENG-1234/fix-dates"),
       { ...renamed, tracker: IssueTrackerKind.make("jira") },
@@ -658,19 +679,77 @@ it.effect("one issue is on one task per initiative, however its address ends", (
       expect((yield* cleanup.update("export", { issue: different })).issue).toEqual(different);
     }
     expect((yield* release.create("dates", { issue: renamed })).issue).toEqual(renamed);
+    // The owner is named like the key: only what follows a Linear key is a title.
+    for (const repository of ["repo-a", "repo-b"]) {
+      const url = `https://github.com/123/${repository}/issues/123`;
+      const onGitHub = { tracker: IssueTrackerKind.make("github"), key: "123", url };
+      expect((yield* release.create(repository, { issue: onGitHub })).issue).toEqual(onGitHub);
+    }
     yield* cleanup.update("dates", { issue: null });
     expect((yield* cleanup.update("export", { issue: renamed })).issue).toEqual(renamed);
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("of several agents adding one issue at once, only the first gets it", () =>
+  Effect.gen(function* () {
+    yield* Effect.gen(function* () {
+      const { createInitiative } = yield* useTasks;
+      const cleanup = yield* createInitiative("cleanup");
+      const issue = linear("ENG-123", "acme/issue/ENG-123");
+      const results = yield* Effect.forEach(
+        ["a", "b", "c", "d", "e", "f"],
+        (id) => Effect.result(cleanup.create(id, { issue })),
+        { concurrency: "unbounded" },
+      );
+      const saved = yield* cleanup.list;
+      expect(saved).toHaveLength(1);
+      const refused = results.flatMap((result) =>
+        Result.isFailure(result) ? [result.failure.message] : [],
+      );
+      expect(refused).toEqual(
+        Array(5).fill(`ENG-123 is already on the task "${saved[0]!.title}".`),
+      );
+    }).pipe(Effect.provide(server({ databaseLayer: yield* fileDatabase })));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("a change is sent to the others although its sender left as it was saved", () => {
+  let leaveOnceSaved = false;
+  // Interrupts the sender between the commit and whatever follows it.
+  const databaseLayer = Layer.effect(
+    SqlClient.SqlClient,
+    Effect.map(SqlClient.SqlClient, (sql) => {
+      const withTransaction: typeof sql.withTransaction = (change) =>
+        Effect.tap(sql.withTransaction(change), () =>
+          Effect.withFiber((fiber) => {
+            if (leaveOnceSaved) fiber.interruptUnsafe();
+            leaveOnceSaved = false;
+            return Effect.void;
+          }),
+        );
+      return new Proxy(sql, {
+        get: (target, property) =>
+          property === "withTransaction" ? withTransaction : Reflect.get(target, property),
+      });
+    }),
+  ).pipe(Layer.provide(SqlitePersistence.layerMemory), Layer.provide(NodeServices.layer));
+  return Effect.gen(function* () {
+    const { tasks, createInitiative } = yield* useTasks;
+    const cleanup = yield* createInitiative("cleanup");
+    const other = yield* follow(tasks.subscribeList(cleanup.initiativeId));
+    expect(yield* other.next).toEqual({ tasks: [] });
+    leaveOnceSaved = true;
+    const sender = yield* Effect.forkScoped(cleanup.create("dates"));
+    expect(Exit.hasInterrupts(yield* Fiber.await(sender))).toBe(true);
+    const saved = yield* cleanup.list;
+    expect(saved.map(({ id }) => id)).toEqual(["dates"]);
+    expect(yield* other.next).toEqual({ tasks: saved });
+  }).pipe(Effect.scoped, Effect.provide(server({ databaseLayer })));
+});
+
 it.effect("a restarted server has every task as it was", () =>
   Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const folder = yield* fs.makeTempDirectoryScoped({ prefix: "t3-initiative-tasks-" });
-    const databaseLayer = SqlitePersistence.layerFromPath(path.join(folder, "state.sqlite")).pipe(
-      Layer.provide(NodeServices.layer),
-    );
+    const databaseLayer = yield* fileDatabase;
     const initiativeId = ThreadId.make("cleanup");
     const read = Effect.gen(function* () {
       const tasks = yield* InitiativeTaskService.InitiativeTaskService;
@@ -754,6 +833,9 @@ it.effect(
       const notFound = refused("Task not found.");
       expect(yield* lead.call("read", { id: foreign.id })).toEqual(notFound);
       expect(yield* lead.call("update", { ...change, id: foreign.id })).toEqual(notFound);
+      expect(yield* update({ ...change, after: foreign.id })).toEqual(
+        refused("The task to place this one after was not found."),
+      );
       yield* store.setArchiving(cleanup.initiativeId, true);
       expect(yield* update(change)).toEqual(refused(MESSAGES.archived));
       yield* store.setArchiving(cleanup.initiativeId, false);

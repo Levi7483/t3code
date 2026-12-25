@@ -718,6 +718,23 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
       const survivor = yield* store.details(kept.id);
       assert.equal(survivor.instructions, "Rules of kept");
       assert.equal(survivor.memory.trimEnd(), "Notes of kept");
+
+      yield* orchestrator.dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make("initiative-worker-delete"),
+        threadId: kept.workerId,
+      });
+      yield* worker.drain();
+      const afterWorker = yield* saved;
+      assert.deepEqual(afterWorker.workers, []);
+      assert.deepEqual(afterWorker.initiativeTasks, ["Task of kept"]);
+      const [task] = (yield* initiativeTasks.list(kept.id)).tasks;
+      assert.deepEqual(task?.worker, {
+        threadId: kept.workerId,
+        gone: "deleted",
+        resolved: false,
+        pullRequests: [],
+      });
     }),
   );
 

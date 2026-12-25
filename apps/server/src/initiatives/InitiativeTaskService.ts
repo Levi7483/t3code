@@ -47,6 +47,8 @@ const THREAD_CHANGES = [
   "thread.pull-request-link-updated",
   "thread.settled",
   "thread.unsettled",
+  // Pinning a resolved thread reopens it.
+  "thread.pinned",
   "thread.archived",
   "thread.unarchived",
   "thread.deleted",
@@ -135,12 +137,13 @@ const checkDescription = Effect.fnUntraced(function* (description: string) {
   return description;
 });
 
-/** The issue's address up to its key: Linear ends its addresses with the title, which can change. */
-const issueAddress = ({ key, url }: InitiativeTaskIssue) => {
+/** Without the title that Linear puts after `/<workspace>/issue/<KEY>`, which can change. */
+const issueAddress = ({ tracker, url }: InitiativeTaskIssue) => {
   const { host, pathname } = new URL(url);
-  const segments = `${host}${pathname.replace(/\/+$/, "")}`.toLowerCase().split("/");
-  const keyAt = segments.lastIndexOf(key.toLowerCase());
-  return (keyAt === -1 ? segments : segments.slice(0, keyAt + 1)).join("/");
+  const address = `${host}${pathname.replace(/\/+$/, "")}`.toLowerCase();
+  return tracker === "linear"
+    ? address.replace(/^([^/]+\/[^/]+\/issue\/[^/]+)\/.*$/, "$1")
+    : address;
 };
 
 const isSameIssue = (left: InitiativeTaskIssue, right: InitiativeTaskIssue) =>
@@ -307,11 +310,19 @@ const make = Effect.gen(function* () {
   const checkIssue = Effect.fnUntraced(function* (
     initiativeId: ThreadId,
     id: InitiativeTaskId,
-    issue: InitiativeTaskIssue,
+    input: InitiativeTaskIssue,
+    current: InitiativeTaskIssue | null,
   ) {
-    if (!isWebUrl(issue.url)) {
+    if (!isWebUrl(input.url)) {
       return yield* refuse("invalid", "Enter the issue's full web address.");
     }
+    // Naming the same issue again without its permanent id keeps the known id.
+    const issue =
+      current?.externalId !== undefined &&
+      input.externalId === undefined &&
+      isSameIssue(current, input)
+        ? { ...input, externalId: current.externalId }
+        : input;
     const others = yield* sql<{ readonly title: string; readonly issue: string }>`
       SELECT title, issue_json AS "issue" FROM initiative_tasks
       WHERE coordinator_thread_id = ${initiativeId} AND task_id <> ${id}
@@ -400,7 +411,7 @@ const make = Effect.gen(function* () {
         const worker =
           input.worker === undefined ? null : yield* checkWorker(initiativeId, input.worker);
         const issue =
-          input.issue === undefined ? null : yield* checkIssue(initiativeId, id, input.issue);
+          input.issue === undefined ? null : yield* checkIssue(initiativeId, id, input.issue, null);
         const position =
           input.after === undefined
             ? saved!.last + 1
@@ -442,7 +453,8 @@ const make = Effect.gen(function* () {
             worker === null ? null : yield* checkWorker(initiativeId, worker);
         }
         if (issue !== undefined) {
-          values.issue_json = issue === null ? null : yield* checkIssue(initiativeId, id, issue);
+          values.issue_json =
+            issue === null ? null : yield* checkIssue(initiativeId, id, issue, task.issue);
         }
         if (resolution !== undefined && resolution !== (task.resolution?.outcome ?? null)) {
           values.resolution = resolution;
