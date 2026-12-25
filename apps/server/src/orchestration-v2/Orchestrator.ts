@@ -5696,7 +5696,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
-        cause: `Thread ${command.threadId} has running delegated tasks. Wait for them or cancel them before archiving.`,
+        cause: (yield* coordinatesInitiative(command.threadId))
+          ? "This chat runs an initiative with active workers. Archive it from the initiative's Overview, which stops them first."
+          : `Thread ${command.threadId} has running delegated tasks. Wait for them or cancel them before archiving.`,
       });
     }
     if (command.type === "thread.unarchive" && thread.archivedAt === null) {

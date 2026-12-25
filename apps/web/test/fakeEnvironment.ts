@@ -43,6 +43,7 @@ import type {
   RouteCheck,
 } from "@t3tools/client-runtime/connection";
 import type { WsRpcProtocolClient } from "@t3tools/client-runtime/rpc";
+import type { AtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { APP_VERSION } from "~/branding";
 import * as DateTime from "effect/DateTime";
@@ -54,6 +55,9 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as RpcSchema from "effect/rpc/RpcSchema";
+
+// Not from the package's index, which loads the driver this file stands in for.
+import { ConnectionTransientError } from "../../../packages/client-runtime/src/connection/model.ts";
 
 export const ENVIRONMENT_ID = EnvironmentId.make("environment-render");
 export const PROJECT_ID = ProjectId.make("project-render");
@@ -554,14 +558,16 @@ const handlers: Record<string, (input: never) => unknown> = {
 };
 
 // Unanswered calls stay pending, like a server that has not replied yet.
-const client = new Proxy(handlers, {
-  get: (target, method: string) =>
-    target[method] ??
-    (() => {
-      const rpc = WsRpcGroup.requests.get(method);
-      return rpc && RpcSchema.isStreamSchema(rpc.successSchema) ? Stream.never : Effect.never;
-    }),
-});
+const pendingUnlessAnswered = <T extends object>(answers: T) =>
+  new Proxy(answers, {
+    get: (target, method: string) =>
+      Reflect.get(target, method) ??
+      (() => {
+        const rpc = WsRpcGroup.requests.get(method);
+        return rpc && RpcSchema.isStreamSchema(rpc.successSchema) ? Stream.never : Effect.never;
+      }),
+  });
+const client = pendingUnlessAnswered(handlers);
 
 const session: EnvironmentConnectionLease["session"] = {
   client: client as unknown as WsRpcProtocolClient,
@@ -573,6 +579,13 @@ const session: EnvironmentConnectionLease["session"] = {
   awaitingReply: Effect.succeed(false),
   closed: Effect.never,
 };
+/** Ends the open session when it fails. */
+let closed = Deferred.makeUnsafe<never, ConnectionAttemptError>();
+/** Done while the environment can be reached. */
+let reachable = Deferred.makeUnsafe<void>();
+Deferred.doneUnsafe(reachable, Effect.void);
+/** The sessions of the environments beside the fake one, by environment id. */
+const otherSessions = new Map<EnvironmentId, EnvironmentConnectionLease["session"]>();
 
 /** Stands in for client-runtime's ConnectionDriver: every connection opens the session above. */
 export const fakeDriver = {
@@ -580,20 +593,24 @@ export const fakeDriver = {
     entry: ConnectionCatalogEntry,
   ): Effect.Effect<EnvironmentConnectionLease, ConnectionAttemptError, Scope.Scope> =>
     // Like the real driver, a connection is not up until its session is ready.
-    session.ready.pipe(
-      Effect.as({
+    Effect.gen(function* () {
+      const { environmentId, label } = entry.target;
+      const other = otherSessions.get(environmentId);
+      if (other === undefined) yield* Deferred.await(reachable);
+      yield* session.ready;
+      return {
         prepared: {
-          environmentId: ENVIRONMENT_ID,
-          label: descriptor.label,
+          environmentId,
+          label,
           httpBaseUrl: window.location.origin,
           socketUrl: window.location.origin.replace(/^http/, "ws"),
           httpAuthorization: null,
           target: entry.target,
         },
-        session,
+        session: other ?? { ...session, closed: Deferred.await(closed) },
         refusedRouteIds: [],
-      }),
-    ),
+      };
+    }),
   preflight: () => Effect.succeed(true),
   checkHost: () => Effect.succeed<RouteCheck>("unchecked"),
 };
@@ -625,6 +642,103 @@ export function addThread(thread: FakeThread): void {
   publishSnapshots();
 }
 
+/** The app's own connection commands. Imported late, as they load the driver this file replaces. */
+async function connectionCommands() {
+  const [{ runAtomCommand }, { environmentCatalog }, { appAtomRegistry }] = await Promise.all([
+    import("@t3tools/client-runtime/state/runtime"),
+    import("~/connection/catalog"),
+    import("~/rpc/atomRegistry"),
+  ]);
+  const run = async <I, A, E>(command: AtomCommand<I, A, E>, input: I) => {
+    const result = await runAtomCommand(appAtomRegistry, command, input);
+    if (result._tag === "Failure") throw new Error(`Failed: ${String(result.cause)}`);
+  };
+  return { run, environmentCatalog };
+}
+
+/** Drops the environment's connection. It cannot come back until `reconnect` or disposal. */
+export function dropConnection() {
+  const lost = closed;
+  closed = Deferred.makeUnsafe();
+  const back = Deferred.makeUnsafe<void>();
+  reachable = back;
+  Effect.runSync(
+    Deferred.fail(
+      lost,
+      new ConnectionTransientError({ reason: "transport", detail: "The socket closed." }),
+    ),
+  );
+  const reconnect = async () => {
+    Effect.runSync(Deferred.succeed(back, undefined));
+    // Skips the wait before the next attempt, which grows with every drop.
+    const { run, environmentCatalog } = await connectionCommands();
+    await run(environmentCatalog.retryNow, ENVIRONMENT_ID);
+  };
+  return { reconnect, [Symbol.asyncDispose]: reconnect };
+}
+
+/** Connects a second environment with one project, which answers only the RPCs in `answers`. */
+export async function connectOtherEnvironment(options: {
+  readonly label: string;
+  readonly projectTitle: string;
+  readonly answers: Readonly<Record<string, () => unknown>>;
+}): Promise<AsyncDisposable> {
+  const connection = await import("@t3tools/client-runtime/connection");
+  const { run, environmentCatalog } = await connectionCommands();
+  const { label } = options;
+  const environmentId = EnvironmentId.make("environment-other");
+  const { environment, ...rest } = serverConfig();
+  const config: ServerConfig = { ...rest, environment: { ...environment, environmentId, label } };
+  const subscribeOtherConfig = () => subscribe([{ ...configSnapshot(), config }]);
+  const answers: Record<string, () => unknown> = {
+    [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: () =>
+      subscribe<OrchestrationV2ShellStreamItem>([
+        {
+          kind: "snapshot",
+          snapshot: {
+            schemaVersion: 1,
+            snapshotSequence: 1,
+            projects: [
+              { ...project, id: ProjectId.make("project-other"), title: options.projectTitle },
+            ],
+            threads: [],
+            archivedThreads: [],
+          },
+        },
+        { kind: "synchronized" },
+      ]),
+    [WS_METHODS.subscribeServerConfig]: subscribeOtherConfig,
+    ...options.answers,
+  };
+  otherSessions.set(environmentId, {
+    ...session,
+    client: pendingUnlessAnswered(answers) as unknown as WsRpcProtocolClient,
+    initialConfig: Effect.succeed(config),
+    subscribeServerConfig: subscribeOtherConfig,
+  });
+  const connectionId = `bearer:${environmentId}`;
+  await run(
+    environmentCatalog.register,
+    new connection.BearerConnectionRegistration({
+      target: new connection.BearerConnectionTarget({ environmentId, label, connectionId }),
+      profile: new connection.BearerConnectionProfile({
+        environmentId,
+        label,
+        connectionId,
+        httpBaseUrl: window.location.origin,
+        wsBaseUrl: window.location.origin.replace(/^http/, "ws"),
+      }),
+      credential: new connection.BearerConnectionCredential({ token: "other-token" }),
+    }),
+  );
+  return {
+    [Symbol.asyncDispose]: async () => {
+      await run(environmentCatalog.remove, environmentId);
+      otherSessions.delete(environmentId);
+    },
+  };
+}
+
 /** Serves the environment's HTTP API and these threads until disposed. */
 export function installFakeEnvironment(
   fixtures: ReadonlyArray<FakeThread>,
@@ -634,6 +748,8 @@ export function installFakeEnvironment(
     readonly extraProjects?: ReadonlyArray<
       Pick<OrchestrationProjectShell, "id" | "title"> & Partial<OrchestrationProjectShell>
     >;
+    /** The environment has no project yet. */
+    readonly withoutProjects?: true;
     /** Commands left unanswered even when accepting, until `rejectPendingCommand`. */
     readonly holdCommand?: (command: OrchestrationV2Command) => boolean;
     readonly providers?: ReadonlyArray<unknown>;
@@ -660,7 +776,7 @@ export function installFakeEnvironment(
   dispatched = [];
   acceptCommands = options?.acceptCommands === true;
   projects = [
-    project,
+    ...(options?.withoutProjects ? [] : [project]),
     ...(options?.extraProjects ?? []).map((extra) => ({
       ...project,
       ...extra,

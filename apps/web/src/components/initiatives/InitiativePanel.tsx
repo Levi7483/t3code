@@ -1,6 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
+  describeInitiativeFailure,
+  type InitiativeAction,
+} from "@t3tools/client-runtime/initiative-failure";
+import {
   groupInitiativeWorkers,
   initiativeWorkers,
   type InitiativeGroup,
@@ -40,6 +44,7 @@ import {
 import { type KeyboardEvent, useRef, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 
+import { APP_VERSION } from "~/branding";
 import { useThreadActions } from "~/hooks/useThreadActions";
 import { cn } from "~/lib/utils";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
@@ -80,9 +85,13 @@ import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { useAskingRequests, WorkerRequests } from "./WorkerRequests";
 import { InitiativeStatusBadge } from "./InitiativeStatusBadge";
 import { useInitiativeDraft } from "./initiativeDrafts";
+import { InitiativeNotice } from "./InitiativeNotice";
+import { useInitiativeNotice } from "./initiativeNotices";
+import { showInitiativeFailure } from "./showInitiativeFailure";
 import { useArrivalOrder } from "./useArrivalOrder";
+import { useMovesBy } from "./useMovesBy";
 import { usePanelFocus } from "./usePanelFocus";
-import { useInitiativeActions } from "./useInitiativeActions";
+import { INITIATIVE_FAILURE_TITLES, useInitiativeActions } from "./useInitiativeActions";
 
 const TABS = ["threads", "memory", "instructions", "tasks"] as const;
 type Tab = (typeof TABS)[number];
@@ -140,16 +149,15 @@ function InitiativeOverview({
   const m = useMessages();
   const navigate = useNavigate();
   const [tab, setTab] = useState<Tab>("threads");
-  const { busy, disabled, change, confirmAndDelete } = useInitiativeActions(
+  const { busy, disabled, noticeAreaRef, change, confirmAndDelete } = useInitiativeActions(
     threadRef.environmentId,
     initiative,
   );
   const { name, status } = initiative;
-  const panelRef = useRef<HTMLDivElement>(null);
-  const panelFocus = usePanelFocus(panelRef);
+  const panelFocus = usePanelFocus(noticeAreaRef);
   return (
     <div
-      ref={panelRef}
+      ref={noticeAreaRef}
       tabIndex={-1}
       data-keeps-typing
       className="flex min-h-0 flex-1 flex-col outline-none"
@@ -226,6 +234,12 @@ function InitiativeOverview({
             </MenuPopup>
           </Menu>
         </div>
+        <InitiativeNotice
+          threadRef={threadRef}
+          busy={busy}
+          disabled={disabled}
+          onRetry={(action) => void change(action)}
+        />
         <ToggleGroup
           aria-label={gt`Initiative section`}
           className="max-w-full flex-wrap"
@@ -361,7 +375,11 @@ function WorkerGroups({
   const [closedByUser, setClosedByUser] = useState(false);
   const [resolvedElsewhere, setResolvedElsewhere] = useState<string | null>(null);
   const requests = useAskingRequests(open && scopeThreadRef(environmentId, open.id));
+  const listRef = useRef<HTMLDivElement>(null);
+  const noticeMoves = useMovesBy(useInitiativeNotice(threadRef), listRef);
   const clicks = useLandedClicks([
+    // The notice above this list moved everything here, as if something had left.
+    `moved by the notice:${noticeMoves}`,
     ...asking.map(({ shell }) => shell.id),
     ...requests.cards.map(({ key }) => key),
   ]);
@@ -408,6 +426,7 @@ function WorkerGroups({
     });
   return (
     <div
+      ref={listRef}
       tabIndex={-1}
       // Where focus goes when the control in use is gone: the open requests, or here, not Pause.
       data-workspace-focus-default={open === null ? "" : undefined}
@@ -656,7 +675,10 @@ function SharedTextTab({
 }
 
 /** Runs one save at a time and shows why one failed. */
-function useSave() {
+function useSave(
+  action: Extract<InitiativeAction, "save-instructions" | "save-memory">,
+  initiativeId: ThreadId,
+) {
   const gt = useGT();
   const [saving, setSaving] = useState(false);
   const save = async (command: () => Promise<AtomCommandResult<unknown, unknown>>) => {
@@ -664,15 +686,21 @@ function useSave() {
     const result = await command();
     setSaving(false);
     if (result._tag !== "Failure") return true;
-    if (!isAtomCommandInterrupted(result)) {
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: gt`Could not save`,
-          description: atomCommandFailureMessage(result, await getMessages()),
-        }),
-      );
-    }
+    const messages = await getMessages();
+    const failure = describeInitiativeFailure(
+      {
+        action,
+        initiativeId,
+        cause: result.cause,
+        appVersion: APP_VERSION,
+        time: new Date().toISOString(),
+      },
+      messages,
+    );
+    showInitiativeFailure(
+      failure.kind === "lost" ? messages(INITIATIVE_FAILURE_TITLES.lost) : gt`Could not save`,
+      failure,
+    );
     return false;
   };
   return { saving, save };
@@ -694,7 +722,7 @@ function MemoryTab({
   const canOperate = useAtomValue(
     serverEnvironment.saveInitiativeMemory.permissionAtom(environmentId),
   );
-  const { saving, save } = useSave();
+  const { saving, save } = useSave("save-memory", threadId);
   const dirty = draft !== undefined && draft.text !== details.memory;
   const changed = dirty && !saving && draft.revision !== details.memoryRevision;
   return (
@@ -773,7 +801,7 @@ function InstructionsTab({
   const canOperate = useAtomValue(
     serverEnvironment.setInitiativeInstructions.permissionAtom(environmentId),
   );
-  const { saving, save } = useSave();
+  const { saving, save } = useSave("save-instructions", threadId);
   const text = draft ?? details.instructions;
   const max = INITIATIVE_INSTRUCTIONS_MAX_CHARS.toLocaleString(locale);
   const tooLong = text.length > INITIATIVE_INSTRUCTIONS_MAX_CHARS;
