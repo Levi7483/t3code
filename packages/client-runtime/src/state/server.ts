@@ -1779,7 +1779,7 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:home-widgets:live",
       tag: WS_METHODS.homeWidgetsSubscribe,
     }),
-    // Agents change both often, so neither stays subscribed once nothing shows it.
+    // Agents change these often, so none stays subscribed once nothing shows it.
     initiativesLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:initiatives:live",
       tag: WS_METHODS.initiativesSubscribe,
@@ -1788,6 +1788,16 @@ export function createServerEnvironmentAtoms<R, E>(
     initiativeDetailsLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:initiatives:details",
       tag: WS_METHODS.initiativesSubscribeDetails,
+      idleTtlMs: 0,
+    }),
+    initiativeTasksLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:initiative-tasks:live",
+      tag: WS_METHODS.initiativeTasksSubscribe,
+      idleTtlMs: 0,
+    }),
+    initiativeTaskDetailsLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:initiative-tasks:details",
+      tag: WS_METHODS.initiativeTasksSubscribeDetails,
       idleTtlMs: 0,
     }),
     // A cold transcript scan is measured in seconds, so persist settled daily summaries
@@ -2178,6 +2188,14 @@ export function createServerEnvironmentAtoms<R, E>(
     deleteInitiative: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:initiatives:delete",
       tag: WS_METHODS.initiativesDelete,
+    }),
+    createInitiativeTask: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiative-tasks:create",
+      tag: WS_METHODS.initiativeTasksCreate,
+    }),
+    updateInitiativeTask: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiative-tasks:update",
+      tag: WS_METHODS.initiativeTasksUpdate,
     }),
     deleteScheduledTask: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:scheduled-task:delete",

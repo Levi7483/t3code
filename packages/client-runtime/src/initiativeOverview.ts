@@ -63,7 +63,9 @@ export function initiativeWorkers(
  * Reads the state of a pull request known only from a worker's branch, null while it is unknown.
  * Asked only for a worker whose group depends on it.
  */
-type ReadBranchPullRequestState = (pullRequest: ThreadLinkedPullRequest) => PullRequestState | null;
+export type ReadBranchPullRequestState = (
+  pullRequest: ThreadLinkedPullRequest,
+) => PullRequestState | null;
 
 const UNKNOWN_STATE: ReadBranchPullRequestState = () => null;
 
