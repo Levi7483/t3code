@@ -2,17 +2,16 @@ import { EnvironmentAuthorizationError } from "@t3tools/contracts/auth";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { type InitiativeBlockingWorker, InitiativeError } from "@t3tools/contracts/initiative";
 import * as Cause from "effect/Cause";
-import * as Formatter from "effect/Formatter";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import { type M, msg } from "gt-i18n";
 
-import { redactErrorDetails } from "./errorReport.ts";
 import { errorDisplayMessage } from "./errors/translatable.ts";
 import { EnvironmentRpcUnavailableError, isLostTransportCause } from "./rpc/client.ts";
 
 const MAX_CAUSES = 10;
-const MAX_ERROR_CHARS = 6_000;
+/** What the name of an error type looks like. Anything else could be text from the error. */
+const ERROR_TYPE = /^[\w.$~/-]{1,100}$/;
 
 export type InitiativeAction =
   | "create"
@@ -46,26 +45,27 @@ const isInitiativeError = Schema.is(InitiativeError);
 const isUnavailable = Schema.is(EnvironmentRpcUnavailableError);
 const isAuthorizationError = Schema.is(EnvironmentAuthorizationError);
 
+/** The type alone, as an error's text can hold secrets. Only an `InitiativeError`'s is T3 Code's own. */
 function describeError(error: unknown): string {
-  if (typeof error === "string") return error;
-  if (error instanceof Error) return error.message ? `${error.name}: ${error.message}` : error.name;
-  return Formatter.format(error);
+  if (!(error instanceof Error) || typeof error.name !== "string" || !ERROR_TYPE.test(error.name)) {
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- copied reports are always in English
+    return "Unknown error";
+  }
+  // By name, because an error's cause arrives from the server as a plain `Error`.
+  return error.name === "InitiativeError" ? `${error.name}: ${error.message}` : error.name;
 }
 
 function describeCauses(error: unknown): string {
-  const lines: Array<string> = [];
-  const seen = new Set<unknown>();
+  const lines = [describeError(error)];
+  const seen = new Set([error]);
   let current = error;
-  while (current != null && !seen.has(current) && lines.length <= MAX_CAUSES) {
+  while (Predicate.hasProperty(current, "cause") && lines.length <= MAX_CAUSES) {
+    current = current.cause;
+    if (current == null || seen.has(current)) break;
     seen.add(current);
-    lines.push(`${lines.length === 0 ? "" : "Caused by: "}${describeError(current)}`);
-    current = Predicate.hasProperty(current, "cause") ? current.cause : undefined;
+    lines.push(`Caused by: ${describeError(current)}`);
   }
-  // Redacted before it is cut, so a cut cannot hide what marks a secret.
-  const details = redactErrorDetails(lines.join("\n") || "(no error message)");
-  return details.length > MAX_ERROR_CHARS
-    ? `${details.slice(0, MAX_ERROR_CHARS).toWellFormed()}\n[truncated]`
-    : details;
+  return lines.join("\n");
 }
 
 const buildReport = (command: FailedInitiativeCommand, error: unknown) =>

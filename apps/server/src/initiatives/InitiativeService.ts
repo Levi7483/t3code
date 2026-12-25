@@ -393,12 +393,15 @@ const make = Effect.gen(function* () {
       Effect.catch(waitFailed),
     );
     const queued = workers.some(({ hasQueuedMessage }) => hasQueuedMessage);
-    const running = !queued || workers.some(({ hasQueuedMessage }) => !hasQueuedMessage);
-    const toClear = !queued
-      ? "Some workers are still running. Stop them, then archive again."
-      : running
+    const running = workers.some(({ hasQueuedMessage }) => !hasQueuedMessage);
+    const toClear =
+      queued && running
         ? "Some workers are still running or have a queued message. Stop them and remove the queued messages, then archive again."
-        : "Some workers have a queued message. Remove it, then archive again.";
+        : queued
+          ? "Some workers have a queued message. Remove it, then archive again."
+          : running
+            ? "Some workers are still running. Stop them, then archive again."
+            : "Its work is still stopping. Try again in a moment.";
     return yield* new InitiativeError({
       reason: "failed",
       message: `${notArchived} ${toClear}`,

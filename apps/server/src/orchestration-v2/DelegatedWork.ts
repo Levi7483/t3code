@@ -97,13 +97,12 @@ export const hasActiveDelegatedWork = Effect.fn("DelegatedWork.hasActiveDelegate
 });
 
 /**
- * The workers, at any depth, that `hasActiveDelegatedWork` waits for. A parent that is itself busy
- * has not recorded yet that its worker stopped, so a task record alone does not name one.
+ * The workers, at any depth, that run or whose task waits on a held message. This can be none while
+ * `hasActiveDelegatedWork` still waits: a busy parent records only later that its worker stopped.
  */
 export const listActiveDelegatedWorkers = Effect.fn("DelegatedWork.listActiveDelegatedWorkers")(
   function* (projections: DelegatedWorkReads, threadId: ThreadId) {
     const workers: Array<InitiativeBlockingWorker> = [];
-    const recordedOnly: Array<InitiativeBlockingWorker> = [];
     const visited = new Set([threadId]);
     for (const parentId of visited) {
       const { subagents } = yield* projections.getThreadRecords(parentId, ["subagents"], {
@@ -121,14 +120,11 @@ export const listActiveDelegatedWorkers = Effect.fn("DelegatedWork.listActiveDel
         const work = yield* readOwnWork(projections, childId);
         if (work === null) continue;
         visited.add(childId);
-        const worker = { id: childId, title: work.title, hasQueuedMessage: false };
-        if (work.active) workers.push(worker);
-        else if (recorded && work.hasHeldMessage) {
-          workers.push({ ...worker, hasQueuedMessage: true });
-        } else if (recorded) recordedOnly.push(worker);
+        if (work.active || (recorded && work.hasHeldMessage)) {
+          workers.push({ id: childId, title: work.title, hasQueuedMessage: !work.active });
+        }
       }
     }
-    // Something still blocks, so name the best guess rather than nothing.
-    return workers.length > 0 ? workers : recordedOnly;
+    return workers;
   },
 );
