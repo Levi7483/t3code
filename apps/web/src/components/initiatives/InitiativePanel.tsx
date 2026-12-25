@@ -41,7 +41,7 @@ import {
   Trash2Icon,
   XIcon,
 } from "lucide-react";
-import { type KeyboardEvent, useState, type ReactNode } from "react";
+import { type KeyboardEvent, useRef, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 
 import { APP_VERSION } from "~/branding";
@@ -89,6 +89,7 @@ import { InitiativeNotice } from "./InitiativeNotice";
 import { useInitiativeNotice } from "./initiativeNotices";
 import { showInitiativeFailure } from "./showInitiativeFailure";
 import { useArrivalOrder } from "./useArrivalOrder";
+import { useMovesBy } from "./useMovesBy";
 import { usePanelFocus } from "./usePanelFocus";
 import { INITIATIVE_FAILURE_TITLES, useInitiativeActions } from "./useInitiativeActions";
 
@@ -374,10 +375,11 @@ function WorkerGroups({
   const [closedByUser, setClosedByUser] = useState(false);
   const [resolvedElsewhere, setResolvedElsewhere] = useState<string | null>(null);
   const requests = useAskingRequests(open && scopeThreadRef(environmentId, open.id));
-  const failure = useInitiativeNotice(threadRef)?.failure;
+  const listRef = useRef<HTMLDivElement>(null);
+  const noticeMoves = useMovesBy(useInitiativeNotice(threadRef), listRef);
   const clicks = useLandedClicks([
-    // The notice is above this list, so everything here moves when it comes, goes or changes.
-    `notice:${failure === undefined ? "" : JSON.stringify([failure.message, failure.workers, failure.report === null])}`,
+    // The notice above this list moved everything here, as if something had left.
+    `moved by the notice:${noticeMoves}`,
     ...asking.map(({ shell }) => shell.id),
     ...requests.cards.map(({ key }) => key),
   ]);
@@ -424,6 +426,7 @@ function WorkerGroups({
     });
   return (
     <div
+      ref={listRef}
       tabIndex={-1}
       // Where focus goes when the control in use is gone: the open requests, or here, not Pause.
       data-workspace-focus-default={open === null ? "" : undefined}
