@@ -70,7 +70,7 @@ import { InitiativeStatusBadge } from "./InitiativeStatusBadge";
 import { useInitiativeDraft } from "./initiativeDrafts";
 import { InitiativeNotice } from "./InitiativeNotice";
 import { showInitiativeFailure } from "./showInitiativeFailure";
-import { useInitiativeActions } from "./useInitiativeActions";
+import { INITIATIVE_FAILURE_TITLES, useInitiativeActions } from "./useInitiativeActions";
 
 const TABS = ["threads", "memory", "instructions", "tasks"] as const;
 type Tab = (typeof TABS)[number];
@@ -439,19 +439,21 @@ function useSave(
     const result = await command();
     setSaving(false);
     if (result._tag !== "Failure") return true;
-    if (!isAtomCommandInterrupted(result)) {
-      const failure = describeInitiativeFailure(
-        {
-          action,
-          initiativeId,
-          cause: result.cause,
-          appVersion: APP_VERSION,
-          time: new Date().toISOString(),
-        },
-        await getMessages(),
-      );
-      showInitiativeFailure(gt`Could not save`, failure);
-    }
+    const messages = await getMessages();
+    const failure = describeInitiativeFailure(
+      {
+        action,
+        initiativeId,
+        cause: result.cause,
+        appVersion: APP_VERSION,
+        time: new Date().toISOString(),
+      },
+      messages,
+    );
+    showInitiativeFailure(
+      failure.kind === "lost" ? messages(INITIATIVE_FAILURE_TITLES.lost) : gt`Could not save`,
+      failure,
+    );
     return false;
   };
   return { saving, save };

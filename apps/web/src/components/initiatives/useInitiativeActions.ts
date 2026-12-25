@@ -18,11 +18,11 @@ import { showInitiativeFailure } from "./showInitiativeFailure";
 type Action = InitiativeChangeStatusInput["action"] | "delete";
 
 export const INITIATIVE_FAILURE_TITLES: Record<Action | "lost", string> = {
-  pause: msg("Pausing did not finish"),
-  resume: msg("Resuming did not finish"),
-  archive: msg("Archiving did not finish"),
-  unarchive: msg("Unarchiving did not finish"),
-  delete: msg("Deleting did not finish"),
+  pause: msg("Pausing ran into a problem"),
+  resume: msg("Resuming ran into a problem"),
+  archive: msg("Archiving ran into a problem"),
+  unarchive: msg("Unarchiving ran into a problem"),
+  delete: msg("Deleting ran into a problem"),
   lost: msg("Connection lost"),
 };
 

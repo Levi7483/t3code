@@ -4,13 +4,10 @@ import {
   scopeProjectRef,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
-import { describeInitiativeFailure } from "@t3tools/client-runtime/initiative-failure";
+import { describeInitiativeFailure, isLostReply } from "@t3tools/client-runtime/initiative-failure";
 import { scheduledTaskDefaultModel } from "@t3tools/client-runtime/scheduled-task-model";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
-import {
-  atomCommandFailureMessage,
-  isAtomCommandInterrupted,
-} from "@t3tools/client-runtime/state/runtime";
+import { atomCommandFailureMessage } from "@t3tools/client-runtime/state/runtime";
 import { CommandId } from "@t3tools/contracts/baseSchemas";
 import type { ProjectCloneSnapshot } from "@t3tools/contracts/projectClone";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
@@ -61,18 +58,23 @@ const projectKey = (project: EnvironmentProject) =>
 export function CreateInitiativeDialog({ onClose }: { readonly onClose: () => void }) {
   const gt = useGT();
   const [busy, setBusy] = useState(false);
-  const [pickedKey, setPickedKey] = useState<string | null>(null);
+  const [picked, setPicked] = useState<EnvironmentProject | null>(null);
   const environments = useInitiativeEnvironments();
   const { defaultProjectRef } = useHandleNewThread();
-  const projects = useProjects().filter(
+  const allProjects = useProjects();
+  const projects = allProjects.filter(
     (project) =>
       project.archivedAt == null &&
       environments.some(
         ({ environmentId, canCreate }) => canCreate && environmentId === project.environmentId,
       ),
   );
-  const wantedKey = pickedKey ?? (defaultProjectRef && scopedProjectKey(defaultProjectRef));
-  const project = projects.find((entry) => projectKey(entry) === wantedKey) ?? projects[0];
+  const defaultKey = defaultProjectRef && scopedProjectKey(defaultProjectRef);
+  const first = projects.find((entry) => projectKey(entry) === defaultKey) ?? projects[0];
+  // Stays picked while its environment is disconnected, so the draft is not moved to another one.
+  if (picked === null && first !== undefined) setPicked(first);
+  const pickedKey = picked && projectKey(picked);
+  const project = allProjects.find((entry) => projectKey(entry) === pickedKey) ?? picked;
 
   return (
     <Dialog
@@ -95,7 +97,7 @@ export function CreateInitiativeDialog({ onClose }: { readonly onClose: () => vo
             </T>
           </DialogDescription>
         </DialogHeader>
-        {project === undefined ? (
+        {project === null ? (
           <>
             <DialogPanel>
               <p className="text-sm text-muted-foreground">
@@ -122,7 +124,11 @@ export function CreateInitiativeDialog({ onClose }: { readonly onClose: () => vo
                 <Select
                   value={projectKey(project)}
                   disabled={busy}
-                  onValueChange={(key) => setPickedKey(key)}
+                  // Called with no value when the picked project leaves the list.
+                  onValueChange={(key) => {
+                    const entry = projects.find((other) => projectKey(other) === key);
+                    if (entry !== undefined) setPicked(entry);
+                  }}
                 >
                   <SelectTrigger id="initiative-project" aria-label={gt`Project`}>
                     <SelectValue dir={textDirection(project.title)}>{project.title}</SelectValue>
@@ -204,7 +210,7 @@ function CloneNotice({
         ? result.value.applied
           ? null
           : gt`There is no failed clone to retry for this project.`
-        : isAtomCommandInterrupted(result)
+        : isLostReply(result.cause)
           ? gt`The connection was lost. Retry the clone after reconnecting.`
           : atomCommandFailureMessage(result, m);
     setRetry((current) => (current?.key === key ? { key, pending: false, error } : current));

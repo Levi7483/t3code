@@ -109,14 +109,18 @@ export const listActiveDelegatedWorkers = Effect.fn("DelegatedWork.listActiveDel
       const { subagents } = yield* projections.getThreadRecords(parentId, ["subagents"], {
         omitSettledSubagents: true,
       });
-      for (const childId of yield* projections.listAppOwnedChildThreadIds(parentId)) {
+      const childIds = yield* projections.listAppOwnedChildThreadIds(parentId);
+      if (childIds.length === 0) continue;
+      const idle = new Set(yield* projections.listIdleAppOwnedChildThreadIds(parentId));
+      for (const childId of childIds) {
         if (visited.has(childId)) continue;
-        const work = yield* readOwnWork(projections, childId);
-        if (work === null) continue;
-        visited.add(childId);
         const recorded = hasRunningDelegatedTasks(
           subagents.filter((task) => task.childThreadId === childId),
         );
+        if (idle.has(childId) && !recorded) continue;
+        const work = yield* readOwnWork(projections, childId);
+        if (work === null) continue;
+        visited.add(childId);
         const worker = { id: childId, title: work.title, hasQueuedMessage: false };
         if (work.active) workers.push(worker);
         else if (recorded && work.hasHeldMessage) {

@@ -78,6 +78,37 @@ const buildReport = (command: FailedInitiativeCommand, error: unknown) =>
     describeCauses(error),
   ].join("\n");
 
+/** Nothing tells whether the server did what was asked, because the connection was lost. */
+export function isLostReply(cause: Cause.Cause<unknown>): boolean {
+  if (isLostTransportCause(cause)) return true;
+  const error = Cause.squash(cause);
+  return isUnavailable(error) && error.outcomeUnknown === true;
+}
+
+function lostReplyMessage(action: InitiativeAction, m: M): string {
+  switch (action) {
+    case "create":
+      return m(
+        msg(
+          "The connection was lost before T3 Code knew whether the initiative was created. After reconnecting, select Create initiative again. If it was created, it opens.",
+        ),
+      );
+    case "save-instructions":
+    case "save-memory":
+      return m(
+        msg(
+          "The connection was lost before T3 Code knew whether your changes were saved. After reconnecting, check them and save again.",
+        ),
+      );
+    default:
+      return m(
+        msg(
+          "The connection was lost before T3 Code knew the result. After reconnecting, check the initiative's status.",
+        ),
+      );
+  }
+}
+
 /** What to show for a failed initiative command. `m` resolves it in the app's language. */
 export function describeInitiativeFailure(
   command: FailedInitiativeCommand,
@@ -86,21 +117,10 @@ export function describeInitiativeFailure(
   const { action, cause } = command;
   const error = Cause.squash(cause);
   // Nothing in the app interrupts these commands, so an interruption is the session closing.
-  if (isLostTransportCause(cause) || (isUnavailable(error) && error.outcomeUnknown === true)) {
+  if (isLostReply(cause)) {
     return {
       kind: "lost",
-      message:
-        action === "create"
-          ? m(
-              msg(
-                "The connection was lost before T3 Code knew whether the initiative was created. After reconnecting, select Create initiative again. If it was created, it opens.",
-              ),
-            )
-          : m(
-              msg(
-                "The connection was lost before T3 Code knew the result. After reconnecting, check the initiative's status.",
-              ),
-            ),
+      message: lostReplyMessage(action, m),
       workers: [],
       report: null,
     };
@@ -122,9 +142,17 @@ export function describeInitiativeFailure(
       report: null,
     };
   }
+  const changesStatus =
+    action === "pause" || action === "resume" || action === "archive" || action === "unarchive";
   return {
     kind: "unexpected",
-    message: m(msg("Something went wrong. Try again.")),
+    message: changesStatus
+      ? m(
+          msg(
+            "Something went wrong, and T3 Code can't tell how far it got. Check the initiative's status, then try again.",
+          ),
+        )
+      : m(msg("Something went wrong. Try again.")),
     workers: [],
     report: buildReport(command, error),
   };
