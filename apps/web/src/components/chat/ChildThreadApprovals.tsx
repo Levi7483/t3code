@@ -12,32 +12,38 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { T, useGT, useMessages, Var } from "gt-react";
-import { useState } from "react";
 import { useEnvironmentScope } from "../../state/session";
 import { childThreadApprovalsAtom, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ApprovalText } from "./ApprovalText";
 import { InlineButton } from "../ui/button";
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
+import { LandedClickGuard } from "./LandedClickGuard";
 import { PushHooksApprovalDetails } from "./PushHooksApprovalDetails";
+import {
+  isRequestSending,
+  requestResponseKey,
+  setRequestResponse,
+  useRequestResponses,
+} from "./requestResponses";
+
+const approvalKey = ({ thread, approval }: ChildThreadApproval) =>
+  requestResponseKey(thread.environmentId, thread.threadId, approval.requestId);
 
 export function ChildApproval({
   entry,
-  onResponding,
   onOpenThread,
 }: {
   entry: ChildThreadApproval;
-  /** True once a decision is sent, false again when that fails. */
-  onResponding?: (responding: boolean) => void;
   onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
 }) {
   const canRespond = useEnvironmentScope(entry.thread.environmentId, AuthOrchestrationOperateScope);
   const respond = useAtomCommand(threadEnvironment.respondToApproval, { reportFailure: false });
   const gt = useGT();
   const messages = useMessages();
-  const [responding, setResponding] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const { approval } = entry;
+  const responseKey = approvalKey(entry);
+  const response = useRequestResponses((responses) => responses[responseKey]);
   const childLink = (
     <InlineButton onClick={() => onOpenThread(entry.thread.threadId, entry.thread.environmentId)}>
       {entry.title}
@@ -48,7 +54,7 @@ export function ChildApproval({
       aria-label={gt`Approval from ${{ title: entry.title }}`}
       className="rounded-lg border border-border bg-background p-3 text-xs"
     >
-      <p className="mb-2 font-medium">
+      <p className="mb-2 font-medium wrap-anywhere [--inline-button-text-align:start] [--inline-button-white-space:normal]">
         <T>
           Approval needed from <Var>{childLink}</Var>
         </T>
@@ -77,36 +83,36 @@ export function ChildApproval({
         <ComposerPendingApprovalActions
           environmentId={entry.thread.environmentId}
           requestId={approval.requestId}
-          isResponding={responding}
+          isResponding={response?.status === "sending"}
           canRespond={approval.responseCapability === "live"}
           disabled={!canRespond}
           options={approval.options}
           onRespondToApproval={async (requestId, decision) => {
-            if (!canRespond || responding) return;
-            setResponding(true);
-            onResponding?.(true);
-            setError(null);
+            if (!canRespond || isRequestSending(responseKey)) return;
+            setRequestResponse(responseKey, { status: "sending" });
             const result = await respond({
               environmentId: entry.thread.environmentId,
               input: { threadId: entry.thread.threadId, requestId, decision },
             });
-            if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-              onResponding?.(false);
+            if (result._tag !== "Failure") setRequestResponse(responseKey, { status: "sent" });
+            else if (isAtomCommandInterrupted(result)) setRequestResponse(responseKey, null);
+            else {
               const failure = squashAtomCommandFailure(result);
-              setError(
-                failure instanceof Error
-                  ? failure.message
-                  : gt`Failed to submit approval decision.`,
-              );
+              setRequestResponse(responseKey, {
+                status: "failed",
+                error:
+                  failure instanceof Error
+                    ? failure.message
+                    : gt`Failed to submit approval decision.`,
+              });
             }
-            setResponding(false);
             return result;
           }}
         />
       </div>
-      {error !== null ? (
+      {response?.status === "failed" ? (
         <p role="alert" className="mt-2 text-destructive">
-          {error}
+          {response.error}
         </p>
       ) : null}
     </section>
@@ -124,16 +130,14 @@ export function ChildThreadApprovals({
   if (approvals.length === 0) return null;
   return (
     <div className="mb-2 flex max-h-80 flex-col gap-2 overflow-auto">
-      {approvals.map((entry) => (
-        <ChildApproval
-          key={JSON.stringify([
-            entry.thread.environmentId,
-            entry.thread.threadId,
-            entry.approval.requestId,
-          ])}
-          entry={entry}
-          onOpenThread={onOpenThread}
-        />
+      {approvals.map((entry, index) => (
+        <LandedClickGuard
+          key={approvalKey(entry)}
+          after={index === 0 ? null : approvalKey(approvals[index - 1]!)}
+          arrived={false}
+        >
+          <ChildApproval entry={entry} onOpenThread={onOpenThread} />
+        </LandedClickGuard>
       ))}
     </div>
   );

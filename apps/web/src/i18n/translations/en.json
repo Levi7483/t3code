@@ -10839,6 +10839,7 @@
   "31fd495bd5922704": ["Open ", { "i": 1, "v": "v" }, " to see what it needs from you."],
   "f47001bad96171a8": ["Question from ", { "i": 1, "v": "v" }],
   "275984fa1a9072aa": ["The agent stopped before you answered. Open ", { "i": 1, "v": "v" }, " to continue."],
+  "e5acc7441029ad2a": ["Files are attached to this answer. Open ", { "i": 1, "v": "v" }, " to send or remove them."],
   "42c86346f7d781d8": "Could not update the initiative",
   "bbe0206d49272e4b": ["Delete \"", ["name"], "\"?"],
   "4bd3abe0cf8e99bc": "Its chat, workers, instructions, memory and scheduled tasks are deleted. Git branches and pull requests stay. Your cleanup settings also remove its worktrees.",

@@ -8,8 +8,12 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as DateTime from "effect/DateTime";
 import { T, useGT, Var } from "gt-react";
 import { type KeyboardEvent, useRef, useState } from "react";
+import { flushSync } from "react-dom";
+import { useShallow } from "zustand/react/shallow";
 
 import { useComposerDraftStore } from "~/composerDraftStore";
+import { questionAttachmentDraftId } from "~/questionAttachments";
+import { derivePendingApprovals, derivePendingUserInputs } from "~/session-logic";
 import { useChildThreadInputs, useProject, useThreadError } from "~/state/entities";
 import { useEnvironmentScope } from "~/state/session";
 import { environmentThreadDetails } from "~/state/threads";
@@ -18,6 +22,12 @@ import { ChildApproval } from "../chat/ChildThreadApprovals";
 import { ComposerBanner } from "../chat/ComposerBanner";
 import { ComposerPendingUserInputPanel } from "../chat/ComposerPendingUserInputPanel";
 import { ComposerPrimaryActions } from "../chat/ComposerPrimaryActions";
+import { LandedClickGuard } from "../chat/LandedClickGuard";
+import {
+  requestResponseKey,
+  setRequestResponse,
+  useRequestResponses,
+} from "../chat/requestResponses";
 import {
   usePendingThreadRequests,
   usePendingUserInputDraft,
@@ -25,6 +35,7 @@ import {
 import { InlineButton } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { Textarea } from "../ui/textarea";
+import { useArrivalOrder } from "./useArrivalOrder";
 
 type OpenThread = (threadId: ThreadId, environmentId?: EnvironmentId) => void;
 
@@ -32,8 +43,6 @@ interface RequestContext {
   /** The coordinator's chat, which is the thread on screen. */
   readonly coordinatorRef: ScopedThreadRef;
   readonly onOpenThread: OpenThread;
-  /** True once the user sends an answer here, false again when that fails. */
-  readonly onAnswering: (answering: boolean) => void;
 }
 
 const asksHere = (thread: EnvironmentThreadShell) =>
@@ -44,21 +53,50 @@ const askedAtMs = ({ source }: EnvironmentThreadShell) =>
     ? 0
     : DateTime.toEpochMillis(source.pendingRuntimeRequest.createdAt);
 
+const keyOf = ({ environmentId, id }: EnvironmentThreadShell) => `${environmentId}:${id}`;
+
+/** Holding Enter down answers one request, not the ones that follow it. */
+function ignoreHeldEnter(event: KeyboardEvent) {
+  if (event.repeat && event.key === "Enter" && !(event.target instanceof HTMLTextAreaElement)) {
+    event.preventDefault();
+  }
+}
+
+/** Focus left on nothing sends the next keys to the coordinator's message box. */
+export function hasLostFocus({ ownerDocument }: HTMLElement) {
+  const { activeElement, body } = ownerDocument;
+  return activeElement === null || activeElement === body || activeElement.matches(":disabled");
+}
+
+/** Shows a question that followed an answer, without putting focus on something that answers it. */
+function showNextQuestion(node: HTMLElement | null) {
+  if (node === null) return;
+  if (hasLostFocus(node)) {
+    node.closest<HTMLElement>("[data-workspace-focus-default]")?.focus({ preventScroll: true });
+  }
+  node.closest("[data-worker-row]")?.scrollIntoView({ block: "nearest" });
+}
+
 /** What a worker, or a thread below it, waits on you for. Only those threads are loaded. */
 export function WorkerRequests({
   worker,
-  takeFocus,
+  arrived,
+  advanced,
   ...context
 }: RequestContext & {
   readonly worker: EnvironmentThreadShell;
-  /** The previous request was answered here, so keyboard focus moves on to this one. */
-  readonly takeFocus: boolean;
+  /** The request opened by itself while the panel was on screen. */
+  readonly arrived: boolean;
+  /** It opened because the previous request was answered here. */
+  readonly advanced: boolean;
 }) {
   const gt = useGT();
   const below = useChildThreadInputs(scopeThreadRef(worker.environmentId, worker.id));
-  // Longest waiting first, so a new request never moves the one being answered.
-  const asking = (asksHere(worker) ? [worker, ...below] : [...below]).sort(
-    (left, right) => askedAtMs(left) - askedAtMs(right),
+  const asking = useArrivalOrder(
+    (asksHere(worker) ? [worker, ...below] : [...below]).sort(
+      (left, right) => askedAtMs(left) - askedAtMs(right),
+    ),
+    keyOf,
   );
   return (
     <div
@@ -66,19 +104,16 @@ export function WorkerRequests({
       aria-label={gt`Requests from ${{ title: worker.title }}`}
       tabIndex={-1}
       data-workspace-focus-default
-      ref={(node) => {
-        if (!takeFocus || node === null) return;
-        const { activeElement, body } = node.ownerDocument;
-        if (activeElement === null || activeElement === body) node.focus({ preventScroll: true });
-      }}
-      className="flex flex-col gap-2 px-2 pt-1 pb-2 outline-none"
+      onKeyDownCapture={ignoreHeldEnter}
+      className="flex flex-col gap-2 px-2 pt-1 pb-2 wrap-anywhere outline-none [--inline-button-text-align:start] [--inline-button-white-space:normal]"
     >
       {asking.map((thread) => (
         <ThreadRequests
-          key={`${thread.environmentId}:${thread.id}`}
+          key={keyOf(thread)}
           thread={thread}
           isWorker={thread === worker}
-          advanced={takeFocus}
+          arrived={arrived}
+          advanced={advanced}
           {...context}
         />
       ))}
@@ -86,21 +121,35 @@ export function WorkerRequests({
   );
 }
 
+const NO_REQUESTS: PendingThreadRequests = { approvals: [], userInputs: [] };
+
 function ThreadRequests({
   thread,
   isWorker,
+  arrived,
   advanced,
   ...context
 }: RequestContext & {
   readonly thread: EnvironmentThreadShell;
   readonly isWorker: boolean;
-  /** Opened because the previous request was answered here. */
+  readonly arrived: boolean;
   readonly advanced: boolean;
 }) {
-  const [answeredId, setAnsweredId] = useState<RuntimeRequestId | null>(null);
   const threadRef = scopeThreadRef(thread.environmentId, thread.id);
   const requests = useAtomValue(environmentThreadDetails.pendingRequestsAtom(threadRef));
   const error = useThreadError(threadRef);
+  const { approvals, userInputs } = requests ?? NO_REQUESTS;
+  const question = derivePendingUserInputs(userInputs)[0];
+  const cards = useArrivalOrder(
+    derivePendingApprovals(approvals)
+      .map(({ requestId, createdAt }) => ({ requestId, createdAt }))
+      .concat(question ?? [])
+      .toSorted((left, right) => left.createdAt.localeCompare(right.createdAt)),
+    ({ requestId }) => requestId,
+  );
+  // The requests this opened with; any other one came later or followed an answer.
+  const [firstIds, setFirstIds] = useState<ReadonlyArray<RuntimeRequestId> | null>(null);
+  if (firstIds === null && requests !== null) setFirstIds(cards.map(({ requestId }) => requestId));
   const openThread = (
     <InlineButton onClick={() => context.onOpenThread(thread.id, thread.environmentId)}>
       {thread.title}
@@ -117,7 +166,7 @@ function ThreadRequests({
       </p>
     );
   }
-  if (requests.approvals.length === 0 && requests.userInputs.length === 0) {
+  if (cards.length === 0) {
     const summary = thread.source.pendingRuntimeRequest;
     // An answer reaches the loaded thread before its summary, so the row is about to move.
     return summary !== null && summary.userOnly !== true ? (
@@ -130,39 +179,40 @@ function ThreadRequests({
       </p>
     );
   }
-  const questionId = requests.userInputs[0]?.requestId;
-  return (
-    <>
-      {isWorker || requests.userInputs.length === 0 ? null : (
-        <p className="text-xs text-muted-foreground">
-          <T>
-            Question from <Var>{openThread}</Var>
-          </T>
-        </p>
-      )}
-      {requests.approvals.map((approval) => (
-        <ChildApproval
-          key={approval.requestId}
-          entry={{ thread: threadRef, title: thread.title, approval }}
-          onResponding={context.onAnswering}
-          onOpenThread={context.onOpenThread}
-        />
-      ))}
-      {requests.userInputs.length === 0 ? null : (
-        <WorkerQuestion
-          key={questionId}
-          thread={thread}
-          requests={requests}
-          advanced={advanced || (answeredId !== null && answeredId !== questionId)}
-          {...context}
-          onAnswering={(answering) => {
-            setAnsweredId(answering ? (questionId ?? null) : null);
-            context.onAnswering(answering);
-          }}
-        />
-      )}
-    </>
-  );
+  return cards.map(({ requestId }, index) => {
+    const approval = approvals.find((entry) => entry.requestId === requestId);
+    const later = firstIds !== null && !firstIds.includes(requestId);
+    return (
+      <LandedClickGuard
+        key={requestId}
+        after={cards[index - 1]?.requestId ?? null}
+        arrived={arrived || later}
+      >
+        {approval ? (
+          <ChildApproval
+            entry={{ thread: threadRef, title: thread.title, approval }}
+            onOpenThread={context.onOpenThread}
+          />
+        ) : (
+          <>
+            {isWorker ? null : (
+              <p className="mb-2 text-xs text-muted-foreground">
+                <T>
+                  Question from <Var>{openThread}</Var>
+                </T>
+              </p>
+            )}
+            <WorkerQuestion
+              thread={thread}
+              requests={requests}
+              advanced={advanced || later}
+              {...context}
+            />
+          </>
+        )}
+      </LandedClickGuard>
+    );
+  });
 }
 
 /** The chat's question card and answer logic. Its drafts are shared with the worker's own chat. */
@@ -172,7 +222,6 @@ function WorkerQuestion({
   advanced,
   coordinatorRef,
   onOpenThread,
-  onAnswering,
 }: RequestContext & {
   readonly thread: EnvironmentThreadShell;
   readonly requests: PendingThreadRequests;
@@ -183,7 +232,17 @@ function WorkerQuestion({
   const threadRef = scopeThreadRef(environmentId, threadId);
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const project = useProject(scopeProjectRef(environmentId, thread.projectId));
-  const [error, setError] = useState<string | null>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  const answerRef = useRef<HTMLTextAreaElement>(null);
+  /** Sending or moving to another question takes away the control in use. */
+  const keepFocus = () => {
+    const form = formRef.current;
+    if (form === null) return;
+    const group = form.closest("[data-workspace-focus-default]");
+    if (hasLostFocus(form) || form.ownerDocument.activeElement === group) {
+      (answerRef.current ?? form).focus({ preventScroll: true });
+    }
+  };
   const promptRef = useRef("");
   const composerRef = useRef<ChatComposerHandle | null>(null);
   const setComposerDraftPrompt = useComposerDraftStore((state) => state.setPrompt);
@@ -206,10 +265,7 @@ function WorkerQuestion({
     setComposerDraftPrompt,
     promptRef,
     composerRef,
-    setThreadError: (_, message) => {
-      setError(message);
-      onAnswering(false);
-    },
+    setThreadError: keepFocus,
     answeredFrom: coordinatorRef,
   });
   const { activePendingDraftAnswers, activePendingQuestionIndex, activePendingProgress } =
@@ -219,6 +275,27 @@ function WorkerQuestion({
       activePendingUserInput,
       supportsQuestionAttachments: true,
     });
+  const attachmentNames = useComposerDraftStore(
+    useShallow((state) =>
+      (activePendingUserInput?.questions ?? []).flatMap(({ id }) => {
+        const draft = state.getComposerDraft(
+          questionAttachmentDraftId(
+            environmentId,
+            threadId,
+            activePendingUserInput?.requestId ?? "",
+            id,
+          ),
+        );
+        return draft ? [...draft.images, ...draft.files].map(({ name }) => name) : [];
+      }),
+    ),
+  );
+  const responseKey = requestResponseKey(
+    environmentId,
+    threadId,
+    activePendingUserInput?.requestId,
+  );
+  const response = useRequestResponses((responses) => responses[responseKey]);
   const question = activePendingProgress?.activeQuestion;
   if (!activePendingUserInput || !activePendingProgress || !question) return null;
   const gone = activePendingUserInput.responseCapability === "not_resumable";
@@ -227,27 +304,27 @@ function WorkerQuestion({
       {thread.title}
     </InlineButton>
   );
+  // Files can only be checked and removed in the worker's own chat, so they are sent from there.
+  const hasAttachments = Object.values(activePendingDraftAnswers).some(
+    ({ attachmentCount = 0, attachmentsBlocked }) => attachmentCount > 0 || attachmentsBlocked,
+  );
   const advance = () => {
-    setError(null);
-    if (activePendingProgress.isLastQuestion && activePendingProgress.isComplete) onAnswering(true);
-    onAdvanceActivePendingUserInput();
+    if (activePendingIsResponding) return;
+    if (activePendingProgress.isLastQuestion && hasAttachments) return;
+    if (response?.status === "failed") setRequestResponse(responseKey, null);
+    flushSync(onAdvanceActivePendingUserInput);
+    keepFocus();
   };
   const submitOnEnter = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
     event.preventDefault();
-    event.currentTarget.form?.requestSubmit();
+    if (!event.repeat) event.currentTarget.form?.requestSubmit();
   };
   return (
     <form
       tabIndex={-1}
       className="outline-none"
-      ref={(node) => {
-        if (!advanced || node === null) return;
-        const { activeElement, body } = node.ownerDocument;
-        // Not on an option: a repeated Enter would answer a question nobody has read.
-        if (activeElement === null || activeElement === body) node.focus({ preventScroll: true });
-        node.closest("[data-worker-row]")?.scrollIntoView({ block: "nearest" });
-      }}
+      ref={formRef}
       onSubmit={(event) => {
         event.preventDefault();
         advance();
@@ -266,15 +343,17 @@ function WorkerQuestion({
           onToggleOption={onSelectActivePendingUserInputOption}
           onAdvance={advance}
           onDismiss={(requestId) => {
-            setError(null);
-            onAnswering(true);
             void onDismissUserInput(requestId);
+            keepFocus();
           }}
         />
-        <div className="flex flex-col gap-2 px-2 pt-1 pb-2">
+        <div
+          ref={advanced ? showNextQuestion : undefined}
+          className="flex flex-col gap-2 px-2 pt-1 pb-2"
+        >
           {question.allowCustomAnswer === false ? null : (
             <Textarea
-              key={`${activePendingUserInput.requestId}:${question.id}`}
+              ref={answerRef}
               size="sm"
               rows={2}
               aria-label={gt`Your answer`}
@@ -283,7 +362,9 @@ function WorkerQuestion({
                   ? gt`Type your answer`
                   : gt`Type your own answer, or leave this blank to use the selected option`
               }
-              disabled={!canOperate || activePendingIsResponding}
+              disabled={!canOperate}
+              // Not disabled: that would drop focus, and with it the next keys, while it is sent.
+              readOnly={activePendingIsResponding}
               value={activePendingProgress.customAnswer}
               onChange={(event) =>
                 onChangeActivePendingUserInputCustomAnswer(question.id, event.target.value)
@@ -298,11 +379,22 @@ function WorkerQuestion({
               </T>
             </p>
           ) : null}
-          {error === null ? null : (
+          {hasAttachments ? (
+            <div role="status" className="text-xs text-muted-foreground">
+              <p>
+                <T>
+                  Files are attached to this answer. Open <Var>{openThread}</Var> to send or remove
+                  them.
+                </T>
+              </p>
+              <p className="text-foreground wrap-anywhere">{attachmentNames.join(", ")}</p>
+            </div>
+          ) : null}
+          {response?.status === "failed" ? (
             <p role="alert" className="text-xs text-destructive">
-              {error}
+              {response.error}
             </p>
-          )}
+          ) : null}
           <ComposerPrimaryActions
             compact
             canOperateThread={canOperate}
@@ -311,7 +403,7 @@ function WorkerQuestion({
               isLastQuestion: activePendingProgress.isLastQuestion,
               canAdvance: activePendingProgress.canAdvance,
               isResponding: activePendingIsResponding,
-              isComplete: activePendingProgress.isComplete,
+              isComplete: activePendingProgress.isComplete && !hasAttachments,
             }}
             isRunning={false}
             canInterrupt={false}
@@ -320,7 +412,10 @@ function WorkerQuestion({
             isEnvironmentUnavailable={false}
             isPreparingWorktree={false}
             hasSendableContent={false}
-            onPreviousPendingQuestion={onPreviousActivePendingUserInputQuestion}
+            onPreviousPendingQuestion={() => {
+              flushSync(onPreviousActivePendingUserInputQuestion);
+              keepFocus();
+            }}
             onInterrupt={() => {}}
           />
         </div>

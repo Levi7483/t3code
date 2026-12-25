@@ -11331,6 +11331,7 @@
   "31fd495bd5922704": ["Abra ", { "i": 1, "v": "v" }, " para ver o que é preciso de você."],
   "f47001bad96171a8": ["Pergunta de ", { "i": 1, "v": "v" }],
   "275984fa1a9072aa": ["O agente parou antes da sua resposta. Abra ", { "i": 1, "v": "v" }, " para continuar."],
+  "e5acc7441029ad2a": ["Há arquivos anexados a esta resposta. Abra ", { "i": 1, "v": "v" }, " para enviá-los ou removê-los."],
   "42c86346f7d781d8": "Não foi possível atualizar a iniciativa",
   "bbe0206d49272e4b": ["Excluir \"", ["name"], "\"?"],
   "4bd3abe0cf8e99bc": "O chat, as threads de trabalho, as instruções, a memória e as tarefas agendadas são excluídos. Os branches do Git e os pull requests permanecem. Suas configurações de limpeza também removem os worktrees.",

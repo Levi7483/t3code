@@ -25,7 +25,11 @@ import { page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 
 import { openCommandPalette } from "~/commandPaletteBus";
+import { useRequestResponses } from "~/components/chat/requestResponses";
+import { useComposerDraftStore } from "~/composerDraftStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
+import { useAttachmentUploadStore } from "~/lib/attachmentUploadQueue";
+import { questionAttachmentDraftId } from "~/questionAttachments";
 import {
   addThread,
   answerRpc,
@@ -163,14 +167,16 @@ const installInitiatives = (
   providers: ReadonlyArray<unknown> = [CODEX_PROVIDER],
   holdCommand: NonNullable<Parameters<typeof installFakeEnvironment>[1]>["holdCommand"] = () =>
     false,
-) =>
-  installFakeEnvironment(fixtures, {
+) => {
+  useRequestResponses.setState({}, true);
+  return installFakeEnvironment(fixtures, {
     holdCommand,
     initiatives: true,
     acceptCommands: true,
     providers,
     extraProjects: [todoCliProject],
   });
+};
 
 const main = () => page.getByRole("main");
 async function openDesktopApp(path: string, beforeRender?: () => void) {
@@ -655,6 +661,9 @@ it("answers a worker's questions in the panel, then opens the next request", asy
   const submit = panel.getByRole("button", { name: /^Submit/ });
   await submit.click();
   await vi.waitFor(() => expect(responses()).toHaveLength(1));
+  await show("Memory");
+  await show("Threads");
+  await expect.element(panel.getByRole("button", { name: "Submitting..." })).toBeDisabled();
   await rejectPendingCommand("The worker is offline.");
   await expect.element(panel.getByRole("alert")).toMatchTextContent(/The worker is offline\./);
 
@@ -708,6 +717,14 @@ it("a new request neither replaces, moves nor takes focus from the question bein
     .toMatchTextContent(
       /Waiting on you\s*\(?2\)?.*Fix due-date time zones.*Which time zone.*Publish the package/s,
     );
+  // The worker's summary now carries its newest request, which came after the other worker's.
+  addThread(askingWorker("dates", dates.title, [zoneQuestion], 9));
+  addThread(askingWorker("docs", "Write the docs", [], 1));
+  await expect
+    .element(panel)
+    .toMatchTextContent(
+      /Waiting on you\s*\(?3\)?.*Fix due-date time zones.*Which time zone.*Publish the package.*Write the docs/s,
+    );
   await userEvent.keyboard("C");
   await expect.element(typed).toHaveValue("UTC");
   await expect.element(typed).toHaveFocus();
@@ -726,6 +743,158 @@ it("says when a question open in the panel was answered elsewhere", async () => 
     .toMatchTextContent(/Fix due-date time zones no longer needs your answer/);
   await expect.element(panel.getByText(zoneQuestion.question)).not.toBeInTheDocument();
   await expect.element(panel).toMatchTextContent(/Done\s*\(?1\)?.*Fix due-date time zones/s);
+  expect(responses()).toEqual([]);
+});
+
+const composerText = () => page.getByTestId("composer-editor").element().textContent;
+
+/** The worker once its request is over and its run goes on. */
+const runningWorker = ({ id, title }: FakeThread) => {
+  const running = RunId.make(`${id}-run`);
+  return worker(id, title, { status: "running", latestRunId: running, activeRunId: running });
+};
+
+it("typing in the panel never lands in the coordinator's message box", async () => {
+  const dates = askingWorker("printing", "Fix due-date time zones", [
+    zoneQuestion,
+    { id: "format", header: "Format", question: "Which format should it print?", options: [] },
+  ]);
+  using _environment = installInitiatives(
+    [coordinator, dates],
+    undefined,
+    ({ type }) => type === "runtime-request.respond",
+  );
+  using _server = serveInitiatives([cleanup]);
+  const { app, panel } = await openOverview();
+  await using _app = app;
+  const typed = panel.getByRole("textbox", { name: "Your answer" });
+  await typed.click();
+  await userEvent.keyboard("UTC{Enter}ISO");
+  await expect.element(typed).toHaveValue("ISO");
+  expect(composerText()).toBe("");
+
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(responses()).toHaveLength(1));
+  await userEvent.keyboard("lost?");
+  await rejectPendingCommand("The worker is offline.");
+  await expect.element(panel.getByRole("alert")).toMatchTextContent(/The worker is offline\./);
+  await userEvent.keyboard(" 8601");
+  await expect.element(typed).toHaveValue("ISO 8601");
+
+  panel
+    .getByRole("group", { name: `Requests from ${dates.title}` })
+    .element()
+    .focus();
+  await userEvent.keyboard("hello{Enter}");
+  expect(composerText()).toBe("");
+  expect(dispatchedCommands().filter(({ type }) => type === "message.dispatch")).toEqual([]);
+
+  // Answered from another device while the user is still typing here.
+  await typed.click();
+  addThread(runningWorker(dates));
+  await expect.element(typed).not.toBeInTheDocument();
+  await userEvent.keyboard("more{Enter}");
+  expect(composerText()).toBe("");
+  expect(dispatchedCommands().filter(({ type }) => type === "message.dispatch")).toEqual([]);
+});
+
+it("a second click or key press cannot approve the request that opens next", async () => {
+  const first = askingWorker("first", "Publish the package");
+  const second = askingWorker("second", "Delete the old tags", [], 5);
+  using _environment = installInitiatives([coordinator, first, second]);
+  using _server = serveInitiatives([cleanup]);
+  const { app, panel } = await openOverview();
+  await using _app = app;
+  const approve = panel.getByRole("button", { name: "Approve", exact: true });
+  await expect.element(approve).toBeVisible();
+  const { x, y, width, height } = approve.element().getBoundingClientRect();
+  await approve.click();
+  await vi.waitFor(() => expect(responses()).toHaveLength(1));
+  addThread(runningWorker(first));
+  await vi.waitFor(() => {
+    const next = panel.getByRole("region", { name: `Approval from ${second.title}` }).element();
+    const under = document.elementFromPoint(x + width / 2, y + height / 2);
+    if (under instanceof HTMLElement) under.click();
+    const button = [...next.querySelectorAll("button")].find(
+      ({ textContent }) => textContent === "Approve",
+    )!;
+    button.focus();
+    button.click();
+  });
+  await expect.element(panel.getByText("npm publish")).toBeVisible();
+  expect(responses().map(({ threadId }) => threadId)).toEqual([first.id]);
+
+  await approve.click();
+  await vi.waitFor(() =>
+    expect(responses().map(({ threadId }) => threadId)).toEqual([first.id, second.id]),
+  );
+});
+
+it("one approval shown twice is sent once, and both copies show that it failed", async () => {
+  const release = askingWorker("release", "Publish the package");
+  using _environment = installInitiatives(
+    [coordinator, release],
+    undefined,
+    ({ type }) => type === "runtime-request.respond",
+  );
+  using _server = serveInitiatives([cleanup]);
+  const { app, panel, show } = await openOverview();
+  await using _app = app;
+  const approvals = page.getByRole("region", { name: `Approval from ${release.title}` });
+  await vi.waitFor(() => expect(approvals.elements()).toHaveLength(2));
+  const approve = page.getByRole("button", { name: "Approve", exact: true });
+  await panel.getByRole("button", { name: "Approve", exact: true }).click();
+  await vi.waitFor(() => expect(responses()).toHaveLength(1));
+  await expect.element(approve.nth(0)).toBeDisabled();
+  await expect.element(approve.nth(1)).toBeDisabled();
+  // Leaving the tab does not forget what is on its way.
+  await show("Memory");
+  await show("Threads");
+  await vi.waitFor(() => expect(approve.elements()).toHaveLength(2));
+  await expect.element(approve.nth(0)).toBeDisabled();
+  await expect.element(approve.nth(1)).toBeDisabled();
+
+  await rejectPendingCommand("The worker is offline.");
+  await vi.waitFor(() =>
+    expect(page.getByText("The worker is offline.").elements()).toHaveLength(2),
+  );
+  expect(responses()).toHaveLength(1);
+});
+
+it("a file attached in the worker's thread is shown, and not sent from the panel", async () => {
+  const dates = askingWorker("attached", "Fix due-date time zones", [zoneQuestion]);
+  using _environment = installInitiatives([coordinator, dates]);
+  using _server = serveInitiatives([cleanup]);
+  const { app, panel } = await openOverview();
+  await using _app = app;
+  const file = new File(["UTC"], "zones.txt", { type: "text/plain" });
+  const attachment = {
+    type: "file" as const,
+    id: "zones-file",
+    name: file.name,
+    mimeType: file.type,
+    sizeBytes: file.size,
+    file,
+  };
+  useAttachmentUploadStore.setState({
+    uploadsByImageId: {
+      [attachment.id]: {
+        status: "ready",
+        environmentId: ENVIRONMENT_ID,
+        attachmentId: "uploaded-zones",
+      },
+    },
+  });
+  useComposerDraftStore
+    .getState()
+    .addFiles(questionAttachmentDraftId(ENVIRONMENT_ID, dates.id, "request-attached", "zone"), [
+      attachment,
+    ]);
+  const typed = panel.getByRole("textbox", { name: "Your answer" });
+  await userEvent.fill(typed, "UTC");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(panel.getByText("zones.txt")).toBeVisible();
+  await expect.element(panel.getByRole("button", { name: /^Submit/ })).toBeDisabled();
   expect(responses()).toEqual([]);
 });
 

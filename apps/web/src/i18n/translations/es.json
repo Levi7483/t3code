@@ -11369,6 +11369,7 @@
   "31fd495bd5922704": ["Abre ", { "i": 1, "v": "v" }, " para ver qué necesita de ti."],
   "f47001bad96171a8": ["Pregunta de ", { "i": 1, "v": "v" }],
   "275984fa1a9072aa": ["El agente se detuvo antes de que respondieras. Abre ", { "i": 1, "v": "v" }, " para continuar."],
+  "e5acc7441029ad2a": ["Esta respuesta tiene archivos adjuntos. Abre ", { "i": 1, "v": "v" }, " para enviarlos o quitarlos."],
   "42c86346f7d781d8": "No se pudo actualizar la iniciativa",
   "bbe0206d49272e4b": ["¿Eliminar \"", ["name"], "\"?"],
   "4bd3abe0cf8e99bc": "Se eliminan su chat, sus hilos de trabajo, sus instrucciones, su memoria y sus tareas programadas. Las ramas de Git y los pull requests se conservan. Tus ajustes de limpieza también quitan sus worktrees.",

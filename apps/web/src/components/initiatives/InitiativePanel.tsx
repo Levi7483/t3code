@@ -37,7 +37,7 @@ import {
   Trash2Icon,
   XIcon,
 } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { useThreadActions } from "~/hooks/useThreadActions";
 import { cn } from "~/lib/utils";
@@ -58,6 +58,7 @@ import { SettingsGroup } from "../settings/SettingsGroup";
 import { SettingsScopeProvider } from "../settings/SettingsScopeContext";
 import { useSettingsProjectGroups } from "../settings/useSettingsProjectGroups";
 import { useOpenThreadFamily } from "../ThreadRouteView";
+import { requestResponseKey, useRequestResponses } from "../chat/requestResponses";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { sidebarProviderEntriesAtom } from "../Sidebar";
 import { resolveThreadLastVisitedAt } from "../Sidebar.logic";
@@ -74,9 +75,10 @@ import { Spinner } from "../ui/spinner";
 import { Textarea } from "../ui/textarea";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
-import { WorkerRequests } from "./WorkerRequests";
+import { hasLostFocus, WorkerRequests } from "./WorkerRequests";
 import { InitiativeStatusBadge } from "./InitiativeStatusBadge";
 import { useInitiativeDraft } from "./initiativeDrafts";
+import { useArrivalOrder } from "./useArrivalOrder";
 import { useInitiativeActions } from "./useInitiativeActions";
 
 const TABS = ["threads", "memory", "instructions", "tasks"] as const;
@@ -141,7 +143,7 @@ function InitiativeOverview({
   );
   const { name, status } = initiative;
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div tabIndex={-1} data-keeps-typing className="flex min-h-0 flex-1 flex-col outline-none">
       <div className="flex shrink-0 flex-col gap-3 border-b border-border/60 p-3">
         <div className="flex min-w-0 items-center gap-2">
           <h2 className="min-w-0 truncate text-sm font-medium" dir={textDirection(name)}>
@@ -248,6 +250,8 @@ const workerGroupsAtom = Atom.family((key: string) => {
       initiativeWorkers(threadId, get(environmentThreadShells.descendantSubagentsAtom(threadRef))),
       get(environmentThreadShells.pendingSubagentRequestsAtom(environmentId)),
       (pullRequest) => get(branchPullRequestStateAtom(environmentId, pullRequest)),
+      (workerId) =>
+        get(environmentThreadShells.childThreadInputsAtom(scopeThreadRef(environmentId, workerId))),
     ),
   );
 });
@@ -294,9 +298,39 @@ const hasRequest = ({ shell, reason, pendingSubagentRequest }: Worker) =>
   pendingSubagentRequest !== null ||
   (reason === "answer" && shell.pendingRuntimeRequest !== null);
 
+/** The worker whose request is open, as last seen, to say what became of it once it is gone. */
+interface OpenRequest {
+  readonly id: ThreadId;
+  readonly title: string;
+  readonly reason: Worker["reason"];
+  readonly responseKeys: ReadonlyArray<string>;
+  /** Opened by itself while the panel was on screen. */
+  readonly arrived: boolean;
+  /** Opened because the previous request was answered here. */
+  readonly advanced: boolean;
+}
+
+const seenRequest = (environmentId: EnvironmentId, { shell, reason, askingBelow }: Worker) => ({
+  id: shell.id,
+  title: formatSubagentDisplayTitle(shell.title),
+  reason,
+  responseKeys: [
+    { environmentId, id: shell.id, request: shell.pendingRuntimeRequest },
+    ...askingBelow.map((below) => ({
+      environmentId: below.environmentId,
+      id: below.id,
+      request: below.source.pendingRuntimeRequest,
+    })),
+  ].flatMap((entry) =>
+    entry.request === null
+      ? []
+      : [requestResponseKey(entry.environmentId, entry.id, entry.request.id)],
+  ),
+});
+
 function WorkerGroups({
   threadRef,
-  groups,
+  groups: sortedGroups,
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly groups: ReadonlyArray<WorkerGroup>;
@@ -306,23 +340,51 @@ function WorkerGroups({
   const navigate = useNavigate();
   const { environmentId } = threadRef;
   // One request is open at a time, so only the threads behind it are loaded.
-  const [open, setOpen] = useState<Worker | null>(null);
+  const waiting = useArrivalOrder(
+    sortedGroups.find(({ group }) => group === "waiting")?.workers ?? [],
+    ({ shell }) => shell.id,
+  );
+  const groups = sortedGroups.map((entry) =>
+    entry.group === "waiting" ? { ...entry, workers: waiting } : entry,
+  );
+  const asking = waiting.filter(hasRequest);
+  const nextRequest = (how: Pick<OpenRequest, "arrived" | "advanced">): OpenRequest | null =>
+    asking[0] === undefined ? null : { ...seenRequest(environmentId, asking[0]), ...how };
+  const [open, setOpen] = useState(() => nextRequest({ arrived: false, advanced: false }));
   const [closedByUser, setClosedByUser] = useState(false);
-  const [answering, setAnswering] = useState(false);
-  const [takeFocus, setTakeFocus] = useState(false);
   const [resolvedElsewhere, setResolvedElsewhere] = useState<string | null>(null);
+  const responses = useRequestResponses();
 
-  const asking = groups.flatMap(({ workers }) => workers.filter(hasRequest));
-  if (open !== null && !asking.some(({ shell }) => shell.id === open.shell.id)) {
-    if (!answering && open.reason === "answer") {
-      setResolvedElsewhere(formatSubagentDisplayTitle(open.shell.title));
+  const openWorker = asking.find(({ shell }) => shell.id === open?.id);
+  if (open === null) {
+    if (!closedByUser && asking.length > 0) {
+      setOpen(nextRequest({ arrived: true, advanced: false }));
     }
-    setTakeFocus(answering);
-    setAnswering(false);
-    setOpen(null);
-  } else if (open === null && !closedByUser && asking[0] !== undefined) {
-    setOpen(asking[0]);
+  } else if (openWorker === undefined) {
+    const answeredHere = open.responseKeys.some(
+      (key) => responses[key]?.status === "sending" || responses[key]?.status === "sent",
+    );
+    if (answeredHere) setResolvedElsewhere(null);
+    else if (open.reason === "answer") setResolvedElsewhere(open.title);
+    setOpen(nextRequest({ arrived: true, advanced: answeredHere }));
+  } else {
+    const seen = seenRequest(environmentId, openWorker);
+    if (seen.responseKeys.join() !== open.responseKeys.join()) setOpen({ ...open, ...seen });
   }
+
+  const listRef = useRef<HTMLDivElement>(null);
+  const openId = open?.id ?? null;
+  const lastOpenId = useRef(openId);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a closed request takes DOM focus with it, and the next keys would go to the coordinator's message box
+  useLayoutEffect(() => {
+    const replaced = lastOpenId.current !== null && lastOpenId.current !== openId;
+    lastOpenId.current = openId;
+    const list = listRef.current;
+    if (!replaced || list === null || !hasLostFocus(list)) return;
+    // The request as a whole, not a control in it: Enter there would answer it unread.
+    const target = list.querySelector<HTMLElement>("[data-workspace-focus-default]") ?? list;
+    target.focus({ preventScroll: true });
+  }, [openId]);
 
   const openThread = (threadId: ThreadId, target: EnvironmentId = environmentId) =>
     void navigate({
@@ -331,6 +393,7 @@ function WorkerGroups({
     });
   return (
     <div
+      ref={listRef}
       tabIndex={-1}
       // Answering removes the control in use. Focus lands on the next request, or here, not on Pause.
       data-workspace-focus-default={open === null ? "" : undefined}
@@ -362,18 +425,17 @@ function WorkerGroups({
               threadRef={threadRef}
               worker={worker}
               group={group}
-              isOpen={open?.shell.id === worker.shell.id}
-              takeFocus={takeFocus}
+              isOpen={openId === worker.shell.id}
+              arrived={open?.arrived === true}
+              advanced={open?.advanced === true}
               onToggle={(next) => {
                 setClosedByUser(!next);
-                setTakeFocus(false);
-                setAnswering(false);
                 setResolvedElsewhere(null);
-                setOpen(next ? worker : null);
-              }}
-              onAnswering={(next) => {
-                setAnswering(next);
-                if (next) setResolvedElsewhere(null);
+                setOpen(
+                  next
+                    ? { ...seenRequest(environmentId, worker), arrived: false, advanced: false }
+                    : null,
+                );
               }}
               onOpenThread={openThread}
             />
@@ -391,18 +453,18 @@ function WorkerRow({
   worker,
   group,
   isOpen,
-  takeFocus,
+  arrived,
+  advanced,
   onToggle,
-  onAnswering,
   onOpenThread,
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly worker: Worker;
   readonly group: InitiativeGroup;
   readonly isOpen: boolean;
-  readonly takeFocus: boolean;
+  readonly arrived: boolean;
+  readonly advanced: boolean;
   readonly onToggle: (open: boolean) => void;
-  readonly onAnswering: (answering: boolean) => void;
   readonly onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
 }) {
   const gt = useGT();
@@ -540,10 +602,10 @@ function WorkerRow({
       </div>
       {isOpen ? (
         <WorkerRequests
-          takeFocus={takeFocus}
+          arrived={arrived}
+          advanced={advanced}
           worker={thread}
           coordinatorRef={coordinatorRef}
-          onAnswering={onAnswering}
           onOpenThread={onOpenThread}
         />
       ) : null}

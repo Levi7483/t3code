@@ -12047,6 +12047,7 @@
   "31fd495bd5922704": ["Otwórz ", { "i": 1, "v": "v" }, ", aby zobaczyć, czego od Ciebie potrzebuje."],
   "f47001bad96171a8": ["Pytanie od: ", { "i": 1, "v": "v" }],
   "275984fa1a9072aa": ["Agent zatrzymał się, zanim odpowiedziano. Otwórz ", { "i": 1, "v": "v" }, ", aby kontynuować."],
+  "e5acc7441029ad2a": ["Do tej odpowiedzi załączono pliki. Otwórz ", { "i": 1, "v": "v" }, ", aby je wysłać lub usunąć."],
   "42c86346f7d781d8": "Nie udało się zaktualizować inicjatywy",
   "bbe0206d49272e4b": ["Usunąć „", ["name"], "”?"],
   "4bd3abe0cf8e99bc": "Czat, wątki robocze, instrukcje, pamięć i zaplanowane zadania zostaną usunięte. Gałęzie Git i pull requesty pozostaną. Twoje ustawienia czyszczenia usuwają też worktree.",
