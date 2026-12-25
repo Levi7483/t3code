@@ -46,6 +46,29 @@ export const PaginationOrderBy = Schema.Literals(["createdAt", "updatedAt"])
 export type PaginationOrderBy = typeof PaginationOrderBy.Type
 
 /**
+ * A type of project status.
+ *
+ * - `backlog`
+ * - `canceled`
+ * - `completed`
+ * - `paused`
+ * - `planned`
+ * - `started`
+ */
+export const ProjectStatusType = Schema.Literals(["backlog", "canceled", "completed", "paused", "planned", "started"])
+export type ProjectStatusType = typeof ProjectStatusType.Type
+
+/**
+ * The health type when the project update is created.
+ *
+ * - `atRisk`
+ * - `offTrack`
+ * - `onTrack`
+ */
+export const ProjectUpdateHealthType = Schema.Literals(["atRisk", "offTrack", "onTrack"])
+export type ProjectUpdateHealthType = typeof ProjectUpdateHealthType.Type
+
+/**
  * The type of a release pipeline, which determines how releases are created and managed. Continuous pipelines create a new completed release for each sync. Scheduled pipelines accumulate issues into a started release that is explicitly completed.
  *
  * - `continuous`
@@ -5408,6 +5431,23 @@ export const IssueUpdateInput = Schema.Struct({
   trusted: Schema.optional(Schema.NullOr(Schema.Boolean))
 })
 export interface IssueUpdateInput extends Schema.Struct.Type<typeof IssueUpdateInput.fields> {}
+
+/** Input for creating a new project update. */
+export const ProjectUpdateCreateInput = Schema.Struct({
+  /** The content of the project update in markdown format. */
+  body: Schema.optional(Schema.NullOr(Schema.String)),
+  /** [Internal] The content of the project update as a Prosemirror document. */
+  bodyData: Schema.optional(Schema.NullOr(JSON)),
+  /** The health of the project at the time of the update. */
+  health: Schema.optional(Schema.NullOr(ProjectUpdateHealthType)),
+  /** The identifier. If none is provided, the backend will generate one. */
+  id: Schema.optional(Schema.NullOr(Schema.String)),
+  /** Whether the diff between the current update and the previous one should be hidden. */
+  isDiffHidden: Schema.optional(Schema.NullOr(Schema.Boolean)),
+  /** The project to associate the project update with. Can be a UUID or project identifier (e.g., 'P-LIN-123'). */
+  projectId: Schema.String
+})
+export interface ProjectUpdateCreateInput extends Schema.Struct.Type<typeof ProjectUpdateCreateInput.fields> {}
 
 /** Input for creating a new reaction. */
 export const ReactionCreateInput = Schema.Struct({

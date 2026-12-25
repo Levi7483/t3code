@@ -2,11 +2,15 @@ import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import {
+  EventId,
   ProjectId,
+  NodeId,
+  ProviderSessionId,
   RunId,
   RuntimeRequestId,
   ScheduledTaskId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import {
   ORCHESTRATION_V2_WS_METHODS,
@@ -22,7 +26,11 @@ import { page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
 
 import { openCommandPalette } from "~/commandPaletteBus";
+import { useRequestResponses } from "~/components/chat/requestResponses";
+import { useComposerDraftStore } from "~/composerDraftStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
+import { useAttachmentUploadStore } from "~/lib/attachmentUploadQueue";
+import { questionAttachmentDraftId } from "~/questionAttachments";
 import {
   addThread,
   answerRpc,
@@ -33,6 +41,8 @@ import {
   installFakeEnvironment,
   liveValue,
   PROJECT_ID,
+  pushThreadEvent,
+  rejectPendingCommand,
   threadWithHistory,
   type FakeDriver,
   type FakeThread,
@@ -157,13 +167,18 @@ function serveInitiatives(
 const installInitiatives = (
   fixtures: ReadonlyArray<FakeThread>,
   providers: ReadonlyArray<unknown> = [CODEX_PROVIDER],
-) =>
-  installFakeEnvironment(fixtures, {
+  holdCommand: NonNullable<Parameters<typeof installFakeEnvironment>[1]>["holdCommand"] = () =>
+    false,
+) => {
+  useRequestResponses.setState({}, true);
+  return installFakeEnvironment(fixtures, {
+    holdCommand,
     initiatives: true,
     acceptCommands: true,
     providers,
     extraProjects: [todoCliProject],
   });
+};
 
 const main = () => page.getByRole("main");
 async function openDesktopApp(path: string, beforeRender?: () => void) {
@@ -388,9 +403,9 @@ it("the overview groups this initiative's workers, opens them and marks them res
   await expect
     .element(panel)
     .toMatchTextContent(
-      /Waiting on you\s*\(?1\)?.*Fix due-date time zones.*Needs your approval.*Ready for review\s*\(?1\)?.*Add --json to todo list.*PR #12.*Working\s*\(?1\)?.*Cover store\.js with tests.*Resolved\s*\(?1\)?.*Rename the config file/s,
+      /Waiting on you\s*\(?1\)?.*Fix due-date time zones.*Approval.*Ready for review\s*\(?1\)?.*Add --json to todo list.*PR #12.*Working\s*\(?1\)?.*Cover store\.js with tests.*Resolved\s*\(?1\)?.*Rename the config file/s,
     );
-  await expect.element(panel).not.toMatchTextContent(/Idle|Write the changelog|Ordinary chat/);
+  await expect.element(panel).not.toMatchTextContent(/Done \(|Write the changelog|Ordinary chat/);
 
   await panel.getByRole("button", { name: /^Mark resolved/ }).click();
   await panel.getByRole("button", { name: /^Reopen/ }).click();
@@ -482,20 +497,23 @@ it("a pull request found from a worker's branch counts beside its linked ones", 
   await expect
     .element(panel)
     .toMatchTextContent(
-      /Ready for review\s*\(?4\)?.*Validate the input.*PR #21.*Speed up startup.*PR #18.*Add --json to todo list.*PR #13.*Fix due-date time zones.*PR #7.*Idle\s*\(?3\)?.*Color the output.*Sort the help text.*Drop the old parser.*Resolved\s*\(?3\)?.*Write the release notes.*Cover store\.js with tests.*Rename the config file/s,
+      /Ready for review\s*\(?4\)?.*Validate the input.*PR #21.*Speed up startup.*PR #18.*Add --json to todo list.*PR #13.*Fix due-date time zones.*PR #7.*Done\s*\(?3\)?.*Color the output.*Sort the help text.*Drop the old parser.*Resolved\s*\(?3\)?.*Write the release notes.*Cover store\.js with tests.*Rename the config file/s,
     );
 
   await panel.getByRole("button", { name: `Reopen: ${merged.title}` }).click();
   await expect
     .element(panel)
     .toMatchTextContent(
-      /Idle\s*\(?4\)?.*Drop the old parser.*Rename the config file.*Resolved\s*\(?2\)?.*Write the release notes.*Cover store\.js with tests/s,
+      /Done\s*\(?4\)?.*Drop the old parser.*Rename the config file.*Resolved\s*\(?2\)?.*Write the release notes.*Cover store\.js with tests/s,
     );
-  expect(
-    dispatchedCommands()
-      .filter(({ type }) => type === "thread.unsettle")
-      .map((command) => "threadId" in command && command.threadId),
-  ).toEqual([merged.id]);
+  // The row moves before the command goes out.
+  await expect
+    .poll(() =>
+      dispatchedCommands()
+        .filter(({ type }) => type === "thread.unsettle")
+        .map((command) => "threadId" in command && command.threadId),
+    )
+    .toEqual([merged.id]);
 });
 
 it("a worker waits on the user while its own worker needs an approval or an answer", async () => {
@@ -534,11 +552,517 @@ it("a worker waits on the user while its own worker needs an approval or an answ
   const { app, panel } = await openOverview();
   await using _app = app;
   await expect.element(panel).toMatchTextContent(/Waiting on you\s*\(?2\)?/);
-  await expect.element(panel).toMatchTextContent(/Fix due-date time zones\s*Needs your approval/);
-  await expect.element(panel).toMatchTextContent(/Rename the config file\s*Needs your answer/);
+  await expect.element(panel).toMatchTextContent(/Fix due-date time zones\s*Approval/);
+  await expect.element(panel).toMatchTextContent(/Rename the config file\s*Input/);
+  await expect.element(panel).not.toMatchTextContent(/Working|Done|Pick a file name/);
+});
+
+type Question = Extract<
+  FakeThread["items"][number],
+  { readonly type: "user_input_request" }
+>["questions"][number];
+
+/** A worker waiting on `questions`, or on an approval when there are none. */
+function askingWorker(
+  id: string,
+  title: string,
+  questions: ReadonlyArray<Question> = [],
+  askedAtMinutes = 0,
+): FakeThread {
+  const kind = questions.length > 0 ? "user_input" : "command";
+  const requestId = RuntimeRequestId.make(`request-${id}`);
+  const nodeId = NodeId.make(`node-${id}`);
+  const createdAt = DateTime.add(DateTime.makeUnsafe(AT), { minutes: askedAtMinutes });
+  const base = worker(id, title, {
+    status: "waiting",
+    pendingRuntimeRequest: { id: requestId, kind, createdAt },
+  });
+  const item = {
+    ...base.items[0]!,
+    id: TurnItemId.make(`ask-${id}`),
+    nodeId,
+    providerThreadId: null,
+    ordinal: 10,
+    requestId,
+  };
+  return {
+    ...base,
+    items: [
+      ...base.items,
+      questions.length > 0
+        ? { ...item, type: "user_input_request", questions: [...questions] }
+        : { ...item, type: "approval_request", requestKind: "command", prompt: "npm publish" },
+    ],
+    runtimeRequests: [
+      {
+        id: requestId,
+        nodeId,
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind,
+        status: "pending",
+        responseCapability: {
+          type: "live",
+          providerSessionId: ProviderSessionId.make(`session-${id}`),
+        },
+        createdAt,
+        resolvedAt: null,
+      },
+    ],
+  };
+}
+
+const zoneQuestion: Question = {
+  id: "zone",
+  header: "Time zone",
+  question: "Which time zone should due dates use?",
+  options: [
+    { label: "Local", description: "Follows the computer" },
+    { label: "Server", description: "Follows the host" },
+  ],
+};
+
+const responses = () =>
+  dispatchedCommands().flatMap((command) =>
+    command.type === "runtime-request.respond" ? [command] : [],
+  );
+
+it("answers a worker's questions in the panel, then opens the next request", async () => {
+  const dates = askingWorker("dates", "Fix due-date time zones", [
+    zoneQuestion,
+    {
+      id: "formats",
+      header: "Formats",
+      question: "Which formats should it read?",
+      multiSelect: true,
+      options: [
+        { label: "ISO", description: "2026-03-17" },
+        { label: "US", description: "3/17/2026" },
+        { label: "EU", description: "17.3.2026" },
+      ],
+    },
+  ]);
+  const release = askingWorker("release", "Publish the package", [], 5);
+  let offline = true;
+  using _environment = installInitiatives(
+    [coordinator, dates, release],
+    undefined,
+    ({ type }) => offline && type === "runtime-request.respond",
+  );
+  using _server = serveInitiatives([cleanup]);
+  const { app, panel, show } = await openOverview();
+  await using _app = app;
+
+  await expect.element(panel.getByText("Follows the computer")).toBeVisible();
+  const typed = panel.getByRole("textbox", { name: "Your answer" });
+  await userEvent.fill(typed, "UTC");
+  await show("Memory");
+  await show("Threads");
+  await expect.element(typed).toHaveValue("UTC");
+  await typed.click();
+  await userEvent.keyboard("{Enter}");
+  await panel.getByRole("button", { name: /ISO/ }).click();
+  await panel.getByRole("button", { name: /EU/ }).click();
+  const submit = panel.getByRole("button", { name: /^Submit/ });
+  await submit.click();
+  await vi.waitFor(() => expect(responses()).toHaveLength(1));
+  await show("Memory");
+  await show("Threads");
+  await expect.element(panel.getByRole("button", { name: "Submitting..." })).toBeDisabled();
+  await rejectPendingCommand("The worker is offline.");
+  await expect.element(panel.getByRole("alert")).toMatchTextContent(/The worker is offline\./);
+
+  offline = false;
+  await submit.click();
+  await vi.waitFor(() => expect(responses()).toHaveLength(2));
+  expect(responses()[1]).toMatchObject({
+    threadId: dates.id,
+    requestId: "request-dates",
+    answers: { zone: "UTC", formats: ["ISO", "EU"] },
+  });
+
+  const running = RunId.make("dates-run");
+  addThread(
+    worker("dates", dates.title, {
+      status: "running",
+      latestRunId: running,
+      activeRunId: running,
+    }),
+  );
   await expect
     .element(panel)
-    .not.toMatchTextContent(/Working|Idle|List the time zones|Pick a file name/);
+    .toMatchTextContent(
+      /Waiting on you\s*\(?1\)?.*Publish the package.*npm publish.*Working\s*\(?1\)?.*Fix due-date time zones/s,
+    );
+  await expect.element(panel).not.toMatchTextContent(/no longer needs your answer/);
+  await vi.waitFor(() =>
+    expect(document.activeElement?.getAttribute("aria-label")).toBe(
+      `Requests from ${release.title}`,
+    ),
+  );
+  await panel.getByRole("button", { name: "Approve", exact: true }).click();
+  await vi.waitFor(() =>
+    expect(responses()[2]).toMatchObject({ threadId: release.id, decision: "accept" }),
+  );
+  expect(app.router.state.location.pathname).toBe(threadPath(cleanup.id));
+});
+
+it("a new request neither replaces, moves nor takes focus from the question being answered", async () => {
+  const dates = askingWorker("dates", "Fix due-date time zones", [zoneQuestion]);
+  using _environment = installInitiatives([coordinator, dates]);
+  using _server = serveInitiatives([cleanup]);
+  const { app, panel } = await openOverview();
+  await using _app = app;
+  const typed = panel.getByRole("textbox", { name: "Your answer" });
+  await userEvent.fill(typed, "UT");
+  const release = askingWorker("release", "Publish the package", [], 5);
+  addThread(release);
+  await expect
+    .element(panel)
+    .toMatchTextContent(
+      /Waiting on you\s*\(?2\)?.*Fix due-date time zones.*Which time zone.*Publish the package/s,
+    );
+  // The worker's summary now carries its newest request, which came after the other worker's.
+  addThread(askingWorker("dates", dates.title, [zoneQuestion], 9));
+  addThread(askingWorker("docs", "Write the docs", [], 1));
+  await expect
+    .element(panel)
+    .toMatchTextContent(
+      /Waiting on you\s*\(?3\)?.*Fix due-date time zones.*Which time zone.*Publish the package.*Write the docs/s,
+    );
+  await userEvent.keyboard("C");
+  await expect.element(typed).toHaveValue("UTC");
+  await expect.element(typed).toHaveFocus();
+});
+
+it("says when a question open in the panel was answered elsewhere", async () => {
+  const dates = askingWorker("dates", "Fix due-date time zones", [zoneQuestion]);
+  using _environment = installInitiatives([coordinator, dates]);
+  using _server = serveInitiatives([cleanup]);
+  const { app, panel } = await openOverview();
+  await using _app = app;
+  await expect.element(panel.getByText(zoneQuestion.question)).toBeVisible();
+  addThread(worker("dates", dates.title, { status: "completed" }));
+  await expect
+    .element(panel.getByRole("status"))
+    .toMatchTextContent(/Fix due-date time zones no longer needs your answer/);
+  await expect.element(panel.getByText(zoneQuestion.question)).not.toBeInTheDocument();
+  await expect.element(panel).toMatchTextContent(/Done\s*\(?1\)?.*Fix due-date time zones/s);
+  expect(responses()).toEqual([]);
+});
+
+const composerText = () => page.getByTestId("composer-editor").element().textContent;
+
+/** The worker once its request is over and its run goes on. */
+const runningWorker = ({ id, title }: FakeThread) => {
+  const running = RunId.make(`${id}-run`);
+  return worker(id, title, {
+    status: "running",
+    latestRunId: running,
+    activeRunId: running,
+    pendingRuntimeRequest: null,
+  });
+};
+
+it("typing in the panel never lands in the coordinator's message box", async () => {
+  const dates = askingWorker("printing", "Fix due-date time zones", [
+    zoneQuestion,
+    { id: "format", header: "Format", question: "Which format should it print?", options: [] },
+  ]);
+  using _environment = installInitiatives(
+    [coordinator, dates],
+    undefined,
+    ({ type }) => type === "runtime-request.respond",
+  );
+  using _server = serveInitiatives([cleanup]);
+  const { app, panel } = await openOverview();
+  await using _app = app;
+  const typed = panel.getByRole("textbox", { name: "Your answer" });
+  await typed.click();
+  await userEvent.keyboard("UTC{Enter}ISO");
+  await expect.element(typed).toHaveValue("ISO");
+  expect(composerText()).toBe("");
+
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(responses()).toHaveLength(1));
+  await userEvent.keyboard("lost?");
+  await rejectPendingCommand("The worker is offline.");
+  await expect.element(panel.getByRole("alert")).toMatchTextContent(/The worker is offline\./);
+  await userEvent.keyboard(" 8601");
+  await expect.element(typed).toHaveValue("ISO 8601");
+
+  panel
+    .getByRole("group", { name: `Requests from ${dates.title}` })
+    .element()
+    .focus();
+  await userEvent.keyboard("hello{Enter}");
+  expect(composerText()).toBe("");
+  expect(dispatchedCommands().filter(({ type }) => type === "message.dispatch")).toEqual([]);
+
+  // Answered from another device while the user is still typing here.
+  await typed.click();
+  addThread(runningWorker(dates));
+  await expect.element(typed).not.toBeInTheDocument();
+  await userEvent.keyboard("more{Enter}");
+  expect(composerText()).toBe("");
+  expect(dispatchedCommands().filter(({ type }) => type === "message.dispatch")).toEqual([]);
+});
+
+/** `newer` asks in the thread `older` already asks in. */
+const alsoAsking = (older: FakeThread, newer: FakeThread): FakeThread => ({
+  ...older,
+  shell: { ...older.shell, pendingRuntimeRequest: newer.shell?.pendingRuntimeRequest ?? null },
+  items: [...older.items, { ...newer.items.at(-1)!, threadId: older.id }],
+  runtimeRequests: [...(older.runtimeRequests ?? []), ...(newer.runtimeRequests ?? [])],
+});
+
+const below = (parent: FakeThread, thread: FakeThread): FakeThread => ({
+  ...thread,
+  workerOf: parent.id,
+  shell: {
+    ...thread.shell,
+    lineage: {
+      rootThreadId: cleanup.id,
+      parentThreadId: parent.id,
+      relationshipToParent: "subagent",
+    },
+  },
+});
+
+/** The server closes the thread's oldest request: first in the loaded thread, then its summary. */
+function closeRequest(thread: FakeThread) {
+  const [request, ...others] = thread.runtimeRequests ?? [];
+  if (request === undefined) throw new Error(`${thread.id} asks nothing`);
+  pushThreadEvent({
+    id: EventId.make(`closed-${request.id}`),
+    type: "runtime-request.updated",
+    threadId: thread.id,
+    nodeId: request.nodeId,
+    occurredAt: request.createdAt,
+    payload: { ...request, status: "resolved", resolvedAt: request.createdAt },
+  });
+  addThread({
+    ...thread,
+    runtimeRequests: others,
+    shell:
+      others.length > 0 ? { ...thread.shell } : { ...thread.shell, ...runningWorker(thread).shell },
+  });
+}
+
+/** It was woken for its workers' questions and left them to the user. */
+const parentOf = (id: string) =>
+  worker(id, "Release helper", {
+    latestRunRequestedAt: DateTime.add(DateTime.makeUnsafe(AT), { minutes: 10 }),
+  });
+const approvalOf = (id: string, minutes = 0) => askingWorker(id, `Approval ${id}`, [], minutes);
+const questionOf = (id: string, minutes = 0) =>
+  askingWorker(id, `Question ${id}`, [zoneQuestion], minutes);
+
+it.each<{
+  readonly name: string;
+  /** Threads on the server; the first request of `leaves` closes. */
+  readonly threads: () => ReadonlyArray<FakeThread>;
+  readonly leaves: string;
+  readonly elsewhere?: boolean;
+}>([
+  {
+    name: "two approvals in one thread",
+    threads: () => [alsoAsking(approvalOf("same-a"), approvalOf("same-b", 5))],
+    leaves: "same-a",
+  },
+  {
+    name: "approvals in two threads below one worker",
+    threads: () => {
+      const parent = parentOf("nested");
+      return [
+        parent,
+        below(parent, approvalOf("nested-a")),
+        below(parent, approvalOf("nested-b", 5)),
+      ];
+    },
+    leaves: "nested-a",
+  },
+  {
+    name: "approvals of two workers",
+    threads: () => [approvalOf("other-a"), approvalOf("other-b", 5)],
+    leaves: "other-a",
+  },
+  {
+    name: "an approval above a question in one thread",
+    threads: () => [alsoAsking(approvalOf("mixed-a"), questionOf("mixed-b", 5))],
+    leaves: "mixed-a",
+  },
+  {
+    name: "an approval above a question in another thread below the worker",
+    threads: () => {
+      const parent = parentOf("deep");
+      return [parent, below(parent, approvalOf("deep-a")), below(parent, questionOf("deep-b", 5))];
+    },
+    leaves: "deep-a",
+  },
+  {
+    name: "an approval answered elsewhere",
+    threads: () => {
+      const parent = parentOf("away");
+      return [parent, below(parent, approvalOf("away-a")), below(parent, approvalOf("away-b", 5))];
+    },
+    leaves: "away-a",
+    elsewhere: true,
+  },
+])(
+  "the next request gets neither the rest of a click nor the typing: $name",
+  async ({ threads, leaves, elsewhere = false }) => {
+    const served = threads();
+    using _environment = installInitiatives([coordinator, ...served]);
+    using _server = serveInitiatives([cleanup]);
+    const { app, panel } = await openOverview();
+    await using _app = app;
+    const approve = panel.getByRole("button", { name: "Approve", exact: true }).first();
+    await expect.element(approve).toBeVisible();
+    const leaving = approve.element();
+    const { x, y, width, height } = leaving.getBoundingClientRect();
+    const controls = () =>
+      [...panel.element().querySelectorAll<HTMLElement>("[data-worker-row] button")].filter(
+        ({ textContent }) => /^(Approve|Local|Server)/.test(textContent),
+      );
+    if (elsewhere) await panel.getByText("npm publish").first().click();
+    else await approve.click();
+    const answered = elsewhere ? 0 : 1;
+    await vi.waitFor(() => expect(responses()).toHaveLength(answered));
+    await userEvent.keyboard("x{Enter}");
+    closeRequest(served.find(({ id }) => id === leaves)!);
+    await vi.waitFor(() => {
+      const next = controls();
+      expect(leaving.isConnected).toBe(false);
+      expect(next.length).toBeGreaterThan(0);
+      const under = document.elementFromPoint(x + width / 2, y + height / 2);
+      if (under instanceof HTMLElement) under.click();
+      for (const control of next) control.click();
+    });
+    await userEvent.keyboard("yes{Enter}");
+    expect(responses()).toHaveLength(answered);
+    expect(composerText()).toBe("");
+    expect(dispatchedCommands().filter(({ type }) => type === "message.dispatch")).toEqual([]);
+    expect(Object.keys(useRequestResponses.getState())).toEqual([]);
+
+    await panel.getByRole("button", { name: /^(Approve|Local)/ }).click();
+    await vi.waitFor(() => expect(responses()).toHaveLength(answered + 1));
+  },
+);
+
+it("a failed approval keeps typing in the panel, and an accepted one cannot be sent again", async () => {
+  const release = askingWorker("retried", "Publish the package");
+  let offline = true;
+  using _environment = installInitiatives(
+    [coordinator, release],
+    undefined,
+    ({ type }) => offline && type === "runtime-request.respond",
+  );
+  using _server = serveInitiatives([cleanup]);
+  const { app, panel } = await openOverview();
+  await using _app = app;
+  const approve = panel.getByRole("button", { name: "Approve", exact: true });
+  await approve.click();
+  await vi.waitFor(() => expect(responses()).toHaveLength(1));
+  await userEvent.keyboard("still sending{Enter}");
+  await rejectPendingCommand("The worker is offline.");
+  await expect.element(panel.getByRole("alert")).toMatchTextContent(/The worker is offline\./);
+  await userEvent.keyboard("failed{Enter}");
+  expect(composerText()).toBe("");
+  expect(responses()).toHaveLength(1);
+
+  offline = false;
+  await approve.click();
+  await vi.waitFor(() =>
+    expect(Object.values(useRequestResponses.getState())).toEqual([{ status: "sent" }]),
+  );
+  await expect.element(approve).toBeDisabled();
+  await expect
+    .element(page.getByRole("button", { name: "Approve", exact: true }).first())
+    .toBeDisabled();
+});
+
+it("a request answered elsewhere leaves focus alone while the user is not in the panel", async () => {
+  const dates = questionOf("unattended");
+  using _environment = installInitiatives([coordinator, dates]);
+  using _server = serveInitiatives([cleanup]);
+  const { app, panel } = await openOverview();
+  await using _app = app;
+  await expect.element(panel.getByText(zoneQuestion.question)).toBeVisible();
+  await page.getByTestId("composer-editor").click();
+  page.getByTestId("composer-editor").element().blur();
+  closeRequest(dates);
+  await expect.element(panel.getByRole("status")).toBeVisible();
+  await userEvent.keyboard("hello");
+  await vi.waitFor(() => expect(composerText()).toBe("hello"));
+});
+
+it("one approval shown twice is sent once, and both copies show that it failed", async () => {
+  const release = askingWorker("release", "Publish the package");
+  using _environment = installInitiatives(
+    [coordinator, release],
+    undefined,
+    ({ type }) => type === "runtime-request.respond",
+  );
+  using _server = serveInitiatives([cleanup]);
+  const { app, panel, show } = await openOverview();
+  await using _app = app;
+  const approvals = page.getByRole("region", { name: `Approval from ${release.title}` });
+  await vi.waitFor(() => expect(approvals.elements()).toHaveLength(2));
+  const approve = page.getByRole("button", { name: "Approve", exact: true });
+  await panel.getByRole("button", { name: "Approve", exact: true }).click();
+  await vi.waitFor(() => expect(responses()).toHaveLength(1));
+  await expect.element(approve.nth(0)).toBeDisabled();
+  await expect.element(approve.nth(1)).toBeDisabled();
+  // Leaving the tab does not forget what is on its way.
+  await show("Memory");
+  await show("Threads");
+  await vi.waitFor(() => expect(approve.elements()).toHaveLength(2));
+  await expect.element(approve.nth(0)).toBeDisabled();
+  await expect.element(approve.nth(1)).toBeDisabled();
+
+  await rejectPendingCommand("The worker is offline.");
+  await vi.waitFor(() =>
+    expect(page.getByText("The worker is offline.").elements()).toHaveLength(2),
+  );
+  expect(responses()).toHaveLength(1);
+});
+
+it("a file attached in the worker's thread is shown, and not sent from the panel", async () => {
+  const dates = askingWorker("attached", "Fix due-date time zones", [zoneQuestion]);
+  using _environment = installInitiatives([coordinator, dates]);
+  using _server = serveInitiatives([cleanup]);
+  const { app, panel } = await openOverview();
+  await using _app = app;
+  const file = new File(["UTC"], "zones.txt", { type: "text/plain" });
+  const attachment = {
+    type: "file" as const,
+    id: "zones-file",
+    name: file.name,
+    mimeType: file.type,
+    sizeBytes: file.size,
+    file,
+  };
+  useAttachmentUploadStore.setState({
+    uploadsByImageId: {
+      [attachment.id]: {
+        status: "ready",
+        environmentId: ENVIRONMENT_ID,
+        attachmentId: "uploaded-zones",
+      },
+    },
+  });
+  useComposerDraftStore
+    .getState()
+    .addFiles(questionAttachmentDraftId(ENVIRONMENT_ID, dates.id, "request-attached", "zone"), [
+      attachment,
+    ]);
+  const typed = panel.getByRole("textbox", { name: "Your answer" });
+  await userEvent.fill(typed, "UTC");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(panel.getByText("zones.txt")).toBeVisible();
+  await expect.element(panel.getByRole("button", { name: /^Submit/ })).toBeDisabled();
+  expect(responses()).toEqual([]);
 });
 
 it("memory saves against the version on screen and keeps unsaved edits when it changes", async () => {
@@ -659,6 +1183,10 @@ it("the sidebar says what deleting an initiative's chat loses, and only for that
   using _environment = installInitiatives([coordinator, ordinary]);
   using server = serveInitiatives([cleanup]);
   await using _app = await openDesktopApp(threadPath(ordinary.id));
+  await expect
+    .element(page.getByRole("button", { name: /^Todo cleanup, Initiative,/ }))
+    .toBeVisible();
+  await expect.element(page.getByRole("img", { name: "Initiative" })).toBeVisible();
   const askToDelete = async (title: string) => {
     const row = page.getByTestId("sidebar-row-card").filter({ hasText: title });
     await row.click({ button: "right" });
