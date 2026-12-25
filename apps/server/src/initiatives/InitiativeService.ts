@@ -266,11 +266,10 @@ const make = Effect.gen(function* () {
         }).pipe(
           Effect.catch((error) => {
             if (chatExists) {
-              return Effect.fail(
-                failed(
-                  "The initiative was created, but T3 Code could not open it. Select Create initiative again to open it.",
-                )(error),
-              );
+              return failLeaving(
+                "The initiative was created, but T3 Code could not open it. Select Create initiative again to open it.",
+                "",
+              )(error);
             }
             if (isInitiativeError(error) && error.cause === undefined) return Effect.fail(error);
             const message = specificDatabaseErrorMessage(error);

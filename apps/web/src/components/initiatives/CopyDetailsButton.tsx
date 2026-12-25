@@ -21,7 +21,15 @@ export function CopyDetailsButton({ report }: { readonly report: string }) {
   });
   return (
     <Button size="xs" variant="outline" onClick={() => copyToClipboard(report)}>
-      {isCopied ? <T>Copied</T> : <T>Copy details</T>}
+      {/* Always as wide as the longer label, so nothing around the button moves. */}
+      <span className="grid justify-items-center *:col-start-1 *:row-start-1">
+        <span className={isCopied ? "invisible" : undefined}>
+          <T>Copy details</T>
+        </span>
+        <span className={isCopied ? undefined : "invisible"}>
+          <T>Copied</T>
+        </span>
+      </span>
     </Button>
   );
 }

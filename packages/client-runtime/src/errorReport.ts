@@ -1,11 +1,25 @@
 const REDACTED = "[redacted]";
 
 /**
+ * From a secret's label to its value. Inside a quoted key any words may follow the label. Outside
+ * quotes only naming words may, so `Token exchange failed: timeout` keeps its reason. A quote after
+ * a space opens something else, as in `Unexpected token ':'`.
+ */
+const TO_VALUE =
+  /(?:(?:[^"'\\\r\n:=]|(?<=\w)'(?=\w)){0,256}(?<!\s)\\*["']|[\w-]{0,64}(?: (?:key|value|string|text|header|field)){0,2})\s*[:=]+>?\s*/
+    .source;
+
+/**
  * What comes right before a secret value. The first group marks the headers whose whole line is
  * secret. An error's own name, such as `TokenExpiredError:`, is not a label.
  */
-const SECRET_LABEL =
-  /(authorization|cookies?)\\*["']?\s*[:=]+>?\s*|(?:token|secret|password|passwd|passphrase|credential|(?:api|access|private)[ _-]?key)(?![\w-]{0,64}(?:error|exception)\b)[\w-]{0,64}(?: key)?\\*["']?\s*[:=]+>?\s*(?:(?:basic|bearer)\s+)?|\bbearer\s+/gi;
+const SECRET_LABEL = new RegExp(
+  `(authorization|cookies?)${TO_VALUE}|` +
+    /(?:token|secret|password|passwd|passphrase|credential|(?:api|access|private)[ _-]?key)(?![\w-]{0,64}(?:error|exception)\b)/
+      .source +
+    `${TO_VALUE}(?:(?:basic|bearer)\\s+)?|\\bbearer\\s+`,
+  "gi",
+);
 
 /**
  * Where the value at `start` ends. A quote inside a quoted value has more backslashes than the
