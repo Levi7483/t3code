@@ -33,6 +33,8 @@ interface PendingUserInputPanelProps {
   cwd: string | undefined;
   threadRef: ScopedThreadRef;
   disabled?: boolean;
+  /** Digit keys pick an option. Off where another question on screen owns the keys. */
+  shortcuts?: boolean;
   respondingRequestIds: RuntimeRequestId[];
   answers: Record<string, PendingUserInputDraftAnswer>;
   questionIndex: number;
@@ -47,6 +49,7 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
   cwd,
   threadRef,
   disabled = false,
+  shortcuts = true,
   respondingRequestIds,
   answers,
   questionIndex,
@@ -65,6 +68,7 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
       cwd={cwd}
       threadRef={threadRef}
       disabled={disabled}
+      shortcuts={shortcuts}
       isResponding={respondingRequestIds.includes(activePrompt.requestId)}
       answers={answers}
       questionIndex={questionIndex}
@@ -80,6 +84,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   cwd,
   threadRef,
   disabled,
+  shortcuts,
   isResponding,
   answers,
   questionIndex,
@@ -91,6 +96,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   cwd: string | undefined;
   threadRef: ScopedThreadRef;
   disabled: boolean;
+  shortcuts: boolean;
   isResponding: boolean;
   answers: Record<string, PendingUserInputDraftAnswer>;
   questionIndex: number;
@@ -176,7 +182,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   const selectOptionFromShortcut = useEffectEvent(handleOptionSelection);
   const backgroundThread = use(BackgroundThreadContext);
   const shortcutOptionCount =
-    activeQuestion && !responseDisabled && !isCollapsed && !backgroundThread
+    activeQuestion && shortcuts && !responseDisabled && !isCollapsed && !backgroundThread
       ? Math.min(activeQuestion.options.length, 9)
       : 0;
   const answerBoxFocused = useSyncExternalStore(
@@ -367,7 +373,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
                         </span>
                       ) : null}
                     </div>
-                    {index < 9 ? (
+                    {shortcuts && index < 9 ? (
                       <span className="flex h-5 min-w-7 shrink-0 items-center justify-end sm:min-w-6">
                         <Kbd>{`${shortcutBadgePrefix}${index + 1}`}</Kbd>
                       </span>

@@ -280,7 +280,9 @@ function makePendingCustomAnswerSetter(input: {
 export function usePendingThreadRequests(input: {
   readonly environmentId: EnvironmentId;
   readonly activeThreadId: ThreadId | null;
-  readonly serverProjection: Pick<ThreadStructure, "thread"> | null;
+  readonly serverProjection: {
+    readonly thread: Pick<ThreadStructure["thread"], "id" | "modelSelection">;
+  } | null;
   /** The thread's pending requests, read apart from `serverProjection` so tool calls leave it be. */
   readonly pendingRequests: PendingThreadRequests | null;
   readonly supportsQuestionAttachments: boolean;
@@ -289,6 +291,8 @@ export function usePendingThreadRequests(input: {
   readonly promptRef: { current: string };
   readonly composerRef: RefObject<ChatComposerHandle | null>;
   readonly setThreadError: (threadId: ThreadId, error: string | null) => void;
+  /** The thread on screen when the question is answered from another thread's panel. */
+  readonly answeredFrom?: ScopedThreadRef;
 }) {
   const m = useMessages();
   const {
@@ -302,7 +306,10 @@ export function usePendingThreadRequests(input: {
     promptRef,
     composerRef,
     setThreadError,
+    answeredFrom,
   } = input;
+  const toastThreadRef =
+    answeredFrom ?? (activeThreadId ? { environmentId, threadId: activeThreadId } : null);
   const respondToThreadApproval = useOrchestrationCommand(threadEnvironment.respondToApproval, {
     reportFailure: false,
   });
@@ -587,7 +594,7 @@ export function usePendingThreadRequests(input: {
       toastManager.add({
         type: "error",
         title: m(msg("The attachment limit has been reached.")),
-        data: { threadRef: activeThreadId ? { environmentId, threadId: activeThreadId } : null },
+        data: { threadRef: toastThreadRef },
       });
       return false;
     }
@@ -602,8 +609,10 @@ export function usePendingThreadRequests(input: {
       toastManager.add({
         type: "info",
         title: m(msg("Your typed text was set aside")),
-        description: m(msg("It will be back in the composer once the question is answered.")),
-        data: { threadRef: activeThreadId ? { environmentId, threadId: activeThreadId } : null },
+        description: answeredFrom
+          ? m(msg("It is in the worker's own message box."))
+          : m(msg("It will be back in the composer once the question is answered.")),
+        data: { threadRef: toastThreadRef },
       });
       if (questionTarget) {
         const store = useComposerDraftStore.getState();

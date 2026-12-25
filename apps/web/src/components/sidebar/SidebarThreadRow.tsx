@@ -142,6 +142,8 @@ import {
   type SnoozePreset,
 } from "../Sidebar.snooze";
 import { useQuietThreadShell } from "../../state/entities";
+import { InitiativeThreadIcon } from "../initiatives/InitiativeThreadIcon";
+import { useCoordinatesInitiative } from "../../state/initiatives";
 import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
 import { ThreadSearchMatchExcerpt } from "../ThreadSearchMatch";
 import { makeWorkspaceFileDropHandlers } from "../chat/workspaceFileDrop";
@@ -1069,6 +1071,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       releaseLease?.();
     };
   };
+  const isInitiative = useCoordinatesInitiative(threadRef);
   const isRegeneratingTitle = thread.titleRegeneration != null;
   const localLastVisitedAt = useUiStateStore((state) => state.threadLastVisitedAtById[threadKey]);
   const lastVisitedAt = resolveThreadLastVisitedAt(thread.lastVisitedAt, localLastVisitedAt);
@@ -1366,6 +1369,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
 
   const accessibility = resolveSidebarRowAccessibility({
     title: thread.title,
+    kindLabel: isInitiative ? gt`Initiative` : null,
     statusLabel: pendingSync ? gt`Pending` : (topStatus?.label ?? null),
     projectDisplayName: props.projectDisplayName,
     isActive: props.isActive,
@@ -1494,6 +1498,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       onThreadActivate={onThreadActivate}
     />
   );
+  const initiativeIcon = isInitiative ? <InitiativeThreadIcon /> : null;
   const draftIndicator = hasUnsentDraft ? (
     <SharedTooltipTrigger
       render={
@@ -1733,6 +1738,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       case "title":
         return (
           <>
+            {initiativeIcon}
             {title}
             {isRegeneratingTitle ? (
               <span role="status" className="sr-only">
@@ -2005,6 +2011,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             )}
             {outline && shows("projectIcon") ? projectFavicon : null}
             {draftIndicator}
+            {initiativeIcon}
             {title}
             {outline ? (
               // The title keeps most of the line: a long machine name truncates first.
@@ -2397,13 +2404,15 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
   const thread =
     useQuietThreadShell(scopeThreadRef(props.thread.environmentId, props.thread.id)) ??
     props.thread;
+  const threadRef = scopeThreadRef(thread.environmentId, thread.id);
+  const isInitiative = useCoordinatesInitiative(threadRef);
   const accessibility = resolveSidebarRowAccessibility({
     title: thread.title,
+    kindLabel: isInitiative ? messages(msg("Initiative")) : null,
     statusLabel: null,
     projectDisplayName: props.projectDisplayName,
     isActive: props.isRouteActive,
   });
-  const threadRef = scopeThreadRef(thread.environmentId, thread.id);
   // Results only drag out as chat context; the row keeps its own listbox attributes.
   const { listeners: dragListeners, setNodeRef: setDragNodeRef } = useDraggable({
     id: scopedThreadKey(threadRef),
@@ -2552,6 +2561,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
         ) : null}
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="flex min-w-0 items-center gap-2.5">
+            {isInitiative ? <InitiativeThreadIcon /> : null}
             <span
               ref={isRegeneratingTitle ? observeVisibleAnimation : undefined}
               className={cn(

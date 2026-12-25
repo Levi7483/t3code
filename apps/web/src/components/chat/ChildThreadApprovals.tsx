@@ -21,11 +21,14 @@ import { InlineButton } from "../ui/button";
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
 import { PushHooksApprovalDetails } from "./PushHooksApprovalDetails";
 
-function ChildApproval({
+export function ChildApproval({
   entry,
+  onResponding,
   onOpenThread,
 }: {
   entry: ChildThreadApproval;
+  /** True once a decision is sent, false again when that fails. */
+  onResponding?: (responding: boolean) => void;
   onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
 }) {
   const canRespond = useEnvironmentScope(entry.thread.environmentId, AuthOrchestrationOperateScope);
@@ -81,12 +84,14 @@ function ChildApproval({
           onRespondToApproval={async (requestId, decision) => {
             if (!canRespond || responding) return;
             setResponding(true);
+            onResponding?.(true);
             setError(null);
             const result = await respond({
               environmentId: entry.thread.environmentId,
               input: { threadId: entry.thread.threadId, requestId, decision },
             });
             if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+              onResponding?.(false);
               const failure = squashAtomCommandFailure(result);
               setError(
                 failure instanceof Error

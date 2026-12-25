@@ -29,6 +29,8 @@ export type InitiativeWorkerReason =
 interface InitiativeWorkerRow {
   readonly shell: OrchestrationV2ThreadShell;
   readonly reason: InitiativeWorkerReason;
+  /** What a thread below the worker waits on you for. */
+  readonly pendingSubagentRequest: PendingSubagentRequest | null;
   /** When the worker last did something, as an ISO time. */
   readonly activityAt: string;
 }
@@ -130,13 +132,11 @@ export function groupInitiativeWorkers(
   const placed = shells.map((shell) => {
     const thread = presentThreadShell(ANY_ENVIRONMENT, shell);
     const activityAt = resolveThreadActivityTimestamp(thread) ?? thread.updatedAt;
+    const pendingSubagentRequest = pendingSubagentRequests.get(shell.id) ?? null;
     return {
-      ...initiativeWorkerPlacement(
-        shell,
-        pendingSubagentRequests.get(shell.id),
-        branchPullRequestState,
-      ),
+      ...initiativeWorkerPlacement(shell, pendingSubagentRequest, branchPullRequestState),
       shell,
+      pendingSubagentRequest,
       activityAt,
     };
   });

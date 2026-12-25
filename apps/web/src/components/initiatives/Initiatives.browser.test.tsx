@@ -3,10 +3,13 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import {
   ProjectId,
+  NodeId,
+  ProviderSessionId,
   RunId,
   RuntimeRequestId,
   ScheduledTaskId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import {
   ORCHESTRATION_V2_WS_METHODS,
@@ -33,6 +36,7 @@ import {
   installFakeEnvironment,
   liveValue,
   PROJECT_ID,
+  rejectPendingCommand,
   threadWithHistory,
   type FakeDriver,
   type FakeThread,
@@ -157,8 +161,11 @@ function serveInitiatives(
 const installInitiatives = (
   fixtures: ReadonlyArray<FakeThread>,
   providers: ReadonlyArray<unknown> = [CODEX_PROVIDER],
+  holdCommand: NonNullable<Parameters<typeof installFakeEnvironment>[1]>["holdCommand"] = () =>
+    false,
 ) =>
   installFakeEnvironment(fixtures, {
+    holdCommand,
     initiatives: true,
     acceptCommands: true,
     providers,
@@ -388,9 +395,9 @@ it("the overview groups this initiative's workers, opens them and marks them res
   await expect
     .element(panel)
     .toMatchTextContent(
-      /Waiting on you\s*\(?1\)?.*Fix due-date time zones.*Needs your approval.*Ready for review\s*\(?1\)?.*Add --json to todo list.*PR #12.*Working\s*\(?1\)?.*Cover store\.js with tests.*Resolved\s*\(?1\)?.*Rename the config file/s,
+      /Waiting on you\s*\(?1\)?.*Fix due-date time zones.*Approval.*Ready for review\s*\(?1\)?.*Add --json to todo list.*PR #12.*Working\s*\(?1\)?.*Cover store\.js with tests.*Resolved\s*\(?1\)?.*Rename the config file/s,
     );
-  await expect.element(panel).not.toMatchTextContent(/Idle|Write the changelog|Ordinary chat/);
+  await expect.element(panel).not.toMatchTextContent(/Done \(|Write the changelog|Ordinary chat/);
 
   await panel.getByRole("button", { name: /^Mark resolved/ }).click();
   await panel.getByRole("button", { name: /^Reopen/ }).click();
@@ -482,14 +489,14 @@ it("a pull request found from a worker's branch counts beside its linked ones", 
   await expect
     .element(panel)
     .toMatchTextContent(
-      /Ready for review\s*\(?4\)?.*Validate the input.*PR #21.*Speed up startup.*PR #18.*Add --json to todo list.*PR #13.*Fix due-date time zones.*PR #7.*Idle\s*\(?3\)?.*Color the output.*Sort the help text.*Drop the old parser.*Resolved\s*\(?3\)?.*Write the release notes.*Cover store\.js with tests.*Rename the config file/s,
+      /Ready for review\s*\(?4\)?.*Validate the input.*PR #21.*Speed up startup.*PR #18.*Add --json to todo list.*PR #13.*Fix due-date time zones.*PR #7.*Done\s*\(?3\)?.*Color the output.*Sort the help text.*Drop the old parser.*Resolved\s*\(?3\)?.*Write the release notes.*Cover store\.js with tests.*Rename the config file/s,
     );
 
   await panel.getByRole("button", { name: `Reopen: ${merged.title}` }).click();
   await expect
     .element(panel)
     .toMatchTextContent(
-      /Idle\s*\(?4\)?.*Drop the old parser.*Rename the config file.*Resolved\s*\(?2\)?.*Write the release notes.*Cover store\.js with tests/s,
+      /Done\s*\(?4\)?.*Drop the old parser.*Rename the config file.*Resolved\s*\(?2\)?.*Write the release notes.*Cover store\.js with tests/s,
     );
   expect(
     dispatchedCommands()
@@ -534,11 +541,174 @@ it("a worker waits on the user while its own worker needs an approval or an answ
   const { app, panel } = await openOverview();
   await using _app = app;
   await expect.element(panel).toMatchTextContent(/Waiting on you\s*\(?2\)?/);
-  await expect.element(panel).toMatchTextContent(/Fix due-date time zones\s*Needs your approval/);
-  await expect.element(panel).toMatchTextContent(/Rename the config file\s*Needs your answer/);
+  await expect.element(panel).toMatchTextContent(/Fix due-date time zones\s*Approval/);
+  await expect.element(panel).toMatchTextContent(/Rename the config file\s*Input/);
+  await expect.element(panel).not.toMatchTextContent(/Working|Done|Pick a file name/);
+});
+
+type Question = Extract<
+  FakeThread["items"][number],
+  { readonly type: "user_input_request" }
+>["questions"][number];
+
+/** A worker waiting on `questions`, or on an approval when there are none. */
+function askingWorker(
+  id: string,
+  title: string,
+  questions: ReadonlyArray<Question> = [],
+): FakeThread {
+  const kind = questions.length > 0 ? "user_input" : "command";
+  const requestId = RuntimeRequestId.make(`request-${id}`);
+  const nodeId = NodeId.make(`node-${id}`);
+  const createdAt = DateTime.makeUnsafe(AT);
+  const base = worker(id, title, {
+    status: "waiting",
+    pendingRuntimeRequest: { id: requestId, kind, createdAt },
+  });
+  const item = {
+    ...base.items[0]!,
+    id: TurnItemId.make(`ask-${id}`),
+    nodeId,
+    providerThreadId: null,
+    ordinal: 10,
+    requestId,
+  };
+  return {
+    ...base,
+    items: [
+      ...base.items,
+      questions.length > 0
+        ? { ...item, type: "user_input_request", questions: [...questions] }
+        : { ...item, type: "approval_request", requestKind: "command", prompt: "npm publish" },
+    ],
+    runtimeRequests: [
+      {
+        id: requestId,
+        nodeId,
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind,
+        status: "pending",
+        responseCapability: {
+          type: "live",
+          providerSessionId: ProviderSessionId.make(`session-${id}`),
+        },
+        createdAt,
+        resolvedAt: null,
+      },
+    ],
+  };
+}
+
+const zoneQuestion: Question = {
+  id: "zone",
+  header: "Time zone",
+  question: "Which time zone should due dates use?",
+  options: [
+    { label: "Local", description: "Follows the computer" },
+    { label: "Server", description: "Follows the host" },
+  ],
+};
+
+const responses = () =>
+  dispatchedCommands().flatMap((command) =>
+    command.type === "runtime-request.respond" ? [command] : [],
+  );
+
+it("answers a worker's questions in the panel, then opens the next request", async () => {
+  const dates = askingWorker("dates", "Fix due-date time zones", [
+    zoneQuestion,
+    {
+      id: "formats",
+      header: "Formats",
+      question: "Which formats should it read?",
+      multiSelect: true,
+      options: [
+        { label: "ISO", description: "2026-03-17" },
+        { label: "US", description: "3/17/2026" },
+        { label: "EU", description: "17.3.2026" },
+      ],
+    },
+  ]);
+  const release = askingWorker("release", "Publish the package");
+  let offline = true;
+  using _environment = installInitiatives(
+    [coordinator, dates, release],
+    undefined,
+    ({ type }) => offline && type === "runtime-request.respond",
+  );
+  using _server = serveInitiatives([cleanup]);
+  const { app, panel, show } = await openOverview();
+  await using _app = app;
+  const answerDates = panel.getByRole("button", { name: `Answer: ${dates.title}` });
+  if (answerDates.query()) await answerDates.click();
+
+  await expect.element(panel.getByText("Follows the computer")).toBeVisible();
+  const typed = panel.getByRole("textbox", { name: "Your answer" });
+  await userEvent.fill(typed, "UTC");
+  await show("Memory");
+  await show("Threads");
+  if (answerDates.query()) await answerDates.click();
+  await expect.element(typed).toHaveValue("UTC");
+  await typed.click();
+  await userEvent.keyboard("{Enter}");
+  await panel.getByRole("button", { name: /ISO/ }).click();
+  await panel.getByRole("button", { name: /EU/ }).click();
+  const submit = panel.getByRole("button", { name: /^Submit/ });
+  await submit.click();
+  await vi.waitFor(() => expect(responses()).toHaveLength(1));
+  await rejectPendingCommand("The worker is offline.");
+  await expect.element(panel.getByRole("alert")).toMatchTextContent(/The worker is offline\./);
+
+  offline = false;
+  await submit.click();
+  await vi.waitFor(() => expect(responses()).toHaveLength(2));
+  expect(responses()[1]).toMatchObject({
+    threadId: dates.id,
+    requestId: "request-dates",
+    answers: { zone: "UTC", formats: ["ISO", "EU"] },
+  });
+
+  const running = RunId.make("dates-run");
+  addThread(
+    worker("dates", dates.title, {
+      status: "running",
+      latestRunId: running,
+      activeRunId: running,
+    }),
+  );
   await expect
     .element(panel)
-    .not.toMatchTextContent(/Working|Idle|List the time zones|Pick a file name/);
+    .toMatchTextContent(
+      /Waiting on you\s*\(?1\)?.*Publish the package.*npm publish.*Working\s*\(?1\)?.*Fix due-date time zones/s,
+    );
+  await expect.element(panel).not.toMatchTextContent(/no longer needs your answer/);
+  await vi.waitFor(() =>
+    expect(document.activeElement?.getAttribute("aria-label")).toBe(
+      `Requests from ${release.title}`,
+    ),
+  );
+  await panel.getByRole("button", { name: "Approve", exact: true }).click();
+  await vi.waitFor(() =>
+    expect(responses()[2]).toMatchObject({ threadId: release.id, decision: "accept" }),
+  );
+  expect(app.router.state.location.pathname).toBe(threadPath(cleanup.id));
+});
+
+it("says when a question open in the panel was answered elsewhere", async () => {
+  const dates = askingWorker("dates", "Fix due-date time zones", [zoneQuestion]);
+  using _environment = installInitiatives([coordinator, dates]);
+  using _server = serveInitiatives([cleanup]);
+  const { app, panel } = await openOverview();
+  await using _app = app;
+  await expect.element(panel.getByText(zoneQuestion.question)).toBeVisible();
+  addThread(worker("dates", dates.title, { status: "completed" }));
+  await expect
+    .element(panel.getByRole("status"))
+    .toMatchTextContent(/Fix due-date time zones no longer needs your answer/);
+  await expect.element(panel.getByText(zoneQuestion.question)).not.toBeInTheDocument();
+  await expect.element(panel).toMatchTextContent(/Done\s*\(?1\)?.*Fix due-date time zones/s);
+  expect(responses()).toEqual([]);
 });
 
 it("memory saves against the version on screen and keeps unsaved edits when it changes", async () => {
@@ -659,6 +829,10 @@ it("the sidebar says what deleting an initiative's chat loses, and only for that
   using _environment = installInitiatives([coordinator, ordinary]);
   using server = serveInitiatives([cleanup]);
   await using _app = await openDesktopApp(threadPath(ordinary.id));
+  await expect
+    .element(page.getByRole("button", { name: /^Todo cleanup, Initiative,/ }))
+    .toBeVisible();
+  await expect.element(page.getByRole("img", { name: "Initiative" })).toBeVisible();
   const askToDelete = async (title: string) => {
     const row = page.getByTestId("sidebar-row-card").filter({ hasText: title });
     await row.click({ button: "right" });
