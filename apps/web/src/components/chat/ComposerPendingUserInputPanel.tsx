@@ -33,6 +33,8 @@ interface PendingUserInputPanelProps {
   cwd: string | undefined;
   threadRef: ScopedThreadRef;
   disabled?: boolean;
+  /** Shown in full in a scrolling side panel, and without digit keys: the chat beside it owns those. */
+  inSidePanel?: boolean;
   respondingRequestIds: RuntimeRequestId[];
   answers: Record<string, PendingUserInputDraftAnswer>;
   questionIndex: number;
@@ -47,6 +49,7 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
   cwd,
   threadRef,
   disabled = false,
+  inSidePanel = false,
   respondingRequestIds,
   answers,
   questionIndex,
@@ -65,6 +68,7 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
       cwd={cwd}
       threadRef={threadRef}
       disabled={disabled}
+      inSidePanel={inSidePanel}
       isResponding={respondingRequestIds.includes(activePrompt.requestId)}
       answers={answers}
       questionIndex={questionIndex}
@@ -80,6 +84,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   cwd,
   threadRef,
   disabled,
+  inSidePanel,
   isResponding,
   answers,
   questionIndex,
@@ -91,6 +96,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   cwd: string | undefined;
   threadRef: ScopedThreadRef;
   disabled: boolean;
+  inSidePanel: boolean;
   isResponding: boolean;
   answers: Record<string, PendingUserInputDraftAnswer>;
   questionIndex: number;
@@ -176,7 +182,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   const selectOptionFromShortcut = useEffectEvent(handleOptionSelection);
   const backgroundThread = use(BackgroundThreadContext);
   const shortcutOptionCount =
-    activeQuestion && !responseDisabled && !isCollapsed && !backgroundThread
+    activeQuestion && !inSidePanel && !responseDisabled && !isCollapsed && !backgroundThread
       ? Math.min(activeQuestion.options.length, 9)
       : 0;
   const answerBoxFocused = useSyncExternalStore(
@@ -207,7 +213,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
         if (
           target instanceof HTMLElement &&
           target.closest(
-            '[role="dialog"], [aria-modal="true"], [role="menu"], [role="combobox"], [data-slot$="popup"]',
+            '[role="dialog"], [aria-modal="true"], [role="menu"], [role="combobox"], [data-slot$="popup"], [data-keeps-typing]',
           )
         ) {
           return;
@@ -293,18 +299,19 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
               render={<span role="button" tabIndex={0} />}
               aria-label={gt`Dismiss question without answering`}
               title={gt`Dismiss question without answering`}
-              disabled={isResponding}
+              disabled={disabled || isResponding}
+              aria-disabled={disabled || isResponding}
               data-pending-user-input-dismiss
               onClick={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
-                onDismiss(prompt.requestId);
+                if (!disabled && !isResponding) onDismiss(prompt.requestId);
               }}
               onKeyDown={(event) => {
                 if (event.key !== "Enter" && event.key !== " ") return;
                 event.preventDefault();
                 event.stopPropagation();
-                onDismiss(prompt.requestId);
+                if (!disabled && !isResponding) onDismiss(prompt.requestId);
               }}
             />
           ) : null}
@@ -312,7 +319,10 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
       </CollapsibleTrigger>
       <CollapsiblePanel>
         {/* A new question starts at the top, not at the previous question's scroll offset. */}
-        <ComposerBanner.Scroll key={activeQuestion.id}>
+        <ComposerBanner.Scroll
+          key={activeQuestion.id}
+          className={inSidePanel ? "max-h-none" : undefined}
+        >
           <ComposerBanner.Body className="ps-6 pe-4 pb-1 wrap-anywhere sm:ps-5.5">
             <div id={questionTextId}>
               <ChatMarkdown
@@ -360,14 +370,17 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
                       </span>
                       {option.description && option.description !== option.label ? (
                         <span
-                          className="text-secondary-label text-2xs"
+                          className={cn(
+                            "text-secondary-label",
+                            inSidePanel ? "text-xs" : "text-2xs",
+                          )}
                           dir={textDirection(option.description)}
                         >
                           {option.description}
                         </span>
                       ) : null}
                     </div>
-                    {index < 9 ? (
+                    {!inSidePanel && index < 9 ? (
                       <span className="flex h-5 min-w-7 shrink-0 items-center justify-end sm:min-w-6">
                         <Kbd>{`${shortcutBadgePrefix}${index + 1}`}</Kbd>
                       </span>

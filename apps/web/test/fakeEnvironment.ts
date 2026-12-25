@@ -636,7 +636,7 @@ const descriptorWith = (capabilities: Readonly<Record<string, boolean>>) =>
     }),
   );
 
-/** Adds a thread to the shell, or replaces the one with its id, while the app runs. */
+/** Lists a thread while the app runs, as when the server creates one or its summary changes. */
 export function addThread(thread: FakeThread): void {
   threads = [...threads.filter(({ id }) => id !== thread.id), thread];
   publishSnapshots();

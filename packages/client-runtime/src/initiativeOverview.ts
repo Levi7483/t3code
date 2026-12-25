@@ -5,8 +5,13 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import type { PullRequestState } from "@t3tools/contracts/pullRequest";
 import type { ThreadLinkedPullRequest } from "@t3tools/contracts/threadPullRequest";
+import * as DateTime from "effect/DateTime";
 
-import { type PendingSubagentRequest, presentThreadShell } from "./state/models.ts";
+import {
+  type EnvironmentThreadShell,
+  type PendingSubagentRequest,
+  presentThreadShell,
+} from "./state/models.ts";
 import { resolveThreadActivityTimestamp } from "./state/threadSort.ts";
 import { resolveThreadListStatus } from "./state/threadStatus.ts";
 import {
@@ -29,6 +34,10 @@ export type InitiativeWorkerReason =
 interface InitiativeWorkerRow {
   readonly shell: OrchestrationV2ThreadShell;
   readonly reason: InitiativeWorkerReason;
+  /** What a thread below the worker waits on you for. */
+  readonly pendingSubagentRequest: PendingSubagentRequest | null;
+  /** The threads below the worker that wait on you. */
+  readonly askingBelow: ReadonlyArray<EnvironmentThreadShell>;
   /** When the worker last did something, as an ISO time. */
   readonly activityAt: string;
 }
@@ -118,11 +127,27 @@ export function initiativeWorkerPlacement(
   };
 }
 
-/** The groups that have workers, in reading order, each with the newest activity first. */
+/** A thread's summary holds only its newest request, so an older one still open is not seen here. */
+const askedAtMs = ({ shell, askingBelow, activityAt }: InitiativeWorkerRow) => {
+  const askedAt = [shell, ...askingBelow.map(({ source }) => source)].flatMap(
+    ({ pendingRuntimeRequest }) =>
+      pendingRuntimeRequest === null
+        ? []
+        : [DateTime.toEpochMillis(pendingRuntimeRequest.createdAt)],
+  );
+  return askedAt.length === 0 ? Date.parse(activityAt) : Math.min(...askedAt);
+};
+
+/**
+ * The groups that have workers, in reading order, each with the newest activity first. Workers
+ * waiting on you come oldest request first.
+ */
 export function groupInitiativeWorkers(
   shells: ReadonlyArray<OrchestrationV2ThreadShell>,
   pendingSubagentRequests: ReadonlyMap<ThreadId, PendingSubagentRequest> = new Map(),
   branchPullRequestState = UNKNOWN_STATE,
+  /** Asked only for a worker with a pending subagent request. */
+  threadsAskingBelow: (worker: ThreadId) => ReadonlyArray<EnvironmentThreadShell> = () => [],
 ): ReadonlyArray<{
   readonly group: InitiativeGroup;
   readonly workers: ReadonlyArray<InitiativeWorkerRow>;
@@ -130,19 +155,19 @@ export function groupInitiativeWorkers(
   const placed = shells.map((shell) => {
     const thread = presentThreadShell(ANY_ENVIRONMENT, shell);
     const activityAt = resolveThreadActivityTimestamp(thread) ?? thread.updatedAt;
+    const pendingSubagentRequest = pendingSubagentRequests.get(shell.id) ?? null;
     return {
-      ...initiativeWorkerPlacement(
-        shell,
-        pendingSubagentRequests.get(shell.id),
-        branchPullRequestState,
-      ),
+      ...initiativeWorkerPlacement(shell, pendingSubagentRequest, branchPullRequestState),
       shell,
+      pendingSubagentRequest,
+      askingBelow: pendingSubagentRequest === null ? [] : threadsAskingBelow(shell.id),
       activityAt,
     };
   });
   placed.sort((left, right) => Date.parse(right.activityAt) - Date.parse(left.activityAt));
   return DISPLAY_ORDER.flatMap((group) => {
     const workers = placed.filter((worker) => worker.group === group);
+    if (group === "waiting") workers.sort((left, right) => askedAtMs(left) - askedAtMs(right));
     return workers.length === 0 ? [] : [{ group, workers }];
   });
 }
