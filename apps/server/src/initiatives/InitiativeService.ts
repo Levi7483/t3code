@@ -14,9 +14,11 @@ import {
 } from "@t3tools/contracts/initiative";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -340,7 +342,27 @@ const make = Effect.gen(function* () {
       }),
     );
     // A client that disconnects interrupts its request, which must not cut a halt short.
-    return yield* Fiber.join(yield* Effect.forkIn(changing, serviceScope));
+    return yield* Effect.uninterruptibleMask((restore) =>
+      Effect.flatMap(Effect.forkIn(changing, serviceScope), (change) =>
+        restore(Fiber.join(change)).pipe(
+          Effect.onInterrupt(() =>
+            // Nobody else is left to see how it ends.
+            Fiber.await(change).pipe(
+              Effect.flatMap((exit) =>
+                Exit.isSuccess(exit) || Cause.hasInterruptsOnly(exit.cause)
+                  ? Effect.void
+                  : Effect.logWarning("Initiative status change failed after its client left", {
+                      initiativeId: id,
+                      action,
+                      cause: exit.cause,
+                    }),
+              ),
+              Effect.forkIn(serviceScope),
+            ),
+          ),
+        ),
+      ),
+    );
   });
 
   const remove: InitiativeService["Service"]["delete"] = Effect.fn("InitiativeService.delete")(
