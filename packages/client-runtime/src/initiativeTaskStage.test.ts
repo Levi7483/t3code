@@ -32,7 +32,7 @@ const projectId = ProjectId.make("project");
 type Worker = NonNullable<Task["worker"]>;
 const task = (worker: Partial<Worker> = {}, outcome?: "done" | "canceled"): Task => ({
   resolution: outcome ? { outcome, at } : null,
-  worker: { threadId, gone: null, resolved: false, pullRequests: [], ...worker },
+  worker: { threadId, gone: null, resolved: false, cutShort: false, pullRequests: [], ...worker },
 });
 const gone = (kind: "archived" | "deleted", states: ReadonlyArray<State>, resolved = false) =>
   task({
@@ -40,6 +40,8 @@ const gone = (kind: "archived" | "deleted", states: ReadonlyArray<State>, resolv
     resolved,
     pullRequests: states.map((state, index) => ({ ...pullRequest(index), projectId, state })),
   });
+/** Work it had handed on was stopped after its own run ended. */
+const cutShort = { cutShort: true } as const;
 const archived = (...states: ReadonlyArray<State>) => gone("archived", states);
 const deleted = (...states: ReadonlyArray<State>) => gone("deleted", states);
 
@@ -66,7 +68,7 @@ const failed = { status: "failed" } as const;
 const stopped = { status: "interrupted" } as const;
 const cancelled = { status: "cancelled" } as const;
 const rolledBack = { status: "rolled_back" } as const;
-/** Its run had ended, but its own workers were still going when it was stopped. */
+/** Stop was asked for after its run, which also happens when only a leftover command was ended. */
 const stoppedLater = { latestRunStopRequested: true } as const;
 const neverRan = { latestRunId: null, status: "idle" } as const;
 const outOfUsage = { ...failed, lastErrorClass: "usage_limit" } as const;
@@ -97,11 +99,14 @@ it.each<[string, Task, OrchestrationV2ThreadShell | null, ReturnType<typeof init
   ["stopped", task(), shell(stopped), "needs-you"],
   ["cancelled, one closed", task(), shell(cancelled, "closed"), "needs-you"],
   ["rolled back", task(), shell(rolledBack), "needs-you"],
-  ["stopped after its run", task(), shell(stoppedLater), "needs-you"],
-  ["stop asked, still running", task(), shell({ ...running, ...stoppedLater }), "working"],
-  ["stopped after its run, one open", task(), shell(stoppedLater, "open"), "in-review"],
-  ["stopped after its run, all merged", task(), shell(stoppedLater, "merged"), "done"],
-  ["stopped after its run, resolved", task(), shell({ ...stoppedLater, ...settled }), "done"],
+  ["only a leftover command stopped", task(), shell(stoppedLater), "in-review"],
+  ["cut short", task(cutShort), shell(stoppedLater), "needs-you"],
+  ["cut short, running again", task(cutShort), shell(running), "working"],
+  ["cut short, one open", task(cutShort), shell(stoppedLater, "open"), "in-review"],
+  ["cut short, all merged", task(cutShort), shell(stoppedLater, "merged"), "done"],
+  ["cut short, resolved", task(cutShort), shell({ ...stoppedLater, ...settled }), "done"],
+  ["cut short, archived", task({ ...cutShort, gone: "archived" }), null, "in-review"],
+  ["cut short, deleted", task({ ...cutShort, gone: "deleted" }), null, "todo"],
   ["never ran", task(), shell(neverRan), "needs-you"],
   ["finished without one", task(), shell(), "in-review"],
   ["finished, merged and closed", task(), shell({}, "merged", "closed"), "in-review"],

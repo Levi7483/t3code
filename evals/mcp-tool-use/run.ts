@@ -2111,7 +2111,13 @@ export const t3Default = (
         id: input.id ?? "task-1",
         title: input.title ?? "Task",
         worker: input.worker
-          ? { threadId: input.worker, gone: null, resolved: false, pullRequests: [] }
+          ? {
+              threadId: input.worker,
+              gone: null,
+              resolved: false,
+              cutShort: false,
+              pullRequests: [],
+            }
           : null,
         issue: input.issue ?? null,
         resolution: input.resolution ? { outcome: input.resolution, at: EVAL_TASK_TIME } : null,

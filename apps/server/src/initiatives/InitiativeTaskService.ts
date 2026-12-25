@@ -19,6 +19,7 @@ import {
 import {
   isProviderNativeSubagentThread,
   OrchestrationV2AppThread,
+  type OrchestrationV2DomainEvent,
 } from "@t3tools/contracts/orchestrationV2";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { isWebUrl } from "@t3tools/shared/url";
@@ -32,6 +33,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
 import * as EventSink from "../orchestration-v2/EventSink.ts";
+import { shellRunSql } from "../orchestration-v2/ProjectionStore.ts";
 import {
   legacyThreadPullRequestKey,
   threadPullRequestKeysEqual,
@@ -40,7 +42,7 @@ import {
 } from "../sourceControl/threadPullRequests.ts";
 import { INITIATIVE_HALT_MESSAGES } from "./InitiativeStore.ts";
 
-/** The thread events that change what the list shows of a worker, or end the list. */
+/** The events that can change what the list shows of a worker, or end the list. */
 const THREAD_CHANGES = [
   "thread.metadata-updated",
   "thread.pull-request-synced",
@@ -52,7 +54,25 @@ const THREAD_CHANGES = [
   "thread.archived",
   "thread.unarchived",
   "thread.deleted",
+  "subagent.updated",
+  "run.created",
+  "run.updated",
 ] as const;
+
+/** Leaves out progress, which would re-read the list for every step a worker's subagent takes. */
+const changesList = (event: OrchestrationV2DomainEvent) => {
+  switch (event.type) {
+    case "subagent.updated":
+      return event.payload.status === "cancelled" || event.payload.status === "interrupted";
+    case "run.updated":
+      // The others leave the thread's latest run and its stop request as they were.
+      return ["queued", "preparing", "starting", "failed", "cancelled"].includes(
+        event.payload.status,
+      );
+    default:
+      return true;
+  }
+};
 
 export class InitiativeTaskService extends Context.Service<
   InitiativeTaskService,
@@ -174,6 +194,7 @@ const workerPullRequests = (
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const { presentedShellRunId } = shellRunSql(sql);
   const eventSink = yield* EventSink.EventSinkV2;
   // Subscribers re-read, so a slow one needs only the newest signal.
   const changes = yield* PubSub.sliding<void>(1);
@@ -213,11 +234,25 @@ const make = Effect.gen(function* () {
       readonly id: string;
       readonly archivedAt: string | null;
       readonly deletedAt: string | null;
+      readonly cutShort: number;
       readonly payload: string;
     }>`
-      SELECT thread_id AS "id", archived_at AS "archivedAt", deleted_at AS "deletedAt",
-        payload_json AS "payload"
-      FROM orchestration_v2_projection_threads WHERE thread_id IN ${sql.in(ids)}
+      SELECT t.thread_id AS "id", t.archived_at AS "archivedAt", t.deleted_at AS "deletedAt",
+        t.payload_json AS "payload",
+        -- Compared with the stop, not the run's end: a subagent the worker cancelled itself can
+        -- be recorded as interrupted just after the run ends.
+        EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_turn_items stop_request
+            INDEXED BY orchestration_v2_projection_turn_items_stop_request_idx
+          JOIN orchestration_v2_projection_subagents subagent
+            ON subagent.thread_id = stop_request.thread_id
+          WHERE stop_request.thread_id = t.thread_id
+            AND stop_request.run_id = ${presentedShellRunId(sql.literal("t.thread_id"))}
+            AND stop_request.type = 'run_interrupt_request' AND stop_request.status <> 'cancelled'
+            AND subagent.status IN ('cancelled', 'interrupted')
+            AND subagent.completed_at >= json_extract(stop_request.payload_json, '$.startedAt')
+        ) AS "cutShort"
+      FROM orchestration_v2_projection_threads t WHERE t.thread_id IN ${sql.in(ids)}
     `;
     return yield* Effect.forEach(rows, ({ payload, ...row }) =>
       Effect.map(decodeWorkerThread(payload), (thread) => ({ ...row, thread })),
@@ -238,12 +273,13 @@ const make = Effect.gen(function* () {
     const workerIds = new Set(rows.flatMap(({ workerId }) => workerId ?? []));
     const workers = new Map(
       (yield* readThreads([...workerIds])).map(
-        ({ id, archivedAt, deletedAt, thread }): [string, InitiativeTaskWorker] => [
+        ({ id, archivedAt, deletedAt, cutShort, thread }): [string, InitiativeTaskWorker] => [
           id,
           {
             threadId: ThreadId.make(id),
             gone: deletedAt !== null ? "deleted" : archivedAt !== null ? "archived" : null,
             resolved: thread.settledOverride === "settled",
+            cutShort: cutShort === 1,
             pullRequests: workerPullRequests(thread),
           },
         ],
@@ -254,6 +290,7 @@ const make = Effect.gen(function* () {
         threadId: ThreadId.make(threadId),
         gone: "deleted",
         resolved: false,
+        cutShort: false,
         pullRequests: [],
       };
     return yield* Effect.forEach(rows, (row) =>
@@ -510,7 +547,10 @@ const make = Effect.gen(function* () {
           Stream.mergeAll(
             THREAD_CHANGES.map((eventType) => eventSink.stream({ afterSequence, eventType })),
             { concurrency: "unbounded" },
-          ).pipe(Stream.map(({ event }) => event.threadId)),
+          ).pipe(
+            Stream.filter(({ event }) => changesList(event)),
+            Stream.map(({ event }) => event.threadId),
+          ),
         (threadId) => threadId === initiativeId || shown.has(threadId),
         Effect.tap(list(initiativeId), ({ tasks }) =>
           Effect.sync(() => {

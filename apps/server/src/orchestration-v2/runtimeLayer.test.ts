@@ -733,6 +733,7 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         threadId: kept.workerId,
         gone: "deleted",
         resolved: false,
+        cutShort: false,
         pullRequests: [],
       });
     }),

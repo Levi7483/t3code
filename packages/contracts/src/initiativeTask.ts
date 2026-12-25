@@ -46,6 +46,8 @@ export const InitiativeTaskWorker = Schema.Struct({
   gone: ForwardCompatibleNullable(Schema.Literals(["archived", "deleted"])),
   /** The user marked the thread resolved. */
   resolved: Schema.Boolean,
+  /** A stop ended work the worker had handed to its own subagents after its turn. */
+  cutShort: Schema.Boolean,
   pullRequests: Schema.Array(InitiativeTaskPullRequest),
 });
 export type InitiativeTaskWorker = typeof InitiativeTaskWorker.Type;

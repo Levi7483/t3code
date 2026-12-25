@@ -122,6 +122,7 @@ const workerFacts = (threadId: ThreadId, facts: Partial<InitiativeTask["worker"]
   threadId,
   gone: null,
   resolved: false,
+  cutShort: false,
   pullRequests: [],
   ...facts,
 });
@@ -670,6 +671,8 @@ it.effect("one issue is on one task per initiative, however its address ends", (
       ...renamed,
       externalId: "uuid-1",
     });
+    const corrected = { ...renamed, externalId: "uuid-2" };
+    expect((yield* cleanup.update("dates", { issue: corrected })).issue).toEqual(corrected);
     for (const different of [
       linear("ENG-7", "acme/issue/ENG-7/add-json", "uuid-7"),
       linear("ENG-123", "globex/issue/ENG-123/fix-dates"),
@@ -680,10 +683,18 @@ it.effect("one issue is on one task per initiative, however its address ends", (
     }
     expect((yield* release.create("dates", { issue: renamed })).issue).toEqual(renamed);
     // The owner is named like the key: only what follows a Linear key is a title.
-    for (const repository of ["repo-a", "repo-b"]) {
-      const url = `https://github.com/123/${repository}/issues/123`;
-      const onGitHub = { tracker: IssueTrackerKind.make("github"), key: "123", url };
-      expect((yield* release.create(repository, { issue: onGitHub })).issue).toEqual(onGitHub);
+    for (const [kind, address] of [
+      ["github", "github.com/123/repo-a/issues/123"],
+      ["github", "github.com/123/repo-b/issues/123"],
+      ["gitlab", "gitlab.com/group/sub/repo-a/-/issues/123"],
+      ["gitlab", "gitlab.com/group/sub/repo-b/-/issues/123"],
+    ] as const) {
+      const issue = {
+        tracker: IssueTrackerKind.make(kind),
+        key: "123",
+        url: `https://${address}`,
+      };
+      expect((yield* release.create(address, { issue })).issue).toEqual(issue);
     }
     yield* cleanup.update("dates", { issue: null });
     expect((yield* cleanup.update("export", { issue: renamed })).issue).toEqual(renamed);
