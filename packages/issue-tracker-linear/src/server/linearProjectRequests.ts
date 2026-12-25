@@ -95,7 +95,7 @@ const classify = (input: {
   const codes = errors.flatMap((error) => {
     const code = error.extensions?.["code"];
     // Linear's codes are upper-case constants; anything else could be the key or someone's text.
-    return typeof code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? [code] : [];
+    return typeof code === "string" && /^(?=.*[A-Z])[A-Z0-9_]{1,64}$/.test(code) ? [code] : [];
   });
   const answer = (...deciding: ReadonlyArray<string>) => ({
     operation,

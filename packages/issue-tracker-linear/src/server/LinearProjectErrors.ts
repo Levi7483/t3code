@@ -170,7 +170,7 @@ export class LinearPostOutcomeUnknownError extends Schema.TaggedError<LinearPost
 
 export class LinearPostIdInUseError extends Schema.TaggedError<LinearPostIdInUseError>()(
   "LinearPostIdInUseError",
-  { operation: Schema.String, postId: Schema.String },
+  { ...answerFields, postId: Schema.String },
 ) {
   override get message(): string {
     return "This post id is already used somewhere else in Linear. Nothing was confirmed as posted.";

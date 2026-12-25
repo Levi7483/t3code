@@ -80,10 +80,21 @@ const make = Effect.gen(function* () {
       });
     }
 
-    const onTarget = ({ id, url, on }: Posted, alreadyPosted: boolean) =>
+    const onTarget = (
+      { id, url, on }: Posted,
+      alreadyPosted: boolean,
+      failed?: { readonly status?: number | undefined; readonly code?: string | undefined },
+    ) =>
       on?.id.toLowerCase() === target.id.toLowerCase()
         ? Effect.succeed({ id, url, alreadyPosted })
-        : Effect.fail(new LinearProjectErrors.LinearPostIdInUseError({ operation, postId }));
+        : Effect.fail(
+            new LinearProjectErrors.LinearPostIdInUseError({
+              operation,
+              postId,
+              status: failed?.status,
+              code: failed?.code,
+            }),
+          );
 
     const send = yield* requests.open(operation);
     const created = yield* Effect.result(
@@ -107,7 +118,7 @@ const make = Effect.gen(function* () {
         id.toLowerCase() === postId.toLowerCase() ? undefined : "unexpected",
       ),
     );
-    if (Result.isSuccess(found)) return yield* onTarget(found.success, true);
+    if (Result.isSuccess(found)) return yield* onTarget(found.success, true, first);
 
     if (first._tag === "LinearAccessDeniedError" || first._tag === "LinearNotFoundError") {
       return yield* first;

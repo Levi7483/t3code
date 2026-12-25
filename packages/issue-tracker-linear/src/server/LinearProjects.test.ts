@@ -925,6 +925,18 @@ describe("LinearProjectReader", () => {
           () => refusal("Bad", "BRAND_NEW_CODE", 400),
           { ...REFUSED, status: 400, code: "BRAND_NEW_CODE" },
         ],
+        [
+          "a code starting with a digit",
+          () => refusal("Bad", "2FA_REQUIRED"),
+          { ...REFUSED, status: 200, code: "2FA_REQUIRED" },
+        ],
+        [
+          "a code starting with an underscore",
+          () => refusal("Bad", "_NO_ACCESS"),
+          { ...REFUSED, status: 200, code: "_NO_ACCESS" },
+        ],
+        ["a code of digits", () => refusal("Bad", "1234"), { ...REFUSED, status: 200 }],
+        ["a code of underscores", () => refusal("Bad", "___"), { ...REFUSED, status: 200 }],
         ["no code", () => refusal("Bad"), { ...REFUSED, status: 200 }],
         ["a code that is not text", () => refusal("Bad", 42), { ...REFUSED, status: 200 }],
         [
@@ -1233,6 +1245,10 @@ describe("LinearProjectWriter", () => {
         return rows.map(([name, answer, first, [missing, unknown]]) => {
           const error = { ...first, operation: kind.operation };
           const { status, code } = first;
+          const answered = {
+            ...(status === undefined ? {} : { status }),
+            ...(code === undefined ? {} : { code }),
+          };
           const wrapped = (
             wrapper: Record<string, unknown> | undefined,
             lookupFailure?: Record<string, unknown>,
@@ -1241,9 +1257,8 @@ describe("LinearProjectWriter", () => {
               ? error
               : {
                   ...wrapper,
+                  ...answered,
                   operation: kind.operation,
-                  ...(status === undefined ? {} : { status }),
-                  ...(code === undefined ? {} : { code }),
                   cause: error,
                   ...(lookupFailure === undefined
                     ? {}
@@ -1256,7 +1271,7 @@ describe("LinearProjectWriter", () => {
             expected: [
               { id: POST, url: kind.url, alreadyPosted: true },
               { id: POST.toUpperCase(), url: kind.url, alreadyPosted: true },
-              { ...ID_IN_USE, operation: kind.operation },
+              { ...ID_IN_USE, ...answered, operation: kind.operation },
               wrapped(missing),
               ...failedLookups.map(([, lookupFailure]) => wrapped(unknown, lookupFailure)),
             ],
@@ -1429,7 +1444,7 @@ describe("LinearProjectWriter", () => {
         yield* outcome(
           writer.postComment({ id: POST, issueId: OTHER_ISSUE, body: "For another issue" }),
         ),
-      ).toEqual({ ...ID_IN_USE, operation: "postComment" });
+      ).toEqual({ ...ID_IN_USE, operation: "postComment", status: 400, code: "INPUT_ERROR" });
       expect([...posted]).toEqual([[POST, ISSUE]]);
       expect(operations()).toEqual([
         "T3CommentPost",
