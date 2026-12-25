@@ -52,10 +52,13 @@ export function initiativeTaskStage(
     case "ready":
       return "in-review";
     case "idle":
-      // Nothing to review yet: it never ran, or was stopped partway.
+      // Nothing to review: it never ran, was rolled back, or was stopped partway. A stop after the
+      // run ended, while the worker's own workers were still going, leaves the run completed.
       return workerShell.latestRunId === null ||
         workerShell.status === "interrupted" ||
-        workerShell.status === "cancelled"
+        workerShell.status === "cancelled" ||
+        workerShell.status === "rolled_back" ||
+        workerShell.latestRunStopRequested === true
         ? "needs-you"
         : "in-review";
   }

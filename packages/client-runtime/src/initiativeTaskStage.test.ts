@@ -65,6 +65,9 @@ const running = { status: "running" } as const;
 const failed = { status: "failed" } as const;
 const stopped = { status: "interrupted" } as const;
 const cancelled = { status: "cancelled" } as const;
+const rolledBack = { status: "rolled_back" } as const;
+/** Its run had ended, but its own workers were still going when it was stopped. */
+const stoppedLater = { latestRunStopRequested: true } as const;
 const neverRan = { latestRunId: null, status: "idle" } as const;
 const outOfUsage = { ...failed, lastErrorClass: "usage_limit" } as const;
 
@@ -93,6 +96,12 @@ it.each<[string, Task, OrchestrationV2ThreadShell | null, ReturnType<typeof init
   ["stopped, one open", task(), shell(stopped, "open"), "in-review"],
   ["stopped", task(), shell(stopped), "needs-you"],
   ["cancelled, one closed", task(), shell(cancelled, "closed"), "needs-you"],
+  ["rolled back", task(), shell(rolledBack), "needs-you"],
+  ["stopped after its run", task(), shell(stoppedLater), "needs-you"],
+  ["stop asked, still running", task(), shell({ ...running, ...stoppedLater }), "working"],
+  ["stopped after its run, one open", task(), shell(stoppedLater, "open"), "in-review"],
+  ["stopped after its run, all merged", task(), shell(stoppedLater, "merged"), "done"],
+  ["stopped after its run, resolved", task(), shell({ ...stoppedLater, ...settled }), "done"],
   ["never ran", task(), shell(neverRan), "needs-you"],
   ["finished without one", task(), shell(), "in-review"],
   ["finished, merged and closed", task(), shell({}, "merged", "closed"), "in-review"],
