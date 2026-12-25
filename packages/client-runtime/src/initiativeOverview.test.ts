@@ -1,4 +1,4 @@
-import { RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import type { PullRequestState } from "@t3tools/contracts/pullRequest";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
@@ -10,6 +10,7 @@ import {
   initiativeWorkerPlacement,
   initiativeWorkers,
 } from "./initiativeOverview.ts";
+import { presentThreadShell } from "./state/models.ts";
 import { v2Now, v2ThreadShell } from "./state/orchestrationV2TestFixtures.ts";
 
 const coordinatorId = ThreadId.make("coordinator");
@@ -59,9 +60,13 @@ const pullRequest = (
   stack: null,
 });
 
-const asks = (kind: "command" | "user_input") => ({
+const asks = (kind: "command" | "user_input", minutes = 0) => ({
   status: "waiting" as const,
-  pendingRuntimeRequest: { id: RuntimeRequestId.make("request"), kind, createdAt: v2Now },
+  pendingRuntimeRequest: {
+    id: RuntimeRequestId.make("request"),
+    kind,
+    createdAt: DateTime.add(v2Now, { minutes }),
+  },
 });
 
 const settled = { settledOverride: "settled", settledAt: v2Now } as const;
@@ -173,7 +178,7 @@ describe("groupInitiativeWorkers", () => {
     return { updatedAt, latestRunCompletedAt: updatedAt, latestUserMessageAt: updatedAt };
   };
 
-  it("shows each worker once, groups in reading order and newest first, without empty groups", () => {
+  it("shows each worker once, groups in reading order and newest first, the longest waiting first even below a worker, without empty groups", () => {
     const groups = (shells: ReadonlyArray<OrchestrationV2ThreadShell>) =>
       groupInitiativeWorkers(shells).map(({ group, workers }) => [
         group,
@@ -186,10 +191,17 @@ describe("groupInitiativeWorkers", () => {
         worker("working", { ...at(7), status: "running" }),
         worker("ready-older", { ...at(1), pullRequests: [pullRequest(12, "open")] }),
         worker("ready-newer", { ...at(2), pullRequests: [pullRequest(13, "open")] }),
-        worker("waiting", { ...at(0), ...asks("command") }),
+        worker("waiting-newer", { ...at(0), ...asks("command", 5) }),
+        worker("waiting-older", { ...at(3), ...asks("command", 4) }),
       ]),
     ).toEqual([
-      ["waiting", [["waiting", "approval"]]],
+      [
+        "waiting",
+        [
+          ["waiting-older", "approval"],
+          ["waiting-newer", "approval"],
+        ],
+      ],
       [
         "ready",
         [
@@ -201,6 +213,18 @@ describe("groupInitiativeWorkers", () => {
       ["idle", [["idle", null]]],
       ["resolved", [["resolved", null]]],
     ]);
+    const nested = presentThreadShell(
+      EnvironmentId.make("test"),
+      worker("nested", asks("command", 3)),
+    );
+    expect(
+      groupInitiativeWorkers(
+        [worker("asks-itself", { ...at(0), ...asks("command", 4) }), worker("nested-asks", at(9))],
+        new Map([[ThreadId.make("nested-asks"), "approval"]]),
+        undefined,
+        (id) => (id === "nested-asks" ? [nested] : []),
+      ).map(({ workers }) => workers.map(({ shell }) => shell.id)),
+    ).toEqual([["nested-asks", "asks-itself"]]);
     expect(groups([worker("idle")])).toEqual([["idle", [["idle", null]]]]);
     expect(groups([])).toEqual([]);
   });

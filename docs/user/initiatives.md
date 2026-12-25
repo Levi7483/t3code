@@ -16,7 +16,11 @@ In the mobile app, the coordinator and its workers open as ordinary threads. Cre
 
 ## Follow the work
 
-The **Overview** panel beside the coordinator chat groups the workers by what they need: waiting on you, ready for review, working, idle or resolved. Select a worker to open its thread.
+The **Overview** panel beside the coordinator chat groups the workers by what they need: waiting on you, ready for review, working, done or resolved. Select a worker to open its thread.
+
+When a worker asks a question or needs an approval, answer it right in the panel. Requests are queued with the longest waiting first. Once your answer is accepted, the next one opens by itself. Requests that arrive in the meantime join the end of the queue. Drag the panel's left edge to make room for long questions. To attach a file to an answer, open the worker's thread; anything you typed in the panel is there too. An answer with files attached is sent from there.
+
+In the sidebar, the target icon marks coordinator chats, so you can tell them from ordinary threads.
 
 A worker counts as resolved once all its pull requests are merged, or when you select **Mark resolved**. **Reopen** undoes either one.
 

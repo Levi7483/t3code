@@ -12,16 +12,26 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { T, useGT, useMessages, Var } from "gt-react";
-import { useState } from "react";
 import { useEnvironmentScope } from "../../state/session";
 import { childThreadApprovalsAtom, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ApprovalText } from "./ApprovalText";
 import { InlineButton } from "../ui/button";
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
+import { LandedClickGuard, useLandedClicks } from "./LandedClickGuard";
 import { PushHooksApprovalDetails } from "./PushHooksApprovalDetails";
+import {
+  finishResponse,
+  isAnswered,
+  requestResponseKey,
+  startResponse,
+  useRequestResponses,
+} from "./requestResponses";
 
-function ChildApproval({
+const approvalKey = ({ thread, approval }: ChildThreadApproval) =>
+  requestResponseKey(thread.environmentId, thread.threadId, approval.requestId);
+
+export function ChildApproval({
   entry,
   onOpenThread,
 }: {
@@ -32,9 +42,9 @@ function ChildApproval({
   const respond = useAtomCommand(threadEnvironment.respondToApproval, { reportFailure: false });
   const gt = useGT();
   const messages = useMessages();
-  const [responding, setResponding] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const { approval } = entry;
+  const responseKey = approvalKey(entry);
+  const response = useRequestResponses((responses) => responses[responseKey]);
   const childLink = (
     <InlineButton onClick={() => onOpenThread(entry.thread.threadId, entry.thread.environmentId)}>
       {entry.title}
@@ -45,7 +55,7 @@ function ChildApproval({
       aria-label={gt`Approval from ${{ title: entry.title }}`}
       className="rounded-lg border border-border bg-background p-3 text-xs"
     >
-      <p className="mb-2 font-medium">
+      <p className="mb-2 font-medium wrap-anywhere [--inline-button-text-align:start] [--inline-button-white-space:normal]">
         <T>
           Approval needed from <Var>{childLink}</Var>
         </T>
@@ -74,34 +84,35 @@ function ChildApproval({
         <ComposerPendingApprovalActions
           environmentId={entry.thread.environmentId}
           requestId={approval.requestId}
-          isResponding={responding}
+          isResponding={isAnswered(response)}
           canRespond={approval.responseCapability === "live"}
           disabled={!canRespond}
           options={approval.options}
           onRespondToApproval={async (requestId, decision) => {
-            if (!canRespond || responding) return;
-            setResponding(true);
-            setError(null);
+            if (!canRespond || !startResponse(responseKey)) return;
             const result = await respond({
               environmentId: entry.thread.environmentId,
               input: { threadId: entry.thread.threadId, requestId, decision },
             });
-            if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+            if (result._tag !== "Failure") finishResponse(responseKey, { status: "sent" });
+            else if (isAtomCommandInterrupted(result)) finishResponse(responseKey, null);
+            else {
               const failure = squashAtomCommandFailure(result);
-              setError(
-                failure instanceof Error
-                  ? failure.message
-                  : gt`Failed to submit approval decision.`,
-              );
+              finishResponse(responseKey, {
+                status: "failed",
+                error:
+                  failure instanceof Error
+                    ? failure.message
+                    : gt`Failed to submit approval decision.`,
+              });
             }
-            setResponding(false);
             return result;
           }}
         />
       </div>
-      {error !== null ? (
+      {response?.status === "failed" ? (
         <p role="alert" className="mt-2 text-destructive">
-          {error}
+          {response.error}
         </p>
       ) : null}
     </section>
@@ -116,20 +127,20 @@ export function ChildThreadApprovals({
   onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
 }) {
   const approvals = useAtomValue(childThreadApprovalsAtom(threadRef));
+  const { moved, isNew } = useLandedClicks(approvals.map(approvalKey));
   if (approvals.length === 0) return null;
   return (
-    <div className="mb-2 flex max-h-80 flex-col gap-2 overflow-auto">
-      {approvals.map((entry) => (
-        <ChildApproval
-          key={JSON.stringify([
-            entry.thread.environmentId,
-            entry.thread.threadId,
-            entry.approval.requestId,
-          ])}
-          entry={entry}
-          onOpenThread={onOpenThread}
-        />
-      ))}
+    <div className="mb-2 max-h-80 overflow-auto">
+      <LandedClickGuard guarded={moved} className="flex flex-col gap-2">
+        {approvals.map((entry) => {
+          const key = approvalKey(entry);
+          return (
+            <LandedClickGuard key={key} guarded={isNew(key)}>
+              <ChildApproval entry={entry} onOpenThread={onOpenThread} />
+            </LandedClickGuard>
+          );
+        })}
+      </LandedClickGuard>
     </div>
   );
 }

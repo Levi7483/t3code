@@ -77,6 +77,11 @@ export function useInitiative(ref: ScopedThreadRef | null): Initiative | null | 
   return useAtomValue(ref === null ? NO_INITIATIVE_ATOM : initiativeAtom(threadKey(ref)));
 }
 
+/** Whether this thread is known to coordinate an initiative. Its rows share one list per environment. */
+export function useCoordinatesInitiative(ref: ScopedThreadRef): boolean {
+  return useAtomValue(initiativeAtom(threadKey(ref)), (initiative) => initiative != null);
+}
+
 const READ_TIMEOUT_MS = 3_000;
 
 /** One environment's initiatives, loaded if need be; undefined when it cannot tell in time. */
