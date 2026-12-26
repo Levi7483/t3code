@@ -27,6 +27,7 @@ import * as InitiativeLinearService from "../initiatives/InitiativeLinearService
 import * as InitiativeLinearSuggestionPoster from "../initiatives/InitiativeLinearSuggestionPoster.ts";
 import * as InitiativeLinearSuggestions from "../initiatives/InitiativeLinearSuggestions.ts";
 import * as InitiativeTaskService from "../initiatives/InitiativeTaskService.ts";
+import * as RepositoryOrigin from "../initiatives/RepositoryOrigin.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
@@ -361,6 +362,7 @@ const layerInitiativeLinearServiceProvided = InitiativeLinearService.layer.pipe(
       layerEventSink,
       LinearProjectReader.layer.pipe(Layer.provideMerge(IssueTrackerHostLive.layer)),
       IssueTrackerBindings.layer,
+      RepositoryOrigin.layer,
     ),
   ),
 );

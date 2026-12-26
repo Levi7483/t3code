@@ -27,8 +27,10 @@ import {
   WEBSITE,
   withServer,
 } from "../../testkit/InitiativeLinearHarness.ts";
+import * as LinearWritePolicy from "./LinearWritePolicy.ts";
 
 const WEB = "github.com/acme/web";
+const DOCS = "github.com/acme/docs";
 const LATER = "2026-07-09T00:00:00.000Z";
 const done = { name: "Done", type: "completed" };
 const canceled = { name: "Canceled", type: "canceled" };
@@ -205,7 +207,7 @@ it.effect("one repository follows one project, whichever clone or initiative lin
           "This repository is already linked to Website relaunch by the initiative Website. Unlink it there first, or link this initiative to Website relaunch too.",
       };
       const clone = yield* kit.createProject("web-clone", WEB);
-      const fork = yield* kit.createProject("fork", `github.com/me/web < ${WEB}`);
+      const fork = yield* kit.createProject("fork", "github.com/me/web");
       const forkClone = yield* kit.createProject("fork-clone", "github.com/me/web");
       const notes = yield* kit.createProject("notes", null);
       const scratch = yield* kit.createProject("scratch", null);
@@ -214,7 +216,6 @@ it.effect("one repository follows one project, whichever clone or initiative lin
       expect(yield* refusal(same.link(BILLING))).toEqual(taken);
       expect(yield* refusal(cloned.link(BILLING))).toEqual(taken);
       expect(yield* cloned.tasks).toEqual([]);
-      // Another repository, though Git hosts show it as the same one.
       const forked = yield* kit.createInitiative("Fork", fork);
       yield* forked.link(BILLING);
       expect(
@@ -264,6 +265,89 @@ it.effect("one repository follows one project, whichever clone or initiative lin
   ),
 );
 
+/** An initiative in a folder of its own that Git is asked about. */
+const inFolder = Effect.fn("inFolder")(function* (
+  kit: InitiativeLinearKit,
+  name: string,
+  config: string,
+) {
+  const { folder, configure } = yield* makeFolder(config);
+  const initiative = yield* kit.createInitiative(
+    name,
+    yield* kit.createProject(name, null, folder),
+  );
+  return { ...initiative, configure };
+});
+
+it.effect("only the same origin makes two folders one repository, on this computer too", () =>
+  withServer(
+    (kit) =>
+      Effect.gen(function* () {
+        const upstream = "https://github.com/acme/web.git";
+        const fork = { origin: "https://github.com/me/web.git", upstream };
+        const source = yield* makeFolder(gitConfig.noRemote);
+        const local = gitConfig.remotes({ origin: source.folder });
+        for (const [name, config, projectId, told] of [
+          ["web", gitConfig.origin, WEBSITE, "linked"],
+          ["clone of web", gitConfig.origin, BILLING, "repo-linked"],
+          ["fork of web", gitConfig.remotes(fork), BILLING, "linked"],
+          ["clone of the fork", gitConfig.originOf("me/web"), WEBSITE, "repo-linked"],
+          ["only an upstream", gitConfig.remotes({ upstream }), BILLING, "linked"],
+          ["clone of a folder", local, WEBSITE, "linked"],
+          ["another clone of it", local, BILLING, "repo-linked"],
+        ] as const) {
+          const initiative = yield* inFolder(kit, name, config);
+          const answer = yield* Effect.match(initiative.link(projectId), {
+            onSuccess: () => "linked",
+            onFailure: ({ reason }) => reason,
+          });
+          expect([name, answer]).toEqual([name, told]);
+        }
+      }),
+    { realGit: true },
+  ).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("a link is checked against the repository the other initiatives are in by now", () =>
+  Effect.gen(function* () {
+    const sources = [
+      yield* makeFolder(gitConfig.noRemote),
+      yield* makeFolder(gitConfig.noRemote),
+    ] as const;
+    const pairs = [
+      [gitConfig.origin, gitConfig.originOf("acme/docs")],
+      [
+        gitConfig.remotes({ origin: sources[0].folder }),
+        gitConfig.remotes({ origin: sources[1].folder }),
+      ],
+    ] as const;
+    for (const [before, now] of pairs) {
+      yield* withServer(
+        (kit) =>
+          Effect.gen(function* () {
+            const website = yield* inFolder(kit, "Website", before);
+            yield* website.link(WEBSITE);
+            const same = yield* inFolder(kit, "Same", now);
+            const earlier = yield* inFolder(kit, "Earlier", before);
+            yield* website.configure(now);
+            const taken = Exit.succeed({
+              reason: "repo-linked",
+              message:
+                "This repository is already linked to Website relaunch by the initiative Website. Unlink it there first, or link this initiative to Website relaunch too.",
+            });
+            expect(yield* Effect.exit(refusal(same.link(BILLING)))).toEqual(taken);
+            expect((yield* same.status).project).toBeNull();
+            // What was read above is what counts once Git can't tell.
+            yield* website.configure(gitConfig.broken);
+            expect(yield* Effect.exit(refusal(same.link(BILLING)))).toEqual(taken);
+            expect(yield* earlier.link(BILLING)).toEqual({ added: 0, notAdded: 0 });
+          }),
+        { realGit: true },
+      );
+    }
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect("of two initiatives linking one repository to different projects at once, one wins", () =>
   withServer((kit) =>
     Effect.gen(function* () {
@@ -299,6 +383,141 @@ it.effect("of two initiatives linking one repository to different projects at on
       expect(yield* second.tasks).toEqual([]);
     }),
   ),
+);
+
+const websiteTakesRepository = {
+  reason: "repo-linked",
+  message:
+    "This repository is already linked to Website relaunch by the initiative Website. Unlink it there first, or link this initiative to Website relaunch too.",
+};
+
+it.effect("the repositories once Linear has been read decide whether a link is saved", () =>
+  Effect.gen(function* () {
+    const cases = [
+      ["the linked folder moves to its repository", "/w/web", DOCS, websiteTakesRepository],
+      ["it moves to the linked repository", "/w/docs", WEB, websiteTakesRepository],
+      [
+        "Git can't read its folder any more",
+        "/w/docs",
+        "unreadable",
+        {
+          reason: "failed",
+          message: "T3 Code couldn't check which repository this project is in. Try again.",
+        },
+      ],
+      ["it moves to a free repository", "/w/docs", "github.com/acme/new", null],
+    ] as const;
+    for (const [name, folder, origin, refused] of cases) {
+      yield* withServer((kit) =>
+        Effect.gen(function* () {
+          const { linear, outside } = kit;
+          linear.issue(1, { project: { id: BILLING } });
+          const website = yield* kit.createInitiative(
+            "Website",
+            yield* kit.createProject("web", WEB),
+          );
+          yield* website.link(WEBSITE);
+          const docs = yield* kit.createInitiative("Docs", yield* kit.createProject("docs", DOCS));
+          const reading = yield* linear.hold("T3ProjectIssues", BILLING);
+          const linking = yield* Effect.forkChild(
+            Effect.match(docs.link(BILLING), {
+              onSuccess: () => null,
+              onFailure: ({ reason, message }) => ({ reason, message }),
+            }),
+          );
+          yield* reading.reached;
+          outside.origins.set(folder, origin);
+          yield* reading.release;
+          expect([name, yield* Fiber.join(linking)]).toEqual([name, refused]);
+          expect((yield* docs.tasks).map(brief)).toEqual(refused === null ? [imported(1)] : []);
+          if (refused !== null) {
+            expect((yield* docs.status).project).toBeNull();
+            return;
+          }
+          // It is known by where it was then, also when Git can't tell any more.
+          outside.origins.set(folder, "unreadable");
+          for (const [now, reason] of [
+            [origin, "repo-linked"],
+            [DOCS, null],
+          ] as const) {
+            const other = yield* kit.createInitiative(now, yield* kit.createProject(now, now));
+            const told = yield* Effect.match(other.link(WEBSITE), {
+              onSuccess: () => null,
+              onFailure: (error) => error.reason,
+            });
+            expect([now, told]).toEqual([now, reason]);
+          }
+        }),
+      );
+    }
+  }),
+);
+
+it.effect("a refresh saves the repository its folder is in now, and never an older one", () =>
+  Effect.gen(function* () {
+    for (const [before, moves, answer] of [
+      [WEB, "while Linear is read", "read"],
+      [WEB, "while Linear is read", "failed"],
+      // It starts when Git can't tell, so all it knows is the repository saved before.
+      ["unreadable", "while Linear is read", "read"],
+      [WEB, "first", "read"],
+      [WEB, "first", "failed"],
+    ] as const) {
+      yield* withServer((kit) =>
+        Effect.gen(function* () {
+          const { linear, outside } = kit;
+          const web = yield* kit.createProject("web", WEB);
+          const website = yield* kit.createInitiative("Website", web);
+          yield* website.link(WEBSITE);
+          const docsProject = yield* kit.createProject("docs", DOCS);
+          const docs = yield* kit.createInitiative("Docs", docsProject);
+          const clone = yield* kit.createProject("clone", WEB);
+
+          outside.origins.set("/w/web", moves === "first" ? DOCS : before);
+          const reading = yield* linear.hold("T3ProjectIssues", WEBSITE);
+          const refreshing = yield* Effect.forkChild(Effect.exit(website.refresh()));
+          yield* reading.reached;
+          if (moves !== "first") {
+            outside.origins.set("/w/web", DOCS);
+            // Refusing this saves where the linked folder is.
+            expect(yield* refusal(docs.link(BILLING))).toEqual(websiteTakesRepository);
+            outside.origins.set("/w/web", "unreadable");
+          }
+          if (answer === "failed") linear.intercept = () => new Response("", { status: 503 });
+          yield* reading.release;
+          yield* Fiber.join(refreshing);
+          linear.intercept = () => undefined;
+          expect((yield* website.status).project?.failure).toEqual(
+            answer === "read" ? null : { kind: "unavailable", retryAt: null },
+          );
+
+          outside.origins.set("/w/web", "unreadable");
+          const policy = yield* Effect.provide(
+            LinearWritePolicy.LinearWritePolicy,
+            LinearWritePolicy.layer,
+          );
+          const writes = (projectId: typeof web) =>
+            Effect.match(
+              policy.authorize({ caller: { kind: "client" }, tracker: LINEAR, projectId }),
+              { onSuccess: () => "allowed", onFailure: ({ _tag }) => _tag },
+            );
+          const told = yield* Effect.all({
+            fromDocs: writes(docsProject),
+            fromWeb: writes(clone),
+            link: Effect.exit(refusal(docs.link(BILLING))),
+          });
+          expect({ before, moves, answer, ...told }).toEqual({
+            before,
+            moves,
+            answer,
+            fromDocs: "IssueTrackerWriteRefusedError",
+            fromWeb: "allowed",
+            link: Exit.succeed(websiteTakesRepository),
+          });
+        }),
+      );
+    }
+  }),
 );
 
 it.effect("an initiative archived or deleted while its project is read is not linked", () =>
@@ -851,14 +1070,15 @@ it.effect(
         expect((yield* website.tasks).map(brief)).toEqual([imported(1, { title: "By itself" })]);
         expect(reads(BILLING)).toBe(1);
 
+        // Then both are read at about the same time, and neither falls due near a step's end.
+        yield* minutes(7);
         yield* billing.unarchive;
         const resumed = yield* Effect.forkChild(
           billing.until(({ project }) => project!.lastReadAt > first && !project!.refreshing),
           { startImmediately: true },
         );
         next = yield* read(first);
-        // Billing is read a minute from now, and due again a minute after these ten.
-        yield* minutes(10);
+        yield* minutes(5);
         yield* Fiber.join(next);
         yield* Fiber.join(resumed);
         expect([reads(WEBSITE), reads(BILLING)]).toEqual([3, 2]);
@@ -871,7 +1091,7 @@ it.effect(
           { startImmediately: true },
         );
         next = yield* read((yield* website.status).project!.lastReadAt);
-        yield* minutes(10);
+        yield* minutes(12);
         expect((yield* Fiber.join(failed)).project!.failure).toEqual({
           kind: "unavailable",
           retryAt: null,
@@ -1426,17 +1646,19 @@ it.effect("a folder Git can't read is not linked, and a refresh keeps its known 
     (kit) =>
       Effect.gen(function* () {
         kit.linear.issue(1);
-        const inFolder = (name: string, folder: string) =>
+        const malformedOrigin = gitConfig.remotes({ origin: "file://[oops/source" });
+        const at = (name: string, folder: string) =>
           Effect.flatMap(kit.createProject(name, null, folder), (projectId) =>
             kit.createInitiative(name, projectId),
           );
         const failures = [
           ["broken", (yield* makeFolder(gitConfig.broken)).folder],
           ["broken remotes", (yield* makeFolder(gitConfig.brokenRemotes)).folder],
+          ["malformed origin", (yield* makeFolder(malformedOrigin)).folder],
           ["missing", `${(yield* makeFolder(null)).folder}/missing`],
         ] as const;
         for (const [name, folder] of failures) {
-          const initiative = yield* inFolder(name, folder);
+          const initiative = yield* at(name, folder);
           const told = yield* Effect.exit(refusal(initiative.link(BILLING)));
           expect([name, told]).toEqual([
             name,
@@ -1450,15 +1672,15 @@ it.effect("a folder Git can't read is not linked, and a refresh keeps its known 
         // These have been read: they are repositories of their own.
         for (const config of [null, gitConfig.noRemote]) {
           const { folder } = yield* makeFolder(config);
-          const initiative = yield* inFolder(`own ${config === null}`, folder);
+          const initiative = yield* at(`own ${config === null}`, folder);
           expect(yield* initiative.link(BILLING)).toEqual({ added: 0, notAdded: 0 });
         }
 
         const web = yield* makeFolder(gitConfig.origin);
-        const website = yield* inFolder("Website", web.folder);
+        const website = yield* at("Website", web.folder);
         yield* website.link(WEBSITE);
-        const clone = yield* inFolder("Clone", (yield* makeFolder(gitConfig.origin)).folder);
-        for (const config of [gitConfig.broken, gitConfig.brokenRemotes]) {
+        const clone = yield* at("Clone", (yield* makeFolder(gitConfig.origin)).folder);
+        for (const config of [gitConfig.broken, gitConfig.brokenRemotes, malformedOrigin]) {
           yield* web.configure(config);
           kit.linear.issue(1, { title: config });
           yield* website.refresh();

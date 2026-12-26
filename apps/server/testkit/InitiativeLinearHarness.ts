@@ -27,13 +27,13 @@ import * as InitiativeLinearService from "../src/initiatives/InitiativeLinearSer
 import * as InitiativeService from "../src/initiatives/InitiativeService.ts";
 import * as InitiativeStore from "../src/initiatives/InitiativeStore.ts";
 import * as InitiativeTaskService from "../src/initiatives/InitiativeTaskService.ts";
+import * as RepositoryOrigin from "../src/initiatives/RepositoryOrigin.ts";
 import * as IssueTrackerHostLive from "../src/issue/IssueTrackerHostLive.ts";
 import { idleThreadProjection, liveThreadShell } from "../src/mcp/McpToolAccess.testkit.ts";
 import * as EventSink from "../src/orchestration-v2/EventSink.ts";
 import * as ProjectStore from "../src/orchestration-v2/ProjectStore.ts";
 import * as IssueTrackerBindings from "../src/persistence/IssueTrackerBindings.ts";
 import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
-import * as RepositoryIdentityResolver from "../src/project/RepositoryIdentityResolver.ts";
 import * as McpToolkitSupport from "./McpToolkitSupport.ts";
 
 export const LINEAR = IssueTrackerKind.make("linear");
@@ -243,7 +243,6 @@ export const makeFakeLinear = () => {
 };
 export type FakeLinear = ReturnType<typeof makeFakeLinear>;
 
-/** A fork is written as its own origin, " < " and its upstream. */
 type Origin = string | null | "unreadable";
 
 const layerServer = (
@@ -280,33 +279,17 @@ const layerServer = (
           }),
         ),
         realGit
-          ? RepositoryIdentityResolver.layer
+          ? RepositoryOrigin.layer
           : Layer.succeed(
-              RepositoryIdentityResolver.RepositoryIdentityResolver,
-              RepositoryIdentityResolver.RepositoryIdentityResolver.of({
-                resolve: (cwd) =>
+              RepositoryOrigin.RepositoryOrigin,
+              RepositoryOrigin.RepositoryOrigin.of({
+                keyOf: (folder) =>
                   Effect.suspend(() => {
                     outside.gitReads += 1;
-                    const origin = outside.origins.get(cwd) ?? null;
-                    if (origin === "unreadable") {
-                      return Effect.fail(
-                        new RepositoryIdentityResolver.RepositoryIdentityUnavailableError({ cwd }),
-                      );
-                    }
-                    if (origin === null) return Effect.succeed(null);
-                    const [own, upstream] = origin.split(" < ") as [string, string | undefined];
-                    const remote = (key: string) => `https://${key}.git`;
-                    return Effect.succeed({
-                      canonicalKey: upstream ?? own,
-                      locator: {
-                        source: "git-remote" as const,
-                        remoteName: upstream === undefined ? "origin" : "upstream",
-                        remoteUrl: remote(upstream ?? own),
-                      },
-                      ...(upstream === undefined
-                        ? {}
-                        : { origin: { canonicalKey: own, remoteUrl: remote(own) } }),
-                    });
+                    const origin = outside.origins.get(folder) ?? null;
+                    return origin === "unreadable"
+                      ? Effect.fail(new RepositoryOrigin.RepositoryOriginUnknownError({ folder }))
+                      : Effect.succeed(origin);
                   }),
               }),
             ),
@@ -543,12 +526,18 @@ export const makeFolder = Effect.fn("makeFolder")(function* (config: string | nu
 });
 
 const core = "[core]\n\trepositoryformatversion = 0\n\tbare = false\n";
+const remotes = (urls: Record<string, string>) =>
+  core +
+  Object.entries(urls)
+    .map(([name, url]) => `[remote "${name}"]\n\turl = ${url}\n`)
+    .join("");
 const originOf = (repository: string) =>
-  `${core}[remote "origin"]\n\turl = https://github.com/${repository}.git\n`;
+  remotes({ origin: `https://github.com/${repository}.git` });
 const origin = originOf("acme/web");
 export const gitConfig = {
   origin,
   originOf,
+  remotes,
   noRemote: core,
   /** Git finds the repository but refuses to list its remotes. */
   brokenRemotes: `${origin}[branch "main"]\n\tremote\n`,

@@ -15,6 +15,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
@@ -36,11 +37,7 @@ const GIT_CHECKS_PER_FOLDER = 5;
 
 // A repository without a usable remote. With a stamp of the config files that said so, the miss
 // keeps the positive TTL until one of them changes, so sweeps stop re-running Git for it.
-class Unresolved extends Data.Class<{
-  readonly stamp: string | undefined;
-  /** Git could not list the remotes, so there may be one. */
-  readonly unknown?: true;
-}> {}
+class Unresolved extends Data.Class<{ readonly stamp: string | undefined }> {}
 
 const REMOTE_CONFIG_PATTERN = "^(remote\\..*\\.(url|gh-resolved)|include(if\\..*)?\\.path)$";
 const INCLUDE_CONFIG_LINE = /^include(?:if\..*)?\.path(?: |$)/u;
@@ -70,11 +67,7 @@ export class RepositoryIdentityResolver extends Context.Service<
   {
     readonly resolve: (
       cwd: string,
-      options?: {
-        readonly refresh?: boolean;
-        /** Fails, instead of null, unless Git or the folder shows that there is no remote. */
-        readonly failIfUnknown?: boolean;
-      },
+      options?: { readonly refresh?: boolean },
     ) => Effect.Effect<RepositoryIdentity | null, RepositoryIdentityUnavailableError>;
   }
 >()("t3/project/RepositoryIdentityResolver") {}
@@ -217,35 +210,57 @@ const SSH_REMOTE = /^((?:ssh:\/\/)?)((?:[^-@/:][^@/:]*@)?)([A-Za-z0-9][A-Za-z0-9
 const SSH_HOST_NAME = /^[a-z0-9][a-z0-9.-]*$/u;
 const IPV4 = /^[\d.]+$/u;
 
+/**
+ * The `HostName` ssh uses for `[user@]host`, lower case. Null when ssh isn't installed or names
+ * none; fails when it gives no answer. `ssh -G` prints the configuration it would use and opens no
+ * connection.
+ */
+export const readSshHostName = Effect.fn("RepositoryIdentityResolver.readSshHostName")(function* (
+  destination: string,
+) {
+  const processRunner = yield* ProcessRunner.ProcessRunner;
+  const result = yield* processRunner
+    .run({
+      command: "ssh",
+      args: ["-G", destination],
+      timeout: Duration.seconds(5),
+      maxOutputBytes: 64_000,
+      outputMode: "truncate",
+    })
+    .pipe(
+      Effect.catchTags({
+        ProcessSpawnError: (error) =>
+          PlatformError.isPlatformError(error.cause) && error.cause.reason._tag === "NotFound"
+            ? Effect.succeed(null)
+            : Effect.fail(error),
+      }),
+    );
+  if (result === null) return null;
+  if (result.code !== 0) return yield* Effect.fail(`ssh -G exited with ${result.code}`);
+  return (
+    result.stdout
+      .split("\n")
+      .find((line) => line.startsWith("hostname "))
+      ?.slice("hostname ".length)
+      .trim()
+      .toLowerCase() ?? null
+  );
+});
+
 // Keys an SSH remote by the host its ssh config alias (`Host github.com-personal`) points at.
 // A dotted host may be a forge whose SSH endpoint has another name, so only a public forge
-// replaces it. `ssh -G` prints the configuration it would use and opens no connection.
+// replaces it.
 const sshResolvedRemoteUrl = Effect.fn("RepositoryIdentityResolver.sshResolvedRemoteUrl")(
   function* (remoteUrl: string) {
     const match = isSshRemoteUrl(remoteUrl) ? SSH_REMOTE.exec(remoteUrl.trim()) : null;
     if (!match) return remoteUrl;
     const [, scheme = "", user = "", host = "", rest = ""] = match;
     if (sourceControlDefinitions.findByPublicHost(host)) return remoteUrl;
-    const processRunner = yield* ProcessRunner.ProcessRunner;
-    const result = yield* processRunner
-      .run({
-        command: "ssh",
-        args: ["-G", `${user}${host}`],
-        timeout: Duration.seconds(5),
-        maxOutputBytes: 64_000,
-        outputMode: "truncate",
-        timeoutBehavior: "timedOutResult",
-      })
-      .pipe(Effect.option);
-    if (result._tag === "None" || result.value.code !== 0) return remoteUrl;
-    const hostName = result.value.stdout
-      .split("\n")
-      .find((line) => line.startsWith("hostname "))
-      ?.slice("hostname ".length)
-      .trim()
-      .toLowerCase();
+    const hostName = yield* readSshHostName(`${user}${host}`).pipe(
+      Effect.orElseSucceed(() => null),
+    );
     if (
-      hostName === undefined ||
+      hostName === null ||
       !SSH_HOST_NAME.test(hostName) ||
       IPV4.test(hostName) ||
       hostName === host.toLowerCase() ||
@@ -438,7 +453,7 @@ const resolveRepositoryIdentityFromCacheKey = Effect.fn(
     { concurrency: "unbounded" },
   );
   if (remoteResult.code !== 0) {
-    return new Unresolved({ stamp: undefined, unknown: true });
+    return new Unresolved({ stamp: undefined });
   }
 
   // Exits 1 when no key matches.
@@ -581,37 +596,11 @@ export const make = Effect.fn("RepositoryIdentityResolver.make")(function* (
     { capacity: cacheCapacity, timeToLive },
   );
 
-  /** Whether the folder is there and nothing in or above it looks like a repository. */
-  const isOutsideRepository = Effect.fnUntraced(
-    function* (cwd: string) {
-      if ((yield* fileSystem.stat(cwd)).type !== "Directory") return false;
-      const hasNo = (target: string) =>
-        fileSystem.readLink(target).pipe(
-          Effect.as(false),
-          Effect.catch(() => Effect.map(fileSystem.exists(target), (exists) => !exists)),
-        );
-      let folder = yield* fileSystem.realPath(cwd);
-      if (!(yield* hasNo(path.join(folder, "HEAD")))) return false;
-      while (yield* hasNo(path.join(folder, ".git"))) {
-        const parent = path.dirname(folder);
-        if (parent === folder) return true;
-        folder = parent;
-      }
-      return false;
-    },
-    Effect.orElseSucceed(() => false),
-  );
-
   const resolve: RepositoryIdentityResolver["Service"]["resolve"] = Effect.fnUntraced(
     function* (cwd, options) {
       if (options?.refresh) yield* Cache.invalidate(repositoryRootCache, cwd);
       const cacheKey = yield* Cache.get(repositoryRootCache, cwd);
-      if (cacheKey === null) {
-        if (options?.failIfUnknown && !(yield* isOutsideRepository(cwd))) {
-          return yield* new RepositoryIdentityUnavailableError({ cwd });
-        }
-        return null;
-      }
+      if (cacheKey === null) return null;
       if (options?.refresh) yield* Cache.invalidate(repositoryIdentityCache, cacheKey);
       const cached = Option.getOrUndefined(
         yield* Cache.getOption(repositoryIdentityCache, cacheKey),
@@ -622,11 +611,7 @@ export const make = Effect.fn("RepositoryIdentityResolver.make")(function* (
         yield* Cache.invalidateWhen(repositoryIdentityCache, cacheKey, (entry) => entry === cached);
       }
       const identity = yield* Cache.get(repositoryIdentityCache, cacheKey);
-      if (!(identity instanceof Unresolved)) return identity;
-      if (options?.failIfUnknown && identity.unknown) {
-        return yield* new RepositoryIdentityUnavailableError({ cwd });
-      }
-      return null;
+      return identity instanceof Unresolved ? null : identity;
     },
   );
 
