@@ -208,7 +208,10 @@ export function keepNeedsYouEntries(
   });
 }
 
-/** Where to save a To do task dropped on another, or null when that changes nothing. */
+/**
+ * Where to save a To do task dropped on another, or null when that changes nothing, or when the two
+ * tasks it was dropped between are no longer next to each other.
+ */
 export function initiativeBoardDrop(input: {
   /** All tasks. */
   readonly order: ReadonlyArray<InitiativeTaskId>;
@@ -221,7 +224,14 @@ export function initiativeBoardDrop(input: {
 }): { readonly after: InitiativeTaskId | null } | null {
   const { order, todoIds, shownIds, id, overId } = input;
   const drop = initiativeTaskDrop({ shownIds, openIds: todoIds, id, overId });
-  if (drop === null || drop.after !== null) return drop;
+  if (drop === null) return null;
+  // The task below the drop. Those that came to To do or left it meanwhile don't count.
+  const below = (ids: typeof order, others: typeof order) => {
+    const both = ids.filter((other) => other !== id && others.includes(other));
+    return both[drop.after === null ? 0 : both.indexOf(drop.after) + 1];
+  };
+  if (below(shownIds, todoIds) !== below(todoIds, shownIds)) return null;
+  if (drop.after !== null) return drop;
   // The top of To do can be far down the whole list, among the tasks of other columns.
   const others = order.filter((other) => other !== id);
   const first = others.findIndex((other) => todoIds.includes(other));
