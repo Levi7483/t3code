@@ -8,6 +8,7 @@ import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
 
 import type * as LinearApi from "./LinearApi.ts";
+import * as linearPostPreview from "./linearPostPreview.ts";
 import * as LinearProjectErrors from "./LinearProjectErrors.ts";
 import * as linearProjectRequests from "./linearProjectRequests.ts";
 
@@ -21,6 +22,17 @@ export interface LinearPost {
   readonly alreadyPosted: boolean;
 }
 
+/** What the user confirmed. It is checked with the same key read that sends the post. */
+export interface LinearPostConditions {
+  /** `poster.id` of the preview that was shown. */
+  readonly posterId: string;
+  /** The project the target was in. */
+  readonly projectId: string;
+  readonly acceptedWarnings: ReadonlyArray<linearPostPreview.LinearPostWarning>;
+  /** An earlier post with this id may have arrived, so it is looked for before anything is sent. */
+  readonly resend: boolean;
+}
+
 export class LinearProjectWriter extends Context.Service<
   LinearProjectWriter,
   {
@@ -29,6 +41,7 @@ export class LinearProjectWriter extends Context.Service<
       readonly id: string;
       readonly issueId: string;
       readonly body: string;
+      readonly conditions?: LinearPostConditions | undefined;
     }) => Effect.Effect<LinearPost, LinearProjectErrors.LinearWriteError>;
     /** `id` is a new version 4 UUID for each update, and the same one for a retry. */
     readonly postProjectUpdate: (input: {
@@ -36,6 +49,7 @@ export class LinearProjectWriter extends Context.Service<
       readonly projectId: string;
       readonly body: string;
       readonly health?: "onTrack" | "atRisk" | "offTrack" | undefined;
+      readonly conditions?: LinearPostConditions | undefined;
     }) => Effect.Effect<LinearPost, LinearProjectErrors.LinearWriteError>;
   }
 >()("@t3tools/issue-tracker-linear/server/LinearProjectWriter") {}
@@ -64,8 +78,9 @@ const make = Effect.gen(function* () {
     readonly target: { readonly field: "issueId" | "projectId"; readonly id: string };
     readonly create: Run<{ readonly success: boolean; readonly posted: Posted }>;
     readonly lookUp: Run<Posted>;
+    readonly conditions: LinearPostConditions | undefined;
   }): Effect.fn.Return<LinearPost, LinearProjectErrors.LinearWriteError> {
-    const { operation, id: postId, target } = input;
+    const { operation, id: postId, target, conditions } = input;
     if (input.body.trim() === "") {
       return yield* new LinearProjectErrors.LinearEmptyBodyError({ operation });
     }
@@ -96,6 +111,43 @@ const make = Effect.gen(function* () {
           );
 
     const send = yield* requests.open(operation);
+    const lookUp = send("read", input.lookUp, ({ id }) =>
+      id.toLowerCase() === postId.toLowerCase() ? undefined : "unexpected",
+    );
+
+    if (conditions !== undefined) {
+      const stop = (reason: LinearProjectErrors.LinearPostStoppedError["reason"]) =>
+        new LinearProjectErrors.LinearPostStoppedError({ operation, reason });
+      // "Refused" is left to mean that Linear refused the post itself.
+      const reading = <A>(read: Effect.Effect<A, LinearProjectErrors.LinearRequestError>) =>
+        Effect.catchTags(read, {
+          LinearRequestRefusedError: ({ status, code }) =>
+            Effect.fail(
+              new LinearProjectErrors.LinearUnexpectedAnswerError({ operation, status, code }),
+            ),
+        });
+      const preview = yield* reading(
+        linearPostPreview.readPostPreview(send, {
+          kind: target.field === "issueId" ? "issue" : "project",
+          id: target.id,
+          projectId: conditions.projectId,
+        }),
+      );
+      if (preview.poster.id !== conditions.posterId) return yield* stop("other-poster");
+      // Before the target is checked: the post may be there although its target is gone.
+      if (conditions.resend) {
+        const earlier = yield* Effect.result(reading(lookUp));
+        if (Result.isSuccess(earlier)) return yield* onTarget(earlier.success, true, {});
+        if (earlier.failure._tag !== "LinearNotFoundError") return yield* earlier.failure;
+      }
+      if (preview.target === null) return yield* stop("target-missing");
+      if (
+        preview.target.warnings.some((warning) => !conditions.acceptedWarnings.includes(warning))
+      ) {
+        return yield* stop("target-changed");
+      }
+    }
+
     const created = yield* Effect.result(
       send(
         "write",
@@ -120,11 +172,7 @@ const make = Effect.gen(function* () {
     }
 
     // Refusals are looked up too: that may be how Linear answers an id it already has.
-    const found = yield* Effect.result(
-      send("read", input.lookUp, ({ id }) =>
-        id.toLowerCase() === postId.toLowerCase() ? undefined : "unexpected",
-      ),
-    );
+    const found = yield* Effect.result(lookUp);
     if (Result.isSuccess(found)) return yield* onTarget(found.success, true, first);
 
     if (first._tag === "LinearAccessDeniedError" || first._tag === "LinearNotFoundError") {
@@ -145,12 +193,13 @@ const make = Effect.gen(function* () {
   const postComment = Effect.fn("LinearProjectWriter.postComment")(function* (
     input: Parameters<LinearProjectWriter["Service"]["postComment"]>[0],
   ) {
-    const { id, issueId, body } = input;
+    const { id, issueId, body, conditions } = input;
     return yield* post({
       operation: "postComment",
       id,
       body,
       target: { field: "issueId", id: issueId },
+      conditions,
       create: (linear) =>
         linear.T3CommentPost({ input: { id, issueId, body } }).pipe(
           Effect.map(({ commentCreate: { success, comment } }) => ({
@@ -168,12 +217,13 @@ const make = Effect.gen(function* () {
   const postProjectUpdate = Effect.fn("LinearProjectWriter.postProjectUpdate")(function* (
     input: Parameters<LinearProjectWriter["Service"]["postProjectUpdate"]>[0],
   ) {
-    const { id, projectId, body, health } = input;
+    const { id, projectId, body, health, conditions } = input;
     return yield* post({
       operation: "postProjectUpdate",
       id,
       body,
       target: { field: "projectId", id: projectId },
+      conditions,
       create: (linear) =>
         linear
           .T3ProjectUpdatePost({

@@ -350,7 +350,7 @@ describe("runMigrations", () => {
       const savedTasks = yield* initiativeTasks;
       assert.lengthOf(savedTasks, 1);
 
-      yield* runMigrations();
+      yield* runMigrations({ toMigrationInclusive: 185 });
 
       assert.deepStrictEqual([yield* threads, yield* tasks], before);
       assert.deepStrictEqual(yield* initiatives, savedInitiatives);
@@ -367,6 +367,25 @@ describe("runMigrations", () => {
         yield* sql`SELECT agent_writes, link_id, not_added FROM initiative_linear`,
         [{ agent_writes: 0, link_id: null, not_added: 0 }],
       );
+      yield* sql`INSERT INTO initiative_linear_issues ${sql.insert({
+        coordinator_thread_id: "thread-1",
+        issue_id: "issue-1",
+        issue_json: "{}",
+        presence: "in-project",
+      })}`;
+      const linear = Effect.all([
+        sql`SELECT * FROM initiative_linear`,
+        sql`SELECT * FROM initiative_linear_issues`,
+      ]);
+      const savedLinear = yield* linear;
+
+      yield* runMigrations();
+
+      assert.deepStrictEqual([yield* threads, yield* tasks], before);
+      assert.deepStrictEqual(yield* initiatives, savedInitiatives);
+      assert.deepStrictEqual(yield* initiativeTasks, savedTasks);
+      assert.deepStrictEqual(yield* linear, savedLinear);
+      assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_linear_suggestions`, []);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 });

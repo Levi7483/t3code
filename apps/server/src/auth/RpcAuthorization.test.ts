@@ -119,7 +119,7 @@ describe("RPC authorization scopes", () => {
     }
   });
 
-  it("lets only a session that writes to source control let agents change Linear", () => {
+  it("lets only a session that writes to source control let agents change Linear, or post to it", () => {
     const scopes = [
       [WS_METHODS.initiativeLinearSubscribe, AuthOrchestrationReadScope],
       [WS_METHODS.initiativeLinearSetAgentWrites, AuthSourceControlWriteScope],
@@ -127,6 +127,13 @@ describe("RPC authorization scopes", () => {
       [WS_METHODS.initiativeLinearUnlink, AuthOrchestrationOperateScope],
       [WS_METHODS.initiativeLinearRefresh, AuthOrchestrationOperateScope],
       [WS_METHODS.initiativeLinearUseText, AuthOrchestrationOperateScope],
+      [WS_METHODS.initiativeLinearSuggestionsSubscribe, AuthOrchestrationReadScope],
+      [WS_METHODS.initiativeLinearSuggestionsSubscribeDetails, AuthOrchestrationReadScope],
+      [WS_METHODS.initiativeLinearSuggestionsCheck, AuthOrchestrationReadScope],
+      [WS_METHODS.initiativeLinearSuggestionsEdit, AuthOrchestrationOperateScope],
+      [WS_METHODS.initiativeLinearSuggestionsDismiss, AuthOrchestrationOperateScope],
+      [WS_METHODS.initiativeLinearSuggestionsRestore, AuthOrchestrationOperateScope],
+      [WS_METHODS.initiativeLinearSuggestionsPost, AuthSourceControlWriteScope],
     ] as const;
     expect(scopes.map(([method]) => requiredScopeForRpcMethod(method))).toEqual(
       scopes.map(([, scope]) => scope),

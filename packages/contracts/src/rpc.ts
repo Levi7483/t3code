@@ -532,6 +532,20 @@ import {
   InitiativeLinearUseTextInput,
 } from "./initiativeLinear.ts";
 import {
+  InitiativeLinearSuggestionCheck,
+  InitiativeLinearSuggestionDetails,
+  InitiativeLinearSuggestionDismissInput,
+  InitiativeLinearSuggestionEditInput,
+  InitiativeLinearSuggestionEditResult,
+  InitiativeLinearSuggestionError,
+  InitiativeLinearSuggestionInput,
+  InitiativeLinearSuggestionList,
+  InitiativeLinearSuggestionPostInput,
+  InitiativeLinearSuggestionPostResult,
+  InitiativeLinearSuggestionRestoreInput,
+  InitiativeLinearSuggestionsInput,
+} from "./initiativeLinearSuggestion.ts";
+import {
   InitiativeTask,
   InitiativeTaskCreateInput,
   InitiativeTaskDetails,
@@ -778,6 +792,13 @@ export const WS_METHODS = {
   initiativeLinearUnlink: "initiativeLinear.unlink",
   initiativeLinearRefresh: "initiativeLinear.refresh",
   initiativeLinearUseText: "initiativeLinear.useText",
+  initiativeLinearSuggestionsSubscribe: "initiativeLinearSuggestions.subscribe",
+  initiativeLinearSuggestionsSubscribeDetails: "initiativeLinearSuggestions.subscribeDetails",
+  initiativeLinearSuggestionsCheck: "initiativeLinearSuggestions.check",
+  initiativeLinearSuggestionsEdit: "initiativeLinearSuggestions.edit",
+  initiativeLinearSuggestionsDismiss: "initiativeLinearSuggestions.dismiss",
+  initiativeLinearSuggestionsRestore: "initiativeLinearSuggestions.restore",
+  initiativeLinearSuggestionsPost: "initiativeLinearSuggestions.post",
   scheduledTasksUpsert: "scheduledTasks.upsert",
   scheduledTasksSetEnabled: "scheduledTasks.setEnabled",
   scheduledTasksDelete: "scheduledTasks.delete",
@@ -2903,6 +2924,65 @@ const WsInitiativeLinearUseTextRpc = Rpc.make(WS_METHODS.initiativeLinearUseText
   error: Schema.Union([InitiativeLinearError, EnvironmentAuthorizationError]),
 });
 
+const WsInitiativeLinearSuggestionsSubscribeRpc = Rpc.make(
+  WS_METHODS.initiativeLinearSuggestionsSubscribe,
+  {
+    payload: InitiativeLinearSuggestionsInput,
+    success: InitiativeLinearSuggestionList,
+    error: Schema.Union([InitiativeLinearSuggestionError, EnvironmentAuthorizationError]),
+    stream: true,
+  },
+);
+
+const WsInitiativeLinearSuggestionsSubscribeDetailsRpc = Rpc.make(
+  WS_METHODS.initiativeLinearSuggestionsSubscribeDetails,
+  {
+    payload: InitiativeLinearSuggestionInput,
+    success: InitiativeLinearSuggestionDetails,
+    error: Schema.Union([InitiativeLinearSuggestionError, EnvironmentAuthorizationError]),
+    stream: true,
+  },
+);
+
+const WsInitiativeLinearSuggestionsCheckRpc = Rpc.make(
+  WS_METHODS.initiativeLinearSuggestionsCheck,
+  {
+    payload: InitiativeLinearSuggestionInput,
+    success: InitiativeLinearSuggestionCheck,
+    error: Schema.Union([InitiativeLinearSuggestionError, EnvironmentAuthorizationError]),
+  },
+);
+
+const WsInitiativeLinearSuggestionsEditRpc = Rpc.make(WS_METHODS.initiativeLinearSuggestionsEdit, {
+  payload: InitiativeLinearSuggestionEditInput,
+  success: InitiativeLinearSuggestionEditResult,
+  error: Schema.Union([InitiativeLinearSuggestionError, EnvironmentAuthorizationError]),
+});
+
+const WsInitiativeLinearSuggestionsDismissRpc = Rpc.make(
+  WS_METHODS.initiativeLinearSuggestionsDismiss,
+  {
+    payload: InitiativeLinearSuggestionDismissInput,
+    success: Schema.Struct({}),
+    error: Schema.Union([InitiativeLinearSuggestionError, EnvironmentAuthorizationError]),
+  },
+);
+
+const WsInitiativeLinearSuggestionsRestoreRpc = Rpc.make(
+  WS_METHODS.initiativeLinearSuggestionsRestore,
+  {
+    payload: InitiativeLinearSuggestionRestoreInput,
+    success: Schema.Struct({}),
+    error: Schema.Union([InitiativeLinearSuggestionError, EnvironmentAuthorizationError]),
+  },
+);
+
+const WsInitiativeLinearSuggestionsPostRpc = Rpc.make(WS_METHODS.initiativeLinearSuggestionsPost, {
+  payload: InitiativeLinearSuggestionPostInput,
+  success: InitiativeLinearSuggestionPostResult,
+  error: Schema.Union([InitiativeLinearSuggestionError, EnvironmentAuthorizationError]),
+});
+
 const WsGuestShareCreateRpc = Rpc.make(WS_METHODS.guestShareCreate, {
   payload: GuestShareCreateInput,
   success: GuestShareCreateResult,
@@ -3086,6 +3166,13 @@ export const WsRpcGroup = RpcGroup.make(
   WsInitiativeLinearUnlinkRpc,
   WsInitiativeLinearRefreshRpc,
   WsInitiativeLinearUseTextRpc,
+  WsInitiativeLinearSuggestionsSubscribeRpc,
+  WsInitiativeLinearSuggestionsSubscribeDetailsRpc,
+  WsInitiativeLinearSuggestionsCheckRpc,
+  WsInitiativeLinearSuggestionsEditRpc,
+  WsInitiativeLinearSuggestionsDismissRpc,
+  WsInitiativeLinearSuggestionsRestoreRpc,
+  WsInitiativeLinearSuggestionsPostRpc,
   WsScheduledTasksUpsertRpc,
   WsScheduledTasksSetEnabledRpc,
   WsScheduledTasksDeleteRpc,

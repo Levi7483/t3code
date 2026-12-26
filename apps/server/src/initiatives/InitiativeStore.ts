@@ -386,6 +386,9 @@ const make = Effect.gen(function* () {
             DELETE FROM initiative_linear_issues WHERE coordinator_thread_id = ${threadId}
           `;
           yield* sql`DELETE FROM initiative_linear WHERE coordinator_thread_id = ${threadId}`;
+          yield* sql`
+            DELETE FROM initiative_linear_suggestions WHERE coordinator_thread_id = ${threadId}
+          `;
           yield* sql`DELETE FROM initiatives WHERE coordinator_thread_id = ${threadId}`;
           yield* notifyChanged;
         }

@@ -650,6 +650,19 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
           )
           VALUES (${id}, 'issue-1', '{}', 'in-project')
         `;
+        yield* sql`INSERT INTO initiative_linear_suggestions ${sql.insert({
+          suggestion_id: `suggestion of ${name}`,
+          coordinator_thread_id: id,
+          project_id: "linear-project",
+          project_name: "Linear project",
+          target_kind: "issue",
+          target_id: "issue-1",
+          target_title: "Issue 1",
+          target_url: "https://linear.app/acme/issue/ENG-1",
+          body: `Draft of ${name}`,
+          suggested_at: name,
+          updated_at: name,
+        })}`;
         // Reading a worker's text saves what it starts with.
         yield* store.contextFor(workerId);
         yield* tasks.upsert({
@@ -682,7 +695,10 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
           SELECT coordinator_thread_id AS id FROM initiative_linear
           UNION ALL SELECT coordinator_thread_id FROM initiative_linear_issues
           ORDER BY id`;
+        const suggestions = yield* sql<{ readonly body: string }>`
+          SELECT body FROM initiative_linear_suggestions ORDER BY body`;
         return {
+          suggestions: suggestions.map(({ body }) => body),
           initiativeTasks: titles.map(({ title }) => title),
           linear: linear.map(({ id }) => id),
           coordinators: coordinators.map(({ id }) => id),
@@ -703,6 +719,7 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         tasks: [kept.id, removed.id],
         initiativeTasks: ["Task of kept", "Task of removed"],
         linear: [kept.id, kept.id, removed.id, removed.id],
+        suggestions: ["Draft of kept", "Draft of removed"],
       });
 
       yield* orchestrator.dispatch({
@@ -728,6 +745,7 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         tasks: [kept.id],
         initiativeTasks: ["Task of kept"],
         linear: [kept.id, kept.id],
+        suggestions: ["Draft of kept"],
       });
       assert.isNotNull(
         (yield* orchestrator.getThreadProjection(removed.workerId)).thread.deletedAt,
