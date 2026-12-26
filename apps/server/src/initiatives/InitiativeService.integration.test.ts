@@ -906,6 +906,20 @@ const useServer = Effect.fn("useServer")(function* (turns: ReadonlyArray<Started
         payload.result === answer &&
         payload.completionDelivery !== undefined,
     );
+  /** T3 Code has recorded that the parent got the result, which it does after the turn that told it. */
+  const resultDelivered = (workerThreadId: ThreadId) =>
+    recorded(
+      ({ type, payload }) =>
+        type === "subagent.updated" &&
+        payload.childThreadId === workerThreadId &&
+        payload.completionDelivery?.state === "delivered",
+    );
+  /** The turn's checkpoint is saved, which `effects.drain` does not wait for once it has begun. */
+  const checkpointSaved = ({ turn }: StartedTurn) =>
+    recorded(
+      ({ type, payload }) =>
+        type === "run.updated" && payload.id === turn.runId && payload.checkpointId !== null,
+    );
   const workers = (id: ThreadId) =>
     Effect.map(orchestrator.getThreadProjection(id), ({ subagents }) =>
       subagents.map(({ childThreadId, prompt }) => ({ childThreadId, prompt })),
@@ -952,6 +966,8 @@ const useServer = Effect.fn("useServer")(function* (turns: ReadonlyArray<Started
     delegate,
     tasks,
     resultSaved,
+    resultDelivered,
+    checkpointSaved,
     workers,
     addProject: (workspaceRoot: string) =>
       projects.create({
@@ -1859,11 +1875,11 @@ it.effect("a finished worker is not settled for the user, unlike an ordinary del
           yield* t3.finish(parent);
           yield* t3.finish(child, "Fixed.");
           yield* t3.finish(yield* t3.turnOf(threadId, 2));
+          yield* t3.resultDelivered(child.turn.threadId);
           return child.turn.threadId;
         });
         const worker = yield* finishedChildOf(id);
         const child = yield* finishedChildOf(ordinary);
-        yield* t3.effects.drain();
         const settles = (yield* projections.getSettlementCandidates()).map((thread) => thread.id);
         expect([settles.includes(worker), settles.includes(child)]).toEqual([false, true]);
       }).pipe(Effect.provide(install.server({ restarted: false })));
@@ -3286,12 +3302,14 @@ it.effect("a paused initiative starts nothing when the server comes back from a 
           const worker = yield* t3.delegate(coordinator, "Fix time zones");
           yield* t3.finish(coordinator);
           yield* t3.finish(worker, "Fixed.");
-          yield* t3.finish(yield* t3.turnOf(id, 2));
+          const told = yield* t3.turnOf(id, 2);
+          yield* t3.finish(told);
+          // Until these are saved, the next server queues new messages instead of starting them.
+          yield* Effect.forEach([worker, told], t3.checkpointSaved);
+          yield* t3.resultDelivered(worker.turn.threadId);
           return [id, worker.turn.threadId] as const;
         });
-        const threads = { paused: yield* start("Paused"), untouched: yield* start("Untouched") };
-        yield* t3.effects.drain();
-        return threads;
+        return { paused: yield* start("Paused"), untouched: yield* start("Untouched") };
       }).pipe(Effect.provide(install.server({ restarted: false })));
       const lastRuns = (
         t3: Effect.Success<ReturnType<typeof useServer>>,
