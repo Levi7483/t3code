@@ -41,9 +41,9 @@ import { PlanQueue } from "./PlanQueue";
 import { factsLayout } from "./PlanTaskInfo";
 import { QueueStopped } from "./QueueStopped";
 import { type InitiativeTaskDecision, useInitiativeTaskChanges } from "./useInitiativeTaskChanges";
-import { useHeight } from "./useHeight";
 import { useMovesBy } from "./useMovesBy";
 import { useForgetDecided, usePlanActions } from "./usePlanActions";
+import { usePlanHeights } from "./usePlanHeights";
 import { WorkerLimit } from "./WorkerLimit";
 
 interface TasksTabProps {
@@ -166,18 +166,32 @@ function LoadedTasks({
           factsLayout(task, titles, overlaps.get(task.id) ?? []),
           plan.approvable(task).unsaved,
         ]);
-  const [planElement, setPlanElement] = useState<HTMLDivElement | null>(null);
-  const planHeight = useHeight(planElement);
   const viewRef = useRef<HTMLDivElement>(null);
+  const planHeights = usePlanHeights(
+    viewRef,
+    JSON.stringify([
+      page.kind,
+      pageRow?.task.id,
+      queue === null,
+      queue?.stopped == null,
+      ...[awaiting, problems, queued].map((group) => group.map(({ id }) => id)),
+    ]),
+  );
   const noticeMoves = useMovesBy(useInitiativeNotice(threadRef), viewRef);
-  const clicks = useLandedClicks([
+  const above = [
     `moved by the notice:${noticeMoves}`,
     `problems:${workersMissing}:${query.error ?? ""}`,
     `page:${page.kind}:${pageRow?.task.id ?? ""}`,
-    `plan:${canChange}:${queue?.stopped?.reason ?? ""}:${plannedShown.map(layoutOf).join()}`,
+    `access:${archived}:${canChange}`,
+  ];
+  // The worker limit and what is above it stay where they are when the plan below them moves.
+  const topClicks = useLandedClicks(above);
+  const clicks = useLandedClicks([
+    ...above,
+    `plan:${queue?.stopped?.reason ?? ""}:${plannedShown.map(layoutOf).join()}`,
     `lines:${JSON.stringify(lines)}`,
-    ...(planHeight === null ? [] : [`plan height:${planHeight}`]),
-    `rows:${archived}:${finished.length > 0}:${open.length > shownOpen.length}:${shown.map(layoutOf).join()}`,
+    ...(planHeights === null ? [] : [`plan heights:${planHeights}`]),
+    `rows:${finished.length > 0}:${open.length > shownOpen.length}:${shown.map(layoutOf).join()}`,
   ]);
 
   const decide = (id: InitiativeTaskId, decision: InitiativeTaskDecision) => {
@@ -244,115 +258,119 @@ function LoadedTasks({
       data-workspace-focus-default={page.kind === "new" || returnedTo !== null ? undefined : ""}
       className="scrollbar-gutter-both flex min-h-0 flex-1 flex-col overflow-y-auto p-3 outline-none"
     >
-      <LandedClickGuard guarded={clicks.moved} className="flex flex-1 flex-col gap-3">
-        {archived ? (
-          <p className="text-xs text-muted-foreground">
-            <T>This initiative is archived. Unarchive it to continue.</T>
-          </p>
-        ) : null}
-        <UpdatesStopped query={query} />
-        {workersMissing ? (
-          <RetryLine
-            onRetry={() => threadFamilies.refresh(appAtomRegistry, environmentId, threadId)}
-          >
-            <T>Could not load the workers.</T>
-          </RetryLine>
-        ) : null}
-        {page.kind === "new" ? (
-          <NewTaskPage
-            threadRef={threadRef}
-            canChange={canChange}
-            onBack={() => change(() => ({ page: { kind: "list", from: null } }))}
-            onCreated={(id) =>
-              change((current) => ({
-                page: current.page.kind === "task" ? current.page : { kind: "list", from: id },
-              }))
-            }
-          />
-        ) : pageRow !== undefined ? (
-          <InitiativeTaskPage
-            key={pageRow.task.id}
-            threadRef={threadRef}
-            row={pageRow}
-            canChange={canChange}
-            isChanging={changes.changing.includes(pageRow.task.id)}
-            onDecide={(decision) => decide(pageRow.task.id, decision)}
-            onBack={() => change(() => ({ page: { kind: "list", from: pageRow.task.id } }))}
-          />
-        ) : (
-          <>
-            {queue === null && planned.length === 0 ? null : (
-              <div ref={setPlanElement} className="flex flex-col gap-3">
-                {queue === null ? null : (
-                  <>
-                    <WorkerLimit threadRef={threadRef} queue={queue} canChange={canChange} />
-                    <QueueStopped queue={queue} />
-                  </>
-                )}
-                <PlanApproval {...planSection} />
-                <PlanQueue {...planSection} />
-              </div>
-            )}
-            {canChange ? (
-              <div className="flex justify-end">
-                <Button
-                  size="xs"
-                  variant="outline"
-                  onClick={() => change(() => ({ page: { kind: "new" } }))}
-                >
-                  <PlusIcon />
-                  <T>New task</T>
-                </Button>
-              </div>
-            ) : null}
-            {rows.length === 0 ? (
-              query.error === null ? (
-                <PanelMessage>
-                  <T>No tasks yet</T>
-                </PanelMessage>
-              ) : null
-            ) : (
-              <InitiativeTaskList
-                threadRef={threadRef}
-                rows={byId}
-                open={{
-                  shown: shownOpen,
-                  total: open.length,
-                  onShowMore: () => {
+      <div className="flex flex-1 flex-col gap-3">
+        <LandedClickGuard guarded={topClicks.moved} className="contents">
+          {archived ? (
+            <p className="text-xs text-muted-foreground">
+              <T>This initiative is archived. Unarchive it to continue.</T>
+            </p>
+          ) : null}
+          <UpdatesStopped query={query} />
+          {workersMissing ? (
+            <RetryLine
+              onRetry={() => threadFamilies.refresh(appAtomRegistry, environmentId, threadId)}
+            >
+              <T>Could not load the workers.</T>
+            </RetryLine>
+          ) : null}
+          {queue === null || page.kind === "new" || pageRow !== undefined ? null : (
+            <div data-plan-part="limit">
+              <WorkerLimit threadRef={threadRef} queue={queue} canChange={canChange} />
+            </div>
+          )}
+        </LandedClickGuard>
+        <LandedClickGuard guarded={clicks.moved} className="contents">
+          {page.kind === "new" ? (
+            <NewTaskPage
+              threadRef={threadRef}
+              canChange={canChange}
+              onBack={() => change(() => ({ page: { kind: "list", from: null } }))}
+              onCreated={(id) =>
+                change((current) => ({
+                  page: current.page.kind === "task" ? current.page : { kind: "list", from: id },
+                }))
+              }
+            />
+          ) : pageRow !== undefined ? (
+            <InitiativeTaskPage
+              key={pageRow.task.id}
+              threadRef={threadRef}
+              row={pageRow}
+              canChange={canChange}
+              isChanging={changes.changing.includes(pageRow.task.id)}
+              onDecide={(decision) => decide(pageRow.task.id, decision)}
+              onBack={() => change(() => ({ page: { kind: "list", from: pageRow.task.id } }))}
+            />
+          ) : (
+            <>
+              {queue?.stopped == null && planned.length === 0 ? null : (
+                <div data-plan-part="plan" className="flex flex-col gap-3">
+                  {queue === null ? null : <QueueStopped queue={queue} />}
+                  <PlanApproval {...planSection} />
+                  <PlanQueue {...planSection} />
+                </div>
+              )}
+              {canChange ? (
+                <div className="flex justify-end">
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => change(() => ({ page: { kind: "new" } }))}
+                  >
+                    <PlusIcon />
+                    <T>New task</T>
+                  </Button>
+                </div>
+              ) : null}
+              {rows.length === 0 ? (
+                query.error === null ? (
+                  <PanelMessage>
+                    <T>No tasks yet</T>
+                  </PanelMessage>
+                ) : null
+              ) : (
+                <InitiativeTaskList
+                  threadRef={threadRef}
+                  rows={byId}
+                  open={{
+                    shown: shownOpen,
+                    total: open.length,
+                    onShowMore: () => {
+                      clicks.reset();
+                      setOpenLimit(openLimit + TASKS_PAGE_COUNT);
+                    },
+                  }}
+                  openIds={openIds}
+                  finished={{
+                    shown: shownFinished,
+                    total: finished.length,
+                    onShowMore: () => {
+                      clicks.reset();
+                      setFinishedLimit(finishedLimit + TASKS_PAGE_COUNT);
+                    },
+                  }}
+                  finishedExpanded={finishedExpanded}
+                  onToggleFinished={() => {
                     clicks.reset();
-                    setOpenLimit(openLimit + TASKS_PAGE_COUNT);
-                  },
-                }}
-                openIds={openIds}
-                finished={{
-                  shown: shownFinished,
-                  total: finished.length,
-                  onShowMore: () => {
-                    clicks.reset();
-                    setFinishedLimit(finishedLimit + TASKS_PAGE_COUNT);
-                  },
-                }}
-                finishedExpanded={finishedExpanded}
-                onToggleFinished={() => {
-                  clicks.reset();
-                  setFinishedExpanded(!finishedExpanded);
-                }}
-                changing={[...changes.changing, ...plan.pending]}
-                canChange={canChange}
-                returnedTo={returnedTo}
-                onOpen={openTask}
-                onAnswer={onAnswer}
-                titles={titles}
-                overlaps={overlaps}
-                approvable={plan.approvable}
-                onApprove={(version) => void plan.approve([version])}
-                onDecide={decide}
-                onMove={move}
-              />
-            )}
-          </>
-        )}
-      </LandedClickGuard>
+                    setFinishedExpanded(!finishedExpanded);
+                  }}
+                  changing={[...changes.changing, ...plan.pending]}
+                  canChange={canChange}
+                  returnedTo={returnedTo}
+                  onOpen={openTask}
+                  onAnswer={onAnswer}
+                  titles={titles}
+                  overlaps={overlaps}
+                  approvable={plan.approvable}
+                  onApprove={(version) => void plan.approve([version])}
+                  onDecide={decide}
+                  onMove={move}
+                />
+              )}
+            </>
+          )}
+        </LandedClickGuard>
+      </div>
     </div>
   );
 }

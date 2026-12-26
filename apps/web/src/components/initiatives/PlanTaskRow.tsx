@@ -86,7 +86,7 @@ export function PlanTaskRow({
   const gt = useGT();
   const { id, title, plan } = task;
   return (
-    <li className="rounded-md px-1 py-1 hover:bg-accent/50">
+    <li data-plan-part={id} className="rounded-md px-1 py-1 hover:bg-accent/50">
       <div className="flex min-w-0 items-start gap-1.5">
         {choice === null ? null : (
           <span className="flex h-6 items-center pl-1">

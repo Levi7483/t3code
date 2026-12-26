@@ -70,7 +70,7 @@ export function PlanQueue({
             const { id, title, plan } = task;
             const { version, unsaved } = approvable(task);
             return (
-              <li key={id} className="rounded-md px-1 py-1 hover:bg-accent/50">
+              <li key={id} data-plan-part={id} className="rounded-md px-1 py-1 hover:bg-accent/50">
                 <div className="flex min-w-0 items-start gap-1.5">
                   {taskTitle(task)}
                   <span className="flex h-6 items-center">
@@ -104,7 +104,11 @@ export function PlanQueue({
       {queued.length === 0 ? null : (
         <Section title={gt`Queued (${{ count: queued.length }})`}>
           {queued.map((task) => (
-            <li key={task.id} className="rounded-md px-1 py-1 hover:bg-accent/50">
+            <li
+              key={task.id}
+              data-plan-part={task.id}
+              className="rounded-md px-1 py-1 hover:bg-accent/50"
+            >
               <div className="flex min-w-0 items-start gap-1.5">
                 {taskTitle(task)}
                 {withdrawButton(task)}
