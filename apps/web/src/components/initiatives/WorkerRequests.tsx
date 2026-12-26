@@ -372,7 +372,12 @@ function WorkerQuestion({
           onExplain={() => {
             if (coordinatorRef === null) return;
             const { id, title } = worker;
-            rememberOpenRequest(coordinatorRef, { worker: { id, title }, askingRef: threadRef });
+            rememberOpenRequest(
+              coordinatorRef,
+              { id, title },
+              threadRef,
+              activePendingUserInput.requestId,
+            );
           }}
           respondingRequestIds={activePendingIsResponding ? [activePendingUserInput.requestId] : []}
           answers={activePendingDraftAnswers}

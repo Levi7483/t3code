@@ -284,32 +284,40 @@ export const assertSendableThread = (
     : Effect.void;
 
 /**
- * The user answers the questions of a side chat's main thread, and of every thread above that. A
- * worker the side chat started may not answer them either.
+ * Whether the target is a side chat's main thread or a thread above that, seen from the side chat
+ * or a worker it started. The user answers the questions of those threads.
  */
-export const refuseSideChatAnswer = Effect.fn("mcp.refuseSideChatAnswer")(function* (
+const isAboveSideChat = Effect.fn("mcp.isAboveSideChat")(function* (
   { caller, threads }: Caller,
   targetThreadId: ThreadId | undefined,
 ) {
-  if (caller === undefined || targetThreadId === undefined) return;
+  if (caller === undefined || targetThreadId === undefined) return false;
   let belowSideChat = false;
   let thread: OrchestrationV2ThreadShell | null = caller;
   while (thread !== null) {
     const lineage: OrchestrationV2ThreadShell["lineage"] = thread.lineage;
     const { sideChat, relationshipToParent, parentThreadId } = lineage;
-    if (parentThreadId === null || (!sideChat && relationshipToParent !== "subagent")) return;
+    if (parentThreadId === null || (!sideChat && relationshipToParent !== "subagent")) return false;
     belowSideChat ||= sideChat === true;
-    if (belowSideChat && parentThreadId === targetThreadId) {
-      return yield* new OrchestratorMcpFailure({
-        code: "capability_denied",
-        message:
-          thread === caller
-            ? "A side chat can't answer a question of the thread it belongs to. The user answers it in that thread. The question is still open."
-            : "This thread can't answer that thread's question, because it is a side chat below that thread or works for one. The user answers it in that thread. The question is still open.",
-      });
-    }
+    if (belowSideChat && parentThreadId === targetThreadId) return true;
     thread = yield* threads.getThreadShell(parentThreadId).pipe(Effect.mapError(unavailable));
   }
+  return false;
+});
+
+export const refuseSideChatAnswer = Effect.fn("mcp.refuseSideChatAnswer")(function* (
+  context: Caller,
+  targetThreadId: ThreadId | undefined,
+) {
+  if (!(yield* isAboveSideChat(context, targetThreadId))) return;
+  const lineage = context.caller?.lineage;
+  return yield* new OrchestratorMcpFailure({
+    code: "capability_denied",
+    message:
+      lineage?.sideChat === true && lineage.parentThreadId === targetThreadId
+        ? "A side chat can't answer a question of the thread it belongs to. The user answers it in that thread. The question is still open."
+        : "This thread can't answer that thread's question, because it is a side chat below that thread or works for one. The user answers it in that thread. The question is still open.",
+  });
 });
 
 /** Background subagents retain credentials until provider exit; archived threads and other instances cannot act. */
@@ -417,6 +425,30 @@ export const readThread = Effect.fn("mcp.readThread")(function* <
       ),
     );
   return { ...context, projection };
+});
+
+/** A restart cancels the open question and puts the caller's text in place of the user's answer. */
+export const refuseSideChatRestart = Effect.fn("mcp.refuseSideChatRestart")(function* (
+  context: Caller,
+  targetThreadId: ThreadId,
+) {
+  if (!(yield* isAboveSideChat(context, targetThreadId))) return;
+  const target = yield* context.threads
+    .getThreadShell(targetThreadId)
+    .pipe(Effect.mapError(unavailable));
+  if (target === null) return;
+  const { runtimeRequests } = yield* context.threads
+    .getProjectThreadRecords({ projectId: target.projectId, threadId: targetThreadId }, [
+      "runtimeRequests",
+    ])
+    .pipe(Effect.mapError(unavailable));
+  if (runtimeRequests.some(({ kind, status }) => kind === "user_input" && status === "pending")) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message:
+        "A side chat, or a thread that works for one, can't restart a thread that is waiting for the user's answer. The user answers in that thread. The question is still open.",
+    });
+  }
 });
 
 // Return recoverable handles before common MCP client timeouts and T3 Connect's ~100 s idle drop.

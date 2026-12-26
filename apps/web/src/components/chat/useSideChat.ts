@@ -86,6 +86,9 @@ export function useSideChat(input: {
   const setThreadRuntimeMode = useOrchestrationCommand(threadEnvironment.setRuntimeMode, {
     reportFailure: false,
   });
+  const setThreadInteractionMode = useOrchestrationCommand(threadEnvironment.setInteractionMode, {
+    reportFailure: false,
+  });
   const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
     reportFailure: false,
   });
@@ -299,6 +302,15 @@ export function useSideChat(input: {
     });
     if (mode._tag === "Failure") {
       return refuse(mode, m(msg("Could not set the side chat's permission mode.")));
+    }
+    // The fork copies plan mode, which would turn the explanation into a plan. The send below does
+    // not change the mode of a thread that exists.
+    const interaction = await setThreadInteractionMode({
+      environmentId,
+      input: { threadId: targetThreadId, interactionMode: "default" },
+    });
+    if (interaction._tag === "Failure") {
+      return refuse(interaction, m(msg("Could not start a side chat.")));
     }
     const turn = await startThreadTurn({
       environmentId,

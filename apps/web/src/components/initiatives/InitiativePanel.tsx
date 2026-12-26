@@ -49,7 +49,7 @@ import {
   PlusIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 
 import { APP_VERSION } from "~/branding";
 import { useThreadActions } from "~/hooks/useThreadActions";
@@ -101,7 +101,7 @@ import { useInitiativeNotice } from "./initiativeNotices";
 import { InitiativeTasksTab } from "./InitiativeTasksTab";
 import { NotInPlan } from "./NotInPlan";
 import { OpenBoardButton } from "./OpenBoardButton";
-import { forgetOpenRequest, openRequestToReturnTo } from "./openRequestToReturnTo";
+import { openRequestToReturnTo, pickOpenRequest } from "./openRequestToReturnTo";
 import { PanelMessage } from "./PanelMessage";
 import { SettledWorkers } from "./SettledWorkers";
 import { showInitiativeFailure } from "./showInitiativeFailure";
@@ -162,11 +162,6 @@ function InitiativeOverview({
   const navigate = useNavigate();
   const [pickedTab, setTab] = useState<Tab>("threads");
   const [asked, setAsked] = useState(() => openRequestToReturnTo(threadRef));
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears a module-level note that only this mount may use; reading it in the initializer has to stay pure
-  useEffect(
-    () => forgetOpenRequest(scopeThreadRef(threadRef.environmentId, threadRef.threadId)),
-    [threadRef.environmentId, threadRef.threadId],
-  );
   const tasksSupported = useInitiativeTasksSupported(threadRef.environmentId);
   const linearSupported = useInitiativeLinearSupported(threadRef.environmentId);
   const tabs = TABS.filter(
@@ -310,6 +305,7 @@ function InitiativeOverview({
           threadRef={threadRef}
           initiative={initiative}
           onAnswer={(worker) => {
+            pickOpenRequest(threadRef, worker);
             setAsked(worker);
             setTab("threads");
           }}
@@ -429,7 +425,11 @@ function WorkerGroups({
               asked={worker.shell.id === request.asked?.id}
               isNew={request.isNew}
               advanced={request.advanced}
-              onToggle={(opened) => request.toggle(askingThreadOf(worker), opened)}
+              onToggle={(opened) => {
+                const thread = askingThreadOf(worker);
+                if (opened) pickOpenRequest(threadRef, thread);
+                request.toggle(thread, opened);
+              }}
               onOpenThread={openThread}
             />
           );
