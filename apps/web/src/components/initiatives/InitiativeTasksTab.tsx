@@ -183,13 +183,13 @@ function LoadedTasks({
   const noticeMoves = useMovesBy(useInitiativeNotice(threadRef), viewRef);
   const above = [
     `moved by the notice:${noticeMoves}`,
-    `moved by scrolling:${scrollJumps}`,
     `problems:${workersMissing}:${query.error ?? ""}`,
     `page:${page.kind}:${pageRow?.task.id ?? ""}`,
     `access:${archived}:${canChange}`,
   ];
-  // The worker limit and what is above it stay where they are when only the plan below them moves.
-  const topClicks = useLandedClicks(above);
+  // The worker limit and what is above it stay where they are when the plan below them moves, unless
+  // that scrolls the view. What is below has guards for every change of its own.
+  const topClicks = useLandedClicks([...above, `moved by scrolling:${scrollJumps}`]);
   const clicks = useLandedClicks([
     ...above,
     `plan:${queue?.stopped?.reason ?? ""}:${plannedShown.map(layoutOf).join()}`,

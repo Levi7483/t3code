@@ -569,7 +569,7 @@ it.each<{
 
 it("the worker limit takes clicks unless it moved itself", async () => {
   await using opened = await openPlan("limit-clicks", "Tasks", {
-    tasks: [plannedTask("speed", SPEED, queued)],
+    tasks: [plannedTask("notes", NOTES, queued), plannedTask("speed", SPEED, queued)],
     queue: { limit: 1, running: 1 },
   });
   const { panel, server } = opened;
@@ -583,20 +583,25 @@ it("the worker limit takes clicks unless it moved itself", async () => {
   await allTakeClicks();
   const before = { limit: topOf(more), row: topOf(withdraw) };
   await fewer.click();
-  // Its line does not fit beside the field, so the rows below move and the field does not.
-  await vi.waitFor(() => {
-    expect(topOf(withdraw)).toBeGreaterThan(before.row);
-    expect(takesClicks(withdraw)).toBe(false);
-    clickNow(withdraw);
-  });
-  expect(topOf(more)).toBe(before.limit);
-  expect(takesClicks(more)).toBe(true);
+  await expect.element(panel.getByText("Nothing new starts")).toBeVisible();
+  // Its line does not fit beside the field, and moves nothing all the same.
+  expect({ limit: topOf(more), row: topOf(withdraw) }).toEqual(before);
+  expect([more, withdraw].map(takesClicks)).toEqual([true, true]);
   clickNow(more);
   const saved = [0, 1].map((limit) => ({
     method: "initiativePlan.setWorkerLimit",
     input: { limit },
   }));
   await vi.waitFor(() => expect(server.calls).toEqual(saved));
+
+  // Rows below move, and the field does not.
+  server.setTasks((tasks) => tasks.slice(1));
+  await vi.waitFor(() => {
+    expect(topOf(withdraw)).toBeLessThan(before.row);
+    expect(takesClicks(withdraw)).toBe(false);
+    clickNow(withdraw);
+  });
+  expect(takesClicks(more)).toBe(true);
 
   using _pause = answerRpc(WS_METHODS.initiativesChangeStatus, () =>
     Effect.fail(new InitiativeError({ reason: "failed", message: "It could not be paused." })),
@@ -643,6 +648,55 @@ it("the worker limit ignores clicks when a shorter list scrolls it under the poi
   await panel.hover();
   expect(server.calls).toEqual([]);
   await vi.waitFor(() => expect(takesClicks(raise)).toBe(true));
+});
+
+it("the worker limit goes back to 0 at once in a narrow panel that is scrolled a little", async () => {
+  await using opened = await openPlan("limit-back", "Tasks", {
+    tasks: Array.from({ length: 26 }, (_, index) =>
+      plannedTask(`more-${index}`, `Follow-up ${index}`, queued),
+    ),
+    queue: { limit: 0 },
+  });
+  const { panel, server } = opened;
+  await setPanelWidth(panel, 370);
+  const view = panel.element().querySelector("[data-tasks-view]")!;
+  const [fewer, more] = ["Fewer workers at once", "More workers at once"].map((name) =>
+    panel.getByRole("button", { name }),
+  );
+  await page.viewport(1400, window.innerHeight + view.scrollHeight - view.clientHeight - 8);
+  view.scrollTop = 8;
+  await vi.waitFor(() => expect(takesClicks(more!)).toBe(true));
+  expect(view.scrollTop).toBe(8);
+  await more!.click();
+  expect(takesClicks(fewer!)).toBe(true);
+  clickNow(fewer!);
+  await vi.waitFor(() =>
+    expect(server.calls.map(({ input }) => input)).toEqual([{ limit: 1 }, { limit: 0 }]),
+  );
+});
+
+it("Save takes clicks right after a shorter description moved the view", async () => {
+  await using opened = await openPlan("short-text", "Tasks", { tasks: [] });
+  const { panel } = opened;
+  await page.viewport(1400, 420);
+  await panel.getByRole("button", { name: "New task" }).click();
+  const view = panel.element().querySelector("[data-tasks-view]")!;
+  await userEvent.fill(panel.getByRole("textbox", { name: "Title" }), SPEED);
+  const description = panel.getByRole("textbox", { name: "Description" });
+  await userEvent.fill(description, "line\n".repeat(11));
+  const save = panel.getByRole("button", { name: "Save", exact: true });
+  const blocks = () => getComputedStyle(save.element()).pointerEvents === "none";
+  // Opening the page blocks clicks for a moment too.
+  await vi.waitFor(() => expect(blocks()).toBe(false));
+  view.scrollTop = view.scrollHeight;
+  await panel.hover();
+  await vi.waitFor(() => expect(blocks()).toBe(false));
+  const scrolled = view.scrollTop;
+  expect(scrolled).toBeGreaterThan(0);
+  // Not `fill`, which scrolls to the field first.
+  await userEvent.keyboard("{ControlOrMeta>}a{/ControlOrMeta}x");
+  await vi.waitFor(() => expect(view.scrollTop).toBeLessThan(scrolled));
+  expect(blocks()).toBe(false);
 });
 
 it("reads pull requests for overlaps only where tasks may change the same files", async () => {

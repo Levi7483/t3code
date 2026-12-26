@@ -30,6 +30,7 @@ export function WorkerLimit({
   const { limit, setLimit } = useWorkerLimit(threadRef, queue.limit);
   /** What is being typed, null when nothing is. */
   const [draft, setDraft] = useState<{ readonly value: number | null } | null>(null);
+  const nothingStarts = gt`Nothing new starts`;
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 text-xs">
       {canChange ? (
@@ -74,11 +75,17 @@ export function WorkerLimit({
           {gt({ context: "how many workers run now" })`${{ count: queue.running }} running`}
         </span>
       )}
-      {limit === 0 ? (
-        <span className="text-warning-foreground" role="status">
-          <T>Nothing new starts</T>
-        </span>
-      ) : null}
+      {/* Keeps the line's space, so that changing the limit never moves what the next click is for. */}
+      <span
+        data-text={nothingStarts}
+        className="grid text-warning-foreground before:invisible before:[grid-area:1/1] before:content-[attr(data-text)]"
+      >
+        {limit === 0 ? (
+          <span role="status" className="[grid-area:1/1]">
+            {nothingStarts}
+          </span>
+        ) : null}
+      </span>
     </div>
   );
 }

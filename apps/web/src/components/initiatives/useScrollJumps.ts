@@ -5,7 +5,8 @@ import { observeResize } from "~/lib/observeResize";
 
 /**
  * How often the browser scrolled the view by itself as its content changed size, for instance back
- * to the top when the content now fits. Counted before the jump is painted.
+ * to the top when the content now fits. Counted before the jump is painted. The user resizing the
+ * panel does not count.
  */
 export function useScrollJumps(
   viewRef: RefObject<HTMLElement | null>,
@@ -17,12 +18,16 @@ export function useScrollJumps(
     const view = viewRef.current;
     const content = contentRef.current;
     if (view === null || content === null) return;
-    const read = () => ({ top: view.scrollTop, height: content.offsetHeight });
+    const read = () => ({
+      top: view.scrollTop,
+      height: content.offsetHeight,
+      width: content.offsetWidth,
+    });
     let last = read();
     // The jump's scroll event can come before or after the resize is reported.
     const compare = () => {
       const now = read();
-      const jumped = now.top !== last.top && now.height !== last.height;
+      const jumped = now.top !== last.top && now.height !== last.height && now.width === last.width;
       last = now;
       if (jumped) setJumps((count) => count + 1);
     };
