@@ -4,7 +4,6 @@
  */
 import { IssueTrackerAccountId } from "@t3tools/contracts/issue";
 import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { repositoryGroupingKeyOf } from "@t3tools/contracts/environment";
 import {
   InitiativeLinearError,
   type InitiativeLinearFailureKind,
@@ -54,7 +53,6 @@ import * as Stream from "effect/Stream";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as IssueTrackerBindings from "../persistence/IssueTrackerBindings.ts";
-import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import { forkParked, withoutParentSpan } from "../serverActivation.ts";
 import { INITIATIVE_HALT_MESSAGES } from "./InitiativeStore.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
@@ -63,6 +61,7 @@ import {
   type LinearIssueRow,
   reconcileLinearIssues,
 } from "./linearIssueTasks.ts";
+import * as RepositoryOrigin from "./RepositoryOrigin.ts";
 
 /** How many tasks the tab lists whose text is the same but whose issue needs a look. */
 const OTHER_FLAGGED_SENT = 50;
@@ -222,7 +221,7 @@ const make = Effect.gen(function* () {
   const host = yield* IssueTrackerHost;
   const accounts = yield* IssueTrackerBindings.IssueTrackerBindingsRepository;
   const projects = yield* ProjectStore.ProjectStoreV2;
-  const repositoryIdentities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
+  const origins = yield* RepositoryOrigin.RepositoryOrigin;
   const eventSink = yield* EventSink.EventSinkV2;
   const random = yield* SecureRandom.SecureRandom;
   const scope = yield* Scope.Scope;
@@ -298,15 +297,35 @@ const make = Effect.gen(function* () {
     FROM initiative_linear_issues WHERE coordinator_thread_id = ${id}
   `;
 
-  /** Null for a folder without a remote. Fails when Git can't tell. */
+  /** Null for a folder without an `origin`. Fails when Git can't tell. */
   const readRepoKey = Effect.fnUntraced(function* (projectId: ProjectId) {
     const project = yield* projects.get(projectId);
     if (Option.isNone(project)) return yield* Effect.fail("The initiative's project is missing.");
-    const identity = yield* repositoryIdentities.resolve(project.value.workspaceRoot, {
-      refresh: true,
-      failIfUnknown: true,
-    });
-    return identity === null ? null : repositoryGroupingKeyOf(identity);
+    return yield* origins.keyOf(project.value.workspaceRoot);
+  });
+
+  /** Saves which repositories the other linked initiatives are in now, where Git can tell. */
+  const updateOtherRepoKeys = Effect.fnUntraced(function* (initiativeId: ThreadId) {
+    const others = yield* sql<{
+      readonly linkId: string;
+      readonly t3ProjectId: ProjectId;
+      readonly repoKey: string | null;
+    }>`
+      SELECT l.link_id AS "linkId", t.project_id AS "t3ProjectId", l.repo_key AS "repoKey"
+      FROM initiative_linear l
+      JOIN orchestration_v2_projection_threads t ON t.thread_id = l.coordinator_thread_id
+      WHERE l.link_id IS NOT NULL AND l.coordinator_thread_id <> ${initiativeId}
+        AND t.deleted_at IS NULL
+    `;
+    yield* Effect.forEach(
+      others,
+      Effect.fnUntraced(function* ({ linkId, t3ProjectId, repoKey }) {
+        const now = yield* readRepoKey(t3ProjectId).pipe(Effect.orElseSucceed(() => repoKey));
+        if (now === repoKey) return;
+        yield* sql`UPDATE initiative_linear SET repo_key = ${now} WHERE link_id = ${linkId}`;
+      }),
+      { concurrency: "unbounded", discard: true },
+    );
   });
 
   /** One repository follows one project, in archived initiatives too. */
@@ -680,6 +699,7 @@ const make = Effect.gen(function* () {
 
     const initiative = yield* requireOpen(initiativeId).pipe(Effect.mapError(readFailed));
     const repoKey = yield* readRepoKey(initiative.projectId).pipe(
+      Effect.tap(updateOtherRepoKeys(initiativeId)),
       Effect.mapError(
         failed("T3 Code couldn't check which repository this project is in. Try again."),
       ),

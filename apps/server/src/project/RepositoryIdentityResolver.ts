@@ -36,11 +36,7 @@ const GIT_CHECKS_PER_FOLDER = 5;
 
 // A repository without a usable remote. With a stamp of the config files that said so, the miss
 // keeps the positive TTL until one of them changes, so sweeps stop re-running Git for it.
-class Unresolved extends Data.Class<{
-  readonly stamp: string | undefined;
-  /** Git could not list the remotes, so there may be one. */
-  readonly unknown?: true;
-}> {}
+class Unresolved extends Data.Class<{ readonly stamp: string | undefined }> {}
 
 const REMOTE_CONFIG_PATTERN = "^(remote\\..*\\.(url|gh-resolved)|include(if\\..*)?\\.path)$";
 const INCLUDE_CONFIG_LINE = /^include(?:if\..*)?\.path(?: |$)/u;
@@ -70,11 +66,7 @@ export class RepositoryIdentityResolver extends Context.Service<
   {
     readonly resolve: (
       cwd: string,
-      options?: {
-        readonly refresh?: boolean;
-        /** Fails, instead of null, unless Git or the folder shows that there is no remote. */
-        readonly failIfUnknown?: boolean;
-      },
+      options?: { readonly refresh?: boolean },
     ) => Effect.Effect<RepositoryIdentity | null, RepositoryIdentityUnavailableError>;
   }
 >()("t3/project/RepositoryIdentityResolver") {}
@@ -438,7 +430,7 @@ const resolveRepositoryIdentityFromCacheKey = Effect.fn(
     { concurrency: "unbounded" },
   );
   if (remoteResult.code !== 0) {
-    return new Unresolved({ stamp: undefined, unknown: true });
+    return new Unresolved({ stamp: undefined });
   }
 
   // Exits 1 when no key matches.
@@ -581,37 +573,11 @@ export const make = Effect.fn("RepositoryIdentityResolver.make")(function* (
     { capacity: cacheCapacity, timeToLive },
   );
 
-  /** Whether the folder is there and nothing in or above it looks like a repository. */
-  const isOutsideRepository = Effect.fnUntraced(
-    function* (cwd: string) {
-      if ((yield* fileSystem.stat(cwd)).type !== "Directory") return false;
-      const hasNo = (target: string) =>
-        fileSystem.readLink(target).pipe(
-          Effect.as(false),
-          Effect.catch(() => Effect.map(fileSystem.exists(target), (exists) => !exists)),
-        );
-      let folder = yield* fileSystem.realPath(cwd);
-      if (!(yield* hasNo(path.join(folder, "HEAD")))) return false;
-      while (yield* hasNo(path.join(folder, ".git"))) {
-        const parent = path.dirname(folder);
-        if (parent === folder) return true;
-        folder = parent;
-      }
-      return false;
-    },
-    Effect.orElseSucceed(() => false),
-  );
-
   const resolve: RepositoryIdentityResolver["Service"]["resolve"] = Effect.fnUntraced(
     function* (cwd, options) {
       if (options?.refresh) yield* Cache.invalidate(repositoryRootCache, cwd);
       const cacheKey = yield* Cache.get(repositoryRootCache, cwd);
-      if (cacheKey === null) {
-        if (options?.failIfUnknown && !(yield* isOutsideRepository(cwd))) {
-          return yield* new RepositoryIdentityUnavailableError({ cwd });
-        }
-        return null;
-      }
+      if (cacheKey === null) return null;
       if (options?.refresh) yield* Cache.invalidate(repositoryIdentityCache, cacheKey);
       const cached = Option.getOrUndefined(
         yield* Cache.getOption(repositoryIdentityCache, cacheKey),
@@ -622,11 +588,7 @@ export const make = Effect.fn("RepositoryIdentityResolver.make")(function* (
         yield* Cache.invalidateWhen(repositoryIdentityCache, cacheKey, (entry) => entry === cached);
       }
       const identity = yield* Cache.get(repositoryIdentityCache, cacheKey);
-      if (!(identity instanceof Unresolved)) return identity;
-      if (options?.failIfUnknown && identity.unknown) {
-        return yield* new RepositoryIdentityUnavailableError({ cwd });
-      }
-      return null;
+      return identity instanceof Unresolved ? null : identity;
     },
   );
 

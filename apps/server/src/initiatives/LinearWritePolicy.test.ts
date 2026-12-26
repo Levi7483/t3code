@@ -461,6 +461,44 @@ it.effect("which repository a write comes from is what Git says at that moment",
   ).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+it.effect("only the same origin makes a write one from the linked repository", () =>
+  withServer(
+    (kit) =>
+      Effect.gen(function* () {
+        const at = (name: string, folder: string) => kit.createProject(name, null, folder);
+        const repository = (name: string, remotes: Record<string, string>) =>
+          Effect.flatMap(makeFolder(gitConfig.remotes(remotes)), ({ folder }) => at(name, folder));
+        const [web, docs] = ["https://github.com/acme/web.git", "https://github.com/acme/docs.git"];
+        const { folder: source } = yield* makeFolder(gitConfig.noRemote);
+        for (const [name, remotes] of [
+          ["linked", { origin: web }],
+          ["linked clone of a folder", { origin: source }],
+          ["linked with only an upstream", { upstream: docs }],
+        ] as const) {
+          const initiative = yield* kit.createInitiative(name, yield* repository(name, remotes));
+          yield* initiative.link(WEBSITE);
+        }
+        const policy = yield* makePolicy;
+        for (const [name, projectId, told] of [
+          ["clone", yield* repository("clone", { origin: web }), refused.repoWorkflow],
+          ["folder clone", yield* repository("folder", { origin: source }), refused.repoWorkflow],
+          ["the folder itself", yield* at("source", source), null],
+          ["only the upstream", yield* repository("upstream", { upstream: web }), null],
+          [
+            "a fork",
+            yield* repository("fork", { origin: "https://github.com/me/web.git", upstream: web }),
+            null,
+          ],
+          ["clone of a linked one's upstream", yield* repository("docs", { origin: docs }), null],
+        ] as const) {
+          const request = { caller: workflow, tracker: LINEAR, projectId };
+          expect([name, yield* answer(policy, request)]).toEqual([name, told]);
+        }
+      }),
+    { realGit: true },
+  ).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect("T3's own tools send Linear nothing that is refused, up to the last moment", () =>
   withServer((kit) =>
     Effect.gen(function* () {

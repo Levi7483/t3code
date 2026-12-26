@@ -4,7 +4,6 @@
  * Whatever can't be looked up refuses the write.
  */
 import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { repositoryGroupingKeyOf } from "@t3tools/contracts/environment";
 import type { IssueError, IssueTrackerKind } from "@t3tools/contracts/issue";
 import { LINEAR_HOST, LINEAR_KIND } from "@t3tools/issue-tracker-linear/shared/issueUrl";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -17,8 +16,8 @@ import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
-import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
+import * as RepositoryOrigin from "./RepositoryOrigin.ts";
 
 export type IssueWriteCaller =
   /** A signed-in T3 app. */
@@ -76,7 +75,7 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const store = yield* InitiativeStore.InitiativeStore;
   const projects = yield* ProjectStore.ProjectStoreV2;
-  const repositoryIdentities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
+  const origins = yield* RepositoryOrigin.RepositoryOrigin;
 
   const orUnsure = <A, E, R>(lookup: Effect.Effect<A, E, R>) =>
     lookup.pipe(
@@ -118,15 +117,11 @@ const make = Effect.gen(function* () {
       AND t.archived_at IS NULL AND t.deleted_at IS NULL
   `.pipe(NodeSqliteClient.readOnly);
 
-  /** What Git says now. Null for a folder without a remote, which is a repository of its own. */
+  /** What Git says now. Null for a folder without an `origin`, which counts by itself. */
   const repoKeyOf = Effect.fnUntraced(function* (projectId: ProjectId) {
     const project = yield* projects.get(projectId);
     if (Option.isNone(project)) return yield* Effect.fail("The project is missing.");
-    const identity = yield* repositoryIdentities.resolve(project.value.workspaceRoot, {
-      refresh: true,
-      failIfUnknown: true,
-    });
-    return identity === null ? null : repositoryGroupingKeyOf(identity);
+    return yield* origins.keyOf(project.value.workspaceRoot);
   });
 
   /**
