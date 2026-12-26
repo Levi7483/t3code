@@ -185,6 +185,7 @@ import { CheckpointServiceV2 } from "./CheckpointService.ts";
 import {
   CanRememberProjectApproval,
   CommandPolicyV2,
+  FOLLOW_UP_OWNER_RUNS,
   followUpOwnerRun,
   goalCommandStopsActiveRun,
   isActiveRun,
@@ -238,6 +239,10 @@ import {
   type GuestShareCommand,
 } from "./GuestShareDecider.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
+import {
+  InitiativeWorkerStartDispatch,
+  serverStartedWorkerOwner,
+} from "./InitiativeWorkerStartDispatch.ts";
 import { withCommandMetrics } from "../observability/Metrics.ts";
 import type { OrchestrationEffectRequestV2, PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -11907,42 +11912,109 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     );
 
+  /** Where a worker the server starts by itself belongs. A turn may have started or ended since it was asked for. */
+  const serverStartedWorkerParent = Effect.fnUntraced(function* (
+    command: Extract<OrchestrationV2Command, { readonly type: "delegated_task.request" }>,
+  ) {
+    const membership = yield* initiatives
+      .membershipOf(command.parentThreadId)
+      .pipe(mapDispatchError(command));
+    const { runs } = yield* projectionStore
+      .getThreadRecords(command.parentThreadId, ["runs"], FOLLOW_UP_OWNER_RUNS)
+      .pipe(mapDispatchError(command));
+    const owner = membership?.role === "coordinator" ? serverStartedWorkerOwner(runs) : null;
+    if (owner === null) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: `Thread ${command.parentThreadId} is not a coordinator that has run.`,
+      });
+    }
+    return { parentRunId: owner.run.id, parentNodeId: owner.rootNodeId };
+  });
+
+  /**
+   * Stop disposed the results owed at the time; work started after it is owed a wake again.
+   * Re-reads the owner so a terminal update since `owner` was read is kept.
+   */
+  const reopenStoppedCohort = Effect.fnUntraced(function* (
+    command: Extract<
+      OrchestrationV2Command,
+      { readonly type: "message.dispatch" | "delegated_task.request" }
+    >,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    owner: OrchestrationV2Run,
+    now: DateTime.Utc,
+  ) {
+    const currentOwner =
+      owner.delegatedCompletion?.disposition === "stopped"
+        ? (yield* projectionStore
+            .getThreadRecords(owner.threadId, ["runs"], { runIds: [owner.id] })
+            .pipe(mapDispatchError(command))).runs[0]
+        : undefined;
+    if (currentOwner?.delegatedCompletion?.disposition !== "stopped") return;
+    yield* emit(
+      events,
+      command,
+    )({
+      type: "run.updated",
+      threadId: owner.threadId,
+      runId: currentOwner.id,
+      ...(owner.rootNodeId === null ? {} : { nodeId: owner.rootNodeId }),
+      providerInstanceId: currentOwner.providerInstanceId,
+      occurredAt: now,
+      payload: {
+        ...currentOwner,
+        delegatedCompletion: {
+          ...currentOwner.delegatedCompletion,
+          disposition: "open",
+          reopenedAfterStop: true,
+        },
+      },
+    });
+  });
+
   const dispatchDelegatedTaskRequest = Effect.fn("orchestrationV2.dispatch.delegatedTaskRequest")(
     function* (
       command: Extract<OrchestrationV2Command, { readonly type: "delegated_task.request" }>,
       events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
       effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     ) {
+      const startedByServer =
+        (yield* InitiativeWorkerStartDispatch) === command.parentThreadId
+          ? yield* serverStartedWorkerParent(command)
+          : undefined;
+      const { parentRunId, parentNodeId } = startedByServer ?? command;
       const parentProjection = yield* projectionStore
-        .getRunProviderRecords(command.parentThreadId, command.parentRunId, command.parentNodeId)
+        .getRunProviderRecords(command.parentThreadId, parentRunId, parentNodeId)
         .pipe(
           Effect.mapError(
             (cause) => new OrchestratorProjectionError({ threadId: command.parentThreadId, cause }),
           ),
         );
-      const parentRun = parentProjection.runs.find(
-        (candidate) => candidate.id === command.parentRunId,
-      );
+      const parentRun = parentProjection.runs.find((candidate) => candidate.id === parentRunId);
       if (
         parentRun === undefined ||
-        !(isActiveRun(parentRun) || (yield* backgroundSubagentOutlivesRun(parentRun)))
+        (startedByServer === undefined &&
+          !(isActiveRun(parentRun) || (yield* backgroundSubagentOutlivesRun(parentRun))))
       ) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
-          cause: `Parent run ${command.parentRunId} is not active.`,
+          cause: `Parent run ${parentRunId} is not active.`,
         });
       }
-      if (yield* stopReachedRun(command, command.parentThreadId, parentRun.id)) {
+      if (
+        startedByServer === undefined &&
+        (yield* stopReachedRun(command, command.parentThreadId, parentRun.id))
+      ) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
-          cause: `Parent run ${command.parentRunId} is stopping.`,
+          cause: `Parent run ${parentRunId} is stopping.`,
         });
       }
-      const parentNode = parentProjection.nodes.find(
-        (candidate) => candidate.id === command.parentNodeId,
-      );
+      const parentNode = parentProjection.nodes.find((candidate) => candidate.id === parentNodeId);
       if (
         parentNode === undefined ||
         parentNode.runId !== parentRun.id ||
@@ -11951,7 +12023,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
-          cause: `Parent node ${command.parentNodeId} is not part of active run ${parentRun.id}.`,
+          cause: `Parent node ${parentNodeId} is not part of active run ${parentRun.id}.`,
         });
       }
 
@@ -12016,7 +12088,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         id: taskNodeId,
         threadId: command.parentThreadId,
         runId: parentRun.id,
-        parentNodeId: command.parentNodeId,
+        parentNodeId,
         origin: "app_owned",
         createdBy: command.createdBy,
         driver: targetAdapter.driver,
@@ -12039,7 +12111,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         id: taskNodeId,
         threadId: command.parentThreadId,
         runId: parentRun.id,
-        parentNodeId: command.parentNodeId,
+        parentNodeId,
         rootNodeId: parentRun.rootNodeId,
         kind: "subagent",
         status: "running",
@@ -12079,6 +12151,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       };
       const emitEvent = emit(events, command);
 
+      if (startedByServer !== undefined) {
+        yield* reopenStoppedCohort(command, events, parentRun, now);
+      }
       yield* emitEvent({
         type: "thread.created",
         threadId: childThreadId,
@@ -12236,9 +12311,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : (yield* projectionStore.getRun(command.threadId, answeredRunId))?.delegatedTaskId;
     const parent = yield* projectionStore
       .getThreadRecords(parentThreadId, ["runs", "subagents"], {
-        // Every run followUpOwnerRun can pick, so a long parent's history stays unread.
-        runStatuses: ["preparing", "starting", "running", "waiting"],
-        includeLatestExecutedRun: true,
+        ...FOLLOW_UP_OWNER_RUNS,
         subagentIds: [
           ...(child.forkedFrom?.type === "node" ? [child.forkedFrom.nodeId] : []),
           ...(answeredTaskId === undefined ? [] : [answeredTaskId]),
@@ -12377,32 +12450,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       result: null,
     };
     const emitEvent = emit(events, command);
-    // Stop disposed the results owed at the time; a follow-up started after it is owed a wake again.
-    // Re-read the owner so a terminal update since `parent` was read is kept.
-    const currentOwner =
-      owner.delegatedCompletion?.disposition === "stopped"
-        ? (yield* projectionStore
-            .getThreadRecords(parentThreadId, ["runs"], { runIds: [owner.id] })
-            .pipe(mapDispatchError(command))).runs[0]
-        : undefined;
-    if (currentOwner?.delegatedCompletion?.disposition === "stopped") {
-      yield* emitEvent({
-        type: "run.updated",
-        threadId: parentThreadId,
-        runId: currentOwner.id,
-        nodeId: owner.rootNodeId,
-        providerInstanceId: currentOwner.providerInstanceId,
-        occurredAt: now,
-        payload: {
-          ...currentOwner,
-          delegatedCompletion: {
-            ...currentOwner.delegatedCompletion,
-            disposition: "open",
-            reopenedAfterStop: true,
-          },
-        },
-      });
-    }
+    yield* reopenStoppedCohort(command, events, owner, now);
     yield* emitEvent({
       type: "run.updated",
       threadId: child.id,

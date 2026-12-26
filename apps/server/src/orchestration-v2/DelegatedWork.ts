@@ -56,15 +56,20 @@ const readOwnWork = Effect.fnUntraced(function* (
     runStatuses: ["queued", "preparing", "starting", "running", "waiting"],
   });
   const isHeld = (run: (typeof runs)[number]) => run.status === "queued" && run.queueHeld === true;
+  const inTurn = runs.some((run) => !isHeld(run));
+  // A delegated thread's watch only waits on the host and is ended without waking it.
+  const backgroundTasks = (shell.pendingBackgroundTasks ?? []).filter(
+    (task) => !isPullRequestWatchTask(task),
+  );
   return {
     title: shell.title,
-    active:
-      runs.some((run) => !isHeld(run)) ||
-      // A delegated thread's watch only waits on the host and is ended without waking it.
-      backgroundWorkHoldsCompletion(
-        (shell.pendingBackgroundTasks ?? []).filter((task) => !isPullRequestWatchTask(task)),
-      ),
+    active: inTurn || backgroundWorkHoldsCompletion(backgroundTasks),
     hasHeldMessage: runs.some(isHeld),
+    inTurn,
+    backgroundTasks,
+    archived: shell.archivedAt !== null,
+    waitsForUser: shell.pendingRuntimeRequest !== null,
+    resumesByItself: shell.limitRecovery?.autoResume === true,
   };
 });
 
@@ -128,3 +133,64 @@ export const listActiveDelegatedWorkers = Effect.fn("DelegatedWork.listActiveDel
     return workers;
   },
 );
+
+interface WorkerState {
+  /** Something works in the thread or in a helper below it. */
+  readonly busy: boolean;
+  readonly waitsForUser: boolean;
+  /** Nothing goes on until the user acts, in the thread itself or below it. */
+  readonly stalled: boolean;
+}
+
+/**
+ * The direct workers that take a slot, however they were started. A question to the user frees a
+ * worker's slot even while its helpers run, so one question doesn't stop everything else.
+ */
+export const countOccupiedWorkers = Effect.fn("DelegatedWork.countOccupiedWorkers")(function* (
+  projections: DelegatedWorkReads,
+  threadId: ThreadId,
+) {
+  const visited = new Set([threadId]);
+  const gone = new Set<ThreadId>();
+  const readWorkers = Effect.fnUntraced(function* (
+    parentId: ThreadId,
+  ): Effect.fn.Return<
+    ReadonlyMap<ThreadId, WorkerState>,
+    Effect.Error<ReturnType<typeof readOwnWork>>
+  > {
+    const states = new Map<ThreadId, WorkerState>();
+    const childIds = yield* projections.listAppOwnedChildThreadIds(parentId);
+    if (childIds.length === 0) return states;
+    const idle = new Set(yield* projections.listIdleAppOwnedChildThreadIds(parentId));
+    for (const childId of childIds) {
+      if (idle.has(childId) || visited.has(childId)) continue;
+      visited.add(childId);
+      const work = yield* readOwnWork(projections, childId);
+      if (work === null || work.archived) {
+        gone.add(childId);
+        continue;
+      }
+      const helpers = yield* readWorkers(childId);
+      // A task for a helper that waits for the user, or is gone, can be open with nothing working.
+      const tasks = work.backgroundTasks.filter(
+        (task) =>
+          task.kind !== "subagent" ||
+          task.childThreadId === undefined ||
+          !(gone.has(task.childThreadId) || helpers.get(task.childThreadId)?.stalled === true),
+      );
+      const helping = [...helpers.values()];
+      const busy =
+        helping.some((helper) => helper.busy) ||
+        (!work.waitsForUser &&
+          (work.inTurn || work.resumesByItself || backgroundWorkHoldsCompletion(tasks)));
+      states.set(childId, {
+        busy,
+        waitsForUser: work.waitsForUser,
+        stalled: !busy && (work.waitsForUser || helping.some((helper) => helper.stalled)),
+      });
+    }
+    return states;
+  });
+  const workers = yield* readWorkers(threadId);
+  return [...workers.values()].filter((worker) => worker.busy && !worker.waitsForUser).length;
+});

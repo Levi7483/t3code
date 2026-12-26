@@ -16,6 +16,7 @@ import type {
 
 import * as ServerSettings from "../serverSettings.ts";
 import { isNativeMaintenanceCommand } from "./CommandPolicy.ts";
+import { isServerStartedWorker } from "./InitiativeWorkerStartDispatch.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import {
   type BackgroundWorkLossCause,
@@ -83,13 +84,55 @@ export const restartStopRequested = Effect.fn("RestartContinuation.restartStopRe
       !isOrchestrationV2WorkActive(task.status)
     )
       return false;
-    return (
-      (yield* getThreadRecords(lineage.parentThreadId, ["turnItems"], {
+    const { turnItems: parentStops } = yield* getThreadRecords(
+      lineage.parentThreadId,
+      ["turnItems"],
+      {
         turnItemTypes: ["run_interrupt_request"],
         turnItemStatuses: ["completed"],
         turnItemRunIds: [task.runId],
-      })).turnItems.length > 0
+      },
     );
+    // A worker the server started can belong to a turn stopped before it. A stop disposes the
+    // results still owed, so a disposed one tells a stop after the start, even at the same time.
+    const { startedAt } = task;
+    const startedAfterStop =
+      isServerStartedWorker(thread.id) &&
+      forkedFrom?.type === "node" &&
+      taskId === forkedFrom.nodeId &&
+      task.completionDelivery?.state !== "disposed" &&
+      startedAt !== null &&
+      parentStops.every((stop) => {
+        const stoppedAt = stop.completedAt ?? stop.startedAt;
+        return stoppedAt !== null && DateTime.isLessThanOrEqualTo(stoppedAt, startedAt);
+      });
+    return parentStops.length > 0 && !startedAfterStop;
+  },
+);
+
+/**
+ * The run of a worker the server started whose first setup never ended, so a restart can carry it
+ * on. A setup that failed, was stopped or was retried left an item behind, and has a user to it.
+ */
+export const unfinishedWorkerSetup = Effect.fn("RestartContinuation.unfinishedWorkerSetup")(
+  function* <E>(
+    getThreadRecords: <K extends ProjectionRecordField>(
+      threadId: ThreadId,
+      fields: ReadonlyArray<K>,
+      filter: ProjectionRecordFilter,
+    ) => Effect.Effect<ProjectionRecords<K>, E>,
+    threadId: ThreadId,
+    runs: ReadonlyArray<OrchestrationV2Run>,
+  ) {
+    const run = isServerStartedWorker(threadId)
+      ? runs.find((candidate) => candidate.ordinal === 1 && candidate.status === "preparing")
+      : undefined;
+    if (run === undefined) return undefined;
+    const { turnItems } = yield* getThreadRecords(threadId, ["turnItems"], {
+      turnItemRunIds: [run.id],
+      turnItemTypes: ["error", "run_interrupt_request", "run_interrupt_result"],
+    });
+    return turnItems.length === 0 ? run : undefined;
   },
 );
 

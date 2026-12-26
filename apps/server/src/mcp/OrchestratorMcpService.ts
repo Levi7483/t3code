@@ -1792,6 +1792,8 @@ export const makeTargetResolver = Effect.gen(function* () {
     readonly skipProjectEnablementFilter?: boolean;
     /** A retry replays its accepted command; refusing it here would lose that replay. */
     readonly skipAgentModeRefusal?: boolean;
+    /** Refuses an inherited model the provider no longer lists, which otherwise fails in the child. */
+    readonly checkInheritedModel?: boolean;
   }): Effect.fn.Return<ResolvedTarget, OrchestratorMcpFailure> {
     const requestedInstanceId = input.target?.providerInstanceId;
     const requestedDriver = input.target?.driverKind;
@@ -1891,6 +1893,13 @@ export const makeTargetResolver = Effect.gen(function* () {
         ? undefined
         : modelCatalogSwitchedByOptions(provider, model, input.target?.options);
     if (requestedModel !== undefined && optionCatalogModel === undefined) {
+      yield* requireAdvertisedModel(provider, model);
+    }
+    if (
+      input.checkInheritedModel === true &&
+      requestedModel === undefined &&
+      modelCatalogSwitchedByOptions(provider, model, inheritedSelection.options) === undefined
+    ) {
       yield* requireAdvertisedModel(provider, model);
     }
     const advertised = advertisedModel(provider, model);

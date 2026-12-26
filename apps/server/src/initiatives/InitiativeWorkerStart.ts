@@ -1,0 +1,464 @@
+import { CommandId, type ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderOptionSelection } from "@t3tools/contracts/model";
+import type {
+  OrchestrationV2ThreadLaunchWorkspaceStrategy,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
+import type { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { derive } from "@t3tools/provider-core/server/IdAllocator";
+import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
+import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
+
+import { resolveInteractionMode, resolveRuntimeMode } from "../mcp/delegatedTaskModes.ts";
+import { firstLineTitle } from "../mcp/firstLineTitle.ts";
+import { makeTargetResolver } from "../mcp/OrchestratorMcpService.ts";
+import { FOLLOW_UP_OWNER_RUNS } from "../orchestration-v2/CommandPolicy.ts";
+import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
+import { countOccupiedWorkers } from "../orchestration-v2/DelegatedWork.ts";
+import {
+  initiativeWorkerCommandId,
+  InitiativeWorkerStartDispatch,
+  isServerStartedWorker,
+  serverStartedWorkerOwner,
+} from "../orchestration-v2/InitiativeWorkerStartDispatch.ts";
+import { OrchestratorInitiativeHaltedError } from "../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import { unfinishedWorkerSetup } from "../orchestration-v2/RestartContinuation.ts";
+import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import { forkParked } from "../serverActivation.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as InitiativeStore from "./InitiativeStore.ts";
+
+export class InitiativeWorkerStartError extends Schema.TaggedError<InitiativeWorkerStartError>()(
+  "InitiativeWorkerStartError",
+  {
+    reason: Schema.Literals([
+      "not-found",
+      "never-ran",
+      "paused",
+      "archived",
+      "fetch-failed",
+      "provider-unavailable",
+      "model-unavailable",
+      "invalid-options",
+      "workspace",
+      "failed",
+    ]),
+    /** Can be shown to the user. */
+    message: Schema.String,
+    /** Whether this command ID will always be refused. If not, sending it again is safe. */
+    commandIdSpent: Schema.Boolean,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {}
+
+export class InitiativeWorkerCountError extends Schema.TaggedError<InitiativeWorkerCountError>()(
+  "InitiativeWorkerCountError",
+  { message: Schema.String, cause: Schema.optional(Schema.Defect()) },
+) {}
+
+interface InitiativeWorkerStartInput {
+  readonly coordinatorThreadId: ThreadId;
+  /** Unique per attempt. The same ID always gives the same worker. */
+  readonly commandId: CommandId;
+  readonly title: string;
+  readonly brief: string;
+  /** What is left out comes from the coordinator. */
+  readonly target?: {
+    readonly providerInstanceId?: ProviderInstanceId;
+    readonly model?: string;
+    readonly options?: ReadonlyArray<ProviderOptionSelection>;
+  };
+}
+
+export class InitiativeWorkerStart extends Context.Service<
+  InitiativeWorkerStart,
+  {
+    /**
+     * Starts one worker whether or not the coordinator is in a turn, and returns once it is saved.
+     * It fetches first, which can take minutes. `commitsLeftOut` counts the local commits the
+     * worker doesn't have, and is null when an earlier call already started it.
+     */
+    readonly start: (
+      input: InitiativeWorkerStartInput,
+    ) => Effect.Effect<
+      { readonly workerThreadId: ThreadId; readonly commitsLeftOut: number | null },
+      InitiativeWorkerStartError
+    >;
+    /** The coordinator's direct workers that take a slot. On failure, start nothing. */
+    readonly countRunning: (
+      coordinatorThreadId: ThreadId,
+    ) => Effect.Effect<number, InitiativeWorkerCountError>;
+  }
+>()("t3/initiatives/InitiativeWorkerStart") {}
+
+const refuse =
+  (reason: InitiativeWorkerStartError["reason"], message: string, commandIdSpent = false) =>
+  (cause?: unknown) =>
+    new InitiativeWorkerStartError({ reason, message, commandIdSpent, cause });
+
+const notFound = refuse("not-found", "This coordinator no longer exists.");
+const readFailed = refuse(
+  "failed",
+  "T3 Code could not read this initiative, so no worker was started. Try again.",
+);
+const notConfirmed = refuse(
+  "failed",
+  "The worker wasn't confirmed as started. Trying again is safe.",
+);
+const noStartingPoint = refuse(
+  "workspace",
+  "Git could not read a commit in the project folder, so there is nothing for a worker to start from. Check the folder and make a first commit if it has none.",
+);
+const gitFailed = refuse(
+  "failed",
+  "Git could not compare the project's branch with origin, so no worker was started. Try again.",
+);
+
+const targetRefused = (error: OrchestratorMcpFailure) => {
+  switch (error.code) {
+    case "provider_unavailable":
+      return refuse("provider-unavailable", error.message)(error);
+    case "model_unavailable":
+      return refuse("model-unavailable", error.message)(error);
+    case "invalid_request":
+    case "runtime_mode_escalation_denied":
+      return refuse("invalid-options", error.message)(error);
+    default:
+      return refuse("failed", error.message)(error);
+  }
+};
+
+const isHalted = Schema.is(OrchestratorInitiativeHaltedError);
+const isProviderDisabled = Schema.is(
+  ThreadManagementService.ThreadManagementProviderInstanceDisabledError,
+);
+
+const providerDisabled = refuse(
+  "provider-unavailable",
+  "The worker's provider is turned off for this project. Turn it on in Settings, then try again.",
+);
+
+const storageRetry = { times: 4, schedule: Schedule.exponential("500 millis") };
+
+const make = Effect.gen(function* () {
+  const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+  const initiatives = yield* InitiativeStore.InitiativeStore;
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
+  const projects = yield* ProjectService.ProjectService;
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
+  const git = yield* GitVcsDriver.GitVcsDriver;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const { parentWorkspaceCwd, resolveTargetRechecking } = yield* makeTargetResolver;
+  /** Workers whose setup this process schedules itself, which the pass after a restart skips. */
+  const startedHere = new Set<ThreadId>();
+
+  /** The worker an earlier call with this ID started, or null when none did and one still can. */
+  const findStarted = Effect.fn("InitiativeWorkerStart.findStarted")(function* (
+    commandId: CommandId,
+    coordinatorThreadId: ThreadId,
+  ) {
+    const receipt = Option.getOrNull(
+      yield* receipts.getByCommandId(commandId).pipe(Effect.mapError(notConfirmed)),
+    );
+    if (receipt === null) return null;
+    if (receipt.status === "accepted" && receipt.threadId === coordinatorThreadId) {
+      return derive.delegatedTaskThread({ commandId });
+    }
+    return yield* refuse(
+      "failed",
+      receipt.status === "accepted"
+        ? "This start was already used for another coordinator. Start the worker again."
+        : "This start was refused earlier. Start the worker again.",
+      true,
+    )(receipt.error ?? undefined);
+  });
+
+  const loadCoordinator = Effect.fn("InitiativeWorkerStart.loadCoordinator")(function* (
+    threadId: ThreadId,
+  ) {
+    const shell = yield* threads.getThreadShell(threadId).pipe(Effect.mapError(readFailed));
+    if (shell === null || shell.deletedAt !== null) return yield* notFound();
+    const membership = yield* initiatives.membershipOf(threadId).pipe(Effect.mapError(readFailed));
+    if (membership?.role !== "coordinator") return yield* notFound();
+    const halt = membership.halt ?? (shell.archivedAt === null ? null : "archived");
+    if (halt !== null) {
+      return yield* refuse(halt, InitiativeStore.INITIATIVE_HALT_MESSAGES[halt])();
+    }
+    const { thread, runs } = yield* threads
+      .getThreadRecords(threadId, ["runs"], FOLLOW_UP_OWNER_RUNS)
+      .pipe(Effect.mapError(readFailed));
+    const owner = serverStartedWorkerOwner(runs);
+    if (owner === null) {
+      return yield* refuse(
+        "never-ran",
+        "Queued work starts after the coordinator has run at least once.",
+      )();
+    }
+    return { thread, owner };
+  });
+
+  const projectRepositories = Effect.fn("InitiativeWorkerStart.projectRepositories")(function* (
+    projectId: ProjectId,
+  ) {
+    const repositories = yield* threadLaunch
+      .childWorktreeRepositories({ projectId, parentWorktreePath: null })
+      .pipe(Effect.mapError((error) => refuse("workspace", error.detail)(error)));
+    return repositories === undefined ? {} : { repositories, discoveredOptional: true as const };
+  });
+
+  /** The newer of the project's own branch and the same branch on origin. */
+  const newestBase = Effect.fn("InitiativeWorkerStart.newestBase")(function* (cwd: string) {
+    const head = yield* git
+      .resolveCommit({ cwd, revision: "HEAD" })
+      .pipe(Effect.mapError(noStartingPoint));
+    const branch = yield* git.readCurrentBranch(cwd).pipe(Effect.mapError(noStartingPoint));
+    if (branch === null) return { baseRef: head.commitSha, commitsLeftOut: 0 };
+    const local = { baseRef: branch, commitsLeftOut: 0 };
+    const remoteName = "origin";
+    if (!(yield* git.remoteExists({ cwd, remoteName }).pipe(Effect.mapError(gitFailed)))) {
+      return local;
+    }
+    // Named here because the branch may follow another one, such as `origin/main`.
+    const remote = { remoteName, branchName: branch };
+    const fetched = yield* git
+      .fetchWorktreeBaseCommit({ cwd, refName: branch, remote })
+      .pipe(
+        Effect.mapError(
+          refuse(
+            "fetch-failed",
+            "Git could not fetch origin, so no worker was started. Check your connection and that you are signed in to the Git host, then try again.",
+          ),
+        ),
+      );
+    if (fetched === null) return local;
+    const { stdout } = yield* git
+      .execute({
+        operation: "InitiativeWorkerStart.newestBase",
+        cwd,
+        args: [
+          "rev-list",
+          "--left-right",
+          "--count",
+          `refs/heads/${branch}...${fetched.commitSha}`,
+        ],
+      })
+      .pipe(Effect.mapError(gitFailed));
+    const [localOnly, originOnly] = stdout.trim().split(/\s+/).map(Number);
+    if (localOnly === undefined || originOnly === undefined || Number.isNaN(originOnly)) {
+      return yield* gitFailed(stdout);
+    }
+    return originOnly === 0
+      ? local
+      : { baseRef: `refs/remotes/${fetched.remoteRefName}`, commitsLeftOut: localOnly };
+  });
+
+  const planWorkspace = Effect.fn("InitiativeWorkerStart.planWorkspace")(function* (
+    thread: OrchestrationV2ThreadProjection["thread"],
+  ): Effect.fn.Return<
+    {
+      readonly workspaceStrategy?: OrchestrationV2ThreadLaunchWorkspaceStrategy;
+      readonly commitsLeftOut: number;
+    },
+    InitiativeWorkerStartError
+  > {
+    const { projectId } = thread;
+    const project = Option.getOrNull(
+      yield* projects.getById(projectId).pipe(Effect.mapError(readFailed)),
+    );
+    if (
+      project === null ||
+      !(yield* fileSystem.exists(project.workspaceRoot).pipe(Effect.orElseSucceed(() => false)))
+    ) {
+      return yield* refuse(
+        "workspace",
+        "The project folder could not be opened, so no worker was started. Check that it still exists.",
+      )();
+    }
+    const strategy = yield* threadLaunch
+      .resolveClientWorkspaceStrategy({
+        projectId,
+        workspaceStrategy: { type: "worktree", baseRef: "HEAD" },
+      })
+      .pipe(Effect.mapError((error) => refuse("workspace", error.message)(error)));
+    // Only a folder with no repository to check out is shared.
+    if (strategy.type === "root") return { commitsLeftOut: 0 };
+    if (yield* threadLaunch.isNonGitProject(projectId)) {
+      // Each repository in the folder starts from this branch, or from its default one.
+      return {
+        workspaceStrategy: {
+          type: "worktree",
+          baseRef: thread.branch ?? "HEAD",
+          ...(yield* projectRepositories(projectId)),
+        },
+        commitsLeftOut: 0,
+      };
+    }
+    const repositories = yield* projectRepositories(projectId);
+    const { baseRef, commitsLeftOut } = yield* newestBase(project.workspaceRoot);
+    return {
+      workspaceStrategy: { type: "worktree", baseRef, startFromOrigin: false, ...repositories },
+      commitsLeftOut,
+    };
+  });
+
+  /** Goes on with a setup that is saved but that nothing carries out. */
+  const prepare = Effect.fn("InitiativeWorkerStart.prepare")(function* (
+    threadId: ThreadId,
+    commandId: CommandId,
+  ) {
+    const { runs } = yield* threads
+      .getThreadRecords(threadId, ["runs"], { runStatuses: ["preparing"] })
+      .pipe(Effect.retry(storageRetry));
+    const run = yield* unfinishedWorkerSetup(threads.getThreadRecords, threadId, runs).pipe(
+      Effect.retry(storageRetry),
+    );
+    if (run !== undefined) yield* threadLaunch.prepareRun({ commandId, threadId, runId: run.id });
+  });
+
+  const start: InitiativeWorkerStart["Service"]["start"] = Effect.fn("InitiativeWorkerStart.start")(
+    function* (input) {
+      const { coordinatorThreadId } = input;
+      const commandId = initiativeWorkerCommandId(input.commandId);
+      const started = yield* findStarted(commandId, coordinatorThreadId);
+      if (started !== null) return { workerThreadId: started, commitsLeftOut: null };
+
+      const { thread, owner } = yield* loadCoordinator(coordinatorThreadId);
+      const parent = { thread };
+      const target = yield* resolveTargetRechecking({
+        parent,
+        target: input.target,
+        providers: yield* providerRegistry.getProviders,
+        cwd: yield* parentWorkspaceCwd(parent),
+        checkInheritedModel: true,
+      }).pipe(Effect.mapError(targetRefused));
+      const runtimeMode = yield* resolveRuntimeMode(thread.runtimeMode, undefined, target).pipe(
+        Effect.mapError(targetRefused),
+      );
+      const interactionMode = yield* resolveInteractionMode(thread.interactionMode, undefined).pipe(
+        Effect.mapError(targetRefused),
+      );
+      yield* threads
+        .assertProviderInstanceEnabled({
+          projectId: thread.projectId,
+          commandId,
+          instanceId: target.modelSelection.instanceId,
+        })
+        .pipe(Effect.mapError(providerDisabled));
+      const { workspaceStrategy, commitsLeftOut } = yield* planWorkspace(thread);
+
+      const workerThreadId = derive.delegatedTaskThread({ commandId });
+      const title = firstLineTitle(input.title);
+      // The worker is saved before its setup is scheduled, so a caller that goes away must not
+      // stop it in between.
+      return yield* Effect.gen(function* () {
+        startedHere.add(workerThreadId);
+        const { replayed } = yield* threads
+          .dispatch({
+            type: "delegated_task.request",
+            createdBy: "agent",
+            creationSource: "mcp",
+            commandId,
+            parentThreadId: coordinatorThreadId,
+            parentRunId: owner.run.id,
+            parentNodeId: owner.rootNodeId,
+            task: input.brief,
+            ...(title === undefined ? {} : { title }),
+            modelSelection: target.modelSelection,
+            runtimeMode,
+            interactionMode,
+            ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
+            completionWake: "always",
+          })
+          .pipe(
+            Effect.provideService(InitiativeWorkerStartDispatch, coordinatorThreadId),
+            Effect.catchCause((cause) =>
+              Effect.gen(function* () {
+                const error = Cause.squash(cause);
+                if (isHalted(error)) return yield* refuse(error.halt, error.message)(error);
+                if (isProviderDisabled(error)) return yield* providerDisabled(error);
+                const receipt = Option.getOrNull(
+                  yield* receipts
+                    .getByCommandId(commandId)
+                    .pipe(Effect.mapError(() => notConfirmed(error))),
+                );
+                if (receipt === null) return yield* notConfirmed(error);
+                if (receipt.status === "rejected") {
+                  const detail = userFacingDispatchErrorMessage(error);
+                  return yield* refuse(
+                    "failed",
+                    `The worker could not be started.${detail === undefined ? "" : ` ${detail}`}`,
+                    true,
+                  )(error);
+                }
+                // Saved, but the reply was lost.
+                return { replayed: false };
+              }),
+            ),
+          );
+        if (replayed === true) return { workerThreadId, commitsLeftOut: null };
+        yield* prepare(workerThreadId, commandId).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Could not schedule a worker's setup; a restart carries it on", {
+              threadId: workerThreadId,
+              cause,
+            }),
+          ),
+        );
+        return { workerThreadId, commitsLeftOut };
+      }).pipe(Effect.uninterruptible);
+    },
+  );
+
+  const countRunning: InitiativeWorkerStart["Service"]["countRunning"] = (coordinatorThreadId) =>
+    countOccupiedWorkers(projections, coordinatorThreadId).pipe(
+      Effect.mapError(
+        (cause) =>
+          new InitiativeWorkerCountError({
+            message: "Could not read which workers are running.",
+            cause,
+          }),
+      ),
+    );
+
+  /** Carries on the setups the last server left unfinished. Recovery ended the ones that must not run. */
+  const resumeSetups = Effect.gen(function* () {
+    const threadIds = yield* projections
+      .getRecoveryThreadIds("runtime")
+      .pipe(Effect.retry(storageRetry));
+    for (const threadId of threadIds) {
+      if (!isServerStartedWorker(threadId) || startedHere.has(threadId)) continue;
+      // The steps of the last attempt are saved under its ID, so the same one would replay them.
+      const commandId = CommandId.make(`resume-worker-setup:${yield* randomUuidV4}`);
+      yield* prepare(threadId, commandId).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not carry on a worker's setup", { threadId, cause }),
+        ),
+      );
+    }
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Could not look for unfinished worker setups", { cause }),
+    ),
+    Effect.withSpan("InitiativeWorkerStart.resumeSetups"),
+  );
+  yield* forkParked(resumeSetups);
+
+  return InitiativeWorkerStart.of({ start, countRunning });
+});
+
+export const layer = Layer.effect(InitiativeWorkerStart, make);

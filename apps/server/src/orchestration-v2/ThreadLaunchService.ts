@@ -74,6 +74,7 @@ import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { isServerStartedWorker } from "./InitiativeWorkerStartDispatch.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
@@ -382,7 +383,16 @@ const make = Effect.gen(function* () {
       : Effect.succeed(strategy.branch ?? null);
   const preparationScope = yield* Scope.make("sequential");
   const scheduledLaunches = yield* Ref.make<ReadonlySet<CommandId>>(new Set());
-  yield* Effect.addFinalizer(() => Scope.close(preparationScope, Exit.void));
+  let closing = false;
+  yield* Effect.addFinalizer(() =>
+    Effect.suspend(() => {
+      closing = true;
+      return Scope.close(preparationScope, Exit.void);
+    }),
+  );
+  /** The server carries this setup on when it starts again, so quitting must not end it. */
+  const resumesAfterRestart = (threadId: ThreadId, cause: Cause.Cause<unknown>) =>
+    closing && Cause.hasInterruptsOnly(cause) && isServerStartedWorker(threadId);
 
   const mapError =
     (input: PreparationInput, operation: ThreadLaunchError["operation"], threadId?: ThreadId) =>
@@ -895,6 +905,18 @@ const make = Effect.gen(function* () {
           }
         }
         if (shouldFetch) yield* setupTracker.stageStatus(threadId, "fetch", "done");
+        const remoteBranch = /^refs\/remotes\/(.+)$/.exec(requestedBaseRef)?.[1];
+        if (remoteBranch !== undefined && projectIsRepository && isServerStartedWorker(threadId)) {
+          // Starting at the ref itself would make it the new branch's upstream, for `git push` to use.
+          const resolved = yield* git
+            .resolveRemoteTrackingCommit({
+              cwd: project.workspaceRoot,
+              refName: remoteBranch,
+              fallbackRemoteName: "origin",
+            })
+            .pipe(Effect.option);
+          if (Option.isSome(resolved)) startRef = resolved.value.commitSha;
+        }
         // `:/text` bases are commit searches, not refs; `hasCommit` treats the appended
         // `^{commit}` as part of the pattern (same guard as checkWorktreeBase).
         const recordedBaseResolves =
@@ -1365,7 +1387,8 @@ const make = Effect.gen(function* () {
           if (
             tracked &&
             createdWorktreePath &&
-            ((cancelled && !workspaceReleased) || !workspaceRecorded)
+            ((cancelled && !workspaceReleased && !resumesAfterRestart(threadId, cause)) ||
+              !workspaceRecorded)
           ) {
             const removedPath = createdWorktreePath;
             const removedBranch = createdBranch;
@@ -1589,12 +1612,14 @@ const make = Effect.gen(function* () {
           runId === null && holdsWorkspace && !Cause.hasInterruptsOnly(cause)
             ? setupTracker.failWorkspace(threadId, failureDetail(Cause.squash(cause)))
             : Effect.void,
-          failPreparedRun(
-            input,
-            threadId,
-            runId,
-            Cause.hasInterruptsOnly(cause) ? "Worktree setup cancelled." : Cause.squash(cause),
-          ),
+          resumesAfterRestart(threadId, cause)
+            ? Effect.void
+            : failPreparedRun(
+                input,
+                threadId,
+                runId,
+                Cause.hasInterruptsOnly(cause) ? "Worktree setup cancelled." : Cause.squash(cause),
+              ),
         ),
       ),
       Effect.ignoreCause,
