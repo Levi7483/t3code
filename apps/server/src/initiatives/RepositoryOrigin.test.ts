@@ -448,6 +448,20 @@ const ORDINARY_CLONES = {
     "git@gitlab.example.com:acme/web.git",
     "git@Work:acme/web.git",
   ],
+  // Bitbucket Data Center has `/scm/`, and the path it is served at, only in its HTTP addresses.
+  "code.example.org/acme/web": [
+    "https://code.example.org/scm/ACME/web.git",
+    "https://code.example.org/bitbucket/scm/acme/web.git",
+    "ssh://git@code.example.org:7999/acme/web.git",
+  ],
+  "bitbucket.example.org/~me/web": [
+    "https://bitbucket.example.org/scm/~me/web.git",
+    "ssh://git@bitbucket.example.org:7999/~me/web.git",
+  ],
+  "gitlab.com/scm/acme/web": [
+    "https://gitlab.com/scm/acme/web.git",
+    "git@gitlab.com:scm/acme/web.git",
+  ],
 };
 
 type SshSetting = "core.sshCommand" | "GIT_SSH_COMMAND" | "GIT_SSH";
@@ -482,6 +496,9 @@ it.effect.each<readonly [SshSetting, string | undefined]>([
   ["core.sshCommand", undefined],
   ["core.sshCommand", "ssh -i ~/.ssh/work -o IdentitiesOnly=yes"],
   ["core.sshCommand", 'ssh -i "C:/Users/First Last/.ssh/work"'],
+  ["core.sshCommand", 'ssh -i "C:\\Users\\First Last\\.ssh\\work" -oIdentitiesOnly=yes'],
+  ["core.sshCommand", "ssh -i '/Users/Joël Garcia/.ssh/work' -o \"IdentitiesOnly=yes\""],
+  ["core.sshCommand", "ssh -i /Users/joël/.ssh/work"],
   ["core.sshCommand", "/usr/bin/ssh"],
   ["core.sshCommand", "C:/Windows/System32/OpenSSH/ssh.exe"],
   ["core.sshCommand", "c:\\windows\\system32\\openssh\\SSH.EXE"],
@@ -504,6 +521,8 @@ it.effect.each<readonly [SshSetting, string]>([
   ["core.sshCommand", "ssh git.example.com"],
   ["core.sshCommand", "ssh -i ~/.ssh/work; other-ssh"],
   ["core.sshCommand", 'ssh -i "$(other-ssh)"'],
+  ["core.sshCommand", 'ssh -i "C:\\work\\" -oHostName=git.example.com "'],
+  ["core.sshCommand", "ssh -oHostName=git.example.com"],
   ["core.sshCommand", "other-ssh"],
   ["core.sshCommand", "./tools/ssh"],
   ["core.sshCommand", "~/bin/ssh"],

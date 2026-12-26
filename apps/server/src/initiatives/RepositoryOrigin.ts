@@ -55,7 +55,7 @@ const SSH_PROGRAM =
   /^(?:(?:\/usr\/bin\/|\/usr\/local\/bin\/|\/opt\/homebrew\/bin\/)?ssh|c:[\\/]windows[\\/]system32[\\/]openssh[\\/]ssh\.exe)$/i;
 /** Those that can't change where ssh goes. */
 const SSH_OPTIONS =
-  /^(?:[ \t]+(?:-[46qTvC]+|-i[ \t]+(?:[\w.~/][\w.~/@%+=:,-]*|(["'])[\w.~/][\w.~/@%+=:, -]*\1)|-o[ \t]+IdentitiesOnly=\w+))*[ \t]*$/;
+  /^(?:[ \t]+(?:-[46qTvC]+|-i[ \t]*(?:[\p{L}\p{M}\p{N}_.~/][\p{L}\p{M}\p{N}_.~/@%+=:,-]*|(["'])[\p{L}\p{M}\p{N}_.~/][\p{L}\p{M}\p{N}_.~/\\@%+=:, -]*(?<!\\)\1)|-o[ \t]*(["']?)IdentitiesOnly=\w+\2))*[ \t]*$/u;
 const MAX_SSH_CHANGES = 5;
 const SETTINGS = "^(remote[.]origin[.](url|vcs)|core[.]sshcommand)$";
 
@@ -119,7 +119,14 @@ const networkKeyOf = Effect.fnUntraced(function* (url: string, sshCommand: strin
     return yield* Effect.fail("The path of the origin names no repository.");
   }
   const repository = canonicalRepositoryPath(parts.map(encodeURIComponent).join("/"));
-  const address = `https://${yield* finalHostOf(host, isSsh)}/${repository}`;
+  const finalHost = yield* finalHostOf(host, isSsh);
+  // Bitbucket Data Center has `/scm/` only in its HTTP addresses, after the path it is served at.
+  // Where that is a group's name, a repository may count as another one: refusing too much is safe.
+  const spelled =
+    publicHostOf(finalHost) === undefined
+      ? repository.replace(/^(?:.+\/)?scm\/([^/]+\/[^/]+)$/, "$1")
+      : repository;
+  const address = `https://${finalHost}/${spelled}`;
   const key = sourceControlDefinitions.repositoryKeyFromRemote(address);
   return sourceControlDefinitions.canonicalRepositoryKey(key);
 });
