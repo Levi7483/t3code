@@ -358,8 +358,7 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
       }),
   );
 
-  // `layerAdvertisedTools` has no InitiativeLinearSuggestionPoster, so it can't be built with a
-  // tool that needs one. Don't provide it here: only a user's click may post to Linear.
+  // Only a user's click may post to Linear, so no tool may use InitiativeLinearSuggestionPoster.
   it.effect("agents can suggest a Linear update, but no tool posts one", () =>
     Effect.gen(function* () {
       const { tools } = yield* McpServer.McpServer;
