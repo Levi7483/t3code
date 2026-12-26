@@ -217,7 +217,7 @@ function SortableTaskRow({ canMove, ...props }: TaskRowProps & { readonly canMov
     transform,
     transition,
     isDragging,
-  } = useSortable({ id, disabled: !canMove });
+  } = useSortable({ id, disabled: { draggable: !canMove, droppable: !canMove } });
   return (
     <TaskRow
       {...props}

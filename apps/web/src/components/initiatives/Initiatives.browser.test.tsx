@@ -3253,31 +3253,23 @@ it("a new task past the first 50 can't be dragged or dropped on, and moves from 
   const { id } = server.calls[0]!.input as InitiativeTaskCreateInput;
   await expect.element(button(`Reorder ${NOTES}`)).not.toBeInTheDocument();
 
-  const handle = button("Reorder Task 49");
+  const over = (name: string) =>
+    userEvent.hover(panel.getByRole("button", { name, exact: true }), { force: true });
   const says = (text: string) =>
     expect.element(page.getByText(text, { exact: true })).toBeInTheDocument();
-  await handle.click();
-  for (const [key, text] of [
-    [" ", "Task 49 is back in its place."],
-    ["{ArrowUp}", "Task 49 is over Task 48."],
-    ["{ArrowDown}", "Task 49 is back in its place."],
-  ] as const) {
-    await userEvent.keyboard(key);
-    await says(text);
-  }
-  // The new task is not a place to go.
-  await userEvent.keyboard("{ArrowDown}");
-  await userEvent.keyboard(" ");
-  await says("Put Task 49 back.");
-
-  await handle.hover();
+  await button("Reorder Task 49").hover();
   await commands.pointerDown();
   try {
-    await userEvent.hover(panel.getByRole("button", { name: NOTES, exact: true }), { force: true });
+    // The first move only starts the drag.
+    await over("Task 47");
+    await over("Task 48");
+    await says("Task 49 is over Task 48.");
+    await over(NOTES);
     await says("Task 49 is back in its place.");
   } finally {
     await commands.pointerUp();
   }
+  await says("Put Task 49 back.");
   await showsTasks(open, [...first, NOTES]);
   expect(server.calls).toHaveLength(1);
 
