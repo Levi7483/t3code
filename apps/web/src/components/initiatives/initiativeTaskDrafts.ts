@@ -40,6 +40,13 @@ export const NO_NEW_TASK: NewTaskDraft = {
   sent: [],
   saving: false,
 };
+
+/** The text as it is sent. */
+export const newTaskText = ({ title, description }: NewTaskDraft) => ({
+  title: title.trim(),
+  description,
+});
+
 const NOTHING_OPEN: InitiativeTaskDrafts = {
   page: { kind: "list", from: null },
   newTask: NO_NEW_TASK,

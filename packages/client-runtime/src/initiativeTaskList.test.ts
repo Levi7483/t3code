@@ -11,7 +11,7 @@ import {
   editTaskField,
   initiativeTaskDrop,
   initiativeTaskRows,
-  needsCreateCorrection,
+  createCorrection,
   readTaskField,
   savedTaskField,
   unlandedInitiativeTaskMoves,
@@ -310,21 +310,32 @@ describe("a field being edited", () => {
   });
 });
 
-it.each([
-  { name: "the first try", sent: [], correct: false },
-  { name: "the same text again", sent: [["Export", "As CSV"]], correct: false },
-  { name: "another title", sent: [["Import", "As CSV"]], correct: true },
-  { name: "another description", sent: [["Export", ""]], correct: true },
-  {
-    // The first try may be the one that was saved.
-    name: "a text changed and changed back",
-    sent: [
-      ["Import", "As CSV"],
-      ["Export", "As CSV"],
-    ],
-    correct: true,
-  },
-])("a create sent again is corrected only if its text changed: $name", ({ sent, correct }) => {
-  const texts = sent.map(([title, description]) => ({ title: title!, description: description! }));
-  expect(needsCreateCorrection(texts, { title: "Export", description: "As CSV" })).toBe(correct);
+describe("a create sent again corrects only the text that some attempt sent differently", () => {
+  const now = { title: "Export", description: "As CSV" };
+  // Any attempt may be the one that was saved, so an earlier one counts as much as the last.
+  const attempts = {
+    "the same": ["now", "now"],
+    "different in the last": ["now", "old"],
+    "different only earlier": ["old", "now"],
+  } as const;
+  const names = Object.keys(attempts) as ReadonlyArray<keyof typeof attempts>;
+  const rows = names.flatMap((title) => names.map((description) => [title, description] as const));
+
+  it.each(rows)("title %s, description %s", (title, description) => {
+    const sent = [0, 1].map((index) => ({
+      title: attempts[title][index] === "now" ? now.title : "Import",
+      description: attempts[description][index] === "now" ? now.description : "",
+    }));
+    const corrected = {
+      ...(title === "the same" ? {} : { title: "Export" }),
+      ...(description === "the same" ? {} : { description: "As CSV" }),
+    };
+    expect(createCorrection(sent, now)).toEqual(
+      title === "the same" && description === "the same" ? null : corrected,
+    );
+  });
+
+  it("the first try has nothing to correct", () => {
+    expect(createCorrection([], now)).toBeNull();
+  });
 });

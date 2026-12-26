@@ -2556,6 +2556,9 @@ const showsRows = (list: Locator, rows: ReadonlyArray<ReadonlyArray<string>>) =>
 const showsTasks = (list: Locator, titles: ReadonlyArray<string>) =>
   vi.waitFor(() => expect(taskTitles(list)).toEqual(titles));
 
+const isAbove = (upper: Locator, lower: Locator) =>
+  upper.element().getBoundingClientRect().bottom <= lower.element().getBoundingClientRect().top;
+
 const taskWorker = (
   threadId: ThreadId,
   fields: Partial<NonNullable<InitiativeTask["worker"]>> = {},
@@ -2589,7 +2592,7 @@ const threeTasks = () => [
 it("the tasks tab shows each task's stage, worker and pull requests, and follows changes", async () => {
   const id = ThreadId.make;
   const family = Deferred.makeUnsafe<never, Error>();
-  using _family = answerRpc(ORCHESTRATION_V2_WS_METHODS.getThreadFamily, () =>
+  using unread = answerRpc(ORCHESTRATION_V2_WS_METHODS.getThreadFamily, () =>
     Deferred.await(family),
   );
   using _titles = answerRpc(ORCHESTRATION_V2_WS_METHODS.getThreadTitles, () =>
@@ -2640,6 +2643,19 @@ it("the tasks tab shows each task's stage, worker and pull requests, and follows
   Deferred.doneUnsafe(family, refusedTask("The workers could not be read."));
   await showsRows(open, [...rows, ["Rename the config file", "Config worker", "Unknown"]]);
   await expect.element(open.getByLabelText("Loading status")).not.toBeInTheDocument();
+  const reason = panel.getByText("Could not load the workers.");
+  await expect.element(reason).toBeVisible();
+  expect(isAbove(reason, open)).toBe(true);
+  // Every other stage is known, so there is nothing to explain.
+  server.tasks.setTasks(tasks.slice(0, -1));
+  await expect.element(reason).not.toBeInTheDocument();
+  server.tasks.setTasks(tasks);
+  await expect.element(reason).toBeVisible();
+  unread[Symbol.dispose]();
+  await opened.button("Retry").click();
+  // The worker turns out to be settled, so its task is finished.
+  await showsRows(open, rows);
+  await expect.element(reason).not.toBeInTheDocument();
 
   const tabs = panel.getByRole("group", { name: "Initiative section" }).getByRole("button");
   expect(tabs.elements().map(({ textContent }) => textContent)).toEqual([
@@ -2660,14 +2676,15 @@ it("the tasks tab shows each task's stage, worker and pull requests, and follows
       .getByLabelText(/^Open thread /)
       .elements()
       .map((link) => link.getAttribute("aria-label")),
-  ).toEqual(
-    ["Export", "Search", "Research", "Help", "Config"].map((name) => `Open thread ${name} worker`),
-  );
+  ).toEqual(["Export", "Search", "Research", "Help"].map((name) => `Open thread ${name} worker`));
   await expect.element(finishedHeader).toHaveAttribute("aria-expanded", "false");
-  await expect.element(finishedHeader).toMatchTextContent(/^Finished\s*\(?1\)?$/);
+  await expect.element(finishedHeader).toMatchTextContent(/^Finished\s*\(?2\)?$/);
   await expect.element(panel.getByText("Drop Node 18")).not.toBeInTheDocument();
   await finishedHeader.click();
-  await showsRows(finished, [["Drop Node 18", "Done"]]);
+  await showsRows(finished, [
+    ["Drop Node 18", "Done"],
+    ["Rename the config file", "Config worker", "Done", "Done because its worker is settled."],
+  ]);
 
   // Changed by the coordinator, or in another window.
   server.tasks.setTasks([
@@ -2747,8 +2764,7 @@ it("a new task is checked first, keeps its text when refused, and is saved last 
 
 it("saving a new task again after its reply was lost leaves one task with the last text", async () => {
   await using opened = await openTasks("resending", {
-    replyToTask: (save, index) =>
-      index === 0 ? save.pipe(Effect.andThen(Effect.interrupt)) : save,
+    replyToTask: (save, index) => (index === 0 ? Effect.interrupt : save),
   });
   const { open, title, description, button, initiative, server } = opened;
   await button("New task").click();
@@ -2764,14 +2780,87 @@ it("saving a new task again after its reply was lost leaves one task with the la
     .toBeVisible();
   await expect.element(description).toHaveValue("As CSV");
   await userEvent.fill(title, CSV);
+
+  // It was saved after all, and someone else has already changed its description.
+  const { id } = server.calls[0]!.input as InitiativeTaskCreateInput;
+  server.tasks.describe(id, "As TSV");
+  server.tasks.setTasks([savedTask(id, "Add exports")]);
+  await button("Back to tasks").click();
+  await showsRows(open, [["Add exports", "To do"]]);
+  await button("New task").click();
+  await expect.element(title).toHaveValue(CSV);
+  await expect.element(description).toHaveValue("As CSV");
   await button("Save").click();
   await showsRows(open, [[CSV, "To do"]]);
-  const { id } = server.calls[0]!.input as InitiativeTaskCreateInput;
   expect(server.calls).toEqual([
     sentTask("create", initiative, { id, title: "Add exports", description: "As CSV" }),
     sentTask("create", initiative, { id, title: expect.any(String), description: "As CSV" }),
-    sentTask("update", initiative, { id, title: CSV, description: "As CSV" }),
+    sentTask("update", initiative, { id, title: CSV }),
   ]);
+  await open.getByRole("button", { name: CSV, exact: true }).click();
+  await expect.element(description).toHaveValue("As TSV");
+});
+
+it("a new task whose reply was lost is done once the list shows it, also seen from another tab", async () => {
+  await using opened = await openTasks("arriving", { replyToTask: () => Effect.interrupt });
+  const { panel, show, open, title, description, button, server } = opened;
+  const saveAndLoseReply = async (text: string, attempt: number) => {
+    await button("New task").click();
+    // Nothing is left of the task before.
+    await expect.element(title).toHaveValue("");
+    await expect.element(description).toHaveValue("");
+    await userEvent.fill(title, text);
+    await userEvent.fill(description, "As text");
+    await button("Save").click();
+    await vi.waitFor(() => expect(server.calls).toHaveLength(attempt));
+    await expect.element(button("Save")).toBeEnabled();
+    await expect.element(title).toHaveValue(text);
+    return savedTask((server.calls.at(-1)!.input as InitiativeTaskCreateInput).id, text);
+  };
+  const help = await saveAndLoseReply("Print help", 1);
+  server.tasks.setTasks([help]);
+  await showsTasks(open, ["Print help"]);
+  await expect.element(open.getByRole("button", { name: "Print help", exact: true })).toHaveFocus();
+
+  const colors = await saveAndLoseReply("Color the output", 2);
+  expect(colors.id).not.toBe(help.id);
+  await show("Memory");
+  await expect.element(title).not.toBeInTheDocument();
+  server.tasks.setTasks([help, colors]);
+  await show("Tasks");
+  await showsTasks(open, ["Print help", "Color the output"]);
+  await button("New task").click();
+  await expect.element(title).toHaveValue("");
+  await expect.element(panel.getByRole("form", { name: "New task" })).toBeVisible();
+  expect(server.calls).toHaveLength(2);
+});
+
+it("a task changed back after a save shows the text it has now, not the text saved here", async () => {
+  await using opened = await openTasks("changed-back", {
+    tasks: threeTasks(),
+    descriptions: { csv: "As CSV" },
+    // The list shows the save only later.
+    replyToTask: () => Effect.succeed(savedTask("csv", "Mine")),
+  });
+  const { open, title, description, button, server } = opened;
+  const task = (name: string) => open.getByRole("button", { name, exact: true });
+  await task(CSV).click();
+  await expect.element(description).toHaveValue("As CSV");
+  await userEvent.fill(title, "Mine");
+  await userEvent.fill(description, "My text");
+  await button("Save").click();
+  await vi.waitFor(() => expect(server.calls).toHaveLength(1));
+  await expect.element(title).not.toHaveAttribute("readonly");
+  await expect.element(title).toHaveValue("Mine");
+  await expect.element(description).toHaveValue("My text");
+  await button("Back to tasks").click();
+
+  server.tasks.change("csv", { title: "Mine" });
+  await expect.element(task("Mine")).toBeVisible();
+  server.tasks.change("csv", { title: CSV });
+  await task(CSV).click();
+  await expect.element(title).toHaveValue(CSV);
+  await expect.element(description).toHaveValue("As CSV");
 });
 
 it("saving a task sends only what was edited, and never a description that has not loaded", async () => {
@@ -2875,6 +2964,42 @@ it("a task moves from its menu at once, and goes back when the move is refused",
       sentTask("update", initiative, { id: "csv", after: "notes" }),
     ]),
   );
+});
+
+it("moves and decisions still being sent show, and keep their order, after the tab is reopened", async () => {
+  const replies = Array.from({ length: 4 }, () => Deferred.makeUnsafe<void>());
+  await using opened = await openTasks("reopening", {
+    tasks: threeTasks(),
+    replyToTask: (save, index) => Deferred.await(replies[index]!).pipe(Effect.andThen(save)),
+  });
+  const { show, open, act, button, initiative, server } = opened;
+  await act(NOTES, "Move to top");
+  await showsTasks(open, [NOTES, CSV, SPEED]);
+  await act(SPEED, "Move up");
+  await act(CSV, "Mark done");
+  const deciding = open.getByRole("status", { name: "Loading", exact: true });
+  await expect.element(deciding).toBeVisible();
+  await show("Memory");
+  await expect.element(open).not.toBeInTheDocument();
+  await show("Tasks");
+  await showsTasks(open, [NOTES, SPEED, CSV]);
+  await expect.element(deciding).toBeVisible();
+  await expect.element(button(`Actions for ${CSV}`)).not.toBeInTheDocument();
+  await act(SPEED, "Move to top");
+  await showsTasks(open, [SPEED, NOTES, CSV]);
+
+  const sent = [
+    { id: "notes", after: null },
+    { id: "speed", after: "notes" },
+    { id: "csv", resolution: "done" },
+    { id: "speed", after: null },
+  ].map((input) => sentTask("update", initiative, input));
+  for (const [index, reply] of replies.entries()) {
+    await vi.waitFor(() => expect(server.calls).toEqual(sent.slice(0, index + 1)));
+    Deferred.doneUnsafe(reply, Effect.void);
+  }
+  await showsTasks(open, [SPEED, NOTES]);
+  await expect.element(deciding).not.toBeInTheDocument();
 });
 
 it("a task is dragged with the keyboard, and dropping it where it was sends nothing", async () => {
@@ -3102,11 +3227,14 @@ it("tasks can be changed while paused, and only read while archived or without p
 it("a list that could not be read says why, and is only then empty when it has no tasks", async () => {
   const reason = "Could not read the tasks.";
   let failing = true;
+  const answer = Deferred.makeUnsafe<never, InitiativeTaskError>();
   await using opened = await openTasks("unread", {
-    readTasks: (live) =>
-      failing ? Stream.fail(new InitiativeTaskError({ reason: "failed", message: reason })) : live,
+    readTasks: (live) => (failing ? Stream.fromEffect(Deferred.await(answer)) : live),
   });
   const { panel, button } = opened;
+  await expect.element(panel.getByRole("status", { name: "Loading", exact: true })).toBeVisible();
+  await expect.element(panel.getByText("No tasks yet")).not.toBeInTheDocument();
+  Deferred.doneUnsafe(answer, refusedTask(reason));
   await expect.element(panel.getByText(reason)).toBeVisible();
   await expect.element(panel.getByText("No tasks yet")).not.toBeInTheDocument();
   failing = false;
@@ -3116,9 +3244,58 @@ it("a list that could not be read says why, and is only then empty when it has n
   await expect.element(button("New task")).toBeVisible();
 });
 
+it("tasks and a description stay when their updates stop, with the reason and a way to go on", async () => {
+  const stop = {
+    list: Deferred.makeUnsafe<never, InitiativeTaskError>(),
+    description: Deferred.makeUnsafe<never, InitiativeTaskError>(),
+  };
+  const stopped = new Set<string>();
+  await using opened = await openTasks("stopped", {
+    tasks: threeTasks(),
+    descriptions: { csv: "As CSV" },
+    readTasks: (live, of) =>
+      stopped.has(of) ? live : Stream.merge(live, Stream.fromEffect(Deferred.await(stop[of]))),
+  });
+  const { panel, open, description, button, server } = opened;
+  const csv = open.getByRole("button", { name: CSV, exact: true });
+  // Playwright waits until the list takes clicks.
+  await button(`Reorder ${CSV}`).click();
+  const listReason = panel.getByText("Could not read the tasks.");
+  stopped.add("list");
+  Deferred.doneUnsafe(stop.list, refusedTask("Could not read the tasks."));
+  await vi.waitFor(() => {
+    expect(listReason.elements()).toHaveLength(1);
+    expect(takesClicks(csv)).toBe(false);
+  });
+  expect(isAbove(listReason, open)).toBe(true);
+  await showsTasks(open, [CSV, SPEED, NOTES]);
+  server.tasks.change("speed", { title: "Search faster" });
+  await button("Retry").click();
+  await vi.waitFor(() => {
+    expect(listReason.elements()).toHaveLength(0);
+    expect(takesClicks(csv)).toBe(false);
+  });
+  await showsTasks(open, [CSV, "Search faster", NOTES]);
+
+  await csv.click();
+  await expect.element(description).toHaveValue("As CSV");
+  const reason = panel.getByText("Could not read the description.");
+  stopped.add("description");
+  Deferred.doneUnsafe(stop.description, refusedTask("Could not read the description."));
+  await expect.element(reason).toBeVisible();
+  expect(isAbove(description, reason)).toBe(true);
+  await expect.element(description).toHaveValue("As CSV");
+  server.tasks.describe("csv", "As TSV");
+  await button("Retry").click();
+  await expect.element(description).toHaveValue("As TSV");
+  await expect.element(reason).not.toBeInTheDocument();
+});
+
 it("losing the connection keeps the tasks and the unsaved text, and a save says why it failed", async () => {
   await using opened = await openTasks("offline", { tasks: threeTasks() });
-  const { open, title, button, initiative, server } = opened;
+  const { panel, open, title, button, initiative, server } = opened;
+  await showsTasks(open, [CSV, SPEED, NOTES]);
+  const connected = panel.element().textContent;
   await open.getByRole("button", { name: CSV, exact: true }).click();
   await userEvent.fill(title, "Mine");
   await using lost = dropConnection();
@@ -3135,8 +3312,10 @@ it("losing the connection keeps the tasks and the unsaved text, and a save says 
     .toBeVisible();
   await expect.element(title).toHaveValue("Mine");
   expect(server.calls).toEqual([]);
+  await expect.element(button("Retry")).not.toBeInTheDocument();
   await button("Back to tasks").click();
   await showsTasks(open, [CSV, SPEED, NOTES]);
+  expect(panel.element().textContent).toBe(connected);
   await open.getByRole("button", { name: CSV, exact: true }).click();
   await expect.element(title).toHaveValue("Mine");
   await lost.reconnect();

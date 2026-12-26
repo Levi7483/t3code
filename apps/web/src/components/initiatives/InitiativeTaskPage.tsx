@@ -1,9 +1,10 @@
 import {
+  createCorrection,
   editTaskField,
   type InitiativeTaskRow,
-  needsCreateCorrection,
   readTaskField,
   savedTaskField,
+  unsavedTaskField,
 } from "@t3tools/client-runtime/initiative-task-list";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
@@ -13,20 +14,21 @@ import {
 } from "@t3tools/contracts/initiativeTask";
 import { T, useGT, useLocale } from "gt-react";
 import { ArrowLeftIcon } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { useOpenIssueLink } from "~/lib/openIssueLink";
 import { randomUUID } from "~/lib/utils";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
+import { LandedClickGuard, useLandedClicks } from "../chat/LandedClickGuard";
 import { Button, InlineButton } from "../ui/button";
 import { Input } from "../ui/input";
 import { Spinner } from "../ui/spinner";
 import { Textarea } from "../ui/textarea";
 import { TaskStage, TaskWorker, useTaskWorkerNames } from "./InitiativeTaskInfo";
-import { NO_NEW_TASK, useInitiativeTaskDrafts } from "./initiativeTaskDrafts";
-import { NotLoaded } from "./PanelMessage";
+import { NO_NEW_TASK, newTaskText, useInitiativeTaskDrafts } from "./initiativeTaskDrafts";
+import { NotLoaded, UpdatesStopped } from "./PanelMessage";
 import { type InitiativeTaskDecision, showInitiativeTaskFailure } from "./useInitiativeTaskChanges";
 
 function TaskForm({
@@ -34,7 +36,7 @@ function TaskForm({
   isNew = false,
   title,
   description,
-  notLoaded,
+  descriptionLoad,
   canChange,
   saving,
   unchanged = false,
@@ -49,9 +51,10 @@ function TaskForm({
   readonly name: string;
   readonly isNew?: boolean;
   readonly title: string;
-  /** Null until loaded; `notLoaded` shows instead. */
+  /** Null until loaded. */
   readonly description: string | null;
-  readonly notLoaded?: ReactNode;
+  /** What there is to say about loading it, below its label or field. */
+  readonly descriptionLoad?: ReactNode;
   readonly canChange: boolean;
   readonly saving: boolean;
   readonly unchanged?: boolean;
@@ -118,10 +121,7 @@ function TaskForm({
       </div>
       <div className="flex flex-col gap-1 text-xs">
         {description === null ? (
-          <>
-            <T>Description</T>
-            {notLoaded}
-          </>
+          <T>Description</T>
         ) : (
           <label className="flex flex-col gap-1">
             <T>Description</T>
@@ -134,6 +134,7 @@ function TaskForm({
             />
           </label>
         )}
+        {descriptionLoad}
         {descriptionTooLong ? (
           <p className="text-sm text-destructive" role="alert">
             {gt`The description can be at most ${{ max: descriptionMax }} characters.`}
@@ -170,13 +171,13 @@ export function NewTaskPage({
 
   const save = async () => {
     const id = draft.id ?? InitiativeTaskId.make(randomUUID());
-    const text = { title: draft.title.trim(), description: draft.description };
+    const text = newTaskText(draft);
     const sent = [...draft.sent, text];
     change(() => ({ newTask: { ...draft, id, sent, saving: true } }));
-    const input = { initiativeId, id, ...text };
-    let result = await create({ environmentId, input });
-    if (result._tag !== "Failure" && needsCreateCorrection(sent, text)) {
-      result = await update({ environmentId, input });
+    let result = await create({ environmentId, input: { initiativeId, id, ...text } });
+    const correction = createCorrection(sent, text);
+    if (result._tag !== "Failure" && correction !== null) {
+      result = await update({ environmentId, input: { initiativeId, id, ...correction } });
     }
     if (result._tag === "Failure") {
       change(({ newTask }) => ({ newTask: { ...newTask, saving: false } }));
@@ -231,6 +232,7 @@ export function InitiativeTaskPage({
     serverEnvironment.initiativeTaskDetailsLive({ environmentId, input: { initiativeId, id } }),
   );
   const update = useAtomCommand(serverEnvironment.updateInitiativeTask, { reportFailure: false });
+  const clicks = useLandedClicks([`description:${details.error ?? ""}`]);
   const workerName = useTaskWorkerNames(environmentId, [row]);
   const openIssueLink = useOpenIssueLink(threadRef);
   const savedDescription = details.data?.description ?? null;
@@ -251,6 +253,18 @@ export function InitiativeTaskPage({
     if (titleFinished || descriptionFinished) {
       dropEdits({ title: titleFinished, description: descriptionFinished });
     }
+  });
+
+  const opened = useRef(false);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- once, as the page opens: text saved on an earlier visit would hide a change made since
+  useEffect(() => {
+    if (opened.current) return;
+    opened.current = true;
+    if (edit === undefined || saving) return;
+    changeEdit(id, ({ title, description }) => ({
+      title: unsavedTaskField(title),
+      description: unsavedTaskField(description),
+    }));
   });
 
   const save = async () => {
@@ -283,116 +297,120 @@ export function InitiativeTaskPage({
   const titleChanged = title.changed && !saving;
   const descriptionChanged = description?.changed === true && !saving;
   return (
-    <TaskForm
-      name={task.title}
-      title={title.text}
-      description={description?.text ?? null}
-      notLoaded={<NotLoaded query={details} />}
-      canChange={canChange}
-      saving={saving}
-      unchanged={!title.dirty && description?.dirty !== true}
-      onTitle={(text) =>
-        changeEdit(id, (current) => ({
-          ...current,
-          title: editTaskField(current.title, task.title, text),
-        }))
-      }
-      onDescription={(text) => {
-        if (savedDescription === null) return;
-        changeEdit(id, (current) => ({
-          ...current,
-          description: editTaskField(current.description, savedDescription, text),
-        }));
-      }}
-      onSave={() => void save()}
-      onBack={() => change(() => ({ page: { kind: "list", from: id } }))}
-      about={
-        <div className="flex flex-col gap-1">
-          <div className="flex items-center gap-2 text-xs">
-            <TaskStage stage={row.stage} />
-            {issue === null ? null : (
-              <InlineButton
-                tone="muted"
-                render={
-                  <a
-                    href={issue.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={(event) => openIssueLink(event, issue.url)}
-                  />
-                }
-              >
-                {issue.key}
-              </InlineButton>
-            )}
-          </div>
-          <TaskWorker threadRef={threadRef} row={row} name={workerName(row)} />
-        </div>
-      }
-      actions={
-        !finished ? (
-          <>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={isChanging}
-              onClick={() => onDecide({ resolution: "done" })}
-            >
-              <T>Mark done</T>
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={isChanging}
-              onClick={() => onDecide({ resolution: "canceled" })}
-            >
-              <T>Cancel task</T>
-            </Button>
-          </>
-        ) : task.resolution !== null ? (
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={isChanging}
-            onClick={() => onDecide({ resolution: null })}
-          >
-            <T>Reopen</T>
-          </Button>
-        ) : (
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={isChanging}
-            onClick={() => onDecide({ worker: null })}
-          >
-            <T>Unlink worker</T>
-          </Button>
-        )
-      }
-      // Below the buttons, so it never moves them under the pointer.
-      notice={
-        titleChanged || descriptionChanged ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <p className="text-sm text-warning-foreground" role="status">
-              {titleChanged && descriptionChanged ? (
-                <T>The title and description changed while you were editing them.</T>
-              ) : titleChanged ? (
-                <T>The title changed while you were editing it.</T>
-              ) : (
-                <T>The description changed while you were editing it.</T>
+    <LandedClickGuard guarded={clicks.moved}>
+      <TaskForm
+        name={task.title}
+        title={title.text}
+        description={description?.text ?? null}
+        descriptionLoad={
+          description === null ? <NotLoaded query={details} /> : <UpdatesStopped query={details} />
+        }
+        canChange={canChange}
+        saving={saving}
+        unchanged={!title.dirty && description?.dirty !== true}
+        onTitle={(text) =>
+          changeEdit(id, (current) => ({
+            ...current,
+            title: editTaskField(current.title, task.title, text),
+          }))
+        }
+        onDescription={(text) => {
+          if (savedDescription === null) return;
+          changeEdit(id, (current) => ({
+            ...current,
+            description: editTaskField(current.description, savedDescription, text),
+          }));
+        }}
+        onSave={() => void save()}
+        onBack={() => change(() => ({ page: { kind: "list", from: id } }))}
+        about={
+          <div className="flex flex-col gap-1">
+            <div className="flex items-center gap-2 text-xs">
+              <TaskStage stage={row.stage} />
+              {issue === null ? null : (
+                <InlineButton
+                  tone="muted"
+                  render={
+                    <a
+                      href={issue.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(event) => openIssueLink(event, issue.url)}
+                    />
+                  }
+                >
+                  {issue.key}
+                </InlineButton>
               )}
-            </p>
+            </div>
+            <TaskWorker threadRef={threadRef} row={row} name={workerName(row)} />
+          </div>
+        }
+        actions={
+          !finished ? (
+            <>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={isChanging}
+                onClick={() => onDecide({ resolution: "done" })}
+              >
+                <T>Mark done</T>
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={isChanging}
+                onClick={() => onDecide({ resolution: "canceled" })}
+              >
+                <T>Cancel task</T>
+              </Button>
+            </>
+          ) : task.resolution !== null ? (
             <Button
               size="sm"
               variant="outline"
-              title={gt`Drops your edits and shows the new text.`}
-              onClick={() => dropEdits({ title: titleChanged, description: descriptionChanged })}
+              disabled={isChanging}
+              onClick={() => onDecide({ resolution: null })}
             >
-              <T context="show the newer text of a file">Reload</T>
+              <T>Reopen</T>
             </Button>
-          </div>
-        ) : null
-      }
-    />
+          ) : (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={isChanging}
+              onClick={() => onDecide({ worker: null })}
+            >
+              <T>Unlink worker</T>
+            </Button>
+          )
+        }
+        // Below the buttons, so it never moves them under the pointer.
+        notice={
+          titleChanged || descriptionChanged ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-sm text-warning-foreground" role="status">
+                {titleChanged && descriptionChanged ? (
+                  <T>The title and description changed while you were editing them.</T>
+                ) : titleChanged ? (
+                  <T>The title changed while you were editing it.</T>
+                ) : (
+                  <T>The description changed while you were editing it.</T>
+                )}
+              </p>
+              <Button
+                size="sm"
+                variant="outline"
+                title={gt`Drops your edits and shows the new text.`}
+                onClick={() => dropEdits({ title: titleChanged, description: descriptionChanged })}
+              >
+                <T context="show the newer text of a file">Reload</T>
+              </Button>
+            </div>
+          ) : null
+        }
+      />
+    </LandedClickGuard>
   );
 }

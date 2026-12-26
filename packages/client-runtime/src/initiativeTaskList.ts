@@ -149,14 +149,29 @@ export function savedTaskField({ text, seen }: TaskFieldDraft, current: string):
   return { text, seen: [...seen, current, text] };
 }
 
+/** The draft if it has text that was never saved. */
+export const unsavedTaskField = (draft: TaskFieldDraft | undefined) =>
+  draft !== undefined && draft.text !== draft.seen.at(-1) ? draft : undefined;
+
 interface TaskText {
   readonly title: string;
   readonly description: string;
 }
 
 /**
- * Whether a create may have returned an earlier attempt's task, which keeps the text of that
- * attempt. `sent` has the text of every attempt made with the same id.
+ * What to correct after a create, which may have returned the task of an earlier attempt. `sent` has
+ * the text of every attempt made with the same id. A text they all sent is left out, because the
+ * saved one can only differ if someone else changed it.
  */
-export const needsCreateCorrection = (sent: ReadonlyArray<TaskText>, now: TaskText) =>
-  sent.some(({ title, description }) => title !== now.title || description !== now.description);
+export function createCorrection(
+  sent: ReadonlyArray<TaskText>,
+  now: TaskText,
+): Partial<TaskText> | null {
+  const title = sent.some((attempt) => attempt.title !== now.title);
+  const description = sent.some((attempt) => attempt.description !== now.description);
+  if (!title && !description) return null;
+  return {
+    ...(title ? { title: now.title } : {}),
+    ...(description ? { description: now.description } : {}),
+  };
+}

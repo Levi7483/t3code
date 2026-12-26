@@ -12,16 +12,49 @@ export function PanelMessage({ children }: { readonly children: ReactNode }) {
   );
 }
 
-/** In place of what is still loading, or why it could not be loaded. */
-export function NotLoaded({
+interface Query {
+  readonly error: string | null;
+  readonly isPending: boolean;
+  readonly refresh: () => void;
+}
+
+/** Says why something on screen is incomplete or no longer updated. */
+export function RetryLine({
+  isPending = false,
+  onRetry,
+  children,
+}: {
+  readonly isPending?: boolean;
+  readonly onRetry: () => void;
+  readonly children: ReactNode;
+}) {
+  return (
+    <div className="flex items-center gap-2">
+      <p className="min-w-0 flex-1 text-sm text-warning-foreground" role="status">
+        {children}
+      </p>
+      <Button size="xs" variant="outline" disabled={isPending} onClick={onRetry}>
+        <T>Retry</T>
+      </Button>
+    </div>
+  );
+}
+
+/** Next to what did load, once its updates have stopped with an error. */
+export function UpdatesStopped({
   query: { error, isPending, refresh },
 }: {
-  readonly query: {
-    readonly error: string | null;
-    readonly isPending: boolean;
-    readonly refresh: () => void;
-  };
+  readonly query: Query;
 }) {
+  return error === null ? null : (
+    <RetryLine isPending={isPending} onRetry={refresh}>
+      {error}
+    </RetryLine>
+  );
+}
+
+/** In place of what is still loading, or why it could not be loaded. */
+export function NotLoaded({ query: { error, isPending, refresh } }: { readonly query: Query }) {
   return (
     <PanelMessage>
       {error === null || isPending ? (

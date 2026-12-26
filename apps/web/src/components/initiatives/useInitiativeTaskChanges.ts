@@ -7,6 +7,7 @@ import {
   type InitiativeTaskMove,
   unlandedInitiativeTaskMoves,
 } from "@t3tools/client-runtime/initiative-task-list";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -16,7 +17,8 @@ import type {
   InitiativeTaskUpdateInput,
 } from "@t3tools/contracts/initiativeTask";
 import { getMessages, msg } from "gt-react";
-import { useRef, useState } from "react";
+import { useEffect } from "react";
+import { create } from "zustand";
 
 import { APP_VERSION } from "~/branding";
 import { serverEnvironment } from "~/state/server";
@@ -50,57 +52,90 @@ export async function showInitiativeTaskFailure(
 /** What can be decided about a task without opening it. */
 export type InitiativeTaskDecision = Pick<InitiativeTaskUpdateInput, "resolution" | "worker">;
 
+interface RunningChanges {
+  readonly moves: ReadonlyArray<InitiativeTaskMove>;
+  readonly changing: ReadonlyArray<InitiativeTaskId>;
+}
+
+const NO_CHANGES: RunningChanges = { moves: [], changing: [] };
+
+// Outside the panel, which unmounts whenever another tab or thread shows.
+const useRunningChanges = create<{
+  readonly byThread: Readonly<Record<string, RunningChanges | undefined>>;
+}>(() => ({ byThread: {} }));
+
+const runningChanges = (key: string) => useRunningChanges.getState().byThread[key] ?? NO_CHANGES;
+
+function setRunningChanges(key: string, next: Partial<RunningChanges>) {
+  const changes = { ...runningChanges(key), ...next };
+  const { [key]: _, ...others } = useRunningChanges.getState().byThread;
+  const isEmpty = changes.moves.length === 0 && changes.changing.length === 0;
+  useRunningChanges.setState({ byThread: isEmpty ? others : { ...others, [key]: changes } });
+}
+
+/** The end of each initiative's queue while something is in it. */
+const queues = new Map<string, Promise<void>>();
+
+function enqueue(key: string, run: () => Promise<void>) {
+  const end = (queues.get(key) ?? Promise.resolve()).then(run).finally(() => {
+    if (queues.get(key) === end) queues.delete(key);
+  });
+  queues.set(key, end);
+}
+
 /**
  * Moves and decides tasks, one request at a time in the order asked, also once the tab is closed.
  * A move shows at once; `changing` has the tasks whose decision is not in yet.
  */
 export function useInitiativeTaskChanges(
-  { environmentId, threadId }: ScopedThreadRef,
+  threadRef: ScopedThreadRef,
   saved: ReadonlyArray<InitiativeTask>,
 ) {
+  const { environmentId, threadId } = threadRef;
+  const key = threadKey(threadRef);
   const update = useAtomCommand(serverEnvironment.updateInitiativeTask, { reportFailure: false });
-  const [allMoves, setMoves] = useState<ReadonlyArray<InitiativeTaskMove>>([]);
-  const [changing, setChanging] = useState<ReadonlyArray<InitiativeTaskId>>([]);
-  const last = useRef(Promise.resolve());
-  const failedMoves = useRef(0);
-
-  const moves = unlandedInitiativeTaskMoves(saved, allMoves);
-  if (moves.length !== allMoves.length) setMoves(moves);
+  const running = useRunningChanges(({ byThread }) => byThread[key] ?? NO_CHANGES);
+  const moves = unlandedInitiativeTaskMoves(saved, running.moves);
+  const anyLanded = moves.length !== running.moves.length;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- forgets the moves that the server's list now shows
+  useEffect(() => {
+    if (!anyLanded) return;
+    setRunningChanges(key, {
+      moves: unlandedInitiativeTaskMoves(saved, runningChanges(key).moves),
+    });
+  });
 
   const send = (input: Omit<InitiativeTaskUpdateInput, "initiativeId">) =>
     update({ environmentId, input: { initiativeId: threadId, ...input } });
-  const enqueue = (run: () => Promise<void>) => {
-    last.current = last.current.then(run);
-  };
 
   return {
     tasks: applyInitiativeTaskMoves(saved, moves),
-    changing,
+    changing: running.changing,
     move: (id: InitiativeTaskId, after: InitiativeTaskId | null) => {
       const move: InitiativeTaskMove = { id, after, savedAt: null };
-      const failedBefore = failedMoves.current;
-      setMoves((current) => [...current, move]);
-      enqueue(async () => {
-        // It was made on an order that never came true.
-        if (failedMoves.current !== failedBefore) return;
+      setRunningChanges(key, { moves: [...runningChanges(key).moves, move] });
+      enqueue(key, async () => {
+        // Dropped with a failed one before it: it was made on an order that never came true.
+        if (!runningChanges(key).moves.includes(move)) return;
         const result = await send({ id, after });
+        const current = runningChanges(key).moves;
         if (result._tag === "Failure") {
-          failedMoves.current += 1;
-          setMoves((current) => current.filter(({ savedAt }) => savedAt !== null));
+          setRunningChanges(key, { moves: current.filter(({ savedAt }) => savedAt !== null) });
           void showInitiativeTaskFailure("move", "change-task", threadId, result);
           return;
         }
         const savedAt = result.value.updatedAt;
-        setMoves((current) =>
-          current.map((entry) => (entry === move ? { ...entry, savedAt } : entry)),
-        );
+        setRunningChanges(key, {
+          moves: current.map((entry) => (entry === move ? { ...entry, savedAt } : entry)),
+        });
       });
     },
     decide: (id: InitiativeTaskId, decision: InitiativeTaskDecision) => {
-      setChanging((current) => [...current, id]);
-      enqueue(async () => {
+      setRunningChanges(key, { changing: [...runningChanges(key).changing, id] });
+      enqueue(key, async () => {
         const result = await send({ id, ...decision });
-        setChanging((current) => current.toSpliced(current.indexOf(id), 1));
+        const current = runningChanges(key).changing;
+        setRunningChanges(key, { changing: current.toSpliced(current.indexOf(id), 1) });
         if (result._tag === "Failure") {
           void showInitiativeTaskFailure("update", "change-task", threadId, result);
         }

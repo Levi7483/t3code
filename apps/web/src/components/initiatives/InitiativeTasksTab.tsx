@@ -1,26 +1,30 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  createCorrection,
   initiativeTaskDrop,
   type InitiativeTaskRow,
 } from "@t3tools/client-runtime/initiative-task-list";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
+import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { Initiative } from "@t3tools/contracts/initiative";
 import type { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import { T } from "gt-react";
 import { PlusIcon } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { initiativeTaskRowsAtom } from "~/state/initiativeTasks";
-import { useEnvironmentQuery } from "~/state/query";
+import { type EnvironmentQueryView, useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
+import { threadFamilies } from "~/state/threads";
 import { LandedClickGuard, useLandedClicks } from "../chat/LandedClickGuard";
 import { Button } from "../ui/button";
 import { InitiativeTaskPage, NewTaskPage } from "./InitiativeTaskPage";
 import { InitiativeTaskList, type TaskActions, TASKS_PAGE_COUNT } from "./InitiativeTaskList";
 import { useInitiativeNotice } from "./initiativeNotices";
-import { useInitiativeTaskDrafts } from "./initiativeTaskDrafts";
-import { NotLoaded, PanelMessage } from "./PanelMessage";
+import { NO_NEW_TASK, newTaskText, useInitiativeTaskDrafts } from "./initiativeTaskDrafts";
+import { NotLoaded, PanelMessage, RetryLine, UpdatesStopped } from "./PanelMessage";
 import { type InitiativeTaskDecision, useInitiativeTaskChanges } from "./useInitiativeTaskChanges";
 import { useMovesBy } from "./useMovesBy";
 
@@ -32,19 +36,15 @@ interface TasksTabProps {
 
 export function InitiativeTasksTab(props: TasksTabProps) {
   const rows = useAtomValue(initiativeTaskRowsAtom(threadKey(props.threadRef)));
-  return rows === null ? (
-    <TasksNotLoaded threadRef={props.threadRef} />
-  ) : (
-    <LoadedTasks {...props} rows={rows} />
-  );
-}
-
-function TasksNotLoaded({ threadRef }: Pick<TasksTabProps, "threadRef">) {
-  const { environmentId, threadId } = threadRef;
+  const { environmentId, threadId } = props.threadRef;
   const query = useEnvironmentQuery(
     serverEnvironment.initiativeTasksLive({ environmentId, input: { initiativeId: threadId } }),
   );
-  return <NotLoaded query={query} />;
+  return rows === null ? (
+    <NotLoaded query={query} />
+  ) : (
+    <LoadedTasks {...props} rows={rows} query={query} />
+  );
 }
 
 /** Everything about a row that decides where it and its controls are. */
@@ -63,13 +63,18 @@ function LoadedTasks({
   initiative,
   onAnswer,
   rows,
-}: TasksTabProps & { readonly rows: ReadonlyArray<InitiativeTaskRow> }) {
+  query,
+}: TasksTabProps & {
+  readonly rows: ReadonlyArray<InitiativeTaskRow>;
+  readonly query: EnvironmentQueryView<unknown>;
+}) {
+  const { environmentId, threadId } = threadRef;
   const canOperate = useAtomValue(
-    serverEnvironment.updateInitiativeTask.permissionAtom(threadRef.environmentId),
+    serverEnvironment.updateInitiativeTask.permissionAtom(environmentId),
   );
   const archived = initiative.status === "archived";
   const canChange = canOperate && !archived;
-  const { page, change } = useInitiativeTaskDrafts(threadRef);
+  const { page, newTask, change } = useInitiativeTaskDrafts(threadRef);
   const changes = useInitiativeTaskChanges(
     threadRef,
     rows.map(({ task }) => task),
@@ -93,11 +98,33 @@ function LoadedTasks({
     [...shownOpen, ...shownFinished].find(({ task }) => task.id === from)?.task.id ?? null;
   const shown =
     pageRow !== undefined ? [pageRow] : page.kind === "new" ? [] : [...shownOpen, ...shownFinished];
+  const familyRead = threadFamilyRead(
+    useAtomValue(threadFamilies.familyAtom(environmentId, threadId)),
+  );
+  const workersMissing = familyRead === "failed" && shown.some(({ stage }) => stage === "unknown");
+
+  // Its reply was lost, but it was saved just as it is in the form.
+  const createdId =
+    newTask.id !== null &&
+    !newTask.saving &&
+    byId.has(newTask.id) &&
+    createCorrection(newTask.sent, newTaskText(newTask)) === null
+      ? newTask.id
+      : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the server's list decides when the draft is done, or its next text would replace the saved task's
+  useEffect(() => {
+    if (createdId === null) return;
+    change((current) => ({
+      newTask: NO_NEW_TASK,
+      page: current.page.kind === "new" ? { kind: "list", from: createdId } : current.page,
+    }));
+  });
 
   const viewRef = useRef<HTMLDivElement>(null);
   const noticeMoves = useMovesBy(useInitiativeNotice(threadRef), viewRef);
   const clicks = useLandedClicks([
     `moved by the notice:${noticeMoves}`,
+    `problems:${workersMissing}:${query.error ?? ""}`,
     `page:${page.kind}:${pageRow?.task.id ?? ""}`,
     `rows:${archived}:${finished.length > 0}:${open.length > shownOpen.length}:${shown.map(layoutOf).join()}`,
   ]);
@@ -126,6 +153,14 @@ function LoadedTasks({
           <p className="text-xs text-muted-foreground">
             <T>This initiative is archived. Unarchive it to continue.</T>
           </p>
+        ) : null}
+        <UpdatesStopped query={query} />
+        {workersMissing ? (
+          <RetryLine
+            onRetry={() => threadFamilies.refresh(appAtomRegistry, environmentId, threadId)}
+          >
+            <T>Could not load the workers.</T>
+          </RetryLine>
         ) : null}
         {page.kind === "new" ? (
           <NewTaskPage threadRef={threadRef} canChange={canChange} />
