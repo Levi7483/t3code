@@ -5520,7 +5520,7 @@ it.effect.each([
               modelSelection: modelOf(picks),
             });
           }
-          yield* TestClock.adjust("1 day");
+          yield* TestClock.adjust("1 hour");
           yield* sweep;
           if (resumes) yield* t3.turnOf(worker.turn.threadId, 2);
           yield* t3.effects.drain();
