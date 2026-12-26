@@ -250,7 +250,8 @@ it.effect("approving takes only the tasks that are still what the user saw", () 
       yield* website.propose(
         ["Same", "Edited", "Busy", "Finished", "Misplaced"].map((id) => proposal(id)),
       );
-      for (const id of ["By hand", "Gone", "Untouched"]) yield* website.create(id);
+      const byHand = ["By hand", "Gone", "Untouched", "Reopened", "Taken off"];
+      for (const id of byHand) yield* website.create(id);
       const seen = yield* plans(website);
       expect(yield* website.opened("Same")).toEqual({
         id: "Same",
@@ -260,6 +261,11 @@ it.effect("approving takes only the tasks that are still what the user saw", () 
       yield* website.update("Edited", { description: "Drop the table" });
       yield* website.update("Busy", { worker: worker.id });
       yield* website.update("Finished", { resolution: "canceled" });
+      // Decided on in the meantime, though nobody proposed or approved them.
+      yield* website.update("Reopened", { resolution: "done" });
+      yield* website.update("Reopened", { resolution: null });
+      yield* website.update("Taken off", { worker: worker.id });
+      yield* website.update("Taken off", { worker: null });
       yield* kit.sql`DELETE FROM initiative_tasks WHERE task_id = 'Gone'`;
 
       const send = (id: string, after?: string | null) => ({
@@ -275,6 +281,8 @@ it.effect("approving takes only the tasks that are still what the user saw", () 
         send("Misplaced", "Gone"),
         send("Same"),
         send("By hand", "Same"),
+        send("Reopened"),
+        send("Taken off"),
       ]);
       const changed = "This task changed since you last saw it. Check it and approve it again.";
       expect(results.map(({ id, refused }) => [id, refused?.reason, refused?.message])).toEqual([
@@ -285,6 +293,8 @@ it.effect("approving takes only the tasks that are still what the user saw", () 
         ["Misplaced", "not-found", "The task to place this one after no longer exists."],
         ["Same", undefined, undefined],
         ["By hand", undefined, undefined],
+        ["Reopened", "changed", changed],
+        ["Taken off", "changed", changed],
       ]);
       // In the order of the list.
       expect(
@@ -297,6 +307,8 @@ it.effect("approving takes only the tasks that are still what the user saw", () 
         ["Finished", "none", false],
         ["Misplaced", "proposed", false],
         ["Untouched", "none", false],
+        ["Reopened", "none", false],
+        ["Taken off", "none", false],
       ]);
 
       // An approved task keeps the model it was approved with; another follows the coordinator's.
@@ -307,7 +319,9 @@ it.effect("approving takes only the tasks that are still what the user saw", () 
         approval: "approved",
         modelSelection: COORDINATORS,
       });
-      expect(after.Untouched!.modelSelection).toEqual(next);
+      for (const id of ["Untouched", "Reopened", "Taken off"]) {
+        expect(after[id]!.modelSelection, id).toEqual(next);
+      }
       const stale = yield* website.approve([send("Untouched")]);
       expect(stale.results[0]!.refused?.reason).toBe("changed");
 
@@ -362,7 +376,8 @@ it.effect("an approval can be withdrawn until the task's start has begun", () =>
       const refused = { reason: "has-worker", message: isStarting };
       expect(results.map((result) => result.refused)).toEqual([refused, refused]);
 
-      yield* website.update("Busy", { worker: null });
+      // Linking the worker ended the start: it isn't shown again once that worker is gone.
+      yield* kit.saveThread("thread.deleted", { ...worker, deletedAt: worker.createdAt });
       expect(
         Object.entries(yield* plans(website)).map(([id, plan]) => [
           id,
@@ -481,9 +496,15 @@ it.effect("proposals are sent back together or not at all, with the user's note"
       });
       expect(yield* kit.saved).toEqual(before);
 
+      const seen = yield* plans(website);
       const longest = "n".repeat(2_000);
       yield* website.sendBack(["A", "Edited"], longest);
       yield* website.sendBack(["B"]);
+      // Another window still shows them as they were proposed.
+      const { results } = yield* website.approve(
+        ["A", "B"].map((id) => ({ id: taskId(id), fingerprint: seen[id]!.fingerprint! })),
+      );
+      expect(results.map(({ refused }) => refused?.reason)).toEqual(["changed", "changed"]);
       expect(yield* approvals(website)).toEqual({
         A: "none",
         B: "none",
@@ -540,10 +561,13 @@ it.effect("each kind of change either ends an approval or leaves it", () =>
         website.update(id, { title: `Issue ${number}` }, "user");
       const linearRestores = (id: string, number: number) =>
         inLinear({ title: `Issue ${number}` })(id, number);
-      const issueAgain = (externalId?: string) => (id: string, number: number) =>
-        website.update(id, {
-          issue: { ...issue(`ENG-${number}`), ...(externalId === undefined ? {} : { externalId }) },
-        });
+      const issueAgain =
+        (change: { key?: string; address?: string; externalId?: string } = {}) =>
+        (id: string, number: number) => {
+          const { key = "ENG", address = "", ...rest } = change;
+          const url = `${issueUrl(`ENG-${number}`)}${address}`;
+          return website.update(id, { issue: { ...issue(`${key}-${number}`), url, ...rest } });
+        };
 
       // The approval, whether it is queued, whether another fingerprint is shown, or none, and why
       // the request that first approved it is refused when it arrives again.
@@ -574,8 +598,27 @@ it.effect("each kind of change either ends an approval or leaves it", () =>
         ["agent: model options", [propose({ modelSelection: highEffort })], ended],
         ["agent: model account", [propose({ modelSelection: otherAccount })], ended],
         ["agent: issue", [agent({ issue: issue("WEB-1") })], ended],
-        ["agent: only the issue's permanent id", [issueAgain("another-id")], ended],
+        ["agent: only the issue's permanent id", [issueAgain({ externalId: "another-id" })], ended],
         ["agent: the same issue", [issueAgain()], kept],
+        ["agent: the same issue, titled", [issueAgain({ address: "/its-title" })], kept],
+        ["agent: the same issue, queried", [issueAgain({ address: "?view=board" })], kept],
+        ["agent: the same issue, lower case", [issueAgain({ key: "eng" })], kept],
+        ["user: issue", [user({ issue: issue("WEB-2") })], keptAsEdited],
+        [
+          "closed in Linear, user: other issue",
+          [inLinear({ state: done }), user({ issue: issue("WEB-3") })],
+          ended,
+        ],
+        [
+          "closed in Linear, user: no issue",
+          [inLinear({ state: canceled }), user({ issue: null })],
+          ended,
+        ],
+        [
+          "moved in Linear, user: no issue",
+          [inLinear({ project: { id: BILLING } }), user({ issue: null })],
+          ended,
+        ],
         ["agent: title and back", [agent({ title: "Changed" }), agentRestores], ended],
         [
           "agent: waits for and back",
