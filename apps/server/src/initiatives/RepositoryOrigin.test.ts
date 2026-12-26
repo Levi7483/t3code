@@ -6,6 +6,9 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
+import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { gitConfig, makeFolder } from "../../testkit/InitiativeLinearHarness.ts";
@@ -20,6 +23,45 @@ const keyOf = (folder: string) =>
     Effect.flatMap((origins) => origins.keyOf(folder)),
     Effect.catchTags({ RepositoryOriginUnknownError: () => Effect.succeed("unknown") }),
   );
+
+/** The `HostName` of each `Host` in the SSH config the test runs with. */
+const sshHostNames = new Map([
+  ["github.com-work", "github.com"],
+  ["github.com-mirror", "git.example.com"],
+]);
+
+/** Answers `ssh -G` from `sshHostNames`, never from this computer's SSH config. */
+const layerSshConfig = Layer.effect(
+  ChildProcessSpawner.ChildProcessSpawner,
+  Effect.gen(function* () {
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    return ChildProcessSpawner.make((command) => {
+      if (!ChildProcess.isStandardCommand(command) || command.command !== "ssh") {
+        return spawner.spawn(command);
+      }
+      const host = String(command.args.at(-1)).replace(/^.*@/, "");
+      const exitCode = Effect.succeed(ChildProcessSpawner.ExitCode(0));
+      return Effect.succeed(
+        ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(1),
+          exitCode,
+          exitStatus: Effect.map(exitCode, (code) => ({ _tag: "Exited", code })),
+          isRunning: Effect.succeed(false),
+          kill: () => Effect.void,
+          unref: Effect.succeed(Effect.void),
+          stdin: Sink.drain,
+          stdout: Stream.encodeText(
+            Stream.make(`user git\nhostname ${sshHostNames.get(host) ?? host}\nport 22\n`),
+          ),
+          stderr: Stream.empty,
+          all: Stream.empty,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+        }),
+      );
+    });
+  }),
+);
 
 it.effect("two folders have one key exactly when they have the same origin", () =>
   Effect.gen(function* () {
@@ -73,10 +115,14 @@ it.effect("two folders have one key exactly when they have the same origin", () 
         yield* cloneOf("without .git", "https://github.com/acme/web"),
         yield* cloneOf("ssh", "ssh://git@github.com/acme/web.git"),
         yield* cloneOf("scp", "git@github.com:acme/web.git"),
+        yield* cloneOf("ssh alias", "git@github.com-work:acme/web.git"),
         yield* cloneOf("credentials", "https://me:origin-secret@GitHub.com/acme/web.git"),
         yield* insideOf(https),
         yield* worktreeOf("https"),
         at("worktrees", "deeper", "https", "src"),
+      ],
+      "behind an alias of another host": [
+        yield* cloneOf("other ssh alias", "git@github.com-mirror:acme/web.git"),
       ],
       "another on it": [yield* cloneOf("docs", "https://github.com/acme/docs.git")],
       "a fork": [
@@ -128,7 +174,12 @@ it.effect("two folders have one key exactly when they have the same origin", () 
     expect(yield* keyOf(https)).toBe(yield* keyOf(at("docs")));
     yield* fs.writeFileString(path.join(https, ".git", "config"), gitConfig.noRemote);
     expect(yield* keyOf(https)).toBeNull();
-  }).pipe(Effect.scoped, Effect.provide(Layer.provideMerge(layerOrigin, NodeServices.layer))),
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      layerOrigin.pipe(Layer.provideMerge(layerSshConfig), Layer.provideMerge(NodeServices.layer)),
+    ),
+  ),
 );
 
 it.effect("without a working Git, no folder is said to have no origin", () =>

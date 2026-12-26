@@ -12,6 +12,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import * as ProcessRunner from "../processRunner.ts";
+import { sshResolvedRemoteUrl } from "../project/RepositoryIdentityResolver.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import { explicitBareRepositoryEnv, unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
 
@@ -89,7 +90,12 @@ const make = Effect.gen(function* () {
     }
     const url = /^origin\t(.+) \(fetch\)/m.exec(remotes.stdout)?.[1];
     if (url === undefined) return null;
-    if (!isLocal(url)) return sourceControlDefinitions.repositoryKeyFromRemote(url);
+    if (!isLocal(url)) {
+      const resolvedUrl = yield* sshResolvedRemoteUrl(url).pipe(
+        Effect.provideService(ProcessRunner.ProcessRunner, processRunner),
+      );
+      return sourceControlDefinitions.repositoryKeyFromRemote(resolvedUrl);
+    }
 
     let target = isFileUrl(url)
       ? yield* path.fromFileUrl(new URL(url.replace(/[?#]/g, encodeURIComponent)))
