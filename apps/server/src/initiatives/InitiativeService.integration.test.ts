@@ -2067,6 +2067,84 @@ it.effect.each([
     ),
 );
 
+it.effect("a stop around T3 Code's own compaction is about the turn before it", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        const tasks = yield* InitiativeTaskService.InitiativeTaskService;
+        yield* t3.addProject(install.checkout);
+        const { id } = yield* t3.create("Todo cleanup");
+        yield* t3.send(id, "Go");
+        const coordinator = yield* t3.turnOf(id, 1);
+        /** Finishes with `left` still going, then comes back to a message that compacts first. */
+        const startWorker = Effect.fn("startWorker")(function* <A, E>(
+          name: string,
+          left: (started: StartedTurn) => Effect.Effect<A, E>,
+        ) {
+          const started = yield* t3.delegate(coordinator, name);
+          const { threadId } = started.turn;
+          yield* tasks.create({
+            initiativeId: id,
+            id: InitiativeTaskId.make(name),
+            title: name,
+            worker: threadId,
+          });
+          yield* left(started);
+          yield* t3.finish(started);
+          yield* t3.effects.drain();
+          yield* t3.orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`compact:${threadId}`),
+            threadId,
+            messageId: MessageId.make(`compact:${threadId}`),
+            text: "/compact",
+            idleCompaction: "onReturn",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* t3.effects.drain();
+          const compacting = yield* t3.turnOf(threadId, 2);
+          return { ...started, compacting };
+        });
+        const delegate = (started: StartedTurn) => t3.delegate(started, "Cover DST");
+        const during = yield* startWorker("delegating, stopped during it", delegate);
+        const after = yield* startWorker("delegating, stopped after it", delegate);
+        const serving = yield* startWorker("serving, stopped during it", (started) =>
+          leaveCommandRunning(started, "npm run dev"),
+        );
+        yield* t3.queue(during.compacting, "Also update the docs");
+        yield* t3.queueAndCancel(after.compacting);
+        yield* t3.finish(after.compacting);
+        yield* t3.finish(coordinator);
+        yield* t3.effects.drain();
+
+        const workers = [during, after, serving];
+        const seen = Effect.all([
+          Effect.map(tasks.list(id), (list) => list.tasks.map((task) => task.worker?.unfinished)),
+          Effect.forEach(workers, ({ turn }) =>
+            Effect.map(t3.stopsAfter(turn), (stops) => stops.at(-1)),
+          ),
+        ]);
+        const cutShort = [
+          [true, true, false],
+          ["waiting", "waiting", "leftover"],
+        ];
+        yield* t3.initiatives.changeStatus({ id, action: "pause" });
+        yield* t3.effects.drain();
+        expect(yield* seen).toEqual(cutShort);
+        yield* t3.initiatives.changeStatus({ id, action: "resume" });
+        yield* t3.initiatives.changeStatus({ id, action: "pause" });
+        yield* t3.effects.drain();
+        expect(yield* seen).toEqual(cutShort);
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
 it.effect("a finished worker stays in review when what was queued after it is cancelled", () =>
   scenario(
     Effect.gen(function* () {

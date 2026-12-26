@@ -2836,6 +2836,11 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   /** Set only while some run blocks a user-started move, a queued one held after Stop included. */
   handoffBlocked: Schema.optional(Schema.Literal(true)),
   status: OrchestrationV2ShellThreadStatus,
+  /**
+   * Set only when `status` is a cancelled run's and the last turn before it failed: a message
+   * removed after a failure becomes the latest run. Absent from older servers.
+   */
+  lastTurnFailed: Schema.optional(Schema.Literal(true)),
   lastError: Schema.optional(Schema.NullOr(Schema.String)),
   lastErrorClass: Schema.optional(Schema.NullOr(OrchestrationV2ProviderFailureClass)),
   lastErrorCode: Schema.optional(Schema.NullOr(Schema.String)),
@@ -2931,6 +2936,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   blockedOnThreadWait: OrchestrationV2ThreadShell.fields.blockedOnThreadWait,
   handoffBlocked: OrchestrationV2ThreadShell.fields.handoffBlocked,
   status: Schema.optionalKey(OrchestrationV2ThreadShell.fields.status),
+  lastTurnFailed: OrchestrationV2ThreadShell.fields.lastTurnFailed,
   lastError: OrchestrationV2ThreadShell.fields.lastError,
   lastErrorClass: OrchestrationV2ThreadShell.fields.lastErrorClass,
   lastErrorCode: OrchestrationV2ThreadShell.fields.lastErrorCode,

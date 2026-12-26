@@ -216,7 +216,7 @@ const isUnfinished = ({ lastTurnStatus, stopEnded }: LastTurn) => {
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const { isSilentShellRun } = shellRunSql(sql);
+  const { lastTurnRunId } = shellRunSql(sql);
   const eventSink = yield* EventSink.EventSinkV2;
   // Subscribers re-read, so a slow one needs only the newest signal.
   const changes = yield* PubSub.sliding<void>(1);
@@ -274,17 +274,7 @@ const make = Effect.gen(function* () {
             AND json_extract(stop_request.payload_json, '$.afterTurn.runId') = last_turn.run_id
         ) AS "stopEnded"
       FROM orchestration_v2_projection_threads t
-      LEFT JOIN orchestration_v2_projection_runs last_turn ON last_turn.run_id = (
-        SELECT run.run_id FROM orchestration_v2_projection_runs run
-        WHERE run.thread_id = t.thread_id
-          AND run.status <> 'queued'
-          AND NOT (run.status = 'cancelled' AND json_extract(run.payload_json, '$.startedAt') IS NULL)
-          AND NOT ${isSilentShellRun("run")}
-        -- latestExecutedRun: the run that ended last (runRanAfter).
-        ORDER BY run.completed_at IS NULL DESC, run.completed_at DESC, run.ordinal DESC,
-          run.run_id DESC
-        LIMIT 1
-      )
+      LEFT JOIN orchestration_v2_projection_runs last_turn ON last_turn.run_id = ${lastTurnRunId(sql.literal("t.thread_id"))}
       WHERE t.thread_id IN ${sql.in(ids)}
     `;
     return yield* Effect.forEach(rows, ({ payload, ...row }) =>

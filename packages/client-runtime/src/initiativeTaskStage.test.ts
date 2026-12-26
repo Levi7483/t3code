@@ -74,6 +74,7 @@ const running = { status: "running" } as const;
 const failed = { status: "failed" } as const;
 const stopped = { status: "interrupted" } as const;
 const cancelled = { status: "cancelled" } as const;
+const hiddenFailure = { ...cancelled, lastTurnFailed: true } as const;
 const rolledBack = { status: "rolled_back" } as const;
 /** Stop was asked for after its run had completed. */
 const stoppedLater = { latestRunStopRequested: true } as const;
@@ -92,6 +93,12 @@ it.each<[string, Task, OrchestrationV2ThreadShell | null, ReturnType<typeof init
   ["approval", task(), shell(asks("command"), "open"), "needs-you"],
   ["question", task(), shell(asks("user_input")), "needs-you"],
   ["failed, marked resolved", task(), shell({ ...failed, ...settled }, "merged"), "needs-you"],
+  [
+    "failed, then a follow-up cancelled",
+    task(unfinished),
+    shell(hiddenFailure, "open"),
+    "needs-you",
+  ],
   ["usage limit", task(), shell(outOfUsage), "needs-you"],
   ["running, one open", task(), shell(running, "open"), "working"],
   ["running, all merged", task(), shell(running, "merged"), "working"],

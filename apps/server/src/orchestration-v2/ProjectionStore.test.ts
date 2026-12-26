@@ -28,6 +28,7 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   type OrchestrationV2DelegatedFrom,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
   type OrchestrationV2ThreadHistoryPage,
   type OrchestrationV2ThreadShellSnapshot,
@@ -8682,6 +8683,75 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         })).subagents,
         [],
       );
+    }),
+  );
+
+  it.effect("says when a message removed before it started follows a failed turn", () =>
+    Effect.gen(function* () {
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const after = (minutes: number) => DateTime.add(now, { minutes });
+      const threadId = ThreadId.make("thread:last-turn-failed");
+      const compactId = MessageId.make("message:last-turn-failed:compact");
+      const runOf = (
+        ordinal: number,
+        status: OrchestrationV2Run["status"],
+        changes: Partial<OrchestrationV2Run> = {},
+      ) =>
+        makeRun(threadId, RunId.make(`run:last-turn-failed:${ordinal}`), now, {
+          ordinal,
+          status,
+          userMessageId: MessageId.make(`message:last-turn-failed:${ordinal}`),
+          startedAt: now,
+          completedAt: after(ordinal),
+          ...changes,
+        });
+      const project = ProjectId.make("project:last-turn-failed");
+      yield* projectionStore.apply(
+        threadCreatedEvent(
+          "event:last-turn-failed:thread",
+          makeThread(threadId, now, { projectId: project, title: "Last turn failed" }),
+        ),
+      );
+      yield* projectionStore.apply(
+        messageUpdatedEvent(
+          "event:last-turn-failed:compact",
+          makeMessage(threadId, compactId, now, {
+            createdBy: "user",
+            creationSource: "web",
+            idleCompaction: "onReturn",
+            runId: RunId.make("run:last-turn-failed:2"),
+            role: "user",
+            text: "/compact",
+          }),
+        ),
+      );
+      const removed = runOf(3, "cancelled", { startedAt: null });
+      const steps: ReadonlyArray<[OrchestrationV2Run, OrchestrationV2Run["status"], true?]> = [
+        [runOf(1, "failed"), "failed"],
+        [removed, "cancelled", true],
+        [runOf(2, "completed", { userMessageId: compactId }), "cancelled", true],
+        [runOf(4, "queued", { startedAt: null, completedAt: null }), "queued"],
+        [runOf(4, "cancelled", { startedAt: null }), "cancelled", true],
+        [runOf(4, "completed"), "completed"],
+        [runOf(5, "cancelled", { startedAt: null }), "cancelled"],
+        [runOf(4, "rolled_back"), "cancelled"],
+      ];
+      for (const [index, [run, status, lastTurnFailed]] of steps.entries()) {
+        yield* projectionStore.apply(
+          runEvent(`event:last-turn-failed:${index}`, "run.updated", run),
+        );
+        const memory = yield* projectionStore.getThreadProjection(threadId);
+        for (const shell of [
+          (yield* projectionStore.getShellSnapshot()).threads.find((row) => row.id === threadId)!,
+          ProjectionStore.threadShellFromProjection(memory),
+        ]) {
+          assert.deepEqual(
+            [index, shell.status, shell.lastTurnFailed],
+            [index, status, lastTurnFailed],
+          );
+        }
+      }
     }),
   );
 

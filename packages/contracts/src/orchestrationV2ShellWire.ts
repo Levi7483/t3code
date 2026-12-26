@@ -88,6 +88,7 @@ export const THREAD_SHELL_WIRE_POLICY = {
   blockedOnThreadWait: { default: false },
   handoffBlocked: "keep",
   status: { default: "idle" },
+  lastTurnFailed: "keep",
   lastError: "null",
   lastErrorClass: "null",
   lastErrorCode: "null",
