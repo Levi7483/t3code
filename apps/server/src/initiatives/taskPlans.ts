@@ -86,6 +86,7 @@ export const taskOutcome = ({
 
 /** Names exactly what an approval covers. */
 export const fingerprintOf = ({
+  createdAt,
   title,
   description,
   issue,
@@ -93,6 +94,8 @@ export const fingerprintOf = ({
   modelSelection: { instanceId, model, options = [] },
   decision,
 }: {
+  /** Tells the task from one that had its id before and was removed. */
+  readonly createdAt: string;
   readonly title: string;
   readonly description: string;
   /** What tells the issue from others, without what a refresh may add to it. */
@@ -104,6 +107,7 @@ export const fingerprintOf = ({
   NodeCrypto.createHash("sha256")
     .update(
       JSON.stringify([
+        createdAt,
         title,
         description,
         issue,

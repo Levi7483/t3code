@@ -130,6 +130,13 @@ export class InitiativeTaskService extends Context.Service<
     readonly transact: <A, E>(
       change: Effect.Effect<A, E>,
     ) => Effect.Effect<A, E | SqlError.SqlError>;
+    /**
+     * Ends the approvals that only the link to Linear keeps from starting work. Call it in the
+     * transaction that unlinks, while the issues are still linked.
+     */
+    readonly endApprovalsHeldByLinear: (
+      initiativeId: ThreadId,
+    ) => Effect.Effect<void, InitiativeTaskError>;
     /** Emits after each saved change from now on. */
     readonly changes: Effect.Effect<Stream.Stream<void>, never, Scope.Scope>;
   }
@@ -249,14 +256,16 @@ const issueAddress = ({ tracker, url }: InitiativeTaskIssue) => {
 
 const fingerprintOfTask = (
   {
+    createdAt,
     title,
     description,
     issue,
-  }: Pick<InitiativeTask, "title" | "issue"> & { readonly description: string },
+  }: Pick<InitiativeTask, "createdAt" | "title" | "issue"> & { readonly description: string },
   row: Pick<TaskPlanRow, "waitsFor" | "decision"> | undefined,
   modelSelection: ModelSelection,
 ) =>
   fingerprintOf({
+    createdAt,
     title,
     description,
     issue: issue === null ? null : [issue.tracker, issue.key.toLowerCase(), issueAddress(issue)],
@@ -271,6 +280,12 @@ export const isSameIssue = (left: InitiativeTaskIssue, right: InitiativeTaskIssu
     (left.key.toLowerCase() === right.key.toLowerCase() &&
       issueAddress(left) === issueAddress(right)));
 
+/** Whether a task now names another issue, also when only the permanent id says so. */
+const changesIssue = (from: InitiativeTaskIssue | null, to: InitiativeTaskIssue | null) =>
+  from === null || to === null
+    ? from !== to
+    : from.externalId !== to.externalId || !isSameIssue(from, to);
+
 export const linearMark = (issue: {
   readonly presence: LinearPresence;
   readonly trashed: boolean;
@@ -280,6 +295,10 @@ export const linearMark = (issue: {
   if (issue.trashed) return "deleted";
   return issue.archivedAt === null ? null : "archived";
 };
+
+/** Whether a linked issue keeps its task from starting: it is closed, or no longer to be found. */
+const holdsBack = (linear: InitiativeTask["linear"]) =>
+  linear !== undefined && (linear.outcome !== null || linear.mark !== null);
 
 const workerPullRequests = (
   thread: typeof WorkerThread.Type,
@@ -364,11 +383,38 @@ const make = Effect.gen(function* () {
     `;
   });
 
+  /** Ends the approval and the proposal, and makes fingerprints from before this useless. */
+  const useUpApproval = Effect.fnUntraced(function* (initiativeId: ThreadId, id: InitiativeTaskId) {
+    const now = DateTime.formatIso(yield* DateTime.now);
+    // `start_attempt` stays, so a later start is never taken for an earlier one.
+    yield* sql`
+      INSERT INTO initiative_task_plans ${sql.insert({
+        coordinator_thread_id: initiativeId,
+        task_id: id,
+        decision: 1,
+        created_at: now,
+        updated_at: now,
+      })}
+      ON CONFLICT (coordinator_thread_id, task_id) DO UPDATE SET ${sql.update({
+        proposed_at: null,
+        approved_at: null,
+        approved_fingerprint: null,
+        sent_back_at: null,
+        sent_back_note: null,
+        start_command_id: null,
+        problem: null,
+        retry_at: null,
+        updated_at: now,
+      })}, ${endDecision(sql)}
+    `;
+  });
+
   /** Voids each approval whose task is no longer what was approved. */
   const voidChanged = Effect.gen(function* () {
     const approved = yield* sql<{
       readonly initiativeId: string;
       readonly id: string;
+      readonly createdAt: string;
       readonly title: string;
       readonly description: string;
       readonly issue: string | null;
@@ -377,8 +423,9 @@ const make = Effect.gen(function* () {
       readonly fingerprint: string;
       readonly decision: number;
     }>`
-      SELECT t.coordinator_thread_id AS "initiativeId", t.task_id AS "id", t.title, t.description,
-        t.issue_json AS "issue", p.waits_for_json AS "waitsFor",
+      SELECT t.coordinator_thread_id AS "initiativeId", t.task_id AS "id",
+        t.created_at AS "createdAt", t.title, t.description, t.issue_json AS "issue",
+        p.waits_for_json AS "waitsFor",
         p.model_selection_json AS "modelSelection", p.approved_fingerprint AS "fingerprint",
         p.decision
       FROM initiative_task_plans p
@@ -660,7 +707,7 @@ const make = Effect.gen(function* () {
     return workerId;
   });
 
-  /** Checks that no other task has the issue, and returns what to save. */
+  /** Checks that no other task has the issue, and returns the one to save. */
   const checkIssue = Effect.fnUntraced(function* (
     initiativeId: ThreadId,
     id: InitiativeTaskId,
@@ -687,7 +734,7 @@ const make = Effect.gen(function* () {
         return yield* refuse("invalid", `${issue.key} is already on the task "${other.title}".`);
       }
     }
-    return yield* encodeIssue(issue);
+    return issue;
   });
 
   /**
@@ -807,7 +854,9 @@ const make = Effect.gen(function* () {
         const worker =
           input.worker === undefined ? null : yield* checkWorker(initiativeId, input.worker);
         const issue =
-          input.issue === undefined ? null : yield* checkIssue(initiativeId, id, input.issue, null);
+          input.issue === undefined
+            ? null
+            : yield* encodeIssue(yield* checkIssue(initiativeId, id, input.issue, null));
         const position =
           input.after === undefined
             ? saved!.last + 1
@@ -849,9 +898,12 @@ const make = Effect.gen(function* () {
           values.worker_thread_id =
             worker === null ? null : yield* checkWorker(initiativeId, worker);
         }
+        let changedIssue = false;
         if (issue !== undefined) {
-          values.issue_json =
+          const next =
             issue === null ? null : yield* checkIssue(initiativeId, id, issue, task.issue);
+          values.issue_json = next === null ? null : yield* encodeIssue(next);
+          changedIssue = changesIssue(task.issue, next);
         }
         if (resolution !== undefined && resolution !== (task.resolution?.outcome ?? null)) {
           values.resolution = resolution;
@@ -864,8 +916,11 @@ const make = Effect.gen(function* () {
           resolution !== undefined && (yield* saveReopened(initiativeId, id, resolution, now));
         if (Object.keys(values).length === 0 && !reopened) return task;
         const usesUpApproval = "worker_thread_id" in values || "resolution" in values || reopened;
+        // Another issue would lift what the closed or missing one holds back.
+        const voidsApproval = changedIssue && (by === "agent" || holdsBack(task.linear));
         const keepsApproval =
           !usesUpApproval &&
+          !voidsApproval &&
           by === "user" &&
           ["title", "description", "issue_json"].some((name) => name in values) &&
           (yield* readPlanned(initiativeId, initiative, id)).some(
@@ -875,31 +930,8 @@ const make = Effect.gen(function* () {
           UPDATE initiative_tasks SET ${sql.update({ ...values, updated_at: now })}
           WHERE coordinator_thread_id = ${initiativeId} AND task_id = ${id}
         `;
-        if (usesUpApproval) {
-          // `start_attempt` stays, so a later start is never taken for an earlier one.
-          yield* sql`
-            UPDATE initiative_task_plans SET ${sql.update({
-              proposed_at: null,
-              approved_at: null,
-              approved_fingerprint: null,
-              sent_back_at: null,
-              sent_back_note: null,
-              start_command_id: null,
-              problem: null,
-              retry_at: null,
-              updated_at: now,
-            })}, ${endDecision(sql)}
-            WHERE coordinator_thread_id = ${initiativeId} AND task_id = ${id}
-          `;
-        }
-        // The fingerprint leaves out the permanent id, which a refresh may add.
-        if (
-          by === "agent" &&
-          values.issue_json !== undefined &&
-          values.issue_json !== (task.issue === null ? null : yield* encodeIssue(task.issue))
-        ) {
-          yield* voidApproval(initiativeId, id);
-        }
+        if (usesUpApproval) yield* useUpApproval(initiativeId, id);
+        if (voidsApproval) yield* voidApproval(initiativeId, id);
         if (keepsApproval) {
           const [edited] = yield* readPlanned(initiativeId, initiative, id);
           yield* sql`
@@ -912,6 +944,17 @@ const make = Effect.gen(function* () {
       }),
     );
   });
+
+  const endApprovalsHeldByLinear: InitiativeTaskService["Service"]["endApprovalsHeldByLinear"] =
+    Effect.fn("InitiativeTaskService.endApprovalsHeldByLinear")(function* (initiativeId) {
+      for (const { id, linear } of yield* readTasks(initiativeId)) {
+        if (!holdsBack(linear)) continue;
+        // Without its closed issue the task is open again, as when a person reopens it.
+        yield* linear?.outcome == null
+          ? voidApproval(initiativeId, id)
+          : useUpApproval(initiativeId, id);
+      }
+    }, Effect.mapError(saveFailed));
 
   /**
    * Emits `read` now, after each saved change, and after each of the thread events `isShown`
@@ -1014,6 +1057,7 @@ const make = Effect.gen(function* () {
     create,
     update,
     transact,
+    endApprovalsHeldByLinear,
     changes: Effect.map(PubSub.subscribe(changes), Stream.fromSubscription),
   });
 });

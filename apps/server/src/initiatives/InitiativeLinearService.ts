@@ -760,6 +760,7 @@ const make = Effect.gen(function* () {
               WHERE coordinator_thread_id = ${initiativeId} AND task_id IN ${removed}
             `;
           }
+          yield* tasks.endApprovalsHeldByLinear(initiativeId);
           yield* sql`
             DELETE FROM initiative_linear_issues AS l
             WHERE coordinator_thread_id = ${initiativeId} AND reopened_at IS NULL
