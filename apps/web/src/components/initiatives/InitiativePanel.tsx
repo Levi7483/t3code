@@ -48,7 +48,7 @@ import { APP_VERSION } from "~/branding";
 import { useThreadActions } from "~/hooks/useThreadActions";
 import { cn } from "~/lib/utils";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
-import { useInitiative } from "~/state/initiatives";
+import { useInitiative, useInitiativeLinearSupported } from "~/state/initiatives";
 import { branchPullRequestStateAtom } from "~/state/pullRequests";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
@@ -84,6 +84,7 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { useAskingRequests, WorkerRequests } from "./WorkerRequests";
 import { InitiativeStatusBadge } from "./InitiativeStatusBadge";
+import { LinearTab } from "./LinearTab";
 import { useInitiativeDraft } from "./initiativeDrafts";
 import { InitiativeNotice } from "./InitiativeNotice";
 import { useInitiativeNotice } from "./initiativeNotices";
@@ -93,7 +94,7 @@ import { useMovesBy } from "./useMovesBy";
 import { usePanelFocus } from "./usePanelFocus";
 import { INITIATIVE_FAILURE_TITLES, useInitiativeActions } from "./useInitiativeActions";
 
-const TABS = ["threads", "memory", "instructions", "tasks"] as const;
+const TABS = ["threads", "memory", "instructions", "tasks", "linear"] as const;
 type Tab = (typeof TABS)[number];
 
 const TAB_LABELS: Record<Tab, string | Msg> = {
@@ -101,6 +102,7 @@ const TAB_LABELS: Record<Tab, string | Msg> = {
   memory: msg({ context: "an initiative's shared notes" })`Memory`,
   instructions: msg("Instructions"),
   tasks: msg("Scheduled tasks"),
+  linear: "Linear",
 };
 
 const GROUP_LABELS: Record<InitiativeGroup, string | Msg> = {
@@ -155,6 +157,7 @@ function InitiativeOverview({
   );
   const { name, status } = initiative;
   const panelFocus = usePanelFocus(noticeAreaRef);
+  const hasLinear = useInitiativeLinearSupported(threadRef.environmentId);
   return (
     <div
       ref={noticeAreaRef}
@@ -249,7 +252,7 @@ function InitiativeOverview({
             if (picked) setTab(picked);
           }}
         >
-          {TABS.map((entry) => (
+          {TABS.filter((entry) => entry !== "linear" || hasLinear).map((entry) => (
             <Toggle key={entry} value={entry}>
               {m(TAB_LABELS[entry])}
             </Toggle>
@@ -260,6 +263,8 @@ function InitiativeOverview({
         <WorkersTab threadRef={threadRef} />
       ) : tab === "tasks" ? (
         <ScheduledTasksTab threadRef={threadRef} initiative={initiative} />
+      ) : tab === "linear" ? (
+        <LinearTab threadRef={threadRef} initiative={initiative} />
       ) : (
         <SharedTextTab threadRef={threadRef} tab={tab} />
       )}

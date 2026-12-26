@@ -757,10 +757,16 @@ export function installFakeEnvironment(
     readonly scratchWorkspaceRoot?: string;
     /** The server runs initiatives, and so is new enough for scheduled task thread modes. */
     readonly initiatives?: boolean;
+    /** Initiatives can follow a Linear project. */
+    readonly initiativeLinear?: boolean;
   },
 ): Disposable {
   const capabilities: Readonly<Record<string, boolean>> = options?.initiatives
-    ? { initiatives: true, scheduledTaskThreadModes: true }
+    ? {
+        initiatives: true,
+        scheduledTaskThreadModes: true,
+        ...(options.initiativeLinear ? { initiativeLinear: true } : {}),
+      }
     : {};
   threads = fixtures;
   baseServerConfig = {

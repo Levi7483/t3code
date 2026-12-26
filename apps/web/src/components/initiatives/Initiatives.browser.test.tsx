@@ -214,11 +214,13 @@ const installInitiatives = (
   providers: ReadonlyArray<unknown> = [CODEX_PROVIDER],
   holdCommand: NonNullable<Parameters<typeof installFakeEnvironment>[1]>["holdCommand"] = () =>
     false,
+  initiativeLinear = false,
 ) => {
   useRequestResponses.setState({}, true);
   return installFakeEnvironment(fixtures, {
     holdCommand,
     initiatives: true,
+    initiativeLinear,
     acceptCommands: true,
     providers,
     extraProjects: [todoCliProject],
@@ -2214,6 +2216,153 @@ it("the scheduled tasks tab adds, edits, turns off and deletes only this chat's 
         input: { id: dailyTask.id, enabled: false },
       },
       { method: WS_METHODS.scheduledTasksDelete, input: { id: dailyTask.id } },
+    ]),
+  );
+});
+
+it("the Linear tab needs a server that has it, says what differs, and unlinks only once confirmed", async () => {
+  using _server = serveInitiatives([cleanup]);
+  {
+    using _environment = installInitiatives([coordinator]);
+    const { app, panel } = await openOverview();
+    await using _app = app;
+    await expect.element(panel.getByRole("button", { name: "Memory", exact: true })).toBeVisible();
+    await expect
+      .element(panel.getByRole("button", { name: "Linear", exact: true }))
+      .not.toBeInTheDocument();
+  }
+
+  const flag = (taskId: string, key: string, title: string) => ({ taskId, key, title });
+  const project = {
+    linkId: "link-1",
+    id: "website",
+    name: "Website relaunch",
+    url: "https://linear.app/acme/project/website",
+    accountId: null,
+    issueCount: 24,
+    notAdded: 3,
+    lastReadAt: AT,
+    refreshing: false,
+    failure: null as { readonly kind: string; readonly retryAt: string | null } | null,
+    flagged: [
+      { ...flag("task-14", "ENG-14", "Fix sign-in"), differs: true, mark: null },
+      { ...flag("task-15", "ENG-15", "Sort by date"), differs: false, mark: "moved" },
+      { ...flag("task-16", "ENG-16", "Old banner"), differs: false, mark: "archived" },
+      { ...flag("task-17", "ENG-17", "Dark mode"), differs: false, mark: "deleted" },
+      { ...flag("task-18", "ENG-18", "Search"), differs: false, mark: "not-visible" },
+    ],
+    flaggedCount: 5,
+    removes: 20,
+    keeps: 7,
+    reopens: 2,
+  };
+  const status = liveValue({ agentWritesAllowed: false, project });
+  const calls: Array<{ readonly method: string; readonly input: unknown }> = [];
+  using answers = new DisposableStack();
+  answers.use(answerRpc("initiativeLinear.subscribe", status.subscribe));
+  for (const [method, reply] of Object.entries({
+    "initiativeLinear.setAgentWrites": {},
+    "initiativeLinear.useText": {},
+    "initiativeLinear.refresh": {},
+    "initiativeLinear.unlink": { removed: 20, kept: 7 },
+  })) {
+    answers.use(
+      answerRpc(method, (input: unknown) => {
+        calls.push({ method, input });
+        return Effect.succeed(reply);
+      }),
+    );
+  }
+  const changes = () => calls.filter(({ method }) => method !== "initiativeLinear.refresh");
+  using _environment = installInitiatives([coordinator], [CODEX_PROVIDER], () => false, true);
+  const { app, panel, show } = await openOverview();
+  await using _app = app;
+  await show("Linear");
+  const allow = panel.getByRole("switch", { name: "Let agents change Linear" });
+  await expect.element(allow).not.toBeChecked();
+  await allow.click();
+  await vi.waitFor(() =>
+    expect(changes()).toEqual([
+      {
+        method: "initiativeLinear.setAgentWrites",
+        input: { initiativeId: cleanup.id, allowed: true },
+      },
+    ]),
+  );
+  status.update((current) => ({ ...current, agentWritesAllowed: true }));
+  await expect.element(allow).toBeChecked();
+
+  await expect
+    .element(panel.getByRole("link", { name: "Open in Linear" }))
+    .toHaveAttribute("href", project.url);
+  for (const text of [
+    "3 issues weren't added because an initiative holds 500 tasks.",
+    "Different text than Linear",
+    "No longer in this project",
+    "Archived in Linear",
+    "Deleted in Linear",
+    "Deleted in Linear, or hidden from this key",
+  ]) {
+    await expect.element(panel.getByText(text, { exact: true })).toBeVisible();
+  }
+  // Only the one whose text differs offers it.
+  await panel.getByRole("button", { name: "Use Linear's text" }).click();
+  await vi.waitFor(() =>
+    expect(changes().slice(1)).toEqual([
+      {
+        method: "initiativeLinear.useText",
+        input: { initiativeId: cleanup.id, taskId: "task-14" },
+      },
+    ]),
+  );
+
+  const unreadable =
+    "Linear's answer couldn't be read. T3 Code tries again by itself, or select Refresh.";
+  for (const [kind, text] of [
+    ["not-connected", "Linear isn't connected. Connect it in Settings."],
+    [
+      "account-missing",
+      "The Linear account used for this link is no longer saved. Choose another account.",
+    ],
+    ["key-rejected", "Linear rejected the saved API key. Replace it in Settings."],
+    [
+      "not-found",
+      "The project was deleted in Linear, or this key can't see it. Your tasks didn't change. Check your access in Linear, or unlink the project.",
+    ],
+    [
+      "no-access",
+      "This Linear key isn't allowed to read the project. Ask for access, or use another key.",
+    ],
+    [
+      "unavailable",
+      "T3 Code couldn't reach Linear, or Linear had a problem. T3 Code tries again by itself, or select Refresh.",
+    ],
+    ["unexpected", unreadable],
+    ["a-kind-of-a-newer-server", unreadable],
+  ] as const) {
+    status.update((current) => ({
+      ...current,
+      project: { ...project, failure: { kind, retryAt: null } },
+    }));
+    await expect.element(panel.getByText(text, { exact: true })).toBeVisible();
+  }
+  status.update((current) => ({ ...current, project }));
+
+  await panel.getByRole("button", { name: "Unlink", exact: true }).click();
+  const confirmation = page.getByRole("alertdialog");
+  await expect
+    .element(confirmation)
+    .toMatchTextContent(
+      /Unlink Website relaunch\?.*20 tasks nobody changed will be removed\. 7 tasks stay\. Nothing changes in Linear\..*2 tasks that Linear had closed go back to To do\./,
+    );
+  expect(changes()).toHaveLength(2);
+  await confirmation.getByRole("button", { name: /^(Unlink|Confirm)$/ }).click();
+  await vi.waitFor(() =>
+    expect(changes().slice(2)).toEqual([
+      {
+        method: "initiativeLinear.unlink",
+        input: { initiativeId: cleanup.id, linkId: "link-1" },
+      },
     ]),
   );
 });
