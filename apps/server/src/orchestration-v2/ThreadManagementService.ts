@@ -79,6 +79,7 @@ import * as Stream from "effect/Stream";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import { providerTurnCapabilities } from "./CommandPolicy.ts";
+import { isServerStartedTask } from "./InitiativeWorkerStartDispatch.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as HistoryReads from "../diagnostics/HistoryReads.ts";
@@ -2440,7 +2441,17 @@ const make = Effect.gen(function* () {
         ? yield* orchestrator.listIdleAppOwnedChildThreadIds(input.threadId)
         : [],
     );
-    const stoppedChildThreadIds = new Set<ThreadId>();
+    // A Stop disposes what it covers when it is saved, so any other open one was started after it.
+    const stoppedChildThreadIds = new Set(
+      subagents.flatMap((task) =>
+        isServerStartedTask(task) &&
+        task.childThreadId !== null &&
+        isOrchestrationV2WorkActive(task.status) &&
+        task.completionDelivery?.state !== "disposed"
+          ? [task.childThreadId]
+          : [],
+      ),
+    );
     for (const task of subagents) {
       if (task.origin !== "app_owned") continue;
       if (task.childThreadId === null) {

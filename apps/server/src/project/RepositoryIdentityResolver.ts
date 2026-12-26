@@ -15,7 +15,6 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
@@ -211,40 +210,28 @@ const SSH_HOST_NAME = /^[a-z0-9][a-z0-9.-]*$/u;
 const IPV4 = /^[\d.]+$/u;
 
 /**
- * The `HostName` ssh uses for `[user@]host`, lower case. Null when ssh isn't installed or names
- * none; fails when it gives no answer. `ssh -G` prints the configuration it would use and opens no
+ * The `HostName` ssh uses for `[user@]host`, as spelled. Fails when ssh isn't installed, gives
+ * no answer or names none. `ssh -G` prints the configuration it would use and opens no
  * connection.
  */
 export const readSshHostName = Effect.fn("RepositoryIdentityResolver.readSshHostName")(function* (
   destination: string,
 ) {
   const processRunner = yield* ProcessRunner.ProcessRunner;
-  const result = yield* processRunner
-    .run({
-      command: "ssh",
-      args: ["-G", destination],
-      timeout: Duration.seconds(5),
-      maxOutputBytes: 64_000,
-      outputMode: "truncate",
-    })
-    .pipe(
-      Effect.catchTags({
-        ProcessSpawnError: (error) =>
-          PlatformError.isPlatformError(error.cause) && error.cause.reason._tag === "NotFound"
-            ? Effect.succeed(null)
-            : Effect.fail(error),
-      }),
-    );
-  if (result === null) return null;
+  const result = yield* processRunner.run({
+    command: "ssh",
+    args: ["-G", destination],
+    timeout: Duration.seconds(5),
+    maxOutputBytes: 64_000,
+    outputMode: "truncate",
+  });
   if (result.code !== 0) return yield* Effect.fail(`ssh -G exited with ${result.code}`);
-  return (
-    result.stdout
-      .split("\n")
-      .find((line) => line.startsWith("hostname "))
-      ?.slice("hostname ".length)
-      .trim()
-      .toLowerCase() ?? null
-  );
+  const hostName = result.stdout
+    .split("\n")
+    .find((line) => line.startsWith("hostname "))
+    ?.slice("hostname ".length)
+    .trim();
+  return hostName ? hostName : yield* Effect.fail("ssh -G named no host");
 });
 
 // Keys an SSH remote by the host its ssh config alias (`Host github.com-personal`) points at.
@@ -257,6 +244,7 @@ const sshResolvedRemoteUrl = Effect.fn("RepositoryIdentityResolver.sshResolvedRe
     const [, scheme = "", user = "", host = "", rest = ""] = match;
     if (sourceControlDefinitions.findByPublicHost(host)) return remoteUrl;
     const hostName = yield* readSshHostName(`${user}${host}`).pipe(
+      Effect.map((name) => name.toLowerCase()),
       Effect.orElseSucceed(() => null),
     );
     if (

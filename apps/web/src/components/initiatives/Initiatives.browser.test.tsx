@@ -41,6 +41,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProjectCloneSnapshot } from "@t3tools/contracts/projectClone";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { IssueTrackerKind } from "@t3tools/contracts/issue";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type { ScheduledTask, ScheduledTaskListResult } from "@t3tools/contracts/scheduledTask";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
@@ -49,7 +50,7 @@ import {
   SourceControlRepositoryError,
 } from "@t3tools/contracts/sourceControl";
 import { expect, it, vi } from "vite-plus/test";
-import { type Locator, page, userEvent } from "vite-plus/test/browser";
+import { commands, type Locator, page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
@@ -4169,6 +4170,67 @@ it("a task is dragged with the keyboard, and dropping it where it was sends noth
   await expect.element(title).toHaveValue(NOTES);
 });
 
+it("a dragged task stays where it was when its new neighbor is moved elsewhere meanwhile", async () => {
+  const [csv, node, speed, notes] = threeTasks();
+  const docs = savedTask("docs", "Write the docs");
+  await using opened = await openTasks("neighbor", { tasks: [csv!, node!, speed!, notes!, docs] });
+  const { open, button, server } = opened;
+  await button(`Reorder ${docs.title}`).click();
+  for (const [key, says] of [
+    [" ", new RegExp(`^(Picked up ${docs.title}\\.|${docs.title} is back in its place\\.)$`)],
+    ["{ArrowUp}", `${docs.title} is over ${NOTES}.`],
+  ] as const) {
+    await userEvent.keyboard(key);
+    await expect.element(page.getByText(says, { exact: true })).toBeInTheDocument();
+  }
+  // The new title shows that the new order has arrived, which the list holds back during a drag.
+  const renamed = { ...csv!, title: "Export as CSV" };
+  server.tasks.setTasks([speed!, renamed, node!, notes!, docs]);
+  await showsTasks(open, [renamed.title, SPEED, NOTES, docs.title]);
+  await userEvent.keyboard(" ");
+  await showsTasks(open, [SPEED, renamed.title, NOTES, docs.title]);
+  expect(server.calls).toEqual([]);
+});
+
+it("a new task past the first 50 can't be dragged or dropped on, and moves from its menu", async () => {
+  const tasks = Array.from({ length: 55 }, (_, index) => savedTask(`t${index}`, `Task ${index}`));
+  await using opened = await openTasks("past-the-limit", { tasks });
+  const { panel, open, title, act, button, initiative, server } = opened;
+  await button("New task").click();
+  await userEvent.fill(title, NOTES);
+  await button("Save").click();
+  const first = tasks.slice(0, 50).map((task) => task.title);
+  await showsTasks(open, [...first, NOTES]);
+  await expect.element(button("Show 5 more")).toBeVisible();
+  const { id } = server.calls[0]!.input as InitiativeTaskCreateInput;
+  await expect.element(button(`Reorder ${NOTES}`)).not.toBeInTheDocument();
+
+  const over = (name: string) =>
+    userEvent.hover(panel.getByRole("button", { name, exact: true }), { force: true });
+  const says = (text: string) =>
+    expect.element(page.getByText(text, { exact: true })).toBeInTheDocument();
+  await button("Reorder Task 49").hover();
+  await commands.pointerDown();
+  try {
+    // The first move only starts the drag.
+    await over("Task 47");
+    await over("Task 48");
+    await says("Task 49 is over Task 48.");
+    await over(NOTES);
+    await says("Task 49 is back in its place.");
+  } finally {
+    await commands.pointerUp();
+  }
+  await says("Put Task 49 back.");
+  await showsTasks(open, [...first, NOTES]);
+  expect(server.calls).toHaveLength(1);
+
+  await act(NOTES, "Move up");
+  await vi.waitFor(() =>
+    expect(server.calls.slice(1)).toEqual([sentTask("update", initiative, { id, after: "t53" })]),
+  );
+});
+
 it("a click that lands on a task someone else just moved is ignored", async () => {
   const tasks = threeTasks();
   await using opened = await openTasks("landing", { tasks });
@@ -4279,20 +4341,31 @@ it("tasks are finished, reopened and unlinked without stopping their worker or l
   ).toEqual([]);
 });
 
-it("a task that only Linear closed can be reopened, from its page and from its menu", async () => {
-  const closed = (outcome: "done" | "canceled") => ({
-    linear: { state: { name: "Closed", type: "completed" }, mark: null, outcome },
-  });
+it("a task that only Linear closed can be reopened, and its page says what became of its issue", async () => {
+  const closed = (
+    outcome: "done" | "canceled" | null,
+    mark: NonNullable<InitiativeTask["linear"]>["mark"] = null,
+  ) => ({ linear: { state: { name: "Closed", type: "completed" }, mark, outcome } });
+  const issue = {
+    tracker: IssueTrackerKind.make("linear"),
+    key: "WEB-12",
+    url: "https://linear.app/acme/issue/WEB-12",
+  };
   await using opened = await openTasks("closed-in-linear", {
-    tasks: [savedTask("csv", CSV, closed("done")), savedTask("speed", SPEED, closed("canceled"))],
+    tasks: [
+      savedTask("csv", CSV, { ...closed("done", "archived"), issue }),
+      savedTask("speed", SPEED, closed("canceled")),
+    ],
   });
-  const { open, finished, finishedHeader, act, button, initiative, server } = opened;
+  const { panel, open, finished, finishedHeader, act, button, initiative, server } = opened;
   await finishedHeader.click();
   await showsRows(finished, [
     [CSV, "Done"],
     [SPEED, "Canceled"],
   ]);
   await finished.getByRole("button", { name: CSV, exact: true }).click();
+  const form = panel.getByRole("form");
+  await expect.element(form).toMatchTextContent(/WEB-12\s*Archived in Linear/);
   await expect.element(button("Unlink worker")).not.toBeInTheDocument();
   await button("Reopen").click();
   await expect.element(button("Mark done")).toBeVisible();
@@ -4306,6 +4379,13 @@ it("a task that only Linear closed can be reopened, from its page and from its m
     sentTask("update", initiative, { id: "csv", resolution: null }),
     sentTask("update", initiative, { id: "speed", resolution: null }),
   ]);
+
+  await open.getByRole("button", { name: SPEED, exact: true }).click();
+  await expect.element(form.getByText("To do", { exact: true })).toBeVisible();
+  const moved = form.getByText("No longer in this project", { exact: true });
+  await expect.element(moved).not.toBeInTheDocument();
+  server.tasks.setTasks([savedTask("speed", SPEED, { ...closed(null, "moved"), issue })]);
+  await expect.element(moved).toBeVisible();
 });
 
 it("unlinking Linear removes a task whose page is open: the list shows and its save is refused", async () => {

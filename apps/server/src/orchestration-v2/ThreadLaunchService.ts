@@ -74,6 +74,7 @@ import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { isServerStartedWorker, parsePinnedBase } from "./InitiativeWorkerStartDispatch.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
@@ -355,6 +356,13 @@ function failureDetail(error: unknown): string {
   return `Workspace preparation failed: ${error instanceof Error ? error.message : String(error)}`;
 }
 
+const serverPinnedBase = (threadId: ThreadId, baseRef: string) =>
+  isServerStartedWorker(threadId) ? parsePinnedBase(baseRef) : null;
+
+/** The base as the setup card names it: `main`, not the full ref and commit saved for a worker. */
+const shownBaseRef = (threadId: ThreadId, baseRef: string) =>
+  serverPinnedBase(threadId, baseRef)?.refName.replace(/^refs\/(?:heads|remotes)\//, "") ?? baseRef;
+
 const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const setupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
@@ -382,7 +390,16 @@ const make = Effect.gen(function* () {
       : Effect.succeed(strategy.branch ?? null);
   const preparationScope = yield* Scope.make("sequential");
   const scheduledLaunches = yield* Ref.make<ReadonlySet<CommandId>>(new Set());
-  yield* Effect.addFinalizer(() => Scope.close(preparationScope, Exit.void));
+  let closing = false;
+  yield* Effect.addFinalizer(() =>
+    Effect.suspend(() => {
+      closing = true;
+      return Scope.close(preparationScope, Exit.void);
+    }),
+  );
+  /** The server carries this setup on when it starts again, so quitting must not end it. */
+  const resumesAfterRestart = (threadId: ThreadId, cause: Cause.Cause<unknown>) =>
+    closing && Cause.hasInterruptsOnly(cause) && isServerStartedWorker(threadId);
 
   const mapError =
     (input: PreparationInput, operation: ThreadLaunchError["operation"], threadId?: ThreadId) =>
@@ -714,6 +731,11 @@ const make = Effect.gen(function* () {
 
     const reused = input.reusedWorktree;
     const tracked = input.workspaceStrategy.type === "worktree" || reused !== undefined;
+    // The start chose the commit; setup uses exactly that one, or fails.
+    const pinned =
+      input.workspaceStrategy.type === "worktree"
+        ? serverPinnedBase(threadId, input.workspaceStrategy.baseRef)
+        : null;
     let createdWorktreePath: string | null = null;
     let createdBranch: string | null = null;
     let createdTaskFolder: string | null = null;
@@ -728,7 +750,7 @@ const make = Effect.gen(function* () {
       yield* setupTracker.begin({
         threadId,
         branch: input.workspaceStrategy.branch ?? null,
-        baseRef: input.workspaceStrategy.baseRef,
+        baseRef: shownBaseRef(threadId, input.workspaceStrategy.baseRef),
         stages: WORKTREE_SETUP_STAGE_ORDER,
         ...(input.projectCheckStartedAt && { projectCheckStartedAt: input.projectCheckStartedAt }),
         fiber: yield* Effect.fiber,
@@ -737,7 +759,7 @@ const make = Effect.gen(function* () {
       yield* setupTracker.begin({
         threadId,
         branch: input.workspaceStrategy.branch ?? null,
-        baseRef: reused.baseRef,
+        baseRef: shownBaseRef(threadId, reused.baseRef),
         stages: ["setup-script", "agent"],
         fiber: yield* Effect.fiber,
       });
@@ -857,8 +879,8 @@ const make = Effect.gen(function* () {
             })
             .pipe(Effect.mapError(mapError(input, "update-thread", threadId)));
         }
-        const requestedBaseRef = input.workspaceStrategy.baseRef;
-        let startRef = requestedBaseRef;
+        const requestedBaseRef = pinned?.refName ?? input.workspaceStrategy.baseRef;
+        let startRef = pinned?.commitSha ?? requestedBaseRef;
         let baseRefName = requestedBaseRef;
         const remote =
           input.workspaceStrategy.startFromOrigin === true && projectIsRepository
@@ -899,6 +921,7 @@ const make = Effect.gen(function* () {
         // `^{commit}` as part of the pattern (same guard as checkWorktreeBase).
         const recordedBaseResolves =
           !projectIsRepository ||
+          isServerStartedWorker(threadId) ||
           fetchedBase ||
           startRef.startsWith(":") ||
           (yield* git
@@ -1013,7 +1036,7 @@ const make = Effect.gen(function* () {
                           projectId: project.id,
                           projectTitle: project.title,
                           workspaceRoot: project.workspaceRoot,
-                          baseRef: requestedBaseRef,
+                          baseRef: pinned?.commitSha ?? requestedBaseRef,
                           cause,
                         }),
                       ),
@@ -1025,7 +1048,7 @@ const make = Effect.gen(function* () {
                   plan: taskPlan,
                   branch: branch!,
                   projectStart: { refName: startRef, baseRefName },
-                  baseBranch: input.workspaceStrategy.baseRef,
+                  baseBranch: requestedBaseRef,
                   startFromOrigin: input.workspaceStrategy.startFromOrigin === true,
                   projectCommands: projectCommandsNow,
                   projectProgress: progress,
@@ -1365,7 +1388,8 @@ const make = Effect.gen(function* () {
           if (
             tracked &&
             createdWorktreePath &&
-            ((cancelled && !workspaceReleased) || !workspaceRecorded)
+            ((cancelled && !workspaceReleased && !resumesAfterRestart(threadId, cause)) ||
+              !workspaceRecorded)
           ) {
             const removedPath = createdWorktreePath;
             const removedBranch = createdBranch;
@@ -1589,12 +1613,14 @@ const make = Effect.gen(function* () {
           runId === null && holdsWorkspace && !Cause.hasInterruptsOnly(cause)
             ? setupTracker.failWorkspace(threadId, failureDetail(Cause.squash(cause)))
             : Effect.void,
-          failPreparedRun(
-            input,
-            threadId,
-            runId,
-            Cause.hasInterruptsOnly(cause) ? "Worktree setup cancelled." : Cause.squash(cause),
-          ),
+          resumesAfterRestart(threadId, cause)
+            ? Effect.void
+            : failPreparedRun(
+                input,
+                threadId,
+                runId,
+                Cause.hasInterruptsOnly(cause) ? "Worktree setup cancelled." : Cause.squash(cause),
+              ),
         ),
       ),
       Effect.ignoreCause,

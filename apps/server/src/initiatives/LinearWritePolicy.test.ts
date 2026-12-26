@@ -357,6 +357,13 @@ it.effect("a folder Git can't read may hold the linked repository, so its writes
           ["broken", (yield* makeFolder(gitConfig.broken)).folder, refused.unsure],
           ["broken remotes", (yield* makeFolder(gitConfig.brokenRemotes)).folder, refused.unsure],
           ["missing", missing, refused.unsure],
+          [
+            "through a Git helper",
+            (yield* makeFolder(
+              gitConfig.remotes({ origin: "ext::https://github.com/acme/web.git" }),
+            )).folder,
+            refused.unsure,
+          ],
         ] as const;
         const { folder } = yield* makeFolder(gitConfig.origin);
         const web = yield* kit.createProject("web", null, folder);
