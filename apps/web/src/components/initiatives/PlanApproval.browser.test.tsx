@@ -6,8 +6,10 @@ import * as Stream from "effect/Stream";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { InitiativeError } from "@t3tools/contracts/initiative";
 import type { InitiativeTaskError, InitiativeTaskPlan } from "@t3tools/contracts/initiativeTask";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { expect, it, vi } from "vite-plus/test";
 import { type Locator, page, userEvent } from "vite-plus/test/browser";
 
@@ -18,6 +20,8 @@ import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { initiativeTaskRowsAtom } from "~/state/initiativeTasks";
 import {
   addThread,
+  answerRpc,
+  dropConnection,
   ENVIRONMENT_ID,
   type FakeDriver,
   type FakeThread,
@@ -146,6 +150,14 @@ async function clickBeforeDrawn(id: ThreadId, update: () => void, click: () => v
     stop();
   }
   return drawn[0]!;
+}
+
+/** Makes the right panel this wide, as dragging its edge does. That can itself move what it shows. */
+async function setPanelWidth(panel: Locator, pixels: number) {
+  const host = panel.element().closest<HTMLElement>("[data-preview-panel-mode]");
+  if (host === null) throw new Error("The right panel is closed");
+  host.style.setProperty("--resizable-width", `${pixels}px`);
+  await panel.hover();
 }
 
 const looseWorker = (root: ThreadId, name: string, title: string): FakeThread => ({
@@ -492,6 +504,155 @@ it.each([
   },
 );
 
+it.each<{
+  what: string;
+  place: string;
+  tab: "Tasks" | "Threads";
+  plan: Partial<InitiativeTaskPlan>;
+}>([
+  {
+    what: "Try again",
+    place: "the Tasks tab",
+    tab: "Tasks",
+    plan: { ...queued, problem: SIGNED_OUT },
+  },
+  { what: "Withdraw", place: "the Tasks tab", tab: "Tasks", plan: queued },
+  ...PLACES.map((entry) => ({ what: "Approve", plan: proposed, ...entry })),
+])(
+  "$what in $place ignores clicks for a moment when rows move and their total height stays",
+  async ({ what, tab, plan }) => {
+    const long =
+      "Update the tests of the import wizard so that they keep all user settings, and check that no exported field changes on Windows or macOS";
+    await using opened = await openPlan(`same total ${what} ${tab}`.replaceAll(" ", "-"), tab, {
+      tasks: [
+        plannedTask("csv", CSV, { ...plan, expectedFiles: ["docs"] }),
+        plannedTask("notes", NOTES, plan),
+        plannedTask("speed", SPEED, { ...plan, expectedFiles: ["src"] }),
+        plannedTask("long", long, { ...proposed, expectedFiles: ["docs"] }),
+      ],
+    });
+    const { panel, server } = opened;
+    await page.viewport(1400, 1200);
+    await setPanelWidth(panel, 370);
+    const scope = scopeOf(tab, panel);
+    const buttons = [CSV, NOTES, SPEED].map((title) =>
+      rowOf(scope, title).getByRole("button", { name: new RegExp(`^${what}`) }),
+    );
+    const below =
+      tab === "Tasks" ? panel.getByRole("button", { name: "New task" }) : rowOf(scope, long);
+    const bottom = () => below.element().getBoundingClientRect().bottom;
+    const places = () => buttons.map((button) => button.element().getBoundingClientRect());
+    await vi.waitFor(() => expect(buttons.map(takesClicks)).toEqual([true, true, true]));
+    const before = { bottom: bottom(), places: places() };
+    // The line that names it goes from the first row to the third.
+    server.change("long", { expectedFiles: ["src"], fingerprint: "long-2" });
+    const moved = await vi.waitFor(() => {
+      const now = places();
+      const indexes = before.places.flatMap(({ top }, index) =>
+        now[index]!.top < top ? [index] : [],
+      );
+      expect(indexes).toContain(1);
+      return indexes;
+    });
+    expect(bottom()).toBe(before.bottom);
+    const ready = moved.filter((index) => takesClicks(buttons[index]!));
+    for (const index of moved) {
+      const { x, y, width, height } = before.places[index]!;
+      const hit = document.elementFromPoint(x + width / 2, y + height / 2)?.closest("button");
+      hit?.click();
+    }
+    await panel.hover();
+    expect(server.calls).toEqual([]);
+    expect(ready).toEqual([]);
+  },
+);
+
+it("the worker limit takes clicks unless it moved itself", async () => {
+  await using opened = await openPlan("limit-clicks", "Tasks", {
+    tasks: [plannedTask("speed", SPEED, queued)],
+    queue: { limit: 1, running: 1 },
+  });
+  const { panel, server } = opened;
+  await setPanelWidth(panel, 370);
+  const button = (name: string) => panel.getByRole("button", { name });
+  const [fewer, more] = [button("Fewer workers at once"), button("More workers at once")];
+  const withdraw = withdrawOf(panel, SPEED);
+  const topOf = (target: Locator) => target.element().getBoundingClientRect().top;
+  const allTakeClicks = () =>
+    vi.waitFor(() => expect([fewer, more, withdraw].map(takesClicks)).toEqual([true, true, true]));
+  await allTakeClicks();
+  const before = { limit: topOf(more), row: topOf(withdraw) };
+  await fewer.click();
+  // Its line does not fit beside the field, so the rows below move and the field does not.
+  await vi.waitFor(() => {
+    expect(topOf(withdraw)).toBeGreaterThan(before.row);
+    expect(takesClicks(withdraw)).toBe(false);
+    clickNow(withdraw);
+  });
+  expect(topOf(more)).toBe(before.limit);
+  expect(takesClicks(more)).toBe(true);
+  clickNow(more);
+  const saved = [0, 1].map((limit) => ({
+    method: "initiativePlan.setWorkerLimit",
+    input: { limit },
+  }));
+  await vi.waitFor(() => expect(server.calls).toEqual(saved));
+
+  using _pause = answerRpc(WS_METHODS.initiativesChangeStatus, () =>
+    Effect.fail(new InitiativeError({ reason: "failed", message: "It could not be paused." })),
+  );
+  const movedBy = async (name: string) => {
+    await allTakeClicks();
+    const top = topOf(more);
+    await button(name).click();
+    await vi.waitFor(() => {
+      expect(topOf(more)).not.toBe(top);
+      expect(takesClicks(more)).toBe(false);
+      clickNow(more);
+    });
+  };
+  await movedBy("Pause");
+  await movedBy("Dismiss");
+  await panel.hover();
+  expect(server.calls).toEqual(saved);
+});
+
+it("reads pull requests for overlaps only where tasks may change the same files", async () => {
+  const read: Array<number> = [];
+  using _summaries = answerRpc(WS_METHODS.pullRequestsSummary, ({ number }: { number: number }) => {
+    read.push(number);
+    return Effect.succeed({
+      ...pullRequest(number, "open"),
+      provider: "github",
+      title: "Old change",
+      headBranch: "old",
+      baseBranch: "main",
+      updatedAt: "2026-03-17T19:12:28.000Z",
+    });
+  });
+  const old = [470, 471, 472, 473].map((number) =>
+    plannedTask(
+      `old-${number}`,
+      `Old draft ${number}`,
+      { fingerprint: null },
+      workedBy(threadWithHistory(`old-worker-${number}`, 1).id, {
+        gone: "archived",
+        pullRequests: [pullRequest(number, "open")],
+      }),
+    ),
+  );
+  await using opened = await openPlan("no-reads", "Threads", {
+    tasks: [...old, plannedTask("csv", CSV, proposed)],
+  });
+  const { panel, server } = opened;
+  await vi.waitFor(() => expect(takesClicks(approveOf(page, CSV))).toBe(true));
+  await panel.hover();
+  expect(read).toEqual([]);
+  server.change("old-470", { expectedFiles: ["src"] });
+  server.change("csv", { expectedFiles: ["src/csv.ts"] });
+  await expect.element(rowOf(page, CSV)).toMatchTextContent("Old draft 470");
+});
+
 it("no place approves a task while its text has unsaved changes here", async () => {
   await using opened = await openPlan("unsaved", "Tasks", {
     tasks: [
@@ -832,6 +993,8 @@ it("the worker limit saves the last number, and shows the server's again when th
   await sent(10);
   Deferred.doneUnsafe(replies[0]!, Effect.void);
   await sent(10, 0);
+  await panel.hover();
+  await expect.element(limit).toHaveValue("0");
   Deferred.doneUnsafe(replies[1]!, Effect.void);
   await expect.element(panel.getByText("Nothing new starts")).toBeVisible();
   await set("5");
@@ -843,71 +1006,262 @@ it("the worker limit saves the last number, and shows the server's again when th
   await expect.element(limit).toHaveValue("0");
 });
 
-it.each([
-  { order: "before the list shows it", replyFirst: true },
-  { order: "after the list went on", replyFirst: false },
-])("a limit set on another device shows, when the reply came $order", async ({ replyFirst }) => {
-  const reply = Deferred.makeUnsafe<void>();
-  await using opened = await openPlan(`other-limit-${replyFirst}`, "Tasks", {
-    tasks: [],
-    queue: { limit: 3 },
-    reply: () => Deferred.await(reply).pipe(Effect.as({})),
-  });
-  const { panel, server } = opened;
-  const limit = panel.getByRole("textbox", { name: "Workers at once" });
-  await userEvent.fill(limit, "5");
-  await userEvent.tab();
-  await vi.waitFor(() => expect(server.calls).toHaveLength(1));
-  if (replyFirst) {
-    Deferred.doneUnsafe(reply, Effect.void);
-    await panel.hover();
-    await expect.element(limit).toHaveValue("5");
-  }
-  // The running count tells which update is on screen.
-  for (const [saved, running] of [
-    [5, 1],
-    [3, 2],
-  ] as const) {
-    server.setQueue({ limit: saved, running });
-    await expect.element(panel.getByText(`${running} running`)).toBeVisible();
-  }
-  if (!replyFirst) Deferred.doneUnsafe(reply, Effect.void);
-  await panel.hover();
-  await expect.element(limit).toHaveValue("3");
-});
-
 const LIST_FAILED = "Could not read the tasks.";
 const retry = (scope: Scope) => scope.getByRole("button", { name: /^(Retry|Try again)$/ });
 
-it("a list that is read again wins over the limit saved while updates had stopped", async () => {
+/**
+ * Opens an initiative whose list says a limit of 3. The test does what the server would: it answers
+ * each save with `reply`, and says with `list` what every list has from then on.
+ */
+async function openLimit(id: string, first = 3) {
+  const refusals = Array.from({ length: 3 }, () =>
+    Deferred.makeUnsafe<void, InitiativeTaskError>(),
+  );
   const stopped = Deferred.makeUnsafe<never, InitiativeTaskError>();
+  const held = Deferred.makeUnsafe<void>();
   let reads = 0;
-  await using opened = await openPlan("limit-read-again", "Tasks", {
-    tasks: [],
-    queue: { limit: 3, running: 1 },
-    // Another device sets 3 again before the list is read again, so the list never says 0.
-    reply: () => Effect.succeed({}),
+  let later: "answered" | "held" | "failed" = "answered";
+  const opened = await openPlan(`limit-${id}`, "Tasks", {
+    tasks: [plannedTask("csv", CSV, proposed)],
+    queue: { limit: first },
+    reply: (_save, index) => Deferred.await(refusals[index]!).pipe(Effect.as({})),
     readTasks: (live) => {
       reads += 1;
-      return reads === 1 ? Stream.merge(live, Stream.fromEffect(Deferred.await(stopped))) : live;
+      if (reads === 1) return Stream.merge(live, Stream.fromEffect(Deferred.await(stopped)));
+      if (later === "failed") return Stream.fromEffect(refusedChange(LIST_FAILED));
+      return later === "held" ? Stream.unwrap(Deferred.await(held).pipe(Effect.as(live))) : live;
     },
   });
-  const { panel, server, show } = opened;
-  const limit = panel.getByRole("textbox", { name: "Workers at once" });
-  await expect.element(limit).toHaveValue("3");
-  Deferred.doneUnsafe(stopped, refusedChange(LIST_FAILED));
-  await expect.element(retry(panel)).toBeVisible();
-  await userEvent.fill(limit, "0");
-  await userEvent.tab();
-  await vi.waitFor(() => expect(server.calls).toHaveLength(1));
-  await expect.element(limit).toHaveValue("0");
-  server.setQueue({ running: 2 });
-  await retry(panel).click();
-  await expect.element(panel.getByText("2 running")).toBeVisible();
-  await expect.element(limit).toHaveValue("3");
-  await show("Threads");
-  await show("Tasks");
-  await expect.element(limit).toHaveValue("3");
+  const { panel, server } = opened;
+  const field = panel.getByRole("textbox", { name: "Workers at once" });
+  const saves: Array<number> = [];
+  /** The next save the user makes has this number. */
+  const saving = async (value: number) => {
+    saves.push(value);
+    await vi.waitFor(() =>
+      expect(server.calls).toEqual(
+        saves.map((limit) => ({ method: "initiativePlan.setWorkerLimit", input: { limit } })),
+      ),
+    );
+  };
+  const shows = async (value: number) => {
+    await vi.waitFor(() => expect(field.element()).toHaveProperty("value", `${value}`));
+    const isZero = panel.getByText("Nothing new starts");
+    expect(isZero.elements()).toHaveLength(value === 0 ? 1 : 0);
+  };
+  await shows(first);
+  return {
+    ...opened,
+    shows,
+    saving,
+    save: async (value: number) => {
+      await userEvent.fill(field, `${value}`);
+      await userEvent.tab();
+      await saving(value);
+    },
+    reply: (index: number, answer: Effect.Effect<void, InitiativeTaskError> = Effect.void) =>
+      void Deferred.doneUnsafe(refusals[index]!, answer),
+    list: (limit: number) => server.setQueue({ limit }),
+    /** What the reads after the first one do. */
+    laterReads: (next: typeof later) => void (later = next),
+    release: () => void Deferred.doneUnsafe(held, Effect.void),
+    readsAre: (count: number) => vi.waitFor(() => expect(reads).toBe(count)),
+    stopUpdates: async () => {
+      Deferred.doneUnsafe(stopped, refusedChange(LIST_FAILED));
+      await expect.element(retry(panel)).toBeVisible();
+    },
+    reopen: async () => {
+      await opened.show("Threads");
+      await opened.show("Tasks");
+    },
+    [Symbol.asyncDispose]: () => opened[Symbol.asyncDispose](),
+  };
+}
+
+it.each<{
+  when: string;
+  first?: number;
+  run: (limit: Awaited<ReturnType<typeof openLimit>>) => Promise<unknown>;
+}>([
+  {
+    when: "the list shows it before the reply",
+    run: async ({ save, list, shows, reply, panel }) => {
+      await save(5);
+      list(5);
+      await shows(5);
+      reply(0);
+      await panel.hover();
+      await shows(5);
+      list(4);
+      await shows(4);
+    },
+  },
+  {
+    when: "the reply comes before the list, and another device changes it later",
+    run: async ({ save, list, shows, reply, laterReads, release, panel, reopen }) => {
+      laterReads("held");
+      await save(5);
+      reply(0);
+      await panel.hover();
+      await shows(5);
+      list(5);
+      release();
+      await panel.hover();
+      await shows(5);
+      list(3);
+      await shows(3);
+      await reopen();
+      await shows(3);
+    },
+  },
+  {
+    when: "updates had stopped",
+    run: async ({ stopUpdates, save, list, shows, reply, laterReads, release }) => {
+      laterReads("held");
+      await stopUpdates();
+      await save(0);
+      reply(0);
+      await shows(0);
+      list(4);
+      release();
+      await shows(4);
+    },
+  },
+  {
+    when: "another device sets the old number again before the reply",
+    run: async ({ save, list, shows, reply, server, panel, reopen }) => {
+      await save(5);
+      list(5);
+      list(3);
+      server.setQueue({ running: 2 });
+      await expect.element(panel.getByText("2 running")).toBeVisible();
+      await shows(5);
+      reply(0);
+      await shows(3);
+      await reopen();
+      await shows(3);
+    },
+  },
+  {
+    when: "the list says the old number and was read again before the reply",
+    run: async ({ stopUpdates, save, shows, reply, server, panel, reopen }) => {
+      await stopUpdates();
+      await save(0);
+      server.setQueue({ running: 2 });
+      await retry(panel).click();
+      await expect.element(panel.getByText("2 running")).toBeVisible();
+      await shows(0);
+      reply(0);
+      await shows(3);
+      await reopen();
+      await shows(3);
+    },
+  },
+  ...(["answered", "failed"] as const).map((second) => ({
+    when: `a second save is refused after updates had stopped, and the list read then is ${second}`,
+    first: 0,
+    run: async (limit: Awaited<ReturnType<typeof openLimit>>) => {
+      const { stopUpdates, save, list, shows, reply, laterReads, panel } = limit;
+      laterReads("failed");
+      await stopUpdates();
+      await save(3);
+      reply(0);
+      await panel.hover();
+      await shows(3);
+      await save(0);
+      if (second === "answered") list(3);
+      laterReads(second);
+      reply(1, refusedChange("The disk is full."));
+      await expect
+        .element(failurePopUp("Could not save the limit").getByText("The disk is full."))
+        .toBeVisible();
+      await shows(3);
+      const stillStopped = second === "failed" ? 1 : 0;
+      await vi.waitFor(() => expect(retry(panel).elements()).toHaveLength(stillStopped));
+      await shows(3);
+    },
+  })),
+  {
+    when: "the connection drops after the reply",
+    run: async ({ save, shows, reply, laterReads, release, panel }) => {
+      laterReads("held");
+      await save(0);
+      reply(0);
+      await panel.hover();
+      await shows(0);
+      const { reconnect } = dropConnection();
+      release();
+      await reconnect();
+      await shows(3);
+    },
+  },
+  {
+    when: "the tab is closed while it is saved",
+    run: async ({ save, list, shows, reply, show, server, panel }) => {
+      await save(5);
+      await show("Threads");
+      reply(0);
+      server.setQueue({ running: 2 });
+      await show("Tasks");
+      await expect.element(panel.getByText("2 running")).toBeVisible();
+      await shows(3);
+      list(4);
+      await shows(4);
+    },
+  },
+  {
+    when: "the user changes it again while the list is read again",
+    run: async ({ save, saving, list, shows, reply, laterReads, readsAre, release, panel }) => {
+      laterReads("held");
+      await save(0);
+      reply(0);
+      await readsAre(2);
+      await panel.getByRole("button", { name: "More workers at once" }).click();
+      await saving(1);
+      await shows(1);
+      list(1);
+      reply(1);
+      release();
+      await panel.hover();
+      await shows(1);
+    },
+  },
+])("the worker limit shows the server's number when $when", async ({ when, first, run }) => {
+  await using limit = await openLimit(when.replaceAll(/\W+/g, "-"), first);
+  await run(limit);
+});
+
+it("the list stays as it is while it is read again after a save", async () => {
+  await using limit = await openLimit("reading");
+  const { panel, server, laterReads, reply, readsAre, release } = limit;
+  server.setTasks((tasks) => [
+    ...tasks,
+    ...Array.from({ length: 40 }, (_, index) => plannedTask(`more-${index}`, `Task ${index}`)),
+  ]);
+  await expect.element(rowOf(panel, "Task 9")).toBeInTheDocument();
+  await panel.getByRole("button", { name: "Send back", exact: true }).click();
+  const note = panel.getByRole("textbox", { name: /note/i });
+  await userEvent.fill(note, "Split it");
+  laterReads("held");
+  await limit.save(5);
+  const view = panel.element().querySelector("[data-tasks-view]")!;
+  view.scrollTop = 40;
+  const rows = panel.getByRole("listitem").elements();
+  const isKept = async () => {
+    await expect.element(note).toHaveValue("Split it");
+    expect(view.isConnected).toBe(true);
+    expect(view.scrollTop).toBe(40);
+    // The same elements, so nothing else took their place in between.
+    expect(panel.getByRole("listitem").elements()).toEqual(rows);
+  };
+  reply(0);
+  await readsAre(2);
+  await panel.hover();
+  await isKept();
+  server.setQueue({ limit: 5, running: 2 });
+  release();
+  await expect.element(panel.getByText("2 running")).toBeInTheDocument();
+  await isKept();
 });
 
 it("the card says that the tasks could not be read, or are no longer updated", async () => {
@@ -1170,7 +1524,15 @@ it("a move goes past the next task on screen, also when tasks of other groups li
     tasks: [
       plannedTask("csv", CSV, queued),
       plannedTask("speed", SPEED),
-      plannedTask("notes", NOTES, queued),
+      // Higher than the row it moves past.
+      plannedTask("notes", NOTES, {
+        ...queued,
+        waiting: {
+          kind: "retry",
+          at: "2099-01-01T00:00:00.000Z",
+          message: "No network. ".repeat(20),
+        },
+      }),
       plannedTask("settings", SETTINGS),
     ],
   });
@@ -1189,6 +1551,8 @@ it("a move goes past the next task on screen, also when tasks of other groups li
   await shows(CSV, NOTES, SETTINGS, SPEED);
   await act(NOTES, "Move up");
   await shows(NOTES, CSV, SETTINGS, SPEED);
+  // The user moved the rows, so they take clicks at once.
+  expect([NOTES, CSV].map((title) => takesClicks(withdrawOf(panel, title)))).toEqual([true, true]);
   await vi.waitFor(() =>
     expect(server.calls.map(({ method }) => method)).toEqual([
       "initiativeTasks.update",
