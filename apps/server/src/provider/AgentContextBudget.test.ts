@@ -358,6 +358,18 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
       }),
   );
 
+  // `layerAdvertisedTools` has no InitiativeLinearSuggestionPoster, so it can't be built with a
+  // tool that needs one. Don't provide it here: only a user's click may post to Linear.
+  it.effect("agents can suggest a Linear update, but no tool posts one", () =>
+    Effect.gen(function* () {
+      const { tools } = yield* McpServer.McpServer;
+      const names = tools.map(({ tool }) => tool.name);
+      expect(names.filter((name) => /linear|suggest/.test(name))).toEqual([
+        "initiative_linear_suggest",
+      ]);
+    }),
+  );
+
   // CI rejects a PR that raises any value above main's agentContextBudget.json, so growth
   // needs the agent-context-increase label. Lower the values when the text shrinks.
   it.effect("agent context matches the committed budget", () =>

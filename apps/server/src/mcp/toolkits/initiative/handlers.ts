@@ -1,4 +1,3 @@
-import type { InitiativeError } from "@t3tools/contracts/initiative";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import * as Effect from "effect/Effect";
@@ -10,7 +9,7 @@ import { InitiativeToolkit } from "./tools.ts";
 
 const PAGE_CHARS = 20_000;
 
-export const toFailure = (error: Pick<InitiativeError, "reason" | "message">) =>
+export const toFailure = (error: { readonly reason: string; readonly message: string }) =>
   new OrchestratorMcpFailure({
     code: error.reason === "failed" ? "orchestration_error" : "invalid_request",
     message: error.message,

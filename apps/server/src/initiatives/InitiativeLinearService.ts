@@ -98,6 +98,13 @@ export class InitiativeLinearService extends Context.Service<
     readonly useText: (
       input: InitiativeLinearUseTextInput,
     ) => Effect.Effect<void, InitiativeLinearError>;
+    /**
+     * Fails with reason `linear` when the account is no longer saved or has to wait. For what asks
+     * Linear on its own, such as a post, which counts even when the key changes meanwhile.
+     */
+    readonly mayAsk: (accountId: string | null) => Effect.Effect<void, InitiativeLinearError>;
+    /** Keeps every other call off the account until then. */
+    readonly noteWait: (accountId: string | null, retryAt: string) => Effect.Effect<void>;
     /** Refreshes every linked project from time to time, for as long as the scope is open. */
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
   }
@@ -360,14 +367,7 @@ const make = Effect.gen(function* () {
     Effect.mapError((cause) => new LinearKeyUnreadableError({ operation: "readKey", cause })),
   );
 
-  /**
-   * Reads Linear as one saved account, unless the account is gone or has to wait. What was read
-   * with a key that was removed or replaced meanwhile doesn't count.
-   */
-  const asAccount = Effect.fnUntraced(function* <A>(
-    accountId: string | null,
-    read: Effect.Effect<A, LinearReadError>,
-  ) {
+  const requireAskable = Effect.fnUntraced(function* (accountId: string | null) {
     const refused = (failure: Omit<ReadFailure, "_tag">): ReadFailure => ({
       _tag: "ReadFailure",
       ...failure,
@@ -392,6 +392,17 @@ const make = Effect.gen(function* () {
         refused({ kind: "rate-limited", message: "Linear's rate limit was reached.", retryAt }),
       );
     }
+  });
+
+  /**
+   * Reads Linear as one saved account, unless the account is gone or has to wait. What was read
+   * with a key that was removed or replaced meanwhile doesn't count.
+   */
+  const asAccount = Effect.fnUntraced(function* <A>(
+    accountId: string | null,
+    read: Effect.Effect<A, LinearReadError>,
+  ) {
+    yield* requireAskable(accountId);
     return yield* Effect.gen(function* () {
       const key = yield* savedKey;
       const answer = yield* read;
@@ -634,6 +645,17 @@ const make = Effect.gen(function* () {
     typeof error === "object" && error !== null && "_tag" in error && error._tag === "ReadFailure"
       ? linearFailed(error as ReadFailure)
       : failed(message)(error);
+
+  const mayAsk: InitiativeLinearService["Service"]["mayAsk"] = Effect.fn(
+    "InitiativeLinearService.mayAsk",
+  )(function* (accountId) {
+    yield* requireAskable(accountId).pipe(
+      Effect.mapError(toCaller("T3 Code couldn't read the saved Linear account. Try again.")),
+    );
+  });
+
+  const noteWait: InitiativeLinearService["Service"]["noteWait"] = (accountId, retryAt) =>
+    Effect.sync(() => rememberWait(accountId, retryAt));
 
   const listProjects: InitiativeLinearService["Service"]["listProjects"] = Effect.fn(
     "InitiativeLinearService.listProjects",
@@ -1019,6 +1041,8 @@ const make = Effect.gen(function* () {
     unlink,
     refresh,
     useText,
+    mayAsk,
+    noteWait,
     start,
   });
 });

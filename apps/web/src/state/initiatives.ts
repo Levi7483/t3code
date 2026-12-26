@@ -8,7 +8,7 @@ import * as Atom from "effect/reactivity/Atom";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentAtomList, environmentIdsKey } from "./environmentAtomList";
 import { environmentPresentations, environmentSummaries } from "./presentation";
-import { environmentQueryDataAtom } from "./query";
+import { environmentQueryDataAtom, useEnvironmentQueryData } from "./query";
 import { serverEnvironment } from "./server";
 import { waitForAtomValue } from "./waitForAtomValue";
 
@@ -25,6 +25,14 @@ const initiativeLinearSupportedAtom = Atom.family((environmentId: EnvironmentId)
     (get) =>
       get(environmentPresentations.serverConfigsAtom).get(environmentId)?.environment.capabilities
         .initiativeLinear === true,
+  ),
+);
+
+const linearSuggestionsSupportedAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make(
+    (get) =>
+      get(environmentPresentations.serverConfigsAtom).get(environmentId)?.environment.capabilities
+        .initiativeLinearSuggestions === true,
   ),
 );
 
@@ -68,6 +76,22 @@ export function useInitiativesSupported(): boolean {
 /** Whether an environment can link its initiatives to Linear projects. */
 export function useInitiativeLinearSupported(environmentId: EnvironmentId): boolean {
   return useAtomValue(initiativeLinearSupportedAtom(environmentId));
+}
+
+/** An initiative's suggested Linear updates, or null where the server has none. */
+export function useLinearSuggestionsAtom({ environmentId, threadId }: ScopedThreadRef) {
+  const isSupported = useAtomValue(linearSuggestionsSupportedAtom(environmentId));
+  return isSupported
+    ? serverEnvironment.initiativeLinearSuggestionsLive({
+        environmentId,
+        input: { initiativeId: threadId },
+      })
+    : null;
+}
+
+/** How many suggested Linear updates of an initiative wait for the user. */
+export function useWaitingLinearSuggestions(ref: ScopedThreadRef): number {
+  return useEnvironmentQueryData(useLinearSuggestionsAtom(ref))?.waiting.length ?? 0;
 }
 
 /**

@@ -58,9 +58,25 @@ All initiatives in the same repository, including its other worktrees and clones
 
 **Unlink** shows how many tasks it will remove before you confirm. It removes only tasks from Linear that nobody edited, started or decided on, and linking the project again brings back the ones that are still open. A task stays if its issue left the project, or was deleted or hidden in Linear. If the project itself is gone from Linear, or hidden from your key, all tasks stay until T3 Code can read it again.
 
+## Suggested updates
+
+When a task with a Linear issue is finished, the coordinator can draft a comment for that issue. Ask it when you want an update on the whole project. Drafts wait under **Suggested updates** in the **Linear** tab, and the tab's button shows how many there are. Nothing reaches Linear until you post it.
+
+1. Select a suggestion to open it. T3 Code asks Linear whose key it is and where the post would go, and shows both.
+2. Change the text if you want to, and the health of a project update. Your edits save themselves.
+3. Select **Post to Linear**.
+
+Posts appear in Linear under your name, and Linear may notify people. Check the text for anything private first. T3 Code can't edit or delete a post afterwards.
+
+There is one waiting suggestion for each issue, and one for the project. A new one replaces it unless you changed the text. **Dismiss** moves a suggestion to **Posted and dismissed**, and **Restore** brings it back. That list keeps the newest 50.
+
+If the connection fails during a post, the suggestion says **This may already be in Linear** and its text is locked. **Check and try again** looks for the post first and sends the same text only if it isn't there. If the Linear key now belongs to someone else, T3 Code can't look for the post: check in Linear, then copy the text or dismiss it.
+
+Suggestions belong to the project they were written for. If you unlink it, they stay but can't be posted until you link the same project again. In an archived initiative you can only read and copy them.
+
 ## Changes to Linear
 
-An initiative's coordinator and workers can read Linear issues but can't create, change or comment on them through T3 Code. They put the change they suggest in their reply instead. To allow it, turn on **Let agents change Linear** in the initiative's **Linear** tab. Only you can change this setting, and it applies from the next change on.
+An initiative's coordinator and workers can read Linear issues but can't create, change or comment on them through T3 Code. The coordinator can [suggest comments and project updates](#suggested-updates) for you to post. Any other change, and what a worker suggests, goes in the agent's reply. To allow changes, turn on **Let agents change Linear** in the initiative's **Linear** tab. Only you can change this setting, and it applies from the next change on.
 
 While a project is linked and the setting is off, the same goes for every other agent, workflow and outside client in that repository, and for agents elsewhere that name one of that project's issues. An archived initiative doesn't block them. Without a linked project, the setting covers only the coordinator and its workers, not separate threads or workflows they start outside the initiative.
 
@@ -70,7 +86,7 @@ What you do yourself in T3 Code, such as commenting on the **Issues** screen, is
 
 - **Pause** stops the coordinator and its workers. New messages are refused and scheduled tasks that come due are skipped. After **Resume**, stopped work stays stopped until you or the coordinator start it again. A linked Linear project keeps refreshing.
 - **Archive** also stops the work, and moves the initiative to the **Archived** list. **Unarchive** brings back its chat, workers, instructions, memory and scheduled tasks. A linked Linear project isn't refreshed while the initiative is archived.
-- **Delete** permanently removes the chat, workers, instructions, memory, scheduled tasks and the link to a Linear project. Nothing changes in Linear. Git branches and pull requests stay. Worktrees stay too, unless your [storage cleanup](./project-settings.md#storage-cleanup) settings remove them.
+- **Delete** permanently removes the chat, workers, instructions, memory, scheduled tasks, suggested updates and the link to a Linear project. Nothing changes in Linear. Git branches and pull requests stay. Worktrees stay too, unless your [storage cleanup](./project-settings.md#storage-cleanup) settings remove them.
 
 If a pause or archive does not finish, the **Overview** panel says what state the initiative is in and links the workers that are in the way. An archive waits up to 30 seconds for workers to stop. A worker that keeps running blocks it, and a message queued for a worker can block it too: T3 Code never deletes your messages, so remove it yourself. Then select **Try again**.
 

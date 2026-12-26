@@ -50,12 +50,15 @@ export class LinearWritePolicy extends Context.Service<
 const INSTEAD =
   "Don't try another way. Put the change you suggest in your reply so the user can decide.";
 
-const refuse = (caller: IssueWriteCaller, reason: string) =>
+const COORDINATOR_INSTEAD =
+  "Don't try another way. Suggest a comment or project update with initiative_linear_suggest, which the user can post. Put any other change in your reply.";
+
+const refuse = (caller: IssueWriteCaller, reason: string, instead = INSTEAD) =>
   new IssueTrackerWriteRefusedError({
     message:
       caller.kind === "workflow"
         ? `${reason} To allow it, turn on "Let agents change Linear" in that initiative's Linear tab.`
-        : `${reason} ${INSTEAD}`,
+        : `${reason} ${instead}`,
   });
 
 const unsure = () =>
@@ -161,6 +164,7 @@ const make = Effect.gen(function* () {
         return yield* refuse(
           caller,
           "This initiative doesn't write to Linear, so nothing was sent.",
+          membership.role === "coordinator" ? COORDINATOR_INSTEAD : INSTEAD,
         );
       }
       writtenFrom.add(yield* projectOf(caller.threadId));

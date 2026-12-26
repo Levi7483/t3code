@@ -1,3 +1,4 @@
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
@@ -28,6 +29,9 @@ import {
   type SuggestionKit,
   withSuggestions,
 } from "../../testkit/InitiativeLinearSuggestionHarness.ts";
+import * as McpToolServer from "../../testkit/McpToolServer.ts";
+import * as InitiativeLinearHandlers from "../mcp/toolkits/initiativeLinear/handlers.ts";
+import { InitiativeLinearToolkit } from "../mcp/toolkits/initiativeLinear/tools.ts";
 
 const LATER = "2026-07-09T00:00:00.000Z";
 const minute = TestClock.adjust("1 minute");
@@ -189,6 +193,97 @@ it.effect("a suggestion that can't be kept is refused with the reason, and nothi
       });
       expect(linear.mutations()).toEqual([]);
     }),
+  ),
+);
+
+it.effect("only the coordinator's agent can suggest, and its tool never writes to Linear", () =>
+  withSuggestions((kit) =>
+    Effect.gen(function* () {
+      const { linear } = kit;
+      const website = yield* linked(kit);
+      yield* website.allowWrites(true);
+      const { initiativeId, projectId } = website;
+      const worker = yield* kit.createThread("worker", projectId, initiativeId);
+      const nested = yield* kit.createThread("nested", projectId, worker.id);
+      const ordinary = yield* kit.createThread("ordinary", projectId);
+      const outsiders = [worker.id, nested.id, ordinary.id];
+      yield* Effect.forEach([initiativeId, ...outsiders], kit.startRun);
+      const agentOf = yield* McpToolServer.serveTools(
+        InitiativeLinearToolkit,
+        InitiativeLinearHandlers.layer,
+      );
+      const tool = "initiative_linear_suggest";
+      const lead = yield* agentOf(initiativeId);
+      const asked = linear.requests.length;
+      expect(yield* lead.tools).toEqual([tool]);
+
+      const saved = {
+        note: "Saved as a suggestion. Nothing was posted to Linear. Only the user can post it, in the initiative's Linear tab.",
+        replaced: false,
+      };
+      const fixed = { issue: "ENG-1", text: "Fixed", clientRequestId: "1" };
+      expect(yield* lead.call(tool, fixed)).toEqual(saved);
+      expect(yield* lead.call(tool, fixed)).toEqual(saved);
+      expect(yield* lead.call(tool, { text: "On time", health: "atRisk" })).toEqual(saved);
+      const { waiting } = yield* website.listed;
+      expect(waiting.map(({ key, preview, health }) => [key, preview, health])).toEqual([
+        [null, "On time", "atRisk"],
+        ["ENG-1", "Fixed", null],
+      ]);
+      expect(yield* lead.call(tool, { ...fixed, clientRequestId: "2", text: "All fixed" })).toEqual(
+        { ...saved, replaced: true },
+      );
+
+      yield* minute;
+      const at = yield* nowIso;
+      yield* website.dismiss(yield* website.details(waiting[1]!.id));
+      const dismissed = { ...saved, lastSuggestion: { outcome: "dismissed", at } };
+      const waitingKeys = Effect.map(website.listed, (list) => list.waiting.map(({ key }) => key));
+      // The answer to the last call was lost, so the agent sends it again.
+      const retried = { ...fixed, clientRequestId: "2", text: "All fixed" };
+      expect(yield* lead.call(tool, retried)).toEqual(dismissed);
+      expect(yield* waitingKeys).toEqual([null]);
+      // A later session counts from the start again, so its "2" is another suggestion.
+      const later = yield* agentOf(initiativeId);
+      expect(yield* later.call(tool, retried)).toEqual(dismissed);
+      expect(yield* waitingKeys).toEqual(["ENG-1", null]);
+
+      const before = yield* kit.savedSuggestions;
+      expect(yield* lead.call(tool, { ...fixed, clientRequestId: "3", text: " " })).toEqual({
+        code: "invalid_request",
+        message: "Nothing was saved, because the text is empty.",
+      });
+      for (const outsider of outsiders) {
+        const agent = yield* agentOf(outsider);
+        expect(yield* agent.tools).toEqual([]);
+        expect(yield* agent.call(tool, fixed)).toBe(`Tool '${tool}' not found`);
+      }
+      // Hiding the tool is not what protects the drafts: the handler refuses these callers too.
+      const attempt = (caller: Parameters<typeof McpToolServer.handleAs>[2]) =>
+        McpToolServer.handleAs(
+          InitiativeLinearToolkit,
+          InitiativeLinearHandlers.layer,
+          caller,
+          tool,
+          fixed,
+        );
+      const workerRefused = {
+        code: "capability_denied",
+        message:
+          "Only the initiative's coordinator can suggest Linear updates. Put your suggestion in your result.",
+      };
+      const outside = {
+        code: "invalid_request",
+        message: "This thread is not part of an initiative.",
+      };
+      const client = { sessionId: "client", label: "Client", access: "full-access" } as const;
+      expect(yield* attempt(McpToolServer.threadCaller(worker.id))).toMatchObject(workerRefused);
+      expect(yield* attempt(McpToolServer.threadCaller(nested.id))).toMatchObject(workerRefused);
+      expect(yield* attempt(McpToolServer.threadCaller(ordinary.id))).toMatchObject(outside);
+      expect(yield* attempt({ thread: undefined, client })).toMatchObject(outside);
+      expect(yield* kit.savedSuggestions).toEqual(before);
+      expect(linear.requests.length).toBe(asked);
+    }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
   ),
 );
 
@@ -492,7 +587,7 @@ it.effect("the name that was confirmed is the name that posts, even if the key i
   withSuggestions((kit) =>
     Effect.gen(function* () {
       const { linear } = kit;
-      const website = yield* linked(kit, [1, 2]);
+      const website = yield* linked(kit, [1, 2, 3, 4]);
       const draft = yield* website.draft("ENG-1");
       const held = yield* linear.hold("T3CommentTarget");
       const posting = yield* Effect.forkChild(website.post(draft));
@@ -516,6 +611,28 @@ it.effect("the name that was confirmed is the name that posts, even if the key i
       yield* website.post(kept, { posterId: JO.id });
       expect(linear.requests.at(-1)!.authorization).toBe(SECOND_KEY);
       expect(linear.posted().length).toBe(2);
+
+      // Linear takes these after their key was replaced or removed here, so they are posted.
+      for (const [issue, key] of [
+        ["ENG-3", SECOND_KEY],
+        ["ENG-4", null],
+      ] as const) {
+        yield* kit.saveKey(null, FIRST_KEY);
+        const sent = yield* website.draft(issue);
+        const arriving = yield* linear.hold("T3CommentPost");
+        const running = yield* Effect.forkChild(website.post(sent));
+        yield* arriving.reached;
+        yield* kit.saveKey(null, key);
+        yield* arriving.release;
+        const { url } = yield* Fiber.join(running);
+        expect(yield* website.details(sent.id)).toMatchObject({
+          status: "posted",
+          mayBePosted: false,
+          problem: null,
+          postUrl: url,
+        });
+      }
+      expect(linear.posted().length).toBe(4);
     }),
   ),
 );
@@ -707,23 +824,53 @@ it.effect("a draft can't be posted without a key that can be read, and is kept",
   ),
 );
 
-it.effect("nobody asks Linear again before the time it gave", () =>
+it.effect("whatever Linear limits, nothing asks on that account before the time it gave", () =>
   withSuggestions((kit) =>
     Effect.gen(function* () {
-      const { linear } = kit;
-      const website = yield* linked(kit, [1, 2]);
-      linear.fails = () => linearAnswers.rateLimited({ "retry-after": "120" });
-      const open = yield* website.draft("ENG-1");
-      yield* Effect.flip(website.post(open));
-      linear.works();
-      const asked = linear.requests.length;
-      yield* minute;
-      const error = yield* Effect.flip(website.post(yield* website.details(open.id)));
-      expect(error).toMatchObject({ kind: "rate-limited", retryAt: "1970-01-01T00:02:00.000Z" });
-      expect(linear.requests.length).toBe(asked);
-      yield* minute;
-      yield* website.post(yield* website.details(open.id));
-      expect(linear.posted()).toEqual([{ issueId: issueId(1), body: "Shipped" }]);
+      const { linear, service } = kit;
+      const website = yield* linked(kit, [1, 2, 3, 4, 5, 6]);
+      const docs = yield* alone(kit, "Docs");
+      yield* docs.link(WEBSITE);
+      yield* addSecondAccount(kit);
+      const other = yield* alone(kit, "Other");
+      yield* other.link(WEBSITE, SECOND_ACCOUNT);
+
+      for (const [at, limited] of (["post", "refresh", "list"] as const).entries()) {
+        const { id } = yield* website.draft(`ENG-${at + 1}`);
+        const calls = {
+          post: Effect.flatMap(website.details(id), website.post),
+          refresh: docs.refresh(),
+          list: service.listProjects({ accountId: null }),
+        };
+        const tries = {
+          post: Effect.ignore(calls.post),
+          refresh: Effect.ignore(calls.refresh),
+          list: Effect.ignore(calls.list),
+        };
+        linear.fails = () => linearAnswers.rateLimited({ "retry-after": "120" });
+        yield* tries[limited];
+        linear.works();
+        const retryAt = DateTime.formatIso(DateTime.add(yield* DateTime.now, { minutes: 2 }));
+
+        yield* minute;
+        const asked = linear.requests.length;
+        const refused = { kind: "rate-limited", retryAt };
+        expect([limited, yield* Effect.flip(calls.post)]).toMatchObject([limited, refused]);
+        const draft = yield* website.details(id);
+        expect(yield* Effect.flip(website.check(draft))).toMatchObject(refused);
+        expect(draft).toMatchObject({ status: "open", problem: "rate-limited", retryAt });
+        yield* tries.refresh;
+        yield* tries.list;
+        expect([limited, linear.requests.length]).toEqual([limited, asked]);
+        const free = yield* other.draft(`ENG-${at + 4}`);
+        yield* other.post(free, { posterId: JO.id });
+
+        yield* minute;
+        yield* calls.refresh;
+        yield* calls.list;
+        yield* calls.post;
+        expect(linear.posted().length).toBe(2 * (at + 1));
+      }
     }),
   ),
 );

@@ -374,7 +374,7 @@ const layerInitiativeLinearSuggestionPosterProvided = InitiativeLinearSuggestion
       Layer.merge(LinearProjectReader.layer, LinearProjectWriter.layer).pipe(
         Layer.provide(IssueTrackerHostLive.layer),
       ),
-      IssueTrackerBindings.layer,
+      layerInitiativeLinearServiceProvided,
     ),
   ),
 );

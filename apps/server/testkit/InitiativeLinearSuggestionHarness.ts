@@ -1,6 +1,8 @@
+import { EventId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { InitiativeLinearHealth } from "@t3tools/contracts/initiativeLinearSuggestion";
 import type { IssueTrackerAccountId } from "@t3tools/contracts/issue";
 import * as LinearProjectWriter from "@t3tools/issue-tracker-linear/server/LinearProjectWriter";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -23,6 +25,7 @@ import {
   SECOND_KEY,
   withServer,
 } from "./InitiativeLinearHarness.ts";
+import { runningRun } from "./McpToolServer.ts";
 
 export const SAM = { id: "org-acme:user-sam", name: "Sam Doe", workspace: "Acme" };
 export const JO = { id: "org-acme:user-jo", name: "Jo Park", workspace: "Acme" };
@@ -232,6 +235,14 @@ const makeSuggestionKit = (kit: InitiativeLinearKit, linear: PostingLinear) =>
       ...kit,
       linear,
       writer,
+      /** Starts a turn, without which an agent's tools may change nothing. */
+      startRun: Effect.fnUntraced(function* (threadId: ThreadId) {
+        const occurredAt = yield* DateTime.now;
+        const payload = runningRun(threadId, occurredAt);
+        const id = EventId.make(`event:${payload.id}`);
+        const event = { id, type: "run.created", occurredAt, threadId, runId: payload.id } as const;
+        yield* kit.eventSink.write({ events: [{ ...event, payload }] });
+      }),
       suggesting,
       savedSuggestions: kit.sql`SELECT * FROM initiative_linear_suggestions ORDER BY suggestion_id`,
       /** Puts something that can't be read in the place of a removed key. */

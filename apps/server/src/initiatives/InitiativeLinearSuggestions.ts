@@ -144,7 +144,6 @@ interface StoredDraft {
   readonly state: "waiting" | "posted" | "dismissed";
   readonly postId: string | null;
   readonly posterId: string | null;
-  readonly retryAt: string | null;
   readonly linked: number;
   readonly accountId: string | null;
 }
@@ -217,7 +216,7 @@ const make = Effect.gen(function* () {
   const selectDrafts = (where: Statement.Fragment) => sql<StoredDraft>`
     SELECT s.suggestion_id AS "id", s.target_kind AS "kind", s.target_id AS "targetId",
       s.project_id AS "projectId", COALESCE(l.project_name, s.project_name) AS "projectName", s.body, s.health, s.edited, s.revision, s.state,
-      s.post_id AS "postId", s.poster_id AS "posterId", s.retry_at AS "retryAt",
+      s.post_id AS "postId", s.poster_id AS "posterId",
       l.link_id IS NOT NULL AS "linked", l.account_id AS "accountId"
     FROM initiative_linear_suggestions s ${linkOfDraft}
     WHERE ${where}
@@ -616,14 +615,6 @@ const make = Effect.gen(function* () {
         "not-linked",
         `${draft.projectName} isn't linked to this initiative now. Link it again to post this.`,
       );
-    }
-    if (draft.retryAt !== null && draft.retryAt > (yield* nowIso)) {
-      return yield* new InitiativeLinearSuggestionError({
-        reason: "linear",
-        kind: "rate-limited",
-        message: "Linear's rate limit was reached, so Linear wasn't asked. Try again later.",
-        retryAt: draft.retryAt,
-      });
     }
     return {
       target: { kind: draft.kind, id: draft.targetId, projectId: draft.projectId },

@@ -20,6 +20,7 @@ import { RefreshIcon } from "../ui/refresh-icon";
 import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
 import { LinearProjectPicker, LinearSettingsButton } from "./LinearProjectPicker";
+import { LinearSuggestions } from "./LinearSuggestions";
 import { isLinearKeyProblem, linearFailureText, useLinearActions } from "./useLinearActions";
 
 const MARK_LABELS: Record<InitiativeTaskLinearMark, string> = {
@@ -101,6 +102,7 @@ export function LinearTab({
           onChooseAccount={() => setPicker({ project })}
         />
       )}
+      <LinearSuggestions threadRef={threadRef} archived={archived} />
       <AgentWrites threadRef={threadRef} allowed={agentWritesAllowed} actions={actions} />
       {picker === null ? null : (
         <LinearProjectPicker

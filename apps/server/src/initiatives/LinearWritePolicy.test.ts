@@ -33,6 +33,8 @@ import * as LinearWritePolicy from "./LinearWritePolicy.ts";
 
 const INSTEAD =
   "Don't try another way. Put the change you suggest in your reply so the user can decide.";
+const COORDINATOR_INSTEAD =
+  "Don't try another way. Suggest a comment or project update with initiative_linear_suggest, which the user can post. Put any other change in your reply.";
 const TURN_ON = 'To allow it, turn on "Let agents change Linear" in that initiative\'s Linear tab.';
 const OWN = "This initiative doesn't write to Linear, so nothing was sent.";
 const REPO = "An initiative in this repository doesn't write to Linear, so nothing was sent.";
@@ -42,6 +44,7 @@ const refused = {
   unsure:
     "T3 could not check whether you may change Linear, so nothing was sent. Try again. If it keeps failing, put the change you suggest in your reply.",
   own: `${OWN} ${INSTEAD}`,
+  ownCoordinator: `${OWN} ${COORDINATOR_INSTEAD}`,
   repo: `${REPO} ${INSTEAD}`,
   issue: `${ISSUE} ${INSTEAD}`,
   repoWorkflow: `${REPO} ${TURN_ON}`,
@@ -113,8 +116,8 @@ it.effect("who may write to Linear depends on who asks, from where, and about wh
       > = [
         ["the user", user, web, unnamed("ENG-1"), null],
         ["nobody known", unknown, docs, {}, refused.unsure],
-        ["the linked coordinator", thread("Website"), web, {}, refused.own],
-        ["a coordinator without a project", thread("Quiet"), docs, {}, refused.own],
+        ["the linked coordinator", thread("Website"), web, {}, refused.ownCoordinator],
+        ["a coordinator without a project", thread("Quiet"), docs, {}, refused.ownCoordinator],
         ["its worker", thread("quiet worker"), docs, unnamed("ENG-9"), refused.own],
         ["its worker's worker", thread("quiet worker's worker"), docs, {}, refused.own],
         ["its worker for another project", thread("quiet worker"), folder, {}, refused.own],
@@ -198,7 +201,7 @@ it.effect("a repository is blocked while any initiative linked in it is live and
       expect(yield* asks("Website", web)).toBeNull();
       yield* second.archive;
       expect(yield* outsiders).toEqual(free);
-      expect(yield* asks("Second", clone)).toBe(refused.own);
+      expect(yield* asks("Second", clone)).toBe(refused.ownCoordinator);
       yield* second.unarchive;
       expect(yield* outsiders).toEqual(blocked);
       yield* second.unlink((yield* second.status).project!.linkId);
@@ -228,12 +231,12 @@ it.effect("what T3 can't look up is refused, except to the user", () =>
         answer(policy, { caller, tracker: LINEAR, projectId: docs });
       const callers = [user, thread("Website"), thread("chat in docs"), client, workflow];
       const all = Effect.forEach(callers, asks);
-      expect(yield* all).toEqual([null, refused.own, null, null, null]);
+      expect(yield* all).toEqual([null, refused.ownCoordinator, null, null, null]);
 
       kit.outside.origins.set("/w/docs", "unreadable");
       expect(yield* all).toEqual([
         null,
-        refused.own,
+        refused.ownCoordinator,
         refused.unsure,
         refused.unsure,
         refused.unsure,
@@ -512,7 +515,7 @@ it.effect("T3's own tools send Linear nothing that is refused, up to the last mo
       for (const [, write] of writes) {
         expect(yield* Effect.flip(write(coordinator))).toMatchObject({
           ...isReadOnly,
-          detail: refused.own,
+          detail: refused.ownCoordinator,
         });
         expect(yield* Effect.flip(write(thread("chat in web")))).toMatchObject({
           ...isReadOnly,
@@ -548,7 +551,7 @@ it.effect("T3's own tools send Linear nothing that is refused, up to the last mo
       yield* reading.release;
       expect(yield* Fiber.join(late)).toMatchObject({
         _tag: "IssueOperationError",
-        detail: refused.own,
+        detail: refused.ownCoordinator,
       });
       expect(linear.mutations()).toHaveLength(sent);
     }),

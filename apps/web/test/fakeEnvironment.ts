@@ -1,7 +1,7 @@
 // An in-process environment for app render scenarios: a fetch stub for its HTTP API and a
 // session that answers the shell, thread and config subscriptions from fixtures. Other RPCs
 // stay pending so nothing retries on timers. Everything above the wire is the app's own.
-import { AuthStandardClientScopes } from "@t3tools/contracts/auth";
+import { type AuthEnvironmentScope, AuthStandardClientScopes } from "@t3tools/contracts/auth";
 import {
   EnvironmentId,
   MessageId,
@@ -677,6 +677,20 @@ export function dropConnection() {
   return { reconnect, [Symbol.asyncDispose]: reconnect };
 }
 
+/** What the app's session may do. */
+let sessionScopes: ReadonlyArray<AuthEnvironmentScope> = AuthStandardClientScopes;
+/** Takes these rights from the app's session until disposed. It reads them when it connects. */
+export async function withoutScopes(
+  ...missing: ReadonlyArray<AuthEnvironmentScope>
+): Promise<AsyncDisposable> {
+  const signIn = async (scopes: typeof sessionScopes) => {
+    sessionScopes = scopes;
+    await dropConnection().reconnect();
+  };
+  await signIn(AuthStandardClientScopes.filter((scope) => !missing.includes(scope)));
+  return { [Symbol.asyncDispose]: () => signIn(AuthStandardClientScopes) };
+}
+
 /** Connects a second environment with one project, which answers only the RPCs in `answers`. */
 export async function connectOtherEnvironment(options: {
   readonly label: string;
@@ -759,6 +773,8 @@ export function installFakeEnvironment(
     readonly initiatives?: boolean;
     /** Initiatives can follow a Linear project. */
     readonly initiativeLinear?: boolean;
+    /** Coordinators can suggest Linear updates. */
+    readonly initiativeLinearSuggestions?: boolean;
   },
 ): Disposable {
   const capabilities: Readonly<Record<string, boolean>> = options?.initiatives
@@ -766,6 +782,7 @@ export function installFakeEnvironment(
         initiatives: true,
         scheduledTaskThreadModes: true,
         ...(options.initiativeLinear ? { initiativeLinear: true } : {}),
+        ...(options.initiativeLinearSuggestions ? { initiativeLinearSuggestions: true } : {}),
       }
     : {};
   threads = fixtures;
@@ -799,7 +816,8 @@ export function installFakeEnvironment(
       return json({
         authenticated: true,
         auth,
-        scopes: AuthStandardClientScopes,
+        scopes: sessionScopes,
+        permissions: sessionScopes,
         sessionMethod: "browser-session-cookie",
         expiresAt: "2099-01-01T00:00:00.000Z",
       });

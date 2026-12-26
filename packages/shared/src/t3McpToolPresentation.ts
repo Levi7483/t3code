@@ -448,6 +448,10 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Update", "Updating", "Updated", "an initiative task"],
     "thread-update",
   ),
+  initiative_linear_suggest: tool(
+    ["Suggest", "Suggesting", "Suggested", "a Linear update"],
+    "thread-update",
+  ),
   t3_thread_handoff: tool(
     ["Ask", "Asking", "Asked", "to move this thread to another environment"],
     "thread-update",

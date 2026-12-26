@@ -2,7 +2,10 @@
  * Posts suggested updates to Linear. Only the WebSocket handlers behind the user's clicks may
  * depend on this service: no agent tool, workflow or scheduled task can post a draft.
  */
-import type { InitiativeLinearFailureKind } from "@t3tools/contracts/initiativeLinear";
+import type {
+  InitiativeLinearError,
+  InitiativeLinearFailureKind,
+} from "@t3tools/contracts/initiativeLinear";
 import {
   type InitiativeLinearSuggestionCheck,
   InitiativeLinearSuggestionError,
@@ -18,7 +21,6 @@ import type {
 } from "@t3tools/issue-tracker-linear/server/LinearProjectErrors";
 import * as LinearProjectReader from "@t3tools/issue-tracker-linear/server/LinearProjectReader";
 import * as LinearProjectWriter from "@t3tools/issue-tracker-linear/server/LinearProjectWriter";
-import { LINEAR_KIND } from "@t3tools/issue-tracker-linear/shared/issueUrl";
 import {
   IssueTrackerAccount,
   IssueTrackerWriteGrant,
@@ -32,10 +34,9 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
-import * as SqlClient from "effect/sql/SqlClient";
 
-import * as IssueTrackerBindings from "../persistence/IssueTrackerBindings.ts";
 import { withoutParentSpan } from "../serverActivation.ts";
+import * as InitiativeLinearService from "./InitiativeLinearService.ts";
 import * as InitiativeLinearSuggestions from "./InitiativeLinearSuggestions.ts";
 
 export class InitiativeLinearSuggestionPoster extends Context.Service<
@@ -55,9 +56,22 @@ export class InitiativeLinearSuggestionPoster extends Context.Service<
 /** Why Linear wasn't asked as the link's account. */
 interface NotAsked {
   readonly _tag: "NotAsked";
-  readonly kind: "account-missing" | "rate-limited";
+  readonly kind: InitiativeLinearFailureKind;
   readonly retryAt: string | null;
 }
+
+const notAsked = (error: InitiativeLinearError): NotAsked | InitiativeLinearSuggestionError =>
+  error.reason === "linear"
+    ? {
+        _tag: "NotAsked",
+        kind: error.kind ?? "unexpected",
+        retryAt: error.retryAt ?? null,
+      }
+    : new InitiativeLinearSuggestionError({
+        reason: "failed",
+        message: error.message,
+        cause: error,
+      });
 
 const KINDS = {
   LinearNotConnectedError: "not-connected",
@@ -89,10 +103,20 @@ const TEXTS = {
   "id-in-use": "T3 Code can't confirm it. Check in Linear, then copy the text or dismiss it.",
 } satisfies Record<InitiativeLinearSuggestionProblem, string>;
 
+const isoOf = (millis: number | undefined) =>
+  millis === undefined
+    ? null
+    : Option.getOrNull(Option.map(DateTime.make(millis), DateTime.formatIso));
+
 const retryAtOf = (error: LinearRequestError | NotAsked) => {
   if (error._tag === "NotAsked") return error.retryAt;
-  if (error._tag !== "LinearRateLimitedError" || error.retryAt === undefined) return null;
-  return Option.getOrNull(Option.map(DateTime.make(error.retryAt), DateTime.formatIso));
+  return error._tag === "LinearRateLimitedError" ? isoOf(error.retryAt) : null;
+};
+
+/** When Linear may be asked again, if it said, also when the lookup of a lost post was limited. */
+const waitOf = (error: LinearWriteError) => {
+  const failure = error._tag === "LinearPostOutcomeUnknownError" ? error.lookupFailure : error;
+  return "retryAt" in failure ? isoOf(failure.retryAt) : null;
 };
 
 const kindOf = (error: LinearRequestError | NotAsked) =>
@@ -195,49 +219,27 @@ const failureOf = (
 };
 
 const make = Effect.gen(function* () {
-  const sql = yield* SqlClient.SqlClient;
   const suggestions = yield* InitiativeLinearSuggestions.InitiativeLinearSuggestions;
   const reader = yield* LinearProjectReader.LinearProjectReader;
   const writer = yield* LinearProjectWriter.LinearProjectWriter;
-  const accounts = yield* IssueTrackerBindings.IssueTrackerBindingsRepository;
+  const linear = yield* InitiativeLinearService.InitiativeLinearService;
   const scope = yield* Scope.Scope;
 
   /** Runs `call` as the link's account, unless that is gone or has to wait. */
-  const asAccount = Effect.fnUntraced(function* <A, E>(
+  const asAccount = Effect.fnUntraced(function* <A, E extends LinearWriteError>(
     accountId: string | null,
     call: Effect.Effect<A, E>,
   ) {
-    const notAsked = (kind: NotAsked["kind"], retryAt: string | null): NotAsked => ({
-      _tag: "NotAsked",
-      kind,
-      retryAt,
-    });
-    const notReadable = (cause: unknown) =>
-      new InitiativeLinearSuggestionError({
-        reason: "failed",
-        message: "T3 Code couldn't read the saved Linear account. Try again.",
-        cause,
-      });
-    if (accountId !== null) {
-      const saved = yield* accounts.listAccounts.pipe(Effect.mapError(notReadable));
-      if (
-        !saved.some((account) => account.tracker === LINEAR_KIND && account.accountId === accountId)
-      ) {
-        return yield* Effect.fail(notAsked("account-missing", null));
-      }
-    }
-    const [wait] = yield* sql<{ readonly retryAt: string | null }>`
-      SELECT MAX(retry_at) AS "retryAt" FROM initiative_linear
-      WHERE link_id IS NOT NULL AND account_id IS ${accountId}
-        AND retry_at > ${DateTime.formatIso(yield* DateTime.now)}
-    `.pipe(Effect.mapError(notReadable));
-    if (wait !== undefined && wait.retryAt !== null) {
-      return yield* Effect.fail(notAsked("rate-limited", wait.retryAt));
-    }
-    return yield* Effect.provideService(
-      call,
-      IssueTrackerAccount,
-      accountId === null ? null : IssueTrackerAccountId.make(accountId),
+    yield* linear.mayAsk(accountId).pipe(Effect.mapError(notAsked));
+    return yield* call.pipe(
+      Effect.tapError((error) => {
+        const retryAt = waitOf(error);
+        return retryAt === null ? Effect.void : linear.noteWait(accountId, retryAt);
+      }),
+      Effect.provideService(
+        IssueTrackerAccount,
+        accountId === null ? null : IssueTrackerAccountId.make(accountId),
+      ),
     );
   });
 
