@@ -2,11 +2,13 @@ import * as Schema from "effect/Schema";
 
 import {
   ForwardCompatibleNullable,
+  ForwardCompatibleOptional,
   IsoDateTime,
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { IssueTrackerKind } from "./issue.ts";
+import { ModelSelection } from "./modelSelection.ts";
 import { PullRequestState } from "./pullRequest.ts";
 import { ThreadLinkedPullRequest } from "./threadPullRequest.ts";
 
@@ -72,6 +74,59 @@ const InitiativeTaskLinear = Schema.Struct({
   outcome: ForwardCompatibleNullable(InitiativeTaskOutcome),
 });
 
+export const InitiativeTaskApproval = Schema.Literals([
+  /** Never proposed, sent back, or used up by a worker or by finishing the task. */
+  "none",
+  "proposed",
+  "approved",
+  /** Approved, but something in the fingerprint is different now. */
+  "changed",
+]);
+export type InitiativeTaskApproval = typeof InitiativeTaskApproval.Type;
+
+export const InitiativeTaskWait = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("issue"), mark: InitiativeTaskLinearMark }),
+  Schema.Struct({ kind: Schema.Literal("canceled-task"), taskId: InitiativeTaskId }),
+  /** Not done yet, or no longer in the initiative. */
+  Schema.Struct({ kind: Schema.Literal("tasks"), taskIds: Schema.Array(InitiativeTaskId) }),
+  Schema.Struct({ kind: Schema.Literal("retry"), at: IsoDateTime, message: Schema.String }),
+  Schema.Struct({ kind: Schema.Literals(["archived", "paused", "queue-stopped", "slot"]) }),
+]);
+export type InitiativeTaskWait = typeof InitiativeTaskWait.Type;
+
+/** What was proposed and approved for a task, and where it stands in the queue. */
+export const InitiativeTaskPlan = Schema.Struct({
+  approval: InitiativeTaskApproval,
+  /** Names exactly what an approval covers. Null while the task has a worker or is finished. */
+  fingerprint: Schema.NullOr(Schema.String),
+  waitsFor: Schema.Array(InitiativeTaskId),
+  /** The files or folders the coordinator expects to change; T3 does not check them. */
+  expectedFiles: Schema.Array(Schema.String),
+  /** The coordinator's own until the task is proposed or approved. */
+  modelSelection: ModelSelection,
+  /** Approved, without a worker, and not finished. */
+  queued: Schema.Boolean,
+  /** Its worker is being started, so the approval can no longer be withdrawn. */
+  starting: Schema.Boolean,
+  /** Why its worker could not be started, when only a person can fix it. */
+  problem: Schema.optionalKey(Schema.String),
+  /** Why a queued task without a problem can't start yet. */
+  waiting: ForwardCompatibleOptional(InitiativeTaskWait),
+  sentBack: Schema.optionalKey(Schema.Struct({ at: IsoDateTime, note: Schema.String })),
+});
+export type InitiativeTaskPlan = typeof InitiativeTaskPlan.Type;
+
+/** What an initiative's queue may do. */
+export const InitiativeQueue = Schema.Struct({
+  /** How many workers it may keep running. */
+  limit: Schema.Int,
+  /** How many run now. */
+  running: Schema.optionalKey(Schema.Int),
+  /** Starts nothing until the user continues it. */
+  stopped: Schema.NullOr(Schema.Struct({ reason: Schema.String, at: IsoDateTime })),
+});
+export type InitiativeQueue = typeof InitiativeQueue.Type;
+
 export const InitiativeTask = Schema.Struct({
   id: InitiativeTaskId,
   title: Schema.String,
@@ -83,6 +138,8 @@ export const InitiativeTask = Schema.Struct({
   ),
   /** Absent unless the task's issue is one of the initiative's linked Linear project. */
   linear: Schema.optionalKey(InitiativeTaskLinear),
+  /** Absent from servers without plan approval. */
+  plan: Schema.optionalKey(InitiativeTaskPlan),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });
@@ -92,7 +149,11 @@ export const InitiativeTaskListInput = Schema.Struct({ initiativeId: ThreadId })
 export type InitiativeTaskListInput = typeof InitiativeTaskListInput.Type;
 
 /** In the initiative's order. */
-export const InitiativeTaskListResult = Schema.Struct({ tasks: Schema.Array(InitiativeTask) });
+export const InitiativeTaskListResult = Schema.Struct({
+  tasks: Schema.Array(InitiativeTask),
+  /** Absent from servers without plan approval. */
+  queue: Schema.optionalKey(InitiativeQueue),
+});
 export type InitiativeTaskListResult = typeof InitiativeTaskListResult.Type;
 
 export const InitiativeTaskDetailsInput = Schema.Struct({
@@ -104,6 +165,8 @@ export type InitiativeTaskDetailsInput = typeof InitiativeTaskDetailsInput.Type;
 export const InitiativeTaskDetails = Schema.Struct({
   id: InitiativeTaskId,
   description: Schema.String,
+  /** Of the task with this description. Approve with it once the description was shown. */
+  fingerprint: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 export type InitiativeTaskDetails = typeof InitiativeTaskDetails.Type;
 
