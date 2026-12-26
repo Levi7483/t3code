@@ -933,6 +933,36 @@ it("a worker waits on the user while its own worker needs an approval or an answ
   await expect.element(panel).not.toMatchTextContent(/Working|Done|Pick a file name/);
 });
 
+it("a failed worker says so, also behind a removed message and once its thread was read", async () => {
+  const ran = { latestRunId: RunId.make("run"), latestRunCompletedAt: DateTime.makeUnsafe(AT) };
+  const read = { lastVisitedAt: DateTime.add(DateTime.makeUnsafe(AT), { minutes: 1 }) };
+  using _environment = installInitiatives([
+    coordinator,
+    worker("dates", "Fix due-date time zones", {
+      ...ran,
+      ...read,
+      status: "cancelled",
+      lastTurnFailed: true,
+    }),
+    worker("config", "Rename the config file", { ...ran, ...read, status: "failed" }),
+    worker("json", "Add --json to todo list", {
+      ...ran,
+      ...read,
+      status: "failed",
+      lastErrorClass: "usage_limit",
+    }),
+    worker("tests", "Cover store.js with tests", { ...ran, ...read, status: "cancelled" }),
+  ]);
+  using _server = serveInitiatives([cleanup]);
+  const { app, panel } = await openOverview();
+  await using _app = app;
+  await expect.element(panel).toMatchTextContent(/Waiting on you\s*\(?3\)?/);
+  await expect.element(panel).toMatchTextContent(/Fix due-date time zones\s*Failed/);
+  await expect.element(panel).toMatchTextContent(/Rename the config file\s*Failed/);
+  await expect.element(panel).toMatchTextContent(/Add --json to todo list\s*Limited/);
+  await expect.element(panel).not.toMatchTextContent(/Cover store\.js with tests\s*Failed/);
+});
+
 type Question = Extract<
   FakeThread["items"][number],
   { readonly type: "user_input_request" }
