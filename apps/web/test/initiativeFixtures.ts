@@ -15,8 +15,12 @@ import {
   InitiativeTaskId,
   type InitiativeTaskUpdateInput,
 } from "@t3tools/contracts/initiativeTask";
-import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import {
+  ORCHESTRATION_V2_WS_METHODS,
+  type OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
@@ -71,6 +75,23 @@ export const pullRequest = (number: number, state: "open" | "merged") => ({
   url: `https://github.com/acme/website/pull/${number}`,
   state,
 });
+
+const WEBSITE_PROJECT = {
+  id: PROJECT_ID,
+  title: "render",
+  repositoryIdentity: {
+    canonicalKey: "github.com/acme/website",
+    provider: SourceControlProviderKind.make("github"),
+    displayName: "acme/website",
+    owner: "acme",
+    name: "website",
+    locator: {
+      source: "git-remote",
+      remoteName: "origin",
+      remoteUrl: "https://github.com/acme/website.git",
+    },
+  },
+} as const;
 
 export const settled = {
   settledOverride: "settled",
@@ -184,6 +205,8 @@ export function serveInitiative(
     readonly supportsTasks?: boolean;
     /** Holds the list of initiatives back until it is done. */
     readonly listed?: Effect.Effect<void>;
+    /** Holds back the read of the workers' threads, which has those the thread list leaves out. */
+    readonly familyRead?: Effect.Effect<void>;
     /** Answers the nth change to a task. `save` does what the server does with it. */
     readonly replyToTask?: (
       save: Effect.Effect<InitiativeTask>,
@@ -191,6 +214,10 @@ export function serveInitiative(
     ) => Effect.Effect<InitiativeTask, Error>;
     /** Answers a read of the tasks, in place of `live`. */
     readonly readTasks?: (live: Stream.Stream<unknown>) => Stream.Stream<unknown, Error>;
+    /** Answers a read of the initiatives, in place of `live`. */
+    readonly readInitiatives?: (live: Stream.Stream<unknown>) => Stream.Stream<unknown, Error>;
+    /** The project is a checkout of the repository that `pullRequest` is in, issues included. */
+    readonly knowsRepository?: boolean;
   } = {},
 ) {
   useRequestResponses.setState({}, true);
@@ -200,6 +227,9 @@ export function serveInitiative(
       initiatives: true,
       initiativeTasks: options.supportsTasks ?? true,
       acceptCommands: true,
+      ...(options.knowsRepository
+        ? { issues: true, withoutProjects: true, extraProjects: [WEBSITE_PROJECT] }
+        : {}),
     }),
   );
   const initiatives = liveValue<InitiativeListResult>({ initiatives: [initiative] });
@@ -209,9 +239,22 @@ export function serveInitiative(
   const { listed = Effect.void } = options;
   stack.use(
     answerRpc("initiatives.subscribe", () =>
-      Stream.unwrap(Effect.as(listed, initiatives.subscribe())),
+      Stream.unwrap(
+        Effect.sync(() => {
+          const live = initiatives.subscribe();
+          return options.readInitiatives?.(live) ?? live;
+        }).pipe(Effect.tap(() => listed)),
+      ),
     ),
   );
+  const { familyRead } = options;
+  if (familyRead !== undefined) {
+    stack.use(
+      answerRpc(ORCHESTRATION_V2_WS_METHODS.getThreadFamily, (_input, usual) =>
+        Effect.andThen(familyRead, Effect.suspend(usual as () => Effect.Effect<unknown>)),
+      ),
+    );
+  }
   stack.use(
     answerRpc(WS_METHODS.initiativeTasksSubscribe, () => {
       reads += 1;

@@ -21,6 +21,7 @@ import {
   answerRpc,
   dropConnection,
   ENVIRONMENT_ID,
+  PROJECT_ID,
   signInWith,
   type FakeDriver,
   type FakeThread,
@@ -216,6 +217,38 @@ it("shows each task once in its column, in the saved order, and moves it without
   await showsCards("To do", [["Write the docs"], ["Color the output", "Deleted worker"]]);
 });
 
+it("a card's pull request and issue links open the pages that show them", async () => {
+  const fixture = fakeInitiative("links");
+  const search = fixture.worker("search", "Search worker");
+  await using opened = await openBoard(fixture, {
+    knowsRepository: true,
+    tasks: [
+      savedTask("speed", SPEED, {
+        ...workedBy(search.id, { pullRequests: [pullRequest(12, "open")] }),
+        issue: {
+          tracker: IssueTrackerKind.make("github"),
+          key: "#31",
+          url: "https://github.com/acme/website/issues/31",
+        },
+      }),
+    ],
+    threads: [search],
+  });
+  const opens = async (link: string, pathname: string, selected: object) => {
+    await showsTitles("In review", [SPEED]);
+    await main().getByRole("link", { name: link, exact: true }).click();
+    await goesTo(opened.app, pathname);
+    expect(opened.app.router.state.location.search).toMatchObject({
+      ...selected,
+      selectedEnvironmentId: ENVIRONMENT_ID,
+      selectedProjectId: PROJECT_ID,
+    });
+  };
+  await opens("PR #12", "/pull-requests", { repository: "acme/website", number: 12 });
+  opened.app.router.history.push(boardPath(fixture.initiative.id));
+  await opens("#31", "/issues", { scope: "acme/website", key: "31" });
+});
+
 it("the palette, the list and the Overview open the board, and the board opens the chat", async () => {
   const fixture = fakeInitiative("ways");
   const { id, name } = fixture.initiative;
@@ -338,6 +371,98 @@ it("answers what waits for you in one place, longest wait first and one at a tim
   ]);
 });
 
+it("a change among the entries that are not on screen does not swallow a click", async () => {
+  const fixture = fakeInitiative("off-screen");
+  const { worker } = fixture;
+  const first = asking(worker("first", "Date worker"), "Which time zone?", -2);
+  const second = asking(worker("second", "Docs worker"), "Which language?", -1);
+  const failed = worker("failed", "Export worker", { status: "failed" });
+  const last = asking(worker("last", "Release worker"), "Which version?", 5);
+  const names = Array.from({ length: 49 }, (_, index) => `Task ${index + 1}`);
+  await using _opened = await openBoard(fixture, {
+    tasks: names.map((name, index) => savedTask(`task-${index}`, name, workedBy(failed.id))),
+    threads: [first, second, failed, last],
+  });
+  await showsTitles("Needs you", [first.title, second.title, ...names.slice(0, 48)]);
+  await expect.element(header("Needs you")).toMatchTextContent(/52\)?$/);
+  const answer = card("Needs you", second.title).getByRole("button", { name: /^Answer: / });
+  // Playwright waits until what loading moved takes clicks.
+  await answer.hover();
+  addThread(running(last));
+  await vi.waitFor(() => {
+    expect(header("Needs you").element().textContent).toMatch(/51\)?$/);
+    const element = answer.element();
+    if (!(element instanceof HTMLElement)) throw new Error("Answer is not a button");
+    element.click();
+  });
+  await expect.element(openRequests()).toMatchTextContent(/Which language\?/);
+});
+
+it("the longest wait is first also when its worker loads late, and typed text stays", async () => {
+  const fixture = fakeInitiative("late-family");
+  const { worker } = fixture;
+  // Like a real server, which lists only the threads that ask or run until it is asked for more.
+  const failed = worker(
+    "failed",
+    "Export worker",
+    { status: "failed", settledOverride: null, settledAt: null },
+    { olderSettled: true },
+  );
+  const first = asking(worker("first", "Date worker"), "Which time zone?", 5);
+  const second = asking(worker("second", "Docs worker"), "Which language?", 8);
+  const loaded = Deferred.makeUnsafe<void>();
+  await using _opened = await openBoard(fixture, {
+    tasks: [savedTask("csv", CSV, workedBy(failed.id))],
+    threads: [failed, first, second],
+    familyRead: Deferred.await(loaded),
+  });
+  await showsTitles("Needs you", [first.title, second.title]);
+  await expect.element(openRequests()).toMatchTextContent(/Which time zone\?/);
+  const typed = openRequests().getByRole("textbox", { name: "Your answer" });
+  await userEvent.fill(typed, "UTC");
+  Deferred.doneUnsafe(loaded, Effect.void);
+  await showsTitles("Needs you", [CSV, first.title, second.title]);
+  await expect.element(typed).toHaveValue("UTC");
+});
+
+it("a change to one worker redraws no other card", async () => {
+  const fixture = fakeInitiative("redraws");
+  const { worker } = fixture;
+  const failed = { status: "failed" } as const;
+  const changing = worker("changing", "Export worker", failed);
+  const waiting = worker("waiting", "Search worker", failed);
+  const finished = worker("finished", "Config worker");
+  const drawn = new Set<string>();
+  // Drawing a card reads its issue. So does the first comparison with an update, but no later one.
+  const watched = (task: ReturnType<typeof savedTask>) =>
+    Object.defineProperty(task, "issue", {
+      get: () => {
+        drawn.add(task.title);
+        return null;
+      },
+    });
+  await using _opened = await openBoard(fixture, {
+    tasks: [
+      watched(savedTask("csv", CSV, workedBy(changing.id))),
+      watched(savedTask("speed", SPEED, workedBy(waiting.id))),
+      watched(savedTask("config", CONFIG, workedBy(finished.id))),
+    ],
+    threads: [changing, waiting, finished, worker("alone", "Docs worker")],
+  });
+  await showsTitles("Needs you", [CSV, SPEED]);
+  await showsTitles("In review", [CONFIG]);
+  // Shown once all workers have loaded.
+  await expect.element(button("1 worker without a task")).toBeVisible();
+  const says = (reason: string) =>
+    expect.element(card("Needs you", CSV).getByText(reason, { exact: true })).toBeVisible();
+  addThread({ ...changing, shell: { ...failed, lastErrorClass: "usage_limit" } });
+  await says("Hit a usage limit");
+  drawn.clear();
+  addThread(changing);
+  await says("Failed");
+  expect([...drawn].filter((title) => title !== CSV)).toEqual([]);
+});
+
 it("says why each one waits, and offers every request once", async () => {
   const fixture = fakeInitiative("reasons");
   const { worker } = fixture;
@@ -446,6 +571,92 @@ it("a To do card is reordered with the keyboard, and goes back when that is refu
   await userEvent.keyboard(" ");
   await showsTitles("To do", [NOTES, CSV, SPEED]);
   await vi.waitFor(() => expect(opened.server.calls).toEqual([move, move]));
+});
+
+it("a card moves one place at a time past a much taller one", async () => {
+  const fixture = fakeInitiative("tall");
+  const long = Array.from({ length: 100 }, () => "words").join(" ");
+  await using opened = await openBoard(fixture, {
+    tasks: [
+      savedTask("csv", CSV),
+      savedTask("speed", SPEED),
+      savedTask("long", long),
+      savedTask("notes", NOTES),
+    ],
+  });
+  await showsTitles("To do", [CSV, SPEED, long, NOTES]);
+  const says = (text: string) =>
+    expect.element(page.getByText(text, { exact: true })).toBeInTheDocument();
+  await button(`Reorder ${CSV}`).click();
+  await userEvent.keyboard(" ");
+  await says(`${CSV} is back in its place.`);
+  const goesOver = async (key: string, title: string) => {
+    await userEvent.keyboard(key);
+    await says(`${CSV} is over ${title}.`);
+  };
+  await goesOver("{ArrowDown}", SPEED);
+  await goesOver("{ArrowDown}", long);
+  await goesOver("{ArrowDown}", NOTES);
+  // The second press has nowhere to go.
+  await userEvent.keyboard("{ArrowDown}");
+  await goesOver("{ArrowUp}", long);
+  await goesOver("{ArrowUp}", SPEED);
+  await userEvent.keyboard(" ");
+  const { id: initiativeId } = fixture.initiative;
+  const moves = [{ initiativeId, id: "csv", after: "speed" }];
+  await vi.waitFor(() => expect(opened.server.calls).toEqual(moves));
+  await showsTitles("To do", [SPEED, CSV, long, NOTES]);
+
+  // With the pointer, near the end of the tall card and so nearer to the middle of the next one.
+  const tall = card("To do", long);
+  await userEvent.hover(button(`Reorder ${SPEED}`));
+  await commands.pointerDown();
+  try {
+    await userEvent.hover(column("Working"), { force: true });
+    const { height } = tall.element().getBoundingClientRect();
+    await userEvent.hover(tall, { force: true, position: { x: 40, y: height - 60 } });
+    await says(`${SPEED} is over ${long}.`);
+  } finally {
+    await commands.pointerUp();
+  }
+  await vi.waitFor(() =>
+    expect(opened.server.calls).toEqual([...moves, { initiativeId, id: "speed", after: "long" }]),
+  );
+});
+
+it("a held card whose worker asks moves to Needs you when it is let go, not before", async () => {
+  const fixture = fakeInitiative("held");
+  const csv = running(fixture.worker("csv", "Export worker"));
+  const other = running(fixture.worker("other", "Date worker"));
+  await using opened = await openBoard(fixture, {
+    tasks: [savedTask("csv", CSV), savedTask("speed", SPEED), savedTask("node", NODE)],
+    threads: [csv, other],
+  });
+  await showsTitles("To do", [CSV, SPEED, NODE]);
+  await button(`Reorder ${CSV}`).click();
+  await userEvent.keyboard(" ");
+  await expect
+    .element(page.getByText(`${CSV} is back in its place.`, { exact: true }))
+    .toBeInTheDocument();
+  opened.server.setTasks([
+    savedTask("csv", CSV, workedBy(csv.id)),
+    savedTask("speed", SPEED),
+    savedTask("node", NODE),
+    savedTask("notes", NOTES, marked("done")),
+  ]);
+  await showsTitles("Done", [NOTES]);
+  addThread(asking(csv, "Which delimiter?", 0));
+  // It comes after the other one, so once it shows, both have arrived.
+  addThread(asking(other, "Which time zone?", 1));
+  await vi.waitFor(() => expect(titles("Needs you")).toContain(other.title));
+  expect(titles("Needs you")).toEqual([other.title]);
+  await expect.element(header("Needs you")).toMatchTextContent(/^Needs you\s*\(?1\)?$/);
+  expect(titles("To do")).toEqual([CSV, SPEED, NODE]);
+  await userEvent.keyboard("{Escape}");
+  await vi.waitFor(() =>
+    expect(titles("Needs you").toSorted()).toEqual([CSV, other.title].toSorted()),
+  );
+  await showsTitles("To do", [SPEED, NODE]);
 });
 
 it("a card dropped on another column goes back, and Done says how to finish a task", async () => {
@@ -595,6 +806,7 @@ it("tasks whose worker is not known are above the columns, never in a guessed on
   Deferred.doneUnsafe(family, refusedTask("The workers could not be read."));
   await expect.element(unknown).toBeVisible();
   await expect.element(checking).not.toBeInTheDocument();
+  await expect.element(main().getByText(/The workers could not be read\./)).toBeVisible();
   await expect.element(main().getByText(CONFIG)).toBeVisible();
   await expect.element(main().getByText(SPEED)).toBeVisible();
   expect(columns()).toEqual([[NOTES], [CSV], [], [], []]);
@@ -677,6 +889,65 @@ it("losing the connection keeps the board, and a move says why it failed and goe
   await showsTitles("Working", [CONFIG]);
   await showsTitles("Done", [NODE]);
   expect(opened.server.calls).toEqual([]);
+});
+
+it("a board that never loaded says why there is no connection, and loads once there is", async () => {
+  const fixture = fakeInitiative("unreached");
+  const listed = Deferred.makeUnsafe<void>();
+  const sent = Deferred.makeUnsafe<void>();
+  await using _opened = await openBoard(fixture, {
+    tasks: [savedTask("csv", CSV)],
+    listed: Deferred.await(listed),
+    readTasks: (live) => Stream.unwrap(Effect.as(Deferred.await(sent), live)),
+  });
+  const loading = main().getByRole("status", { name: "Loading the board" });
+  const saysWhyUntil = async (loaded: typeof listed, refused?: string) => {
+    await expect.element(loading).toBeVisible();
+    await using lost = dropConnection(refused);
+    await expect.element(main().getByText("This environment isn't connected.")).toBeVisible();
+    if (refused !== undefined) await expect.element(main().getByText(refused)).toBeVisible();
+    await expect.element(loading).not.toBeInTheDocument();
+    Deferred.doneUnsafe(loaded, Effect.void);
+    await lost.reconnect();
+  };
+  await saysWhyUntil(listed);
+  await expect
+    .element(main().getByRole("heading", { name: fixture.initiative.name }))
+    .toBeVisible();
+  await saysWhyUntil(sent, "This device may not connect.");
+  await showsTitles("To do", [CSV]);
+});
+
+it("a board whose initiative stopped updating says why, once, and can try again", async () => {
+  const fixture = fakeInitiative("stale");
+  const reason = "The server is busy.";
+  const refused = Deferred.makeUnsafe<never, InitiativeTaskError>();
+  const tasksRefused = Deferred.makeUnsafe<never, InitiativeTaskError>();
+  let fails = true;
+  const until = (failure: typeof refused) => (live: Stream.Stream<unknown>) =>
+    fails ? Stream.merge(live, Stream.fromEffect(Deferred.await(failure))) : live;
+  await using opened = await openBoard(fixture, {
+    tasks: [savedTask("csv", CSV)],
+    readInitiatives: until(refused),
+    readTasks: until(tasksRefused),
+  });
+  await showsTitles("To do", [CSV]);
+  const problem = main().getByText(reason);
+  Deferred.doneUnsafe(refused, refusedTask(reason));
+  await expect.element(problem).toBeVisible();
+  expect(titles("To do")).toEqual([CSV]);
+  opened.server.setTasks([savedTask("csv", CSV), savedTask("speed", SPEED)]);
+  await showsTitles("To do", [CSV, SPEED]);
+  Deferred.doneUnsafe(tasksRefused, refusedTask(reason));
+  // Sent later, so once it shows, the failure has arrived.
+  addThread(asking(fixture.worker("asks", "Release worker"), null, 0));
+  await showsTitles("Needs you", ["Release worker"]);
+  opened.server.setInitiatives([{ ...fixture.initiative, status: "archived" }]);
+  fails = false;
+  await button("Try again").click();
+  await expect.element(main().getByText(/^This initiative is archived\./)).toBeVisible();
+  await expect.element(problem).not.toBeInTheDocument();
+  expect(titles("To do")).toEqual([CSV, SPEED]);
 });
 
 it("a column of a long list shows 50 cards and then more", async () => {
