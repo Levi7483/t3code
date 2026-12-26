@@ -60,7 +60,7 @@ export const InitiativeLinearProject = Schema.Struct({
       retryAt: Schema.NullOr(IsoDateTime),
     }),
   ),
-  /** The first of them: those with another text, then the rest, each in the tasks' order. */
+  /** All with another text, then the first of the rest, each in the tasks' order. */
   flagged: Schema.Array(InitiativeLinearFlaggedTask),
   flaggedCount: Schema.Int,
   /** What unlinking does: tasks removed, tasks kept, and kept ones that go back to To do. */

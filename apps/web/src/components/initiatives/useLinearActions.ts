@@ -71,11 +71,7 @@ export function linearFailureText(
         ),
       );
     case "rate-limited": {
-      // Rounded up, because the seconds aren't shown.
-      const until = Math.ceil(Date.parse(retryAt ?? "") / 60_000) * 60_000;
-      const time = Number.isNaN(until)
-        ? ""
-        : formatShortTimestamp(new Date(until).toISOString(), timestampFormat);
+      const time = retryAt === null ? "" : formatShortTimestamp(retryAt, timestampFormat);
       return time === ""
         ? m(msg("Linear's rate limit was reached. Try again later."))
         : m(msg`Linear's rate limit was reached. T3 Code won't ask again before ${{ time }}.`);

@@ -6562,6 +6562,7 @@
   "79dec753c3eed43a": "Digite um nome para a iniciativa.",
   "6fe32c3cd7577d17": "Primeiro configure o Claude ou o Codex neste ambiente.",
   "020be73033e872c8": "O que deve ser verdade quando isto estiver pronto?",
+  "ceed1526daa7b185": ["Esta iniciativa talvez já exista em ", ["projectTitle"], " em outro ambiente. Para abri-la, escolha aquele projeto novamente e selecione “Criar iniciativa”. Se você a criar aqui, poderá ficar com as duas."],
   "9a71de5d8c6416d7": "Nova iniciativa",
   "1cba65542b2c6213": "Em seguida, o chat coordenador é aberto. Ele começa quando você envia a primeira mensagem e passa o trabalho para outras threads.",
   "1a07170cf3d17cbd": "Primeiro adicione um projeto. Cada iniciativa pertence a um projeto.",

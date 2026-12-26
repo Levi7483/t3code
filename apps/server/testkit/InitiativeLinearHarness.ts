@@ -543,9 +543,12 @@ export const makeFolder = Effect.fn("makeFolder")(function* (config: string | nu
 });
 
 const core = "[core]\n\trepositoryformatversion = 0\n\tbare = false\n";
-const origin = `${core}[remote "origin"]\n\turl = https://github.com/acme/web.git\n`;
+const originOf = (repository: string) =>
+  `${core}[remote "origin"]\n\turl = https://github.com/${repository}.git\n`;
+const origin = originOf("acme/web");
 export const gitConfig = {
   origin,
+  originOf,
   noRemote: core,
   /** Git finds the repository but refuses to list its remotes. */
   brokenRemotes: `${origin}[branch "main"]\n\tremote\n`,

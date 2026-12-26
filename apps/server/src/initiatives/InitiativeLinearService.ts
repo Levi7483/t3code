@@ -64,7 +64,8 @@ import {
   reconcileLinearIssues,
 } from "./linearIssueTasks.ts";
 
-const FLAGGED_SENT = 50;
+/** How many tasks the tab lists whose text is the same but whose issue needs a look. */
+const OTHER_FLAGGED_SENT = 50;
 /** How long to leave Linear alone when its rate limit doesn't say. */
 const RATE_LIMIT_WAIT = { minutes: 10 };
 const REFRESH_EVERY = { minutes: 10 };
@@ -204,7 +205,13 @@ const toReadFailure = Effect.fnUntraced(function* (error: LinearReadError) {
     _tag: "ReadFailure",
     kind,
     message: error.message,
-    retryAt: waitsUntil === null ? null : DateTime.formatIso(waitsUntil),
+    // The tab shows whole minutes, and has to show the time that counts.
+    retryAt:
+      waitsUntil === null
+        ? null
+        : DateTime.formatIso(
+            DateTime.makeUnsafe(Math.ceil(DateTime.toEpochMillis(waitsUntil) / 60_000) * 60_000),
+          ),
   } satisfies ReadFailure;
 });
 
@@ -233,7 +240,7 @@ const make = Effect.gen(function* () {
   const joined = InitiativeTaskService.isLinearIssueOf(sql);
   /**
    * A copy of an issue (`l`) that nobody touched in T3 (`t`), which unlinking removes. Linking
-   * again has to bring it back, so it stays once Linear no longer has the issue or the project.
+   * again has to bring it back, so it stays once Linear no longer has the issue, or the project until it is read again.
    */
   const isUntouchedCopy = sql`(
     t.task_id = ${LINEAR_TASK_ID_PREFIX} || l.issue_id
@@ -244,7 +251,7 @@ const make = Effect.gen(function* () {
       AND NOT EXISTS (
         SELECT 1 FROM initiative_linear link
         WHERE link.coordinator_thread_id = l.coordinator_thread_id
-          AND link.failure_kind = 'not-found'
+          AND link.project_gone_at IS NOT NULL
       )
   )`;
 
@@ -560,7 +567,7 @@ const make = Effect.gen(function* () {
         link.failureKind === null
           ? null
           : { kind: link.failureKind as InitiativeLinearFailureKind, retryAt: link.retryAt },
-      flagged: [...differing, ...others].slice(0, FLAGGED_SENT),
+      flagged: [...differing, ...others.slice(0, OTHER_FLAGGED_SENT)],
       flaggedCount: flagged.length,
       removes,
       keeps: all!.count - removes,
@@ -705,6 +712,7 @@ const make = Effect.gen(function* () {
             failed_at: null,
             retry_at: null,
             failure_kind: null,
+            project_gone_at: null,
             not_added: result.notAdded,
             updated_at: now,
           };
@@ -766,6 +774,7 @@ const make = Effect.gen(function* () {
               failed_at: null,
               retry_at: null,
               failure_kind: null,
+              project_gone_at: null,
               not_added: 0,
               updated_at: yield* nowIso,
             })}
@@ -809,6 +818,7 @@ const make = Effect.gen(function* () {
         sql`
           UPDATE initiative_linear SET ${sql.update({
             failure_kind: kind,
+            ...(kind === "not-found" ? { project_gone_at: now } : {}),
             failed_at: now,
             retry_at: retryAt,
             updated_at: now,
@@ -865,6 +875,7 @@ const make = Effect.gen(function* () {
             failed_at: null,
             retry_at: null,
             failure_kind: null,
+            project_gone_at: null,
             not_added: notAdded,
             updated_at: now,
           })}

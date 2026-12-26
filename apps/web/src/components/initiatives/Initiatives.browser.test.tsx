@@ -565,6 +565,52 @@ it("creating again after an unexpected failure or a lost connection asks for the
   ]);
 });
 
+it("a create that may have worked is named after picking another environment, and keeps its ID", async () => {
+  using _environment = installInitiatives([]);
+  const sentElsewhere: Array<unknown> = [];
+  await using _other = await connectOtherEnvironment({
+    label: "Studio",
+    projectTitle: "notes-app",
+    answers: {
+      "initiatives.subscribe": () => Stream.concat(Stream.make({ initiatives: [] }), Stream.never),
+      "initiatives.create": (input?: unknown) => {
+        sentElsewhere.push(input);
+        return refusal({ reason: "invalid", message: "Not here." });
+      },
+    },
+  });
+  // Explained by T3 Code, so without a cause, though the initiative was made.
+  const message = "The initiative was created, but T3 Code could not open it.";
+  using server = serveInitiatives([], { create: () => refusal({ reason: "failed", message }) });
+  const { app, dialog, create } = await openCreateDialog();
+  await using _app = app;
+  const notOpened = dialog.getByText(message);
+  const mayExist = dialog.getByText(/may already exist in todo-cli/);
+  const pick = async (title: string) => {
+    await dialog.getByRole("combobox", { name: "Project" }).click();
+    await page.getByRole("option", { name: title }).click();
+  };
+  await create.click();
+  await expect.element(notOpened).toBeVisible();
+  await expect.element(mayExist).not.toBeInTheDocument();
+
+  await pick("notes-app");
+  await expect.element(mayExist).toBeVisible();
+  await expect.element(notOpened).not.toBeInTheDocument();
+  await create.click();
+  await expect.element(dialog.getByText("Not here.")).toBeVisible();
+  await expect.element(mayExist).toBeVisible();
+
+  await pick("todo-cli");
+  await expect.element(mayExist).not.toBeInTheDocument();
+  await create.click();
+  await vi.waitFor(() => expect(server.calls).toHaveLength(2));
+  const idOf = (input: unknown) => (input as { readonly id: ThreadId }).id;
+  const [first, second] = server.calls.map(({ input }) => idOf(input));
+  expect(second).toBe(first);
+  expect(idOf(sentElsewhere[0])).not.toBe(first);
+});
+
 it.each([
   { alone: true, picked: true, connected: "the only environment" },
   { alone: false, picked: true, connected: "one of two environments" },
@@ -1881,6 +1927,34 @@ it("a pause that fails after the user left the Overview says so in a pop-up", as
   const popUp = page.getByRole("dialog").filter({ hasText: attempt(1) });
   await expect.element(popUp.getByText("Pausing ran into a problem")).toBeVisible();
   await expect.element(notice).not.toBeInTheDocument();
+});
+
+it("leaving the Overview during an archive and returning keeps its actions off, and a failure shows once", async () => {
+  const { initiative, chat } = separateInitiative("returning", "Trim the bundle");
+  using _environment = installInitiatives([chat]);
+  const reply = Promise.withResolvers<Effect.Effect<unknown, Error>>();
+  using server = serveInitiatives([initiative], {
+    changeStatus: () => Effect.flatten(Effect.promise(() => reply.promise)),
+  });
+  const { app, panel } = await openOverview(initiative);
+  await using _app = app;
+  const pause = panel.getByRole("button", { name: "Pause", exact: true });
+  const more = panel.getByRole("button", { name: "More actions" });
+  await more.click();
+  await page.getByRole("menuitem", { name: "Archive" }).click();
+  await vi.waitFor(() => expect(server.calls).toHaveLength(1));
+
+  app.router.history.push("/initiatives");
+  await expect.element(pause).not.toBeInTheDocument();
+  app.router.history.back();
+  await expect.element(pause).toBeDisabled();
+  await expect.element(more).toBeDisabled();
+
+  const message = "The archive failed.";
+  reply.resolve(refusal({ reason: "failed", message }));
+  await expect.element(panel.getByText(message)).toBeVisible();
+  await expect.element(pause).toBeEnabled();
+  expect(page.getByText(message).elements()).toHaveLength(1);
 });
 
 it("a failed resume, unarchive or delete shows the server's reason", async () => {

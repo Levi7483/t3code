@@ -85,6 +85,14 @@ export function isLostReply(cause: Cause.Cause<unknown>): boolean {
   return isUnavailable(error) && error.outcomeUnknown === true;
 }
 
+/** Whether the server may have done some or all of it, however well the failure is explained. */
+export function mayHaveTakenEffect(cause: Cause.Cause<unknown>): boolean {
+  if (isLostReply(cause)) return true;
+  const error = Cause.squash(cause);
+  if (isInitiativeError(error)) return error.reason === "failed";
+  return !isUnavailable(error) && !isAuthorizationError(error);
+}
+
 function lostReplyMessage(action: InitiativeAction, m: M): string {
   switch (action) {
     case "create":
