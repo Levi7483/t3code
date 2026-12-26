@@ -11662,6 +11662,7 @@
   "f013b74c4786ed1b": "Anderer Text als in Linear",
   "fa2e45a0f2fcc7f1": "Text aus Linear verwenden",
   "0fa1cdfd8eceb02f": "Agenten dürfen Linear ändern",
+  "f3881163200f8b65": "Ein: Mit den Tools von T3 können die Agenten dieser Initiative Linear-Issues erstellen, ändern und kommentieren.",
   "a5647442b4e5ee6f": "Aus: Mit den Tools von T3 können die Agenten dieser Initiative keine Linear-Issues erstellen, ändern oder kommentieren. Solange ein Projekt verknüpft ist, gilt das auch für andere Agenten und Automatisierungen in diesem Repository. Deine eigenen Klicks funktionieren weiterhin.",
   "3ebde3d3eb791c5e": "T3 kann keinen Agenten aufhalten, der eigenen Zugriff auf Linear hat, etwa über einen Linear-Connector oder MCP-Server, einen API-Schlüssel in seiner Umgebung oder einen angemeldeten Browser. Auch die Git-Integration von Linear kann Issues verschieben, wenn ein Branch oder Pull Request sie nennt.",
   "3492f368710239bc": ["Anfragen von ", ["title"]],

@@ -7,7 +7,6 @@ import {
   type InitiativeLinearFailureKind,
   type InitiativeLinearProject,
 } from "@t3tools/contracts/initiativeLinear";
-import type { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import type { IssueTrackerAccountId } from "@t3tools/contracts/issue";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import * as Cause from "effect/Cause";
@@ -72,7 +71,11 @@ export function linearFailureText(
         ),
       );
     case "rate-limited": {
-      const time = retryAt === null ? "" : formatShortTimestamp(retryAt, timestampFormat);
+      // Rounded up, because the seconds aren't shown.
+      const until = Math.ceil(Date.parse(retryAt ?? "") / 60_000) * 60_000;
+      const time = Number.isNaN(until)
+        ? ""
+        : formatShortTimestamp(new Date(until).toISOString(), timestampFormat);
       return time === ""
         ? m(msg("Linear's rate limit was reached. Try again later."))
         : m(msg`Linear's rate limit was reached. T3 Code won't ask again before ${{ time }}.`);
@@ -163,12 +166,22 @@ export function useLinearActions({ environmentId, threadId }: ScopedThreadRef) {
   return {
     busy,
     /** Resolves to why it failed, or null. */
-    link: async (projectId: string, accountId: IssueTrackerAccountId | null) =>
+    link: async (
+      projectId: string,
+      accountId: IssueTrackerAccountId | null,
+      /** The link that gets this account instead. */
+      replacesLinkId?: string,
+    ) =>
       (
         await run("link", () =>
           linkProject({
             environmentId,
-            input: { initiativeId: threadId, projectId, accountId },
+            input: {
+              initiativeId: threadId,
+              projectId,
+              accountId,
+              ...(replacesLinkId === undefined ? {} : { replacesLinkId }),
+            },
           }),
         )
       ).error,
@@ -178,9 +191,12 @@ export function useLinearActions({ environmentId, threadId }: ScopedThreadRef) {
       );
       await report((m) => m(msg("Could not refresh")), error);
     },
-    useText: async (taskId: InitiativeTaskId) => {
+    useText: async ({ taskId, linkId, updatedAt }: InitiativeLinearProject["flagged"][number]) => {
       const { error } = await run("use-text", () =>
-        useLinearText({ environmentId, input: { initiativeId: threadId, taskId } }),
+        useLinearText({
+          environmentId,
+          input: { initiativeId: threadId, taskId, linkId, updatedAt },
+        }),
       );
       await report((m) => m(msg("Could not save")), error);
     },

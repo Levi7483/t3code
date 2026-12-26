@@ -452,6 +452,13 @@ export const layer = Layer.effect(
       } satisfies IssueRef;
     });
 
+    const writerOf = Effect.fnUntraced(function* (issue: IssueAddress) {
+      return {
+        caller: { kind: "workflow" as const },
+        namedProjectId: "project" in issue ? yield* projectIdOf(issue.project) : issue.projectId,
+      };
+    });
+
     const pullRequestRef = Effect.fn("WorkflowForge.pullRequestRef")(function* (
       pullRequest: PullRequestAddress,
     ) {
@@ -576,7 +583,7 @@ export const layer = Layer.effect(
         comment: Effect.fn("WorkflowForge.issues.comment")(function* (issue, body) {
           const ref = yield* issueRef(issue);
           yield* issues
-            .comment({ ...ref, body, caller: { kind: "workflow" } })
+            .comment({ ...ref, body, ...(yield* writerOf(issue)) })
             .pipe(
               Effect.mapError(
                 (cause) =>
@@ -588,7 +595,7 @@ export const layer = Layer.effect(
         setState: Effect.fn("WorkflowForge.issues.setState")(function* (issue, state) {
           const ref = yield* issueRef(issue);
           yield* issues
-            .setState({ ...ref, state, caller: { kind: "workflow" } })
+            .setState({ ...ref, state, ...(yield* writerOf(issue)) })
             .pipe(
               Effect.mapError(
                 (cause) =>

@@ -44,7 +44,7 @@ export function LinearTab({
   const archived = initiative.status === "archived";
   const actions = useLinearActions(threadRef);
   const [picker, setPicker] = useState<{
-    readonly project: Pick<InitiativeLinearProject, "id" | "name"> | null;
+    readonly project: Pick<InitiativeLinearProject, "id" | "name" | "linkId"> | null;
   } | null>(null);
   const status = useEnvironmentQuery(
     serverEnvironment.initiativeLinearLive({ environmentId, input: { initiativeId: threadId } }),
@@ -258,7 +258,8 @@ function FlaggedTasks({
         <T>Tasks to check</T>
       </h4>
       <ul className="divide-y divide-border/60">
-        {flagged.map(({ taskId, key, title, differs, mark }) => {
+        {flagged.map((task) => {
+          const { taskId, key, title, differs, mark } = task;
           const titleId = `${headingId}-${taskId}`;
           return (
             <li key={taskId} className="flex min-w-0 items-center gap-2 py-2">
@@ -285,7 +286,7 @@ function FlaggedTasks({
                   className="shrink-0"
                   disabled={disabled}
                   aria-describedby={titleId}
-                  onClick={() => void onUseText(taskId)}
+                  onClick={() => void onUseText(task)}
                 >
                   <T>Use Linear's text</T>
                 </Button>
@@ -330,11 +331,18 @@ function AgentWrites({
       </div>
       <div id={`${id}-text`} className="space-y-2 text-xs text-muted-foreground">
         <p>
-          <T>
-            Off: T3's own tools can't create, change or comment on Linear issues for this
-            initiative's agents, or for other agents and automations in this repo while a project is
-            linked. Your own clicks still work.
-          </T>
+          {allowed ? (
+            <T>
+              On: this initiative's agents can create, change and comment on Linear issues through
+              T3's own tools.
+            </T>
+          ) : (
+            <T>
+              Off: T3's own tools can't create, change or comment on Linear issues for this
+              initiative's agents, or for other agents and automations in this repo while a project
+              is linked. Your own clicks still work.
+            </T>
+          )}
         </p>
         <p>
           <T>

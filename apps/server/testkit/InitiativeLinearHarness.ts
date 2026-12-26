@@ -43,7 +43,7 @@ export const SECOND_ACCOUNT = IssueTrackerAccountId.make("second");
 export const FIRST_KEY = "lin_api_first";
 export const SECOND_KEY = "lin_api_second";
 
-export const taskId = (id: string) => InitiativeTaskId.make(id);
+const taskId = (id: string) => InitiativeTaskId.make(id);
 export const issueUrl = (key: string) => `https://linear.app/acme/issue/${key}`;
 export const started = { name: "In Progress", type: "started" };
 
@@ -249,10 +249,16 @@ type Origin = string | null | "unreadable";
 const layerServer = (
   linear: FakeLinear,
   outside: { readonly origins: Map<string, Origin>; hostWork: boolean; gitReads: number },
-  options: Pick<
+  {
+    realGit = false,
+    ...options
+  }: Pick<
     NonNullable<Parameters<typeof McpToolkitSupport.makeMcpTestBaseLayer>[0]>,
     "databaseLayer"
-  >,
+  > & {
+    /** Asks Git about each project's folder instead of `outside.origins`. */
+    readonly realGit?: boolean;
+  },
 ) =>
   InitiativeLinearService.layer.pipe(
     Layer.provideMerge(InitiativeTaskService.layer),
@@ -273,35 +279,37 @@ const layerServer = (
             shouldRunHostWork: Effect.sync(() => outside.hostWork),
           }),
         ),
-        Layer.succeed(
-          RepositoryIdentityResolver.RepositoryIdentityResolver,
-          RepositoryIdentityResolver.RepositoryIdentityResolver.of({
-            resolve: (cwd) =>
-              Effect.suspend(() => {
-                outside.gitReads += 1;
-                const origin = outside.origins.get(cwd) ?? null;
-                if (origin === "unreadable") {
-                  return Effect.fail(
-                    new RepositoryIdentityResolver.RepositoryIdentityUnavailableError({ cwd }),
-                  );
-                }
-                if (origin === null) return Effect.succeed(null);
-                const [own, upstream] = origin.split(" < ") as [string, string | undefined];
-                const remote = (key: string) => `https://${key}.git`;
-                return Effect.succeed({
-                  canonicalKey: upstream ?? own,
-                  locator: {
-                    source: "git-remote" as const,
-                    remoteName: upstream === undefined ? "origin" : "upstream",
-                    remoteUrl: remote(upstream ?? own),
-                  },
-                  ...(upstream === undefined
-                    ? {}
-                    : { origin: { canonicalKey: own, remoteUrl: remote(own) } }),
-                });
+        realGit
+          ? RepositoryIdentityResolver.layer
+          : Layer.succeed(
+              RepositoryIdentityResolver.RepositoryIdentityResolver,
+              RepositoryIdentityResolver.RepositoryIdentityResolver.of({
+                resolve: (cwd) =>
+                  Effect.suspend(() => {
+                    outside.gitReads += 1;
+                    const origin = outside.origins.get(cwd) ?? null;
+                    if (origin === "unreadable") {
+                      return Effect.fail(
+                        new RepositoryIdentityResolver.RepositoryIdentityUnavailableError({ cwd }),
+                      );
+                    }
+                    if (origin === null) return Effect.succeed(null);
+                    const [own, upstream] = origin.split(" < ") as [string, string | undefined];
+                    const remote = (key: string) => `https://${key}.git`;
+                    return Effect.succeed({
+                      canonicalKey: upstream ?? own,
+                      locator: {
+                        source: "git-remote" as const,
+                        remoteName: upstream === undefined ? "origin" : "upstream",
+                        remoteUrl: remote(upstream ?? own),
+                      },
+                      ...(upstream === undefined
+                        ? {}
+                        : { origin: { canonicalKey: own, remoteUrl: remote(own) } }),
+                    });
+                  }),
               }),
-          }),
-        ),
+            ),
       ),
     ),
     Layer.provideMerge(
@@ -336,9 +344,12 @@ const makeKit = (linear: FakeLinear, outside: Parameters<typeof layerServer>[1])
           );
     };
 
-    const createProject = Effect.fn("createProject")(function* (name: string, origin: Origin) {
+    const createProject = Effect.fn("createProject")(function* (
+      name: string,
+      origin: Origin,
+      workspaceRoot = `/w/${name}`,
+    ) {
       const id = ProjectId.make(name);
-      const workspaceRoot = `/w/${name}`;
       outside.origins.set(workspaceRoot, origin);
       yield* projects.apply({
         ...(yield* Effect.map(nextEvent, ({ id: eventId }) => ({ eventId }))),
@@ -398,17 +409,37 @@ const makeKit = (linear: FakeLinear, outside: Parameters<typeof layerServer>[1])
             events: [{ ...event, type, threadId: initiativeId, payload: { ...thread, ...change } }],
           }),
         );
+      /** What a client shows of a task now, which it sends along to use Linear's text. */
+      const seen = Effect.fn("seen")(function* (id: string) {
+        const { project } = yield* Effect.map(Stream.runHead(status), Option.getOrThrow);
+        const { updatedAt } = yield* tasks.details({ initiativeId, id: taskId(id) });
+        return { linkId: project!.linkId, updatedAt };
+      });
+      const useText = Effect.fn("useText")(function* (
+        id: string,
+        shown?: Effect.Success<ReturnType<typeof seen>>,
+      ) {
+        yield* service.useText({
+          initiativeId,
+          taskId: taskId(id),
+          ...(shown ?? (yield* Effect.orDie(seen(id)))),
+        });
+      });
       return {
         initiativeId,
         projectId: thread.projectId,
         thread,
         link: (projectId: string, accountId: IssueTrackerAccountId | null = null) =>
           service.link({ initiativeId, projectId, accountId }),
+        /** Gives this link another account to be read with. */
+        replace: (linkId: string, projectId: string, accountId: IssueTrackerAccountId | null) =>
+          service.link({ initiativeId, projectId, accountId, replacesLinkId: linkId }),
         unlink: (linkId: string) => service.unlink({ initiativeId, linkId }),
         refresh: (trigger: "open" | "button" = "button") =>
           service.refresh({ initiativeId, trigger }),
         allowWrites: (allowed: boolean) => service.setAgentWrites({ initiativeId, allowed }),
-        useText: (id: string) => service.useText({ initiativeId, taskId: taskId(id) }),
+        useText,
+        seen,
         /** What a client that opens the tab now is sent first. */
         status: Effect.map(Stream.runHead(status), Option.getOrThrow),
         /** What the client that stays is sent, up to the first that fits. */
@@ -494,3 +525,30 @@ export const fileDatabase = Effect.gen(function* () {
     Layer.provide(NodeServices.layer),
   );
 });
+
+/** A folder with a Git repository whose config is `config`, or with no repository. */
+export const makeFolder = Effect.fn("makeFolder")(function* (config: string | null) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const folder = yield* fs.makeTempDirectoryScoped({ prefix: "t3-initiative-linear-" });
+  const git = path.join(folder, ".git");
+  const configure = (text: string) => fs.writeFileString(path.join(git, "config"), text);
+  if (config !== null) {
+    yield* fs.makeDirectory(path.join(git, "objects"), { recursive: true });
+    yield* fs.makeDirectory(path.join(git, "refs"));
+    yield* fs.writeFileString(path.join(git, "HEAD"), "ref: refs/heads/main\n");
+    yield* configure(config);
+  }
+  return { folder, configure };
+});
+
+const core = "[core]\n\trepositoryformatversion = 0\n\tbare = false\n";
+const origin = `${core}[remote "origin"]\n\turl = https://github.com/acme/web.git\n`;
+export const gitConfig = {
+  origin,
+  noRemote: core,
+  /** Git finds the repository but refuses to list its remotes. */
+  brokenRemotes: `${origin}[branch "main"]\n\tremote\n`,
+  /** Git can't even say where the repository is. */
+  broken: "[broken\n",
+};

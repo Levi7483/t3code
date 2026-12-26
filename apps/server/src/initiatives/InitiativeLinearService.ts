@@ -26,11 +26,18 @@ import {
   type InitiativeTaskOutcome,
   INITIATIVE_TASKS_MAX,
 } from "@t3tools/contracts/initiativeTask";
-import type { LinearReadError } from "@t3tools/issue-tracker-linear/server/LinearProjectErrors";
+import {
+  LinearKeyUnreadableError,
+  LinearNotConnectedError,
+  type LinearReadError,
+} from "@t3tools/issue-tracker-linear/server/LinearProjectErrors";
 import * as LinearProjectReader from "@t3tools/issue-tracker-linear/server/LinearProjectReader";
 import { LINEAR_KIND } from "@t3tools/issue-tracker-linear/shared/issueUrl";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { IssueTrackerAccount } from "@t3tools/source-control-core/server/IssueTrackerHost";
+import {
+  IssueTrackerAccount,
+  IssueTrackerHost,
+} from "@t3tools/source-control-core/server/IssueTrackerHost";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -44,7 +51,6 @@ import * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
-import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as IssueTrackerBindings from "../persistence/IssueTrackerBindings.ts";
@@ -149,6 +155,9 @@ const readFailed = failed("T3 Code couldn't read this initiative. Try again.");
 const refuse = (reason: InitiativeLinearError["reason"], message: string) =>
   new InitiativeLinearError({ reason, message });
 
+const linkChanged = () =>
+  refuse("link-changed", "The linked project changed. Check it and try again.");
+
 const linearFailed = ({ kind, message, retryAt }: ReadFailure) =>
   new InitiativeLinearError({
     reason: "linear",
@@ -203,25 +212,40 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const reader = yield* LinearProjectReader.LinearProjectReader;
   const tasks = yield* InitiativeTaskService.InitiativeTaskService;
+  const host = yield* IssueTrackerHost;
   const accounts = yield* IssueTrackerBindings.IssueTrackerBindingsRepository;
   const projects = yield* ProjectStore.ProjectStoreV2;
   const repositoryIdentities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
   const eventSink = yield* EventSink.EventSinkV2;
-  const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
   const random = yield* SecureRandom.SecureRandom;
   const scope = yield* Scope.Scope;
   /** The refreshes that run now, by link. */
   const running = new Map<string, Deferred.Deferred<void, InitiativeLinearError>>();
   const runningChanges = yield* PubSub.sliding<void>(1);
+  /** When each account may be asked again. A saved time goes with its link; this one stays. */
+  const waits = new Map<string | null, string>();
   const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 
+  const rememberWait = (accountId: string | null, retryAt: string | null) => {
+    if (retryAt !== null && retryAt > (waits.get(accountId) ?? "")) waits.set(accountId, retryAt);
+  };
+
   const joined = InitiativeTaskService.isLinearIssueOf(sql);
-  /** A copy of an issue (`l`) that nobody touched in T3 (`t`), which unlinking removes. */
+  /**
+   * A copy of an issue (`l`) that nobody touched in T3 (`t`), which unlinking removes. Linking
+   * again has to bring it back, so it stays once Linear no longer has the issue or the project.
+   */
   const isUntouchedCopy = sql`(
     t.task_id = ${LINEAR_TASK_ID_PREFIX} || l.issue_id
       AND t.worker_thread_id IS NULL AND t.resolution IS NULL AND l.reopened_at IS NULL
       AND l.follows_title = 1 AND t.title = l.linear_title
       AND l.follows_description = 1 AND t.description = l.linear_description
+      AND l.presence = 'in-project' AND NOT json_extract(l.issue_json, '$.trashed')
+      AND NOT EXISTS (
+        SELECT 1 FROM initiative_linear link
+        WHERE link.coordinator_thread_id = l.coordinator_thread_id
+          AND link.failure_kind = 'not-found'
+      )
   )`;
 
   const readInitiative = Effect.fnUntraced(function* (id: ThreadId) {
@@ -257,6 +281,7 @@ const make = Effect.gen(function* () {
       FROM initiative_linear
       WHERE coordinator_thread_id = ${id} AND link_id IS NOT NULL
     `;
+    if (link !== undefined) rememberWait(link.accountId, link.retryAt);
     return link;
   });
 
@@ -266,12 +291,13 @@ const make = Effect.gen(function* () {
     FROM initiative_linear_issues WHERE coordinator_thread_id = ${id}
   `;
 
-  /** Null for a folder without a remote. */
+  /** Null for a folder without a remote. Fails when Git can't tell. */
   const readRepoKey = Effect.fnUntraced(function* (projectId: ProjectId) {
     const project = yield* projects.get(projectId);
     if (Option.isNone(project)) return yield* Effect.fail("The initiative's project is missing.");
     const identity = yield* repositoryIdentities.resolve(project.value.workspaceRoot, {
       refresh: true,
+      failIfUnknown: true,
     });
     return identity === null ? null : repositoryGroupingKeyOf(identity);
   });
@@ -283,9 +309,15 @@ const make = Effect.gen(function* () {
     readonly repoKey: string | null;
     readonly projectId: string;
   }) {
-    const [other] = yield* sql<{ readonly projectName: string; readonly initiative: string }>`
-      SELECT l.project_name AS "projectName", t.title AS "initiative"
+    const [other] = yield* sql<{
+      readonly projectName: string;
+      readonly initiative: string;
+      readonly archived: number;
+    }>`
+      SELECT l.project_name AS "projectName", t.title AS "initiative",
+        i.archive_started_at IS NOT NULL OR t.archived_at IS NOT NULL AS "archived"
       FROM initiative_linear l
+      JOIN initiatives i ON i.coordinator_thread_id = l.coordinator_thread_id
       JOIN orchestration_v2_projection_threads t ON t.thread_id = l.coordinator_thread_id
       WHERE l.link_id IS NOT NULL AND l.project_id <> ${input.projectId}
         AND l.coordinator_thread_id <> ${input.initiativeId} AND t.deleted_at IS NULL
@@ -296,7 +328,11 @@ const make = Effect.gen(function* () {
     if (other !== undefined) {
       return yield* refuse(
         "repo-linked",
-        `This repository is already linked to ${other.projectName} by the initiative ${other.initiative}. Unlink it there first, or link this initiative to ${other.projectName} too.`,
+        `This repository is already linked to ${other.projectName} by the ${
+          other.archived === 1
+            ? `archived initiative ${other.initiative}. Unarchive it and unlink`
+            : `initiative ${other.initiative}. Unlink`
+        } it there first, or link this initiative to ${other.projectName} too.`,
       );
     }
   });
@@ -307,10 +343,20 @@ const make = Effect.gen(function* () {
       SELECT MAX(retry_at) AS "retryAt" FROM initiative_linear
       WHERE link_id IS NOT NULL AND account_id IS ${accountId} AND retry_at > ${yield* nowIso}
     `;
-    return wait?.retryAt ?? null;
+    rememberWait(accountId, wait?.retryAt ?? null);
+    const retryAt = waits.get(accountId);
+    return retryAt !== undefined && retryAt > (yield* nowIso) ? retryAt : null;
   });
 
-  /** Reads Linear as one saved account, unless the account is gone or has to wait. */
+  const savedKey = host.credentials.get(LINEAR_KIND).pipe(
+    Effect.map((credential) => Option.getOrUndefined(credential)?.token),
+    Effect.mapError((cause) => new LinearKeyUnreadableError({ operation: "readKey", cause })),
+  );
+
+  /**
+   * Reads Linear as one saved account, unless the account is gone or has to wait. What was read
+   * with a key that was removed or replaced meanwhile doesn't count.
+   */
   const asAccount = Effect.fnUntraced(function* <A>(
     accountId: string | null,
     read: Effect.Effect<A, LinearReadError>,
@@ -339,12 +385,20 @@ const make = Effect.gen(function* () {
         refused({ kind: "rate-limited", message: "Linear's rate limit was reached.", retryAt }),
       );
     }
-    return yield* read.pipe(
+    return yield* Effect.gen(function* () {
+      const key = yield* savedKey;
+      const answer = yield* read;
+      if ((yield* savedKey) !== key) {
+        return yield* new LinearNotConnectedError({ operation: "checkKey" });
+      }
+      return answer;
+    }).pipe(
       Effect.provideService(
         IssueTrackerAccount,
         accountId === null ? null : IssueTrackerAccountId.make(accountId),
       ),
       Effect.catch((error) => Effect.flatMap(toReadFailure(error), Effect.fail)),
+      Effect.tapError(({ retryAt: until }) => Effect.sync(() => rememberWait(accountId, until))),
     );
   });
 
@@ -451,10 +505,11 @@ const make = Effect.gen(function* () {
       readonly archivedAt: string | null;
       readonly outcome: InitiativeTaskOutcome | null;
       readonly differs: number;
+      readonly updatedAt: string;
       readonly removes: number;
       readonly decided: number;
     }>`
-      SELECT t.task_id AS "id", t.title, json_extract(t.issue_json, '$.key') AS "key",
+      SELECT t.task_id AS "id", t.title, t.updated_at AS "updatedAt", json_extract(t.issue_json, '$.key') AS "key",
         l.presence, json_extract(l.issue_json, '$.trashed') AS "trashed",
         json_extract(l.issue_json, '$.archivedAt') AS "archivedAt",
         CASE WHEN l.reopened_at IS NULL THEN l.outcome END AS "outcome",
@@ -482,9 +537,14 @@ const make = Effect.gen(function* () {
               title: row.title,
               differs,
               mark,
+              linkId: link.linkId,
+              updatedAt: row.updatedAt,
             },
           ];
     });
+    // Only this list has the button for the text, so those are not the ones left out.
+    const differing = flagged.filter(({ differs }) => differs);
+    const others = flagged.filter(({ differs }) => !differs);
     const removes = rows.filter((row) => row.removes === 1).length;
     return {
       linkId: link.linkId,
@@ -500,7 +560,7 @@ const make = Effect.gen(function* () {
         link.failureKind === null
           ? null
           : { kind: link.failureKind as InitiativeLinearFailureKind, retryAt: link.retryAt },
-      flagged: flagged.slice(0, FLAGGED_SENT),
+      flagged: [...differing, ...others].slice(0, FLAGGED_SENT),
       flaggedCount: flagged.length,
       removes,
       keeps: all!.count - removes,
@@ -587,7 +647,7 @@ const make = Effect.gen(function* () {
 
   const link: InitiativeLinearService["Service"]["link"] = Effect.fn(
     "InitiativeLinearService.link",
-  )(function* ({ initiativeId, projectId, accountId }) {
+  )(function* ({ initiativeId, projectId, accountId, replacesLinkId }) {
     /** Returns the earlier result when this very link exists, as after a lost answer. */
     const check = Effect.fnUntraced(function* (id: string, repoKey: string | null) {
       const initiative = yield* requireOpen(initiativeId);
@@ -601,6 +661,7 @@ const make = Effect.gen(function* () {
       if (current !== undefined && current.accountId === accountId) {
         return { added: 0, notAdded: current.notAdded };
       }
+      if (current?.linkId !== replacesLinkId) return yield* linkChanged();
       yield* checkRepository({
         initiativeId,
         t3ProjectId: initiative.projectId,
@@ -671,10 +732,7 @@ const make = Effect.gen(function* () {
           const current = yield* readLink(initiativeId);
           if (current === undefined) return { alreadyUnlinked: true } as const;
           if (current.linkId !== linkId) {
-            return yield* refuse(
-              "link-changed",
-              "The linked project changed. Check it and try again.",
-            );
+            return yield* linkChanged();
           }
           const untouched = yield* sql<{ readonly id: string }>`
             SELECT t.task_id AS "id"
@@ -688,8 +746,9 @@ const make = Effect.gen(function* () {
             `;
           }
           yield* sql`
-            DELETE FROM initiative_linear_issues
+            DELETE FROM initiative_linear_issues AS l
             WHERE coordinator_thread_id = ${initiativeId} AND reopened_at IS NULL
+              AND NOT EXISTS (SELECT 1 FROM initiative_tasks t WHERE ${joined})
           `;
           yield* sql`
             UPDATE initiative_linear_issues SET presence = 'unlinked'
@@ -758,11 +817,8 @@ const make = Effect.gen(function* () {
         `,
       ),
     ).pipe(
-      Effect.catch((cause) =>
-        Effect.logWarning("Could not save why a Linear project could not be read", {
-          initiativeId,
-          cause,
-        }),
+      Effect.mapError(
+        failed("T3 Code couldn't read the project, nor save why. Your tasks didn't change."),
       ),
     );
 
@@ -776,14 +832,7 @@ const make = Effect.gen(function* () {
     const readIssues = yield* readProjectIssues(current.projectId, rows).pipe(
       Effect.mapError(linkReadFailed),
     );
-    const read = yield* asAccount(current.accountId, readIssues).pipe(
-      Effect.catch((error) =>
-        error._tag === "ReadFailure"
-          ? Effect.as(saveFailure(initiativeId, current.linkId, error), null)
-          : Effect.fail(linkReadFailed(error)),
-      ),
-    );
-    if (read === null) return;
+    // Read first, so little time passes between reading Linear and saving it.
     const repoKey = yield* readRepoKey(t3ProjectId).pipe(
       Effect.catch((cause) =>
         Effect.as(
@@ -795,6 +844,14 @@ const make = Effect.gen(function* () {
         ),
       ),
     );
+    const read = yield* asAccount(current.accountId, readIssues).pipe(
+      Effect.catch((error) =>
+        error._tag === "ReadFailure"
+          ? Effect.as(saveFailure(initiativeId, current.linkId, error), null)
+          : Effect.fail(linkReadFailed(error)),
+      ),
+    );
+    if (read === null) return;
     yield* saveIfCurrent(
       initiativeId,
       current.linkId,
@@ -867,7 +924,7 @@ const make = Effect.gen(function* () {
 
   const useText: InitiativeLinearService["Service"]["useText"] = Effect.fn(
     "InitiativeLinearService.useText",
-  )(function* ({ initiativeId, taskId }) {
+  )(function* ({ initiativeId, taskId, linkId, updatedAt }) {
     yield* tasks
       .transact(
         Effect.gen(function* () {
@@ -876,14 +933,19 @@ const make = Effect.gen(function* () {
             readonly issueId: string;
             readonly title: string;
             readonly description: string;
+            readonly updatedAt: string;
           }>`
             SELECT l.issue_id AS "issueId", l.linear_title AS "title",
-              l.linear_description AS "description"
+              l.linear_description AS "description", t.updated_at AS "updatedAt"
             FROM initiative_tasks t JOIN initiative_linear_issues l ON ${joined}
             WHERE t.coordinator_thread_id = ${initiativeId} AND t.task_id = ${taskId}
           `;
           if (issue === undefined) {
             return yield* refuse("link-changed", "This task no longer follows a Linear issue.");
+          }
+          const current = yield* readLink(initiativeId);
+          if (current?.linkId !== linkId || issue.updatedAt !== updatedAt) {
+            return yield* refuse("link-changed", "This task changed. Check it and try again.");
           }
           yield* sql`
             UPDATE initiative_tasks SET ${sql.update({
@@ -903,7 +965,6 @@ const make = Effect.gen(function* () {
   });
 
   const refreshDue = Effect.gen(function* () {
-    if (!(yield* backgroundPolicy.shouldRunHostWork)) return;
     const before = DateTime.formatIso(DateTime.subtract(yield* DateTime.now, REFRESH_EVERY));
     const due = yield* sql<
       Link & { readonly initiativeId: ThreadId; readonly t3ProjectId: ProjectId }

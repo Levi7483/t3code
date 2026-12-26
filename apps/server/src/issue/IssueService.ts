@@ -211,6 +211,8 @@ const unsupported = (operation: string, what: string) =>
 /** Who asks for a write. The server's entry points set it; it never comes from a client or agent. */
 interface IssueWriter {
   readonly caller: LinearWritePolicy.IssueWriteCaller;
+  /** The project the caller named beside an address, which can resolve to another project. */
+  readonly namedProjectId?: ProjectId | undefined;
 }
 
 export class IssueService extends Context.Service<
@@ -506,6 +508,7 @@ const make = Effect.gen(function* () {
       caller: ref.caller,
       tracker: project.tracker,
       projectId: ref.projectId,
+      namedProjectId: ref.namedProjectId,
       ...(key === undefined
         ? {}
         : {
