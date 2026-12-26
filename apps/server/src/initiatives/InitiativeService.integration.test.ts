@@ -14,7 +14,6 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
-import { GitCommandError } from "@t3tools/contracts/git";
 import { InitiativeError, type InitiativeChangeStatusInput } from "@t3tools/contracts/initiative";
 import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
 import type {
@@ -75,6 +74,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
+import { ServerActivation } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as InitiativeService from "./InitiativeService.ts";
@@ -278,6 +278,8 @@ const makeInstall = Effect.fn("makeInstall")(function* (
   const providers = drivers.map(serverProvider);
   /** Threads whose provider answers a stop only once the deferred is done. */
   const heldStops = new Map<ThreadId, Deferred.Deferred<void>>();
+  /** Threads whose provider confirms a stop and then never reports that the turn ended. */
+  const silentStops = new Set<ThreadId>();
   /** What runs before one of these reads, to hold or fail the command that makes it. */
   const beforeRead = new Map<
     string,
@@ -299,7 +301,7 @@ const makeInstall = Effect.fn("makeInstall")(function* (
         )!;
         const held = heldStops.get(stopped.turn.threadId);
         if (held !== undefined) yield* Deferred.await(held);
-        yield* endTurn(stopped, "interrupted");
+        if (!silentStops.has(stopped.turn.threadId)) yield* endTurn(stopped, "interrupted");
       }),
     }),
   );
@@ -340,11 +342,15 @@ const makeInstall = Effect.fn("makeInstall")(function* (
       Layer.mergeAll(databaseLayer, serverConfig, NodeServices.layer, NodeCrypto.layer),
     ),
   );
-  /** `stalled` takes commands but does none of their work, like a server about to die. */
+  /**
+   * `stalled` takes commands but does none of their work, like a server about to die. `activated`
+   * holds back what a server starts by itself once it is up.
+   */
   const server = (start: {
     readonly restarted: boolean;
     readonly stalled?: true;
     readonly managedPolicy?: ManagedPolicyDocument;
+    readonly activated?: Effect.Effect<void>;
   }) =>
     Layer.merge(InitiativeService.layer, InitiativeWorkerStart.layer).pipe(
       Layer.provideMerge(OrchestratorMcpService.layer),
@@ -407,6 +413,7 @@ const makeInstall = Effect.fn("makeInstall")(function* (
         }),
       ),
       Layer.provide(resourceCleanup),
+      Layer.provide(Layer.succeed(ServerActivation, start.activated)),
       Layer.fresh,
     );
   const memoryFile = (id: ThreadId) =>
@@ -424,9 +431,13 @@ const makeInstall = Effect.fn("makeInstall")(function* (
       release: Deferred.succeed(released, undefined),
     };
   });
-  const holdStopOf = Effect.fn("holdStopOf")(function* (threadId: ThreadId) {
+  const holdStopOf = Effect.fn("holdStopOf")(function* (
+    threadId: ThreadId,
+    options: { readonly silent?: true } = {},
+  ) {
     const released = yield* Deferred.make<void>();
     heldStops.set(threadId, released);
+    if (options.silent === true) silentStops.add(threadId);
     return { release: Deferred.succeed(released, undefined) };
   });
   return {
@@ -714,8 +725,18 @@ const useServer = Effect.fn("useServer")(function* (turns: ReadonlyArray<Started
       modelSelection: modelOf(input.driver ?? claude),
     });
   /** Starts a worker without saying where it should work, and returns its first turn. */
-  const delegate = Effect.fn("delegate")(function* (from: StartedTurn, task: string) {
-    const { childThreadId } = yield* agents.delegateTask(scopeOf(from), { task, mode: "async" });
+  const delegate = Effect.fn("delegate")(function* (
+    from: StartedTurn,
+    task: string,
+    driver?: ProviderDriverKind,
+  ) {
+    const { childThreadId } = yield* agents.delegateTask(scopeOf(from), {
+      task,
+      mode: "async",
+      ...(driver === undefined
+        ? {}
+        : { target: { providerInstanceId: ProviderInstanceId.make(driver) } }),
+    });
     return yield* turnOf(childThreadId!, 1);
   });
   /** The turn asks the user something, or gets the answer. It goes on meanwhile if not `blocking`. */
@@ -806,6 +827,24 @@ const useServer = Effect.fn("useServer")(function* (turns: ReadonlyArray<Started
     install.beforeRead.clear();
     return refused;
   });
+  /** How each of the coordinator's tasks stands, in the order they were started. */
+  const tasks = (id: ThreadId) =>
+    Effect.map(orchestrator.getThreadProjection(id), ({ subagents }) =>
+      subagents.map(({ childThreadId, status, completionDelivery }) => ({
+        childThreadId,
+        status,
+        delivery: completionDelivery?.state,
+      })),
+    );
+  /** The worker's result is saved, and it is settled whether the coordinator will hear it. */
+  const resultSaved = (workerThreadId: ThreadId, answer: string) =>
+    recorded(
+      ({ type, payload }) =>
+        type === "subagent.updated" &&
+        payload.childThreadId === workerThreadId &&
+        payload.result === answer &&
+        payload.completionDelivery !== undefined,
+    );
   const workers = (id: ThreadId) =>
     Effect.map(orchestrator.getThreadProjection(id), ({ subagents }) =>
       subagents.map(({ childThreadId, prompt }) => ({ childThreadId, prompt })),
@@ -818,6 +857,7 @@ const useServer = Effect.fn("useServer")(function* (turns: ReadonlyArray<Started
     initiatives,
     threads,
     archiveUntilRefused,
+    readBranchBase: gitDriver.readBranchBase,
     git: (cwd: string, ...args: ReadonlyArray<string>) =>
       Effect.map(gitDriver.execute({ operation: "initiative-test", cwd, args }), ({ stdout }) =>
         stdout.trim(),
@@ -849,6 +889,8 @@ const useServer = Effect.fn("useServer")(function* (turns: ReadonlyArray<Started
     details,
     create,
     delegate,
+    tasks,
+    resultSaved,
     workers,
     addProject: (workspaceRoot: string) =>
       projects.create({
@@ -3724,6 +3766,19 @@ it.effect.each([
           expect(yield* results).toEqual([disposed]);
 
           yield* t3.initiatives.changeStatus({ id, action: lift });
+          // The user's click comes in after the checks, while the start still fetches.
+          const { dispatch } = t3.threads;
+          using _dispatch = vi
+            .spyOn(t3.threads, "dispatch")
+            .mockImplementationOnce((command) =>
+              t3.initiatives
+                .changeStatus({ id, action: halt })
+                .pipe(Effect.orDie, Effect.andThen(dispatch(command))),
+            );
+          const late = yield* t3.startWorker(id, "Fix time zones").pipe(Effect.flip);
+          expect(late).toMatchObject({ reason, message, commandIdSpent: false });
+          expect(yield* results).toEqual([disposed]);
+          yield* t3.initiatives.changeStatus({ id, action: lift });
           const { workerThreadId } = yield* t3.startWorker(id, "Fix time zones");
           yield* t3.finish(yield* t3.turnOf(workerThreadId, 1), "Fixed.");
           yield* t3.recorded(
@@ -3743,6 +3798,75 @@ it.effect.each([
           yield* t3.effects.drain();
           expect(yield* results).toContainEqual(disposed);
           expect(t3.turnCounts(id, earlier.turn.threadId, workerThreadId)).toEqual([2, 1, 1]);
+        }).pipe(Effect.provide(install.server({ restarted: false })));
+      }),
+    ),
+);
+
+it.effect.each(
+  [
+    { halt: "pause", lift: "resume", startedBy: "Written.", toldOfStop: true },
+    { halt: "archive", lift: "unarchive", startedBy: "What is next?", toldOfStop: false },
+  ].flatMap((row) => [
+    { ...row, start: false, when: "alone" },
+    { ...row, start: true, when: "beside a worker T3 Code started" },
+  ]) as ReadonlyArray<{
+    readonly halt: "pause" | "archive";
+    readonly lift: "resume" | "unarchive";
+    readonly startedBy: string;
+    readonly toldOfStop: boolean;
+    readonly start: boolean;
+    readonly when: string;
+  }>,
+)(
+  "a message to an ordinary worker after $halt and $lift ends the same $when",
+  ({ halt, lift, startedBy, toldOfStop, start }) =>
+    scenario(
+      Effect.gen(function* () {
+        const install = yield* makeInstall();
+        yield* Effect.gen(function* () {
+          const t3 = yield* useServer(install.turns);
+          yield* t3.addProject(install.checkout);
+          const { id } = yield* t3.create("Todo cleanup");
+          yield* t3.send(id, "Go");
+          const coordinator = yield* t3.turnOf(id, 1);
+          const ordinary = yield* t3.delegate(coordinator, "Write the release notes");
+          const { threadId } = ordinary.turn;
+          const quiet = yield* t3.delegate(coordinator, "Check the links");
+          yield* t3.finish(coordinator);
+          yield* t3.initiatives.changeStatus({ id, action: halt });
+          for (const { turn } of [ordinary, quiet]) {
+            yield* t3.recorded(
+              ({ type, payload }) =>
+                type === "subagent.updated" &&
+                payload.childThreadId === turn.threadId &&
+                payload.status === "interrupted",
+            );
+          }
+          yield* t3.initiatives.changeStatus({ id, action: lift });
+          yield* t3.send(threadId, "Carry on");
+          const followUp = yield* t3.turnOf(threadId, 2);
+          const started = start ? yield* t3.startWorker(id, "Fix time zones") : null;
+          yield* t3.finish(followUp, "Written.");
+          yield* t3.resultSaved(threadId, "Written.");
+          const wakes = (yield* t3.tasks(id)).some(
+            ({ status, delivery }) => status === "completed" && delivery !== "disposed",
+          );
+          if (!wakes) yield* t3.send(id, "What is next?");
+          const next = yield* t3.turnOf(id, 2);
+          expect({
+            startedBy: lastLine(next),
+            toldOfStop: next.turn.message.text.includes("Stop on this thread also stopped"),
+          }).toEqual({ startedBy, toldOfStop });
+          yield* t3.finish(next);
+          if (started !== null) {
+            yield* t3.finish(yield* t3.turnOf(started.workerThreadId, 1), "Fixed.");
+            const woken = yield* t3.turnOf(id, 3);
+            expect(lastLine(woken)).toBe("Fixed.");
+            yield* t3.finish(woken);
+          }
+          yield* t3.effects.drain();
+          expect(t3.turnCounts(id)).toEqual([start ? 3 : 2]);
         }).pipe(Effect.provide(install.server({ restarted: false })));
       }),
     ),
@@ -3802,13 +3926,102 @@ it.effect("a Stop ends only the workers that were started before it", () =>
         yield* t3.runEnds(before, "interrupted");
         // A thread's effects run in order, so the Stop is done with every worker before this turn.
         yield* t3.send(id, "Carry on");
-        yield* t3.turnOf(id, 2);
+        const next = yield* t3.turnOf(id, 2);
         expect((yield* t3.runningIn(workerThreadId)).map((run) => run.id)).toEqual([
           after.turn.runId,
         ]);
+        yield* t3.finish(next);
+        yield* t3.effects.drain();
+        const { turnItems } = yield* t3.orchestrator.getThreadProjection(id);
+        const cards = turnItems.flatMap((item) =>
+          item.type === "subagent" ? [`${item.childThreadId}: ${item.status}`] : [],
+        );
+        expect(cards).toEqual([
+          `${before.turn.threadId}: interrupted`,
+          `${workerThreadId}: running`,
+        ]);
+        const shell = yield* t3.threads.getThreadShell(id);
+        expect(
+          shell?.pendingBackgroundTasks?.map((task) =>
+            task.kind === "subagent" ? task.childThreadId : task.kind,
+          ),
+        ).toEqual([workerThreadId]);
 
         yield* t3.stop(id);
         yield* t3.runEnds(after, "interrupted");
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("a worker that finishes while its coordinator is still stopping is reported", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      const id = yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const initiative = yield* t3.create("Todo cleanup");
+        yield* t3.send(initiative.id, "Go");
+        const coordinator = yield* t3.turnOf(initiative.id, 1);
+        const stopping = yield* install.holdStopOf(initiative.id, { silent: true });
+        yield* t3.stop(initiative.id);
+        const { workerThreadId } = yield* t3.startWorker(initiative.id, "Add --json");
+        yield* t3.finish(yield* t3.turnOf(workerThreadId, 1), "Added.");
+        yield* t3.resultSaved(workerThreadId, "Added.");
+        yield* stopping.release;
+        yield* t3.runEnds(coordinator, "interrupted");
+        const { runs } = yield* t3.orchestrator.getThreadProjection(initiative.id);
+        // Without it, the wait for the coordinator's next turn below would only time out.
+        expect(runs.map((run) => run.delegatedCompletion?.delivery?.taskIds.length)).toEqual([1]);
+        return initiative.id;
+      }).pipe(
+        // The wake is saved, but not sent before the stop has ended.
+        Effect.provide(install.server({ restarted: false, activated: Effect.never })),
+      );
+
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        expect(lastLine(yield* t3.turnOf(id, 2))).toBe("Added.");
+      }).pipe(Effect.provide(install.server({ restarted: true })));
+      // The real clock, because the stop gives a silent provider two seconds.
+    }).pipe(TestClock.withLive),
+  ),
+);
+
+it.effect("an interrupted wake doesn't lose the result of another worker T3 Code started", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { threadId: id } = (yield* t3.createIdle("Todo cleanup")).turn;
+        yield* t3.initiatives.changeStatus({ id, action: "pause" });
+        yield* t3.initiatives.changeStatus({ id, action: "resume" });
+        const [one, two] = yield* Effect.forEach(["Fix time zones", "Add --json"], (title) =>
+          t3
+            .startWorker(id, title)
+            .pipe(Effect.flatMap(({ workerThreadId }) => t3.turnOf(workerThreadId, 1))),
+        );
+        yield* t3.finish(one!, "Fixed.");
+        const wake = yield* t3.turnOf(id, 2);
+        expect(lastLine(wake)).toBe("Fixed.");
+        yield* t3.finish(two!, "Added.");
+        yield* t3.resultSaved(two!.turn.threadId, "Added.");
+        // As another agent interrupts a turn, which holds nothing back.
+        yield* t3.orchestrator.dispatch({
+          type: "run.interrupt",
+          commandId: CommandId.make("interrupt-wake"),
+          threadId: id,
+          runId: wake.turn.runId,
+        });
+        yield* t3.runEnds(wake, "interrupted");
+        const next = yield* t3.turnOf(id, 3);
+        expect(lastLine(next)).toBe("Added.");
+        yield* t3.finish(next);
+        yield* t3.effects.drain();
+        expect(t3.turnCounts(id)).toEqual([3]);
       }).pipe(Effect.provide(install.server({ restarted: false })));
     }),
   ),
@@ -3991,6 +4204,13 @@ it.effect("a worker that cannot be started says why, and nothing starts", () =>
             message:
               "The model codex-old isn't available from Codex (work), so no worker was started. Choose another model.",
           },
+          {
+            when: "another provider without that model",
+            target: { providerInstanceId: ProviderInstanceId.make(claude) },
+            reason: "model-unavailable",
+            message:
+              "The model codex-test isn't available from Claude (work), so no worker was started. Choose another model.",
+          },
           options("no such option", "speed", "fast"),
           options("more access than the coordinator", "skip-approvals", true),
         ];
@@ -3999,7 +4219,7 @@ it.effect("a worker that cannot be started says why, and nothing starts", () =>
             0,
             install.providers.length,
             ...(codexIs === "missing" ? [] : [{ ...serverProvider(codex), ...codexIs }]),
-            serverProvider(claude),
+            { ...serverProvider(claude), displayName: "Claude (work)" },
             { ...serverProvider(cursor), displayName: "Cursor (work)" },
           );
         const refusals = yield* Effect.forEach(rows, ({ when, threadId, target, codexIs }) => {
@@ -4141,7 +4361,8 @@ it.effect(
           const refused = yield* t3.startWorker(id, "Fix time zones").pipe(Effect.flip);
           expect(refused).toMatchObject({
             reason: "invalid-options",
-            message: "Example Corp limits threads to Auto-accept edits.",
+            message:
+              "Example Corp limits threads to Auto-accept edits. No worker was started. Lower the coordinator's access, then try again.",
             commandIdSpent: false,
           });
           expect(yield* t3.workers(id)).toEqual([]);
@@ -4169,6 +4390,54 @@ it.effect(
         );
       }),
     ),
+);
+
+it.effect.each([
+  { when: "is marked deleted", cleanedUp: false },
+  { when: "is deleted and cleaned up", cleanedUp: true },
+])("no worker starts when its coordinator $when after the checks", ({ cleanedUp }) =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      const id = yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        return (yield* t3.createIdle("Todo cleanup")).turn.threadId;
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        const { dispatch } = t3.threads;
+        using _dispatch = vi.spyOn(t3.threads, "dispatch").mockImplementationOnce((command) =>
+          t3.orchestrator
+            .dispatch({
+              type: "thread.delete",
+              commandId: CommandId.make("delete"),
+              threadId: id,
+            })
+            .pipe(
+              Effect.andThen(cleanedUp ? Queue.take(install.cleanedUp) : Effect.void),
+              Effect.andThen(dispatch(command)),
+            ),
+        );
+        const start = t3
+          .startWorker(id, "Fix time zones")
+          .pipe(Effect.match({ onSuccess: () => "started", onFailure: (error) => error }));
+        const refused = {
+          reason: "not-found",
+          message: "This coordinator no longer exists.",
+          commandIdSpent: false,
+        };
+        // The same ID would give the worker, or say that it is spent, if anything had been saved.
+        expect([yield* start, yield* start]).toMatchObject([refused, refused]);
+      }).pipe(
+        Effect.provide(
+          // A stalled server never gets to the cleanup.
+          install.server({ restarted: false, ...(cleanedUp ? {} : { stalled: true }) }),
+        ),
+      );
+    }),
+  ),
 );
 
 it.effect("one command ID starts one worker, and says when it can start none", () =>
@@ -4241,6 +4510,28 @@ it.effect("one command ID starts one worker, and says when it can start none", (
           Effect.map(t3.workers(one), (workers) => workers.length),
         );
         expect(counts).toEqual([1, 1]);
+
+        // The caller goes away once the worker is saved, before its setup is scheduled.
+        const launch = yield* ThreadLaunchService.ThreadLaunchService;
+        using prepareRun = vi.spyOn(launch, "prepareRun");
+        const saved = yield* Deferred.make<void>();
+        const leaving = yield* Deferred.make<void>();
+        _dispatch.mockImplementationOnce((command) =>
+          dispatch(command).pipe(
+            Effect.tap(() =>
+              Deferred.succeed(saved, undefined).pipe(Effect.andThen(Deferred.await(leaving))),
+            ),
+          ),
+        );
+        const caller = yield* Effect.forkScoped(t3.startWorker(winner, "Write the docs"));
+        yield* Deferred.await(saved);
+        const left = yield* Effect.forkScoped(Fiber.interrupt(caller), { startImmediately: true });
+        yield* Deferred.succeed(leaving, undefined);
+        yield* Fiber.join(left);
+        expect(prepareRun).toHaveBeenCalledTimes(1);
+        const abandoned = (yield* t3.workers(winner)).at(-1)!.childThreadId!;
+        const { turn } = yield* t3.turnOf(abandoned, 1);
+        expect(turn.runtimePolicy.cwd).not.toBe(install.checkout);
       }).pipe(Effect.provide(install.server({ restarted: false })));
     }),
   ),
@@ -4329,23 +4620,108 @@ it.effect.each([
     ),
 );
 
-it.effect("a worker stopped or paused during its setup stays stopped after a restart", () =>
+it.effect("a worker started while a restart still carries on older setups is set up once", () =>
   scenario(
     Effect.gen(function* () {
       const install = yield* makeInstall();
-      const names = ["Stopped", "Paused", "Untouched"] as const;
-      const ids = yield* Effect.gen(function* () {
+      const id = yield* Effect.gen(function* () {
         const t3 = yield* useServer(install.turns);
         yield* t3.addProject(install.checkout);
-        return yield* Effect.forEach(names, (name) =>
-          Effect.map(t3.createIdle(name), ({ turn }) => turn.threadId),
+        return (yield* t3.createIdle("Todo cleanup")).turn.threadId;
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+      const { workerThreadId: older } = yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        const launch = yield* ThreadLaunchService.ThreadLaunchService;
+        vi.spyOn(launch, "prepareRun").mockReturnValue(Effect.void);
+        return yield* t3.startWorker(id, "Fix time zones");
+      }).pipe(Effect.provide(install.server({ restarted: false, stalled: true })));
+
+      const activation = yield* Deferred.make<void>();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        const launch = yield* ThreadLaunchService.ThreadLaunchService;
+        const git = yield* GitWorkflow.GitWorkflowService;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const { createWorktree } = git;
+        const making = yield* Deferred.make<void>();
+        const goOn = yield* Deferred.make<void>();
+        vi.spyOn(git, "createWorktree").mockImplementation((...input) =>
+          Deferred.succeed(making, undefined).pipe(
+            Effect.andThen(Deferred.await(goOn)),
+            Effect.andThen(createWorktree(...input)),
+          ),
         );
+        const setups: Array<ThreadId> = [];
+        const passed = yield* Deferred.make<void>();
+        const { prepareRun } = launch;
+        vi.spyOn(launch, "prepareRun").mockImplementation((input) => {
+          setups.push(input.threadId);
+          return prepareRun(input).pipe(
+            Effect.tap(() =>
+              input.threadId === older ? Deferred.succeed(passed, undefined) : Effect.void,
+            ),
+          );
+        });
+        // The older one comes last, so its setup shows that the pass went by the newer one.
+        const { getRecoveryThreadIds } = projections;
+        vi.spyOn(projections, "getRecoveryThreadIds").mockImplementation((scope) =>
+          Effect.map(getRecoveryThreadIds(scope), (ids) =>
+            ids.toSorted((a, b) => Number(a === older) - Number(b === older)),
+          ),
+        );
+        const { workerThreadId } = yield* t3.startWorker(id, "Add --json");
+        yield* Deferred.await(making);
+        expect(yield* projections.getRecoveryThreadIds("runtime")).toContain(workerThreadId);
+        yield* Deferred.succeed(activation, undefined);
+        yield* Deferred.await(passed);
+        expect(setups).toEqual([workerThreadId, older]);
+        yield* Deferred.succeed(goOn, undefined);
+        yield* Effect.forEach([workerThreadId, older], (threadId) => t3.turnOf(threadId, 1));
+        yield* t3.effects.drain();
+        const worktrees = yield* t3.git(install.checkout, "worktree", "list", "--porcelain");
+        expect(worktrees.match(/^worktree /gm)).toHaveLength(3);
+        expect(t3.turnCounts(id, workerThreadId, older)).toEqual([1, 1, 1]);
+      }).pipe(
+        Effect.provide(install.server({ restarted: true, activated: Deferred.await(activation) })),
+      );
+    }),
+  ),
+);
+
+it.effect("a restart gives up the workers that were stopped, paused or in a later turn", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall({ settings: { continueThreadsAfterServerUpdate: false } });
+      const names = [
+        "Stopped",
+        "Paused",
+        "Untouched",
+        "Coordinator stopped",
+        "Stopped in a later turn",
+        "Stopped again",
+      ] as const;
+      const { ids, later } = yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const createIdle = (name: string) =>
+          Effect.map(t3.createIdle(name), ({ turn }) => turn.threadId);
+        const idle = yield* Effect.forEach(names.slice(0, 3), createIdle);
+        const { workerThreadId } = yield* t3.startWorker(idle[2]!, "Write the release notes");
+        yield* t3.finish(yield* t3.turnOf(workerThreadId, 1), "Written.");
+        yield* t3.finish(yield* t3.turnOf(idle[2]!, 2));
+        const { id } = yield* t3.create(names[3]);
+        yield* t3.send(id, "Go");
+        yield* t3.turnOf(id, 1);
+        yield* t3.effects.drain();
+        const others = yield* Effect.forEach(names.slice(4), createIdle);
+        return { ids: [...idle, id, ...others], later: workerThreadId };
       }).pipe(Effect.provide(install.server({ restarted: false })));
 
       const workers = yield* Effect.gen(function* () {
         const t3 = yield* useServer(install.turns);
         const launch = yield* ThreadLaunchService.ThreadLaunchService;
         vi.spyOn(launch, "prepareRun").mockReturnValue(Effect.void);
+        yield* t3.stop(ids[5]!);
         const started = yield* Effect.forEach(ids, (id, index) =>
           Effect.map(t3.startWorker(id, names[index]!), ({ workerThreadId }) => workerThreadId),
         );
@@ -4353,20 +4729,49 @@ it.effect("a worker stopped or paused during its setup stays stopped after a res
         // The pause was saved, and the server died before it stopped anything.
         const store = yield* InitiativeStore.InitiativeStore;
         yield* store.setPaused(ids[1]!, true);
+        yield* t3.stop(ids[3]!);
+        yield* t3.send(ids[4]!, "Go on");
+        yield* t3.stop(ids[4]!);
+        yield* t3.stop(ids[5]!);
+        yield* t3.send(later, "Check the links too", "schedule");
         return started;
       }).pipe(Effect.provide(install.server({ restarted: false, stalled: true })));
 
+      const ended = expect.stringMatching(/^(interrupted|cancelled)$/);
       yield* Effect.gen(function* () {
         const t3 = yield* useServer(install.turns);
-        const statuses = yield* Effect.forEach(workers, t3.runStatuses);
-        const ended = [expect.stringMatching(/^(interrupted|cancelled)$/)];
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        // Without its other work, so that the saved Stop can't end the worker in its place.
+        yield* recovery.recover;
+        expect(yield* Effect.forEach(workers.slice(3), t3.runStatuses)).toEqual([
+          [ended],
+          [ended],
+          [ended],
+        ]);
+      }).pipe(
+        Effect.provide(
+          install.server({ restarted: false, stalled: true, activated: Effect.never }),
+        ),
+      );
+
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        const statuses = yield* Effect.forEach([...workers, later], t3.runStatuses);
         // The initiative nobody touched proves that a restart carries a setup on.
-        const goesOn = [expect.stringMatching(/^(preparing|starting|running)$/)];
-        expect(statuses).toEqual([ended, ended, goesOn]);
+        const goesOn = expect.stringMatching(/^(preparing|starting|running)$/);
+        expect(statuses).toEqual([
+          [ended],
+          [ended],
+          [goesOn],
+          [ended],
+          [ended],
+          [ended],
+          ["completed", ended],
+        ]);
         yield* t3.turnOf(workers[2]!, 1);
         yield* t3.initiatives.changeStatus({ id: ids[1]!, action: "resume" });
         yield* t3.effects.drain();
-        expect(t3.turnCounts(...workers)).toEqual([0, 0, 1]);
+        expect(t3.turnCounts(...workers, later)).toEqual([0, 0, 1, 0, 0, 0, 1]);
       }).pipe(Effect.provide(install.server({ restarted: true })));
     }),
   ),
@@ -4420,6 +4825,7 @@ it.effect("a worker starts from the newer of the local branch and origin", () =>
             when,
             startsFrom: yield* t3.git(cwd!, "rev-parse", "HEAD"),
             commitsLeftOut,
+            baseName: yield* t3.readBranchBase(install.checkout, thread.branch!),
             uncommitted: yield* t3.git(cwd!, "status", "--porcelain"),
             // A plain `git push` from the worker must not reach the project's own branch.
             upstream: yield* inCheckout(
@@ -4445,17 +4851,26 @@ it.effect("a worker starts from the newer of the local branch and origin", () =>
           ["only the local branch has more", setMain(local), local, 0],
           ["only origin has more", Effect.andThen(setMain(base), setOrigin(merged)), merged, 0],
           ["each has commits the other lacks", setMain(local), merged, 2],
-          ["not on origin, but following its main", Effect.andThen(setMain(base), follow), base, 0],
-          ["no branch checked out", inCheckout("switch", "--detach"), base, 0],
-        ] as const;
+          [
+            "not on origin, but following its main",
+            Effect.andThen(setMain(base), follow),
+            base,
+            0,
+            "wip",
+          ],
+          ["no branch checked out", inCheckout("switch", "--detach"), base, 0, null],
+        ] satisfies ReadonlyArray<
+          readonly [string, Effect.Effect<unknown, unknown>, string, number, (string | null)?]
+        >;
         const places = yield* Effect.forEach(rows, ([when, arrange]) =>
           Effect.andThen(arrange, start(when)),
         );
         expect(places).toEqual(
-          rows.map(([when, , startsFrom, commitsLeftOut]) => ({
+          rows.map(([when, , startsFrom, commitsLeftOut, baseName = "main"]) => ({
             when,
             startsFrom,
             commitsLeftOut,
+            baseName,
             uncommitted: "",
             upstream: "",
           })),
@@ -4469,40 +4884,102 @@ it.effect("a worker starts from the newer of the local branch and origin", () =>
         expect(yield* t3.workers(id)).toHaveLength(rows.length);
         yield* inCheckout("remote", "set-url", "origin", origin);
         expect((yield* start("offline")).startsFrom).toBe(merged);
-
-        const following = inCheckout(
-          "for-each-ref",
-          "--format=%(refname:short) %(upstream:short)",
-          "refs/heads",
-        ).pipe(
-          Effect.map((branches) => branches.split("\n").filter((branch) => branch.includes(" "))),
-        );
-        const before = yield* following;
-        const gitWorkflow = yield* GitWorkflow.GitWorkflowService;
-        using lookup = vi.spyOn(gitWorkflow, "resolveRemoteTrackingCommit").mockReturnValueOnce(
-          Effect.fail(
-            new GitCommandError({
-              operation: "resolveRemoteTrackingCommit",
-              command: "git rev-parse",
-              cwd: install.checkout,
-              detail: "Unable to read the commit.",
-            }),
-          ),
-        );
-        const { workerThreadId } = yield* t3.startWorker(id, "unreadable commit");
-        yield* t3.recorded(
-          (event) =>
-            event.type === "run.updated" &&
-            event.threadId === workerThreadId &&
-            event.payload.status !== "preparing",
-        );
-        expect(lookup).toHaveBeenCalledTimes(1);
-        // A push from the worker would otherwise reach the project's main branch.
-        expect(yield* following).toEqual(before);
-        expect(yield* t3.runStatuses(workerThreadId)).toEqual(["failed"]);
       }).pipe(Effect.provide(install.server({ restarted: false })));
     }),
   ),
+);
+
+it.effect(
+  "a worker keeps the commit it was given, whatever happens to the branch before setup",
+  () =>
+    scenario(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const install = yield* makeInstall();
+        const origin = yield* fs.makeTempDirectoryScoped({ prefix: "t3-initiative-origin-" });
+        const id = yield* Effect.gen(function* () {
+          const t3 = yield* useServer(install.turns);
+          yield* t3.addProject(install.checkout);
+          return (yield* t3.createIdle("Todo cleanup")).turn.threadId;
+        }).pipe(Effect.provide(install.server({ restarted: false })));
+
+        const saved = yield* Effect.gen(function* () {
+          const t3 = yield* useServer(install.turns);
+          const launch = yield* ThreadLaunchService.ThreadLaunchService;
+          vi.spyOn(launch, "prepareRun").mockReturnValue(Effect.void);
+          const inCheckout = (...args: ReadonlyArray<string>) => t3.git(install.checkout, ...args);
+          const commit = (cwd: string, message: string, parent: string) =>
+            t3.git(
+              cwd,
+              ..."-c user.name=Test -c user.email=test@example.com commit-tree".split(" "),
+              "-m",
+              message,
+              "-p",
+              parent,
+              `${parent}^{tree}`,
+            );
+          const setMain = (at: string) => inCheckout("update-ref", "refs/heads/main", at);
+          const start = (title: string) =>
+            Effect.map(t3.startWorker(id, title), ({ workerThreadId }) => workerThreadId);
+          yield* inCheckout("branch", "-M", "main");
+          const base = yield* inCheckout("rev-parse", "HEAD");
+          yield* t3.git(origin, "clone", install.checkout, ".");
+          yield* inCheckout("remote", "add", "origin", origin);
+
+          const merged = yield* commit(origin, "Merged on the host", base);
+          yield* t3.git(origin, "update-ref", "refs/heads/main", merged);
+          const fromOrigin = yield* start("From origin");
+          yield* t3.git(origin, "update-ref", "refs/heads/main", base);
+          const local = yield* commit(install.checkout, "Local", base);
+          yield* setMain(local);
+          const fromLocal = yield* start("From the local branch");
+          const lost = yield* commit(install.checkout, "Lost", local);
+          yield* setMain(lost);
+          const fromLost = yield* start("From a commit that is gone");
+
+          // Both branches move on, one gets a new name, a commit goes, and the network is down.
+          yield* setMain(base);
+          yield* inCheckout("branch", "-m", "main", "trunk");
+          yield* fs.remove(`${install.checkout}/.git/objects/${lost.slice(0, 2)}/${lost.slice(2)}`);
+          yield* inCheckout("remote", "set-url", "origin", `${origin}-gone`);
+          return { base, merged, local, fromOrigin, fromLocal, fromLost };
+        }).pipe(Effect.provide(install.server({ restarted: false, stalled: true })));
+
+        yield* Effect.gen(function* () {
+          const t3 = yield* useServer(install.turns);
+          const inCheckout = (...args: ReadonlyArray<string>) => t3.git(install.checkout, ...args);
+          expect(yield* inCheckout("rev-parse", "refs/remotes/origin/main")).toBe(saved.base);
+          const placeOf = Effect.fn("placeOf")(function* (threadId: ThreadId) {
+            yield* t3.recorded(
+              (event) =>
+                event.type === "run.updated" &&
+                event.threadId === threadId &&
+                /^(starting|running|failed)$/.test(event.payload.status),
+            );
+            const { thread, runs } = yield* t3.orchestrator.getThreadProjection(threadId);
+            if (runs[0]?.status === "failed") return "failed";
+            return {
+              startsFrom: yield* t3.git(thread.worktreePath!, "rev-parse", "HEAD"),
+              upstream: yield* inCheckout(
+                "for-each-ref",
+                "--format=%(upstream)",
+                `refs/heads/${thread.branch}`,
+              ),
+              baseName: yield* t3.readBranchBase(install.checkout, thread.branch!),
+            };
+          });
+          expect({
+            fromOrigin: yield* placeOf(saved.fromOrigin),
+            fromLocal: yield* placeOf(saved.fromLocal),
+            fromLost: yield* placeOf(saved.fromLost),
+          }).toEqual({
+            fromOrigin: { startsFrom: saved.merged, upstream: "", baseName: "main" },
+            fromLocal: { startsFrom: saved.local, upstream: "", baseName: null },
+            fromLost: "failed",
+          });
+        }).pipe(Effect.provide(install.server({ restarted: true })));
+      }),
+    ),
 );
 
 it.effect("the count of running workers follows what each one is doing", () =>
@@ -4596,6 +5073,15 @@ it.effect("the count of running workers follows what each one is doing", () =>
         yield* t3.effects.drain();
         yield* count("only waiting for the user to sign in", 0);
         yield* change("thread.delete", signingIn);
+        const without = yield* t3.delegate(coordinator, "Translate the docs");
+        const archived = yield* t3.delegate(without, "Translate the README");
+        yield* t3.finish(without);
+        // Its task stays open until its provider has stopped.
+        const stopping = yield* install.holdStopOf(archived.turn.threadId);
+        yield* change("thread.archive", archived);
+        yield* count("its only helper archived, but still stopping", 0);
+        yield* stopping.release;
+        yield* change("thread.delete", without);
         const parent = yield* t3.delegate(coordinator, "Publish the docs");
         const publisher = yield* t3.delegate(parent, "Upload the docs");
         yield* t3.finish(parent);
@@ -4614,6 +5100,7 @@ it.effect("the count of running workers follows what each one is doing", () =>
         const limited = yield* t3.delegate(coordinator, "Update the changelog");
         yield* hitUsageLimit(limited);
         yield* t3.runEnds(limited, "failed");
+        yield* count("has just hit a usage limit", 1);
         yield* t3.effects.drain();
         yield* sweep;
         yield* count("waiting for a usage limit to reset", 1);
@@ -4624,4 +5111,135 @@ it.effect("the count of running workers follows what each one is doing", () =>
       }).pipe(Effect.provide(install.server({ restarted: false })));
     }),
   ),
+);
+
+it.effect.each([{ who: "worker" }, { who: "worker's helper" }])(
+  "a $who that hit a usage limit takes a slot until it is done, if it resumes",
+  ({ who }) =>
+    scenario(
+      Effect.gen(function* () {
+        const install = yield* makeInstall({ settings: { autoResumeLimitedThreads: true } });
+        yield* Effect.gen(function* () {
+          const t3 = yield* useServer(install.turns);
+          const sweep = yield* startUsageLimitRecovery;
+          yield* t3.addProject(install.checkout);
+          const { id } = yield* t3.create("Todo cleanup");
+          yield* t3.send(id, "Go");
+          const coordinator = yield* t3.turnOf(id, 1);
+          const counts: Array<readonly [when: string, running: number]> = [];
+          const count = (when: string) =>
+            Effect.map(t3.countRunning(id), (running) => counts.push([when, running]));
+
+          // On another provider, so that the limit doesn't hold back its own turns.
+          const above =
+            who === "worker" ? null : yield* t3.delegate(coordinator, "Check the docs", codex);
+          const limited = yield* t3.delegate(above ?? coordinator, "Sort the changelog", claude);
+          if (above !== null) yield* t3.finish(above);
+          yield* hitUsageLimit(limited);
+          yield* t3.runEnds(limited, "failed");
+          if (above !== null) yield* t3.finish(yield* t3.turnOf(above.turn.threadId, 2));
+          yield* count("just hit it");
+          yield* t3.effects.drain();
+          yield* sweep;
+          yield* count("waits for the reset");
+          yield* TestClock.adjust("1 minute");
+          yield* sweep;
+          const resumed = yield* t3.turnOf(limited.turn.threadId, 2);
+          yield* count("resumed");
+          yield* t3.finish(resumed, "Sorted.");
+          if (above !== null) yield* t3.finish(yield* t3.turnOf(above.turn.threadId, 3));
+          yield* t3.effects.drain();
+          yield* count("done");
+
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* settings.updateSettings({ autoResumeLimitedThreads: false });
+          const waiting = yield* t3.delegate(coordinator, "Announce the release", cursor);
+          yield* hitUsageLimit(waiting);
+          yield* t3.runEnds(waiting, "failed");
+          yield* count("another one hit it and won't resume by itself");
+          expect(counts).toEqual([
+            ["just hit it", 1],
+            ["waits for the reset", 1],
+            ["resumed", 1],
+            ["done", 0],
+            ["another one hit it and won't resume by itself", 0],
+          ]);
+        }).pipe(Effect.provide(install.server({ restarted: false })));
+      }),
+    ),
+);
+
+it.effect("a worker its helper is about to wake takes a slot", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { id } = yield* t3.create("Todo cleanup");
+        yield* t3.send(id, "Go");
+        const coordinator = yield* t3.turnOf(id, 1);
+        const worker = yield* t3.delegate(coordinator, "Fix time zones");
+        const helper = yield* t3.delegate(worker, "Find the dates");
+        yield* t3.finish(worker);
+        yield* t3.finish(helper, "Found.");
+        yield* t3.resultSaved(helper.turn.threadId, "Found.");
+        const counts = [yield* t3.countRunning(id)];
+        for (const type of ["thread.archive", "thread.delete"] as const) {
+          const { threadId } = helper.turn;
+          yield* t3.orchestrator.dispatch({ type, commandId: CommandId.make(type), threadId });
+          counts.push(yield* t3.countRunning(id));
+        }
+        expect(counts).toEqual([1, 1, 1]);
+        expect(t3.turnCounts(worker.turn.threadId)).toEqual([1]);
+      }).pipe(
+        // Wakes are sent only once the server is up, which this one never is.
+        Effect.provide(install.server({ restarted: false, activated: Effect.never })),
+      );
+    }),
+  ),
+);
+
+it.effect.each([
+  { continues: true, running: 2 },
+  { continues: false, running: 0 },
+])(
+  "after a restart, $running of two cut workers take a slot when continuing is $continues",
+  ({ continues, running }) =>
+    scenario(
+      Effect.gen(function* () {
+        const install = yield* makeInstall({
+          settings: { continueThreadsAfterServerUpdate: continues },
+        });
+        const id = yield* Effect.gen(function* () {
+          const t3 = yield* useServer(install.turns);
+          yield* t3.addProject(install.checkout);
+          const coordinator = yield* t3.createIdle("Todo cleanup");
+          const { threadId } = coordinator.turn;
+          for (const title of ["Fix time zones", "Add --json"]) {
+            const { workerThreadId } = yield* t3.startWorker(threadId, title);
+            const worker = yield* t3.turnOf(workerThreadId, 1);
+            // What the user sends a busy worker is held after a restart.
+            if (title === "Add --json") yield* t3.queue(worker, "Then add --csv");
+          }
+          yield* t3.effects.drain();
+          expect(yield* t3.countRunning(threadId)).toBe(2);
+          const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+          yield* recovery.prepareForShutdown;
+          return threadId;
+        }).pipe(Effect.provide(install.server({ restarted: false })));
+
+        yield* Effect.gen(function* () {
+          const t3 = yield* useServer(install.turns);
+          const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+          yield* recovery.recover;
+          expect(yield* t3.countRunning(id)).toBe(running);
+        }).pipe(
+          // It has saved what to continue, and hasn't sent it yet.
+          Effect.provide(
+            install.server({ restarted: false, stalled: true, activated: Effect.never }),
+          ),
+        );
+      }),
+    ),
 );
