@@ -258,7 +258,8 @@ export function InitiativeBoard({
             move(
               active.id as InitiativeTaskId,
               () => over.id as InitiativeTaskId,
-              columns.todo.map(idOf),
+              // Not what To do shows now, which has tasks that came during the drag at its end.
+              drag?.held,
             );
           }}
         >

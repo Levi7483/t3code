@@ -756,6 +756,45 @@ it("a held card whose worker asks moves to Needs you when it is let go, not befo
   await showsTitles("To do", [SPEED, NODE]);
 });
 
+it("a card is dropped between the two it was held between, or not at all, when tasks arrive meanwhile", async () => {
+  const fixture = fakeInitiative("arriving");
+  const [csv, speed, node] = [
+    savedTask("csv", CSV),
+    savedTask("speed", SPEED),
+    savedTask("node", NODE),
+  ];
+  await using opened = await openBoard(fixture, { tasks: [csv, speed, node] });
+  const { server } = opened;
+  await showsTitles("To do", [CSV, SPEED, NODE]);
+  const holdOver = async (title: string, key: string, over: string) => {
+    await button(`Reorder ${title}`).click();
+    for (const [press, says] of [
+      [" ", new RegExp(`^(Picked up ${title}\\.|${title} is back in its place\\.)$`)],
+      [key, `${title} is over ${over}.`],
+    ] as const) {
+      await userEvent.keyboard(press);
+      await expect.element(page.getByText(says, { exact: true })).toBeInTheDocument();
+    }
+  };
+  const initiativeId = fixture.initiative.id;
+  const saved = { initiativeId, id: "node", after: "csv" };
+
+  await holdOver(NODE, "{ArrowUp}", SPEED);
+  server.setTasks([csv, savedTask("notes", NOTES), speed, node]);
+  await showsTitles("To do", [CSV, SPEED, NODE, NOTES]);
+  await userEvent.keyboard(" ");
+  await eventually(() => expect(server.calls).toEqual([saved]));
+
+  server.setTasks([csv, speed, node]);
+  await showsTitles("To do", [CSV, SPEED, NODE]);
+  await holdOver(SPEED, "{ArrowDown}", NODE);
+  server.setTasks([node, savedTask("docs", "Write the docs"), csv, speed]);
+  await showsTitles("To do", [CSV, SPEED, NODE, "Write the docs"]);
+  await userEvent.keyboard(" ");
+  await showsTitles("To do", [NODE, "Write the docs", CSV, SPEED]);
+  expect(server.calls).toEqual([saved]);
+});
+
 it("a card dropped on another column goes back, and Done says how to finish a task", async () => {
   const fixture = fakeInitiative("dropping");
   const config = running(fixture.worker("config", "Config worker"));
