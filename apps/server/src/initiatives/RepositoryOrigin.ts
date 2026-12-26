@@ -50,9 +50,9 @@ const SSH_CAN_LOOK_UP = /^[a-z0-9_][a-z0-9._-]*$/;
 const IPV6 = /^[0-9a-f:.]*:[0-9a-f:.]*$/;
 const MAX_SSH_CHANGES = 5;
 
-/** GitHub, GitLab and Bitbucket also serve SSH on port 443, under a name of its own. */
+/** Public forges also answer as `www.`, and serve SSH on port 443 as `ssh.` or `altssh.`. */
 const publicHostOf = (host: string) =>
-  [host, host.replace(/^(?:alt)?ssh\./, "")].find((name) =>
+  [host, host.replace(/^(?:www|ssh|altssh)\./, "")].find((name) =>
     sourceControlDefinitions.findByPublicHost(name),
   );
 

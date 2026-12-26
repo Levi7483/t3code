@@ -68,7 +68,7 @@ const sshWithoutAnswer = {
   notInstalled: "not-installed.example.com",
   notAllowed: "not-allowed.example.com",
 };
-const publicHosts = new Set(["github.com", "gitlab.com"]);
+const publicHosts = new Set(["github.com", "www.github.com", "gitlab.com"]);
 
 /**
  * Answers `ssh -G` from `sshHostNames`, never from this computer's SSH config. Being asked about a
@@ -190,6 +190,7 @@ it.effect("two folders have one key exactly when they have the same origin", () 
         yield* cloneOf("ssh over 443", "ssh://git@ssh.github.com:443/acme/web.git"),
         yield* cloneOf("credentials", "https://me:origin-secret@GitHub.com/acme/web.git"),
         yield* cloneOf("dotted", "https://github.com./acme/web.git"),
+        yield* cloneOf("www", "https://www.github.com/acme/web.git"),
         yield* cloneOf("five changes", afterChanges(5, "github.com")),
         yield* insideOf(https),
         yield* worktreeOf("https"),
