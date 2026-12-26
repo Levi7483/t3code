@@ -39,17 +39,38 @@ Both are stored with T3 Code's data on that environment, not in your repository,
 
 Tasks you add in the **Scheduled tasks** tab send their prompt to the coordinator chat. They also appear in **Settings → Scheduled tasks**. See [Scheduled tasks and webhooks](./project-settings.md#scheduled-tasks-and-webhooks).
 
+## Link a Linear project
+
+An initiative can follow one Linear project, so its open issues become the initiative's tasks. You need a Linear API key saved in **Settings** first. See [Issues](./source-control.md#issues).
+
+1. Open the **Linear** tab in the **Overview** panel and select **Link a project**.
+2. Choose the project. If you saved several Linear accounts, choose the account first.
+
+Linking and refreshing only read from Linear. T3 Code checks the project again when you open the tab, when you select **Refresh**, and about every 10 minutes while the server runs. An issue closed or archived in Linear when you link isn't added until it reopens or is restored.
+
+- **Text** follows Linear until someone edits it in T3 Code. After that, T3 Code keeps your text and lists the task in the tab. Select **Use Linear's text** to follow Linear again.
+- **Closed issues** count as done or canceled only while a task has no worker and no decision of yours. A worker or your own decision always wins.
+- **Issues that leave the project**, or are archived or deleted in Linear, keep their task. The tab marks them, and an issue that comes back isn't added twice.
+
+An initiative holds 500 tasks. If the project has more open issues, the tab says how many weren't added. A later refresh adds them when there is room.
+
+All initiatives in the same repository, including its other worktrees and clones, have to follow the same Linear project. To switch projects, unlink first.
+
+**Unlink** shows how many tasks it will remove before you confirm. It removes only tasks from Linear that nobody edited, started or decided on. Link the project again to bring back the ones that are still open.
+
 ## Changes to Linear
 
 An initiative's coordinator and workers can read Linear issues but can't create, change or comment on them through T3 Code. They put the change they suggest in their reply instead. To allow it, turn on **Let agents change Linear** in the initiative's **Linear** tab. Only you can change this setting, and it applies from the next change on.
+
+While a project is linked and the setting is off, the same goes for every other agent, workflow and outside client in that repository, and for agents elsewhere that name one of that project's issues. Without a linked project, the setting covers only the coordinator and its workers, not separate threads they start outside the initiative.
 
 What you do yourself in T3 Code, such as commenting on the **Issues** screen, is never blocked. T3 Code can't block an agent's own Linear connection or its use of a terminal.
 
 ## Pause, archive or delete
 
-- **Pause** stops the coordinator and its workers. New messages are refused and scheduled tasks that come due are skipped. After **Resume**, stopped work stays stopped until you or the coordinator start it again.
-- **Archive** also stops the work, and moves the initiative to the **Archived** list. **Unarchive** brings back its chat, workers, instructions, memory and scheduled tasks.
-- **Delete** permanently removes the chat, workers, instructions, memory and scheduled tasks. Git branches and pull requests stay. Worktrees stay too, unless your [storage cleanup](./project-settings.md#storage-cleanup) settings remove them.
+- **Pause** stops the coordinator and its workers. New messages are refused and scheduled tasks that come due are skipped. After **Resume**, stopped work stays stopped until you or the coordinator start it again. A linked Linear project keeps refreshing.
+- **Archive** also stops the work, and moves the initiative to the **Archived** list. **Unarchive** brings back its chat, workers, instructions, memory and scheduled tasks. A linked Linear project isn't refreshed while the initiative is archived.
+- **Delete** permanently removes the chat, workers, instructions, memory, scheduled tasks and the link to a Linear project. Nothing changes in Linear. Git branches and pull requests stay. Worktrees stay too, unless your [storage cleanup](./project-settings.md#storage-cleanup) settings remove them.
 
 If a pause or archive does not finish, the **Overview** panel says what state the initiative is in and links the workers that are in the way. An archive waits up to 30 seconds for workers to stop. A worker that keeps running blocks it, and a message queued for a worker can block it too: T3 Code never deletes your messages, so remove it yourself. Then select **Try again**.
 
