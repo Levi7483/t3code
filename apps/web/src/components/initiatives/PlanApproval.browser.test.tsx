@@ -383,22 +383,28 @@ it.each(PRESSES)(
   },
 );
 
-it.each(PRESSES.filter(({ onPage, name }) => onPage || name === "Approve on a row"))(
-  "$name ignores a click on a version that has only just appeared",
-  async ({ name, plan, onPage, button: label }) => {
-    await using opened = await openPlan(`appearing ${name}`.replaceAll(/\W+/g, "-"), "Tasks", {
+it.each([
+  ...PRESSES.filter(({ onPage }) => onPage).map((press) => ({ ...press, ...PLACES[0] })),
+  ...PLACES.map((place) => ({ ...PRESSES[2]!, ...place })),
+])(
+  "$name ignores a click on a version that has only just appeared, in $place",
+  async ({ name, tab, plan, onPage, button: label }) => {
+    const id = `appearing ${name} ${tab}`.replaceAll(/\W+/g, "-");
+    await using opened = await openPlan(id, tab, {
       tasks: [plannedTask("csv", CSV, plan)],
     });
     const { panel, server } = opened;
     if (onPage) await panel.getByRole("button", { name: CSV, exact: true }).click();
-    const button = panel.getByRole("button", { name: label });
+    const scope = scopeOf(tab, panel);
+    const place = tab === "Tasks" ? panel.element() : document.body;
+    const button = scope.getByRole("button", { name: label });
     await expect.element(button).toBeEnabled();
     await vi.waitFor(() => expect(takesClicks(button)).toBe(true));
     const newTitle = `${CSV} and import`;
     server.setDetails("csv", { description: "As TSV", fingerprint: "csv-2" });
     server.change("csv", { fingerprint: "csv-2" }, { title: newTitle });
     await vi.waitFor(() => {
-      expect(panel.element().innerHTML).toContain(newTitle);
+      expect(place.innerHTML).toContain(newTitle);
       expect(button.element()).toHaveProperty("disabled", false);
       expect(takesClicks(button)).toBe(false);
       clickNow(button);
@@ -416,6 +422,7 @@ it("Withdraw and Try again ignore clicks for a moment once their rows moved", as
     tasks: [
       plannedTask("csv", CSV, { ...queued, problem: SIGNED_OUT }),
       plannedTask("speed", SPEED, queued),
+      plannedTask("config", "Rename the config file", queued),
     ],
   });
   const { panel, server } = opened;
@@ -433,6 +440,15 @@ it("Withdraw and Try again ignore clicks for a moment once their rows moved", as
     });
     await vi.waitFor(() => expect(takesClicks(withdrawOf(panel, SPEED))).toBe(true));
   }
+  // It could not start, so it goes from below the others to above them.
+  const { top } = withdrawOf(panel, SPEED).element().getBoundingClientRect();
+  server.change("config", { problem: SIGNED_OUT });
+  await vi.waitFor(() => {
+    expect(withdrawOf(panel, SPEED).element().getBoundingClientRect().top).toBeGreaterThan(top);
+    expect(takesClicks(withdrawOf(panel, SPEED))).toBe(false);
+    clickNow(buttons);
+  });
+  await panel.hover();
   expect(server.calls).toEqual([]);
 });
 
