@@ -356,7 +356,7 @@ const layerInitiativeLinearServiceProvided = InitiativeLinearService.layer.pipe(
     Layer.mergeAll(
       layerInitiativeTaskServiceProvided,
       layerEventSink,
-      LinearProjectReader.layer.pipe(Layer.provide(IssueTrackerHostLive.layer)),
+      LinearProjectReader.layer.pipe(Layer.provideMerge(IssueTrackerHostLive.layer)),
       IssueTrackerBindings.layer,
     ),
   ),

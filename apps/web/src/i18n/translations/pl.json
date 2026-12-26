@@ -12097,6 +12097,7 @@
   "f013b74c4786ed1b": "Tekst inny niż w Linear",
   "fa2e45a0f2fcc7f1": "Użyj tekstu z Linear",
   "0fa1cdfd8eceb02f": "Pozwól agentom zmieniać Linear",
+  "f3881163200f8b65": "Włączone: agenci tej inicjatywy mogą tworzyć, zmieniać i komentować zgłoszenia w Linear za pomocą narzędzi T3.",
   "a5647442b4e5ee6f": "Wyłączone: narzędzia T3 nie mogą tworzyć, zmieniać ani komentować zgłoszeń w Linear na polecenie agentów tej inicjatywy, a dopóki projekt jest powiązany, także innych agentów i automatyzacji w tym repozytorium. Twoje własne kliknięcia nadal działają.",
   "3ebde3d3eb791c5e": "T3 nie może powstrzymać agenta, który ma własny dostęp do Linear, na przykład przez łącznik lub serwer MCP Linear, klucz API w swoim środowisku albo zalogowaną przeglądarkę. Integracja Linear z Git też może przenosić zgłoszenia, gdy wymienia je gałąź lub pull request.",
   "3492f368710239bc": ["Prośby od: ", ["title"]],

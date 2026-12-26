@@ -11471,6 +11471,7 @@
   "f013b74c4786ed1b": "Texte différent de celui de Linear",
   "fa2e45a0f2fcc7f1": "Utiliser le texte de Linear",
   "0fa1cdfd8eceb02f": "Autoriser les agents à modifier Linear",
+  "f3881163200f8b65": "Activé : les agents de cette initiative peuvent créer, modifier et commenter des tickets Linear avec les outils de T3.",
   "a5647442b4e5ee6f": "Désactivé : les outils de T3 ne peuvent ni créer, ni modifier, ni commenter des tickets Linear pour les agents de cette initiative, ni pour les autres agents et automatisations de ce dépôt tant qu’un projet est associé. Vos propres clics fonctionnent toujours.",
   "3ebde3d3eb791c5e": "T3 ne peut pas arrêter un agent qui a son propre accès à Linear, par exemple un connecteur ou un serveur MCP Linear, une clé API dans son environnement ou un navigateur connecté. L’intégration Git de Linear peut aussi déplacer des tickets quand une branche ou une pull request les mentionne.",
   "3492f368710239bc": ["Demandes de ", ["title"]],

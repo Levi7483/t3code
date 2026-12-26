@@ -32,6 +32,9 @@ const InitiativeLinearFlaggedTask = Schema.Struct({
   title: Schema.String,
   differs: Schema.Boolean,
   mark: ForwardCompatibleNullable(InitiativeTaskLinearMark),
+  /** What was shown, sent back to use Linear's text, so a change nobody saw isn't overwritten. */
+  linkId: Schema.String,
+  updatedAt: IsoDateTime,
 });
 
 export const InitiativeLinearProject = Schema.Struct({
@@ -57,7 +60,7 @@ export const InitiativeLinearProject = Schema.Struct({
       retryAt: Schema.NullOr(IsoDateTime),
     }),
   ),
-  /** The first of them, in the tasks' order. */
+  /** The first of them: those with another text, then the rest, each in the tasks' order. */
   flagged: Schema.Array(InitiativeLinearFlaggedTask),
   flaggedCount: Schema.Int,
   /** What unlinking does: tasks removed, tasks kept, and kept ones that go back to To do. */
@@ -107,6 +110,8 @@ export const InitiativeLinearLinkInput = Schema.Struct({
   initiativeId: ThreadId,
   projectId: TrimmedNonEmptyString.check(Schema.isMaxLength(255)),
   accountId: Schema.NullOr(IssueTrackerAccountId),
+  /** The link to give another account. Without it, only an initiative that has none is linked. */
+  replacesLinkId: Schema.optionalKey(Schema.String),
 });
 export type InitiativeLinearLinkInput = typeof InitiativeLinearLinkInput.Type;
 
@@ -138,6 +143,9 @@ export type InitiativeLinearRefreshInput = typeof InitiativeLinearRefreshInput.T
 export const InitiativeLinearUseTextInput = Schema.Struct({
   initiativeId: ThreadId,
   taskId: InitiativeTaskId,
+  /** Both as the tab showed them. */
+  linkId: Schema.String,
+  updatedAt: IsoDateTime,
 });
 export type InitiativeLinearUseTextInput = typeof InitiativeLinearUseTextInput.Type;
 

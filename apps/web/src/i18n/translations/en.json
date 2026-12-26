@@ -10878,6 +10878,7 @@
   "f013b74c4786ed1b": "Different text than Linear",
   "fa2e45a0f2fcc7f1": "Use Linear's text",
   "0fa1cdfd8eceb02f": "Let agents change Linear",
+  "f3881163200f8b65": "On: this initiative's agents can create, change and comment on Linear issues through T3's own tools.",
   "a5647442b4e5ee6f": "Off: T3's own tools can't create, change or comment on Linear issues for this initiative's agents, or for other agents and automations in this repo while a project is linked. Your own clicks still work.",
   "3ebde3d3eb791c5e": "T3 can't stop an agent that has its own access to Linear, such as a Linear connector or MCP server, an API key in its environment, or a browser that is signed in. Linear's Git integration can also move issues when a branch or pull request names them.",
   "3492f368710239bc": ["Requests from ", ["title"]],

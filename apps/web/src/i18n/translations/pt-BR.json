@@ -11370,6 +11370,7 @@
   "f013b74c4786ed1b": "Texto diferente do Linear",
   "fa2e45a0f2fcc7f1": "Usar o texto do Linear",
   "0fa1cdfd8eceb02f": "Permitir que os agentes alterem o Linear",
+  "f3881163200f8b65": "Ativado: os agentes desta iniciativa podem criar, alterar e comentar issues do Linear com as ferramentas do T3.",
   "a5647442b4e5ee6f": "Desativado: as ferramentas do T3 não podem criar, alterar nem comentar issues do Linear para os agentes desta iniciativa, nem para outros agentes e automações deste repositório enquanto houver um projeto vinculado. O que você mesmo faz continua funcionando.",
   "3ebde3d3eb791c5e": "O T3 não consegue impedir um agente que tenha acesso próprio ao Linear, como um conector ou servidor MCP do Linear, uma chave de API no ambiente ou um navegador com sessão iniciada. A integração do Linear com o Git também pode mover issues quando uma branch ou um pull request as menciona.",
   "3492f368710239bc": ["Solicitações de ", ["title"]],

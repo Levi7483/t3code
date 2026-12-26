@@ -63,7 +63,7 @@ export function LinearProjectPicker({
 }: {
   readonly threadRef: ScopedThreadRef;
   /** The project to choose only an account for. */
-  readonly project: Pick<InitiativeLinearProject, "id" | "name"> | null;
+  readonly project: Pick<InitiativeLinearProject, "id" | "name" | "linkId"> | null;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
@@ -89,7 +89,7 @@ export function LinearProjectPicker({
   const choose = async (projectId: string) => {
     setError(null);
     setLinking(projectId);
-    const failure = await link(projectId, accountId);
+    const failure = await link(projectId, accountId, project?.linkId);
     setLinking(null);
     if (failure === null) onClose();
     else setError(failure);
@@ -160,7 +160,17 @@ export function LinearProjectPicker({
                   <p className="text-sm text-muted-foreground">
                     {connections.error ?? <T>Linear isn't connected. Connect it in Settings.</T>}
                   </p>
-                  <LinearSettingsButton environmentId={environmentId} />
+                  <div className="flex gap-2">
+                    <LinearSettingsButton environmentId={environmentId} />
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={connections.isPending}
+                      onClick={connections.refresh}
+                    >
+                      <T>Retry</T>
+                    </Button>
+                  </div>
                 </div>
               ) : null
             ) : (
@@ -269,13 +279,14 @@ function ProjectPage({ cursor, ...props }: ProjectListProps & { readonly cursor:
             ? page.error
             : linearFailureText(failure, { linked: false, timestampFormat }, m)}
         </p>
-        {failure !== null && isLinearKeyProblem(failure.kind) ? (
-          <LinearSettingsButton environmentId={environmentId} />
-        ) : (
+        <div className="flex gap-2">
+          {failure !== null && isLinearKeyProblem(failure.kind) ? (
+            <LinearSettingsButton environmentId={environmentId} />
+          ) : null}
           <Button size="xs" variant="outline" disabled={page.isPending} onClick={page.refresh}>
             <T>Retry</T>
           </Button>
-        )}
+        </div>
       </div>
     );
   }
