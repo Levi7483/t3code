@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { initiativePlanGroups } from "@t3tools/client-runtime/initiative-plan";
+import { initiativePlanGroups, overlappingTasks } from "@t3tools/client-runtime/initiative-plan";
 import {
   initiativeTaskDrop,
   type InitiativeTaskRow,
@@ -22,13 +22,19 @@ import { LandedClickGuard, useLandedClicks } from "../chat/LandedClickGuard";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { InitiativeTaskPage, NewTaskPage } from "./InitiativeTaskPage";
-import { InitiativeTaskList, type TaskActions, TASKS_PAGE_COUNT } from "./InitiativeTaskList";
+import {
+  InitiativeTaskList,
+  returnTo,
+  type TaskActions,
+  TASKS_PAGE_COUNT,
+} from "./InitiativeTaskList";
 import { InitiativeTaskMenu } from "./InitiativeTaskMenu";
 import { useInitiativeNotice } from "./initiativeNotices";
 import { useInitiativeTaskDrafts, useSavedNewTask } from "./initiativeTaskDrafts";
 import { NotLoaded, PanelMessage, RetryLine, UpdatesStopped } from "./PanelMessage";
 import { PlanApproval } from "./PlanApproval";
 import { PlanQueue } from "./PlanQueue";
+import { factsLayout } from "./PlanTaskInfo";
 import { QueueStopped } from "./QueueStopped";
 import { type InitiativeTaskDecision, useInitiativeTaskChanges } from "./useInitiativeTaskChanges";
 import { useMovesBy } from "./useMovesBy";
@@ -116,7 +122,9 @@ function LoadedTasks({
   const shownOpen = open.filter(upTo(openLimit));
   const shownFinished = finishedExpanded ? finished.filter(upTo(finishedLimit)) : [];
   const returnedTo =
-    [...shownOpen, ...shownFinished].find(({ task }) => task.id === from)?.task.id ?? null;
+    [...planned, ...[...shownOpen, ...shownFinished].map(({ task }) => task)].find(
+      ({ id }) => id === from,
+    )?.id ?? null;
   const shown =
     pageRow !== undefined ? [pageRow] : page.kind === "new" ? [] : [...shownOpen, ...shownFinished];
   const familyRead = threadFamilyRead(
@@ -141,6 +149,18 @@ function LoadedTasks({
     page.kind === "new" || pageRow !== undefined
       ? []
       : planned.flatMap(({ id }) => byId.get(id) ?? []);
+  const titles = new Map(tasks.map(({ id, title }) => [id, title]));
+  const overlaps = overlappingTasks(tasks);
+  // What decides how high a row is, as it moves the rows below. An open task's page has its own.
+  const lines =
+    pageRow !== undefined
+      ? []
+      : [...plannedShown, ...shown].map(({ task }) => [
+          // Shown in full, and an approved task with a new one waits for approval again.
+          awaiting.includes(task) && task.title,
+          factsLayout(task, titles, overlaps.get(task.id) ?? []),
+          plan.approvable(task).unsaved,
+        ]);
   const viewRef = useRef<HTMLDivElement>(null);
   const noticeMoves = useMovesBy(useInitiativeNotice(threadRef), viewRef);
   const clicks = useLandedClicks([
@@ -148,6 +168,7 @@ function LoadedTasks({
     `problems:${workersMissing}:${query.error ?? ""}`,
     `page:${page.kind}:${pageRow?.task.id ?? ""}`,
     `plan:${canChange}:${queue?.stopped?.reason ?? ""}:${plannedShown.map(layoutOf).join()}`,
+    `lines:${JSON.stringify(lines)}`,
     `rows:${archived}:${finished.length > 0}:${open.length > shownOpen.length}:${shown.map(layoutOf).join()}`,
   ]);
 
@@ -167,7 +188,21 @@ function LoadedTasks({
     changes.move(id, drop.after);
   };
   const openTask = (id: InitiativeTaskId) => change(() => ({ page: { kind: "task", id } }));
+  // Once for each return: a task that is approved moves to another group, and must not take the
+  // view there with it.
+  const returnedFrom = useRef<unknown>(null);
   const planSection = {
+    returned:
+      returnedTo === null
+        ? null
+        : {
+            id: returnedTo,
+            ref: (title: HTMLButtonElement | null) => {
+              if (title === null || returnedFrom.current === page) return;
+              returnedFrom.current = page;
+              returnTo(title);
+            },
+          },
     threadRef,
     tasks,
     canChange,
@@ -295,10 +330,10 @@ function LoadedTasks({
                 returnedTo={returnedTo}
                 onOpen={openTask}
                 onAnswer={onAnswer}
-                onApprove={({ id, plan: drawn }) => {
-                  const fingerprint = drawn?.fingerprint ?? null;
-                  if (fingerprint !== null) void plan.approve([{ id, fingerprint }]);
-                }}
+                titles={titles}
+                overlaps={overlaps}
+                approvable={plan.approvable}
+                onApprove={(version) => void plan.approve([version])}
                 onDecide={decide}
                 onMove={move}
               />

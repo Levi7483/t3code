@@ -2,25 +2,29 @@ import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { InitiativeTaskPlan } from "@t3tools/contracts/initiativeTask";
+import type { InitiativeTaskError, InitiativeTaskPlan } from "@t3tools/contracts/initiativeTask";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { expect, it, vi } from "vite-plus/test";
 import { type Locator, page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
+import { useComposerDraftStore } from "~/composerDraftStore";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { initiativeTaskRowsAtom } from "~/state/initiativeTasks";
 import {
+  addThread,
   ENVIRONMENT_ID,
   type FakeDriver,
   type FakeThread,
   signInWith,
   threadWithHistory,
 } from "../../../test/fakeEnvironment";
+import { asking, workedBy } from "../../../test/initiativeFixtures";
 import {
   CHANGED_MESSAGE,
   plannedTask,
@@ -144,6 +148,12 @@ async function clickBeforeDrawn(id: ThreadId, update: () => void, click: () => v
   return drawn[0]!;
 }
 
+const looseWorker = (root: ThreadId, name: string, title: string): FakeThread => ({
+  ...threadWithHistory(`${root}-${name}`, 1),
+  title,
+  workerOf: root,
+});
+
 const approval = (...tasks: ReadonlyArray<readonly [id: string, fingerprint: string]>) => ({
   method: "initiativePlan.approve",
   input: { tasks: tasks.map(([id, fingerprint]) => ({ id, fingerprint })) },
@@ -246,7 +256,250 @@ it.each(PLACES)("$place does not approve a row that lands under the pointer", as
   });
   // Playwright waits until the button takes clicks.
   await approveOf(scope, CSV).click();
-  await vi.waitFor(() => expect(server.calls).toEqual([approval(["csv", "csv-1"])]));
+  const sent = [approval(["csv", "csv-1"])];
+  await vi.waitFor(() => expect(server.calls).toEqual(sent));
+
+  // Another expected file is no new version, but can take another line.
+  await expect.element(waitingFor(scope, 1)).toBeVisible();
+  await vi.waitFor(() => expect(takesClicks(approveOf(scope, NOTES))).toBe(true));
+  server.change("notes", { expectedFiles: ["docs/releases"] });
+  await vi.waitFor(() => {
+    expect(rowOf(scope, NOTES).element().textContent).toContain("docs/releases");
+    expect(takesClicks(approveOf(scope, NOTES))).toBe(false);
+    clickNow(approveOf(scope, NOTES));
+  });
+  expect(server.calls).toEqual(sent);
+});
+
+it("the card ignores clicks for a moment when something below it moves it", async () => {
+  const title = "Export worker";
+  await using opened = await openPlan("moved-card", "Threads", {
+    tasks: [plannedTask("csv", CSV, proposed)],
+    threads: (root) => [looseWorker(root, "asking", title)],
+  });
+  const { id } = opened.server.initiative;
+  const approve = approveOf(page, CSV);
+  const movedBy = async (change: () => void) => {
+    await vi.waitFor(() => expect(takesClicks(approve)).toBe(true));
+    const { top } = approve.element().getBoundingClientRect();
+    change();
+    await vi.waitFor(() => {
+      expect(approve.element().getBoundingClientRect().top).not.toBe(top);
+      expect(takesClicks(approve)).toBe(false);
+      clickNow(approve);
+    });
+  };
+  await movedBy(() => addThread(asking(looseWorker(id, "asking", title), null, 0)));
+  await movedBy(() => addThread(looseWorker(id, "asking", title)));
+  await movedBy(() =>
+    useComposerDraftStore
+      .getState()
+      .setPrompt({ environmentId: ENVIRONMENT_ID, threadId: id }, "One\nTwo\nThree\nFour"),
+  );
+  await approve.click();
+  await vi.waitFor(() => expect(opened.server.calls).toEqual([approval(["csv", "csv-1"])]));
+});
+
+const PRESSES = [
+  { name: "Approve on a task's page", plan: proposed, onPage: true, button: /^Approve/ },
+  {
+    name: "Try again on a task's page",
+    plan: { ...queued, problem: SIGNED_OUT },
+    onPage: true,
+    button: /^Try again/,
+  },
+  { name: "Approve on a row", plan: proposed, onPage: false, button: /^Approve(?! all)/ },
+  { name: "Approve all", plan: proposed, onPage: false, button: /^Approve all/ },
+  {
+    name: "Try again on a row",
+    plan: { ...queued, problem: SIGNED_OUT },
+    onPage: false,
+    button: /^Try again/,
+  },
+];
+
+it.each(PRESSES)(
+  "$name never approves a version that arrived during the press",
+  async ({ name, plan, onPage, button: label }) => {
+    await using opened = await openPlan(`pressing ${name}`.replaceAll(/\W+/g, "-"), "Tasks", {
+      tasks: [plannedTask("csv", CSV, plan)],
+    });
+    const { panel, server } = opened;
+    if (onPage) await panel.getByRole("button", { name: CSV, exact: true }).click();
+    const button = panel.getByRole("button", { name: label });
+    const isReady = () => {
+      expect(button.element()).toHaveProperty("disabled", false);
+      expect(takesClicks(button)).toBe(true);
+    };
+    await vi.waitFor(isReady);
+    // Not Playwright's click, which has no time between down and up.
+    const pressed = button.element();
+    const send = (Event: typeof MouseEvent, type: string) =>
+      pressed.dispatchEvent(new Event(type, { bubbles: true, cancelable: true, button: 0 }));
+    send(PointerEvent, "pointerdown");
+    send(MouseEvent, "mousedown");
+    const newTitle = `${CSV} and import`;
+    server.change("csv", { fingerprint: "csv-2" }, { title: newTitle });
+    server.setDetails("csv", { description: "", fingerprint: "csv-2" });
+    // A press can last longer than clicks are ignored after a change.
+    await vi.waitFor(() => {
+      expect(panel.element().innerHTML).toContain(newTitle);
+      isReady();
+    });
+    send(PointerEvent, "pointerup");
+    send(MouseEvent, "mouseup");
+    send(MouseEvent, "click");
+    await panel.hover();
+    const newer = approval(["csv", "csv-2"]);
+    expect(server.calls).not.toContainEqual(newer);
+    await button.click();
+    await vi.waitFor(() => expect(server.calls).toContainEqual(newer));
+  },
+);
+
+it.each(PRESSES.filter(({ onPage, name }) => onPage || name === "Approve on a row"))(
+  "$name ignores a click on a version that has only just appeared",
+  async ({ name, plan, onPage, button: label }) => {
+    await using opened = await openPlan(`appearing ${name}`.replaceAll(/\W+/g, "-"), "Tasks", {
+      tasks: [plannedTask("csv", CSV, plan)],
+    });
+    const { panel, server } = opened;
+    if (onPage) await panel.getByRole("button", { name: CSV, exact: true }).click();
+    const button = panel.getByRole("button", { name: label });
+    await expect.element(button).toBeEnabled();
+    await vi.waitFor(() => expect(takesClicks(button)).toBe(true));
+    const newTitle = `${CSV} and import`;
+    server.setDetails("csv", { description: "As TSV", fingerprint: "csv-2" });
+    server.change("csv", { fingerprint: "csv-2" }, { title: newTitle });
+    await vi.waitFor(() => {
+      expect(panel.element().innerHTML).toContain(newTitle);
+      expect(button.element()).toHaveProperty("disabled", false);
+      expect(takesClicks(button)).toBe(false);
+      clickNow(button);
+    });
+    await panel.hover();
+    expect(server.calls).toEqual([]);
+    // Playwright waits until the button takes clicks.
+    await button.click();
+    await vi.waitFor(() => expect(server.calls).toEqual([approval(["csv", "csv-2"])]));
+  },
+);
+
+it("Withdraw and Try again ignore clicks for a moment once their rows moved", async () => {
+  await using opened = await openPlan("moved-queue", "Tasks", {
+    tasks: [
+      plannedTask("csv", CSV, { ...queued, problem: SIGNED_OUT }),
+      plannedTask("speed", SPEED, queued),
+    ],
+  });
+  const { panel, server } = opened;
+  const buttons = panel.getByRole("button", { name: /^(Withdraw|Try again)/ });
+  await vi.waitFor(() => expect(takesClicks(withdrawOf(panel, SPEED))).toBe(true));
+  for (const added of [
+    plannedTask("notes", NOTES, { ...queued, problem: SIGNED_OUT }),
+    plannedTask("settings", SETTINGS, queued),
+  ]) {
+    server.setTasks((tasks) => [added, ...tasks]);
+    await vi.waitFor(() => {
+      expect(rowOf(panel, added.title).elements()).toHaveLength(1);
+      expect(takesClicks(withdrawOf(panel, SPEED))).toBe(false);
+      clickNow(buttons);
+    });
+    await vi.waitFor(() => expect(takesClicks(withdrawOf(panel, SPEED))).toBe(true));
+  }
+  expect(server.calls).toEqual([]);
+});
+
+it("no place approves a task while its text has unsaved changes here", async () => {
+  await using opened = await openPlan("unsaved", "Tasks", {
+    tasks: [
+      plannedTask("csv", CSV, proposed),
+      plannedTask("notes", NOTES, proposed),
+      plannedTask("settings", SETTINGS, { ...queued, problem: SIGNED_OUT }),
+      plannedTask("speed", SPEED),
+    ],
+  });
+  const { panel, server, show } = opened;
+  const edit = async (task: string, field: "Title" | "Description", text: string) => {
+    await rowOf(panel, task).getByRole("button", { name: task, exact: true }).click();
+    await userEvent.fill(panel.getByRole("textbox", { name: field, exact: true }), text);
+    await panel.getByRole("button", { name: "Back to tasks" }).click();
+  };
+  const menuApprove = page.getByRole("menuitem", { name: "Approve", exact: true });
+  const openMenu = () => panel.getByRole("button", { name: `Actions for ${SPEED}` }).click();
+  await edit(CSV, "Title", "Mine");
+  await edit(SETTINGS, "Title", "Mine as well");
+  await edit(SPEED, "Description", "My text");
+  const blocked = async (scope: Scope) => {
+    await expect.element(approveOf(scope, CSV)).toBeDisabled();
+    await expect.element(rowOf(scope, CSV)).toMatchTextContent(/unsaved/i);
+    await expect.element(approveAll(scope)).toBeDisabled();
+    await expect.element(approveOf(scope, NOTES)).toBeEnabled();
+    await expect.element(rowOf(scope, NOTES)).not.toMatchTextContent(/unsaved/i);
+  };
+  await blocked(panel);
+  await expect.element(rowOf(panel, SETTINGS)).toMatchTextContent(/unsaved/i);
+  await expect
+    .element(rowOf(panel, SETTINGS).getByRole("button", { name: /^Try again/ }))
+    .toBeDisabled();
+  await expect.element(rowOf(panel, SPEED)).toMatchTextContent(/unsaved/i);
+  await openMenu();
+  await expect.element(menuApprove).toHaveAttribute("aria-disabled", "true");
+  await userEvent.keyboard("{Escape}");
+  await show("Threads");
+  await blocked(page);
+  await show("Tasks");
+
+  // Saved elsewhere just as it was typed here, so nothing is unsaved.
+  server.change("csv", { fingerprint: "csv-2" }, { title: "Mine" });
+  server.setDetails("csv", { description: "", fingerprint: "csv-2" });
+  server.setDetails("speed", { description: "My text", fingerprint: "speed-2" });
+  server.change("speed", { fingerprint: "speed-2" });
+  await expect.element(approveOf(panel, "Mine")).toBeEnabled();
+  await expect.element(rowOf(panel, SPEED)).not.toMatchTextContent(/unsaved/i);
+  await openMenu();
+  await menuApprove.click();
+  await approveAll(panel).click();
+  await vi.waitFor(() =>
+    expect(server.calls).toEqual([
+      approval(["speed", "speed-2"]),
+      approval(["csv", "csv-2"], ["notes", "notes-1"]),
+    ]),
+  );
+});
+
+it("an overlap is named on the other task too, wherever that one is", async () => {
+  const working = "Rename the config file";
+  await using opened = await openPlan("overlapping", "Tasks", {
+    tasks: [
+      plannedTask("csv", CSV, { ...proposed, expectedFiles: ["src"] }),
+      plannedTask("speed", SPEED, { ...queued, expectedFiles: ["src/search"] }),
+      plannedTask("notes", NOTES, {
+        ...queued,
+        problem: SIGNED_OUT,
+        expectedFiles: ["src/notes"],
+      }),
+      plannedTask(
+        "config",
+        working,
+        { fingerprint: null, expectedFiles: ["src/config"] },
+        workedBy(threadWithHistory("overlapping-config", 1).id),
+      ),
+    ],
+    threads: (root) => [looseWorker(root, "config", "Config worker")],
+  });
+  const { panel } = opened;
+  await expect.element(rowOf(panel, CSV)).toMatchTextContent(SPEED);
+  await vi.waitFor(() =>
+    expect(
+      [SPEED, NOTES, working].filter(
+        (title) => rowOf(panel, title).element().textContent?.includes(CSV) !== true,
+      ),
+    ).toEqual([]),
+  );
+  await rowOf(panel, working).getByRole("button", { name: working, exact: true }).click();
+  await expect.element(panel.getByRole("button", { name: "Mark done" })).toBeVisible();
+  await expect.element(panel).toMatchTextContent(CSV);
 });
 
 it("with its description open, a task is approved only as the title and the description agree", async () => {
@@ -299,20 +552,21 @@ it("tasks nobody proposed are approved from their menu and page, and withdrawn u
       plannedTask("speed", SPEED),
       plannedTask("notes", NOTES, { ...queued, starting: true }),
     ],
-    reply: (save, index) =>
-      index === 0
-        ? Effect.succeed({
-            results: [{ id: "csv", refused: { reason: "changed", message: CHANGED_MESSAGE } }],
-          })
-        : index === 2
-          ? refusedChange("Its worker is being started.")
-          : save,
+    reply: (save, index) => (index === 2 ? refusedChange("Its worker is being started.") : save),
   });
   const { panel, server, act } = opened;
   const open = panel.getByRole("list", { name: "Open tasks" });
   await expect.element(rowOf(panel, NOTES)).toMatchTextContent("Starting");
   await expect.element(withdrawOf(panel, NOTES)).not.toBeInTheDocument();
-  await act(CSV, "Approve");
+  await panel.getByRole("button", { name: `Actions for ${CSV}` }).click();
+  await expect.element(page.getByRole("menuitem", { name: "Approve" })).toBeVisible();
+  // Another person changes the description while the menu is open. The marker shows it arrived.
+  server.setDetails("csv", { description: "As TSV", fingerprint: "csv-2" });
+  server.change("csv", { fingerprint: "csv-2" });
+  server.change("notes", {}, { title: `${NOTES} again` });
+  await vi.waitFor(() => expect(panel.element().textContent).toContain(`${NOTES} again`));
+  await page.getByRole("menuitem", { name: "Approve" }).click();
+  await vi.waitFor(() => expect(server.calls).toEqual([approval(["csv", "csv-1"])]));
   await expect.element(failurePopUp("Could not approve").getByText(CHANGED_MESSAGE)).toBeVisible();
   await act(CSV, "Approve");
   await expect.element(rowOf(open, CSV)).not.toBeInTheDocument();
@@ -333,6 +587,11 @@ it("tasks nobody proposed are approved from their menu and page, and withdrawn u
   await expect.element(approve).toBeDisabled();
   await userEvent.fill(title, SPEED);
   await expect.element(approve).toBeEnabled();
+  const description = panel.getByRole("textbox", { name: "Description", exact: true });
+  await userEvent.fill(description, "Mine");
+  await expect.element(approve).toBeDisabled();
+  await userEvent.fill(description, "");
+  await expect.element(approve).toBeEnabled();
   server.setDetails("speed", { description: "Faster", fingerprint: "speed-2" });
   await expect.element(approve).toBeDisabled();
   server.change("speed", { fingerprint: "speed-2" });
@@ -342,7 +601,7 @@ it("tasks nobody proposed are approved from their menu and page, and withdrawn u
   const withdrawal = (id: string) => ({ method: "initiativePlan.withdraw", input: { id } });
   expect(server.calls).toEqual([
     approval(["csv", "csv-1"]),
-    approval(["csv", "csv-1"]),
+    approval(["csv", "csv-2"]),
     withdrawal("csv"),
     withdrawal("csv"),
     approval(["speed", "speed-2"]),
@@ -439,6 +698,84 @@ it("the worker limit saves the last number, and shows the server's again when th
     .element(failurePopUp("Could not save the limit").getByText("The disk is full."))
     .toBeVisible();
   await expect.element(limit).toHaveValue("0");
+});
+
+it.each([
+  { order: "before the list shows it", replyFirst: true },
+  { order: "after the list went on", replyFirst: false },
+])("a limit set on another device shows, when the reply came $order", async ({ replyFirst }) => {
+  const reply = Deferred.makeUnsafe<void>();
+  await using opened = await openPlan(`other-limit-${replyFirst}`, "Tasks", {
+    tasks: [],
+    queue: { limit: 3 },
+    reply: () => Deferred.await(reply).pipe(Effect.as({})),
+  });
+  const { panel, server } = opened;
+  const limit = panel.getByRole("textbox", { name: "Workers at once" });
+  await userEvent.fill(limit, "5");
+  await userEvent.tab();
+  await vi.waitFor(() => expect(server.calls).toHaveLength(1));
+  if (replyFirst) {
+    Deferred.doneUnsafe(reply, Effect.void);
+    await panel.hover();
+    await expect.element(limit).toHaveValue("5");
+  }
+  // The running count tells which update is on screen.
+  for (const [saved, running] of [
+    [5, 1],
+    [3, 2],
+  ] as const) {
+    server.setQueue({ limit: saved, running });
+    await expect.element(panel.getByText(`${running} running`)).toBeVisible();
+  }
+  if (!replyFirst) Deferred.doneUnsafe(reply, Effect.void);
+  await panel.hover();
+  await expect.element(limit).toHaveValue("3");
+});
+
+const LIST_FAILED = "Could not read the tasks.";
+const retry = (scope: Scope) => scope.getByRole("button", { name: /^(Retry|Try again)$/ });
+
+it("the card says that the tasks could not be read, or are no longer updated", async () => {
+  const stopped = Deferred.makeUnsafe<never, InitiativeTaskError>();
+  let reads = 0;
+  await using _opened = await openPlan("unread", "Threads", {
+    tasks: [plannedTask("csv", CSV, proposed)],
+    readTasks: (live) => {
+      reads += 1;
+      if (reads === 1) return Stream.fromEffect(refusedChange(LIST_FAILED));
+      return reads === 2 ? Stream.merge(live, Stream.fromEffect(Deferred.await(stopped))) : live;
+    },
+  });
+  const reason = page.getByText(/could not|couldn't|no longer|stopped/i);
+  await vi.waitFor(() => expect(retry(page).elements()).toHaveLength(1));
+  await expect.element(reason.first()).toBeVisible();
+  await expect.element(rowOf(page, CSV)).not.toBeInTheDocument();
+  await retry(page).click();
+  await expect.element(rowOf(page, CSV)).toBeVisible();
+  await expect.element(retry(page)).not.toBeInTheDocument();
+  Deferred.doneUnsafe(stopped, refusedChange(LIST_FAILED));
+  await expect.element(retry(page)).toBeVisible();
+  await expect.element(reason.first()).toBeVisible();
+  await expect.element(rowOf(page, CSV)).toBeVisible();
+  await retry(page).click();
+  await expect.element(retry(page)).not.toBeInTheDocument();
+  await expect.element(rowOf(page, CSV)).toBeVisible();
+});
+
+it.each([
+  { when: "no task waits for approval", announced: true, plan: {} },
+  { when: "the server does not announce approval", announced: false, plan: proposed },
+])("the chat says nothing of a stopped list when $when", async ({ announced, plan }) => {
+  await using opened = await openPlan(`quiet-${announced}`, "Tasks", {
+    announced,
+    tasks: [plannedTask("csv", CSV, plan)],
+    readTasks: (live) => Stream.merge(live, Stream.fromEffect(refusedChange(LIST_FAILED))),
+  });
+  await expect.element(rowOf(opened.panel, CSV)).toBeVisible();
+  await expect.element(retry(opened.panel)).toBeVisible();
+  // The one in the panel.
+  expect(retry(page).elements()).toHaveLength(1);
 });
 
 type Wait = NonNullable<InitiativeTaskPlan["waiting"]>;
@@ -589,12 +926,6 @@ it("approvals can be given while paused, and only read while archived or without
   await vi.waitFor(() => expect(server.calls).toEqual([approval(["csv", "csv-1"])]));
 });
 
-const looseWorker = (root: ThreadId, name: string, title: string): FakeThread => ({
-  ...threadWithHistory(`${root}-${name}`, 1),
-  title,
-  workerOf: root,
-});
-
 it("a server that does not announce plan approval shows none of it, whatever it sends", async () => {
   await using opened = await openPlan("unannounced", "Tasks", {
     announced: false,
@@ -630,22 +961,7 @@ it("a server that does not announce plan approval shows none of it, whatever it 
 
 it("a worker of no task is marked as not in the plan, unless it is settled", async () => {
   await using opened = await openPlan("loose", "Threads", {
-    tasks: [
-      plannedTask(
-        "csv",
-        CSV,
-        {},
-        {
-          worker: {
-            threadId: threadWithHistory("loose-linked", 1).id,
-            gone: null,
-            resolved: false,
-            unfinished: false,
-            pullRequests: [],
-          },
-        },
-      ),
-    ],
+    tasks: [plannedTask("csv", CSV, {}, workedBy(threadWithHistory("loose-linked", 1).id))],
     threads: (root) => [
       looseWorker(root, "linked", "Linked worker"),
       looseWorker(root, "loose", "Loose worker"),

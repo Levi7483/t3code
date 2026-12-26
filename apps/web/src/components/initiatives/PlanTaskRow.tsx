@@ -2,16 +2,18 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { InitiativeTask, InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import { T, useGT } from "gt-react";
 import { ChevronDownIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import type { ReactNode, RefCallback } from "react";
 
 import { cn } from "~/lib/utils";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
 import { textDirection } from "~/textDirection";
-import { Button, InlineButton } from "../ui/button";
+import { InlineButton } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
+import { ApproveButton } from "./ApproveButton";
 import { NotLoaded, UpdatesStopped } from "./PanelMessage";
-import { PlanFacts, PlanTaskTitle } from "./PlanTaskInfo";
+import { PlanFacts, PlanTaskTitle, UnsavedLine } from "./PlanTaskInfo";
+import type { PlanApprovable, PlanVersion } from "./usePlanActions";
 
 function PlanDescription({
   threadRef: { environmentId, threadId: initiativeId },
@@ -53,6 +55,7 @@ export function PlanTaskRow({
   opened,
   onToggle,
   onOpenTask,
+  returnedRef,
   choice,
   approve,
   refused,
@@ -66,14 +69,17 @@ export function PlanTaskRow({
   readonly opened: boolean;
   readonly onToggle: () => void;
   readonly onOpenTask: ((id: InitiativeTaskId) => void) | undefined;
+  readonly returnedRef: RefCallback<HTMLButtonElement> | undefined;
   /** Whether it is sent back, while that is being chosen. */
   readonly choice: {
     readonly chosen: boolean;
     readonly disabled: boolean;
     readonly onChange: (chosen: boolean) => void;
   } | null;
-  /** Null where it can't be approved, undefined `onClick` where it can't be now. */
-  readonly approve: { readonly onClick: (() => void) | undefined } | null;
+  /** Null where nothing can be approved. */
+  readonly approve:
+    | (PlanApprovable & { readonly onApprove: (versions: ReadonlyArray<PlanVersion>) => void })
+    | null;
   readonly refused: string | undefined;
   readonly menu: ReactNode;
 }) {
@@ -92,17 +98,16 @@ export function PlanTaskRow({
             />
           </span>
         )}
-        <PlanTaskTitle task={task} onOpen={onOpenTask} />
+        <PlanTaskTitle task={task} onOpen={onOpenTask} returnedRef={returnedRef} />
         {approve === null ? null : (
-          <Button
+          <ApproveButton
             size="xs"
-            variant="outline"
             aria-label={gt`Approve: ${{ title }}`}
-            disabled={approve.onClick === undefined}
-            onClick={approve.onClick}
+            versions={approve.version && [approve.version]}
+            onApprove={approve.onApprove}
           >
             <T context="verb, lets a task of an initiative start">Approve</T>
-          </Button>
+          </ApproveButton>
         )}
         {menu}
       </div>
@@ -118,8 +123,11 @@ export function PlanTaskRow({
             plan={plan}
             titles={titles}
             overlaps={overlaps}
-            allFiles={opened}
+            all={opened}
           />
+        )}
+        {approve === null || approve.unsaved === null ? null : (
+          <UnsavedLine place={approve.unsaved} />
         )}
         {refused === undefined ? null : (
           <p role="alert" className="text-destructive wrap-anywhere">

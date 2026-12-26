@@ -90,6 +90,9 @@ interface ShownTaskDetails {
   readonly state: "loading" | "failed" | "loaded";
   /** Of the task with the description on screen. */
   readonly fingerprint: string | null;
+  readonly description: string | null;
+  /** Null also where an older server does not send it. */
+  readonly updatedAt: string | null;
 }
 
 const shownTaskDetailsAtom = Atom.family((key: string) => {
@@ -108,7 +111,15 @@ const shownTaskDetailsAtom = Atom.family((key: string) => {
         const details = AsyncResult.getOrElse(result, () => null);
         const state =
           details !== null ? "loaded" : result._tag === "Failure" ? "failed" : "loading";
-        return [id, { state, fingerprint: details?.fingerprint ?? null }];
+        return [
+          id,
+          {
+            state,
+            fingerprint: details?.fingerprint ?? null,
+            description: details?.description ?? null,
+            updatedAt: details?.updatedAt ?? null,
+          },
+        ];
       }),
     );
   }).pipe(Atom.withEquality<Readonly<Record<string, ShownTaskDetails>>>(Equal.equals));

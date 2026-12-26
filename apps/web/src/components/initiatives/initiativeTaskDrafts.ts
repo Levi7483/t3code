@@ -1,9 +1,16 @@
-import { createCorrection, type TaskFieldEdit } from "@t3tools/client-runtime/initiative-task-list";
+import {
+  createCorrection,
+  readTaskField,
+  type TaskFieldEdit,
+} from "@t3tools/client-runtime/initiative-task-list";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
+import { useAtomValue } from "@effect/atom-react";
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { create } from "zustand";
+
+import { initiativeTasksAtom, useShownTaskDetails } from "~/state/initiativeTasks";
 
 interface NewTaskDraft {
   /** Chosen by the first save, so that saving again adds nothing. */
@@ -81,6 +88,56 @@ export function useInitiativeTaskDrafts(ref: ScopedThreadRef) {
   const changeEdit = (id: InitiativeTaskId, update: (edit: TaskEdit) => TaskEdit) =>
     change(({ edits }) => ({ edits: { ...edits, [id]: update(edits[id] ?? {}) } }));
   return { ...drafts, change, changeEdit };
+}
+
+/** Where a task has text of this window that is not saved. */
+export type UnsavedPlace = "page" | "new-task";
+
+const isTyped = (edit: TaskFieldEdit | undefined) =>
+  edit?.draft !== undefined && edit.draft.text !== edit.draft.base;
+
+/** The tasks with text that is not saved yet, or is being saved, also while their page is closed. */
+export function useUnsavedTasks(
+  ref: ScopedThreadRef,
+): Readonly<Record<InitiativeTaskId, UnsavedPlace | undefined>> {
+  const key = threadKey(ref);
+  const tasks = useAtomValue(initiativeTasksAtom(key));
+  // Both selectors return text, so that typing redraws nothing until the answer changes.
+  const described = useDrafts(({ byThread }) =>
+    JSON.stringify(
+      Object.entries(byThread[key]?.edits ?? {}).flatMap(([id, edit]) =>
+        isTyped(edit?.description) ? [id] : [],
+      ),
+    ),
+  );
+  const details = useShownTaskDetails(key, JSON.parse(described) as Array<InitiativeTaskId>);
+  const unsaved = useDrafts(({ byThread }) => {
+    const { edits, newTask } = byThread[key] ?? NOTHING_OPEN;
+    const places = (tasks ?? []).flatMap(({ id, title, updatedAt }) => {
+      const edit = edits[id];
+      if (edit !== undefined) {
+        const saved = details[id];
+        const isUnsaved =
+          edit.saving === true ||
+          readTaskField(edit.title, { text: title, updatedAt }).dirty ||
+          (isTyped(edit.description) &&
+            // Unknown until the saved description has loaded.
+            (saved === undefined ||
+              saved.description === null ||
+              readTaskField(edit.description, {
+                text: saved.description,
+                updatedAt: saved.updatedAt ?? updatedAt,
+              }).dirty));
+        if (isUnsaved) return [[id, "page"]];
+      }
+      const isNew =
+        newTask.id === id &&
+        (newTask.saving || createCorrection(newTask.sent, newTaskText(newTask)) !== null);
+      return isNew ? [[id, "new-task"]] : [];
+    });
+    return JSON.stringify(Object.fromEntries(places));
+  });
+  return JSON.parse(unsaved) as Record<InitiativeTaskId, UnsavedPlace | undefined>;
 }
 
 /** Finds the new task on the list when its reply was lost, but it was saved just as in the form. */

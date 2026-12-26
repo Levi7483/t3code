@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { planWait } from "@t3tools/client-runtime/initiative-plan";
+import { chosenTraitsLabel } from "@t3tools/client-runtime/model-traits";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
   InitiativeTask,
@@ -10,6 +11,7 @@ import type {
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { msg, part, plural, T, useGT, useMessages } from "gt-react";
+import type { RefCallback } from "react";
 
 import { useClientSettings } from "~/hooks/useSettings";
 import { useNowMinute } from "~/hooks/useNowMinute";
@@ -17,6 +19,7 @@ import { providersIgnoringCheckedAtAtom } from "~/state/server";
 import { textDirection } from "~/textDirection";
 import { formatDateTimeTimestamp } from "~/timestampFormat";
 import { getTriggerDisplayModelName } from "../chat/providerIconUtils";
+import type { UnsavedPlace } from "./initiativeTaskDrafts";
 
 const FILES_SHOWN = 3;
 const NAMES_SHOWN = 2;
@@ -30,8 +33,11 @@ const shorten = (all: ReadonlyArray<string>, shown: number) => ({
 export function PlanTaskTitle({
   task: { id, title },
   onOpen,
+  returnedRef,
 }: {
   readonly task: InitiativeTask;
+  /** Set when the task's page was just left, which gives the title the focus. */
+  readonly returnedRef?: RefCallback<HTMLButtonElement> | undefined;
   readonly onOpen: ((id: InitiativeTaskId) => void) | undefined;
 }) {
   const dir = textDirection(title);
@@ -42,6 +48,8 @@ export function PlanTaskTitle({
   ) : (
     <button
       type="button"
+      ref={returnedRef}
+      data-workspace-focus-default={returnedRef === undefined ? undefined : ""}
       className="min-w-0 flex-1 cursor-pointer rounded-sm px-1 py-0.5 text-left text-sm font-medium wrap-anywhere focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       dir={dir}
       onClick={() => onOpen(id)}
@@ -53,22 +61,82 @@ export function PlanTaskTitle({
 
 function PlanModel({
   environmentId,
-  selection: { instanceId, model },
+  selection,
 }: {
   readonly environmentId: EnvironmentId;
   readonly selection: ModelSelection;
 }) {
+  const m = useMessages();
+  const { instanceId, model } = selection;
   const provider = useAtomValue(
     providersIgnoringCheckedAtAtom(environmentId),
     (providers) => providers.find((entry) => entry.instanceId === instanceId) ?? null,
   );
   const known = provider?.models.find(({ slug }) => slug === model);
+  const name =
+    known === undefined
+      ? formatModelSlugName(model)
+      : getTriggerDisplayModelName(known, provider?.driver);
+  const traits = chosenTraitsLabel(selection, known?.capabilities, m);
+  return <span>{traits === "" ? name : `${name} · ${traits}`}</span>;
+}
+
+type TaskTitles = ReadonlyMap<InitiativeTaskId, string>;
+
+const titlesOf = (titles: TaskTitles, ids: ReadonlyArray<InitiativeTaskId>) =>
+  ids.flatMap((id) => titles.get(id) ?? []);
+
+/** Everything that decides how many lines a task's facts take. Null for a task without any. */
+export const factsLayout = (
+  { plan }: InitiativeTask,
+  titles: TaskTitles,
+  overlaps: ReadonlyArray<InitiativeTaskId>,
+) =>
+  plan && [
+    plan.approval,
+    plan.modelSelection,
+    plan.expectedFiles,
+    titlesOf(titles, plan.waitsFor),
+    titlesOf(titles, overlaps),
+  ];
+
+/** Names the tasks that may change the same files. Nothing when there are none. */
+export function PlanOverlap({
+  titles,
+  overlaps,
+  all = false,
+}: {
+  readonly titles: TaskTitles;
+  readonly overlaps: ReadonlyArray<InitiativeTaskId>;
+  readonly all?: boolean;
+}) {
+  const gt = useGT();
+  const named = titlesOf(titles, overlaps);
+  const overlap = shorten(named, all ? named.length : NAMES_SHOWN);
+  return overlap.names === "" ? null : (
+    <p className="text-warning-foreground wrap-anywhere">
+      {gt`${plural(
+        { count: overlap.count },
+        {
+          "=0": part`May change the same files as ${{ tasks: overlap.names }}`,
+          one: part`May change the same files as ${{ tasks: overlap.names }} and ${{ count: overlap.count }} more`,
+          other: part`May change the same files as ${{ tasks: overlap.names }} and ${{ count: overlap.count }} more`,
+        },
+      )}`}
+    </p>
+  );
+}
+
+/** Why a task can't be approved while the user has text for it that is not saved. */
+export function UnsavedLine({ place }: { readonly place: UnsavedPlace }) {
   return (
-    <span>
-      {known === undefined
-        ? formatModelSlugName(model)
-        : getTriggerDisplayModelName(known, provider?.driver)}
-    </span>
+    <p className="text-muted-foreground">
+      {place === "page" ? (
+        <T>It has unsaved changes on its page in the Tasks tab.</T>
+      ) : (
+        <T>It has unsaved changes in the New task form.</T>
+      )}
+    </p>
   );
 }
 
@@ -78,23 +146,19 @@ export function PlanFacts({
   plan,
   titles,
   overlaps,
-  allFiles,
+  all,
 }: {
   readonly environmentId: EnvironmentId;
   readonly plan: InitiativeTaskPlan;
-  readonly titles: ReadonlyMap<InitiativeTaskId, string>;
+  readonly titles: TaskTitles;
   readonly overlaps: ReadonlyArray<InitiativeTaskId>;
-  readonly allFiles: boolean;
+  /** Names every file and task. */
+  readonly all: boolean;
 }) {
   const gt = useGT();
-  const titlesOf = (ids: ReadonlyArray<InitiativeTaskId>) =>
-    shorten(
-      ids.flatMap((id) => titles.get(id) ?? []),
-      NAMES_SHOWN,
-    );
-  const files = shorten(plan.expectedFiles, allFiles ? plan.expectedFiles.length : FILES_SHOWN);
-  const after = titlesOf(plan.waitsFor);
-  const overlap = titlesOf(overlaps);
+  const files = shorten(plan.expectedFiles, all ? plan.expectedFiles.length : FILES_SHOWN);
+  const waitsFor = titlesOf(titles, plan.waitsFor);
+  const after = shorten(waitsFor, all ? waitsFor.length : NAMES_SHOWN);
   return (
     <>
       {plan.approval === "changed" ? (
@@ -132,18 +196,7 @@ export function PlanFacts({
           )}`}
         </p>
       )}
-      {overlap.names === "" ? null : (
-        <p className="text-warning-foreground wrap-anywhere">
-          {gt`${plural(
-            { count: overlap.count },
-            {
-              "=0": part`May change the same files as ${{ tasks: overlap.names }}`,
-              one: part`May change the same files as ${{ tasks: overlap.names }} and ${{ count: overlap.count }} more`,
-              other: part`May change the same files as ${{ tasks: overlap.names }} and ${{ count: overlap.count }} more`,
-            },
-          )}`}
-        </p>
-      )}
+      <PlanOverlap titles={titles} overlaps={overlaps} all={all} />
     </>
   );
 }

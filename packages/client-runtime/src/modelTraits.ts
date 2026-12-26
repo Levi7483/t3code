@@ -1,10 +1,16 @@
-import type { ProviderOptionChoice, ProviderOptionDescriptor } from "@t3tools/contracts/model";
+import type {
+  ModelCapabilities,
+  ProviderOptionChoice,
+  ProviderOptionDescriptor,
+} from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   buildProviderOptionSelectionsFromDescriptors,
   getProviderOptionCurrentLabel,
   getProviderOptionCurrentValue,
+  getProviderOptionDescriptors,
   isClaudeUltrathinkPrompt,
+  withLegacyUltracodeEffort,
 } from "@t3tools/shared/model";
 import { REASONING_EFFORT_OPTION_IDS } from "./state/threadExecution.ts";
 import { mSource, msg } from "gt-i18n";
@@ -180,4 +186,36 @@ export function buildTraitsTriggerDisplay(
     }
   }
   return { label: labels.join(" · "), speedIcon, ultracode };
+}
+
+/** The options a selection names, as the traits picker labels them. What a model leaves to its default is left out. */
+export function chosenTraitsLabel(
+  selection: ModelSelection,
+  caps: ModelCapabilities | null | undefined,
+  resolve: M = mSource,
+): string {
+  const options = withLegacyUltracodeEffort(caps?.optionDescriptors, selection.options) ?? [];
+  const known = getProviderOptionDescriptors({ caps: caps ?? {}, selections: options }).filter(
+    (descriptor) =>
+      options.some(
+        ({ id, value }) =>
+          id === descriptor.id && value === getProviderOptionCurrentValue(descriptor),
+      ),
+  );
+  const { label } = buildTraitsTriggerDisplay(
+    {
+      descriptors: known,
+      primarySelectDescriptorId: null,
+      ultrathinkPromptControlled: false,
+      modelSelection: { ...selection, options },
+    },
+    resolve,
+  );
+  // Never the label of a default in place of a choice that this catalog does not have.
+  const unknown = options.flatMap(({ id, value }) =>
+    known.some((descriptor) => descriptor.id === id) || value === false
+      ? []
+      : [typeof value === "string" ? value : id],
+  );
+  return [label, ...unknown].filter((text) => text !== "").join(" · ");
 }

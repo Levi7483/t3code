@@ -89,6 +89,10 @@ export interface ServePlanOptions {
     save: Effect.Effect<unknown>,
     index: number,
   ) => Effect.Effect<unknown, InitiativeTaskError>;
+  /** Answers a read of the task list, in place of `live`. */
+  readonly readTasks?: (
+    live: Stream.Stream<unknown>,
+  ) => Stream.Stream<unknown, InitiativeTaskError>;
 }
 
 /** A server with one initiative of its own. `calls` gets every change it is asked for. */
@@ -219,7 +223,12 @@ export function servePlan(id: string, options: ServePlanOptions) {
     return moved;
   });
   stack.use(answerRpc("initiatives.subscribe", initiatives.subscribe));
-  stack.use(answerRpc(WS_METHODS.initiativeTasksSubscribe, list.subscribe));
+  stack.use(
+    answerRpc(
+      WS_METHODS.initiativeTasksSubscribe,
+      () => options.readTasks?.(list.subscribe()) ?? list.subscribe(),
+    ),
+  );
   stack.use(
     answerRpc(WS_METHODS.initiativeTasksSubscribeDetails, (input: { readonly id: string }) =>
       details.subscribe().pipe(

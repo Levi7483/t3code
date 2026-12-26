@@ -4,14 +4,17 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { INITIATIVE_SEND_BACK_NOTE_MAX_CHARS } from "@t3tools/contracts/initiativePlan";
 import type { InitiativeTask, InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import { T, useGT, useLocale } from "gt-react";
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, type RefCallback, useEffect, useId, useRef, useState } from "react";
 
+import { cn } from "~/lib/utils";
 import { useShownTaskDetails } from "~/state/initiativeTasks";
 import { LandedClickGuard, useLandedClicks } from "../chat/LandedClickGuard";
 import { Button } from "../ui/button";
 import { Textarea } from "../ui/textarea";
+import { ApproveButton } from "./ApproveButton";
+import { factsLayout } from "./PlanTaskInfo";
 import { PlanTaskRow } from "./PlanTaskRow";
-import { usePlanActions } from "./usePlanActions";
+import { type PlanVersion, usePlanActions } from "./usePlanActions";
 
 export interface PlanSectionProps {
   readonly threadRef: ScopedThreadRef;
@@ -24,6 +27,11 @@ export interface PlanSectionProps {
     task: InitiativeTask,
     sectionIds: ReadonlyArray<InitiativeTaskId>,
   ) => ReactNode;
+  /** The task whose page was just left. `ref` gives its title the focus. */
+  readonly returned?: {
+    readonly id: InitiativeTaskId;
+    readonly ref: RefCallback<HTMLButtonElement>;
+  } | null;
 }
 
 /** The tasks that wait for the user's approval, to approve or send back. Nothing when none does. */
@@ -33,7 +41,12 @@ export function PlanApproval({
   canChange,
   onOpenTask,
   renderMenu,
-}: PlanSectionProps) {
+  returned = null,
+  isHeadingHidden = false,
+}: PlanSectionProps & {
+  /** For a host that says the same above it. Screen readers still get the heading. */
+  readonly isHeadingHidden?: boolean;
+}) {
   const gt = useGT();
   const headingId = useId();
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -50,18 +63,28 @@ export function PlanApproval({
   const overlaps = overlappingTasks(tasks);
   const { pending, refused } = plan;
   const form = canChange ? plan.form : null;
+  const rows = awaiting.map((task) => {
+    const shown = { fingerprint: details[task.id]?.fingerprint ?? null };
+    return {
+      task,
+      overlaps: overlaps.get(task.id) ?? [],
+      approvable: plan.approvable(task, opened.includes(task.id) ? shown : undefined),
+    };
+  });
 
   // Whatever moves the rows, or changes what a click would approve.
   const layout = JSON.stringify([
     form !== null,
     canChange,
-    awaiting.map((task) => [
+    rows.map(({ task, overlaps: others, approvable }) => [
       task.id,
+      task.title,
       task.plan?.fingerprint,
-      task.plan?.approval,
-      overlaps.get(task.id)?.length,
+      factsLayout(task, titles, others),
+      approvable.unsaved,
       refused[task.id],
-      details[task.id],
+      details[task.id]?.state,
+      details[task.id]?.fingerprint,
     ]),
   ]);
   const clicks = useLandedClicks([layout]);
@@ -76,17 +99,11 @@ export function PlanApproval({
 
   if (awaiting.length === 0) return null;
 
-  /** What approving the task as drawn sends. Null while its title and description differ in age. */
-  const drawn = ({ id, plan: planned }: InitiativeTask) => {
-    const fingerprint = planned?.fingerprint ?? null;
-    const agrees = !opened.includes(id) || details[id]?.fingerprint === fingerprint;
-    return fingerprint !== null && agrees ? { id, fingerprint } : null;
-  };
-  const all = awaiting.flatMap((task) => drawn(task) ?? []);
-  const allReady = all.length === awaiting.length && !ids.some((id) => pending.includes(id));
+  const all = rows.flatMap(({ approvable }) => approvable.version ?? []);
+  const canDecide = canChange && form === null;
   /** The button used is about to go or to be disabled, and the next keys must not go elsewhere. */
   const focusHeading = () => headingRef.current?.focus({ preventScroll: true });
-  const approve = (chosen: typeof all) => {
+  const approve = (chosen: ReadonlyArray<PlanVersion>) => {
     focusHeading();
     void plan.approve(chosen);
   };
@@ -96,16 +113,20 @@ export function PlanApproval({
         guarded={clicks.moved || clicks.isNew(layout)}
         className="flex flex-col gap-1"
       >
-        <div className="flex min-h-6 flex-wrap items-center gap-1.5">
+        <div className={cn("flex flex-wrap items-center gap-1.5", canDecide && "min-h-6")}>
           <h3
             id={headingId}
             ref={headingRef}
             tabIndex={-1}
-            className="min-w-0 flex-1 basis-40 px-2 text-xs font-medium text-muted-foreground outline-none"
+            className={
+              isHeadingHidden
+                ? "sr-only"
+                : "min-w-0 flex-1 basis-40 px-2 text-xs font-medium text-muted-foreground outline-none"
+            }
           >
             {gt`Waiting for your approval (${{ count: awaiting.length }})`}
           </h3>
-          {canChange && form === null ? (
+          {canDecide ? (
             <div className="ml-auto flex gap-1.5">
               <Button
                 size="xs"
@@ -118,12 +139,21 @@ export function PlanApproval({
               >
                 <T context="verb, declines proposed tasks">Send back</T>
               </Button>
-              <Button size="xs" variant="outline" disabled={!allReady} onClick={() => approve(all)}>
+              <ApproveButton
+                size="xs"
+                versions={all.length === rows.length ? all : null}
+                onApprove={approve}
+              >
                 <T>Approve all</T>
-              </Button>
+              </ApproveButton>
             </div>
           ) : null}
         </div>
+        {canDecide && rows.some(({ approvable }) => approvable.unsaved !== null) ? (
+          <p className="px-2 text-xs text-muted-foreground">
+            <T>You can't approve all while a task has unsaved changes.</T>
+          </p>
+        ) : null}
         {form === null ? null : (
           <SendBackForm
             count={ids.filter((id) => form.ids.includes(id)).length}
@@ -147,16 +177,15 @@ export function PlanApproval({
           />
         )}
         <ul aria-labelledby={headingId}>
-          {awaiting.map((task) => {
+          {rows.map(({ task, overlaps: others, approvable }) => {
             const { id } = task;
-            const ready = pending.includes(id) ? null : drawn(task);
             return (
               <PlanTaskRow
                 key={id}
                 threadRef={threadRef}
                 task={task}
                 titles={titles}
-                overlaps={overlaps.get(id) ?? []}
+                overlaps={others}
                 opened={opened.includes(id)}
                 onToggle={() =>
                   setOpened((current) =>
@@ -166,6 +195,7 @@ export function PlanApproval({
                   )
                 }
                 onOpenTask={onOpenTask}
+                returnedRef={returned?.id === id ? returned.ref : undefined}
                 choice={
                   form && {
                     chosen: form.ids.includes(id),
@@ -177,11 +207,7 @@ export function PlanApproval({
                       }),
                   }
                 }
-                approve={
-                  canChange && form === null
-                    ? { onClick: ready === null ? undefined : () => approve([ready]) }
-                    : null
-                }
+                approve={canDecide ? { ...approvable, onApprove: approve } : null}
                 refused={refused[id]}
                 menu={renderMenu?.(task, ids)}
               />

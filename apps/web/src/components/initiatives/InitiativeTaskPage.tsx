@@ -28,8 +28,10 @@ import { useOpenBoardIssueLink } from "./boardIssueLinks";
 import { TaskStage, TaskWorker, useTaskWorkerNames } from "./InitiativeTaskInfo";
 import { NO_NEW_TASK, newTaskText, useInitiativeTaskDrafts } from "./initiativeTaskDrafts";
 import { NotLoaded, UpdatesStopped } from "./PanelMessage";
-import { needsSavedText, PlanPageActions, PlanPageInfo } from "./PlanOnPage";
+import { PlanPageActions, PlanPageInfo, usePlanPage } from "./PlanOnPage";
+import { UnsavedLine } from "./PlanTaskInfo";
 import { type InitiativeTaskDecision, showInitiativeTaskFailure } from "./useInitiativeTaskChanges";
+import { usePlanActions } from "./usePlanActions";
 
 function TaskForm({
   name,
@@ -240,7 +242,19 @@ export function InitiativeTaskPage({
     serverEnvironment.initiativeTaskDetailsLive({ environmentId, input: { initiativeId, id } }),
   );
   const update = useAtomCommand(serverEnvironment.updateInitiativeTask, { reportFailure: false });
-  const clicks = useLandedClicks([`description:${details.error ?? ""}`]);
+  const planPage = usePlanPage(threadRef, row);
+  const { approvable } = usePlanActions(threadRef);
+  const clicks = useLandedClicks([`description:${details.error ?? ""}`, `plan:${planPage.layout}`]);
+  // The server's, so that the user's own typing doesn't count. Nobody has read a version yet that
+  // appeared a moment ago.
+  const versionClicks = useLandedClicks([
+    JSON.stringify([
+      task.title,
+      task.plan?.fingerprint,
+      details.data?.description,
+      details.data?.fingerprint,
+    ]),
+  ]);
   const workerName = useTaskWorkerNames(environmentId, [row]);
   const openInPanel = useOpenIssueLink(threadRef);
   const openOnPage = useOpenBoardIssueLink(threadRef);
@@ -299,13 +313,13 @@ export function InitiativeTaskPage({
 
   const hasUnsavedText = title.dirty || description?.dirty === true;
   // The title comes from the list and the description from the details, and either can be newer.
-  const fingerprint = task.plan?.fingerprint ?? null;
-  const showsOneVersion =
-    !saving &&
+  const showsServerText =
     title.text === task.title &&
     description !== null &&
-    description.text === details.data?.description &&
-    details.data.fingerprint === fingerprint;
+    description.text === details.data?.description;
+  const { version, unsaved } = approvable(task, {
+    fingerprint: (showsServerText ? details.data?.fingerprint : null) ?? null,
+  });
   const titleChanged = title.changed && !saving;
   const descriptionChanged = description?.changed === true && !saving;
   return (
@@ -361,18 +375,21 @@ export function InitiativeTaskPage({
               name={workerName(row)}
               hasPanel={hasPanel}
             />
-            <PlanPageInfo threadRef={threadRef} row={row} />
+            <PlanPageInfo threadRef={threadRef} row={row} page={planPage} />
           </div>
         }
         actions={
           !finished ? (
             <>
-              <PlanPageActions
-                threadRef={threadRef}
-                row={row}
-                drawnFingerprint={showsOneVersion ? fingerprint : null}
-                disabled={isChanging}
-              />
+              <LandedClickGuard guarded={versionClicks.moved} className="contents">
+                <PlanPageActions
+                  threadRef={threadRef}
+                  row={row}
+                  page={planPage}
+                  version={version}
+                  disabled={isChanging}
+                />
+              </LandedClickGuard>
               <Button
                 size="sm"
                 variant="outline"
@@ -413,10 +430,14 @@ export function InitiativeTaskPage({
         // Below the buttons, so it never moves them under the pointer.
         notice={
           <>
-            {canChange && hasUnsavedText && needsSavedText(row) ? (
+            {!canChange || !planPage.needsSavedText ? null : hasUnsavedText ? (
               <p className="text-xs text-muted-foreground">
                 <T>Save your changes first, then you can approve the task.</T>
               </p>
+            ) : unsaved === "new-task" ? (
+              <div className="text-xs">
+                <UnsavedLine place={unsaved} />
+              </div>
             ) : null}
             {titleChanged || descriptionChanged ? (
               <div className="flex flex-wrap items-center gap-2">

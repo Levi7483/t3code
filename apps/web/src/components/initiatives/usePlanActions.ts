@@ -5,7 +5,7 @@ import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { InitiativePlanApproveInput } from "@t3tools/contracts/initiativePlan";
-import type { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
+import type { InitiativeTask, InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import { getMessages } from "gt-react";
 import { create } from "zustand";
 
@@ -13,6 +13,7 @@ import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { initiativeQueueAtom, initiativeTasksAtom } from "~/state/initiativeTasks";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
+import { type UnsavedPlace, useUnsavedTasks } from "./initiativeTaskDrafts";
 import { showInitiativeFailure } from "./showInitiativeFailure";
 import {
   INITIATIVE_TASK_FAILURE_TITLES,
@@ -28,8 +29,16 @@ interface SendBackForm {
 interface WantedLimit {
   readonly value: number;
   readonly sending: boolean;
-  /** The server's limit when it accepted this one. Until that changes, the list is the older. */
-  readonly over: number | null;
+}
+
+/** A task as it is drawn, which is what approving it approves. */
+export type PlanVersion = InitiativePlanApproveInput["tasks"][number];
+
+export interface PlanApprovable {
+  /** What approving the task now sends, null while it can't be approved. */
+  readonly version: PlanVersion | null;
+  /** Where the user has text for it that is not saved. */
+  readonly unsaved: UnsavedPlace | null;
 }
 
 interface PlanState {
@@ -111,24 +120,42 @@ async function saveLimit(
   initiativeId: ThreadId,
   save: (limit: number) => Promise<AtomCommandResult<unknown, unknown>>,
 ) {
+  const queueAtom = initiativeQueueAtom(key);
   let sent: number;
+  let replaced: number | null = null;
   let result: AtomCommandResult<unknown, unknown>;
+  // The reply can come before the list that has the new limit. Watched from before the request, and
+  // outside the components: a list that showed another number is the newer one from then on.
+  let isListNewer = false;
+  let accepted: WantedLimit | null = null;
+  const stopWatching = appAtomRegistry.subscribe(queueAtom, (queue) => {
+    if (queue === null || queue.limit === replaced) return;
+    isListNewer = true;
+    if (accepted === null) return;
+    stopWatching();
+    if (planState(key).limit === accepted) setPlanState(key, { limit: null });
+  });
   do {
     sent = planState(key).limit!.value;
+    replaced = appAtomRegistry.get(queueAtom)?.limit ?? null;
+    isListNewer = replaced === sent;
     result = await save(sent);
   } while (planState(key).limit!.value !== sent);
-  if (result._tag === "Failure") {
-    setPlanState(key, { limit: null });
-    void showInitiativeTaskFailure("limit", "set-worker-limit", initiativeId, result);
+  if (result._tag !== "Failure" && !isListNewer) {
+    accepted = { value: sent, sending: false };
+    setPlanState(key, { limit: accepted });
     return;
   }
-  const over = appAtomRegistry.get(initiativeQueueAtom(key))?.limit ?? null;
-  setPlanState(key, { limit: { value: sent, sending: false, over } });
+  stopWatching();
+  setPlanState(key, { limit: null });
+  if (result._tag === "Failure") {
+    void showInitiativeTaskFailure("limit", "set-worker-limit", initiativeId, result);
+  }
 }
 
 /**
  * What the user decides about an initiative's plan, shared by every place that shows it. Approve
- * with the fingerprint a task was drawn with, never with one read at the click.
+ * only the version that `approvable` gave when the task was drawn, never one read at the click.
  */
 export function usePlanActions(threadRef: ScopedThreadRef) {
   const { environmentId, threadId: initiativeId } = threadRef;
@@ -136,6 +163,7 @@ export function usePlanActions(threadRef: ScopedThreadRef) {
   const { pending, refused, form } = usePlanStates(
     ({ byThread }) => byThread[key] ?? NOTHING_ASKED,
   );
+  const unsaved = useUnsavedTasks(threadRef);
   const options = { reportFailure: false };
   const approveTasks = useAtomCommand(serverEnvironment.approveInitiativePlan, options);
   const withdrawTask = useAtomCommand(serverEnvironment.withdrawInitiativePlan, options);
@@ -145,6 +173,22 @@ export function usePlanActions(threadRef: ScopedThreadRef) {
     pending,
     refused,
     form,
+    /** `shown` is for a place that also shows the description: the version all of it belongs to. */
+    approvable: (
+      { id, plan }: InitiativeTask,
+      shown?: { readonly fingerprint: string | null },
+    ): PlanApprovable => {
+      const fingerprint = plan?.fingerprint ?? null;
+      const place = unsaved[id] ?? null;
+      const isReady =
+        place === null &&
+        !pending.includes(id) &&
+        (shown === undefined || shown.fingerprint === fingerprint);
+      return {
+        version: isReady && fingerprint !== null ? { id, fingerprint } : null,
+        unsaved: place,
+      };
+    },
     approve: async (tasks: InitiativePlanApproveInput["tasks"]) => {
       const busy = planState(key).pending;
       const free = tasks.filter(({ id }) => !busy.includes(id));
@@ -204,10 +248,10 @@ export function useWorkerLimit(threadRef: ScopedThreadRef, saved: number) {
   const wanted = usePlanStates(({ byThread }) => byThread[key]?.limit ?? null);
   const save = useAtomCommand(serverEnvironment.setInitiativeWorkerLimit, { reportFailure: false });
   return {
-    limit: wanted !== null && (wanted.sending || wanted.over === saved) ? wanted.value : saved,
+    limit: wanted?.value ?? saved,
     setLimit: (value: number) => {
       const isSaving = planState(key).limit?.sending === true;
-      setPlanState(key, { limit: { value, sending: true, over: null } });
+      setPlanState(key, { limit: { value, sending: true } });
       if (isSaving) return;
       void saveLimit(key, initiativeId, (limit) =>
         save({ environmentId, input: { initiativeId, limit } }),

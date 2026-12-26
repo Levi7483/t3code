@@ -14005,6 +14005,7 @@
   "b29b045a86a897b0": ["Odeślij (", ["count"], ")"],
   "792177a6e2296cb4": "Odeślij",
   "423eb2ed73839df5": "Zatwierdź wszystkie",
+  "7496bc6edc5be636": "Nie możesz zatwierdzić wszystkich, dopóki któreś zadanie ma niezapisane zmiany.",
   "f66dc3e891fa1d39": "Notatka dla koordynatora (opcjonalnie)",
   "86e76342d29fef7e": [["count", "plural", { "few": [["count"], " zadania czekają na twoje zatwierdzenie"], "many": [["count"], " zadań czeka na twoje zatwierdzenie"], "one": [["count"], " zadanie czeka na twoje zatwierdzenie"], "other": [["count"], " zadania czeka na twoje zatwierdzenie"] }]],
   "d4f6784c8ba88767": "Ukryj zadania do zatwierdzenia",
@@ -14048,6 +14049,8 @@
     ["count", "plural", { "=0": ["Czeka na: ", ["tasks"]], "few": ["Czeka na: ", ["tasks"], " i jeszcze ", ["count"]], "many": ["Czeka na: ", ["tasks"], " i jeszcze ", ["count"]], "one": ["Czeka na: ", ["tasks"], " i jeszcze ", ["count"]], "other": ["Czeka na: ", ["tasks"], " i jeszcze ", ["count"]] }]
   ],
   "422fadde184ad023": ["Czeka na zadanie ", ["task"], ", które zostało anulowane"],
+  "2722364709a3c8f0": "Ma niezapisane zmiany na swojej stronie na karcie Zadania.",
+  "4a951f85c577eb08": "Ma niezapisane zmiany w formularzu Nowe zadanie.",
   "d2dee9ccdb070a35": "Zmieniono po twoim zatwierdzeniu",
   "bba1e3a22505b87f": "Uruchamianie…",
   "cadaa5927f2c8202": ["Odeślij: ", ["title"]],

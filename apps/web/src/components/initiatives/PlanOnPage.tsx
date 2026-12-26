@@ -11,8 +11,9 @@ import { T } from "gt-react";
 
 import { initiativeTasksAtom } from "~/state/initiativeTasks";
 import { Button } from "../ui/button";
-import { PlanFacts, PlanWait } from "./PlanTaskInfo";
-import { usePlanActions } from "./usePlanActions";
+import { ApproveButton } from "./ApproveButton";
+import { factsLayout, PlanFacts, PlanOverlap, PlanWait } from "./PlanTaskInfo";
+import { type PlanVersion, usePlanActions } from "./usePlanActions";
 
 function placeOf(row: InitiativeTaskRow) {
   const { awaiting, problems, queued } = initiativePlanGroups([row.task]);
@@ -22,19 +23,41 @@ function placeOf(row: InitiativeTaskRow) {
   return canApproveUnproposed(row) ? "unproposed" : null;
 }
 
-/** Where an open task stands in the plan, and what it runs with. Nothing outside the plan. */
-export function PlanPageInfo({
-  threadRef,
-  row,
-}: {
-  readonly threadRef: ScopedThreadRef;
-  readonly row: InitiativeTaskRow;
-}) {
+/** Where the open task stands in the plan, and what its page shows of that. */
+export function usePlanPage(threadRef: ScopedThreadRef, row: InitiativeTaskRow) {
   const { refused } = usePlanActions(threadRef);
   const tasks = useAtomValue(initiativeTasksAtom(threadKey(threadRef))) ?? [];
   const place = placeOf(row);
-  const { id, plan } = row.task;
-  if (place === null || plan === undefined) return null;
+  const titles = new Map(tasks.map(({ id, title }) => [id, title]));
+  const overlaps = row.finished ? [] : (overlappingTasks(tasks).get(row.task.id) ?? []);
+  const refusal = refused[row.task.id];
+  return {
+    place,
+    /** Whether it has a button that needs its text to be saved first. */
+    needsSavedText: place !== null && place !== "queued",
+    tasks,
+    titles,
+    overlaps,
+    refusal,
+    /** Changes with what is above the page's fields and buttons. */
+    layout: JSON.stringify([place, factsLayout(row.task, titles, overlaps), refusal]),
+  };
+}
+
+type PlanPage = ReturnType<typeof usePlanPage>;
+
+/** Where an open task stands, and what it runs with. Outside the plan, only what it overlaps with. */
+export function PlanPageInfo({
+  threadRef,
+  row: { task },
+  page: { place, tasks, titles, overlaps, refusal },
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly row: InitiativeTaskRow;
+  readonly page: PlanPage;
+}) {
+  const { plan } = task;
+  if (plan === undefined || (place === null && overlaps.length === 0)) return null;
   return (
     <div className="flex flex-col gap-0.5 text-xs text-secondary-label">
       {place === "awaiting" && plan.approval !== "changed" ? (
@@ -45,19 +68,23 @@ export function PlanPageInfo({
         <p className="text-warning-foreground wrap-anywhere">{plan.problem}</p>
       ) : place === "queued" ? (
         <p className="wrap-anywhere">
-          <PlanWait task={row.task} tasks={tasks} />
+          <PlanWait task={task} tasks={tasks} />
         </p>
       ) : null}
-      <PlanFacts
-        environmentId={threadRef.environmentId}
-        plan={plan}
-        titles={new Map(tasks.map((task) => [task.id, task.title]))}
-        overlaps={overlappingTasks(tasks).get(id) ?? []}
-        allFiles
-      />
-      {refused[id] === undefined ? null : (
+      {place === null ? (
+        <PlanOverlap titles={titles} overlaps={overlaps} all />
+      ) : (
+        <PlanFacts
+          environmentId={threadRef.environmentId}
+          plan={plan}
+          titles={titles}
+          overlaps={overlaps}
+          all
+        />
+      )}
+      {place === null || refusal === undefined ? null : (
         <p role="alert" className="text-destructive wrap-anywhere">
-          {refused[id]}
+          {refusal}
         </p>
       )}
     </div>
@@ -68,47 +95,42 @@ export function PlanPageInfo({
 export function PlanPageActions({
   threadRef,
   row,
-  drawnFingerprint,
+  page: { place },
+  version,
   disabled,
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly row: InitiativeTaskRow;
-  /** Of the task as the page shows it, null while the page shows no single version of it. */
-  readonly drawnFingerprint: string | null;
+  readonly page: PlanPage;
+  /** Of the task as the page shows it, null while it can't be approved. */
+  readonly version: PlanVersion | null;
   readonly disabled: boolean;
 }) {
   const { pending, approve, withdraw } = usePlanActions(threadRef);
-  const place = placeOf(row);
   const { id, plan } = row.task;
-  const isPending = disabled || pending.includes(id);
   // Keyed, so that focus on one of them never passes to the other.
   return (
     <>
       {place === null || place === "queued" ? null : (
-        <Button
+        <ApproveButton
           key="approve"
           size="sm"
-          variant="outline"
-          disabled={isPending || drawnFingerprint === null}
-          onClick={() => {
-            if (drawnFingerprint !== null) {
-              void approve([{ id, fingerprint: drawnFingerprint }]);
-            }
-          }}
+          versions={disabled || version === null ? null : [version]}
+          onApprove={(versions) => void approve(versions)}
         >
           {place === "problem" ? (
             <T>Try again</T>
           ) : (
             <T context="verb, lets a task of an initiative start">Approve</T>
           )}
-        </Button>
+        </ApproveButton>
       )}
       {(place === "queued" || place === "problem") && plan?.starting !== true ? (
         <Button
           key="withdraw"
           size="sm"
           variant="outline"
-          disabled={isPending}
+          disabled={disabled || pending.includes(id)}
           onClick={() => void withdraw(id)}
         >
           <T context="verb, takes a task out of the queue">Withdraw</T>
@@ -117,9 +139,3 @@ export function PlanPageActions({
     </>
   );
 }
-
-/** Whether the open task has a button that needs its text to be saved first. */
-export const needsSavedText = (row: InitiativeTaskRow) => {
-  const place = placeOf(row);
-  return place !== null && place !== "queued";
-};
