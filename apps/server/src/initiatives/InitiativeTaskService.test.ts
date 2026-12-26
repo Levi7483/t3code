@@ -729,6 +729,11 @@ it.effect("a worker is unfinished when the last turn that really ran was cut sho
         ],
       ]),
       [
+        "completed, then a turn cancelled after starting",
+        true,
+        (worker) => [addRun(worker, 1, "completed"), addRun(worker, 2, "cancelled")],
+      ],
+      [
         "completed although a stop came mid-turn",
         false,
         (worker) => [addRun(worker, 1, "completed"), stop(worker, 1)],
@@ -854,6 +859,10 @@ it.effect("a worker's ended turn reaches the list by itself, and its steps do no
     expect(yield* shown).toEqual([false, 6]);
     yield* saveRun({ ...third, status: "rolled_back" });
     expect(yield* shown).toEqual([true, 7]);
+    const fourth = yield* addRun(worker, 4, "running");
+    expect(yield* shown).toEqual([false, 8]);
+    yield* saveRun({ ...fourth, status: "cancelled", completedAt: third.completedAt });
+    expect(yield* shown).toEqual([true, 9]);
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
