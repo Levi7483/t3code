@@ -174,6 +174,7 @@ it.effect("a link that fails partway saves neither the link nor a task", () =>
         expect(yield* kit.saved).toEqual(before);
       }
       linear.intercept = () => undefined;
+      yield* minutes(10);
 
       yield* sql`
         CREATE TRIGGER refuse_second BEFORE INSERT ON initiative_tasks WHEN NEW.title = 'Issue 2'
@@ -852,7 +853,8 @@ it.effect(
           { startImmediately: true },
         );
         next = yield* read(first);
-        yield* minutes(12);
+        // Billing is read a minute from now, and due again a minute after these ten.
+        yield* minutes(10);
         yield* Fiber.join(next);
         yield* Fiber.join(resumed);
         expect([reads(WEBSITE), reads(BILLING)]).toEqual([3, 2]);
@@ -865,7 +867,7 @@ it.effect(
           { startImmediately: true },
         );
         next = yield* read((yield* website.status).project!.lastReadAt);
-        yield* minutes(12);
+        yield* minutes(10);
         expect((yield* Fiber.join(failed)).project!.failure).toEqual({
           kind: "unavailable",
           retryAt: null,
@@ -1027,6 +1029,8 @@ it.effect("a failed refresh changes nothing but what the tab says about it", () 
         expect([kind, after.tasks, after.issues]).toEqual([kind, tasks, issues]);
         expect((yield* website.status).project).toEqual({
           ...before,
+          // Unlinking keeps what linking again couldn't bring back.
+          ...(kind === "not-found" ? { removes: 0, keeps: 2 } : { removes: 2, keeps: 0 }),
           failure: { kind, retryAt: null },
         });
         linear.intercept = () => undefined;
