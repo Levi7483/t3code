@@ -3109,6 +3109,8 @@
   "0720c6a62e83b5b4": ["Lokala agenter och deras verktyg använder cirka ", ["usage"], ". macOS kan räkna in detta i minnesanvändningen för T3 Code."],
   "dbe8dc57a6ad1d8c": "Anslutningen bröts innan T3 Code visste om initiativet hade skapats. Välj Skapa initiativ igen när du har återanslutit. Om det skapades öppnas det.",
   "e5dbc05fee37edbc": "Anslutningen bröts innan T3 Code visste om dina ändringar hade sparats. Kontrollera dem och spara igen när du har återanslutit.",
+  "b5fd40b87cb406e0": "Anslutningen bröts innan T3 Code visste om uppgiften hade sparats. Spara igen när du har återanslutit. Den läggs inte till två gånger.",
+  "b02499d92c282ba2": "Anslutningen bröts innan T3 Code kände till resultatet. Kontrollera uppgiftslistan när du har återanslutit.",
   "b29efdf49b134f68": "Anslutningen bröts innan T3 Code kände till resultatet. Kontrollera initiativets status när du har återanslutit.",
   "cd73b9f794f67323": "Något gick fel och T3 Code vet inte hur långt åtgärden kom. Kontrollera initiativets status och försök sedan igen.",
   "0f6d03b1323bca27": "Något gick fel. Försök igen.",

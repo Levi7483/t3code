@@ -44,7 +44,7 @@ export type InitiativeTaskPullRequest = typeof InitiativeTaskPullRequest.Type;
 export const InitiativeTaskWorker = Schema.Struct({
   threadId: ThreadId,
   gone: ForwardCompatibleNullable(Schema.Literals(["archived", "deleted"])),
-  /** The user marked the thread resolved. */
+  /** The user settled the thread. */
   resolved: Schema.Boolean,
   /** Its last turn was cut short, or it has not run one. */
   unfinished: Schema.Boolean,
