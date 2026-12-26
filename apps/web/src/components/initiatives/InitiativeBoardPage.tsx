@@ -34,8 +34,9 @@ import {
   WorkspaceBreadcrumbSeparator,
 } from "../WorkspaceBreadcrumb";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
-import { InitiativeBoard } from "./InitiativeBoard";
+import { InitiativeBoard, NewTaskButton } from "./InitiativeBoard";
 import { openInitiativeChat } from "./openInitiative";
+import { type BoardSearch, useBoardTasks } from "./useBoardTasks";
 import { useDisconnected } from "./useDisconnected";
 
 type BoardInitiative =
@@ -69,12 +70,19 @@ function useBoardInitiative(threadRef: ScopedThreadRef): BoardInitiative {
   return initiative === null ? { kind: "missing" } : { kind: "ready", initiative, query };
 }
 
-export function InitiativeBoardPage({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
+export function InitiativeBoardPage({
+  threadRef,
+  search,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly search: BoardSearch;
+}) {
   const found = useBoardInitiative(threadRef);
   if (found.kind === "ready") {
     return (
       <LoadedInitiative
         threadRef={threadRef}
+        search={search}
         initiative={found.initiative}
         initiativeQuery={found.query}
       />
@@ -117,10 +125,12 @@ export function InitiativeBoardPage({ threadRef }: { readonly threadRef: ScopedT
 
 function LoadedInitiative({
   threadRef,
+  search,
   initiative,
   initiativeQuery,
 }: {
   readonly threadRef: ScopedThreadRef;
+  readonly search: BoardSearch;
   readonly initiative: Initiative;
   readonly initiativeQuery: EnvironmentQueryView<unknown>;
 }) {
@@ -135,13 +145,14 @@ function LoadedInitiative({
   const disconnected = useDisconnected(environmentId);
   const [picked, setPicked] = useState<InitiativeBoardColumn | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const canOperate = useAtomValue(
+    serverEnvironment.updateInitiativeTask.permissionAtom(environmentId),
+  );
+  const canChange = canOperate && initiative.status !== "archived";
+  const tasks = useBoardTasks(threadRef, search, canChange, contentRef);
   const showNeedsYou = () => {
     flushSync(() => setPicked("needs-you"));
-    const column = contentRef.current?.querySelector<HTMLElement>(
-      '[data-board-column="needs-you"]',
-    );
-    column?.scrollIntoView({ block: "nearest", inline: "nearest" });
-    column?.focus({ preventScroll: true });
+    tasks.showNeedsYou();
   };
   return (
     <BoardPageFrame
@@ -149,6 +160,9 @@ function LoadedInitiative({
       actions={
         <>
           <NeedsYouButton threadRef={threadRef} onClick={showNeedsYou} />
+          {rows !== null && canChange ? (
+            <NewTaskButton isInHeader onClick={() => tasks.show({ new: true })} />
+          ) : null}
           {/* The chat of an archived initiative is archived too. */}
           {initiative.status === "archived" ? null : (
             <Button
@@ -162,7 +176,7 @@ function LoadedInitiative({
         </>
       }
     >
-      <div ref={contentRef} className="flex min-h-0 flex-1 flex-col">
+      <div ref={contentRef} tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none">
         {rows !== null ? (
           <InitiativeBoard
             threadRef={threadRef}
@@ -172,6 +186,8 @@ function LoadedInitiative({
             query={query}
             picked={picked}
             onPick={setPicked}
+            canChange={canChange}
+            tasks={tasks}
           />
         ) : disconnected !== null ? (
           <BoardDisconnected reason={disconnected.reason} />

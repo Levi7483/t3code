@@ -13,9 +13,36 @@ import { TaskWorker } from "./InitiativeTaskInfo";
 import { InitiativeTaskMenu, type InitiativeTaskMenuMove } from "./InitiativeTaskMenu";
 import type { InitiativeTaskDecision } from "./useInitiativeTaskChanges";
 
+export type OpenTask = (id: InitiativeTaskId) => void;
+
 export interface BoardCardActions {
+  readonly onOpen: OpenTask;
   readonly onDecide: (id: InitiativeTaskId, decision: InitiativeTaskDecision) => void;
   readonly onMove: (id: InitiativeTaskId, to: InitiativeTaskMenuMove) => void;
+}
+
+/** Opens the task beside the board. Focus comes back here when it closes. */
+export function TaskTitleButton({
+  row: { task, finished },
+  onOpen,
+}: {
+  readonly row: InitiativeTaskRow;
+  readonly onOpen: OpenTask;
+}) {
+  return (
+    <button
+      type="button"
+      data-task-title={task.id}
+      className={cn(
+        "min-w-0 flex-1 cursor-pointer rounded-sm py-0.5 text-left text-sm wrap-anywhere hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        finished ? "text-muted-foreground" : "font-medium",
+      )}
+      dir={textDirection(task.title)}
+      onClick={() => onOpen(task.id)}
+    >
+      {task.title}
+    </button>
+  );
 }
 
 /** A task's worker, pull requests and issue. */
@@ -64,6 +91,7 @@ export const BoardCard = memo(function BoardCard({
   canMove,
   canMoveUp,
   canMoveDown,
+  onOpen,
   onDecide,
   onMove,
 }: BoardCardActions & {
@@ -77,19 +105,11 @@ export const BoardCard = memo(function BoardCard({
   readonly canMoveUp: boolean;
   readonly canMoveDown: boolean;
 }) {
-  const { id, title } = row.task;
+  const { id } = row.task;
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-1">
       <div className="flex min-h-6 min-w-0 items-start gap-1.5">
-        <p
-          className={cn(
-            "min-w-0 flex-1 py-0.5 text-sm wrap-anywhere",
-            row.finished ? "text-muted-foreground" : "font-medium",
-          )}
-          dir={textDirection(title)}
-        >
-          {title}
-        </p>
+        <TaskTitleButton row={row} onOpen={onOpen} />
         {!canChange ? null : isChanging ? (
           <Spinner size="sm" />
         ) : (

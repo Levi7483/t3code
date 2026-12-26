@@ -23,7 +23,7 @@ import { RelativeTime } from "../RelativeTime";
 import { Button, InlineButton } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { AnsweredElsewhere } from "./AnsweredElsewhere";
-import { BoardCardDetails } from "./BoardCard";
+import { BoardCardDetails, type OpenTask, TaskTitleButton } from "./BoardCard";
 import { BOARD_CARD_CLASS, BoardColumnFrame } from "./BoardColumn";
 import { STAGE_LABELS, useTaskWorkerNames } from "./InitiativeTaskInfo";
 import { TASKS_PAGE_COUNT } from "./InitiativeTaskList";
@@ -74,6 +74,8 @@ export function NeedsYouColumn({
   selected,
   takesDrops,
   layoutAbove,
+  returnedTo,
+  onOpen,
   onDecide,
 }: {
   readonly threadRef: ScopedThreadRef;
@@ -87,6 +89,9 @@ export function NeedsYouColumn({
   readonly takesDrops: boolean;
   /** Changes with what is above the columns, which moves them. */
   readonly layoutAbove: string;
+  /** The task that was just open, which shows even past the limit. */
+  readonly returnedTo: InitiativeTaskId | null;
+  readonly onOpen: OpenTask;
   readonly onDecide: (id: InitiativeTaskId, decision: InitiativeTaskDecision) => void;
 }) {
   const gt = useGT();
@@ -101,7 +106,10 @@ export function NeedsYouColumn({
   const entries = ordered.filter(isNotHeld(held));
   const shownWith = (openId: ThreadId | null) =>
     entries.filter(
-      ({ canAnswer, threadId }, index) => index < limit || (canAnswer && openId === threadId),
+      ({ canAnswer, threadId, row }, index) =>
+        index < limit ||
+        (canAnswer && openId === threadId) ||
+        (row !== null && row.task.id === returnedTo),
     );
   const request = useOpenRequest({
     threadRef,
@@ -154,6 +162,7 @@ export function NeedsYouColumn({
               isChanging={row !== null && changing.includes(row.task.id)}
               request={canAnswer && request.openId === threadId ? request : null}
               onToggle={toggle}
+              onOpen={onOpen}
               onOpenThread={openThread}
               onDecide={onDecide}
             />
@@ -179,6 +188,7 @@ const NeedsYouCard = memo(function NeedsYouCard({
   isChanging,
   request,
   onToggle,
+  onOpen,
   onOpenThread,
   onDecide,
 }: {
@@ -194,6 +204,7 @@ const NeedsYouCard = memo(function NeedsYouCard({
     "requests" | "isNew" | "advanced"
   > | null;
   readonly onToggle: ReturnType<typeof useOpenRequest>["toggle"];
+  readonly onOpen: OpenTask;
   readonly onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
   readonly onDecide: (id: InitiativeTaskId, decision: InitiativeTaskDecision) => void;
 }) {
@@ -203,21 +214,25 @@ const NeedsYouCard = memo(function NeedsYouCard({
   return (
     <li data-board-card data-worker-row className={cn(BOARD_CARD_CLASS, "flex flex-col gap-1")}>
       <div className="flex min-h-6 min-w-0 items-start gap-1.5">
-        <p
-          className="min-w-0 flex-1 py-0.5 text-sm font-medium wrap-anywhere"
-          dir={textDirection(title)}
-        >
-          {key.startsWith("worker:") ? (
-            <InlineButton
-              aria-label={gt`Open thread ${{ title }}`}
-              onClick={() => onOpenThread(threadId)}
-            >
-              {title}
-            </InlineButton>
-          ) : (
-            title
-          )}
-        </p>
+        {row !== null ? (
+          <TaskTitleButton row={row} onOpen={onOpen} />
+        ) : (
+          <p
+            className="min-w-0 flex-1 py-0.5 text-sm font-medium wrap-anywhere"
+            dir={textDirection(title)}
+          >
+            {key.startsWith("worker:") ? (
+              <InlineButton
+                aria-label={gt`Open thread ${{ title }}`}
+                onClick={() => onOpenThread(threadId)}
+              >
+                {title}
+              </InlineButton>
+            ) : (
+              title
+            )}
+          </p>
+        )}
         {row === null || !canChange ? null : isChanging ? (
           <Spinner size="sm" />
         ) : (

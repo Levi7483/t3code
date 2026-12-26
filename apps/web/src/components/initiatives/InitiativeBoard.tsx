@@ -22,27 +22,30 @@ import type { Initiative } from "@t3tools/contracts/initiative";
 import type { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import { useNavigate } from "@tanstack/react-router";
 import { part, plural, T, useGT, useMessages } from "gt-react";
-import { GripVerticalIcon } from "lucide-react";
+import { GripVerticalIcon, PlusIcon } from "lucide-react";
 import { useState } from "react";
 import { createPortal } from "react-dom";
 
 import { useStableCallback } from "~/hooks/useStableCallback";
+import { cn } from "~/lib/utils";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { initiativeNeedsYouAtom } from "~/state/initiativeBoard";
 import { type EnvironmentQueryView, useEnvironmentQuery } from "~/state/query";
-import { serverEnvironment } from "~/state/server";
 import { threadFamilies } from "~/state/threads";
 import { textDirection } from "~/textDirection";
-import { InlineButton } from "../ui/button";
+import { Button, InlineButton } from "../ui/button";
 import { usePortalContainer } from "../ui/portal-container";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import type { BoardCardActions } from "./BoardCard";
 import { TaskColumn } from "./BoardColumn";
 import { columnDropId, columnOfDropId, createBoardDrag } from "./boardDrag";
+import { BoardTask } from "./BoardTask";
+import { useSavedNewTask } from "./initiativeTaskDrafts";
 import { STAGE_LABELS } from "./InitiativeTaskInfo";
 import { NeedsYouColumn } from "./NeedsYouColumn";
 import { openInitiativeChat } from "./openInitiative";
 import { PanelMessage, RetryLine } from "./PanelMessage";
+import type { BoardTasks } from "./useBoardTasks";
 import { useDisconnected } from "./useDisconnected";
 import { useInitiativeTaskChanges } from "./useInitiativeTaskChanges";
 
@@ -67,6 +70,8 @@ export function InitiativeBoard({
   query,
   picked,
   onPick,
+  canChange,
+  tasks,
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly initiative: Initiative;
@@ -77,15 +82,12 @@ export function InitiativeBoard({
   /** The one column a narrow board shows, null until the user picks. */
   readonly picked: InitiativeBoardColumn | null;
   readonly onPick: (column: InitiativeBoardColumn) => void;
+  readonly canChange: boolean;
+  readonly tasks: BoardTasks;
 }) {
   const gt = useGT();
   const m = useMessages();
   const { environmentId, threadId } = threadRef;
-  const archived = initiative.status === "archived";
-  const canOperate = useAtomValue(
-    serverEnvironment.updateInitiativeTask.permissionAtom(environmentId),
-  );
-  const canChange = canOperate && !archived;
   const familyAtom = threadFamilies.familyAtom(environmentId, threadId);
   const familyRead = threadFamilyRead(useAtomValue(familyAtom));
   const familyError = useEnvironmentQuery(familyAtom).error;
@@ -138,6 +140,9 @@ export function InitiativeBoard({
     }),
   );
   const decide = useStableCallback(changes.decide);
+  const openTask = useStableCallback((id: InitiativeTaskId) => tasks.show({ task: id }));
+  const isOpen = tasks.open !== null;
+  useSavedNewTask(threadRef, (id) => byId.has(id), tasks.created);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
@@ -155,7 +160,7 @@ export function InitiativeBoard({
   const shownColumns = INITIATIVE_BOARD_COLUMNS.filter(
     (column) => !isEmpty || (column === "needs-you" && needsYouCount > 0),
   );
-  const layoutAbove = JSON.stringify([
+  const aboveTask = JSON.stringify([
     initiative.status,
     initiativeQuery.error,
     query.error,
@@ -164,6 +169,8 @@ export function InitiativeBoard({
     unknown.length,
     familyRead !== "pending" && (needsYou?.workersWithoutTask ?? 0) > 0,
   ]);
+  // The open task takes some or all of the columns' width.
+  const layoutAbove = `${isOpen}:${aboveTask}`;
   const takesDrops = drag?.byPointer === true;
   const countOf = (column: InitiativeBoardColumn) =>
     column === "needs-you" ? needsYouCount : columns[column].length;
@@ -184,7 +191,7 @@ export function InitiativeBoard({
         workersWithoutTask={needsYou?.workersWithoutTask ?? 0}
       />
       {isEmpty ? null : (
-        <div className="@min-[40rem]:hidden">
+        <div className={isOpen ? "hidden" : "@min-[40rem]:hidden"}>
           <Select<InitiativeBoardColumn>
             value={selected}
             onValueChange={(column) => {
@@ -206,119 +213,163 @@ export function InitiativeBoard({
           </Select>
         </div>
       )}
-      <DndContext
-        sensors={sensors}
-        accessibility={{
-          screenReaderInstructions: {
-            draggable: gt`To pick up a task, press Space or Enter. Use the arrow keys to move it, Space or Enter to drop it, and Escape to cancel.`,
-          },
-          announcements: {
-            onDragStart: ({ active }) => gt`Picked up ${{ item: nameOf(active.id) }}.`,
-            onDragOver: ({ active, over }) =>
-              over === null
-                ? undefined
-                : over.id === active.id
-                  ? gt`${{ item: nameOf(active.id) }} is back in its place.`
-                  : gt`${{ item: nameOf(active.id) }} is over ${{ target: nameOf(over.id) }}.`,
-            onDragMove: () => undefined,
-            onDragEnd: ({ active, over }) =>
-              over === null || over.id === active.id || columnOfDropId(over.id) !== undefined
-                ? gt`Put ${{ item: nameOf(active.id) }} back.`
-                : gt`Dropped ${{ item: nameOf(active.id) }} at ${{ target: nameOf(over.id) }}.`,
-            onDragCancel: ({ active }) => gt`Put ${{ item: nameOf(active.id) }} back.`,
-          },
-        }}
-        collisionDetection={findTarget}
-        onDragStart={({ active, activatorEvent }) => {
-          setDoneHint(false);
-          start();
-          setDrag({
-            id: active.id as InitiativeTaskId,
-            held: columns.todo.map(idOf),
-            byPointer: activatorEvent.type !== "keydown",
-          });
-        }}
-        onDragOver={({ over }) => setDoneHint(over?.id === columnDropId("done"))}
-        onDragCancel={() => {
-          setDrag(null);
-          setDoneHint(false);
-        }}
-        onDragEnd={({ active, over }) => {
-          setDrag(null);
-          if (over === null || columnOfDropId(over.id) !== undefined) return;
-          move(
-            active.id as InitiativeTaskId,
-            () => over.id as InitiativeTaskId,
-            columns.todo.map(idOf),
-          );
-        }}
-      >
-        <div className="flex min-h-0 flex-1 gap-3 overflow-x-auto">
-          {shownColumns.map((column) =>
-            column === "needs-you" ? (
-              <NeedsYouColumn
-                key={`${column}:${canChange}`}
-                threadRef={threadRef}
-                familyRead={familyRead}
-                held={drag?.held}
-                canChange={canChange}
-                changing={changes.changing}
-                selected={isEmpty || selected === column}
-                takesDrops={takesDrops}
-                layoutAbove={layoutAbove}
-                onDecide={decide}
-              />
-            ) : (
-              <TaskColumn
-                key={column}
-                threadRef={threadRef}
-                column={column}
-                rows={columns[column]}
-                canceled={column === "done" ? canceled : NO_ROWS}
-                canChange={canChange}
-                changing={changes.changing}
-                selected={selected === column}
-                takesDrops={takesDrops}
-                isDragging={drag !== null}
-                hint={
-                  column === "done" && doneHint ? (
-                    <p
-                      role="status"
-                      className="absolute inset-x-2 top-9 z-10 rounded-md border bg-popover p-2 text-xs shadow-md"
-                    >
-                      <T>Use Mark done in the card's menu.</T>
-                    </p>
-                  ) : null
-                }
-                layoutAbove={layoutAbove}
-                ownMoves={ownMoves}
-                onDecide={decide}
-                onMove={moveInMenu}
-              />
-            ),
-          )}
-          {isEmpty ? (
-            <PanelMessage>
-              <T>No tasks yet</T>
-            </PanelMessage>
-          ) : null}
-        </div>
-        {/* Columns cut off what scrolls out of them, so the dragged card is drawn outside. */}
-        {createPortal(
-          <DragOverlay dropAnimation={null} zIndex={100}>
-            {draggedTitle === null ? null : (
-              <div className="flex items-start gap-1 rounded-md border bg-popover px-2 py-1.5 text-sm font-medium shadow-md">
-                <GripVerticalIcon aria-hidden className="mt-1 size-3.5 shrink-0 text-icon-muted" />
-                <span className="min-w-0 wrap-anywhere" dir={textDirection(draggedTitle)}>
-                  {draggedTitle}
-                </span>
-              </div>
+      <div className="flex min-h-0 flex-1 gap-3">
+        <DndContext
+          sensors={sensors}
+          accessibility={{
+            screenReaderInstructions: {
+              draggable: gt`To pick up a task, press Space or Enter. Use the arrow keys to move it, Space or Enter to drop it, and Escape to cancel.`,
+            },
+            announcements: {
+              onDragStart: ({ active }) => gt`Picked up ${{ item: nameOf(active.id) }}.`,
+              onDragOver: ({ active, over }) =>
+                over === null
+                  ? undefined
+                  : over.id === active.id
+                    ? gt`${{ item: nameOf(active.id) }} is back in its place.`
+                    : gt`${{ item: nameOf(active.id) }} is over ${{ target: nameOf(over.id) }}.`,
+              onDragMove: () => undefined,
+              onDragEnd: ({ active, over }) =>
+                over === null || over.id === active.id || columnOfDropId(over.id) !== undefined
+                  ? gt`Put ${{ item: nameOf(active.id) }} back.`
+                  : gt`Dropped ${{ item: nameOf(active.id) }} at ${{ target: nameOf(over.id) }}.`,
+              onDragCancel: ({ active }) => gt`Put ${{ item: nameOf(active.id) }} back.`,
+            },
+          }}
+          collisionDetection={findTarget}
+          onDragStart={({ active, activatorEvent }) => {
+            setDoneHint(false);
+            start();
+            setDrag({
+              id: active.id as InitiativeTaskId,
+              held: columns.todo.map(idOf),
+              byPointer: activatorEvent.type !== "keydown",
+            });
+          }}
+          onDragOver={({ over }) => setDoneHint(over?.id === columnDropId("done"))}
+          onDragCancel={() => {
+            setDrag(null);
+            setDoneHint(false);
+          }}
+          onDragEnd={({ active, over }) => {
+            setDrag(null);
+            if (over === null || columnOfDropId(over.id) !== undefined) return;
+            move(
+              active.id as InitiativeTaskId,
+              () => over.id as InitiativeTaskId,
+              columns.todo.map(idOf),
+            );
+          }}
+        >
+          <div
+            className={cn(
+              "min-h-0 min-w-0 flex-1 gap-3 overflow-x-auto @min-[56rem]:flex",
+              isOpen ? "hidden" : "flex",
             )}
-          </DragOverlay>,
-          portalContainer ?? document.body,
-        )}
-      </DndContext>
+          >
+            {shownColumns.map((column) =>
+              column === "needs-you" ? (
+                <NeedsYouColumn
+                  key={`${column}:${canChange}`}
+                  threadRef={threadRef}
+                  familyRead={familyRead}
+                  held={drag?.held}
+                  canChange={canChange}
+                  changing={changes.changing}
+                  selected={isEmpty || selected === column}
+                  takesDrops={takesDrops}
+                  layoutAbove={layoutAbove}
+                  returnedTo={tasks.returnedTo}
+                  onOpen={openTask}
+                  onDecide={decide}
+                />
+              ) : (
+                <TaskColumn
+                  key={column}
+                  threadRef={threadRef}
+                  column={column}
+                  rows={columns[column]}
+                  canceled={column === "done" ? canceled : NO_ROWS}
+                  canChange={canChange}
+                  changing={changes.changing}
+                  selected={selected === column}
+                  takesDrops={takesDrops}
+                  isDragging={drag !== null}
+                  hint={
+                    column === "done" && doneHint ? (
+                      <p
+                        role="status"
+                        className="absolute inset-x-2 top-9 z-10 rounded-md border bg-popover p-2 text-xs shadow-md"
+                      >
+                        <T>Use Mark done in the card's menu.</T>
+                      </p>
+                    ) : null
+                  }
+                  layoutAbove={layoutAbove}
+                  returnedTo={tasks.returnedTo}
+                  ownMoves={ownMoves}
+                  onOpen={openTask}
+                  onDecide={decide}
+                  onMove={moveInMenu}
+                />
+              ),
+            )}
+            {isEmpty ? (
+              <PanelMessage>
+                <p>
+                  <T>No tasks yet</T>
+                </p>
+                {canChange ? <NewTaskButton onClick={() => tasks.show({ new: true })} /> : null}
+              </PanelMessage>
+            ) : null}
+          </div>
+          {/* Columns cut off what scrolls out of them, so the dragged card is drawn outside. */}
+          {createPortal(
+            <DragOverlay dropAnimation={null} zIndex={100}>
+              {draggedTitle === null ? null : (
+                <div className="flex items-start gap-1 rounded-md border bg-popover px-2 py-1.5 text-sm font-medium shadow-md">
+                  <GripVerticalIcon
+                    aria-hidden
+                    className="mt-1 size-3.5 shrink-0 text-icon-muted"
+                  />
+                  <span className="min-w-0 wrap-anywhere" dir={textDirection(draggedTitle)}>
+                    {draggedTitle}
+                  </span>
+                </div>
+              )}
+            </DragOverlay>,
+            portalContainer ?? document.body,
+          )}
+        </DndContext>
+        <BoardTask
+          threadRef={threadRef}
+          tasks={tasks}
+          row={tasks.open === null || tasks.open === "new" ? undefined : byId.get(tasks.open)}
+          canChange={canChange}
+          changing={changes.changing}
+          layoutAbove={aboveTask}
+          onDecide={decide}
+        />
+      </div>
     </div>
+  );
+}
+
+export function NewTaskButton({
+  isInHeader = false,
+  onClick,
+}: {
+  /** Shows only its icon in a narrow window. */
+  readonly isInHeader?: boolean;
+  readonly onClick: () => void;
+}) {
+  return (
+    <Button size="sm" variant="outline" data-new-task onClick={onClick}>
+      <PlusIcon />
+      <span className={isInHeader ? "max-sm:sr-only" : undefined}>
+        <T>New task</T>
+      </span>
+    </Button>
   );
 }
 

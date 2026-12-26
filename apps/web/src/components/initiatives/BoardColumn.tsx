@@ -92,6 +92,8 @@ interface TaskColumnProps extends BoardCardActions {
   readonly hint: ReactNode;
   /** Changes with what is above the columns, which moves them. */
   readonly layoutAbove: string;
+  /** The task that was just open, which shows even past the limit. */
+  readonly returnedTo: InitiativeTaskId | null;
   /** How often the user moved a task here, which makes no click land on the wrong card. */
   readonly ownMoves: number;
 }
@@ -108,7 +110,9 @@ export function TaskColumn({
   isDragging,
   hint,
   layoutAbove,
+  returnedTo,
   ownMoves,
+  onOpen,
   onDecide,
   onMove,
 }: TaskColumnProps) {
@@ -117,7 +121,7 @@ export function TaskColumn({
   const [limit, setLimit] = useState(TASKS_PAGE_COUNT);
   const [canceledLimit, setCanceledLimit] = useState(TASKS_PAGE_COUNT);
   const [canceledExpanded, setCanceledExpanded] = useState(false);
-  const shown = rows.slice(0, limit);
+  const shown = rows.filter(({ task }, index) => index < limit || task.id === returnedTo);
   const shownCanceled = canceledExpanded ? canceled.slice(0, canceledLimit) : [];
   const workerName = useTaskWorkerNames(threadRef.environmentId, [...shown, ...shownCanceled]);
   const shownIds = shown.map(({ task }) => task.id);
@@ -132,6 +136,7 @@ export function TaskColumn({
     clicks.reset();
   }
   const isTodo = column === "todo";
+  const lastId = rows.at(-1)?.task.id;
   const card = (row: InitiativeTaskRow, index: number) => (
     <BoardCard
       threadRef={threadRef}
@@ -141,7 +146,8 @@ export function TaskColumn({
       isChanging={changing.includes(row.task.id)}
       canMove={isTodo}
       canMoveUp={isTodo && index > 0}
-      canMoveDown={isTodo && index < rows.length - 1}
+      canMoveDown={isTodo && row.task.id !== lastId}
+      onOpen={onOpen}
       onDecide={onDecide}
       onMove={onMove}
     />

@@ -1,7 +1,8 @@
-import type { TaskFieldEdit } from "@t3tools/client-runtime/initiative-task-list";
+import { createCorrection, type TaskFieldEdit } from "@t3tools/client-runtime/initiative-task-list";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
+import { useEffect } from "react";
 import { create } from "zustand";
 
 interface NewTaskDraft {
@@ -70,4 +71,27 @@ export function useInitiativeTaskDrafts(ref: ScopedThreadRef) {
   const changeEdit = (id: InitiativeTaskId, update: (edit: TaskEdit) => TaskEdit) =>
     change(({ edits }) => ({ edits: { ...edits, [id]: update(edits[id] ?? {}) } }));
   return { ...drafts, change, changeEdit };
+}
+
+/** Finds the new task on the list when its reply was lost, but it was saved just as in the form. */
+export function useSavedNewTask(
+  ref: ScopedThreadRef,
+  isListed: (id: InitiativeTaskId) => boolean,
+  onSaved: (id: InitiativeTaskId) => void,
+): InitiativeTaskId | null {
+  const { newTask, change } = useInitiativeTaskDrafts(ref);
+  const savedId =
+    newTask.id !== null &&
+    !newTask.saving &&
+    isListed(newTask.id) &&
+    createCorrection(newTask.sent, newTaskText(newTask)) === null
+      ? newTask.id
+      : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the server's list decides when the draft is done, or its next text would replace the saved task's
+  useEffect(() => {
+    if (savedId === null) return;
+    change(() => ({ newTask: NO_NEW_TASK }));
+    onSaved(savedId);
+  });
+  return savedId;
 }
