@@ -13,6 +13,7 @@ import type {
   LinearProject,
   LinearProjectIssue as LinearIssueNode,
 } from "./LinearProjects.graphql.ts";
+import * as linearPostPreview from "./linearPostPreview.ts";
 import * as linearProjectRequests from "./linearProjectRequests.ts";
 
 const PROJECTS_PER_PAGE = 50;
@@ -104,6 +105,10 @@ export class LinearProjectReader extends Context.Service<
       readonly projectId: string;
       readonly previous: ReadonlyArray<LinearProjectIssue>;
     }) => Effect.Effect<LinearProjectRefresh, LinearReadError>;
+    /** Who a post on this target would come from, and what the target is now. */
+    readonly previewPost: (
+      target: linearPostPreview.LinearPostTarget,
+    ) => Effect.Effect<linearPostPreview.LinearPostPreview, LinearReadError>;
   }
 >()("@t3tools/issue-tracker-linear/server/LinearProjectReader") {}
 
@@ -281,7 +286,20 @@ const make = Effect.gen(function* () {
     };
   });
 
-  return LinearProjectReader.of({ listProjects, getProject, listIssues, refreshIssues });
+  const previewPost = Effect.fn("LinearProjectReader.previewPost")(function* (
+    target: linearPostPreview.LinearPostTarget,
+  ) {
+    const send = yield* requests.open("previewPost");
+    return yield* linearPostPreview.readPostPreview(send, target);
+  });
+
+  return LinearProjectReader.of({
+    listProjects,
+    getProject,
+    listIssues,
+    refreshIssues,
+    previewPost,
+  });
 });
 
 export const layer = Layer.effect(LinearProjectReader, make);

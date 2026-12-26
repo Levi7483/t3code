@@ -139,3 +139,52 @@ query T3PostedProjectUpdate($id: String!) {
     ...LinearPostedProjectUpdate
   }
 }
+
+query T3CommentTarget($ids: [ID!]!) {
+  viewer {
+    id
+    name
+  }
+  organization {
+    id
+    name
+  }
+  issues(filter: { id: { in: $ids } }, first: 1, includeArchived: true) {
+    nodes {
+      id
+      identifier
+      title
+      url
+      archivedAt
+      trashed
+      state {
+        name
+      }
+      project {
+        id
+      }
+    }
+  }
+}
+
+query T3ProjectUpdateTarget($ids: [ID!]!) {
+  viewer {
+    id
+    name
+  }
+  organization {
+    id
+    name
+  }
+  projects(filter: { id: { in: $ids } }, first: 1, includeArchived: true) {
+    nodes {
+      id
+      name
+      url
+      trashed
+      status {
+        name
+      }
+    }
+  }
+}

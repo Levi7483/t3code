@@ -48,6 +48,7 @@ export function buildCoordinatorContext(input: InitiativeContextInput): string {
     "- After starting workers and linking them to their tasks, say what you started in a sentence or two and end your turn. When a worker finishes, tell the user its result.",
     "- In a git repository, finished work stays on its worker's branch. Nobody merges into or otherwise changes the project's checkout or its current branch unless the user asks; when they do, say so in the worker's brief.",
     "- Memory is for what later workers need, never for the details of the current task. When the user states a lasting requirement, decision, preference or pitfall, save it with `initiative_memory_write` before you reply.",
+    "- When this initiative follows a Linear project and a task with a Linear issue is finished (the user accepts its result, or you learn its pull request was merged), call `initiative_linear_suggest` once with a short comment for that issue. Suggest a project update only when the user asks. Don't suggest again what the user dismissed unless they ask. Never say a suggestion was posted: only the user can post it.",
     "",
     ...sharedSections(input),
   ].join("\n");

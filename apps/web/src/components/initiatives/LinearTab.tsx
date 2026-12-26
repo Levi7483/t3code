@@ -20,6 +20,7 @@ import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
 import { LINEAR_MARK_LABELS } from "./InitiativeTaskInfo";
 import { LinearProjectPicker, LinearSettingsButton } from "./LinearProjectPicker";
+import { LinearSuggestions } from "./LinearSuggestions";
 import { isLinearKeyProblem, linearFailureText, useLinearActions } from "./useLinearActions";
 
 type Actions = ReturnType<typeof useLinearActions>;
@@ -94,6 +95,7 @@ export function LinearTab({
           onChooseAccount={() => setPicker({ project })}
         />
       )}
+      <LinearSuggestions threadRef={threadRef} archived={archived} />
       <AgentWrites threadRef={threadRef} allowed={agentWritesAllowed} actions={actions} />
       {picker === null ? null : (
         <LinearProjectPicker

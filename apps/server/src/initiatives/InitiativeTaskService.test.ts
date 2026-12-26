@@ -2,7 +2,6 @@ import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
-  EnvironmentId,
   EventId,
   MessageId,
   ProjectId,
@@ -25,7 +24,6 @@ import type {
   OrchestrationV2Run,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { PullRequestState } from "@t3tools/contracts/pullRequest";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import * as DateTime from "effect/DateTime";
@@ -33,24 +31,17 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
-import * as HttpBody from "effect/http/HttpBody";
-import * as HttpClient from "effect/http/HttpClient";
-import * as HttpRouter from "effect/http/HttpRouter";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Result from "effect/Result";
-import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
-import * as McpHttpServer from "../mcp/McpHttpServer.ts";
-import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
-import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
-import * as McpToolAccess from "../mcp/McpToolAccess.ts";
+import * as McpToolServer from "../../testkit/McpToolServer.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import * as InitiativeTaskHandlers from "../mcp/toolkits/initiativeTasks/handlers.ts";
 import { InitiativeTaskToolkit } from "../mcp/toolkits/initiativeTasks/tools.ts";
@@ -186,25 +177,9 @@ const useTasks = Effect.gen(function* () {
     threadId: ThreadId,
     overrides: Partial<OrchestrationV2Run> = {},
   ) {
-    const { providerInstanceId, modelSelection } = liveThreadShell(threadId);
     const event = yield* nextEvent;
-    const runId = RunId.make(`run:${threadId}`);
     const payload: OrchestrationV2Run = {
-      id: runId,
-      threadId,
-      ordinal: 1,
-      providerInstanceId,
-      modelSelection,
-      providerThreadId: null,
-      userMessageId: MessageId.make(`message:${threadId}`),
-      rootNodeId: null,
-      activeAttemptId: null,
-      status: "running",
-      requestedAt: event.occurredAt,
-      startedAt: null,
-      completedAt: null,
-      checkpointId: null,
-      contextHandoffId: null,
+      ...McpToolServer.runningRun(threadId, event.occurredAt),
       ...overrides,
     };
     yield* eventSink.write({
@@ -258,112 +233,21 @@ const readLastSeen = Effect.fn("readLastSeen")(function* (initiativeId: ThreadId
   return first;
 });
 
-const providerInstanceId = ProviderInstanceId.make("codex");
-const capabilities = new Set(["orchestration"] as const);
-const decodeFailure = Schema.decodeUnknownSync(
-  Schema.fromJsonString(Schema.Struct({ code: Schema.String, message: Schema.String })),
+/** The initiative task tools on a real `/mcp`. */
+const serveTaskTools = McpToolServer.serveTools(
+  InitiativeTaskToolkit,
+  InitiativeTaskHandlers.layer,
 );
-
-/** The initiative task tools on a real `/mcp`, called with each thread's own credential. */
-const serveTaskTools = Effect.gen(function* () {
-  const registryContext = yield* Layer.build(McpSessionRegistry.layer);
-  const registry = yield* Effect.provide(McpSessionRegistry.McpSessionRegistry, registryContext);
-  yield* HttpRouter.serve(
-    McpHttpServer.layerMcpTransport(
-      McpHttpServer.toolkitRegistration(InitiativeTaskToolkit, InitiativeTaskHandlers.layer),
-    ).pipe(Layer.provide(Layer.succeedContext(registryContext))),
-    { disableListenLog: true, disableLogger: true },
-  ).pipe(Layer.build);
-  const http = yield* HttpClient.HttpClient;
-  return Effect.fn("agentOf")(function* (threadId: ThreadId) {
-    const { config } = yield* registry.issue({ threadId, providerInstanceId, capabilities });
-    const request = Effect.fn("request")(function* (method: string, name?: string, input?: object) {
-      const version = "2026-07-28";
-      const response = yield* http.post("/mcp", {
-        headers: {
-          accept: "application/json, text/event-stream",
-          authorization: config.authorizationHeader,
-          "mcp-method": method,
-          ...(name === undefined ? {} : { "mcp-name": name }),
-          "mcp-protocol-version": version,
-        },
-        body: HttpBody.jsonUnsafe({
-          jsonrpc: "2.0",
-          id: 1,
-          method,
-          params: {
-            ...(name === undefined ? {} : { name, arguments: input }),
-            _meta: {
-              "io.modelcontextprotocol/protocolVersion": version,
-              "io.modelcontextprotocol/clientCapabilities": {},
-              "io.modelcontextprotocol/clientInfo": { name: "agent", version: "1.0.0" },
-            },
-          },
-        }),
-      });
-      return (yield* response.json) as {
-        readonly result: {
-          readonly tools: ReadonlyArray<{
-            readonly name: string;
-            readonly outputSchema: unknown;
-            readonly inputSchema: { readonly properties: Readonly<Record<string, unknown>> };
-          }>;
-          readonly isError?: boolean;
-          readonly structuredContent: unknown;
-          readonly content: ReadonlyArray<{ readonly text: string }>;
-        };
-        readonly error?: { readonly message: string };
-      };
-    });
-    return {
-      tools: Effect.map(request("tools/list"), ({ result }) =>
-        result.tools.map(({ name }) => name).toSorted(),
-      ),
-      /** What the tools say they return. */
-      outputs: Effect.map(request("tools/list"), ({ result }) =>
-        JSON.stringify(result.tools.map(({ outputSchema }) => outputSchema)),
-      ),
-      /** The fields of a tool that say they take null, without which no agent would clear one. */
-      clearable: (tool: string) =>
-        Effect.map(request("tools/list"), ({ result }) =>
-          Object.entries(result.tools.find(({ name }) => name === tool)!.inputSchema.properties)
-            .filter(([, schema]) => JSON.stringify(schema).includes('"null"'))
-            .map(([field]) => field)
-            .toSorted(),
-        ),
-      /** The tool's result, its refusal, or why there is no such tool for this thread. */
-      call: (name: string, input: object) =>
-        Effect.map(request("tools/call", `initiative_task_${name}`, input), ({ result, error }) =>
-          error !== undefined
-            ? error.message
-            : result.isError === true
-              ? decodeFailure(result.content[0]!.text)
-              : result.structuredContent,
-        ),
-    };
-  });
-});
-
 type Agent = Effect.Success<ReturnType<Effect.Success<typeof serveTaskTools>>>;
 
 /** Runs a tool's handler for a thread that would not be shown the tool. */
 const handleAs = (threadId: ThreadId, name: "create" | "list" | "update", input: object) =>
-  Effect.gen(function* () {
-    const toolkit = yield* InitiativeTaskToolkit;
-    const results = yield* toolkit
-      .handle(`initiative_task_${name}`, input as never)
-      .pipe(Stream.unwrap, Stream.runCollect);
-    return results.at(-1)?.result;
-  }).pipe(
-    Effect.provide(McpToolAccess.HandlersLayer.layer(InitiativeTaskHandlers.layer)),
-    Effect.provideService(McpInvocationContext.McpInvocationContext, {
-      environmentId: EnvironmentId.make("env-local"),
-      requestNamespace: `session:${threadId}`,
-      thread: { threadId, providerSessionId: `session:${threadId}`, providerInstanceId },
-      client: undefined,
-      capabilities,
-      issuedAt: 0,
-    }),
+  McpToolServer.handleAs(
+    InitiativeTaskToolkit,
+    InitiativeTaskHandlers.layer,
+    McpToolServer.threadCaller(threadId),
+    `initiative_task_${name}`,
+    input,
   );
 
 it.effect("keeps the chosen order and sends every client each change, without descriptions", () =>
@@ -519,9 +403,9 @@ it.effect("an initiative holds 500 tasks, and agents read them 100 at a time", (
     const all = yield* cleanup.list;
     const lead = yield* (yield* serveTaskTools)(cleanup.initiativeId);
     const firstPage = { tasks: all.slice(0, 100), total: 500, nextOffset: 100 };
-    expect(yield* lead.call("list", {})).toEqual(firstPage);
+    expect(yield* lead.call("initiative_task_list", {})).toEqual(firstPage);
     const lastPage = { tasks: all.slice(400), total: 500 };
-    expect(yield* lead.call("list", { offset: 400 })).toEqual(lastPage);
+    expect(yield* lead.call("initiative_task_list", { offset: 400 })).toEqual(lastPage);
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
@@ -1309,7 +1193,7 @@ it.effect(
       expect(yield* lead.clearable("initiative_task_update")).toEqual(clearable);
 
       const create = (agent: Agent, input: object) =>
-        Effect.map(agent.call("create", input), (task) => task as InitiativeTask);
+        Effect.map(agent.call("initiative_task_create", input), (task) => task as InitiativeTask);
       const dates = { title: "Fix due dates", description: "Off by a day", clientRequestId: "1" };
       const created = yield* create(lead, dates);
       expect(yield* create(lead, dates)).toEqual(created);
@@ -1319,7 +1203,8 @@ it.effect(
       expect([yield* cleanup.list, yield* release.list]).toEqual([[added, created], [foreign]]);
       expect(added.worker).toEqual(workerFacts(worker.id, { unfinished: false }));
 
-      const update = (input: object) => lead.call("update", { id: added.id, ...input });
+      const update = (input: object) =>
+        lead.call("initiative_task_update", { id: added.id, ...input });
       const resolution = { outcome: "done", at: "1970-01-01T00:00:00.000Z" };
       expect(yield* update({ resolution: "done", after: created.id })).toEqual({
         ...added,
@@ -1337,8 +1222,10 @@ it.effect(
       );
       expect(yield* create(lead, { title: " " })).toEqual(refused("Enter a title for the task."));
       const notFound = refused("Task not found.");
-      expect(yield* lead.call("read", { id: foreign.id })).toEqual(notFound);
-      expect(yield* lead.call("update", { ...change, id: foreign.id })).toEqual(notFound);
+      expect(yield* lead.call("initiative_task_read", { id: foreign.id })).toEqual(notFound);
+      expect(yield* lead.call("initiative_task_update", { ...change, id: foreign.id })).toEqual(
+        notFound,
+      );
       expect(yield* update({ ...change, after: foreign.id })).toEqual(
         refused("The task to place this one after was not found."),
       );
@@ -1347,14 +1234,16 @@ it.effect(
       yield* store.setArchiving(cleanup.initiativeId, false);
 
       for (const reader of [lead, helper, nestedHelper]) {
-        expect(yield* reader.call("list", {})).toEqual(page);
-        const read = yield* reader.call("read", { id: created.id });
+        expect(yield* reader.call("initiative_task_list", {})).toEqual(page);
+        const read = yield* reader.call("initiative_task_read", { id: created.id });
         expect(read).toEqual({ ...created, description: "Off by a day" });
       }
       const hidden = "Tool 'initiative_task_update' not found";
-      expect(yield* helper.call("update", change)).toBe(hidden);
-      expect(yield* nestedHelper.call("update", change)).toBe(hidden);
-      expect(yield* stranger.call("list", {})).toBe("Tool 'initiative_task_list' not found");
+      expect(yield* helper.call("initiative_task_update", change)).toBe(hidden);
+      expect(yield* nestedHelper.call("initiative_task_update", change)).toBe(hidden);
+      expect(yield* stranger.call("initiative_task_list", {})).toBe(
+        "Tool 'initiative_task_list' not found",
+      );
 
       // Hiding a tool is not what protects the tasks: the handlers refuse these callers too.
       const attempt = (id: ThreadId) =>

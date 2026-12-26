@@ -5,13 +5,13 @@ import { LinearPageInfo } from "./LinearApi.graphql.ts"
 import * as Shared from "../../schema/linear.graphql.ts"
 
 /** A custom project status within a workspace. Statuses are grouped by type (backlog, planned, started, paused, completed, canceled) and define the lifecycle stages a project can move through. Each workspace can customize the names and colors of its project statuses. */
-export const ProjectStatus = Schema.Struct({
+export const LinearProjectStatusProjectStatus = Schema.Struct({
   /** The name of the status. */
   name: Schema.String,
   /** The category type of the project status (e.g., backlog, planned, started, paused, completed, canceled). Determines the status's behavior and position in the project lifecycle. */
   type: GraphQL.enumLiterals(Shared.ProjectStatusType.literals)
 })
-export interface ProjectStatus extends Schema.Struct.Type<typeof ProjectStatus.fields> {}
+export interface LinearProjectStatusProjectStatus extends Schema.Struct.Type<typeof LinearProjectStatusProjectStatus.fields> {}
 
 /**
  * `fragment LinearProject on Project`
@@ -26,7 +26,7 @@ export const LinearProject = Schema.Struct({
   /** Project URL. */
   url: Schema.String,
   /** The current project status. Defines the project's position in its lifecycle (e.g., backlog, planned, started, paused, completed, canceled). */
-  status: ProjectStatus,
+  status: LinearProjectStatusProjectStatus,
   /** The time at which the entity was archived. Null if the entity has not been archived. */
   archivedAt: Schema.NullOr(Shared.DateTime),
   /** A flag that indicates whether the project is in the trash bin. */
@@ -40,20 +40,20 @@ export const LinearProject = Schema.Struct({
 export interface LinearProject extends Schema.Struct.Type<typeof LinearProject.fields> {}
 
 /** A state in a team's workflow, representing an issue status such as Triage, Backlog, Todo, In Progress, In Review, Done, or Canceled. Each team has its own set of workflow states that define the progression of issues through the team's process. Workflow states have a type that categorizes them (triage, backlog, unstarted, started, completed, canceled), a position that determines their display order, and a color for visual identification. States can be inherited from parent teams to sub-teams. */
-export const WorkflowState = Schema.Struct({
+export const LinearProjectIssueStateWorkflowState = Schema.Struct({
   /** The state's human-readable name (e.g., 'In Progress', 'Done', 'Backlog'). */
   name: Schema.String,
   /** The type of the state. One of "triage", "backlog", "unstarted", "started", "completed", "canceled", "duplicate". */
   type: Schema.String
 })
-export interface WorkflowState extends Schema.Struct.Type<typeof WorkflowState.fields> {}
+export interface LinearProjectIssueStateWorkflowState extends Schema.Struct.Type<typeof LinearProjectIssueStateWorkflowState.fields> {}
 
 /** An issue is the core work item in Linear. Issues belong to a team, have a workflow status, can be assigned to users, carry a priority level, and can be organized into projects and cycles. Issues support sub-issues (parent-child hierarchy up to 10 levels deep), labels, due dates, estimates, and SLA tracking. They can also be linked to other issues via relations, attached to releases, and tracked through their full history of changes. */
-export const Issue = Schema.Struct({
+export const ParentIssue = Schema.Struct({
   /** The unique identifier of the entity. */
   id: Shared.ID
 })
-export interface Issue extends Schema.Struct.Type<typeof Issue.fields> {}
+export interface ParentIssue extends Schema.Struct.Type<typeof ParentIssue.fields> {}
 
 /** A project is a collection of issues working toward a shared goal. Projects have start and target dates, milestones, status tracking, and progress metrics. They can span multiple teams and be grouped under initiatives. */
 export const LinearProjectIssueProjectProject = Schema.Struct({
@@ -92,9 +92,9 @@ export const LinearProjectIssue = Schema.Struct({
   /** A flag that indicates whether the issue is in the trash bin. */
   trashed: Schema.NullOr(Schema.Boolean),
   /** The workflow state (issue status) that the issue is currently in. Workflow states represent the issue's progress through the team's workflow, such as Triage, Todo, In Progress, Done, or Canceled. */
-  state: WorkflowState,
+  state: LinearProjectIssueStateWorkflowState,
   /** The parent of the issue. */
-  parent: Schema.NullOr(Issue),
+  parent: Schema.NullOr(ParentIssue),
   /** The project that the issue is associated with. Null if the issue is not part of any project. */
   project: Schema.NullOr(LinearProjectIssueProjectProject)
 })
@@ -111,7 +111,7 @@ export const LinearPostedComment = Schema.Struct({
   /** Comment's URL. */
   url: Schema.String,
   /** The issue that the comment is associated with. Null if the comment belongs to a different parent entity type. */
-  issue: Schema.NullOr(Issue)
+  issue: Schema.NullOr(ParentIssue)
 })
 export interface LinearPostedComment extends Schema.Struct.Type<typeof LinearPostedComment.fields> {}
 
@@ -130,11 +130,11 @@ export const LinearPostedProjectUpdate = Schema.Struct({
 })
 export interface LinearPostedProjectUpdate extends Schema.Struct.Type<typeof LinearPostedProjectUpdate.fields> {}
 
-export const ProjectConnection = Schema.Struct({
+export const T3ProjectsProjectsProjectConnection = Schema.Struct({
   nodes: Schema.Array(LinearProject),
   pageInfo: LinearPageInfo
 })
-export interface ProjectConnection extends Schema.Struct.Type<typeof ProjectConnection.fields> {}
+export interface T3ProjectsProjectsProjectConnection extends Schema.Struct.Type<typeof T3ProjectsProjectsProjectConnection.fields> {}
 
 /** `query T3Projects` */
 export const T3Projects = GraphQL.query("T3Projects", {
@@ -161,7 +161,7 @@ export const T3Projects = GraphQL.query("T3Projects", {
   },
   result: Schema.Struct({
     /** Returns all projects in the workspace, with optional filtering and sorting. */
-    projects: ProjectConnection
+    projects: T3ProjectsProjectsProjectConnection
   })
 })
 export declare namespace T3Projects {
@@ -195,11 +195,11 @@ export declare namespace T3Project {
   export type Result = typeof T3Project.result.Type
 }
 
-export const IssueConnection = Schema.Struct({
+export const ProjectIssuesIssueConnection = Schema.Struct({
   nodes: Schema.Array(LinearProjectIssue),
   pageInfo: LinearPageInfo
 })
-export interface IssueConnection extends Schema.Struct.Type<typeof IssueConnection.fields> {}
+export interface ProjectIssuesIssueConnection extends Schema.Struct.Type<typeof ProjectIssuesIssueConnection.fields> {}
 
 /** A project is a collection of issues working toward a shared goal. Projects have start and target dates, milestones, status tracking, and progress metrics. They can span multiple teams and be grouped under initiatives. */
 export const T3ProjectIssuesProjectProject = Schema.Struct({
@@ -208,7 +208,7 @@ export const T3ProjectIssuesProjectProject = Schema.Struct({
   /** A flag that indicates whether the project is in the trash bin. */
   trashed: Schema.NullOr(Schema.Boolean),
   /** Issues associated with the project. */
-  issues: IssueConnection
+  issues: ProjectIssuesIssueConnection
 })
 export interface T3ProjectIssuesProjectProject extends Schema.Struct.Type<typeof T3ProjectIssuesProjectProject.fields> {}
 
@@ -266,7 +266,7 @@ export const T3IssuesById = GraphQL.query("T3IssuesById", {
   },
   result: Schema.Struct({
     /** All issues. Returns a paginated list of issues visible to the authenticated user. Can be filtered by various criteria including team, assignee, state, labels, project, and cycle. */
-    issues: IssueConnection
+    issues: ProjectIssuesIssueConnection
   })
 })
 export declare namespace T3IssuesById {
@@ -396,5 +396,143 @@ export declare namespace T3PostedProjectUpdate {
   export type Result = typeof T3PostedProjectUpdate.result.Type
 }
 
+/** A user that belongs to a workspace. Users can have different roles (admin, member, guest, or app) that determine their level of access. Users can be members of multiple teams, and can be active or deactivated. Guest users have limited access scoped to specific teams they are invited to. */
+export const User = Schema.Struct({
+  /** The unique identifier of the entity. */
+  id: Shared.ID,
+  /** The user's full name. */
+  name: Schema.String
+})
+export interface User extends Schema.Struct.Type<typeof User.fields> {}
+
+/** A workspace (referred to as Organization in the API). Workspaces are the root-level container for all teams, users, projects, issues, and settings. Every user belongs to at least one workspace, and all data is scoped within a workspace boundary. */
+export const Organization = Schema.Struct({
+  /** The unique identifier of the entity. */
+  id: Shared.ID,
+  /** The workspace's name. */
+  name: Schema.String
+})
+export interface Organization extends Schema.Struct.Type<typeof Organization.fields> {}
+
+/** A state in a team's workflow, representing an issue status such as Triage, Backlog, Todo, In Progress, In Review, Done, or Canceled. Each team has its own set of workflow states that define the progression of issues through the team's process. Workflow states have a type that categorizes them (triage, backlog, unstarted, started, completed, canceled), a position that determines their display order, and a color for visual identification. States can be inherited from parent teams to sub-teams. */
+export const NodesStateWorkflowState = Schema.Struct({
+  /** The state's human-readable name (e.g., 'In Progress', 'Done', 'Backlog'). */
+  name: Schema.String
+})
+export interface NodesStateWorkflowState extends Schema.Struct.Type<typeof NodesStateWorkflowState.fields> {}
+
+/** An issue is the core work item in Linear. Issues belong to a team, have a workflow status, can be assigned to users, carry a priority level, and can be organized into projects and cycles. Issues support sub-issues (parent-child hierarchy up to 10 levels deep), labels, due dates, estimates, and SLA tracking. They can also be linked to other issues via relations, attached to releases, and tracked through their full history of changes. */
+export const NodesIssue = Schema.Struct({
+  /** The unique identifier of the entity. */
+  id: Shared.ID,
+  /** Issue's human readable identifier (e.g. ENG-123). */
+  identifier: Schema.String,
+  /** The issue's title. This is the primary human-readable summary of the work item. */
+  title: Schema.String,
+  /** Issue URL. */
+  url: Schema.String,
+  /** The time at which the entity was archived. Null if the entity has not been archived. */
+  archivedAt: Schema.NullOr(Shared.DateTime),
+  /** A flag that indicates whether the issue is in the trash bin. */
+  trashed: Schema.NullOr(Schema.Boolean),
+  /** The workflow state (issue status) that the issue is currently in. Workflow states represent the issue's progress through the team's workflow, such as Triage, Todo, In Progress, Done, or Canceled. */
+  state: NodesStateWorkflowState,
+  /** The project that the issue is associated with. Null if the issue is not part of any project. */
+  project: Schema.NullOr(LinearProjectIssueProjectProject)
+})
+export interface NodesIssue extends Schema.Struct.Type<typeof NodesIssue.fields> {}
+
+export const T3CommentTargetIssuesIssueConnection = Schema.Struct({
+  nodes: Schema.Array(NodesIssue)
+})
+export interface T3CommentTargetIssuesIssueConnection extends Schema.Struct.Type<typeof T3CommentTargetIssuesIssueConnection.fields> {}
+
+/** `query T3CommentTarget` */
+export const T3CommentTarget = GraphQL.query("T3CommentTarget", {
+  document: {
+    variables: [
+      { name: "ids", body: "[ID!]!" }
+    ],
+    selections: [
+      { name: "viewer", body: ["{id name}"] },
+      { name: "organization", body: ["{id name}"] },
+      { name: "issues", body: ["(filter:{id:{in:$", "ids", "}}first:1 includeArchived:true){nodes{id identifier title url archivedAt trashed state{name}project{id}}}"] }
+    ],
+    fragments: []
+  },
+  variables: {
+    ids: Schema.Array(Shared.ID)
+  },
+  result: Schema.Struct({
+    /** The currently authenticated user making the API request. */
+    viewer: User,
+    /** The authenticated user's workspace. */
+    organization: Organization,
+    /** All issues. Returns a paginated list of issues visible to the authenticated user. Can be filtered by various criteria including team, assignee, state, labels, project, and cycle. */
+    issues: T3CommentTargetIssuesIssueConnection
+  })
+})
+export declare namespace T3CommentTarget {
+  export type Variables = typeof T3CommentTarget.variables.Type
+  export type Result = typeof T3CommentTarget.result.Type
+}
+
+/** A custom project status within a workspace. Statuses are grouped by type (backlog, planned, started, paused, completed, canceled) and define the lifecycle stages a project can move through. Each workspace can customize the names and colors of its project statuses. */
+export const NodesStatusProjectStatus = Schema.Struct({
+  /** The name of the status. */
+  name: Schema.String
+})
+export interface NodesStatusProjectStatus extends Schema.Struct.Type<typeof NodesStatusProjectStatus.fields> {}
+
+/** A project is a collection of issues working toward a shared goal. Projects have start and target dates, milestones, status tracking, and progress metrics. They can span multiple teams and be grouped under initiatives. */
+export const NodesProject = Schema.Struct({
+  /** The unique identifier of the entity. */
+  id: Shared.ID,
+  /** The name of the project. */
+  name: Schema.String,
+  /** Project URL. */
+  url: Schema.String,
+  /** A flag that indicates whether the project is in the trash bin. */
+  trashed: Schema.NullOr(Schema.Boolean),
+  /** The current project status. Defines the project's position in its lifecycle (e.g., backlog, planned, started, paused, completed, canceled). */
+  status: NodesStatusProjectStatus
+})
+export interface NodesProject extends Schema.Struct.Type<typeof NodesProject.fields> {}
+
+export const T3ProjectUpdateTargetProjectsProjectConnection = Schema.Struct({
+  nodes: Schema.Array(NodesProject)
+})
+export interface T3ProjectUpdateTargetProjectsProjectConnection extends Schema.Struct.Type<typeof T3ProjectUpdateTargetProjectsProjectConnection.fields> {}
+
+/** `query T3ProjectUpdateTarget` */
+export const T3ProjectUpdateTarget = GraphQL.query("T3ProjectUpdateTarget", {
+  document: {
+    variables: [
+      { name: "ids", body: "[ID!]!" }
+    ],
+    selections: [
+      { name: "viewer", body: ["{id name}"] },
+      { name: "organization", body: ["{id name}"] },
+      { name: "projects", body: ["(filter:{id:{in:$", "ids", "}}first:1 includeArchived:true){nodes{id name url trashed status{name}}}"] }
+    ],
+    fragments: []
+  },
+  variables: {
+    ids: Schema.Array(Shared.ID)
+  },
+  result: Schema.Struct({
+    /** The currently authenticated user making the API request. */
+    viewer: User,
+    /** The authenticated user's workspace. */
+    organization: Organization,
+    /** Returns all projects in the workspace, with optional filtering and sorting. */
+    projects: T3ProjectUpdateTargetProjectsProjectConnection
+  })
+})
+export declare namespace T3ProjectUpdateTarget {
+  export type Variables = typeof T3ProjectUpdateTarget.variables.Type
+  export type Result = typeof T3ProjectUpdateTarget.result.Type
+}
+
 /** Every operation in LinearProjects.graphql. */
-export const LinearProjectsGraphQLGroup = GraphQLGroup.make(T3Projects, T3Project, T3ProjectIssues, T3IssuesById, T3CommentPost, T3PostedComment, T3ProjectUpdatePost, T3PostedProjectUpdate)
+export const LinearProjectsGraphQLGroup = GraphQLGroup.make(T3Projects, T3Project, T3ProjectIssues, T3IssuesById, T3CommentPost, T3PostedComment, T3ProjectUpdatePost, T3PostedProjectUpdate, T3CommentTarget, T3ProjectUpdateTarget)

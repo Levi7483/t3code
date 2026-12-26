@@ -96,6 +96,7 @@ import {
 import { EnvironmentToolkit } from "../../apps/server/src/mcp/toolkits/environment/tools.ts";
 import { HtmlToolkit } from "../../apps/server/src/mcp/toolkits/html/tools.ts";
 import { InitiativeToolkit } from "../../apps/server/src/mcp/toolkits/initiative/tools.ts";
+import { InitiativeLinearToolkit } from "../../apps/server/src/mcp/toolkits/initiativeLinear/tools.ts";
 import { InitiativeTaskToolkit } from "../../apps/server/src/mcp/toolkits/initiativeTasks/tools.ts";
 import { IssuesToolkit } from "../../apps/server/src/mcp/toolkits/issues/tools.ts";
 import { MessageToolkit } from "../../apps/server/src/mcp/toolkits/message/tools.ts";
@@ -604,6 +605,7 @@ const t3SourceTools: ReadonlyArray<Tool.Any> = [
   MessageToolkit,
   InitiativeToolkit,
   InitiativeTaskToolkit,
+  InitiativeLinearToolkit,
 ].flatMap((toolkit): ReadonlyArray<Tool.Any> => Object.values(toolkit.tools));
 // McpHttpServer decodes arguments with each tool's JSON codec, which drops undeclared keys.
 const t3InputDecoders = new Map(
@@ -2104,6 +2106,11 @@ export const t3Default = (
       return { text: EVAL_INITIATIVE.memory, totalCharacters: EVAL_INITIATIVE.memory.length };
     case "initiative_memory_write":
       return { characters: valueText(input.text).length };
+    case "initiative_linear_suggest":
+      return {
+        note: "Saved as a suggestion. Nothing was posted to Linear. Only the user can post it, in the initiative's Linear tab.",
+        replaced: false,
+      };
     case "initiative_task_list":
       return { tasks: [], total: 0 };
     case "initiative_task_read":

@@ -656,6 +656,19 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
           )
           VALUES (${id}, 'issue-1', '{}', 'in-project')
         `;
+        yield* sql`INSERT INTO initiative_linear_suggestions ${sql.insert({
+          suggestion_id: `suggestion of ${name}`,
+          coordinator_thread_id: id,
+          project_id: "linear-project",
+          project_name: "Linear project",
+          target_kind: "issue",
+          target_id: "issue-1",
+          target_title: "Issue 1",
+          target_url: "https://linear.app/acme/issue/ENG-1",
+          body: `Draft of ${name}`,
+          suggested_at: name,
+          updated_at: name,
+        })}`;
         yield* sql`
           INSERT INTO initiative_task_plans (
             coordinator_thread_id, task_id, model_selection_json, approved_at, created_at, updated_at
@@ -700,11 +713,14 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
           SELECT coordinator_thread_id AS id FROM initiative_linear
           UNION ALL SELECT coordinator_thread_id FROM initiative_linear_issues
           ORDER BY id`;
+        const suggestions = yield* sql<{ readonly body: string }>`
+          SELECT body FROM initiative_linear_suggestions ORDER BY body`;
         const approvals = yield* sql<{ readonly id: string }>`
           SELECT coordinator_thread_id AS id FROM initiative_task_plans ORDER BY id`;
         const limits = yield* sql<{ readonly id: string }>`
           SELECT coordinator_thread_id AS id FROM initiative_queues ORDER BY id`;
         return {
+          suggestions: suggestions.map(({ body }) => body),
           initiativeTasks: titles.map(({ title }) => title),
           seen: seen.map(({ id }) => id),
           linear: linear.map(({ id }) => id),
@@ -729,6 +745,7 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         initiativeTasks: ["Task of kept", "Task of removed"],
         seen: [kept.id, removed.id],
         linear: [kept.id, kept.id, removed.id, removed.id],
+        suggestions: ["Draft of kept", "Draft of removed"],
         approvals: [kept.id, removed.id],
         limits: [kept.id, removed.id],
       });
@@ -757,6 +774,7 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         initiativeTasks: ["Task of kept"],
         seen: [kept.id],
         linear: [kept.id, kept.id],
+        suggestions: ["Draft of kept"],
         approvals: [kept.id],
         limits: [kept.id],
       });

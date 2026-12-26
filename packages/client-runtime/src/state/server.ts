@@ -1815,6 +1815,21 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.initiativeLinearListProjects,
       idleTtlMs: 0,
     }),
+    initiativeLinearSuggestionsLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:initiative-linear-suggestions:live",
+      tag: WS_METHODS.initiativeLinearSuggestionsSubscribe,
+      idleTtlMs: 0,
+    }),
+    initiativeLinearSuggestionDetailsLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:initiative-linear-suggestions:details:live",
+      tag: WS_METHODS.initiativeLinearSuggestionsSubscribeDetails,
+      idleTtlMs: 0,
+    }),
+    initiativeLinearSuggestionCheck: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:initiative-linear-suggestions:check",
+      tag: WS_METHODS.initiativeLinearSuggestionsCheck,
+      idleTtlMs: 0,
+    }),
     // A cold transcript scan is measured in seconds, so persist settled daily summaries
     // locally and keep results warm across window switches and revisits. Automatic reads
     // allow the server to reuse a recent superset scan; explicit Refresh forces a fresh scan.
@@ -2235,6 +2250,22 @@ export function createServerEnvironmentAtoms<R, E>(
     restoreInitiativeLinearText: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:initiative-linear:use-text",
       tag: WS_METHODS.initiativeLinearUseText,
+    }),
+    editInitiativeLinearSuggestion: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiative-linear-suggestions:edit",
+      tag: WS_METHODS.initiativeLinearSuggestionsEdit,
+    }),
+    dismissInitiativeLinearSuggestion: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiative-linear-suggestions:dismiss",
+      tag: WS_METHODS.initiativeLinearSuggestionsDismiss,
+    }),
+    restoreInitiativeLinearSuggestion: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiative-linear-suggestions:restore",
+      tag: WS_METHODS.initiativeLinearSuggestionsRestore,
+    }),
+    postInitiativeLinearSuggestion: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiative-linear-suggestions:post",
+      tag: WS_METHODS.initiativeLinearSuggestionsPost,
     }),
     deleteScheduledTask: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:scheduled-task:delete",

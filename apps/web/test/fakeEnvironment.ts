@@ -698,6 +698,10 @@ export async function signInWith(scopes: ReadonlyArray<AuthEnvironmentScope>) {
   return { [Symbol.asyncDispose]: () => signIn(AuthStandardClientScopes) };
 }
 
+/** The same with the usual permissions, less these. */
+export const withoutScopes = (...missing: ReadonlyArray<AuthEnvironmentScope>) =>
+  signInWith(AuthStandardClientScopes.filter((scope) => !missing.includes(scope)));
+
 /** Connects a second environment with one project, which answers only the RPCs in `answers`. */
 export async function connectOtherEnvironment(options: {
   readonly label: string;
@@ -782,6 +786,8 @@ export function installFakeEnvironment(
     readonly initiativeTasks?: boolean;
     /** Initiatives can follow a Linear project. */
     readonly initiativeLinear?: boolean;
+    /** Coordinators can suggest Linear updates. */
+    readonly initiativeLinearSuggestions?: boolean;
     /** The server can show issues, also when no thread has one. */
     readonly issues?: boolean;
   },
@@ -790,6 +796,7 @@ export function installFakeEnvironment(
     ...(options?.initiatives ? { initiatives: true, scheduledTaskThreadModes: true } : {}),
     ...(options?.initiativeTasks ? { initiativeTasks: true } : {}),
     ...(options?.initiativeLinear ? { initiativeLinear: true } : {}),
+    ...(options?.initiativeLinearSuggestions ? { initiativeLinearSuggestions: true } : {}),
     ...(options?.issues ? { issues: true } : {}),
   };
   threads = fixtures;
@@ -824,6 +831,7 @@ export function installFakeEnvironment(
         authenticated: true,
         auth,
         scopes: sessionScopes,
+        permissions: sessionScopes,
         sessionMethod: "browser-session-cookie",
         expiresAt: "2099-01-01T00:00:00.000Z",
       });

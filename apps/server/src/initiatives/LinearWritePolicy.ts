@@ -49,12 +49,15 @@ export class LinearWritePolicy extends Context.Service<
 const INSTEAD =
   "Don't try another way. Put the change you suggest in your reply so the user can decide.";
 
-const refuse = (caller: IssueWriteCaller, reason: string) =>
+const COORDINATOR_INSTEAD =
+  "Don't try another way. Suggest a comment or project update with initiative_linear_suggest, which the user can post. Put any other change in your reply.";
+
+const refuse = (caller: IssueWriteCaller, reason: string, instead = INSTEAD) =>
   new IssueTrackerWriteRefusedError({
     message:
       caller.kind === "workflow"
         ? `${reason} To allow it, turn on "Let agents change Linear" in that initiative's Linear tab.`
-        : `${reason} ${INSTEAD}`,
+        : `${reason} ${instead}`,
   });
 
 const unsure = () =>
@@ -95,13 +98,13 @@ const make = Effect.gen(function* () {
     return thread === undefined ? yield* unsure() : thread.projectId;
   });
 
-  const mayWrite = (initiativeId: ThreadId) =>
-    sql<{ readonly allowed: number }>`
-      SELECT agent_writes AS "allowed" FROM initiative_linear
+  const readSwitch = (initiativeId: ThreadId) =>
+    sql<{ readonly allowed: number; readonly linked: number }>`
+      SELECT agent_writes AS "allowed", link_id IS NOT NULL AS "linked" FROM initiative_linear
       WHERE coordinator_thread_id = ${initiativeId}
     `.pipe(
       NodeSqliteClient.readOnly,
-      Effect.map(([row]) => row?.allowed === 1),
+      Effect.map(([row]) => ({ allowed: row?.allowed === 1, linked: row?.linked === 1 })),
     );
 
   const readBlockingLinks = sql<{
@@ -152,10 +155,13 @@ const make = Effect.gen(function* () {
     if (caller.kind === "thread") {
       const membership = yield* orUnsure(store.membershipOf(caller.threadId));
       if (membership !== null) {
-        if (yield* orUnsure(mayWrite(membership.initiativeId))) return;
+        const { allowed, linked } = yield* orUnsure(readSwitch(membership.initiativeId));
+        if (allowed) return;
         return yield* refuse(
           caller,
           "This initiative doesn't write to Linear, so nothing was sent.",
+          // Without a project the tool has nowhere to suggest to.
+          membership.role === "coordinator" && linked ? COORDINATOR_INSTEAD : INSTEAD,
         );
       }
       writtenFrom.add(yield* projectOf(caller.threadId));

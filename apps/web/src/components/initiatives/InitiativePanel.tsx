@@ -28,7 +28,17 @@ import {
 } from "@t3tools/contracts/initiative";
 import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
 import { useNavigate } from "@tanstack/react-router";
-import { getMessages, msg, type Msg, T, useGT, useLocale, useMessages } from "gt-react";
+import {
+  getMessages,
+  msg,
+  type Msg,
+  part,
+  plural,
+  T,
+  useGT,
+  useLocale,
+  useMessages,
+} from "gt-react";
 import {
   ArchiveIcon,
   ArchiveRestoreIcon,
@@ -45,7 +55,11 @@ import { APP_VERSION } from "~/branding";
 import { useThreadActions } from "~/hooks/useThreadActions";
 import { cn } from "~/lib/utils";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
-import { useInitiative, useInitiativeLinearSupported } from "~/state/initiatives";
+import {
+  useInitiative,
+  useInitiativeLinearSupported,
+  useWaitingLinearSuggestions,
+} from "~/state/initiatives";
 import { initiativeWorkerGroupsAtom, useInitiativeTasksSupported } from "~/state/initiativeTasks";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
@@ -160,6 +174,7 @@ function InitiativeOverview({
   );
   const { name, status } = initiative;
   const panelFocus = usePanelFocus(noticeAreaRef);
+  const waiting = useWaitingLinearSuggestions(threadRef);
   return (
     <div
       ref={noticeAreaRef}
@@ -258,8 +273,25 @@ function InitiativeOverview({
           }}
         >
           {tabs.map((entry) => (
-            <Toggle key={entry} value={entry}>
+            <Toggle
+              key={entry}
+              value={entry}
+              aria-label={
+                entry === "linear" && waiting > 0
+                  ? gt`${plural(
+                      { waiting },
+                      {
+                        one: part`Linear, ${{ waiting }} suggestion waiting`,
+                        other: part`Linear, ${{ waiting }} suggestions waiting`,
+                      },
+                    )}`
+                  : undefined
+              }
+            >
               {m(TAB_LABELS[entry])}
+              {entry === "linear" && waiting > 0 ? (
+                <span className="text-xs text-muted-foreground tabular-nums">{waiting}</span>
+              ) : null}
             </Toggle>
           ))}
         </ToggleGroup>

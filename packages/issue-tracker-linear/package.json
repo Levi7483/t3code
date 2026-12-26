@@ -5,8 +5,10 @@
   "exports": {
     "./shared/issueUrl": "./src/shared/issueUrl.ts",
     "./server/driver": "./src/server/driver.ts",
+    "./server/linearPostPreview": "./src/server/linearPostPreview.ts",
     "./server/LinearProjectErrors": "./src/server/LinearProjectErrors.ts",
-    "./server/LinearProjectReader": "./src/server/LinearProjectReader.ts"
+    "./server/LinearProjectReader": "./src/server/LinearProjectReader.ts",
+    "./server/LinearProjectWriter": "./src/server/LinearProjectWriter.ts"
   },
   "scripts": {
     "test": "vp test run --config ../../vite.config.ts --dir .",

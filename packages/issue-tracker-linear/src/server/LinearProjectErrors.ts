@@ -192,6 +192,20 @@ export class LinearPostIdInUseError extends Schema.TaggedError<LinearPostIdInUse
   }
 }
 
+/** T3 stopped a post before sending it, because Linear has changed since the user confirmed it. */
+export class LinearPostStoppedError extends Schema.TaggedError<LinearPostStoppedError>()(
+  "LinearPostStoppedError",
+  {
+    operation: Schema.String,
+    /** `target-changed` has a warning that wasn't accepted. */
+    reason: Schema.Literals(["other-poster", "target-missing", "target-changed"]),
+  },
+) {
+  override get message(): string {
+    return "T3 stopped before sending, because this isn't what was confirmed.";
+  }
+}
+
 export type LinearReadError = LinearRequestError;
 
 export type LinearWriteError =
@@ -200,4 +214,5 @@ export type LinearWriteError =
   | LinearInvalidIdError
   | LinearPostNotFoundError
   | LinearPostOutcomeUnknownError
-  | LinearPostIdInUseError;
+  | LinearPostIdInUseError
+  | LinearPostStoppedError;

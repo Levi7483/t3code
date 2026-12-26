@@ -252,6 +252,7 @@ const issuesById =
 const ERROR_FIELDS = [
   "_tag",
   "operation",
+  "reason",
   "message",
   "status",
   "code",
@@ -1553,6 +1554,110 @@ describe("LinearProjectWriter", () => {
       expect(operations()).toEqual(["T3CommentPost"]);
     }),
   );
+
+  it.effect("a confirmed post is checked, and a repeated one looked for, before it is sent", () =>
+    Effect.gen(function* () {
+      const who = (viewer: string, organization = "org-1") => ({
+        viewer: { id: viewer, name: "Sam Doe" },
+        organization: { id: organization, name: "Acme" },
+      });
+      const sam = who("user-1");
+      const issue = { ...linearIssue(1), id: ISSUE };
+      const comment = { kind: COMMENT, target: "T3CommentTarget" };
+      const update = { kind: UPDATE, target: "T3ProjectUpdateTarget" };
+      const issues = (...nodes: ReadonlyArray<object>) => ({ issues: connection(nodes) });
+      const projects = (...nodes: ReadonlyArray<object>) => ({ projects: connection(nodes) });
+      const moved = issues({ ...issue, project: { id: OTHER_PROJECT }, archivedAt: "2026-07-09" });
+      const missing = () => refusal("Entity not found: Post", "INPUT_ERROR");
+      const stopped = (reason: string) => ({
+        _tag: "LinearPostStoppedError",
+        reason,
+        message: "T3 stopped before sending, because this isn't what was confirmed.",
+      });
+      const posted = (alreadyPosted: boolean) => ({ id: POST, alreadyPosted });
+      const archived = linearProject({ archivedAt: "2026-07-09" });
+      const [onIssue, onProject] = [issues(issue), projects(archived)];
+      const denied = () => refusal("No", "FORBIDDEN", 403);
+      /** `lookup` is what a repeated post finds; a first one isn't looked up. */
+      type Row = readonly [
+        on: typeof comment | typeof update,
+        preview: object,
+        lookup: Answer | null,
+        result: object,
+        sent: boolean,
+      ];
+      const stops: ReadonlyArray<readonly [preview: object, reason: string]> = [
+        [{ ...who("user-2"), ...onIssue }, "other-poster"],
+        [{ ...who("user-1", "org-2"), ...onIssue }, "other-poster"],
+        [{ ...sam, ...issues() }, "target-missing"],
+        [{ ...sam, ...issues({ ...issue, trashed: true }) }, "target-missing"],
+        [{ ...sam, ...moved }, "target-changed"],
+      ];
+      const repeats = [
+        [comment, issues(), onIssue],
+        [update, projects(), onProject],
+      ] as const;
+      const rows: ReadonlyArray<Row> = [
+        [comment, { ...sam, ...onIssue }, null, posted(false), true],
+        [update, { ...sam, ...onProject }, null, posted(false), true],
+        ...stops.flatMap(([preview, reason]): ReadonlyArray<Row> => [
+          [comment, preview, null, stopped(reason), false],
+          [comment, preview, missing, stopped(reason), false],
+        ]),
+        ...repeats.flatMap(([on, gone, here]): ReadonlyArray<Row> => {
+          const [found, elsewhere] = [on.kind.found("target"), on.kind.found("elsewhere")];
+          return [
+            [on, { ...sam, ...gone }, () => data(found), posted(true), false],
+            [on, { ...sam, ...here }, missing, posted(false), true],
+            [on, { ...sam, ...here }, dropped(), UNREACHABLE, false],
+            [on, { ...sam, ...here }, denied, { ...ACCESS_DENIED, status: 403 }, false],
+            [on, { ...sam, ...here }, () => data(elsewhere), ID_IN_USE, false],
+          ];
+        }),
+      ];
+      for (const [index, [on, preview, lookup, result, sent]] of rows.entries()) {
+        const { kind, target } = on;
+        let reads = 0;
+        const { writer, calls } = yield* fakeLinear(
+          {
+            [target]: () => data(preview),
+            [kind.mutation]: () => data(kind.created(true, "target")),
+            ...(lookup === null ? {} : { [kind.lookup]: lookup }),
+          },
+          () => Effect.sync(() => Option.some({ token: `lin_api_${++reads}`, fields: {} })),
+        );
+        const input = {
+          id: POST,
+          body: "  Shipped\n",
+          conditions: {
+            posterId: "org-1:user-1",
+            projectId: PROJECT,
+            acceptedWarnings: ["archived"] as const,
+            resend: lookup !== null,
+          },
+        };
+        const answer = yield* outcome<unknown, object, never>(
+          on === comment
+            ? writer.postComment({ ...input, issueId: ISSUE })
+            : writer.postProjectUpdate({ ...input, projectId: PROJECT }),
+        );
+        expect([index, answer]).toMatchObject([index, result]);
+        const looks = lookup !== null && Reflect.get(result, "reason") !== "other-poster";
+        expect([index, calls.map(({ operation }) => operation)]).toEqual([
+          index,
+          [target, ...(looks ? [kind.lookup] : []), ...(sent ? [kind.mutation] : [])],
+        ]);
+        if (sent) {
+          expect(calls.at(-1)!.variables.input).toEqual({
+            id: POST,
+            body: "  Shipped\n",
+            ...(on === comment ? { issueId: ISSUE } : { projectId: PROJECT }),
+          });
+        }
+        expect(new Set(calls.map((call) => call.authorization))).toEqual(new Set(["lin_api_1"]));
+      }
+    }),
+  );
 });
 
 describe("Linear project services", () => {
@@ -1572,6 +1677,7 @@ describe("Linear project services", () => {
         "getProject",
         "listIssues",
         "listProjects",
+        "previewPost",
         "refreshIssues",
       ]);
       expect(Object.keys(linear.writer).toSorted()).toEqual(["postComment", "postProjectUpdate"]);
