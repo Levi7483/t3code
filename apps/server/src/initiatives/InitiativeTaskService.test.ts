@@ -56,6 +56,7 @@ import * as InitiativeTaskHandlers from "../mcp/toolkits/initiativeTasks/handler
 import { InitiativeTaskToolkit } from "../mcp/toolkits/initiativeTasks/tools.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as InitiativeLastSeenService from "./InitiativeLastSeenService.ts";
 import * as InitiativeService from "./InitiativeService.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
@@ -76,7 +77,7 @@ const server = (
     "databaseLayer"
   > = {},
 ) =>
-  InitiativeTaskService.layer.pipe(
+  Layer.merge(InitiativeTaskService.layer, InitiativeLastSeenService.layer).pipe(
     Layer.provideMerge(InitiativeService.layer),
     Layer.provideMerge(
       McpToolkitSupport.makeMcpTestBaseLayer({ name: "initiative-tasks", ...options }),
@@ -239,8 +240,23 @@ const follow = Effect.fn("follow")(function* <A, E>(stream: Stream.Stream<A, E>)
   return { next: Queue.take(received), ended: Effect.flip(Fiber.join(reading)) };
 });
 
-const refusal = <A>(change: Effect.Effect<A, InitiativeTaskError>) =>
+const refusal = <A, R>(change: Effect.Effect<A, InitiativeTaskError, R>) =>
   Effect.map(Effect.flip(change), ({ reason, message }) => ({ reason, message }));
+
+const markSeen = Effect.fn("markSeen")(function* (
+  initiativeId: ThreadId,
+  columns: ReadonlyArray<readonly [id: string, column: string | null]>,
+) {
+  const service = yield* InitiativeLastSeenService.InitiativeLastSeenService;
+  const tasks = columns.map(([id, column]) => ({ id: taskId(id), column }));
+  return yield* service.mark({ initiativeId, tasks });
+});
+/** What a client that connects now is sent first. */
+const readLastSeen = Effect.fn("readLastSeen")(function* (initiativeId: ThreadId) {
+  const service = yield* InitiativeLastSeenService.InitiativeLastSeenService;
+  const [first] = yield* service.subscribe(initiativeId).pipe(Stream.take(1), Stream.runCollect);
+  return first;
+});
 
 const providerInstanceId = ProviderInstanceId.make("codex");
 const capabilities = new Set(["orchestration"] as const);
@@ -920,13 +936,19 @@ it.effect("finishing leaves the worker alone, and only an archive closes the lis
     yield* initiatives.changeStatus({ id, action: "pause" });
     yield* release.create("export", { after: null });
     yield* release.update("dates", { resolution: "canceled" });
-    const read = Effect.all([release.list, release.details("dates")]);
+    yield* markSeen(id, [["dates", "working"]]);
+    const read = Effect.all([release.list, release.details("dates"), readLastSeen(id)]);
     const saved = yield* read;
     expect(saved[0].map((row) => row.resolution?.outcome)).toEqual([undefined, "canceled"]);
+    expect(saved[2]).toEqual({
+      lastSeen: { at: "1970-01-01T00:04:00.000Z", tasks: [{ id: "dates", column: "working" }] },
+    });
+    yield* TestClock.setTime(300_000);
     const expectReadOnly = Effect.gen(function* () {
       const refused = { reason: "wrong-status", message: MESSAGES.archived };
       expect(yield* refusal(release.create("docs"))).toEqual(refused);
       expect(yield* refusal(release.update("dates", { title: "Changed" }))).toEqual(refused);
+      expect(yield* refusal(markSeen(id, [["dates", "canceled"]]))).toEqual(refused);
       expect(yield* read).toEqual(saved);
     });
     // An archive still waiting for the running work to stop.
@@ -954,7 +976,11 @@ it.effect(
       const kept = yield* release.create("dates", { title: "Tag v2" });
       const list = yield* follow(tasks.subscribeList(initiativeId));
       const opened = yield* follow(tasks.subscribeDetails({ initiativeId, id: taskId("dates") }));
-      yield* Effect.all([list.next, opened.next]);
+      yield* markSeen(initiativeId, [["dates", "todo"]]);
+      const keptSeen = yield* markSeen(release.initiativeId, [["dates", "working"]]);
+      const { subscribe } = yield* InitiativeLastSeenService.InitiativeLastSeenService;
+      const seen = yield* follow(subscribe(initiativeId));
+      yield* Effect.all([list.next, opened.next, seen.next]);
 
       yield* initiatives.delete(initiativeId);
       const gone = { reason: "not-found", message: "Initiative not found." };
@@ -962,8 +988,14 @@ it.effect(
       expect(yield* refusal(cleanup.details("dates"))).toEqual(gone);
       expect(yield* refusal(cleanup.create("export"))).toEqual(gone);
       expect(yield* refusal(cleanup.update("dates", { title: "Changed" }))).toEqual(gone);
-      expect([yield* list.ended, yield* opened.ended]).toMatchObject([gone, gone]);
+      for (const id of [initiativeId, ThreadId.make("never-existed")]) {
+        expect(yield* refusal(readLastSeen(id))).toEqual(gone);
+        expect(yield* refusal(markSeen(id, [["dates", "done"]]))).toEqual(gone);
+      }
+      const ended = [yield* list.ended, yield* opened.ended, yield* seen.ended];
+      expect(ended).toMatchObject([gone, gone, gone]);
       expect(yield* release.list).toEqual([kept]);
+      expect(yield* readLastSeen(release.initiativeId)).toEqual({ lastSeen: keptSeen });
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
@@ -1057,6 +1089,100 @@ it.effect("of several agents adding one issue at once, only the first gets it", 
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+it.effect(
+  "marking as seen replaces what every client is sent and keeps an unknown task's column",
+  () =>
+    Effect.gen(function* () {
+      const { createInitiative } = yield* useTasks;
+      const { subscribe } = yield* InitiativeLastSeenService.InitiativeLastSeenService;
+      const cleanup = yield* createInitiative("cleanup");
+      const release = yield* createInitiative("release");
+      const { initiativeId } = cleanup;
+      const clients = yield* Effect.replicateEffect(follow(subscribe(initiativeId)), 2);
+      const next = Effect.forEach(clients, (client) => client.next);
+      expect(yield* next).toEqual([{ lastSeen: null }, { lastSeen: null }]);
+
+      yield* TestClock.setTime(60_000);
+      const first = yield* markSeen(initiativeId, [
+        ["a", "working"],
+        ["b", "queued"],
+        ["__proto__", "needs-you"],
+        ["newer", "column-of-a-newer-version"],
+        ["not-sent-again", "done"],
+        ["unknown", null],
+      ]);
+      expect(first).toEqual({
+        at: "1970-01-01T00:01:00.000Z",
+        tasks: [
+          { id: "a", column: "working" },
+          { id: "b", column: "queued" },
+          { id: "__proto__", column: "needs-you" },
+          { id: "newer", column: "column-of-a-newer-version" },
+          { id: "not-sent-again", column: "done" },
+        ],
+      });
+      expect(yield* next).toEqual([{ lastSeen: first }, { lastSeen: first }]);
+
+      yield* TestClock.setTime(120_000);
+      const other = yield* markSeen(release.initiativeId, [
+        ["a", "canceled"],
+        ["constructor", "todo"],
+      ]);
+      yield* cleanup.create("a");
+      yield* cleanup.update("a", { resolution: "done" });
+      expect(yield* readLastSeen(initiativeId)).toEqual({ lastSeen: first });
+
+      yield* TestClock.setTime(180_000);
+      const second = yield* markSeen(initiativeId, [
+        ["newer", null],
+        ["__proto__", null],
+        ["constructor", null],
+        ["b", "in-review"],
+        ["a", null],
+      ]);
+      expect(second).toEqual({
+        at: "1970-01-01T00:03:00.000Z",
+        tasks: [
+          { id: "newer", column: "column-of-a-newer-version" },
+          { id: "__proto__", column: "needs-you" },
+          { id: "b", column: "in-review" },
+          { id: "a", column: "working" },
+        ],
+      });
+      expect(yield* next).toEqual([{ lastSeen: second }, { lastSeen: second }]);
+      expect(yield* readLastSeen(release.initiativeId)).toEqual({ lastSeen: other });
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("a mark that can't be saved says why and leaves the snapshot as it was", () =>
+  Effect.gen(function* () {
+    const { createInitiative } = yield* useTasks;
+    const sql = yield* SqlClient.SqlClient;
+    const { initiativeId } = yield* createInitiative("cleanup");
+    const columns = (count: number, column: string) =>
+      Array.from({ length: count }, (_, index) => [`task-${index}`, column] as const);
+    const lastSeen = yield* markSeen(initiativeId, columns(500, "working"));
+    yield* TestClock.setTime(60_000);
+    expect(yield* refusal(markSeen(initiativeId, columns(501, "done")))).toEqual({
+      reason: "invalid",
+      message: "An initiative can have at most 500 tasks.",
+    });
+    expect(yield* readLastSeen(initiativeId)).toEqual({ lastSeen });
+
+    yield* sql`PRAGMA query_only = ON`;
+    const unsaved = yield* refusal(markSeen(initiativeId, columns(1, "done")));
+    const unread = yield* refusal(readLastSeen(initiativeId));
+    yield* sql`PRAGMA query_only = OFF`;
+    expect(yield* readLastSeen(initiativeId)).toEqual({ lastSeen });
+    const readOnly =
+      "The T3 Code server database is read-only (SQLITE_READONLY). On the machine running the server, check that its data directory is writable and its disk is mounted read-write, then retry.";
+    expect([unsaved, unread]).toEqual([
+      { reason: "failed", message: `Could not save what you last saw. ${readOnly}` },
+      { reason: "failed", message: `Could not read what you last saw. ${readOnly}` },
+    ]);
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
 it.effect("a change is sent to the others although its sender left as it was saved", () => {
   let leaveOnceSaved = false;
   // Interrupts the sender between the commit and whatever follows it.
@@ -1088,6 +1214,16 @@ it.effect("a change is sent to the others although its sender left as it was sav
     const saved = yield* cleanup.list;
     expect(saved.map(({ id }) => id)).toEqual(["dates"]);
     expect(yield* other.next).toEqual({ tasks: saved });
+
+    const { subscribe } = yield* InitiativeLastSeenService.InitiativeLastSeenService;
+    const otherSeen = yield* follow(subscribe(cleanup.initiativeId));
+    expect(yield* otherSeen.next).toEqual({ lastSeen: null });
+    leaveOnceSaved = true;
+    const marker = yield* Effect.forkScoped(markSeen(cleanup.initiativeId, [["dates", "todo"]]));
+    expect(Exit.hasInterrupts(yield* Fiber.await(marker))).toBe(true);
+    expect(yield* otherSeen.next).toEqual({
+      lastSeen: { at: "1970-01-01T00:00:00.000Z", tasks: [{ id: "dates", column: "todo" }] },
+    });
   }).pipe(Effect.scoped, Effect.provide(server({ databaseLayer })));
 });
 
@@ -1098,7 +1234,11 @@ it.effect("a restarted server has every task as it was", () =>
     const read = Effect.gen(function* () {
       const tasks = yield* InitiativeTaskService.InitiativeTaskService;
       const dates = yield* tasks.details({ initiativeId, id: taskId("dates") });
-      return { ...(yield* tasks.list(initiativeId)), dates };
+      return {
+        ...(yield* tasks.list(initiativeId)),
+        dates,
+        seen: yield* readLastSeen(initiativeId),
+      };
     });
     const before = yield* Effect.gen(function* () {
       const { createInitiative, createThread } = yield* useTasks;
@@ -1108,9 +1248,24 @@ it.effect("a restarted server has every task as it was", () =>
       yield* cleanup.create("dates", { description: "Off by a day", worker, issue });
       yield* cleanup.create("export", { after: null });
       yield* cleanup.update("dates", { resolution: "done" });
+      const seen = { at: "1970-01-01T00:00:00.000Z", tasks: [{ id: "dates", column: "done" }] };
+      // Of two marks at once, the one that doesn't know the column must not bring back the old one.
+      for (const columns of [
+        ["done", null],
+        [null, "done"],
+      ]) {
+        yield* markSeen(initiativeId, [["dates", "working"]]);
+        yield* Effect.forEach(columns, (column) => markSeen(initiativeId, [["dates", column]]), {
+          concurrency: "unbounded",
+        });
+        expect(yield* readLastSeen(initiativeId)).toEqual({ lastSeen: seen });
+      }
       return yield* read;
     }).pipe(Effect.provide(server({ databaseLayer })));
     expect(before.dates).toEqual({ ...before.tasks[1], description: "Off by a day" });
+    expect(before.seen).toEqual({
+      lastSeen: { at: "1970-01-01T00:00:00.000Z", tasks: [{ id: "dates", column: "done" }] },
+    });
     expect(yield* read.pipe(Effect.provide(server({ databaseLayer })))).toEqual(before);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
