@@ -241,20 +241,25 @@ function serveTasks(
   answer(WS_METHODS.initiativeTasksUpdate, (input: InitiativeTaskUpdateInput) => {
     const { id, title, description, worker, resolution, after } = input;
     if (description !== undefined) describe(id, description);
-    change(id, {
-      ...(title === undefined ? {} : { title }),
-      ...(worker === null ? { worker } : {}),
-      ...(resolution === undefined
-        ? {}
-        : { resolution: resolution === null ? null : { outcome: resolution, at: AT } }),
+    // One update, as the server saves a change whole before it sends the list again.
+    const { tasks } = list.update((before) => {
+      const saved: InitiativeTask = {
+        ...before.tasks.find((task) => task.id === id)!,
+        ...(title === undefined ? {} : { title }),
+        ...(worker === null ? { worker } : {}),
+        ...(resolution === undefined
+          ? {}
+          : { resolution: resolution === null ? null : { outcome: resolution, at: AT } }),
+        updatedAt: now(),
+      };
+      if (after === undefined) {
+        return { tasks: before.tasks.map((task) => (task.id === id ? saved : task)) };
+      }
+      const others = before.tasks.filter((task) => task.id !== id);
+      const place = after === null ? 0 : others.findIndex((task) => task.id === after) + 1;
+      return { tasks: others.toSpliced(place, 0, saved) };
     });
-    const saved = current().find((task) => task.id === id)!;
-    if (after !== undefined) {
-      const tasks = current().filter((task) => task.id !== id);
-      const place = after === null ? 0 : tasks.findIndex((task) => task.id === after) + 1;
-      list.update(() => ({ tasks: tasks.toSpliced(place, 0, saved) }));
-    }
-    return saved;
+    return tasks.find((task) => task.id === id)!;
   });
   return {
     reads,
