@@ -1,0 +1,187 @@
+import {
+  CommandId,
+  NodeId,
+  RunId,
+  RuntimeRequestId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  idleCompactionOf,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2Run,
+  type OrchestrationV2ServerCommand,
+} from "@t3tools/contracts/orchestrationV2";
+import { latestExecutedRun, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
+import * as DateTime from "effect/DateTime";
+
+const MAX_RUNS_READ = 10;
+
+export const PLAIN_TEXT_QUESTION_COMMAND_PREFIX = "server:plain-text-question:";
+export const PLAIN_TEXT_QUESTION_REQUEST_PREFIX = "runtime-request:plain-text-question:";
+
+export const plainTextQuestionIds = (runId: RunId) => ({
+  commandId: CommandId.make(`${PLAIN_TEXT_QUESTION_COMMAND_PREFIX}${runId}`),
+  requestId: RuntimeRequestId.make(`${PLAIN_TEXT_QUESTION_REQUEST_PREFIX}${runId}`),
+  nodeId: NodeId.make(`node:plain-text-question:${runId}`),
+  turnItemId: TurnItemId.make(`turn-item:plain-text-question:${runId}`),
+});
+
+export const plainTextQuestionClearId = (requestId: RuntimeRequestId) =>
+  CommandId.make(`server:plain-text-question-clear:${requestId}`);
+
+export const isPlainTextQuestionId = (requestId: RuntimeRequestId) =>
+  requestId.startsWith(PLAIN_TEXT_QUESTION_REQUEST_PREFIX);
+
+/** T3 Code repeats these under the same id, so a refusal must not be the answer for good. */
+export const leavesNoReceipt = (command: OrchestrationV2ServerCommand) =>
+  command.type === "plain_text_question.record" ||
+  (command.type === "thread.user-input.dismiss" &&
+    isPlainTextQuestionId(command.requestId) &&
+    command.commandId === plainTextQuestionClearId(command.requestId));
+
+type Runs = ReadonlyArray<OrchestrationV2Run>;
+type Messages = ReadonlyArray<OrchestrationV2ConversationMessage>;
+
+const isIdleCompaction = (message: OrchestrationV2ConversationMessage) =>
+  message.idleCompaction !== undefined || idleCompactionOf(message) !== undefined;
+
+const neverStarted = (run: OrchestrationV2Run) =>
+  run.status === "cancelled" && run.startedAt === null;
+
+const withoutIdleCompactions = (runs: Runs, messages: Messages) => {
+  const compactions = new Set(messages.filter(isIdleCompaction).map((message) => message.id));
+  return runs.filter((run) => !compactions.has(run.userMessageId));
+};
+
+export const latestRealRun = (runs: Runs, messages: Messages) =>
+  latestExecutedRun(withoutIdleCompactions(runs, messages));
+
+/** The runs whose replies can matter, the latest first. */
+export const runsToRead = (runs: Runs, messages: Messages) =>
+  withoutIdleCompactions(runs, messages)
+    .filter((run) => run.status !== "queued" && !neverStarted(run))
+    .toSorted((left, right) => (runRanAfter(left, right) ? -1 : 1))
+    .slice(0, MAX_RUNS_READ);
+
+/** Whether the thread went on after the turn that asked this, or that turn is gone. */
+export const isOvertaken = (requestId: RuntimeRequestId, runs: Runs, messages: Messages) => {
+  const asking = runs.find((run) => plainTextQuestionIds(run.id).requestId === requestId);
+  return (
+    asking === undefined ||
+    asking.status === "rolled_back" ||
+    withoutIdleCompactions(runs, messages).some(
+      (run) => run.ordinal > asking.ordinal && !neverStarted(run),
+    )
+  );
+};
+
+/** Whether a person or another agent wrote this message, rather than T3 Code or a schedule. */
+const someoneWrote = (
+  message: OrchestrationV2ConversationMessage,
+  run: OrchestrationV2Run | undefined,
+) => {
+  if (message.role !== "user") return false;
+  if (run?.manualContinuationOfRunId !== undefined) return true;
+  if (run !== undefined && (run.status === "rolled_back" || neverStarted(run))) return false;
+  const continuesByItself =
+    run?.usageLimitContinuationOfRunId !== undefined ||
+    run?.restartContinuationOfRunId !== undefined;
+  if (continuesByItself && run.userMessageId === message.id) return false;
+  return (
+    message.notification === undefined &&
+    message.delegatedCompletion === undefined &&
+    message.scheduledTaskId === undefined &&
+    !isIdleCompaction(message)
+  );
+};
+
+/** What the agent said since someone last wrote and since a question was last looked for. */
+export const repliesToRead = ({
+  runs,
+  messages,
+  replies,
+  checked,
+}: {
+  readonly runs: Runs;
+  readonly messages: Messages;
+  readonly replies: ReadonlyMap<RunId, string>;
+  /** "cleared" by T3 Code, or "done" for any other turn that was looked at. */
+  readonly checked: ReadonlyMap<RunId, "no" | "cleared" | "done">;
+}) => {
+  const runsById = new Map(runs.map((run) => [run.id, run]));
+  const lastWritten = Math.max(
+    ...messages
+      .filter((message) =>
+        someoneWrote(message, message.runId === null ? undefined : runsById.get(message.runId)),
+      )
+      .map((message) => DateTime.toEpochMillis(message.createdAt)),
+  );
+  const collected: Array<string> = [];
+  for (const run of runsToRead(runs, messages)) {
+    if (run.completedAt !== null && DateTime.toEpochMillis(run.completedAt) < lastWritten) break;
+    if (checked.get(run.id) === "done") break;
+    const reply = run.status === "completed" ? replies.get(run.id) : undefined;
+    if (reply !== undefined && reply.trim() !== "") collected.push(reply);
+  }
+  const [finalReply, ...earlier] = collected;
+  return finalReply === undefined ? null : { finalReply, earlierReplies: earlier.toReversed() };
+};
+
+const withoutCode = (text: string) => {
+  const kept: Array<string> = [];
+  let fence: string | null = null;
+  for (const line of text.split(/\r?\n/)) {
+    const [, marks, rest] = /^(?:[\s>]|[-*+]\s|\d+[.)]\s)*(`{3,}|~{3,})(.*)$/.exec(line) ?? [];
+    if (fence !== null) {
+      if (marks?.startsWith(fence) && rest?.trim() === "") fence = null;
+      continue;
+    }
+    // Backticks after the marks make it inline code.
+    if (marks !== undefined && !(marks.startsWith("`") && rest?.includes("`"))) {
+      fence = marks;
+      continue;
+    }
+    kept.push(line);
+  }
+  return kept.join("\n").replace(/(?<!`)(`+)(?!`)(?:(?!\n\s*\n)[\s\S])*?(?<!`)\1(?!`)/g, " ");
+};
+
+const QUESTION_MARK = /[？؟⸮]|\?(?=[^ -~\s]|[)\]}"'”’»*_~|>.,!?:;]*(?:\s|$))/u;
+const LETTERED_CHOICE =
+  /^[\s>*_\-(]*(?:[Oo]ption\s+)?([A-F])(?:[).:](?=[\s*_)]|$)|\*\*|__|\s+[-–—]\s)/gmu;
+const NUMBERED_OPTION = /^[\s>*_\-(]*option\s+\d/gimu;
+const WAITING_PHRASES = new RegExp(
+  [
+    String.raw`let me know\b`,
+    String.raw`tell me (?:which|what|if|whether|how|when)\b`,
+    String.raw`which (?:one|option)\b`,
+    String.raw`up to you\b`,
+    String.raw`your (?:call|choice|decision|approval|go-ahead|input|answer)\b`,
+    // Open-ended, so that "needs your key" counts too.
+    "needs? you",
+    "waiting (?:for|on) you",
+    "wait for you",
+    String.raw`(?:do|would) you (?:want|like|prefer)\b`,
+    String.raw`want me to\b`,
+    String.raw`(?:should|shall) I\b`,
+    String.raw`please (?:confirm|choose|decide|pick|approve|advise|provide|share|send|sign in|log in|grant)\b`,
+    String.raw`before I (?:can )?(?:continue|proceed|go on|start|merge)\b`,
+    String.raw`(?:can't|cannot|can not) (?:continue|proceed|go on)\b`,
+    String.raw`blocked (?:on|until)\b`,
+    String.raw`for you to (?:decide|choose|confirm)\b`,
+  ]
+    .map((phrase) => String.raw`\b${phrase}`)
+    .join("|"),
+  "iu",
+);
+
+/** Cheap and generous: decides only whether a reply is worth showing to a model. */
+export const mayContainQuestion = (text: string) => {
+  const prose = withoutCode(text);
+  return (
+    QUESTION_MARK.test(prose) ||
+    new Set(Array.from(prose.matchAll(LETTERED_CHOICE), ([, letter]) => letter)).size > 1 ||
+    Array.from(prose.matchAll(NUMBERED_OPTION)).length > 1 ||
+    WAITING_PHRASES.test(prose.replaceAll("’", "'").replace(/\s+/gu, " "))
+  );
+};

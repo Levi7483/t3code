@@ -20,6 +20,7 @@ import * as KeyedLock from "@t3tools/shared/KeyedLock";
 
 import { forkParked } from "../serverActivation.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import { isPlainTextQuestionId } from "./plainTextQuestion.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
 export class DelegatedTaskQuestionReactor extends Context.Service<
@@ -196,6 +197,8 @@ const make = Effect.gen(function* () {
         yield* cancelQueuedWakes(parentThreadId, [event.payload.id]);
         return;
       }
+      // The worker has stopped, so its result already tells the parent what it said.
+      if (isPlainTextQuestionId(event.payload.id)) return;
       const {
         runs: [askingRun],
       } = yield* projections.getThreadRecords(child.id, ["runs"], {

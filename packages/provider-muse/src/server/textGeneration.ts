@@ -40,6 +40,10 @@ import {
   sanitizePrTitle,
   toJsonSchemaObject,
 } from "@t3tools/provider-core/server/textGenerationUtils";
+import {
+  buildWaitingQuestionsPrompt,
+  usableWaitingQuestions,
+} from "@t3tools/provider-core/server/waitingQuestion";
 
 const SessionStarted = Schema.Struct({ session: Schema.Struct({ sessionId: Schema.String }) });
 const ItemNotification = Schema.Struct({
@@ -397,6 +401,16 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
     });
   const generateReviewGuide: ProviderTextGeneration["generateReviewGuide"] = () =>
     Effect.fail(investigationUnsupported("generateReviewGuide", "Muse Code"));
+  const findWaitingQuestions: ProviderTextGeneration["findWaitingQuestions"] = Effect.fn(
+    "MuseTextGeneration.findWaitingQuestions",
+  )(function* (input) {
+    const generated = yield* runMuseJson({
+      operation: "findWaitingQuestions",
+      ...buildWaitingQuestionsPrompt(input),
+      modelSelection: input.modelSelection,
+    });
+    return yield* usableWaitingQuestions(generated);
+  });
   return {
     generateCommitMessage,
     generatePrContent,
@@ -404,5 +418,6 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
     generateThreadTitle,
     generateReviewGuide,
     generateTranscriptionPostProcessing,
+    findWaitingQuestions,
   } satisfies ProviderTextGeneration;
 });

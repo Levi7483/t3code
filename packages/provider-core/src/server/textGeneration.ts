@@ -119,6 +119,24 @@ export interface TranscriptionPostProcessingResult {
   transcription: string;
 }
 
+export interface WaitingQuestionsInput {
+  cwd: string;
+  finalReply: string;
+  /** Replies nobody has responded to since, oldest first. */
+  earlierReplies: ReadonlyArray<string>;
+  modelSelection: ModelSelection;
+  projectId?: ProjectId | null | undefined;
+}
+
+export interface WaitingQuestionsResult {
+  /** Empty when the agent isn't waiting for its user. */
+  questions: ReadonlyArray<{
+    header: string;
+    question: string;
+    options: ReadonlyArray<{ label: string; description: string }>;
+  }>;
+}
+
 export interface ProviderTextGeneration {
   readonly generateTranscriptionPostProcessing: (
     input: TranscriptionPostProcessingInput,
@@ -143,4 +161,8 @@ export interface ProviderTextGeneration {
   readonly generateReviewGuide: (
     input: ReviewGuideGenerationInput,
   ) => Effect.Effect<ReviewGuideGenerationResult, TextGenerationError>;
+
+  readonly findWaitingQuestions: (
+    input: WaitingQuestionsInput,
+  ) => Effect.Effect<WaitingQuestionsResult, TextGenerationError>;
 }

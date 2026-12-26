@@ -5,15 +5,20 @@ import { expect, it } from "@effect/vitest";
 import {
   CommandId,
   EnvironmentId,
+  EventId,
+  GuestMessageId,
+  GuestShareId,
   MessageId,
+  PlanId,
   ProjectId,
   ProviderTurnId,
-  type RunId,
+  RunId,
   RuntimeRequestId,
   ScheduledTaskId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
+import { TextGenerationError } from "@t3tools/contracts/git";
 import { InitiativeError, type InitiativeChangeStatusInput } from "@t3tools/contracts/initiative";
 import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
 import type {
@@ -27,6 +32,7 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import { InitiativeTaskId, type InitiativeTaskListResult } from "@t3tools/contracts/initiativeTask";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import * as NodeUtil from "node:util";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -37,6 +43,7 @@ import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
@@ -46,6 +53,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 
+import { initiativeWorkerPlacement } from "../../../../packages/client-runtime/src/initiativeOverview.ts";
 import { initiativeTaskStage } from "../../../../packages/client-runtime/src/initiativeTaskStage.ts";
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ServerConfig from "../config.ts";
@@ -58,9 +66,15 @@ import * as InitiativeHandlers from "../mcp/toolkits/initiative/handlers.ts";
 import { InitiativeToolkit } from "../mcp/toolkits/initiative/tools.ts";
 import { ClaudeProviderCapabilities } from "../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as DelegatedTaskQuestionReactor from "../orchestration-v2/DelegatedTaskQuestionReactor.ts";
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import {
+  plainTextQuestionClearId,
+  plainTextQuestionIds,
+} from "../orchestration-v2/plainTextQuestion.ts";
+import * as PlainTextQuestionReactor from "../orchestration-v2/PlainTextQuestionReactor.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "../orchestration-v2/ProviderRuntimeRecoveryService.ts";
@@ -79,6 +93,7 @@ import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMoc
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { ServerActivation } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as InitiativeService from "./InitiativeService.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
@@ -260,10 +275,9 @@ type InterceptedRead =
   | "listLiveNestedThreads";
 
 /** What runs before each read of a thread's records that the effect it is provided to makes. */
-const BeforeOwnRead = Context.Reference<(threadId: ThreadId) => Effect.Effect<void>>(
-  "InitiativeServiceTest/BeforeOwnRead",
-  { defaultValue: () => () => Effect.void },
-);
+const BeforeOwnRead = Context.Reference<
+  (threadId: ThreadId) => Effect.Effect<void, ProjectionStore.ProjectionStoreReadError>
+>("InitiativeServiceTest/BeforeOwnRead", { defaultValue: () => () => Effect.void });
 
 /** One T3 Code data folder and repository. Each `server` build is a server started on them. */
 const makeInstall = Effect.fn("makeInstall")(function* (
@@ -3408,6 +3422,921 @@ it.effect("work waiting on a usage limit when paused does not start itself after
         expect(carriedOn.map(({ turn }) => turn.message.text.split("\n").at(-1))).toEqual([
           "Carry on",
           "Carry on",
+        ]);
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+type FindWaitingQuestions = TextGeneration.TextGeneration["Service"]["findWaitingQuestions"];
+type TestServer = Effect.Success<ReturnType<typeof useServer>>;
+
+const NOTHING_FOUND: FindWaitingQuestions = () => Effect.succeed({ questions: [] });
+const CHOICES =
+  "Old files can be read in three ways:\n\nA. Keep both formats\nB. Drop the old one\nC. Ask on every import\n\nWhich one do you want: A, B or C?";
+const FORMAT_QUESTION = {
+  header: "Old files",
+  question: "Which one do you want: A, B or C?",
+  options: [
+    { label: "A: Keep both formats", description: "Reads old and new files." },
+    { label: "B: Drop the old one", description: "B: Drop the old one" },
+    { label: "C: Ask on every import", description: "The person importing decides." },
+  ],
+};
+const FORMAT_FOUND: FindWaitingQuestions = () => Effect.succeed({ questions: [FORMAT_QUESTION] });
+
+/** Looks for questions with a text model that answers like this. `asked` is what it was given. */
+const lookForQuestions = Effect.fn("lookForQuestions")(function* (answer: FindWaitingQuestions) {
+  const asked: Array<Pick<Parameters<FindWaitingQuestions>[0], "finalReply" | "earlierReplies">> =
+    [];
+  const textGeneration = TextGeneration.TextGeneration.of({
+    ...(yield* TextGeneration.TextGeneration),
+    findWaitingQuestions: (input) =>
+      Effect.suspend(() => {
+        asked.push({ finalReply: input.finalReply, earlierReplies: input.earlierReplies });
+        return answer(input);
+      }),
+  });
+  const context = yield* Layer.build(
+    PlainTextQuestionReactor.layer.pipe(
+      Layer.provide(Layer.succeed(TextGeneration.TextGeneration, textGeneration)),
+    ),
+  );
+  return { asked, ...Context.get(context, PlainTextQuestionReactor.PlainTextQuestionReactor) };
+});
+
+/** A model that is still reading. `reading` ends once it has started. */
+const slowModel = Effect.gen(function* () {
+  const started = yield* Deferred.make<void>();
+  const released = yield* Deferred.make<void>();
+  const answer: FindWaitingQuestions = (input) =>
+    Deferred.succeed(started, undefined).pipe(
+      Effect.andThen(Deferred.await(released)),
+      Effect.andThen(FORMAT_FOUND(input)),
+    );
+  return {
+    answer,
+    reading: Deferred.await(started),
+    release: Deferred.succeed(released, undefined),
+  };
+});
+
+/** An initiative whose coordinator stays in its turn while its workers share the project folder. */
+const startTeam = Effect.fn("startTeam")(function* (t3: TestServer) {
+  const { id } = yield* t3.create("Todo cleanup");
+  yield* t3.send(id, "Go");
+  const coordinator = yield* t3.turnOf(id, 1);
+  const start = Effect.fn("start")(function* (task: string, from = coordinator) {
+    yield* t3.requestWorker(from, task);
+    const workers = yield* t3.workers(from.turn.threadId);
+    return yield* t3.turnOf(workers.find(({ prompt }) => prompt === task)!.childThreadId!, 1);
+  });
+  return {
+    id,
+    coordinator,
+    start,
+    /** A worker whose turn has ended with this reply, down to its checkpoint. */
+    finished: Effect.fn("finished")(function* (task: string, reply = CHOICES) {
+      const started = yield* start(task);
+      yield* t3.finish(started, reply);
+      yield* t3.recorded(
+        ({ type, payload }) =>
+          type === "run.updated" &&
+          payload.id === started.turn.runId &&
+          payload.checkpointId !== null,
+      );
+      return started.turn;
+    }),
+  };
+});
+
+const requestStatuses = (t3: TestServer, threadId: ThreadId) =>
+  Effect.map(t3.orchestrator.getThreadProjection(threadId), ({ runtimeRequests }) =>
+    runtimeRequests.map(({ id, status, decision }) => [id, decision ?? status]),
+  );
+const answerQuestion = (t3: TestServer, { threadId, runId }: StartedTurn["turn"], answer: string) =>
+  t3.orchestrator.dispatch({
+    type: "runtime-request.respond",
+    commandId: CommandId.make(`answer:${runId}`),
+    threadId,
+    requestId: plainTextQuestionIds(runId).requestId,
+    answers: { "question-1": answer },
+    createdBy: "user",
+    creationSource: "web",
+  });
+const dismissQuestion = (t3: TestServer, threadId: ThreadId, runId: RunId) =>
+  t3.orchestrator.dispatch({
+    type: "thread.user-input.dismiss",
+    commandId: CommandId.make(`dismiss:${runId}`),
+    threadId,
+    requestId: plainTextQuestionIds(runId).requestId,
+  });
+
+it.effect(
+  "a question a worker asks in plain text waits for the user, and the answer starts its turn",
+  () =>
+    scenario(
+      Effect.gen(function* () {
+        const install = yield* makeInstall();
+        yield* Effect.gen(function* () {
+          const t3 = yield* useServer(install.turns);
+          const eventSink = yield* EventSink.EventSinkV2;
+          const tasks = yield* InitiativeTaskService.InitiativeTaskService;
+          yield* t3.addProject(install.checkout);
+          const { threadId: id } = (yield* t3.createIdle("Todo cleanup")).turn;
+          const { workerThreadId } = yield* t3.startWorker(id, "Import old files");
+          const worker = yield* t3.turnOf(workerThreadId, 1);
+          yield* tasks.create({
+            initiativeId: id,
+            id: InitiativeTaskId.make("import"),
+            title: "Import old files",
+            worker: workerThreadId,
+          });
+          const seen = Effect.gen(function* () {
+            const [task] = (yield* tasks.list(id)).tasks;
+            const shell = yield* t3.orchestrator.getThreadShell(workerThreadId);
+            return [
+              initiativeWorkerPlacement(shell!),
+              initiativeTaskStage(task!, shell),
+              yield* t3.countRunning(id),
+            ];
+          });
+          const questions = yield* lookForQuestions(FORMAT_FOUND);
+          yield* questions.start();
+
+          yield* t3.finish(worker, CHOICES);
+          const asking = yield* eventSink.stream({ afterSequence: 0 }).pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "runtime-request.updated" && event.threadId === workerThreadId,
+            ),
+            Stream.runHead,
+            Effect.map(Option.getOrThrow),
+          );
+          expect(questions.asked).toEqual([{ finalReply: CHOICES, earlierReplies: [] }]);
+          const { runId, rootNodeId, providerThread } = worker.turn;
+          const { requestId, nodeId, turnItemId } = plainTextQuestionIds(runId);
+          const saved = yield* t3.orchestrator.getThreadProjection(workerThreadId);
+          expect(saved.runtimeRequests).toMatchObject([
+            {
+              id: requestId,
+              nodeId,
+              nativeRequestRef: null,
+              kind: "user_input",
+              status: "pending",
+              responseCapability: { type: "message" },
+              resolvedAt: null,
+            },
+          ]);
+          expect(saved.nodes.filter((node) => node.id === nodeId)).toMatchObject([
+            {
+              runId,
+              parentNodeId: rootNodeId,
+              rootNodeId,
+              kind: "user_input_request",
+              status: "waiting",
+              countsForRun: false,
+              runtimeRequestId: requestId,
+            },
+          ]);
+          const items = saved.turnItems.filter((item) => item.type === "user_input_request");
+          expect(items).toMatchObject([
+            {
+              id: turnItemId,
+              nodeId,
+              requestId,
+              runId,
+              providerThreadId: providerThread.id,
+              status: "waiting",
+              responseMode: "message",
+            },
+          ]);
+          expect(items[0]!.questions).toEqual([
+            { id: "question-1", ...FORMAT_QUESTION, allowCustomAnswer: true },
+          ]);
+          expect(yield* seen).toEqual([{ group: "waiting", reason: "answer" }, "needs-you", 0]);
+
+          const wakes = Context.get(
+            yield* Layer.build(DelegatedTaskQuestionReactor.layer),
+            DelegatedTaskQuestionReactor.DelegatedTaskQuestionReactor,
+          );
+          yield* wakes.handle(asking.event);
+          const told = yield* t3.turnOf(id, 2);
+          expect(lastLine(told)).toBe("Which one do you want: A, B or C?");
+          yield* t3.finish(told);
+          yield* t3.effects.drain();
+          expect(t3.turnCounts(id, workerThreadId)).toEqual([2, 1]);
+
+          yield* answerQuestion(t3, worker.turn, "B: Drop the old one");
+          const answered = yield* t3.turnOf(workerThreadId, 2);
+          expect(answered.turn.message.text).toBe(
+            "Which one do you want: A, B or C?\nB: Drop the old one",
+          );
+          expect(yield* requestStatuses(t3, workerThreadId)).toEqual([[requestId, "resolved"]]);
+          expect(yield* seen).toEqual([{ group: "working", reason: null }, "working", 1]);
+          expect(t3.turnCounts(id)).toEqual([2]);
+
+          yield* t3.finish(answered, "Dropped it.");
+          const toldAgain = yield* t3.turnOf(id, 3);
+          expect(lastLine(toldAgain)).toBe("Dropped it.");
+          yield* t3.finish(toldAgain);
+          yield* t3.effects.drain();
+          expect(t3.turnCounts(id, workerThreadId)).toEqual([3, 2]);
+        }).pipe(Effect.scoped, Effect.provide(install.server({ restarted: false })));
+      }),
+    ),
+);
+
+it.effect("a coordinator is checked only once nothing of its own is running", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall({ settings: { autoResumeLimitedThreads: true } });
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        const resumeLimited = yield* startUsageLimitRecovery;
+        yield* t3.addProject(install.checkout);
+        const question = "Do you want a PR opened?";
+        const questions = yield* lookForQuestions(() =>
+          Effect.succeed({ questions: [{ header: "PR", question, options: [] }] }),
+        );
+        const { id } = yield* t3.create("Todo cleanup");
+        yield* t3.send(id, "Go");
+        const first = yield* t3.turnOf(id, 1);
+        // On another provider, so that its limit doesn't hold back the coordinator.
+        const worker = yield* t3.delegate(first, "Fix time zones", codex);
+        yield* t3.finish(first, question);
+        yield* t3.effects.drain();
+        yield* questions.sweep;
+        expect(questions.asked, "while its worker runs").toEqual([]);
+
+        yield* hitUsageLimit(worker);
+        yield* t3.runEnds(worker, "failed");
+        yield* t3.finish(yield* t3.turnOf(id, 2));
+        yield* t3.effects.drain();
+        yield* resumeLimited;
+        yield* questions.sweep;
+        expect(questions.asked, "while its worker waits for a limit to reset").toEqual([]);
+
+        yield* TestClock.adjust("1 minute");
+        yield* resumeLimited;
+        yield* t3.finish(yield* t3.turnOf(worker.turn.threadId, 2), "Fixed.");
+        const last = yield* t3.turnOf(id, 3);
+        const watching = { taskId: "pull-request-watch:github.com/acme/todo#1", kind: "monitor" };
+        yield* reportAwaitedCommand(last, { ...watching, kind: "monitor" });
+        yield* t3.finish(last, "The time zones are fixed.");
+        yield* t3.effects.drain();
+        yield* questions.sweep;
+        expect(questions.asked, "while it watches a pull request").toEqual([]);
+
+        yield* Queue.offer(last.events, {
+          type: "provider_thread.updated",
+          driver: last.turn.providerThread.driver,
+          providerThread: { ...last.turn.providerThread, pendingBackgroundTasks: [] },
+        });
+        yield* t3.recorded(
+          ({ type, payload }) =>
+            type === "provider-thread.updated" &&
+            payload.id === last.turn.providerThread.id &&
+            payload.pendingBackgroundTasks?.length === 0,
+        );
+        yield* questions.sweep;
+        expect(questions.asked).toEqual([
+          { finalReply: "The time zones are fixed.", earlierReplies: [question] },
+        ]);
+        expect(yield* requestStatuses(t3, id)).toEqual([
+          [plainTextQuestionIds(last.turn.runId).requestId, "pending"],
+        ]);
+        yield* answerQuestion(t3, last.turn, "Yes, as a draft");
+        expect((yield* t3.turnOf(id, 4)).turn.message.text).toBe(`${question}\nYes, as a draft`);
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("the model is asked only about an initiative's own stopped threads", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        yield* t3.addProject(install.checkout);
+        const team = yield* startTeam(t3);
+        const questions = yield* lookForQuestions(NOTHING_FOUND);
+        type Case = (
+          started: StartedTurn,
+          end: Effect.Effect<void, Error>,
+        ) => Effect.Effect<unknown, Error>;
+        const change = (
+          { turn: { threadId } }: StartedTurn,
+          command: { readonly type: string; readonly [field: string]: unknown },
+        ) =>
+          t3.orchestrator.dispatch({
+            commandId: CommandId.make(`${command.type}:${threadId}:${JSON.stringify(command)}`),
+            threadId,
+            ...command,
+          } as Parameters<typeof t3.orchestrator.dispatch>[0]);
+        const after =
+          (...commands: ReadonlyArray<Parameters<typeof change>[1]>): Case =>
+          (started, end) =>
+            Effect.andThen(
+              end,
+              Effect.forEach(commands, (command) => change(started, command)),
+            );
+        /** Saves a state that no agent or person in this test can bring about. */
+        const save = Effect.fn("save")(function* (
+          { turn: { threadId, runId } }: StartedTurn,
+          build: (
+            run: OrchestrationV2Run,
+            now: DateTime.Utc,
+          ) => Pick<OrchestrationV2DomainEvent, "type" | "payload">,
+        ) {
+          const run = (yield* projections.getThreadProjection(threadId)).runs.at(-1)!;
+          const now = yield* DateTime.now;
+          yield* projections.apply({
+            id: EventId.make(`saved:${runId}`),
+            threadId,
+            occurredAt: now,
+            ...build(run, now),
+          } as OrchestrationV2DomainEvent);
+        });
+        const run =
+          (changes: Partial<OrchestrationV2Run>): Case =>
+          (started, end) =>
+            Effect.andThen(
+              end,
+              save(started, (last) => ({ type: "run.updated", payload: { ...last, ...changes } })),
+            );
+        const request =
+          (kind: "user_input" | "command" | "auth_refresh"): Case =>
+          (started, end) =>
+            Effect.andThen(
+              end,
+              save(started, (_, now) => ({
+                type: "runtime-request.updated",
+                payload: {
+                  id: RuntimeRequestId.make(`request:${started.turn.runId}`),
+                  nodeId: started.turn.rootNodeId,
+                  providerTurnId: null,
+                  nativeRequestRef: null,
+                  kind,
+                  status: "pending",
+                  responseCapability: { type: "message" },
+                  createdAt: now,
+                  resolvedAt: null,
+                },
+              })),
+            );
+        const plan: Case = (started, end) =>
+          Effect.andThen(
+            end,
+            save(started, ({ id: runId, threadId }) => ({
+              type: "plan.updated",
+              payload: {
+                id: PlanId.make(`plan:${runId}`),
+                threadId,
+                runId,
+                nodeId: started.turn.rootNodeId,
+                status: "active",
+                kind: "proposed_plan",
+                markdown: "1. Read the file",
+              },
+            })),
+          );
+        const handoff = {
+          handoffId: "handoff",
+          environmentId: EnvironmentId.make("env-laptop"),
+          label: "Laptop",
+        };
+        const shareId = GuestShareId.make("share");
+        const helped =
+          (left: (helper: StartedTurn) => Effect.Effect<unknown, Error>): Case =>
+          (started, end) =>
+            team
+              .start(`Help ${started.turn.threadId}`, started)
+              .pipe(Effect.flatMap(left), Effect.andThen(end));
+
+        const checked: Record<string, Case> = {
+          "just ended": (_, end) => end,
+          pinned: after({ type: "thread.pin" }),
+          snoozed: after({ type: "thread.snooze", snoozedUntil: "2030-01-01T00:00:00.000Z" }),
+          "left a server running": (started, end) =>
+            Effect.andThen(leaveCommandRunning(started, "npm run dev"), end),
+          "watches a pull request": (started, end) =>
+            Effect.andThen(
+              reportAwaitedCommand(started, {
+                taskId: "pull-request-watch:github.com/acme/todo#1",
+                kind: "monitor",
+              }),
+              end,
+            ),
+          "refreshes its sign-in": request("auth_refresh"),
+          "has a plan outside plan mode": plan,
+          "its helper is done": (started, end) =>
+            helped((helper) => t3.finish(helper))(started, end).pipe(
+              Effect.andThen(t3.turnOf(started.turn.threadId, 2)),
+              Effect.flatMap((woken) => t3.finish(woken)),
+            ),
+        };
+        const unchecked: Record<string, Case> = {
+          settled: after({ type: "thread.settle" }),
+          archived: after({ type: "thread.archive" }),
+          deleted: after({ type: "thread.delete" }),
+          "moving away": after({
+            type: "thread.handoff.update",
+            expected: null,
+            handoff: { state: "departing", ...handoff },
+          }),
+          failed: run({ status: "failed" }),
+          stopped: run({ status: "interrupted" }),
+          "rolled back": run({ status: "rolled_back" }),
+          "running again": (started, end) =>
+            Effect.andThen(end, t3.send(started.turn.threadId, "Check it", "schedule")),
+          "holds a message": (started, end) =>
+            Effect.andThen(
+              end,
+              save(started, (last) => ({
+                type: "run.created",
+                payload: {
+                  ...last,
+                  id: RunId.make(`held:${last.id}`),
+                  ordinal: last.ordinal + 1,
+                  userMessageId: MessageId.make(`held:${last.id}`),
+                  status: "queued",
+                  queueHeld: true,
+                  startedAt: null,
+                  completedAt: null,
+                },
+              })),
+            ),
+          "its helper runs": helped(() => Effect.void),
+          "its helper waits for approval": helped((helper) =>
+            t3.updateRequest(helper, "command", "pending"),
+          ),
+          "waits for its command": (started, end) =>
+            Effect.andThen(leaveCommandRunning(started, "npm run test:slow", true), end),
+          "waits for a sign-in": (started, end) =>
+            Effect.andThen(
+              reportAwaitedCommand(started, {
+                taskId: "sign-in",
+                kind: "command",
+                needsUserAction: true,
+              }),
+              end,
+            ),
+          "asked with the question tool": request("user_input"),
+          "waits for approval": request("command"),
+          "waits for its plan's approval": (started, end) =>
+            Effect.andThen(
+              plan(started, end),
+              change(started, { type: "thread.interaction-mode.set", interactionMode: "plan" }),
+            ),
+          "has a guest's message": after(
+            {
+              type: "thread.guest-share.open",
+              shareId,
+              host: "env.t3.test",
+              expiresAt: "1970-01-02T00:00:00.000Z",
+            },
+            { type: "thread.guest-share.redeem", shareId, guestName: "Sam" },
+            {
+              type: "thread.guest-message.submit",
+              shareId,
+              guestMessageId: GuestMessageId.make("guest-message"),
+              text: "Why?",
+            },
+          ),
+          "the provider's own helper": (started, end) =>
+            Effect.andThen(
+              end,
+              Effect.gen(function* () {
+                yield* t3.resultSaved(
+                  started.turn.threadId,
+                  "the provider's own helper. Should I go on?",
+                );
+                const sql = yield* SqlClient.SqlClient;
+                yield* sql`UPDATE orchestration_v2_projection_subagents
+                  SET origin = 'provider_native',
+                    payload_json = json_set(payload_json, '$.origin', 'provider_native')
+                  WHERE child_thread_id = ${started.turn.threadId}`;
+              }).pipe(Effect.provide(install.databaseLayer)),
+            ),
+        };
+        const threadIds: Array<ThreadId> = [team.id];
+        for (const [state, arrange] of Object.entries({ ...checked, ...unchecked })) {
+          const started = yield* team.start(state);
+          threadIds.push(started.turn.threadId);
+          yield* arrange(started, t3.finish(started, `${state}. Should I go on?`));
+        }
+        const parent = yield* team.start("Has a worker");
+        const nested = yield* team.start("Is a worker's worker", parent);
+        yield* t3.finish(nested, "a worker's worker. Should I go on?");
+        const ordinary = ThreadId.make("thread:ordinary");
+        yield* t3.createOrdinaryThread(ordinary);
+        yield* t3.send(ordinary, "Go");
+        yield* t3.finish(yield* t3.turnOf(ordinary, 1), "ordinary. Should I go on?");
+        const idle = (yield* t3.createIdle("Idle")).turn.threadId;
+        const sideChat = ThreadId.make("thread:side-chat");
+        yield* t3.orchestrator.dispatch({
+          type: "thread.fork",
+          commandId: CommandId.make("side-chat"),
+          sourceThreadId: idle,
+          targetThreadId: sideChat,
+          sourcePoint: { type: "latest_stable" },
+          sideChat: true,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        // Another provider starts from a summary, which needs no fork of the provider's own thread.
+        yield* t3.orchestrator.dispatch({
+          type: "thread.model-selection.set",
+          commandId: CommandId.make("side-chat-model"),
+          threadId: sideChat,
+          modelSelection: modelOf(codex),
+        });
+        yield* t3.send(sideChat, "Explain");
+        yield* t3.finish(yield* t3.turnOf(sideChat, 1), "side chat. Should I go on?");
+        threadIds.push(parent.turn.threadId, nested.turn.threadId, ordinary, idle, sideChat);
+
+        yield* questions.sweep;
+        yield* Effect.forEach(threadIds, questions.react);
+        expect(
+          questions.asked.map(({ finalReply }) => finalReply.split(".")[0]).toSorted(),
+        ).toEqual([...Object.keys(checked), "a worker's worker"].toSorted());
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect(
+  "a finished worker's turn is read at most once, and not without a possible question",
+  () =>
+    scenario(
+      Effect.gen(function* () {
+        const install = yield* makeInstall();
+        yield* Effect.gen(function* () {
+          const t3 = yield* useServer(install.turns);
+          yield* t3.addProject(install.checkout);
+          const team = yield* startTeam(t3);
+          const questions = yield* lookForQuestions(NOTHING_FOUND);
+          const polite = "All 42 tests pass. Want me to also tidy the tests?";
+          const offers = yield* team.finished("Offers more", polite);
+          const reports = yield* team.finished(
+            "Reports",
+            "Fixed `ports?.main`. All 42 tests pass.",
+          );
+          const silent = yield* team.finished("Says nothing", "");
+          const threadIds = [offers, reports, silent].map(({ threadId }) => threadId);
+          yield* questions.sweep;
+          yield* t3.finish(yield* t3.compact(offers.threadId), "Compacted. Go on?");
+          yield* t3.effects.drain();
+          yield* questions.sweep;
+          yield* Effect.forEach(threadIds, questions.react);
+          expect(questions.asked).toEqual([{ finalReply: polite, earlierReplies: [] }]);
+          expect(yield* Effect.forEach(threadIds, (id) => requestStatuses(t3, id))).toEqual([
+            [],
+            [],
+            [],
+          ]);
+        }).pipe(Effect.provide(install.server({ restarted: false })));
+      }),
+    ),
+);
+
+it.effect("a dismissed plain text question stays gone and an open one survives a restart", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      const before = yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const team = yield* startTeam(t3);
+        const old = yield* team.finished("Ended 25 hours before the restart", "Old. Go on?");
+        yield* TestClock.adjust("2 hours");
+        const open = yield* team.finished("Stays open");
+        const dismissed = yield* team.finished("Is dismissed");
+        const cut = yield* team.finished("Is cut off", "Cut off. Go on?");
+        yield* t3.effects.drain();
+        const questions = yield* lookForQuestions(FORMAT_FOUND);
+        yield* questions.react(open.threadId);
+        yield* questions.react(dismissed.threadId);
+        const turns = install.turns.length;
+        yield* dismissQuestion(t3, dismissed.threadId, dismissed.runId);
+        yield* questions.react(dismissed.threadId);
+        yield* t3.effects.drain();
+        expect(questions.asked).toHaveLength(2);
+        expect(install.turns).toHaveLength(turns);
+
+        const slow = yield* slowModel;
+        const interrupted = yield* lookForQuestions(slow.answer);
+        const checking = yield* Effect.forkScoped(interrupted.react(cut.threadId));
+        yield* slow.reading;
+        yield* Fiber.interrupt(checking);
+        return { old, open, dismissed, cut };
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+
+      yield* TestClock.adjust("23 hours");
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        const questions = yield* lookForQuestions(FORMAT_FOUND);
+        const { old, open, dismissed, cut } = before;
+        const requestOf = ({ runId }: StartedTurn["turn"]) => plainTextQuestionIds(runId).requestId;
+        yield* questions.start();
+        yield* t3.recorded(
+          ({ type, payload }) =>
+            type === "runtime-request.updated" && payload.id === requestOf(cut),
+        );
+        yield* Effect.forEach([old, open, dismissed], ({ threadId }) => questions.react(threadId));
+        expect(questions.asked).toEqual([{ finalReply: "Cut off. Go on?", earlierReplies: [] }]);
+        const statuses = Effect.forEach([old, open, dismissed, cut], ({ threadId }) =>
+          requestStatuses(t3, threadId),
+        );
+        expect(yield* statuses).toEqual([
+          [],
+          [[requestOf(open), "pending"]],
+          [[requestOf(dismissed), "cancel"]],
+          [[requestOf(cut), "pending"]],
+        ]);
+
+        yield* answerQuestion(t3, open, "A: Keep both formats");
+        const answered = yield* t3.turnOf(open.threadId, 2);
+        expect(lastLine(answered)).toBe("A: Keep both formats");
+        yield* t3.send(dismissed.threadId, "Run the nightly check", "schedule");
+        const nightly = yield* t3.turnOf(dismissed.threadId, 2);
+        yield* t3.finish(nightly, "The nightly check passed. Go on?");
+        yield* t3.recorded(
+          ({ type, payload }) =>
+            type === "runtime-request.updated" && payload.id === requestOf(nightly.turn),
+        );
+        expect(questions.asked.at(-1)).toEqual({
+          finalReply: "The nightly check passed. Go on?",
+          earlierReplies: [],
+        });
+      }).pipe(Effect.scoped, Effect.provide(install.server({ restarted: true })));
+    }),
+  ),
+);
+
+it.effect("a refused or failed check can be repeated", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const team = yield* startTeam(t3);
+        const { threadId, runId } = yield* team.finished("Import old files");
+        yield* t3.effects.drain();
+        const { commandId, requestId } = plainTextQuestionIds(runId);
+        const receipts = Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          return yield* sql`SELECT command_id AS "id", status
+            FROM orchestration_command_receipts
+            WHERE command_type IN ('plain_text_question.record', 'thread.user-input.dismiss')
+            ORDER BY rowid`;
+        }).pipe(Effect.provide(install.databaseLayer));
+        const record = (expectedLatestRunId: RunId) =>
+          t3.orchestrator.dispatch({
+            type: "plain_text_question.record",
+            commandId,
+            threadId,
+            runId,
+            expectedLatestRunId,
+            questions: [{ id: "question-1", ...FORMAT_QUESTION, allowCustomAnswer: true }],
+          });
+        const clearId = plainTextQuestionClearId(requestId);
+        const clear = t3.orchestrator.dispatch({
+          type: "thread.user-input.dismiss",
+          commandId: clearId,
+          threadId,
+          requestId,
+        });
+
+        yield* Effect.flip(record(RunId.make("run:newer")));
+        yield* Effect.flip(clear);
+        expect(yield* receipts).toEqual([]);
+
+        // Fails each of the command's own reads in turn, until it makes no further one.
+        let failures = 0;
+        const recorded = yield* Effect.gen(function* () {
+          let reads = 0;
+          return yield* record(runId).pipe(
+            Effect.provideService(BeforeOwnRead, () =>
+              Effect.suspend(() =>
+                ++reads === failures + 1
+                  ? new ProjectionStore.ProjectionStoreReadError({
+                      threadId,
+                      cause: "The disk is busy.",
+                    })
+                  : Effect.void,
+              ),
+            ),
+          );
+        }).pipe(
+          Effect.tapError(() =>
+            Effect.gen(function* () {
+              failures += 1;
+              expect(yield* receipts).toEqual([]);
+            }),
+          ),
+          Effect.retry({ times: 20 }),
+        );
+        expect(failures).toBeGreaterThan(0);
+        expect(recorded.storedEvents.map(({ event }) => event.type).toSorted()).toEqual([
+          "node.updated",
+          "runtime-request.updated",
+          "turn-item.updated",
+        ]);
+        yield* clear;
+        expect(yield* requestStatuses(t3, threadId)).toEqual([[requestId, "cancel"]]);
+        // The user's own dismissal is refused for good, as for any question.
+        yield* Effect.flip(dismissQuestion(t3, threadId, runId));
+        expect(yield* receipts).toEqual([
+          { id: commandId, status: "accepted" },
+          { id: clearId, status: "accepted" },
+          { id: `dismiss:${runId}`, status: "rejected" },
+        ]);
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("a new message clears a plain text question but not one from the question tool", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        yield* t3.addProject(install.checkout);
+        const team = yield* startTeam(t3);
+        const questions = yield* lookForQuestions(FORMAT_FOUND);
+        const byUser = yield* team.finished("Hears from the user");
+        const byAgent = yield* team.finished("Hears from an agent");
+        const bySchedule = yield* team.finished("Runs by itself");
+        const rolledBack = yield* team.finished("Is rolled back");
+        const compacted = yield* team.finished("Is compacted");
+        const snoozed = yield* team.finished("Is snoozed");
+        const asking = yield* team.start("Asks with the question tool");
+        yield* t3.updateRequest(asking, "user_input", "pending", false);
+        yield* t3.finish(asking, CHOICES);
+        const plain = [byUser, byAgent, bySchedule, rolledBack, compacted, snoozed];
+        yield* t3.effects.drain();
+        yield* Effect.forEach(plain, ({ threadId }) => questions.react(threadId));
+        const tool = asking.turn;
+        const statuses = Effect.map(
+          Effect.forEach([...plain, tool], ({ threadId }) => requestStatuses(t3, threadId)),
+          (all) => all.map((requests) => requests.map(([, status]) => status).join()),
+        );
+        expect(yield* statuses).toEqual(Array.from({ length: 7 }, () => "pending"));
+
+        yield* t3.send(byUser.threadId, "Leave it");
+        yield* t3.send(byAgent.threadId, "Leave it", "agent");
+        yield* t3.send(bySchedule.threadId, "Run the nightly check", "schedule");
+        yield* t3.send(tool.threadId, "Leave it");
+        const { runs } = yield* t3.orchestrator.getThreadProjection(rolledBack.threadId);
+        yield* projections.apply({
+          id: EventId.make("rolled-back"),
+          type: "run.updated",
+          threadId: rolledBack.threadId,
+          runId: rolledBack.runId,
+          occurredAt: yield* DateTime.now,
+          payload: { ...runs[0]!, status: "rolled_back" },
+        });
+        const compacting = yield* t3.compact(compacted.threadId);
+        yield* t3.queueAndCancel(compacting);
+        yield* t3.finish(compacting);
+        yield* t3.orchestrator.dispatch({
+          type: "thread.snooze",
+          commandId: CommandId.make("snooze"),
+          threadId: snoozed.threadId,
+          snoozedUntil: "2030-01-01T00:00:00.000Z",
+        });
+        yield* t3.effects.drain();
+        yield* questions.sweep;
+        const settled = ["cancel", "cancel", "cancel", "cancel", "pending", "pending", "pending"];
+        expect(yield* statuses).toEqual(settled);
+
+        yield* t3.initiatives.changeStatus({ id: team.id, action: "pause" });
+        yield* questions.sweep;
+        yield* Effect.flip(answerQuestion(t3, snoozed, "A: Keep both formats"));
+        expect(yield* statuses).toEqual(settled);
+        yield* dismissQuestion(t3, snoozed.threadId, snoozed.runId);
+        expect((yield* statuses).at(-2)).toBe("cancel");
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect.each([
+  { overtaking: "the user writes", again: null },
+  { overtaking: "the initiative is paused", again: "resume" },
+  { overtaking: "the initiative is archived", again: null },
+  { overtaking: "T3 Code starts a worker", again: null },
+] as const)("a check is thrown away when $overtaking meanwhile", ({ overtaking, again }) =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { id } = yield* t3.create("Todo cleanup");
+        yield* t3.send(id, "Go");
+        const coordinator = yield* t3.turnOf(id, 1);
+        yield* t3.finish(coordinator, CHOICES);
+        yield* t3.effects.drain();
+        const slow = yield* slowModel;
+        const questions = yield* lookForQuestions(slow.answer);
+        const checking = yield* Effect.forkScoped(questions.react(id));
+        yield* slow.reading;
+        yield* {
+          "the user writes": t3.send(id, "Never mind").pipe(Effect.andThen(t3.turnOf(id, 2))),
+          "the initiative is paused": t3.initiatives.changeStatus({ id, action: "pause" }),
+          "the initiative is archived": t3.initiatives.changeStatus({ id, action: "archive" }),
+          "T3 Code starts a worker": t3.startWorker(id, "Fix time zones"),
+        }[overtaking];
+        yield* slow.release;
+        yield* Fiber.join(checking);
+        expect(yield* requestStatuses(t3, id)).toEqual([]);
+
+        if (again !== null) yield* t3.initiatives.changeStatus({ id, action: again });
+        yield* questions.sweep;
+        const { requestId } = plainTextQuestionIds(coordinator.turn.runId);
+        expect(questions.asked).toHaveLength(again === null ? 1 : 2);
+        expect(yield* requestStatuses(t3, id)).toEqual(
+          again === null ? [] : [[requestId, "pending"]],
+        );
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("a failed check leaves the thread as it was", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        const settings = yield* ServerSettings.ServerSettingsService;
+        yield* t3.addProject(install.checkout);
+        const team = yield* startTeam(t3);
+        const { threadId, runId } = yield* team.finished("Import old files");
+        yield* t3.effects.drain();
+        const reason = "The model is not available.";
+        const reading = yield* Deferred.make<void>();
+        const answers: Array<FindWaitingQuestions> = [
+          () => Effect.fail(new TextGenerationError({ operation: "test", detail: reason })),
+          () => Effect.andThen(Deferred.succeed(reading, undefined), Effect.never),
+          FORMAT_FOUND,
+        ];
+        const models: Array<unknown> = [];
+        const questions = yield* lookForQuestions((input) => {
+          models.push([input.modelSelection.instanceId, input.modelSelection.model]);
+          return answers.shift()!(input);
+        });
+        const logs: Array<string> = [];
+        const state = t3.orchestrator.getThreadProjection(threadId);
+        const before = yield* state;
+        const use = (model: string) =>
+          settings.updateSettings({
+            textGenerationModelSelection: { instanceId: ProviderInstanceId.make("codex"), model },
+          });
+        yield* use("codex-small");
+
+        yield* Effect.gen(function* () {
+          yield* questions.react(threadId);
+          expect(logs.filter((log) => log.includes(reason))).toHaveLength(1);
+          yield* TestClock.adjust("4 minutes");
+          yield* questions.sweep;
+          expect(models).toHaveLength(1);
+          yield* TestClock.adjust("1 minute");
+          const second = yield* Effect.forkScoped(questions.sweep);
+          yield* Deferred.await(reading);
+          yield* TestClock.adjust("45 seconds");
+          yield* Fiber.join(second);
+          expect(models).toHaveLength(2);
+          yield* TestClock.adjust("1 hour");
+          yield* questions.sweep;
+        }).pipe(
+          Effect.provide(
+            Logger.layer([
+              Logger.make(({ logLevel, message }) => {
+                if (logLevel === "Warn") logs.push(NodeUtil.inspect(message, { depth: null }));
+              }),
+            ]),
+          ),
+        );
+        expect(yield* state).toEqual(before);
+        expect(logs.join()).not.toContain("Which one do you want");
+        yield* use("codex-other");
+        yield* questions.sweep;
+        expect(models).toEqual([
+          ["codex", "codex-small"],
+          ["codex", "codex-small"],
+          ["codex", "codex-other"],
+        ]);
+        expect(yield* requestStatuses(t3, threadId)).toEqual([
+          [plainTextQuestionIds(runId).requestId, "pending"],
         ]);
       }).pipe(Effect.provide(install.server({ restarted: false })));
     }),
