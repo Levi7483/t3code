@@ -108,9 +108,12 @@ export function unlandedInitiativeTaskMoves<Move extends InitiativeTaskMove>(
   });
 }
 
-/** Where to save a task dropped on another, or null when that changes nothing. */
+/**
+ * Where to save a task dropped on another, or null when that changes nothing, or when the two tasks
+ * it was dropped between are no longer next to each other.
+ */
 export function initiativeTaskDrop(input: {
-  /** The order on screen, which can be older than `openIds`. */
+  /** The order the user saw, which can be older than `openIds`. */
   readonly shownIds: ReadonlyArray<InitiativeTaskId>;
   readonly openIds: ReadonlyArray<InitiativeTaskId>;
   readonly id: InitiativeTaskId;
@@ -122,7 +125,13 @@ export function initiativeTaskDrop(input: {
   if (id === overId || place === -1 || from === -1) return null;
   const above = shownIds.filter((shown) => shown !== id).slice(0, place);
   const after = above.findLast((shown) => openIds.includes(shown)) ?? null;
-  return after === (openIds[from - 1] ?? null) ? null : { after };
+  if (after === (openIds[from - 1] ?? null)) return null;
+  // The task below the drop. Those that opened or finished meanwhile don't count.
+  const below = (ids: typeof openIds, others: typeof openIds) => {
+    const both = ids.filter((other) => other !== id && others.includes(other));
+    return both[after === null ? 0 : both.indexOf(after) + 1];
+  };
+  return below(shownIds, openIds) === below(openIds, shownIds) ? { after } : null;
 }
 
 /** A field's value on the server, with the task's `updatedAt` from the same read. */

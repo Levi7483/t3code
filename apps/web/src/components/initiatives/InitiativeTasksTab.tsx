@@ -177,12 +177,12 @@ function LoadedTasks({
     if (pageRow === undefined) change(() => ({ page: { kind: "list", from: null } }));
     changes.decide(id, decision);
   };
-  const move: TaskActions["onMove"] = (id, overId, shownIds) => {
+  const move: TaskActions["onMove"] = (id, overId, seenIds) => {
     // Placed among all unfinished tasks, as the other sections share their order.
     const unfinishedIds = ordered.flatMap((row) =>
       row.finished && !plannedIds.has(row.task.id) ? [] : [row.task.id],
     );
-    const drop = initiativeTaskDrop({ shownIds, openIds: unfinishedIds, id, overId });
+    const drop = initiativeTaskDrop({ shownIds: seenIds, openIds: unfinishedIds, id, overId });
     if (drop === null) return;
     clicks.reset();
     changes.move(id, drop.after);

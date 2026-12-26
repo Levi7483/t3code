@@ -265,6 +265,10 @@ describe("moving a task", () => {
     ["behind only finished ones", "BCA", "CA", "A", "C", { after: null }],
     ["where someone else just moved it", "ABC", "CAB", "C", "A", null],
     ["where it was picked up, though someone else moved it", "ABC", "CAB", "C", "C", null],
+    ["behind one that moved away", "ABCD", "BACD", "D", "C", null],
+    ["to the end, where another is now", "ABC", "ACB", "A", "C", null],
+    ["where only a new task came between", "ABC", "ANBC", "C", "B", { after: "A" }],
+    ["while another moved elsewhere", "ABCD", "DABC", "C", "B", { after: "A" }],
   ])("drops a task %s", (_name, shown, open, id, over, drop) => {
     const result = initiativeTaskDrop({
       shownIds: [...shown].map(taskId),
