@@ -18,13 +18,28 @@ In the mobile app, the coordinator and its workers open as ordinary threads. Cre
 
 ## Follow the work
 
-The **Overview** panel beside the coordinator chat groups the workers by what they need: waiting on you, ready for review, working, done or resolved. Select a worker to open its thread.
+The **Overview** panel beside the coordinator chat groups the workers by what they need: waiting on you, ready for review, working, done or settled. Select a worker to open its thread. **Settled** starts closed; select it to see the workers in it.
 
-When a worker asks a question or needs an approval, answer it right in the panel. Requests are queued with the longest waiting first. Once your answer is accepted, the next one opens by itself. Requests that arrive in the meantime join the end of the queue. Drag the panel's left edge to make room for long questions. To attach a file to an answer, open the worker's thread; anything you typed in the panel is there too. An answer with files attached is sent from there.
+When a worker asks a question or needs an approval, answer it right in the panel or on the [board](#board). Requests are queued with the longest waiting first. Once your answer is accepted, the next one opens by itself. Requests that arrive in the meantime join the end of the queue. Drag the panel's left edge to make room for long questions. To attach a file to an answer, open the worker's thread; anything you typed in the panel is there too. An answer with files attached is sent from there.
 
 In the sidebar, the target icon marks coordinator chats, so you can tell them from ordinary threads.
 
-A worker counts as resolved once all its pull requests are merged, or when you select **Mark resolved**. **Reopen** undoes either one.
+A worker counts as settled once all its pull requests are merged, or when you select **Settle**. **Reopen** undoes either one.
+
+## Tasks
+
+The **Tasks** tab lists the pieces of work in the initiative, in the order you want them done. Each task shows where it stands, taken from its worker and that worker's pull requests. The coordinator adds a task for each change you ask for, links it to the worker it starts, and marks it done once you accept the result. You can also add, edit, reorder, finish and cancel tasks yourself. The open issues of a [linked Linear project](#link-a-linear-project) are tasks here too. Marking a task done or canceling it does not stop its worker.
+
+A task also counts as done once its worker is settled, which includes having all its pull requests merged. To put such a task back on the list, select **Unlink worker**. If its Linear issue is closed too, also select **Reopen**.
+
+## Board
+
+The board shows the same tasks in columns: **To do**, **Working**, **Needs you**, **In review** and **Done**. Open it from the top of the **Overview** panel, from the **Initiatives** page, or with **Open initiative board** in the command palette while you are in the coordinator's chat.
+
+- Cards move by themselves as their workers, pull requests and linked Linear issues change, so you can't drag one to another column. Drag a card inside **To do** to change the order of the work. A card's menu can move it too, and marks its task done or cancels it.
+- Select a card's title to open its task beside the board, where you can edit it, mark it done or cancel it. **New task** adds one. What you type is also there in the **Tasks** tab until you save it. Back closes the task first, and then leaves the board.
+- **Needs you** holds everything that waits for you, longest wait first: tasks, workers without a task, and the coordinator. Answer questions and approvals there without opening a thread.
+- Workers without a task are otherwise not on the board. The line above the columns says how many there are and opens them in the **Overview** panel.
 
 ## Instructions and memory
 
@@ -39,11 +54,40 @@ Both are stored with T3 Code's data on that environment, not in your repository,
 
 Tasks you add in the **Scheduled tasks** tab send their prompt to the coordinator chat. They also appear in **Settings → Scheduled tasks**. See [Scheduled tasks and webhooks](./project-settings.md#scheduled-tasks-and-webhooks).
 
+## Link a Linear project
+
+An initiative can follow one Linear project, so its open issues become the initiative's tasks. You need a Linear API key saved in **Settings** first. See [Issues](./source-control.md#issues).
+
+1. Open the **Linear** tab in the **Overview** panel and select **Link a project**.
+2. Choose the project. If you saved several Linear accounts, choose the account first.
+
+Linking and refreshing only read from Linear. T3 Code checks the project again when you open the tab, when you select **Refresh**, and about every 10 minutes while the server runs, also when the computer is locked. An issue closed or archived in Linear when you link isn't added until it reopens or is restored.
+
+- **Text** follows Linear until someone edits it in T3 Code. After that, T3 Code keeps your text and lists the task in the **Linear** tab. Select **Use Linear's text** to follow Linear again.
+- **Closed issues** count as done or canceled only while a task has no worker and no decision of yours. A worker or your own decision always wins. To put such a task back on the list, select **Reopen** in the **Tasks** tab or on the board.
+- **Issues that leave the project**, or are archived or deleted in Linear, keep their task. The task's page says so, and the **Linear** tab lists them, except closed issues that were archived. An issue that comes back isn't added twice.
+
+An initiative holds 500 tasks. If the project has more open issues, the **Linear** tab says how many weren't added. A later refresh adds them when there is room.
+
+All initiatives in the same repository, including its other worktrees and clones, have to follow the same Linear project. Two folders count as the same repository when their `origin` remote is the same; a folder without one counts by itself. T3 Code follows the host aliases in your SSH config. To switch projects, unlink first.
+
+T3 Code reads `origin` addresses that start with `https://`, `http://`, `ssh://` or `git://`, ones like `git@github.com:acme/web.git`, and folders on the same computer. If it can't tell which repository a folder is in, because `origin` has another kind of address or Git is set to use a custom SSH command, it won't link a project there and won't let agents in that folder change Linear. Set `origin` to the HTTPS or SSH address your Git host shows for cloning, then try again. With a custom SSH command, use the HTTPS address, or move the command's options to your SSH config.
+
+**Unlink** shows how many tasks it will remove before you confirm. It removes only tasks from Linear that nobody edited, started or decided on, and linking the project again brings back the ones that are still open. A task stays if its issue left the project, or was deleted or hidden in Linear. If the project itself is gone from Linear, or hidden from your key, all tasks stay until T3 Code can read it again.
+
+## Changes to Linear
+
+An initiative's coordinator and workers can read Linear issues but can't create, change or comment on them through T3 Code. They put the change they suggest in their reply instead. To allow it, turn on **Let agents change Linear** in the initiative's **Linear** tab. Only you can change this setting, and it applies from the next change on.
+
+While a project is linked and the setting is off, the same goes for every other agent, workflow and outside client in that repository, and for agents elsewhere that name one of that project's issues. An archived initiative doesn't block them. Without a linked project, the setting covers only the coordinator and its workers, not separate threads or workflows they start outside the initiative.
+
+What you do yourself in T3 Code, such as commenting on the **Issues** screen, is never blocked. T3 Code can't block an agent's own Linear connection or its use of a terminal.
+
 ## Pause, archive or delete
 
-- **Pause** stops the coordinator and its workers. New messages are refused and scheduled tasks that come due are skipped. After **Resume**, stopped work stays stopped until you or the coordinator start it again.
-- **Archive** also stops the work, and moves the initiative to the **Archived** list. **Unarchive** brings back its chat, workers, instructions, memory and scheduled tasks.
-- **Delete** permanently removes the chat, workers, instructions, memory and scheduled tasks. Git branches and pull requests stay. Worktrees stay too, unless your [storage cleanup](./project-settings.md#storage-cleanup) settings remove them.
+- **Pause** stops the coordinator and its workers. New messages are refused and scheduled tasks that come due are skipped. After **Resume**, stopped work stays stopped until you or the coordinator start it again. A linked Linear project keeps refreshing.
+- **Archive** also stops the work, and moves the initiative to the **Archived** list. **Unarchive** brings back its chat, workers, tasks, instructions, memory and scheduled tasks. A linked Linear project isn't refreshed while the initiative is archived.
+- **Delete** permanently removes the chat, workers, tasks, instructions, memory, scheduled tasks and the link to a Linear project. Nothing changes in Linear. Git branches and pull requests stay. Worktrees stay too, unless your [storage cleanup](./project-settings.md#storage-cleanup) settings remove them.
 
 If a pause or archive does not finish, the **Overview** panel says what state the initiative is in and links the workers that are in the way. An archive waits up to 30 seconds for workers to stop. A worker that keeps running blocks it, and a message queued for a worker can block it too: T3 Code never deletes your messages, so remove it yourself. Then select **Try again**.
 

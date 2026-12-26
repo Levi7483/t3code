@@ -182,6 +182,7 @@ import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
 import * as InitiativeService from "./initiatives/InitiativeService.ts";
 import * as InitiativeLastSeenService from "./initiatives/InitiativeLastSeenService.ts";
+import * as InitiativeLinearService from "./initiatives/InitiativeLinearService.ts";
 import * as InitiativeTaskService from "./initiatives/InitiativeTaskService.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
@@ -3496,6 +3497,7 @@ const layerWsRpc = (
         const initiatives = yield* InitiativeService.InitiativeService;
         const initiativeLastSeen = yield* InitiativeLastSeenService.InitiativeLastSeenService;
         const initiativeTasks = yield* InitiativeTaskService.InitiativeTaskService;
+        const initiativeLinear = yield* InitiativeLinearService.InitiativeLinearService;
         const workflows = yield* Workflows.Workflows;
         const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
         // The service's messages are built from its own attributes, so they are safe to send.
@@ -3745,11 +3747,15 @@ const layerWsRpc = (
           [WS_METHODS.issuesTemplates]: (input) => issues.templates(input),
           [WS_METHODS.issuesCandidates]: (input) => issues.candidates(input),
           [WS_METHODS.issuesLinkedThreads]: (input) => threadIssues.linkedThreads(input),
-          [WS_METHODS.issuesCreate]: (input) => issues.create(input),
-          [WS_METHODS.issuesComment]: (input) => issues.comment(input),
-          [WS_METHODS.issuesUpdate]: (input) => issues.update(input),
-          [WS_METHODS.issuesSetState]: (input) => issues.setState(input),
-          [WS_METHODS.issuesReact]: (input) => issues.react(input),
+          [WS_METHODS.issuesCreate]: (input) =>
+            issues.create({ ...input, caller: { kind: "user" } }),
+          [WS_METHODS.issuesComment]: (input) =>
+            issues.comment({ ...input, caller: { kind: "user" } }),
+          [WS_METHODS.issuesUpdate]: (input) =>
+            issues.update({ ...input, caller: { kind: "user" } }),
+          [WS_METHODS.issuesSetState]: (input) =>
+            issues.setState({ ...input, caller: { kind: "user" } }),
+          [WS_METHODS.issuesReact]: (input) => issues.react({ ...input, caller: { kind: "user" } }),
           [WS_METHODS.issueTrackersList]: () => issueTrackers.list,
           [WS_METHODS.issueTrackersConnect]: (input) => issueTrackers.connect(input),
           [WS_METHODS.issueTrackersBindProject]: (input) => issueTrackers.bindProject(input),
@@ -4142,6 +4148,32 @@ const layerWsRpc = (
               "initiative.id": input.initiativeId,
               "initiative_task.id": input.id,
             }).pipe(Effect.andThen(initiativeTasks.update(input))),
+          [WS_METHODS.initiativeLinearSubscribe]: (input) => initiativeLinear.status(input),
+          [WS_METHODS.initiativeLinearSetAgentWrites]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(initiativeLinear.setAgentWrites(input)),
+              Effect.as({}),
+            ),
+          [WS_METHODS.initiativeLinearListProjects]: (input) =>
+            initiativeLinear.listProjects(input),
+          [WS_METHODS.initiativeLinearLink]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(initiativeLinear.link(input)),
+            ),
+          [WS_METHODS.initiativeLinearUnlink]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(initiativeLinear.unlink(input)),
+            ),
+          [WS_METHODS.initiativeLinearRefresh]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(initiativeLinear.refresh(input)),
+              Effect.as({}),
+            ),
+          [WS_METHODS.initiativeLinearUseText]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(initiativeLinear.useText(input)),
+              Effect.as({}),
+            ),
           [WS_METHODS.scheduledTasksDelete]: (input) =>
             Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
               Effect.andThen(scheduledTasks.delete(input)),

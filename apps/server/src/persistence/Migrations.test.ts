@@ -326,12 +326,48 @@ describe("runMigrations", () => {
       const savedInitiatives = yield* initiatives;
       assert.lengthOf(savedInitiatives, 1);
 
+      yield* runMigrations({ toMigrationInclusive: 184 });
+
+      assert.deepStrictEqual([yield* threads, yield* tasks], before);
+      assert.deepStrictEqual(yield* initiatives, savedInitiatives);
+      const initiativeTasks = sql`SELECT * FROM initiative_tasks`;
+      assert.deepStrictEqual(yield* initiativeTasks, []);
+
+      yield* sql`INSERT INTO initiative_tasks ${sql.insert({
+        coordinator_thread_id: "thread-1",
+        task_id: "task-1",
+        position: 1,
+        title: "Fix sorting",
+        description: "By date",
+        worker_thread_id: "thread-2",
+        issue_json:
+          '{"tracker":"linear","key":"ENG-1","url":"https://linear.app/acme/issue/ENG-1"}',
+        resolution: "done",
+        resolved_at: "2026-12-02T00:00:00.000Z",
+        created_at: "2026-12-01T00:00:00.000Z",
+        updated_at: "2026-12-02T00:00:00.000Z",
+      })}`;
+      const savedTasks = yield* initiativeTasks;
+      assert.lengthOf(savedTasks, 1);
+
       yield* runMigrations();
 
       assert.deepStrictEqual([yield* threads, yield* tasks], before);
       assert.deepStrictEqual(yield* initiatives, savedInitiatives);
-      assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_tasks`, []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_last_seen`, []);
+      assert.deepStrictEqual(yield* initiativeTasks, savedTasks);
+      // No row is an initiative without a link whose agents may not write to Linear.
+      assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_linear`, []);
+      assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_linear_issues`, []);
+      yield* sql`INSERT INTO initiative_linear ${sql.insert({
+        coordinator_thread_id: "thread-1",
+        created_at: "2026-12-03T00:00:00.000Z",
+        updated_at: "2026-12-03T00:00:00.000Z",
+      })}`;
+      assert.deepStrictEqual(
+        yield* sql`SELECT agent_writes, link_id, not_added FROM initiative_linear`,
+        [{ agent_writes: 0, link_id: null, not_added: 0 }],
+      );
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 });

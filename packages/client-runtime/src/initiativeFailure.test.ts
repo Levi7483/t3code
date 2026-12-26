@@ -1,6 +1,7 @@
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { InitiativeError } from "@t3tools/contracts/initiative";
+import { InitiativeTaskError } from "@t3tools/contracts/initiativeTask";
 import * as Cause from "effect/Cause";
 import * as RpcClientError from "effect/rpc/RpcClientError";
 import * as Schema from "effect/Schema";
@@ -26,6 +27,9 @@ const wire = Schema.toCodecJson(InitiativeError);
 /** The error as a client gets it from the server. */
 const received = (error: InitiativeError) =>
   Cause.fail(Schema.decodeSync(wire)(Schema.encodeSync(wire)(error)));
+const taskWire = Schema.toCodecJson(InitiativeTaskError);
+const receivedTask = (error: InitiativeTaskError) =>
+  Cause.fail(Schema.decodeSync(taskWire)(Schema.encodeSync(taskWire)(error)));
 
 const LOST =
   "The connection was lost before T3 Code knew the result. After reconnecting, check the initiative's status.";
@@ -55,27 +59,27 @@ describe("describeInitiativeFailure", () => {
       ),
     ],
   ])("says the result is unknown after %s", (_, cause) => {
-    expect(failure(cause, "pause")).toEqual({
-      kind: "lost",
-      message: LOST,
-      workers: [],
-      report: null,
-    });
-    expect(failure(cause, "create")).toEqual({
-      kind: "lost",
-      message:
+    const notSaved =
+      "The connection was lost before T3 Code knew whether your changes were saved. After reconnecting, check them and save again.";
+    for (const [action, message] of [
+      ["pause", LOST],
+      [
+        "create",
         "The connection was lost before T3 Code knew whether the initiative was created. After reconnecting, select Create initiative again. If it was created, it opens.",
-      workers: [],
-      report: null,
-    });
-    for (const action of ["save-instructions", "save-memory"] as const) {
-      expect(failure(cause, action)).toEqual({
-        kind: "lost",
-        message:
-          "The connection was lost before T3 Code knew whether your changes were saved. After reconnecting, check them and save again.",
-        workers: [],
-        report: null,
-      });
+      ],
+      ["save-instructions", notSaved],
+      ["save-memory", notSaved],
+      ["save-task", notSaved],
+      [
+        "create-task",
+        "The connection was lost before T3 Code knew whether the task was saved. After reconnecting, save again. It won't be added twice.",
+      ],
+      [
+        "change-task",
+        "The connection was lost before T3 Code knew the result. After reconnecting, check the task list.",
+      ],
+    ] as const) {
+      expect(failure(cause, action)).toEqual({ kind: "lost", message, workers: [], report: null });
     }
   });
 
@@ -108,6 +112,17 @@ describe("describeInitiativeFailure", () => {
         new InitiativeError({ reason: "invalid", message: "Enter a name for the initiative." }),
       ),
       message: "Enter a name for the initiative.",
+      workers: [],
+    },
+    {
+      failed: "a refused task",
+      cause: receivedTask(
+        new InitiativeTaskError({
+          reason: "wrong-status",
+          message: "This initiative is archived. Unarchive it to continue.",
+        }),
+      ),
+      message: "This initiative is archived. Unarchive it to continue.",
       workers: [],
     },
     {
@@ -165,6 +180,39 @@ describe("describeInitiativeFailure", () => {
     ]);
   });
 
+  it("reports a task that could not be saved with T3 Code's own messages", () => {
+    const notRead = new InitiativeTaskError({
+      reason: "failed",
+      message: "Could not read the tasks.",
+      cause: new TypeError("token=hunter2"),
+    });
+    const shown = failure(
+      receivedTask(
+        new InitiativeTaskError({
+          reason: "failed",
+          message: "Could not save the task.",
+          cause: notRead,
+        }),
+      ),
+      "save-task",
+    );
+    expect({ ...shown, report: shown.report?.split("\n") }).toEqual({
+      kind: "unexpected",
+      message: "Could not save the task.",
+      workers: [],
+      report: [
+        "Action: save-task",
+        `Initiative: ${initiativeId}`,
+        "Time: 2026-12-24T12:00:00.000Z",
+        "Version: 1.2.3",
+        "",
+        "InitiativeTaskError: Could not save the task.",
+        "Caused by: InitiativeTaskError: Could not read the tasks.",
+        "Caused by: TypeError",
+      ],
+    });
+  });
+
   it.each([
     { thrown: "a string", value: "hunter2", type: "Unknown error" },
     {
@@ -209,7 +257,17 @@ describe("describeInitiativeFailure", () => {
       message:
         "Something went wrong, and T3 Code can't tell how far it got. Check the initiative's status, then try again.",
     })),
-    ...(["create", "delete", "save-instructions", "save-memory"] as const).map((action) => ({
+    ...(
+      [
+        "create",
+        "delete",
+        "save-instructions",
+        "save-memory",
+        "create-task",
+        "save-task",
+        "change-task",
+      ] as const
+    ).map((action) => ({
       action,
       message: "Something went wrong. Try again.",
     })),

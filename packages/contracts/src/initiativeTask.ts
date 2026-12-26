@@ -44,13 +44,33 @@ export type InitiativeTaskPullRequest = typeof InitiativeTaskPullRequest.Type;
 export const InitiativeTaskWorker = Schema.Struct({
   threadId: ThreadId,
   gone: ForwardCompatibleNullable(Schema.Literals(["archived", "deleted"])),
-  /** The user marked the thread resolved. */
+  /** The user settled the thread. */
   resolved: Schema.Boolean,
   /** Its last turn was cut short, or it has not run one. */
   unfinished: Schema.Boolean,
   pullRequests: Schema.Array(InitiativeTaskPullRequest),
 });
 export type InitiativeTaskWorker = typeof InitiativeTaskWorker.Type;
+
+/** What is out of the ordinary about a task's Linear issue. */
+export const InitiativeTaskLinearMark = Schema.Literals([
+  "archived",
+  "deleted",
+  /** In another project than the linked one, or in none. */
+  "moved",
+  /** Deleted, or hidden from the API key. */
+  "not-visible",
+]);
+export type InitiativeTaskLinearMark = typeof InitiativeTaskLinearMark.Type;
+
+/** The task's issue as last read from the linked Linear project. */
+const InitiativeTaskLinear = Schema.Struct({
+  /** The type is passed on as Linear sends it, including ones T3 doesn't know. */
+  state: Schema.Struct({ name: Schema.String, type: Schema.String }),
+  mark: ForwardCompatibleNullable(InitiativeTaskLinearMark),
+  /** Null while the issue is open, and after the task was reopened in T3. */
+  outcome: ForwardCompatibleNullable(InitiativeTaskOutcome),
+});
 
 export const InitiativeTask = Schema.Struct({
   id: InitiativeTaskId,
@@ -61,6 +81,8 @@ export const InitiativeTask = Schema.Struct({
   resolution: ForwardCompatibleNullable(
     Schema.Struct({ outcome: InitiativeTaskOutcome, at: IsoDateTime }),
   ),
+  /** Absent unless the task's issue is one of the initiative's linked Linear project. */
+  linear: Schema.optionalKey(InitiativeTaskLinear),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });
@@ -82,6 +104,8 @@ export type InitiativeTaskDetailsInput = typeof InitiativeTaskDetailsInput.Type;
 export const InitiativeTaskDetails = Schema.Struct({
   id: InitiativeTaskId,
   description: Schema.String,
+  /** The task's, read together with the description. Older servers do not send it. */
+  updatedAt: Schema.optionalKey(IsoDateTime),
 });
 export type InitiativeTaskDetails = typeof InitiativeTaskDetails.Type;
 

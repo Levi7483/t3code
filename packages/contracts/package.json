@@ -40,6 +40,7 @@
     "./homeWidget": "./src/homeWidget.ts",
     "./initiative": "./src/initiative.ts",
     "./initiativeLastSeen": "./src/initiativeLastSeen.ts",
+    "./initiativeLinear": "./src/initiativeLinear.ts",
     "./initiativeTask": "./src/initiativeTask.ts",
     "./ipc": "./src/ipc.ts",
     "./issue": "./src/issue.ts",

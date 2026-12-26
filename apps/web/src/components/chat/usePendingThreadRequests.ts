@@ -298,8 +298,11 @@ export function usePendingThreadRequests(input: {
   readonly promptRef: { current: string };
   readonly composerRef: RefObject<ChatComposerHandle | null>;
   readonly setThreadError: (threadId: ThreadId, error: string | null) => void;
-  /** The thread on screen when the question is answered from another thread's panel. */
-  readonly answeredFrom?: ScopedThreadRef;
+  /**
+   * The thread on screen when the question is answered from another thread's panel, null when it
+   * is answered where no thread is on screen.
+   */
+  readonly answeredFrom?: ScopedThreadRef | null;
 }) {
   const m = useMessages();
   const {
@@ -316,7 +319,11 @@ export function usePendingThreadRequests(input: {
     answeredFrom,
   } = input;
   const toastThreadRef =
-    answeredFrom ?? (activeThreadId ? { environmentId, threadId: activeThreadId } : null);
+    answeredFrom !== undefined
+      ? answeredFrom
+      : activeThreadId
+        ? { environmentId, threadId: activeThreadId }
+        : null;
   const respondToThreadApproval = useOrchestrationCommand(threadEnvironment.respondToApproval, {
     reportFailure: false,
   });
@@ -616,7 +623,9 @@ export function usePendingThreadRequests(input: {
         title: m(msg("Your typed text was set aside")),
         description: answeredFrom
           ? m(msg("It is in the worker's own message box."))
-          : m(msg("It will be back in the composer once the question is answered.")),
+          : answeredFrom === null
+            ? m(msg("It is in that thread's own message box."))
+            : m(msg("It will be back in the composer once the question is answered.")),
         data: { threadRef: toastThreadRef },
       });
       if (questionTarget) {

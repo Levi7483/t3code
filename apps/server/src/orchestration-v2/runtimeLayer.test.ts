@@ -646,6 +646,16 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
           initiativeId: id,
           tasks: [{ id: InitiativeTaskId.make("task"), column: "working" }],
         });
+        yield* sql`
+          INSERT INTO initiative_linear (coordinator_thread_id, agent_writes, created_at, updated_at)
+          VALUES (${id}, 1, ${name}, ${name})
+        `;
+        yield* sql`
+          INSERT INTO initiative_linear_issues (
+            coordinator_thread_id, issue_id, issue_json, presence
+          )
+          VALUES (${id}, 'issue-1', '{}', 'in-project')
+        `;
         // Reading a worker's text saves what it starts with.
         yield* store.contextFor(workerId);
         yield* tasks.upsert({
@@ -676,9 +686,14 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
           SELECT coordinator_thread_id AS id FROM initiative_last_seen ORDER BY id`;
         const titles = yield* sql<{ readonly title: string }>`
           SELECT title FROM initiative_tasks ORDER BY title`;
+        const linear = yield* sql<{ readonly id: string }>`
+          SELECT coordinator_thread_id AS id FROM initiative_linear
+          UNION ALL SELECT coordinator_thread_id FROM initiative_linear_issues
+          ORDER BY id`;
         return {
           initiativeTasks: titles.map(({ title }) => title),
           seen: seen.map(({ id }) => id),
+          linear: linear.map(({ id }) => id),
           coordinators: coordinators.map(({ id }) => id),
           workers: workers.map(({ id }) => id),
           folders: yield* Effect.filter([removed.id, kept.id], (id) =>
@@ -697,6 +712,7 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         tasks: [kept.id, removed.id],
         initiativeTasks: ["Task of kept", "Task of removed"],
         seen: [kept.id, removed.id],
+        linear: [kept.id, kept.id, removed.id, removed.id],
       });
 
       yield* orchestrator.dispatch({
@@ -722,6 +738,7 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         tasks: [kept.id],
         initiativeTasks: ["Task of kept"],
         seen: [kept.id],
+        linear: [kept.id, kept.id],
       });
       assert.isNotNull(
         (yield* orchestrator.getThreadProjection(removed.workerId)).thread.deletedAt,

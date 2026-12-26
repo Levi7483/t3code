@@ -7,7 +7,10 @@ import * as Option from "effect/Option";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { IssueTrackerKind } from "@t3tools/contracts/issue";
-import type { StandaloneIssueTrackerApi } from "@t3tools/source-control-core/server/IssueTracker";
+import type {
+  IssueTrackerError,
+  StandaloneIssueTrackerApi,
+} from "@t3tools/source-control-core/server/IssueTracker";
 import * as IssueTrackerHost from "@t3tools/source-control-core/server/IssueTrackerHost";
 
 import * as LinearApi from "./LinearApi.ts";
@@ -134,11 +137,24 @@ function fakeLinear(
     }),
   );
   // Every optional write is implemented here; the type says so for the calls below.
-  const tracker = LinearIssueTracker.make.pipe(
+  const ungrantedTracker = LinearIssueTracker.make.pipe(
     Effect.map((api) => api as Required<StandaloneIssueTrackerApi>),
     Effect.provide(LinearApi.layer.pipe(Layer.provide(Layer.merge(http, host)))),
   );
-  return { tracker, requests };
+  const allowed = <A, E, R>(write: Effect.Effect<A, E, R>) =>
+    Effect.provideService(write, IssueTrackerHost.IssueTrackerWriteGrant, Effect.void);
+  const tracker = Effect.map(ungrantedTracker, (api) => {
+    const granted: typeof api = {
+      ...api,
+      create: (input) => allowed(api.create(input)),
+      comment: (input) => allowed(api.comment(input)),
+      update: (input) => allowed(api.update(input)),
+      setState: (input) => allowed(api.setState(input)),
+      setReaction: (input) => allowed(api.setReaction(input)),
+    };
+    return granted;
+  });
+  return { tracker, ungrantedTracker, requests };
 }
 
 const target = { cwd: "/w/web", host: "linear.app", scope: "ENG" };
@@ -583,6 +599,78 @@ describe("LinearIssueTracker", () => {
         { stateId: "st_todo" },
       ]);
       expect(connected.requests.map((request) => request.operation)).not.toContain("T3Team");
+    }),
+  );
+
+  it.effect("sends no write that nothing allowed, and says so", () =>
+    Effect.gen(function* () {
+      const pageInfo = { hasNextPage: false, endCursor: null };
+      const success = { success: true };
+      const linear = fakeLinear({
+        T3Viewer: () => ({
+          viewer: JULIUS,
+          organization: { urlKey: "acme" },
+          teams: { nodes: [] },
+        }),
+        T3Issue: () => ({ issue: bareDetail("ENG-7") }),
+        T3IssueReactions: () => ({ issue: { reactions: [] } }),
+        T3Team: () => ({
+          teams: {
+            nodes: [
+              {
+                id: "team_eng",
+                key: "ENG",
+                name: "Engineering",
+                states: { nodes: [], pageInfo },
+                labels: { nodes: [], pageInfo },
+                members: { nodes: [], pageInfo },
+                templates: { nodes: [] },
+              },
+            ],
+          },
+          issueLabels: { nodes: [], pageInfo },
+        }),
+        T3IssueCreate: () => ({
+          issueCreate: {
+            ...success,
+            issue: { identifier: "ENG-8", url: "https://linear.app/acme/issue/ENG-8" },
+          },
+        }),
+        T3IssueUpdate: () => ({ issueUpdate: success }),
+        T3CommentCreate: () => ({ commentCreate: success }),
+        T3ReactionCreate: () => ({ reactionCreate: success }),
+      });
+      const issueTarget = { ...target, key: "ENG-7" };
+      const writes = {
+        T3IssueCreate: (api) =>
+          api.create({ ...target, title: "New", body: "", labels: [], assignees: [] }),
+        T3CommentCreate: (api) => api.comment({ ...issueTarget, body: "Looking" }),
+        T3IssueUpdate: (api) => api.update({ ...issueTarget, title: "Renamed" }),
+        T3ReactionCreate: (api) =>
+          api.setReaction({ ...issueTarget, content: "rocket", reacted: true }),
+        setState: (api) => api.setState({ ...issueTarget, state: "Canceled" }),
+      } satisfies Record<
+        string,
+        (api: Required<StandaloneIssueTrackerApi>) => Effect.Effect<unknown, IssueTrackerError>
+      >;
+      const mutations = () =>
+        linear.requests
+          .splice(0)
+          .filter(({ query }) => query.startsWith("mutation"))
+          .map(({ operation }) => operation);
+      const refusing = yield* linear.ungrantedTracker;
+      const allowing = yield* linear.tracker;
+      for (const [name, write] of Object.entries(writes)) {
+        const error = yield* Effect.flip(write(refusing));
+        expect([name, error.reason, error.detail, mutations()]).toEqual([
+          name,
+          "failed",
+          "T3 refused this change to Linear because nothing had approved it, so nothing was sent.",
+          [],
+        ]);
+        yield* write(allowing);
+        expect(mutations()).toEqual([name === "setState" ? "T3IssueUpdate" : name]);
+      }
     }),
   );
 });

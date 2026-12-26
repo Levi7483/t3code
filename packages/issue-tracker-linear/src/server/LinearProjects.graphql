@@ -17,6 +17,7 @@ fragment LinearProjectIssue on Issue {
   title
   description
   url
+  createdAt
   updatedAt
   canceledAt
   archivedAt

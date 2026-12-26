@@ -30,6 +30,7 @@ import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import type * as Tool from "effect/ai/Tool";
 
+import { makeLinearWritePolicyFake } from "../../../../testkit/LinearWritePolicyFake.ts";
 import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
 import * as IssueService from "../../../issue/IssueService.ts";
 import * as IssueTrackerRegistry from "../../../issue/IssueTrackerRegistry.ts";
@@ -155,6 +156,7 @@ interface HarnessOptions {
   readonly trackers?: ReadonlyArray<StandaloneIssueTrackerApi>;
   readonly binding?: IssueTrackerProjectBinding;
   readonly issueOverrides?: Partial<IssueService.IssueService["Service"]> | null;
+  readonly linearWrites?: ReturnType<typeof makeLinearWritePolicyFake>;
 }
 
 const makeHarness = Effect.fn("makeIssuesToolkitHarness")(function* (options: HarnessOptions = {}) {
@@ -278,6 +280,7 @@ const makeHarness = Effect.fn("makeIssuesToolkitHarness")(function* (options: Ha
     ).pipe(Layer.provide(layerSupport)),
   );
   const layerRealIssueService = IssueService.layer.pipe(
+    Layer.provide((options.linearWrites ?? makeLinearWritePolicyFake()).layer),
     Layer.provide(
       Layer.succeed(
         IssueTrackerRegistry.IssueTrackerRegistry,
@@ -326,6 +329,7 @@ const makeHarness = Effect.fn("makeIssuesToolkitHarness")(function* (options: Ha
     name: Name,
     params: Parameters<typeof toolkit.handle<Name>>[1],
     capabilities: ReadonlyArray<McpInvocationContext.McpCapability> = ["issues"],
+    caller: Partial<McpInvocationContext.McpInvocationScope> = {},
   ) =>
     toolkit.handle(name, params).pipe(
       Stream.unwrap,
@@ -333,7 +337,10 @@ const makeHarness = Effect.fn("makeIssuesToolkitHarness")(function* (options: Ha
       Effect.map(
         (chunk) => chunk.at(-1)!.result as Tool.Success<(typeof IssuesToolkit.tools)[Name]>,
       ),
-      Effect.provideService(McpInvocationContext.McpInvocationContext, invocation(capabilities)),
+      Effect.provideService(McpInvocationContext.McpInvocationContext, {
+        ...invocation(capabilities),
+        ...caller,
+      }),
       Effect.provideContext(built),
     );
   return { links, call, threadIssues };
@@ -443,6 +450,64 @@ describe("issue toolkit handlers", () => {
         expect(unbound).toMatchObject({ _tag: "IssueOperationError", reason: "not-found" });
         expect(unbound.message).toContain("Use one of: ENG, OPS.");
         expect(yield* Ref.get(filedIn)).toEqual(["OPS", "ENG"]);
+      }),
+    ),
+  );
+
+  it.effect("a write names the agent's thread or the client it comes from, and says why not", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const linearWrites = makeLinearWritePolicyFake("Put it in your reply.");
+        const unexpected = () => Effect.die("sent to Linear");
+        const harness = yield* makeHarness({
+          trackers: [
+            makeLinearTracker({ create: unexpected, comment: unexpected, setState: unexpected }),
+          ],
+          binding: { tracker: LINEAR, scope: "ENG" },
+          issueOverrides: null,
+          linearWrites,
+        });
+        const issue = { projectId: PROJECT_ID, key: "ENG-7" };
+        const client = {
+          thread: undefined,
+          client: { sessionId: "client", label: "Client", access: "full-access" as const },
+        };
+        const linked = {
+          thread: undefined,
+          client: {
+            ...client.client,
+            linked: true,
+            senderThread: {
+              environmentId: EnvironmentId.make("environment-2"),
+              threadId: THREAD_ID,
+              title: "Elsewhere",
+            },
+          },
+        };
+        const writes = (caller: Partial<McpInvocationContext.McpInvocationScope>) => [
+          harness.call("create_issue", { projectId: PROJECT_ID, title: "New" }, ["issues"], caller),
+          harness.call("comment_on_issue", { ...issue, body: "Looking" }, ["issues"], caller),
+          harness.call("set_issue_state", { ...issue, state: "Done" }, ["issues"], caller),
+        ];
+        for (const [caller, named] of [
+          [{}, { kind: "thread", threadId: THREAD_ID }],
+          [client, { kind: "client" }],
+        ] as const) {
+          const messages = yield* Effect.forEach(writes(caller), (write) =>
+            Effect.map(Effect.flip(write), ({ message }) => message),
+          );
+          expect(messages).toEqual(
+            ["create", "comment", "setState"].map(
+              (operation) => `Issue operation ${operation} failed: Put it in your reply.`,
+            ),
+          );
+          expect(linearWrites.callers.splice(0)).toEqual([named, named, named]);
+        }
+        // Neither another computer's agent nor a caller without a name passes for a thread here.
+        for (const caller of [linked, { thread: undefined }]) {
+          for (const write of writes(caller)) yield* Effect.flip(write);
+        }
+        expect(linearWrites.callers.filter(({ kind }) => kind === "thread")).toEqual([]);
       }),
     ),
   );

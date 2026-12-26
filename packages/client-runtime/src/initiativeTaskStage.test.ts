@@ -156,3 +156,28 @@ it("takes in a request below the worker and pull request states the server does 
   expect(stage(deleted("merged", "open"), null, "closed")).toBe("in-review");
   expect(stage(deleted("open"), null, null)).toBe("in-review");
 });
+
+const linearIssue = (outcome: "done" | "canceled" | null) => ({
+  state: { name: "State", type: "type" },
+  mark: null,
+  outcome,
+});
+
+it.each<[string, InitiativeTask["linear"], Task, OrchestrationV2ThreadShell | null, string]>([
+  ["no Linear issue", undefined, { ...task(), worker: null }, null, "todo"],
+  ["open", linearIssue(null), { ...task(), worker: null }, null, "todo"],
+  ["completed", linearIssue("done"), { ...task(), worker: null }, null, "done"],
+  ["canceled", linearIssue("canceled"), { ...task(), worker: null }, null, "canceled"],
+  [
+    "your decision first",
+    linearIssue("done"),
+    { ...task({}, "canceled"), worker: null },
+    null,
+    "canceled",
+  ],
+  ["completed, with a worker", linearIssue("done"), task(), shell(running), "working"],
+  ["canceled, its worker deleted", linearIssue("canceled"), deleted(), null, "todo"],
+])("Linear issue: %s", (_name, linear, given, workerShell, stage) => {
+  const followed = linear === undefined ? given : { ...given, linear };
+  expect(initiativeTaskStage(followed, workerShell)).toBe(stage);
+});

@@ -6,7 +6,6 @@ import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import type * as GraphQLClientError from "effect/graphql/GraphQLClientError";
 
 import type * as LinearApi from "./LinearApi.ts";
 import type { LinearReadError } from "./LinearProjectErrors.ts";
@@ -34,6 +33,7 @@ export interface LinearProjectIssue {
   readonly title: string;
   readonly description: string | null;
   readonly url: string;
+  readonly createdAt: string;
   readonly updatedAt: string;
   /** The type is passed on as Linear sends it, including ones T3 doesn't know. */
   readonly state: { readonly name: string; readonly type: string };
@@ -122,6 +122,7 @@ const toIssue = (issue: LinearIssueNode): LinearProjectIssue => ({
   title: issue.title,
   description: issue.description,
   url: issue.url,
+  createdAt: issue.createdAt,
   updatedAt: issue.updatedAt,
   state: { name: issue.state.name, type: issue.state.type },
   canceledAt: issue.canceledAt,
@@ -155,7 +156,7 @@ const readAllIssues = Effect.fnUntraced(function* <
   readPage: (
     linear: linearProjectRequests.LinearClient,
     after: string | null,
-  ) => Effect.Effect<Page, GraphQLClientError.GraphQLClientError, LinearApi.LinearToken>,
+  ) => Effect.Effect<Page, LinearApi.LinearCallError, LinearApi.LinearToken>,
 ) {
   const issues = new Map<string, LinearIssueNode>();
   const cursors = new Set<string | null>([null]);
