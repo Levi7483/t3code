@@ -577,22 +577,24 @@ it("a create that may have worked is named after picking another environment, an
       },
     },
   });
-  using server = serveInitiatives([], { create: () => Effect.interrupt });
+  // Explained by T3 Code, so without a cause, though the initiative was made.
+  const message = "The initiative was created, but T3 Code could not open it.";
+  using server = serveInitiatives([], { create: () => refusal({ reason: "failed", message }) });
   const { app, dialog, create } = await openCreateDialog();
   await using _app = app;
-  const lost = dialog.getByText(/^The connection was lost before T3 Code knew/);
+  const notOpened = dialog.getByText(message);
   const mayExist = dialog.getByText(/may already exist in todo-cli/);
   const pick = async (title: string) => {
     await dialog.getByRole("combobox", { name: "Project" }).click();
     await page.getByRole("option", { name: title }).click();
   };
   await create.click();
-  await expect.element(lost).toBeVisible();
+  await expect.element(notOpened).toBeVisible();
   await expect.element(mayExist).not.toBeInTheDocument();
 
   await pick("notes-app");
   await expect.element(mayExist).toBeVisible();
-  await expect.element(lost).not.toBeInTheDocument();
+  await expect.element(notOpened).not.toBeInTheDocument();
   await create.click();
   await expect.element(dialog.getByText("Not here.")).toBeVisible();
   await expect.element(mayExist).toBeVisible();

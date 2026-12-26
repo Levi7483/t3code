@@ -6602,7 +6602,7 @@
   "79dec753c3eed43a": "Escribe un nombre para la iniciativa.",
   "6fe32c3cd7577d17": "Primero configura Claude o Codex en este entorno.",
   "020be73033e872c8": "¿Qué debe cumplirse cuando esto esté terminado?",
-  "6328ddb099e828d6": ["Es posible que esta iniciativa ya exista en ", ["projectTitle"], " en otro entorno. Si la creas aquí, habrá una segunda. Para abrir la primera, vuelve a elegir ese proyecto y selecciona «Crear iniciativa»."],
+  "ceed1526daa7b185": ["Es posible que esta iniciativa ya exista en ", ["projectTitle"], " en otro entorno. Para abrirla, vuelve a elegir ese proyecto y selecciona «Crear iniciativa». Si la creas aquí, puede que acabes con las dos."],
   "9a71de5d8c6416d7": "Nueva iniciativa",
   "1cba65542b2c6213": "A continuación se abre su chat coordinador. Empieza cuando envías el primer mensaje y reparte el trabajo entre otros hilos.",
   "1a07170cf3d17cbd": "Primero añade un proyecto. Cada iniciativa pertenece a uno.",

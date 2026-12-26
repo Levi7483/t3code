@@ -4,7 +4,11 @@ import {
   scopeProjectRef,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
-import { describeInitiativeFailure, isLostReply } from "@t3tools/client-runtime/initiative-failure";
+import {
+  describeInitiativeFailure,
+  isLostReply,
+  mayHaveTakenEffect,
+} from "@t3tools/client-runtime/initiative-failure";
 import { scheduledTaskDefaultModel } from "@t3tools/client-runtime/scheduled-task-model";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
 import { atomCommandFailureMessage } from "@t3tools/client-runtime/state/runtime";
@@ -267,16 +271,17 @@ function CreateInitiativeForm({
   const setError = (error: { readonly message: string; readonly report: string | null }) =>
     setFailure({ environmentId, ...error });
   const error = failure?.environmentId === environmentId ? failure : null;
-  // The attempts that may have made the initiative. Trying again there sends the same ID, which
-  // opens what was made; another environment can't know about it and would make a second one.
-  const [unsettled, setUnsettled] = useState<
+  // One per environment tried. Trying again there sends the same ID, which opens what an attempt
+  // made; another environment can't know about it and would make a second one.
+  const [attempts, setAttempts] = useState<
     ReadonlyArray<{
       readonly environmentId: EnvironmentId;
       readonly id: ThreadId;
-      readonly projectTitle: string;
+      /** Where the initiative may exist, or `null` when every attempt was refused. */
+      readonly projectTitle: string | null;
     }>
   >([]);
-  const elsewhere = unsettled.filter((attempt) => attempt.environmentId !== environmentId);
+  const others = attempts.filter((attempt) => attempt.environmentId !== environmentId);
   const [picked, setPicked] = useState<ModelSelection | null>(null);
   const clone = useProjectClone(scopeProjectRef(environmentId, project.id));
   const pendingClone = clone === null || clone.phase === "done" ? null : clone;
@@ -307,7 +312,7 @@ function CreateInitiativeForm({
     }
     setFailure(null);
     setBusy(true);
-    const earlier = unsettled.find((attempt) => attempt.environmentId === environmentId);
+    const earlier = attempts.find((attempt) => attempt.environmentId === environmentId);
     const id = earlier?.id ?? newThreadId();
     const result = await create({
       environmentId,
@@ -322,20 +327,21 @@ function CreateInitiativeForm({
     });
     if (result._tag === "Failure") {
       setBusy(false);
-      const described = describeInitiativeFailure(
-        {
-          action: "create",
-          initiativeId: id,
-          cause: result.cause,
-          appVersion: APP_VERSION,
-          time: new Date().toISOString(),
-        },
-        m,
+      setError(
+        describeInitiativeFailure(
+          {
+            action: "create",
+            initiativeId: id,
+            cause: result.cause,
+            appVersion: APP_VERSION,
+            time: new Date().toISOString(),
+          },
+          m,
+        ),
       );
-      setError(described);
-      if (earlier === undefined && described.kind !== "known") {
-        setUnsettled([...unsettled, { environmentId, id, projectTitle: project.title }]);
-      }
+      const projectTitle =
+        earlier?.projectTitle ?? (mayHaveTakenEffect(result.cause) ? project.title : null);
+      setAttempts([...others, { environmentId, id, projectTitle }]);
       return;
     }
     const threadRef = scopeThreadRef(environmentId, id);
@@ -414,11 +420,13 @@ function CreateInitiativeForm({
               />
             )}
           </div>
-          {elsewhere.map(({ environmentId, projectTitle }) => (
-            <p key={environmentId} className="text-sm text-warning-foreground" role="status">
-              {gt`This initiative may already exist in ${{ projectTitle }} on another environment. Creating it here makes a second one. To open the first one instead, choose that project again and select Create initiative.`}
-            </p>
-          ))}
+          {others.map(({ environmentId, projectTitle }) =>
+            projectTitle === null ? null : (
+              <p key={environmentId} className="text-sm text-warning-foreground" role="status">
+                {gt`This initiative may already exist in ${{ projectTitle }} on another environment. To open that one, choose that project again and select Create initiative. Creating it here may leave you with both.`}
+              </p>
+            ),
+          )}
           {error === null ? null : (
             <div className="flex flex-col items-start gap-2">
               <p className="text-sm text-destructive" role="alert">
