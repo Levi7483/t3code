@@ -5,6 +5,7 @@ import { memo } from "react";
 
 import { useOpenIssueLink } from "~/lib/openIssueLink";
 import { cn } from "~/lib/utils";
+import { ISSUES_PANEL_REF } from "~/rightPanelStore";
 import { textDirection } from "~/textDirection";
 import { InlineButton } from "../ui/button";
 import { Spinner } from "../ui/spinner";
@@ -27,7 +28,8 @@ export function BoardCardDetails({
   readonly row: InitiativeTaskRow;
   readonly workerName: string | null;
 }) {
-  const openIssueLink = useOpenIssueLink(threadRef);
+  // The board has no right panel, so links open on the pages of issues and pull requests.
+  const openIssueLink = useOpenIssueLink(threadRef, ISSUES_PANEL_REF);
   const { issue, worker } = row.task;
   if (issue === null && worker === null) return null;
   return (
@@ -47,7 +49,7 @@ export function BoardCardDetails({
           {issue.key}
         </InlineButton>
       )}
-      <TaskWorker threadRef={threadRef} row={row} name={workerName} />
+      <TaskWorker threadRef={threadRef} row={row} name={workerName} hasPanel={false} />
     </div>
   );
 }

@@ -2,6 +2,7 @@ import {
   type initiativeBoard,
   initiativeNeedsYou,
   keepBoardRows,
+  keepNeedsYouEntries,
 } from "@t3tools/client-runtime/initiative-board";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
@@ -67,18 +68,22 @@ export const coordinatorAskingAtom = Atom.family((key: string) => {
   });
 });
 
+type NeedsYou = ReturnType<typeof initiativeNeedsYou>;
+
 /** All that waits for the user, null until the tasks load. The coordinator's entry has no title. */
 export const initiativeNeedsYouAtom = Atom.family((key: string) => {
   const { threadId } = parseThreadKey(key);
-  return Atom.make((get) => {
+  return Atom.make((get): NeedsYou | null => {
+    const previous = Option.getOrNull(get.self<NeedsYou | null>());
     const rows = get(initiativeBoardRowsAtom(key));
     if (rows === null) return null;
-    return initiativeNeedsYou({
+    const { entries, workersWithoutTask } = initiativeNeedsYou({
       rows,
       workers: get(initiativeWorkerGroupsAtom(key)),
       coordinator: { id: threadId, title: "" },
       coordinatorAsking: get(coordinatorAskingAtom(key)),
     });
+    return { entries: keepNeedsYouEntries(previous?.entries ?? [], entries), workersWithoutTask };
     // By value, so a worker's update that changes no entry renders nothing.
-  }).pipe(Atom.withEquality<ReturnType<typeof initiativeNeedsYou> | null>(Equal.equals));
+  }).pipe(Atom.withEquality<NeedsYou | null>(Equal.equals));
 });

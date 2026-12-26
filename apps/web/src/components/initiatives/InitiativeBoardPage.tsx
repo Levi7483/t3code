@@ -1,5 +1,4 @@
 import { useAtomValue } from "@effect/atom-react";
-import { connectionErrorText } from "@t3tools/client-runtime/connection";
 import {
   INITIATIVE_BOARD_COLUMNS,
   type InitiativeBoardColumn,
@@ -8,7 +7,7 @@ import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { Initiative } from "@t3tools/contracts/initiative";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { part, plural, T, useGT, useMessages } from "gt-react";
+import { part, plural, T, useGT } from "gt-react";
 import { SquareKanbanIcon } from "lucide-react";
 import { type ReactNode, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -21,7 +20,7 @@ import {
   initiativeNeedsYouAtom,
 } from "~/state/initiativeBoard";
 import { useInitiative } from "~/state/initiatives";
-import { environmentUnreachableAtom, useEnvironmentConnection } from "~/state/presentation";
+import { environmentUnreachableAtom } from "~/state/presentation";
 import { type EnvironmentQueryView, useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
 import { textDirection } from "~/textDirection";
@@ -37,45 +36,49 @@ import {
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { InitiativeBoard } from "./InitiativeBoard";
 import { openInitiativeChat } from "./openInitiative";
+import { useDisconnected } from "./useDisconnected";
 
 type BoardInitiative =
   | { readonly kind: "loading" | "missing" | "unsupported" }
-  | { readonly kind: "disconnected"; readonly reason: string | null }
+  | { readonly kind: "disconnected"; readonly reason: string }
   | { readonly kind: "failed"; readonly query: EnvironmentQueryView<unknown> }
-  | { readonly kind: "ready"; readonly initiative: Initiative };
-
-const NOT_CONNECTED_PHASES: ReadonlySet<string> = new Set(["offline", "error", "unsupported"]);
+  | {
+      readonly kind: "ready";
+      readonly initiative: Initiative;
+      readonly query: EnvironmentQueryView<unknown>;
+    };
 
 /** The initiative, or why there is no board for it. Asks a server only for what it knows. */
 function useBoardInitiative(threadRef: ScopedThreadRef): BoardInitiative {
-  const m = useMessages();
   const { environmentId } = threadRef;
   const unreachable = useAtomValue(environmentUnreachableAtom(environmentId));
   const supported = useAtomValue(initiativeBoardSupportedAtom(environmentId));
-  const { connection } = useEnvironmentConnection(environmentId);
+  const disconnected = useDisconnected(environmentId);
   const query = useEnvironmentQuery(
     supported === true ? serverEnvironment.initiativesLive({ environmentId, input: {} }) : null,
   );
   const initiative = useInitiative(threadRef);
   if (unreachable) return { kind: "missing" };
-  if (supported === null) {
-    return connection !== null && NOT_CONNECTED_PHASES.has(connection.phase)
-      ? { kind: "disconnected", reason: connectionErrorText(connection, m) }
-      : { kind: "loading" };
-  }
-  if (!supported) return { kind: "unsupported" };
-  if (initiative === undefined) {
-    return query.error === null || query.isPending
+  if (supported === false) return { kind: "unsupported" };
+  if (supported === null || initiative === undefined) {
+    if (disconnected !== null) return { kind: "disconnected", ...disconnected };
+    return supported === null || query.error === null || query.isPending
       ? { kind: "loading" }
       : { kind: "failed", query };
   }
-  return initiative === null ? { kind: "missing" } : { kind: "ready", initiative };
+  return initiative === null ? { kind: "missing" } : { kind: "ready", initiative, query };
 }
 
 export function InitiativeBoardPage({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
   const found = useBoardInitiative(threadRef);
   if (found.kind === "ready") {
-    return <LoadedInitiative threadRef={threadRef} initiative={found.initiative} />;
+    return (
+      <LoadedInitiative
+        threadRef={threadRef}
+        initiative={found.initiative}
+        initiativeQuery={found.query}
+      />
+    );
   }
   return (
     <BoardPageFrame name={null}>
@@ -83,6 +86,8 @@ export function InitiativeBoardPage({ threadRef }: { readonly threadRef: ScopedT
         <BoardLoading />
       ) : found.kind === "failed" ? (
         <BoardFailed query={found.query} />
+      ) : found.kind === "disconnected" ? (
+        <BoardDisconnected reason={found.reason} />
       ) : (
         <div className="flex min-h-0 flex-1 items-center p-6">
           {found.kind === "missing" ? (
@@ -95,16 +100,6 @@ export function InitiativeBoardPage({ threadRef }: { readonly threadRef: ScopedT
             >
               <Button size="sm" render={<Link to="/initiatives" />}>
                 <T>Open initiatives</T>
-              </Button>
-            </PageEmptyState>
-          ) : found.kind === "disconnected" ? (
-            <PageEmptyState
-              icon={<SquareKanbanIcon />}
-              title={<T>This environment isn't connected.</T>}
-              description={found.reason}
-            >
-              <Button size="sm" render={<Link to="/settings/connections" />}>
-                <T>Open Environments</T>
               </Button>
             </PageEmptyState>
           ) : (
@@ -123,9 +118,11 @@ export function InitiativeBoardPage({ threadRef }: { readonly threadRef: ScopedT
 function LoadedInitiative({
   threadRef,
   initiative,
+  initiativeQuery,
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly initiative: Initiative;
+  readonly initiativeQuery: EnvironmentQueryView<unknown>;
 }) {
   const navigate = useNavigate();
   const { environmentId, threadId } = threadRef;
@@ -135,6 +132,7 @@ function LoadedInitiative({
   const query = useEnvironmentQuery(
     serverEnvironment.initiativeTasksLive({ environmentId, input: { initiativeId: threadId } }),
   );
+  const disconnected = useDisconnected(environmentId);
   const [picked, setPicked] = useState<InitiativeBoardColumn | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const showNeedsYou = () => {
@@ -169,11 +167,14 @@ function LoadedInitiative({
           <InitiativeBoard
             threadRef={threadRef}
             initiative={initiative}
+            initiativeQuery={initiativeQuery}
             rows={rows}
             query={query}
             picked={picked}
             onPick={setPicked}
           />
+        ) : disconnected !== null ? (
+          <BoardDisconnected reason={disconnected.reason} />
         ) : query.error === null || query.isPending ? (
           <BoardLoading />
         ) : (
@@ -260,6 +261,22 @@ function BoardLoading() {
       {INITIATIVE_BOARD_COLUMNS.map((column) => (
         <div key={column} className="min-w-64 flex-1 rounded-lg bg-muted/40" />
       ))}
+    </div>
+  );
+}
+
+function BoardDisconnected({ reason }: { readonly reason: string }) {
+  return (
+    <div className="flex min-h-0 flex-1 items-center p-6">
+      <PageEmptyState
+        icon={<SquareKanbanIcon />}
+        title={<T>This environment isn't connected.</T>}
+        description={reason}
+      >
+        <Button size="sm" render={<Link to="/settings/connections" />}>
+          <T>Open Environments</T>
+        </Button>
+      </PageEmptyState>
     </div>
   );
 }

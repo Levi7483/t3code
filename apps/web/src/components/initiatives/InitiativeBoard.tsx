@@ -7,12 +7,12 @@ import {
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
-import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 import {
   INITIATIVE_BOARD_COLUMNS,
   initiativeBoard,
   type InitiativeBoardColumn,
   initiativeBoardDrop,
+  isNotHeld,
 } from "@t3tools/client-runtime/initiative-board";
 import type { InitiativeTaskRow } from "@t3tools/client-runtime/initiative-task-list";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
@@ -29,7 +29,7 @@ import { createPortal } from "react-dom";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { initiativeNeedsYouAtom } from "~/state/initiativeBoard";
-import type { EnvironmentQueryView } from "~/state/query";
+import { type EnvironmentQueryView, useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
 import { threadFamilies } from "~/state/threads";
 import { textDirection } from "~/textDirection";
@@ -38,11 +38,12 @@ import { usePortalContainer } from "../ui/portal-container";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import type { BoardCardActions } from "./BoardCard";
 import { TaskColumn } from "./BoardColumn";
-import { boardCollisions, columnDropId, columnOfDropId } from "./boardDrag";
+import { columnDropId, columnOfDropId, createBoardDrag } from "./boardDrag";
 import { STAGE_LABELS } from "./InitiativeTaskInfo";
 import { NeedsYouColumn } from "./NeedsYouColumn";
 import { openInitiativeChat } from "./openInitiative";
 import { PanelMessage, RetryLine } from "./PanelMessage";
+import { useDisconnected } from "./useDisconnected";
 import { useInitiativeTaskChanges } from "./useInitiativeTaskChanges";
 
 const useNeedsYou = (threadRef: ScopedThreadRef) =>
@@ -61,6 +62,7 @@ interface Drag {
 export function InitiativeBoard({
   threadRef,
   initiative,
+  initiativeQuery,
   rows,
   query,
   picked,
@@ -68,6 +70,8 @@ export function InitiativeBoard({
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly initiative: Initiative;
+  /** Where `initiative` comes from. */
+  readonly initiativeQuery: EnvironmentQueryView<unknown>;
   readonly rows: ReadonlyArray<InitiativeTaskRow>;
   readonly query: EnvironmentQueryView<unknown>;
   /** The one column a narrow board shows, null until the user picks. */
@@ -82,17 +86,19 @@ export function InitiativeBoard({
     serverEnvironment.updateInitiativeTask.permissionAtom(environmentId),
   );
   const canChange = canOperate && !archived;
-  const familyRead = threadFamilyRead(
-    useAtomValue(threadFamilies.familyAtom(environmentId, threadId)),
-  );
+  const familyAtom = threadFamilies.familyAtom(environmentId, threadId);
+  const familyRead = threadFamilyRead(useAtomValue(familyAtom));
+  const familyError = useEnvironmentQuery(familyAtom).error;
+  const workersError = familyRead === "failed" ? familyError : null;
   const needsYou = useNeedsYou(threadRef);
-  const needsYouCount = needsYou?.entries.length ?? 0;
   const portalContainer = usePortalContainer();
   const changes = useInitiativeTaskChanges(
     threadRef,
     rows.map(({ task }) => task),
   );
   const [drag, setDrag] = useState<Drag | null>(null);
+  const [{ moveByOne, findTarget, start }] = useState(createBoardDrag);
+  const needsYouCount = needsYou?.entries.filter(isNotHeld(drag?.held)).length ?? 0;
   const [doneHint, setDoneHint] = useState(false);
   const [ownMoves, setOwnMoves] = useState(0);
   const [firstColumn, setFirstColumn] = useState<InitiativeBoardColumn | null>(null);
@@ -135,7 +141,7 @@ export function InitiativeBoard({
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+    useSensor(KeyboardSensor, { coordinateGetter: moveByOne }),
   );
   const nameOf = (id: string | number) => {
     const column = columnOfDropId(id);
@@ -151,8 +157,9 @@ export function InitiativeBoard({
   );
   const layoutAbove = JSON.stringify([
     initiative.status,
+    initiativeQuery.error,
     query.error,
-    familyRead === "failed",
+    workersError,
     checking > 0,
     unknown.length,
     familyRead !== "pending" && (needsYou?.workersWithoutTask ?? 0) > 0,
@@ -169,8 +176,9 @@ export function InitiativeBoard({
       <BoardStrip
         threadRef={threadRef}
         status={initiative.status}
-        query={query}
+        queries={[initiativeQuery, query]}
         familyRead={familyRead}
+        workersError={workersError}
         checking={checking}
         unknown={unknown}
         workersWithoutTask={needsYou?.workersWithoutTask ?? 0}
@@ -220,9 +228,10 @@ export function InitiativeBoard({
             onDragCancel: ({ active }) => gt`Put ${{ item: nameOf(active.id) }} back.`,
           },
         }}
-        collisionDetection={boardCollisions}
+        collisionDetection={findTarget}
         onDragStart={({ active, activatorEvent }) => {
           setDoneHint(false);
+          start();
           setDrag({
             id: active.id as InitiativeTaskId,
             held: columns.todo.map(idOf),
@@ -250,6 +259,8 @@ export function InitiativeBoard({
               <NeedsYouColumn
                 key={`${column}:${canChange}`}
                 threadRef={threadRef}
+                familyRead={familyRead}
+                held={drag?.held}
                 canChange={canChange}
                 changing={changes.changing}
                 selected={isEmpty || selected === column}
@@ -317,16 +328,20 @@ const NO_ROWS: ReadonlyArray<InitiativeTaskRow> = [];
 function BoardStrip({
   threadRef,
   status,
-  query,
+  queries,
   familyRead,
+  workersError,
   checking,
   unknown,
   workersWithoutTask,
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly status: Initiative["status"];
-  readonly query: EnvironmentQueryView<unknown>;
+  /** What the board is drawn from. */
+  readonly queries: ReadonlyArray<EnvironmentQueryView<unknown>>;
   readonly familyRead: ReturnType<typeof threadFamilyRead>;
+  /** Why the workers could not be loaded. */
+  readonly workersError: string | null;
   readonly checking: number;
   readonly unknown: ReadonlyArray<InitiativeTaskRow>;
   readonly workersWithoutTask: number;
@@ -334,6 +349,8 @@ function BoardStrip({
   const gt = useGT();
   const navigate = useNavigate();
   const { environmentId, threadId } = threadRef;
+  const disconnected = useDisconnected(environmentId);
+  const failed = queries.filter(({ error }) => error !== null);
   const readWorkers = () => threadFamilies.refresh(appAtomRegistry, environmentId, threadId);
   const tryAgain = <T>Try again</T>;
   const statusUnknown = <T>Status unknown</T>;
@@ -356,17 +373,31 @@ function BoardStrip({
         <T>This initiative is paused.</T>
       </p>
     ) : null,
-    query.error === null ? null : (
-      <RetryLine key="list" isPending={query.isPending} onRetry={query.refresh} label={tryAgain}>
-        {query.error}
-      </RetryLine>
-    ),
+    ...[...new Set(failed.map(({ error }) => error))].map((error) => {
+      const alike = failed.filter((query) => query.error === error);
+      return (
+        <RetryLine
+          key={`list:${error}`}
+          isPending={alike.some(({ isPending }) => isPending)}
+          onRetry={() => {
+            for (const { refresh } of alike) refresh();
+          }}
+          label={tryAgain}
+        >
+          {error}
+        </RetryLine>
+      );
+    }),
     familyRead === "failed" ? (
       <RetryLine key="workers" onRetry={readWorkers} label={tryAgain}>
-        <T>Could not load the workers.</T>
+        <T>Could not load the workers.</T> {workersError}
       </RetryLine>
     ) : null,
-    checking === 0 ? null : (
+    checking === 0 ? null : disconnected !== null ? (
+      <p key="checking" role="status" className="text-sm text-warning-foreground">
+        <T>This environment isn't connected.</T> {disconnected.reason}
+      </p>
+    ) : (
       <p key="checking" role="status" className="text-sm text-muted-foreground">
         {gt`${plural(
           { count: checking },

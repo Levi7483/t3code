@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { threadErrorText } from "@t3tools/client-runtime/state/threads";
 import type {
   PendingThreadRequests,
   ThreadPendingApproval,
@@ -11,12 +12,13 @@ import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contrac
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as DateTime from "effect/DateTime";
 import * as Atom from "effect/reactivity/Atom";
-import { T, useGT, Var } from "gt-react";
-import { type KeyboardEvent, useRef, useState } from "react";
+import { T, useGT, useMessages, Var } from "gt-react";
+import { type KeyboardEvent, useEffect, useEffectEvent, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 
 import { useComposerDraftStore } from "~/composerDraftStore";
 import { questionAttachmentDraftId } from "~/questionAttachments";
+import { showPanelOnPage } from "~/rightPanelStore";
 import { derivePendingUserInputs } from "~/session-logic";
 import { useProject, useThreadError } from "~/state/entities";
 import { useEnvironmentScope } from "~/state/session";
@@ -219,6 +221,7 @@ function UnshownRequest({
   readonly thread: EnvironmentThreadShell;
   readonly onOpenThread: OpenThread;
 }) {
+  const m = useMessages();
   const threadRef = scopeThreadRef(thread.environmentId, thread.id);
   const loaded = useAtomValue(environmentThreadDetails.pendingRequestsAtom(threadRef)) !== null;
   const error = useThreadError(threadRef);
@@ -228,7 +231,8 @@ function UnshownRequest({
       <p role="alert" className="text-xs text-destructive">
         <T>
           Could not load the question. Open <Var>{openThread}</Var> to answer it.
-        </T>
+        </T>{" "}
+        {threadErrorText(error, m)}
       </p>
     );
   }
@@ -263,6 +267,13 @@ function WorkerQuestion({
   const gt = useGT();
   const { environmentId, id: threadId } = thread;
   const threadRef = scopeThreadRef(environmentId, threadId);
+  const showThread = useEffectEvent(() => onOpenThread(threadId, environmentId));
+  const isAlone = coordinatorRef === null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the thread's page with the panel store, where links in the question open
+  useEffect(() => {
+    if (!isAlone) return;
+    return showPanelOnPage({ environmentId, threadId }, () => showThread());
+  }, [environmentId, isAlone, threadId]);
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const project = useProject(scopeProjectRef(environmentId, thread.projectId));
   const [scrollsIntoView] = useState(advanced);

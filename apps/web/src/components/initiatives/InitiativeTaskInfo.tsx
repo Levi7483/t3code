@@ -87,14 +87,17 @@ export function TaskWorker({
   threadRef,
   row: { task, stage, doneBy },
   name,
+  hasPanel = true,
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly row: InitiativeTaskRow;
   readonly name: string | null;
+  /** Whether the coordinator's right panel is on screen, to open pull requests in. */
+  readonly hasPanel?: boolean;
 }) {
   const gt = useGT();
   const navigate = useNavigate();
-  const openPrLink = useOpenPrLink(threadRef);
+  const openPrLink = useOpenPrLink(hasPanel ? threadRef : undefined, threadRef.environmentId);
   const { worker } = task;
   if (worker === null) return null;
   const title = name ?? gt({ context: "a thread that works on a task" })`Worker`;

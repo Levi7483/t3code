@@ -43,7 +43,7 @@ export function useOpenRequest({
   threadRef: { environmentId, threadId },
   asking,
   asked: initiallyAsked,
-  moved,
+  onScreen,
 }: {
   /** The coordinator, which can be one of `asking` too, with only its own requests. */
   readonly threadRef: ScopedThreadRef;
@@ -51,8 +51,8 @@ export function useOpenRequest({
   readonly asking: ReadonlyArray<AskingThread>;
   /** Opens first. Read only when this mounts. */
   readonly asked: AskingThread | null;
-  /** Changes whenever something else moved the requests, as if something had left. */
-  readonly moved: ReadonlyArray<string>;
+  /** What is on screen around the open request. When one of these goes, the rest may have moved. */
+  readonly onScreen: (openId: ThreadId | null) => ReadonlyArray<string>;
 }) {
   const next = (advanced: boolean) =>
     asking[0] === undefined ? null : openThreadOf(asking[0], advanced);
@@ -71,9 +71,8 @@ export function useOpenRequest({
     open?.id === threadId ? "own" : "family",
   );
   const clicks = useLandedClicks([
-    ...moved,
+    ...onScreen(open?.id ?? null),
     ...(asked === null ? [] : [`asked:${asked.id}`]),
-    ...asking.map(({ id }) => id),
     ...requests.cards.map(({ key }) => key),
   ]);
   // A response is dropped with its request, so what was answered here is noted while it is there.

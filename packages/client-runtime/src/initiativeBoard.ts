@@ -172,6 +172,24 @@ export function initiativeNeedsYou(input: {
   };
 }
 
+/** Whether a drag does not keep the entry's task in To do. See `initiativeBoard`. */
+export const isNotHeld =
+  (held: ReadonlyArray<InitiativeTaskId> = []) =>
+  ({ row }: NeedsYouEntry) =>
+    row === null || !held.includes(row.task.id);
+
+/** `next` with the objects of `previous` for the entries that are the same. */
+export function keepNeedsYouEntries(
+  previous: ReadonlyArray<NeedsYouEntry>,
+  next: ReadonlyArray<NeedsYouEntry>,
+): ReadonlyArray<NeedsYouEntry> {
+  const byKey = new Map(previous.map((entry) => [entry.key, entry]));
+  return next.map((entry) => {
+    const last = byKey.get(entry.key);
+    return last !== undefined && Equal.equals(last, entry) ? last : entry;
+  });
+}
+
 /** Where to save a To do task dropped on another, or null when that changes nothing. */
 export function initiativeBoardDrop(input: {
   /** All tasks. */

@@ -347,12 +347,13 @@ function WorkerGroups({
   );
   const listRef = useRef<HTMLDivElement>(null);
   const noticeMoves = useMovesBy(useInitiativeNotice(threadRef), listRef);
+  const asking = waiting.filter(workerAsksHere).map(askingThreadOf);
   const request = useOpenRequest({
     threadRef,
-    asking: waiting.filter(workerAsksHere).map(askingThreadOf),
+    asking,
     asked,
-    // The notice above this list moved everything here.
-    moved: [`moved by the notice:${noticeMoves}`],
+    // The notice above this list moves everything here.
+    onScreen: () => [`moved by the notice:${noticeMoves}`, ...asking.map(({ id }) => id)],
   });
 
   const openThread = (threadId: ThreadId, target: EnvironmentId = environmentId) =>
