@@ -52,7 +52,9 @@ export function initiativeBoard(rows: Rows, held: ReadonlyArray<InitiativeTaskId
   const rest = rows.filter(({ task }) => !heldIds.has(task.id));
   // Needs you lists workers, so a task that could not start has no entry there.
   const placeOf = ({ stage, task }: InitiativeTaskRow) =>
-    stage === "needs-you" && task.worker === null ? "todo" : PLACES[stage];
+    task.worker === null && task.plan?.problem !== undefined && stage === "needs-you"
+      ? "todo"
+      : PLACES[stage];
   const at = (place: ReturnType<typeof placeOf>) => rest.filter((row) => placeOf(row) === place);
   const columns: Record<InitiativeBoardColumn, Rows> = {
     todo: [...held.flatMap((id) => byId.get(id) ?? []), ...at("todo")],
