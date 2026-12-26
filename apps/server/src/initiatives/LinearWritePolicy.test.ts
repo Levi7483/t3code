@@ -117,7 +117,7 @@ it.effect("who may write to Linear depends on who asks, from where, and about wh
         ["the user", user, web, unnamed("ENG-1"), null],
         ["nobody known", unknown, docs, {}, refused.unsure],
         ["the linked coordinator", thread("Website"), web, {}, refused.ownCoordinator],
-        ["a coordinator without a project", thread("Quiet"), docs, {}, refused.ownCoordinator],
+        ["a coordinator without a project", thread("Quiet"), docs, {}, refused.own],
         ["its worker", thread("quiet worker"), docs, unnamed("ENG-9"), refused.own],
         ["its worker's worker", thread("quiet worker's worker"), docs, {}, refused.own],
         ["its worker for another project", thread("quiet worker"), folder, {}, refused.own],
@@ -206,6 +206,7 @@ it.effect("a repository is blocked while any initiative linked in it is live and
       expect(yield* outsiders).toEqual(blocked);
       yield* second.unlink((yield* second.status).project!.linkId);
       expect(yield* outsiders).toEqual(free);
+      expect(yield* asks("Second", clone)).toBe(refused.own);
       yield* second.link(WEBSITE);
       expect(yield* outsiders).toEqual(blocked);
       yield* second.delete;

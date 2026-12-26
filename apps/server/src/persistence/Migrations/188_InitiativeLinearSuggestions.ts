@@ -20,7 +20,7 @@ export default Effect.gen(function* () {
       edited INTEGER NOT NULL DEFAULT 0,
       revision INTEGER NOT NULL DEFAULT 1,
       state TEXT NOT NULL DEFAULT 'waiting' CHECK (state IN ('waiting', 'posted', 'dismissed')),
-      request_key TEXT,
+      request_keys TEXT NOT NULL DEFAULT '[]',
       post_id TEXT,
       poster_id TEXT,
       post_url TEXT,

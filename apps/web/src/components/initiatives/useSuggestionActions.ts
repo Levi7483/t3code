@@ -23,6 +23,7 @@ import {
   changeSuggestion,
   type EditedSuggestion,
   type LinearSuggestionDraft,
+  type OpenedSuggestion,
   retrySave,
   saveSuggestion,
   type SaveSuggestion,
@@ -91,6 +92,7 @@ export const suggestionProblemOf = (error: unknown) =>
 const failureOf = async (
   cause: Cause.Cause<unknown>,
   timestampFormat: TimestampFormat,
+  isUnsure: boolean,
 ): Promise<SuggestionFailure> => {
   const m = await getMessages();
   if (isLostReply(cause)) {
@@ -125,7 +127,7 @@ const failureOf = async (
         reason,
         message: m(
           msg(
-            "Nothing was sent. This Linear key now belongs to another person. Check the name, then post again.",
+            "Nothing was sent. The Linear key in use now belongs to another person. Check the name, then post again.",
           ),
         ),
       };
@@ -133,7 +135,9 @@ const failureOf = async (
       return {
         reason,
         message: m(
-          msg("Nothing was sent. The issue changed in Linear. Check it, then post again."),
+          isUnsure
+            ? msg("The issue changed in Linear. Check it, then try again.")
+            : msg("Nothing was sent. The issue changed in Linear. Check it, then post again."),
         ),
       };
     case "newer-waiting":
@@ -157,11 +161,11 @@ export function useSuggestionActions(threadRef: ScopedThreadRef, timestampFormat
   const restoreDraft = useAtomCommand(serverEnvironment.restoreInitiativeLinearSuggestion, options);
   const postDraft = useAtomCommand(serverEnvironment.postInitiativeLinearSuggestion, options);
 
-  const answerOf = async <A>(command: Promise<AtomCommandResult<A, unknown>>) => {
+  const answerOf = async <A>(command: Promise<AtomCommandResult<A, unknown>>, isUnsure = false) => {
     const result = await command;
     return result._tag === "Success"
       ? { value: result.value }
-      : { failure: await failureOf(result.cause, timestampFormat) };
+      : { failure: await failureOf(result.cause, timestampFormat, isUnsure) };
   };
   const sendEdit =
     (id: string): SaveSuggestion =>
@@ -170,36 +174,40 @@ export function useSuggestionActions(threadRef: ScopedThreadRef, timestampFormat
 
   return {
     change: (
-      draft: LinearSuggestionDraft,
+      suggestion: OpenedSuggestion,
       change: Partial<Pick<LinearSuggestionDraft, "body" | "health">>,
-    ) => changeSuggestion(suggestionKey(threadRef, draft.id), draft, change, sendEdit(draft.id)),
-    save: ({ id }: LinearSuggestionDraft) =>
+    ) => {
+      const { id } = suggestion.opened;
+      changeSuggestion(suggestionKey(threadRef, id), suggestion, change, sendEdit(id));
+    },
+    save: ({ opened: { id } }: OpenedSuggestion) =>
       saveSuggestion(suggestionKey(threadRef, id), sendEdit(id)),
-    saveAgain: (draft: LinearSuggestionDraft) =>
-      retrySave(suggestionKey(threadRef, draft.id), draft, sendEdit(draft.id)),
+    saveAgain: (suggestion: OpenedSuggestion) => {
+      const { id } = suggestion.opened;
+      return retrySave(suggestionKey(threadRef, id), suggestion, sendEdit(id));
+    },
     post: (
-      draft: LinearSuggestionDraft,
+      suggestion: OpenedSuggestion,
       { poster }: InitiativeLinearSuggestionCheck,
       acceptedWarnings: NonNullable<InitiativeLinearSuggestionCheck["target"]>["warnings"],
-    ) =>
-      actOnSuggestion(suggestionKey(threadRef, draft.id), draft, "post", (edit: EditedSuggestion) =>
+    ) => {
+      const { id } = suggestion.opened;
+      const send = (edit: EditedSuggestion) =>
         answerOf(
           postDraft({
             environmentId,
-            input: {
-              initiativeId,
-              id: draft.id,
-              ...edit,
-              posterId: poster.id,
-              acceptedWarnings,
-            },
+            input: { initiativeId, id, ...edit, posterId: poster.id, acceptedWarnings },
           }),
-        ),
-      ),
-    dismiss: (draft: LinearSuggestionDraft) =>
-      actOnSuggestion(suggestionKey(threadRef, draft.id), draft, "dismiss", (edit) =>
-        answerOf(dismissDraft({ environmentId, input: { initiativeId, id: draft.id, ...edit } })),
-      ),
+          suggestion.saved?.status === "unsure",
+        );
+      return actOnSuggestion(suggestionKey(threadRef, id), suggestion, "post", send);
+    },
+    dismiss: (suggestion: OpenedSuggestion) => {
+      const { id } = suggestion.opened;
+      return actOnSuggestion(suggestionKey(threadRef, id), suggestion, "dismiss", (edit) =>
+        answerOf(dismissDraft({ environmentId, input: { initiativeId, id, ...edit } })),
+      );
+    },
     restore: async ({ id, revision }: InitiativeLinearSuggestion) => {
       const answer = await answerOf(
         restoreDraft({ environmentId, input: { initiativeId, id, revision } }),

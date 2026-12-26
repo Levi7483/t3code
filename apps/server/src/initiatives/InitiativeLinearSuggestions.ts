@@ -41,6 +41,7 @@ import * as InitiativeTaskService from "./InitiativeTaskService.ts";
 const WAITING_MAX = 20;
 const CLOSED_KEPT = 50;
 const PREVIEW_CHARS = 280;
+const REQUEST_KEYS_KEPT = 20;
 
 export interface SuggestInput {
   readonly initiativeId: ThreadId;
@@ -88,7 +89,11 @@ export type PostResult =
       readonly problem: InitiativeLinearSuggestionProblem | null;
       readonly retryAt: string | null;
     }
-  | { readonly result: "in-doubt"; readonly problem: InitiativeLinearSuggestionProblem | null };
+  | {
+      readonly result: "in-doubt";
+      readonly problem: InitiativeLinearSuggestionProblem | null;
+      readonly retryAt: string | null;
+    };
 
 export class InitiativeLinearSuggestions extends Context.Service<
   InitiativeLinearSuggestions,
@@ -146,8 +151,13 @@ interface StoredDraft {
   readonly posterId: string | null;
   readonly linked: number;
   readonly accountId: string | null;
+  /** The requests this draft was saved by, newest last. */
+  readonly requestKeys: string;
 }
 
+const RequestKeys = Schema.fromJsonString(Schema.Array(Schema.String));
+const decodeRequestKeys = Schema.decodeEffect(RequestKeys);
+const encodeRequestKeys = Schema.encodeEffect(RequestKeys);
 const isSuggestionError = Schema.is(InitiativeLinearSuggestionError);
 
 /** Keeps a refusal as it is and gives any other failure `message`. */
@@ -217,7 +227,8 @@ const make = Effect.gen(function* () {
     SELECT s.suggestion_id AS "id", s.target_kind AS "kind", s.target_id AS "targetId",
       s.project_id AS "projectId", COALESCE(l.project_name, s.project_name) AS "projectName", s.body, s.health, s.edited, s.revision, s.state,
       s.post_id AS "postId", s.poster_id AS "posterId",
-      l.link_id IS NOT NULL AS "linked", l.account_id AS "accountId"
+      l.link_id IS NOT NULL AS "linked", l.account_id AS "accountId",
+      s.request_keys AS "requestKeys"
     FROM initiative_linear_suggestions s ${linkOfDraft}
     WHERE ${where}
   `;
@@ -380,7 +391,8 @@ const make = Effect.gen(function* () {
         yield* requireOpen(initiativeId);
         if (requestKey !== undefined) {
           const [already] = yield* selectDrafts(
-            sql`s.coordinator_thread_id = ${initiativeId} AND s.request_key = ${requestKey}`,
+            sql`s.coordinator_thread_id = ${initiativeId}
+              AND EXISTS (SELECT 1 FROM json_each(s.request_keys) WHERE value = ${requestKey})`,
           );
           if (already !== undefined) {
             return { replaced: false, ...(yield* readLastClosed(initiativeId, already)) };
@@ -423,6 +435,10 @@ const make = Effect.gen(function* () {
         }
 
         const now = yield* nowIso;
+        const requestKeys = [
+          ...(yield* decodeRequestKeys(current?.requestKeys ?? "[]")),
+          ...(requestKey === undefined ? [] : [requestKey]),
+        ].slice(-REQUEST_KEYS_KEPT);
         const values = {
           project_id: target.projectId,
           project_name: target.projectName,
@@ -431,7 +447,7 @@ const make = Effect.gen(function* () {
           target_url: target.url,
           body: text,
           health,
-          request_key: requestKey ?? null,
+          request_keys: yield* encodeRequestKeys(requestKeys),
           suggested_at: now,
         };
         if (current === undefined) {
@@ -658,7 +674,7 @@ const make = Effect.gen(function* () {
         if (resend && draft.posterId !== input.posterId) {
           return yield* refuse(
             "other-poster",
-            "This was sent with another person's Linear key, so T3 Code can't look for the post. Check in Linear, then copy the text or dismiss it.",
+            "The Linear key in use now belongs to another person, so T3 Code can't look for the post. Check in Linear, then copy the text or dismiss it.",
           );
         }
         const claim = {
@@ -709,7 +725,7 @@ const make = Effect.gen(function* () {
       }
       yield* updateDraft(claim, {
         problem: result.problem,
-        retry_at: result.result === "not-sent" ? result.retryAt : null,
+        retry_at: result.retryAt,
         // Nothing learned now says that an earlier try didn't arrive.
         ...(result.result === "not-sent" && !claim.resend
           ? { post_id: null, poster_id: null }

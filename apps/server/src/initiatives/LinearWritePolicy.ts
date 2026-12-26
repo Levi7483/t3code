@@ -98,13 +98,13 @@ const make = Effect.gen(function* () {
     return thread === undefined ? yield* unsure() : thread.projectId;
   });
 
-  const mayWrite = (initiativeId: ThreadId) =>
-    sql<{ readonly allowed: number }>`
-      SELECT agent_writes AS "allowed" FROM initiative_linear
+  const readSwitch = (initiativeId: ThreadId) =>
+    sql<{ readonly allowed: number; readonly linked: number }>`
+      SELECT agent_writes AS "allowed", link_id IS NOT NULL AS "linked" FROM initiative_linear
       WHERE coordinator_thread_id = ${initiativeId}
     `.pipe(
       NodeSqliteClient.readOnly,
-      Effect.map(([row]) => row?.allowed === 1),
+      Effect.map(([row]) => ({ allowed: row?.allowed === 1, linked: row?.linked === 1 })),
     );
 
   const readBlockingLinks = sql<{
@@ -155,11 +155,13 @@ const make = Effect.gen(function* () {
     if (caller.kind === "thread") {
       const membership = yield* orUnsure(store.membershipOf(caller.threadId));
       if (membership !== null) {
-        if (yield* orUnsure(mayWrite(membership.initiativeId))) return;
+        const { allowed, linked } = yield* orUnsure(readSwitch(membership.initiativeId));
+        if (allowed) return;
         return yield* refuse(
           caller,
           "This initiative doesn't write to Linear, so nothing was sent.",
-          membership.role === "coordinator" ? COORDINATOR_INSTEAD : INSTEAD,
+          // Without a project the tool has nowhere to suggest to.
+          membership.role === "coordinator" && linked ? COORDINATOR_INSTEAD : INSTEAD,
         );
       }
       writtenFrom.add(yield* projectOf(caller.threadId));

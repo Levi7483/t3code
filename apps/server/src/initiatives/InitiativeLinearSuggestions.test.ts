@@ -392,7 +392,16 @@ it.effect("a new suggestion replaces the waiting one, unless that would lose or 
       yield* website.suggest("Once", once);
       const [only] = (yield* website.listed).waiting.filter(({ key }) => key === "ENG-11");
       expect(only!.revision).toBe(1);
-      yield* website.dismiss(yield* website.details(only!.id));
+      // The same request can also arrive again after newer ones took its place.
+      for (let number = 2; number <= 20; number += 1) {
+        const newer = { issue: "ENG-11", requestKey: `request-${number}` };
+        yield* website.suggest(`Newer ${number}`, newer);
+      }
+      const newest = yield* website.details(only!.id);
+      expect(newest.body).toBe("Newer 20");
+      expect(yield* website.suggest("Once", once)).toEqual({ replaced: false });
+      expect(yield* website.details(only!.id)).toEqual(newest);
+      yield* website.dismiss(newest);
       yield* website.suggest("Once", once);
       expect((yield* website.listed).waiting.filter(({ key }) => key === "ENG-11")).toEqual([]);
     }),
@@ -603,7 +612,11 @@ it.effect("the name that was confirmed is the name that posts, even if the key i
       ]);
 
       const next = yield* website.draft("ENG-2");
-      expect(yield* reasonOf(website.post(next, { body: "On screen" }))).toBe("other-poster");
+      expect(yield* Effect.flip(website.post(next, { body: "On screen" }))).toMatchObject({
+        reason: "other-poster",
+        message:
+          "Nothing was sent. The Linear key in use now belongs to another person. Check the name, then post again.",
+      });
       expect(linear.mutations().length).toBe(1);
       const kept = yield* website.details(next.id);
       expect(kept).toMatchObject({ status: "open", body: "On screen", problem: null });
@@ -752,28 +765,41 @@ it.effect(
           linearAnswers.data({
             comment: { id: variables.id, url: postUrl(variables.id), issue: { id: issueId(2) } },
           });
+        const lookups = [
+          ["id-in-use", elsewhere, null],
+          ["rate-limited", () => linearAnswers.rateLimited({ "retry-after": "90" }), 90_000],
+          ["no-access", () => linearAnswers.refused("No", "FORBIDDEN", 403), null],
+        ] as const;
         for (const attempt of ["first", "unsure"] as const) {
-          const draft =
-            attempt === "first"
-              ? yield* website.draft("ENG-1")
-              : yield* website.unsure("ENG-1", { arrived: false });
-          linear.fails = (request) =>
-            request.mutation
-              ? new Response("<html>", { status: 502 })
-              : request.operation === "T3PostedComment"
-                ? elsewhere(request)
-                : undefined;
-          yield* Effect.flip(website.post(draft));
-          expect(yield* website.details(draft.id)).toMatchObject({
-            status: "unsure",
-            problem: "id-in-use",
-            postUrl: null,
-          });
-          linear.works();
-          yield* kit.sql`DELETE FROM initiative_linear_suggestions`;
+          for (const [problem, lookup, wait] of lookups) {
+            const draft =
+              attempt === "first"
+                ? yield* website.draft("ENG-1")
+                : yield* website.unsure("ENG-1", { arrived: false });
+            const { epochMilliseconds: now } = yield* DateTime.now;
+            linear.fails = (request) =>
+              request.mutation
+                ? new Response("<html>", { status: 502 })
+                : request.operation === "T3PostedComment"
+                  ? lookup(request)
+                  : undefined;
+            yield* Effect.flip(website.post(draft));
+            expect([attempt, yield* website.details(draft.id)]).toMatchObject([
+              attempt,
+              {
+                status: "unsure",
+                problem,
+                retryAt: wait === null ? null : DateTime.formatIso(DateTime.makeUnsafe(now + wait)),
+                postUrl: null,
+              },
+            ]);
+            linear.works();
+            yield* kit.sql`DELETE FROM initiative_linear_suggestions`;
+            yield* TestClock.adjust("2 minutes");
+          }
         }
         const lost = yield* website.unsure("ENG-1", { arrived: true });
-        expect(lost).toMatchObject({ status: "unsure", problem: null });
+        expect(lost).toMatchObject({ status: "unsure", problem: "unavailable" });
         expect(linear.posted()).toEqual([{ issueId: issueId(1), body: "Shipped" }]);
         yield* kit.sql`DELETE FROM initiative_linear_suggestions`;
 
@@ -1062,10 +1088,18 @@ it.effect("each change in Linear since the draft is checked before a first or re
           if (attempt !== "arrived" && (target === null || warnings.length > 0)) {
             const sent = linear.mutations().length;
             // Accepting some of the warnings isn't accepting them all.
-            const reason = yield* reasonOf(
+            const { reason, message } = yield* Effect.flip(
               website.post(draft, { acceptedWarnings: warnings.slice(1) }),
             );
-            if (target !== null) expect([label, reason]).toEqual([label, "warning"]);
+            if (target !== null) {
+              expect([label, reason, message]).toEqual([
+                label,
+                "warning",
+                attempt === "first"
+                  ? "Nothing was sent. The issue was archived in Linear or moved to another project. Check it, then post again."
+                  : "The issue changed in Linear. Check it, then try again.",
+              ]);
+            }
             const kept = yield* website.details(draft.id);
             expect([label, kept.status, kept.problem, kept.body]).toEqual([
               label,
@@ -1113,7 +1147,10 @@ it.effect("an unsure draft isn't even looked for with another person's key", () 
       expect(yield* website.check(unsure)).toMatchObject({ poster: JO, otherPoster: true });
       const from = linear.requests.length;
       for (const { id: posterId } of [SAM, JO]) {
-        yield* Effect.flip(website.post(yield* website.details(unsure.id), { posterId }));
+        const post = website.post(yield* website.details(unsure.id), { posterId });
+        expect((yield* Effect.flip(post)).message).toMatch(
+          /^The Linear key in use now belongs to (Jo Park|another person), so T3 Code can't look for the post\. Check in Linear, then copy the text or dismiss it\.$/,
+        );
         expect((yield* website.details(unsure.id)).status).toBe("unsure");
       }
       expect(
@@ -1260,7 +1297,11 @@ it.effect("a dismissed draft comes back as it was, unless a newer one waits in i
     Effect.gen(function* () {
       const { linear } = kit;
       const website = yield* linked(kit, [1, 2, 3]);
+      const docs = yield* alone(kit, "Docs");
+      yield* docs.link(WEBSITE);
       const { tasks } = yield* kit.saved;
+      const elsewhere = yield* docs.draft("ENG-1");
+      yield* docs.dismiss(elsewhere);
       const draft = yield* website.draft("ENG-1");
       yield* website.dismiss(draft, { body: "On screen" });
       expect((yield* website.listed).waiting).toEqual([]);
@@ -1292,7 +1333,9 @@ it.effect("a dismissed draft comes back as it was, unless a newer one waits in i
       const { waiting, closed } = yield* website.listed;
       expect(closed.map(({ id }) => id)).toEqual(ids.slice(0, 50));
       expect(waiting.map(({ id }) => id)).toEqual([draft.id]);
-      expect((yield* kit.savedSuggestions).length).toBe(51);
+      // The oldest of all, but the only one of its initiative.
+      expect((yield* docs.listed).closed.map(({ id }) => id)).toEqual([elsewhere.id]);
+      expect((yield* kit.savedSuggestions).length).toBe(52);
       expect((yield* kit.saved).tasks).toEqual(tasks);
       expect(linear.mutations().length).toBe(1);
     }),

@@ -163,18 +163,24 @@ const failureOf = (
   });
   switch (error._tag) {
     case "LinearPostNotFoundError":
-    case "LinearPostOutcomeUnknownError":
+    case "LinearPostOutcomeUnknownError": {
+      const lookup = error._tag === "LinearPostOutcomeUnknownError" ? error.lookupFailure : null;
       return {
-        result: { result: "in-doubt", problem: null },
+        result: {
+          result: "in-doubt",
+          problem: lookup === null ? null : kindOf(lookup),
+          retryAt: lookup === null ? null : retryAtOf(lookup),
+        },
         answer: new InitiativeLinearSuggestionError({
           reason: "unsure",
           message:
             "This may already be in Linear. Check and try again looks for it first and sends the same text only if it isn't there.",
         }),
       };
+    }
     case "LinearPostIdInUseError":
       return {
-        result: { result: "in-doubt", problem: "id-in-use" },
+        result: { result: "in-doubt", problem: "id-in-use", retryAt: null },
         answer: new InitiativeLinearSuggestionError({
           reason: "unsure",
           kind: "id-in-use",
@@ -189,13 +195,15 @@ const failureOf = (
           error.reason === "target-changed"
             ? new InitiativeLinearSuggestionError({
                 reason: "warning",
-                message: `${nothingSent} The issue was archived in Linear or moved to another project. Check it, then post again.`,
+                message: resend
+                  ? "The issue changed in Linear. Check it, then try again."
+                  : "Nothing was sent. The issue was archived in Linear or moved to another project. Check it, then post again.",
               })
             : new InitiativeLinearSuggestionError({
                 reason: "other-poster",
                 message: resend
-                  ? "This Linear key now belongs to another person, so T3 Code can't look for the post. Check in Linear, then copy the text or dismiss it."
-                  : "Nothing was sent. This Linear key now belongs to another person. Check the name, then post again.",
+                  ? "The Linear key in use now belongs to another person, so T3 Code can't look for the post. Check in Linear, then copy the text or dismiss it."
+                  : "Nothing was sent. The Linear key in use now belongs to another person. Check the name, then post again.",
               }),
       };
     case "InitiativeLinearSuggestionError":
@@ -298,7 +306,11 @@ const make = Effect.gen(function* () {
         const error = Option.getOrNull(Cause.findErrorOption(exit.cause));
         if (error === null) {
           // Cut off by a stop of the server, or by a defect: it may have been sent.
-          yield* suggestions.settlePost(claim, { result: "in-doubt", problem: null });
+          yield* suggestions.settlePost(claim, {
+            result: "in-doubt",
+            problem: null,
+            retryAt: null,
+          });
           return yield* new InitiativeLinearSuggestionError({
             reason: "unsure",
             message:
