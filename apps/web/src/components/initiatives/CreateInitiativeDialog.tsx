@@ -4,11 +4,15 @@ import {
   scopeProjectRef,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
-import { describeInitiativeFailure, isLostReply } from "@t3tools/client-runtime/initiative-failure";
+import {
+  describeInitiativeFailure,
+  isLostReply,
+  mayHaveTakenEffect,
+} from "@t3tools/client-runtime/initiative-failure";
 import { scheduledTaskDefaultModel } from "@t3tools/client-runtime/scheduled-task-model";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
 import { atomCommandFailureMessage } from "@t3tools/client-runtime/state/runtime";
-import { CommandId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ProjectCloneSnapshot } from "@t3tools/contracts/projectClone";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { createModelSelection } from "@t3tools/shared/model";
@@ -259,12 +263,25 @@ function CreateInitiativeForm({
   const { environmentId } = project;
   const [name, setName] = useState("");
   const [goal, setGoal] = useState("");
-  const [error, setError] = useState<{
+  const [failure, setFailure] = useState<{
+    readonly environmentId: EnvironmentId;
     readonly message: string;
     readonly report: string | null;
   } | null>(null);
-  // Kept for retries, so one whose reply was lost opens what it made instead of making another.
-  const [id] = useState(newThreadId);
+  const setError = (error: { readonly message: string; readonly report: string | null }) =>
+    setFailure({ environmentId, ...error });
+  const error = failure?.environmentId === environmentId ? failure : null;
+  // One per environment tried. Trying again there sends the same ID, which opens what an attempt
+  // made; another environment can't know about it and would make a second one.
+  const [attempts, setAttempts] = useState<
+    ReadonlyArray<{
+      readonly environmentId: EnvironmentId;
+      readonly id: ThreadId;
+      /** Where the initiative may exist, or `null` when every attempt was refused. */
+      readonly projectTitle: string | null;
+    }>
+  >([]);
+  const others = attempts.filter((attempt) => attempt.environmentId !== environmentId);
   const [picked, setPicked] = useState<ModelSelection | null>(null);
   const clone = useProjectClone(scopeProjectRef(environmentId, project.id));
   const pendingClone = clone === null || clone.phase === "done" ? null : clone;
@@ -293,8 +310,10 @@ function CreateInitiativeForm({
         report: null,
       });
     }
-    setError(null);
+    setFailure(null);
     setBusy(true);
+    const earlier = attempts.find((attempt) => attempt.environmentId === environmentId);
+    const id = earlier?.id ?? newThreadId();
     const result = await create({
       environmentId,
       input: {
@@ -320,6 +339,9 @@ function CreateInitiativeForm({
           m,
         ),
       );
+      const projectTitle =
+        earlier?.projectTitle ?? (mayHaveTakenEffect(result.cause) ? project.title : null);
+      setAttempts([...others, { environmentId, id, projectTitle }]);
       return;
     }
     const threadRef = scopeThreadRef(environmentId, id);
@@ -398,6 +420,13 @@ function CreateInitiativeForm({
               />
             )}
           </div>
+          {others.map(({ environmentId, projectTitle }) =>
+            projectTitle === null ? null : (
+              <p key={environmentId} className="text-sm text-warning-foreground" role="status">
+                {gt`This initiative may already exist in ${{ projectTitle }} on another environment. To open that one, choose that project again and select Create initiative. Creating it here may leave you with both.`}
+              </p>
+            ),
+          )}
           {error === null ? null : (
             <div className="flex flex-col items-start gap-2">
               <p className="text-sm text-destructive" role="alert">

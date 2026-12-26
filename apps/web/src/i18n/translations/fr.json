@@ -6643,6 +6643,7 @@
   "79dec753c3eed43a": "Saisissez un nom pour l’initiative.",
   "6fe32c3cd7577d17": "Configurez d’abord Claude ou Codex dans cet environnement.",
   "020be73033e872c8": "Qu’est-ce qui doit être vrai une fois le travail terminé ?",
+  "ceed1526daa7b185": ["Cette initiative existe peut-être déjà dans ", ["projectTitle"], " sur un autre environnement. Pour l’ouvrir, choisissez de nouveau ce projet, puis sélectionnez « Créer l’initiative ». Si vous la créez ici, vous risquez d’avoir les deux."],
   "9a71de5d8c6416d7": "Nouvelle initiative",
   "1cba65542b2c6213": "Sa discussion de coordination s’ouvre ensuite. Elle démarre quand vous envoyez le premier message et confie le travail à d’autres fils.",
   "1a07170cf3d17cbd": "Ajoutez d’abord un projet. Une initiative appartient toujours à un projet.",

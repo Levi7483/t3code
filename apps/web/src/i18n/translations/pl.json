@@ -7153,6 +7153,7 @@
   "79dec753c3eed43a": "Podaj nazwę inicjatywy.",
   "6fe32c3cd7577d17": "Najpierw skonfiguruj Claude lub Codex w tym środowisku.",
   "020be73033e872c8": "Co ma być spełnione, gdy to będzie gotowe?",
+  "ceed1526daa7b185": ["Ta inicjatywa może już istnieć w projekcie ", ["projectTitle"], " w innym środowisku. Aby ją otworzyć, wybierz ponownie tamten projekt i kliknij „Utwórz inicjatywę”. Jeśli utworzysz ją tutaj, możesz mieć obie."],
   "9a71de5d8c6416d7": "Nowa inicjatywa",
   "1cba65542b2c6213": "Następnie otworzy się czat koordynatora. Zaczyna pracę, gdy wyślesz pierwszą wiadomość, i przekazuje zadania innym wątkom.",
   "1a07170cf3d17cbd": "Najpierw dodaj projekt. Każda inicjatywa należy do jednego projektu.",
