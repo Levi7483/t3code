@@ -350,7 +350,7 @@ describe("runMigrations", () => {
       const savedTasks = yield* initiativeTasks;
       assert.lengthOf(savedTasks, 1);
 
-      yield* runMigrations();
+      yield* runMigrations({ toMigrationInclusive: 185 });
 
       assert.deepStrictEqual([yield* threads, yield* tasks], before);
       assert.deepStrictEqual(yield* initiatives, savedInitiatives);
@@ -366,6 +366,42 @@ describe("runMigrations", () => {
       assert.deepStrictEqual(
         yield* sql`SELECT agent_writes, link_id, not_added FROM initiative_linear`,
         [{ agent_writes: 0, link_id: null, not_added: 0 }],
+      );
+      const links = sql`SELECT * FROM initiative_linear`;
+      const savedLinks = yield* links;
+
+      yield* runMigrations();
+
+      assert.deepStrictEqual([yield* threads, yield* tasks], before);
+      assert.deepStrictEqual(yield* initiatives, savedInitiatives);
+      assert.deepStrictEqual(yield* initiativeTasks, savedTasks);
+      assert.deepStrictEqual(yield* links, savedLinks);
+      // No row is a task nobody proposed or approved, and an initiative with the default limit.
+      assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_task_plans`, []);
+      assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_queues`, []);
+      const saved = {
+        coordinator_thread_id: "thread-1",
+        created_at: "2026-12-04T00:00:00.000Z",
+        updated_at: "2026-12-04T00:00:00.000Z",
+      };
+      yield* sql`INSERT INTO initiative_task_plans ${sql.insert({
+        ...saved,
+        task_id: "task-1",
+        model_selection_json: '{"instanceId":"codex","model":"gpt-5"}',
+      })}`;
+      yield* sql`INSERT INTO initiative_queues ${sql.insert(saved)}`;
+      assert.deepStrictEqual(
+        yield* sql`SELECT proposed_at, approved_at, start_command_id, worker_limit, stopped_reason
+          FROM initiative_task_plans JOIN initiative_queues USING (coordinator_thread_id)`,
+        [
+          {
+            proposed_at: null,
+            approved_at: null,
+            start_command_id: null,
+            worker_limit: 3,
+            stopped_reason: null,
+          },
+        ],
       );
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

@@ -1,13 +1,22 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as LinearProjectReader from "@t3tools/issue-tracker-linear/server/LinearProjectReader";
-import { EventId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EventId, MessageId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  InitiativePlanApproveInput,
+  InitiativeTaskProposal,
+} from "@t3tools/contracts/initiativePlan";
 import { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import type {
   InitiativeTaskCreateInput,
   InitiativeTaskUpdateInput,
 } from "@t3tools/contracts/initiativeTask";
 import { IssueTrackerAccountId, IssueTrackerKind } from "@t3tools/contracts/issue";
-import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -24,6 +33,7 @@ import * as Stream from "effect/Stream";
 import * as ServerSecretStore from "../src/auth/ServerSecretStore.ts";
 import * as BackgroundPolicy from "../src/background/BackgroundPolicy.ts";
 import * as InitiativeLinearService from "../src/initiatives/InitiativeLinearService.ts";
+import * as InitiativePlanService from "../src/initiatives/InitiativePlanService.ts";
 import * as InitiativeService from "../src/initiatives/InitiativeService.ts";
 import * as InitiativeStore from "../src/initiatives/InitiativeStore.ts";
 import * as InitiativeTaskService from "../src/initiatives/InitiativeTaskService.ts";
@@ -242,6 +252,11 @@ export const makeFakeLinear = () => {
 };
 export type FakeLinear = ReturnType<typeof makeFakeLinear>;
 
+type ThreadChange = Exclude<
+  Extract<OrchestrationV2DomainEvent, { readonly payload: OrchestrationV2AppThread }>["type"],
+  "thread.created"
+>;
+
 /** A fork is written as its own origin, " < " and its upstream. */
 type Origin = string | null | "unreadable";
 
@@ -253,7 +268,8 @@ const layerServer = (
     "databaseLayer"
   >,
 ) =>
-  InitiativeLinearService.layer.pipe(
+  InitiativePlanService.layer.pipe(
+    Layer.provideMerge(InitiativeLinearService.layer),
     Layer.provideMerge(InitiativeTaskService.layer),
     Layer.provideMerge(InitiativeService.layer),
     Layer.provideMerge(LinearProjectReader.layer),
@@ -312,6 +328,7 @@ const layerServer = (
 const makeKit = (linear: FakeLinear, outside: Parameters<typeof layerServer>[1]) =>
   Effect.gen(function* () {
     const service = yield* InitiativeLinearService.InitiativeLinearService;
+    const plans = yield* InitiativePlanService.InitiativePlanService;
     const tasks = yield* InitiativeTaskService.InitiativeTaskService;
     const store = yield* InitiativeStore.InitiativeStore;
     const accounts = yield* IssueTrackerBindings.IssueTrackerBindingsRepository;
@@ -367,6 +384,7 @@ const makeKit = (linear: FakeLinear, outside: Parameters<typeof layerServer>[1])
       name: string,
       projectId: ProjectId,
       parentThreadId: ThreadId | null = null,
+      overrides: Partial<OrchestrationV2AppThread> = {},
     ) {
       const id = ThreadId.make(name);
       const payload: OrchestrationV2AppThread = {
@@ -377,6 +395,7 @@ const makeKit = (linear: FakeLinear, outside: Parameters<typeof layerServer>[1])
           parentThreadId,
           relationshipToParent: parentThreadId === null ? null : "subagent",
         },
+        ...overrides,
       };
       yield* eventSink.write({
         events: [{ ...(yield* nextEvent), type: "thread.created", threadId: id, payload }],
@@ -384,19 +403,46 @@ const makeKit = (linear: FakeLinear, outside: Parameters<typeof layerServer>[1])
       return payload;
     });
 
+    /** Saves a thread as a command would, under the event that command records. */
+    const saveThread = (type: ThreadChange, payload: OrchestrationV2AppThread) =>
+      Effect.flatMap(nextEvent, (event) =>
+        eventSink.write({ events: [{ ...event, type, threadId: payload.id, payload }] }),
+      );
+
+    const createRun = Effect.fn("createRun")(function* (
+      { id: threadId, providerInstanceId, modelSelection }: OrchestrationV2AppThread,
+      status: OrchestrationV2Run["status"],
+    ) {
+      const event = yield* nextEvent;
+      const runId = RunId.make(`run:${threadId}`);
+      const payload: OrchestrationV2Run = {
+        id: runId,
+        threadId,
+        ordinal: 1,
+        providerInstanceId,
+        modelSelection,
+        providerThreadId: null,
+        userMessageId: MessageId.make(`message:${threadId}`),
+        rootNodeId: null,
+        activeAttemptId: null,
+        status,
+        requestedAt: event.occurredAt,
+        startedAt: event.occurredAt,
+        completedAt: status === "running" ? null : event.occurredAt,
+        checkpointId: null,
+        contextHandoffId: null,
+      };
+      yield* eventSink.write({
+        events: [{ ...event, type: "run.created", threadId, runId, payload }],
+      });
+    });
+
     /** What a client can do with, and see of, an initiative this database already holds. */
     const initiativeOf = (thread: OrchestrationV2AppThread) => {
       const initiativeId = thread.id;
       const status = service.status({ initiativeId });
-      const save = (
-        type: "thread.archived" | "thread.unarchived" | "thread.deleted",
-        change: Partial<OrchestrationV2AppThread>,
-      ) =>
-        Effect.flatMap(nextEvent, (event) =>
-          eventSink.write({
-            events: [{ ...event, type, threadId: initiativeId, payload: { ...thread, ...change } }],
-          }),
-        );
+      const save = (type: ThreadChange, change: Partial<OrchestrationV2AppThread>) =>
+        saveThread(type, { ...thread, ...change });
       return {
         initiativeId,
         projectId: thread.projectId,
@@ -417,12 +463,42 @@ const makeKit = (linear: FakeLinear, outside: Parameters<typeof layerServer>[1])
           id: string,
           input: Partial<Omit<InitiativeTaskCreateInput, "initiativeId" | "id">> = {},
         ) => tasks.create({ initiativeId, id: taskId(id), title: id, ...input }),
-        update: (id: string, input: Omit<InitiativeTaskUpdateInput, "initiativeId" | "id">) =>
-          tasks.update({ initiativeId, id: taskId(id), ...input }),
+        update: (
+          id: string,
+          input: Omit<InitiativeTaskUpdateInput, "initiativeId" | "id">,
+          by?: "user" | "agent",
+        ) => tasks.update({ initiativeId, id: taskId(id), ...input }, by),
+        propose: (proposed: ReadonlyArray<InitiativeTaskProposal>) =>
+          plans.propose({ initiativeId, tasks: proposed }),
+        approve: (approved: InitiativePlanApproveInput["tasks"]) =>
+          plans.approve({ initiativeId, tasks: approved }),
+        withdraw: (id: string) => plans.withdraw({ initiativeId, id: taskId(id) }),
+        sendBack: (ids: ReadonlyArray<string>, note?: string) =>
+          plans.sendBack({
+            initiativeId,
+            ids: ids.map(taskId),
+            ...(note === undefined ? {} : { note }),
+          }),
+        setWorkerLimit: (limit: number) => plans.setWorkerLimit({ initiativeId, limit }),
+        /** The tasks with their plans, and the queue, as a client's list shows them. */
+        planned: tasks.list(initiativeId, { plans: true }),
+        followPlanned: tasks.subscribeList(initiativeId, { plans: true }),
+        /** What a client that opens the task now is sent first. */
+        opened: (id: string) =>
+          Effect.map(
+            Stream.runHead(
+              tasks.subscribeDetails({ initiativeId, id: taskId(id) }, { plans: true }),
+            ),
+            Option.getOrThrow,
+          ),
         /** The tasks in order, with their descriptions. */
         tasks: Effect.flatMap(tasks.list(initiativeId), (list) =>
           Effect.forEach(list.tasks, ({ id }) => tasks.details({ initiativeId, id })),
         ),
+        pause: store.setPaused(initiativeId, true),
+        resume: store.setPaused(initiativeId, false),
+        switchModel: (modelSelection: ModelSelection) =>
+          save("thread.model-selection-updated", { modelSelection }),
         archive: Effect.flatMap(DateTime.now, (archivedAt) =>
           save("thread.archived", { archivedAt }),
         ),
@@ -443,9 +519,11 @@ const makeKit = (linear: FakeLinear, outside: Parameters<typeof layerServer>[1])
       return initiativeOf(thread);
     });
 
-    /** Everything saved about initiatives' tasks and links, as the database holds it. */
+    /** Everything saved about initiatives' tasks, plans and links, as the database holds it. */
     const saved = Effect.all({
       tasks: sql`SELECT * FROM initiative_tasks ORDER BY coordinator_thread_id, task_id`,
+      plans: sql`SELECT * FROM initiative_task_plans ORDER BY coordinator_thread_id, task_id`,
+      queues: sql`SELECT * FROM initiative_queues ORDER BY coordinator_thread_id`,
       links: sql`SELECT * FROM initiative_linear ORDER BY coordinator_thread_id`,
       issues: sql`SELECT * FROM initiative_linear_issues ORDER BY coordinator_thread_id, issue_id`,
     });
@@ -463,6 +541,8 @@ const makeKit = (linear: FakeLinear, outside: Parameters<typeof layerServer>[1])
       saveKey,
       createProject,
       createThread,
+      saveThread,
+      createRun,
       createInitiative,
       initiativeOf,
     };
