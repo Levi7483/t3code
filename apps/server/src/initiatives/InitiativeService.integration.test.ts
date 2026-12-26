@@ -293,6 +293,8 @@ const makeInstall = Effect.fn("makeInstall")(function* (
   const unreadSteers = new Set<ThreadId>();
   /** Threads whose provider takes no message during a turn, as when that turn is just ending. */
   const declinedSteers = new Set<ThreadId>();
+  /** Threads whose provider never answers a message for its turn. The deferred says it got one. */
+  const unansweredSteers = new Map<ThreadId, Deferred.Deferred<void>>();
   /** What runs before one of these reads, to hold or fail the command that makes it. */
   const beforeRead = new Map<
     string,
@@ -332,6 +334,10 @@ const makeInstall = Effect.fn("makeInstall")(function* (
                 providerThreadId: providerThread.id,
                 providerTurnId,
               });
+            }
+            const unanswered = unansweredSteers.get(turn.threadId);
+            if (unanswered !== undefined) {
+              return Deferred.succeed(unanswered, undefined).pipe(Effect.andThen(Effect.never));
             }
             if (!unreadSteers.has(turn.threadId)) return session.steerTurn(input);
             return Queue.offer(events, {
@@ -497,6 +503,7 @@ const makeInstall = Effect.fn("makeInstall")(function* (
     holdStopOf,
     unreadSteers,
     declinedSteers,
+    unansweredSteers,
     databaseLayer,
   };
 });
@@ -5684,6 +5691,66 @@ it.effect.each([
             install.server({ restarted: false, stalled: true, activated: Effect.never }),
           ),
         );
+      }),
+    ),
+);
+
+it.effect(
+  "a cut worker that had read its helper's result itself takes no slot after a restart",
+  () =>
+    scenario(
+      Effect.gen(function* () {
+        const install = yield* makeInstall({
+          settings: { continueThreadsAfterServerUpdate: false },
+        });
+        /** For each saved result a turn of the worker is to be told of, how many tasks it covers. */
+        const deliveries = Effect.fn("deliveries")(function* (
+          { orchestrator }: Effect.Success<ReturnType<typeof useServer>>,
+          threadId: ThreadId,
+        ) {
+          const { runs } = yield* orchestrator.getThreadProjection(threadId);
+          return runs.flatMap(({ status, delegatedCompletion }) =>
+            delegatedCompletion?.delivery == null
+              ? []
+              : [[status, delegatedCompletion.delivery.taskIds.length]],
+          );
+        });
+        const { id, workerThreadId } = yield* Effect.gen(function* () {
+          const t3 = yield* useServer(install.turns);
+          yield* t3.addProject(install.checkout);
+          const { threadId: id } = (yield* t3.createIdle("Todo cleanup")).turn;
+          const { workerThreadId } = yield* t3.startWorker(id, "Fix time zones", {
+            target: { providerInstanceId: ProviderInstanceId.make(codex), model: "codex-test" },
+          });
+          const worker = yield* t3.turnOf(workerThreadId, 1);
+          const helper = yield* t3.delegate(worker, "Find the dates");
+          const offered = yield* Deferred.make<void>();
+          install.unansweredSteers.set(workerThreadId, offered);
+          yield* t3.finish(helper, "Found.");
+          yield* Deferred.await(offered);
+          expect(yield* deliveries(t3, workerThreadId)).toEqual([["running", 1]]);
+          expect(yield* t3.countRunning(id)).toBe(1);
+
+          const { subagents } = yield* t3.orchestrator.getThreadProjection(workerThreadId);
+          const read = yield* t3.agents.taskStatus(scopeOf(worker), subagents[0]!.id);
+          expect(read).toMatchObject({ status: "completed" });
+          expect(yield* deliveries(t3, workerThreadId)).toEqual([["running", 0]]);
+          const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+          yield* recovery.prepareForShutdown;
+          return { id, workerThreadId };
+        }).pipe(Effect.provide(install.server({ restarted: false })));
+
+        yield* Effect.gen(function* () {
+          const t3 = yield* useServer(install.turns);
+          yield* t3.effects.drain();
+          expect(yield* deliveries(t3, workerThreadId)).toEqual([["cancelled", 0]]);
+          const counts = [yield* t3.countRunning(id)];
+          yield* TestClock.adjust("3 minutes");
+          yield* t3.effects.drain();
+          counts.push(yield* t3.countRunning(id));
+          expect(t3.turnCounts(workerThreadId)).toEqual([1]);
+          expect(counts).toEqual([0, 0]);
+        }).pipe(Effect.provide(install.server({ restarted: true })));
       }),
     ),
 );
