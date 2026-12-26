@@ -13,7 +13,6 @@ import {
   initiativeTaskRows,
   createCorrection,
   readTaskField,
-  savedTaskField,
   unlandedInitiativeTaskMoves,
 } from "./initiativeTaskList.ts";
 import { v2Now, v2ThreadShell } from "./state/orchestrationV2TestFixtures.ts";
@@ -278,51 +277,69 @@ describe("moving a task", () => {
 });
 
 describe("a field being edited", () => {
-  const edited = editTaskField(undefined, "Old", "Mine");
-  const saved = savedTaskField(edited, "Old");
-  const savedOver = savedTaskField(edited, "Theirs");
-  const editedOn = editTaskField(edited, "Theirs", "Mine too");
-  const editedBack = editTaskField(edited, "Old", "Old");
-  const editedAgain = editTaskField(saved, "Old", "Mine again");
-  const undone = editTaskField(saved, "Old", "Old");
+  // "Old" is there at 0, "Mine" is saved at 2, and others change the task at 1 or 3.
+  const time = (second: number) => `2026-06-20T00:00:0${second}.000Z`;
+  const server = (text: string, second: number) => ({ text, updatedAt: time(second) });
+  const old = server("Old", 0);
+  const theirs = server("Theirs", 1);
+  const edited = editTaskField(undefined, old, "Mine");
+  const editedOn = editTaskField(edited, theirs, "Mine too");
+  const editedBack = editTaskField(edited, old, "Old");
+  const editedAnew = editTaskField(editedBack, theirs, "Mine");
+  const saved = { saved: server("Mine", 2) };
+  const editedAgain = editTaskField(saved, old, "Mine again");
+  const editedLater = editTaskField(saved, server("Theirs", 3), "Mine again");
+  const undone = editTaskField(saved, old, "Old");
+  const undoneAgain = editTaskField(editedAgain, old, "Mine");
 
   it.each([
-    ["edited", edited, "Old", "Mine", "dirty"],
-    ["changed elsewhere", edited, "Theirs", "Mine", "dirty changed"],
-    ["changed elsewhere, then edited on", editedOn, "Theirs", "Mine too", "dirty changed"],
-    ["changed elsewhere to the same text", edited, "Mine", "Mine", "finished"],
-    ["typed back to what it was", editedBack, "Old", "Old", "finished"],
-    ["saved, before the list shows it", saved, "Old", "Mine", ""],
-    ["saved, once the list shows it", saved, "Mine", "Mine", "finished"],
-    ["saved, then changed elsewhere", saved, "Theirs", "Theirs", "finished"],
-    ["saved over a change, before the list shows it", savedOver, "Theirs", "Mine", ""],
-    ["edited again, before the list shows the save", editedAgain, "Old", "Mine again", "dirty"],
-    ["edited again, once the list shows the save", editedAgain, "Mine", "Mine again", "dirty"],
-    ["undone after a save, before the list shows the save", undone, "Old", "Old", "dirty"],
-    ["undone after a save, once the list shows the save", undone, "Mine", "Old", "dirty"],
-  ] as const)("%s", (_name, draft, current, text, state) => {
-    expect(readTaskField(draft, current)).toEqual({
+    ["not edited", undefined, theirs, "Theirs", ""],
+    ["edited", edited, old, "Mine", "dirty"],
+    ["changed elsewhere", edited, theirs, "Mine", "dirty changed"],
+    ["changed elsewhere, then edited on", editedOn, theirs, "Mine too", "dirty changed"],
+    ["changed elsewhere to the same text", edited, server("Mine", 1), "Mine", ""],
+    ["changed elsewhere and back", edited, server("Old", 2), "Mine", "dirty"],
+    ["typed back to what it was", editedBack, old, "Old", ""],
+    ["typed back, and changed elsewhere", editedBack, theirs, "Theirs", ""],
+    ["typed back, changed elsewhere, then edited", editedAnew, theirs, "Mine", "dirty"],
+    ["saved, before the list shows it", saved, old, "Mine", ""],
+    ["saved over a change, before the list shows it", saved, theirs, "Mine", ""],
+    ["saved, and only its text is there yet", saved, server("Mine", 0), "Mine", ""],
+    ["saved, and only its time is there yet", saved, server("Old", 2), "Mine", ""],
+    ["saved, once the list shows it", saved, server("Mine", 2), "Mine", ""],
+    ["saved, then the task changed otherwise", saved, server("Mine", 3), "Mine", ""],
+    ["saved, then changed elsewhere", saved, server("Theirs", 3), "Theirs", ""],
+    ["saved, then changed back elsewhere", saved, server("Old", 3), "Old", ""],
+    ["edited again, before the list shows the save", editedAgain, old, "Mine again", "dirty"],
+    ["edited again, once it does", editedAgain, server("Mine", 2), "Mine again", "dirty"],
+    ["edited again, changed back", editedAgain, server("Old", 3), "Mine again", "dirty changed"],
+    ["edited after a later change", editedLater, server("Theirs", 3), "Mine again", "dirty"],
+    ["edited again and typed back to the save", undoneAgain, old, "Mine", ""],
+    ["undone after a save, before the list shows the save", undone, old, "Old", "dirty"],
+    ["undone after a save, once the list shows it", undone, server("Mine", 2), "Old", "dirty"],
+    ["undone after a save, also elsewhere", undone, server("Old", 3), "Old", ""],
+  ] as const)("%s", (_name, edit, current, text, state) => {
+    expect(readTaskField(edit, current)).toEqual({
       text,
       dirty: state.includes("dirty"),
       changed: state.includes("changed"),
-      finished: state === "finished",
     });
   });
 });
 
 describe("a create sent again corrects only the text that some attempt sent differently", () => {
   const now = { title: "Export", description: "As CSV" };
-  // Any attempt may be the one that was saved, so an earlier one counts as much as the last.
+  // Any attempt may be the one that was saved, so the first one counts as much as the last.
   const attempts = {
-    "the same": ["now", "now"],
-    "different in the last": ["now", "old"],
-    "different only earlier": ["old", "now"],
+    "the same": ["now", "now", "now"],
+    "different in the last": ["now", "now", "old"],
+    "different only in the first": ["old", "now", "now"],
   } as const;
   const names = Object.keys(attempts) as ReadonlyArray<keyof typeof attempts>;
   const rows = names.flatMap((title) => names.map((description) => [title, description] as const));
 
   it.each(rows)("title %s, description %s", (title, description) => {
-    const sent = [0, 1].map((index) => ({
+    const sent = [0, 1, 2].map((index) => ({
       title: attempts[title][index] === "now" ? now.title : "Import",
       description: attempts[description][index] === "now" ? now.description : "",
     }));

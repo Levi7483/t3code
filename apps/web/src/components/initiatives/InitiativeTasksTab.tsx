@@ -111,6 +111,10 @@ function LoadedTasks({
     createCorrection(newTask.sent, newTaskText(newTask)) === null
       ? newTask.id
       : null;
+  // The page is about to go to it, also when someone has finished it by now.
+  const goesToFinished =
+    page.kind === "new" && createdId !== null && byId.get(createdId)?.finished === true;
+  if (goesToFinished && !finishedExpanded) setFinishedExpanded(true);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the server's list decides when the draft is done, or its next text would replace the saved task's
   useEffect(() => {
     if (createdId === null) return;
@@ -188,9 +192,11 @@ function LoadedTasks({
               </div>
             ) : null}
             {rows.length === 0 ? (
-              <PanelMessage>
-                <T>No tasks yet</T>
-              </PanelMessage>
+              query.error === null ? (
+                <PanelMessage>
+                  <T>No tasks yet</T>
+                </PanelMessage>
+              ) : null
             ) : (
               <InitiativeTaskList
                 threadRef={threadRef}
