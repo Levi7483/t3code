@@ -368,15 +368,25 @@ describe("runMigrations", () => {
         yield* sql`SELECT agent_writes, link_id, not_added FROM initiative_linear`,
         [{ agent_writes: 0, link_id: null, not_added: 0 }],
       );
-      const links = sql`SELECT * FROM initiative_linear`;
-      const savedLinks = yield* links;
+      yield* sql`INSERT INTO initiative_linear_issues ${sql.insert({
+        coordinator_thread_id: "thread-1",
+        issue_id: "issue-1",
+        issue_json: "{}",
+        presence: "in-project",
+      })}`;
+      const linear = Effect.all([
+        sql`SELECT * FROM initiative_linear`,
+        sql`SELECT * FROM initiative_linear_issues`,
+      ]);
+      const savedLinear = yield* linear;
 
       yield* runMigrations();
 
       assert.deepStrictEqual([yield* threads, yield* tasks], before);
       assert.deepStrictEqual(yield* initiatives, savedInitiatives);
       assert.deepStrictEqual(yield* initiativeTasks, savedTasks);
-      assert.deepStrictEqual(yield* links, savedLinks);
+      assert.deepStrictEqual(yield* linear, savedLinear);
+      assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_linear_suggestions`, []);
       // No row is a task nobody proposed or approved, and an initiative with the default limit.
       assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_task_plans`, []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_queues`, []);

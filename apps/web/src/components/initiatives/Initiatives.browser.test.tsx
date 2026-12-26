@@ -1,9 +1,14 @@
+import { EnvironmentRpcUnavailableError } from "@t3tools/client-runtime/rpc";
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
-import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import {
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  AuthSourceControlWriteScope,
+} from "@t3tools/contracts/auth";
 import {
   EventId,
   ProjectId,
@@ -16,6 +21,13 @@ import {
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import { type InitiativeChangeStatusInput, InitiativeError } from "@t3tools/contracts/initiative";
+import {
+  type InitiativeLinearSuggestionCheck,
+  type InitiativeLinearSuggestionDetails,
+  type InitiativeLinearSuggestionEditInput,
+  InitiativeLinearSuggestionError,
+  type InitiativeLinearSuggestionPostInput,
+} from "@t3tools/contracts/initiativeLinearSuggestion";
 import {
   type InitiativeTask,
   type InitiativeTaskCreateInput,
@@ -67,6 +79,7 @@ import {
   rejectPendingCommand,
   signInWith,
   threadWithHistory,
+  withoutScopes,
   type FakeDriver,
   type FakeThread,
 } from "../../../test/fakeEnvironment";
@@ -357,10 +370,7 @@ const installInitiatives = (
   providers: ReadonlyArray<unknown> = [CODEX_PROVIDER],
   holdCommand: NonNullable<Parameters<typeof installFakeEnvironment>[1]>["holdCommand"] = () =>
     false,
-  features: Pick<
-    NonNullable<Parameters<typeof installFakeEnvironment>[1]>,
-    "initiativeTasks" | "initiativeLinear"
-  > = {},
+  features: Parameters<typeof installFakeEnvironment>[1] = {},
 ) => {
   useRequestResponses.setState({}, true);
   return installFakeEnvironment(fixtures, {
@@ -2731,6 +2741,725 @@ it("the Linear tab needs a server that has it, says what differs, and unlinks on
       },
     ]),
   );
+});
+
+type Suggestion = NonNullable<InitiativeLinearSuggestionDetails>;
+const POST_URL = "https://linear.app/acme/issue/ENG-14#comment-1";
+const suggestion = (id: string, change: Partial<Suggestion> = {}): Suggestion => ({
+  id,
+  kind: "issue",
+  key: "ENG-14",
+  title: "Fix sign-in",
+  url: "https://linear.app/acme/issue/ENG-14",
+  stateName: "In Progress",
+  health: null,
+  preview: "Sign-in works again.",
+  body: "Sign-in works again.",
+  status: "open",
+  mayBePosted: false,
+  edited: false,
+  revision: 1,
+  projectName: "Website relaunch",
+  linked: true,
+  problem: null,
+  retryAt: null,
+  postUrl: null,
+  suggestedAt: AT,
+  closedAt: null,
+  ...change,
+});
+const SAM = { id: "org-acme:user-sam", name: "Sam Doe", workspace: "Acme" };
+const JO = { id: "org-acme:user-jo", name: "Jo Park", workspace: "Acme" };
+
+/** An initiative with a linked project, whose suggestions the server keeps and posts. */
+function serveSuggestions(...initial: ReadonlyArray<Suggestion>) {
+  const saved = liveValue(initial);
+  let current = initial;
+  const update = (change: (all: ReadonlyArray<Suggestion>) => ReadonlyArray<Suggestion>) => {
+    current = saved.update(change);
+  };
+  const calls: Array<{ readonly method: string; readonly input: unknown }> = [];
+  const refuse = (error: ConstructorParameters<typeof InitiativeLinearSuggestionError>[0]) =>
+    Effect.fail(new InitiativeLinearSuggestionError(error));
+  const change = (id: string, next: Partial<Suggestion>) =>
+    update((all) =>
+      all.map((draft) =>
+        draft.id === id ? { ...draft, revision: draft.revision + 1, ...next } : draft,
+      ),
+    );
+  type Refusal = Effect.Effect<
+    never,
+    InitiativeLinearSuggestionError | EnvironmentRpcUnavailableError
+  >;
+  const server = {
+    calls: (method: string) =>
+      calls.filter((call) => call.method === method).map(({ input }) => input),
+    asked: calls,
+    refuse,
+    change,
+    /** Replaces every suggestion, as when others are waiting now. */
+    show: (...drafts: ReadonlyArray<Suggestion>) => update(() => drafts),
+    poster: SAM,
+    warnings: [] as NonNullable<InitiativeLinearSuggestionCheck["target"]>["warnings"],
+    otherPoster: false,
+    /** What Linear says about the place, where that isn't what the list says. */
+    inLinear: {} as Partial<Pick<Suggestion, "key" | "title" | "stateName">>,
+    beforeCheck: Effect.void as Effect.Effect<void, InitiativeLinearSuggestionError>,
+    beforeEdit: Effect.void as Effect.Effect<void, EnvironmentRpcUnavailableError>,
+    /** What happens instead of the post or dismissal, once. */
+    instead: null as (() => Refusal) | null,
+    [Symbol.dispose]: () => answers.dispose(),
+  };
+  const answers = new DisposableStack();
+  const answer = <Input,>(method: string, reply: (input: Input) => unknown) =>
+    answers.use(
+      answerRpc(`initiativeLinearSuggestions.${method}`, (input: Input) => {
+        calls.push({ method, input });
+        return reply(input);
+      }),
+    );
+  /** Does it if the caller saw the latest version. */
+  const onLatest = <A,>(
+    input: { readonly id: string; readonly revision: number },
+    act: (draft: Suggestion) => Effect.Effect<A> | Refusal,
+  ) =>
+    Effect.suspend(() => {
+      const draft = current.find(({ id }) => id === input.id);
+      return draft === undefined || draft.revision !== input.revision
+        ? refuse({ reason: "changed", message: "This suggestion changed." })
+        : act(draft);
+    });
+  /** The same, unless something happens instead. */
+  const unlessInstead =
+    <A,>(act: (draft: Suggestion) => Effect.Effect<A>) =>
+    (draft: Suggestion): Effect.Effect<A> | Refusal => {
+      const { instead } = server;
+      server.instead = null;
+      return instead === null ? act(draft) : instead();
+    };
+  const listItem = ({ body: _, ...item }: Suggestion) => item;
+  answer("subscribe", () =>
+    Stream.map(saved.subscribe(), (all) => ({
+      waiting: all.filter(({ closedAt }) => closedAt === null).map(listItem),
+      closed: all.filter(({ closedAt }) => closedAt !== null).map(listItem),
+    })),
+  );
+  answer("subscribeDetails", ({ id }: { readonly id: string }) =>
+    Stream.map(saved.subscribe(), (all) => all.find((draft) => draft.id === id) ?? null),
+  );
+  answer("check", ({ id }: { readonly id: string }) =>
+    Effect.suspend(() => server.beforeCheck).pipe(
+      Effect.map((): InitiativeLinearSuggestionCheck => {
+        const { key, title, url, stateName } = current.find((draft) => draft.id === id)!;
+        const { poster, warnings, otherPoster, inLinear } = server;
+        const target = { key, title, url, stateName, warnings, ...inLinear };
+        return { poster, target, otherPoster };
+      }),
+    ),
+  );
+  answer("edit", (input: InitiativeLinearSuggestionEditInput) =>
+    Effect.andThen(
+      Effect.suspend(() => server.beforeEdit),
+      onLatest(input, ({ id, revision }) =>
+        Effect.sync(() => {
+          const { body, health } = input;
+          change(id, { body, health, preview: body, edited: true });
+          return { revision: revision + 1 };
+        }),
+      ),
+    ),
+  );
+  answer("post", (input: InitiativeLinearSuggestionPostInput) =>
+    onLatest(
+      input,
+      unlessInstead(({ id }) =>
+        Effect.sync(() => {
+          change(id, { status: "posted", postUrl: POST_URL, closedAt: AT, mayBePosted: false });
+          return { url: POST_URL };
+        }),
+      ),
+    ),
+  );
+  answer("dismiss", (input: { readonly id: string; readonly revision: number }) =>
+    onLatest(
+      input,
+      unlessInstead(({ id }) =>
+        Effect.sync(() => change(id, { status: "dismissed", closedAt: AT })),
+      ),
+    ),
+  );
+  answer("restore", (input: { readonly id: string; readonly revision: number }) =>
+    onLatest(input, ({ id }) => Effect.sync(() => change(id, { status: "open", closedAt: null }))),
+  );
+  const project = {
+    linkId: "link-1",
+    id: "website",
+    name: "Website relaunch",
+    url: "https://linear.app/acme/project/website",
+    accountId: null,
+    issueCount: 24,
+    notAdded: 0,
+    lastReadAt: AT,
+    refreshing: false,
+    failure: null,
+    flagged: [],
+    flaggedCount: 0,
+    removes: 0,
+    keeps: 24,
+    reopens: 0,
+  };
+  const status = liveValue({ agentWritesAllowed: false, project });
+  answers.use(answerRpc("initiativeLinear.subscribe", status.subscribe));
+  answers.use(answerRpc("initiativeLinear.refresh", () => Effect.succeed({})));
+  return server;
+}
+
+const installSuggestions = () =>
+  installInitiatives([coordinator], [CODEX_PROVIDER], () => false, {
+    initiativeLinear: true,
+    initiativeLinearSuggestions: true,
+  });
+
+/** The Linear tab's suggestions. Only one is open at a time in these tests. */
+const suggestionsIn = (panel: Locator) => {
+  const button = (name: string | RegExp) => panel.getByRole("button", { name, exact: true });
+  const text = panel.getByRole("textbox", { name: "Text to post" });
+  return {
+    button,
+    text,
+    post: button("Post to Linear"),
+    says: (words: string | RegExp) => expect.element(panel).toMatchTextContent(words),
+    open: async (name = /^Comment on ENG-14 Fix sign-in/) => {
+      await expect.element(button(name)).toBeVisible();
+      if (text.elements().length === 0) await button(name).click();
+      await expect.element(text).toBeVisible();
+    },
+    /** Not shown, or shown and off. */
+    off: (name: string | RegExp) =>
+      vi.waitFor(() => {
+        for (const element of button(name).elements()) {
+          expect((element as HTMLButtonElement).disabled).toBe(true);
+        }
+      }),
+    readOnly: () => vi.waitFor(() => expect(text.element().matches(":read-only")).toBe(true)),
+  };
+};
+
+it("a suggested Linear update shows up by itself, and a click posts exactly what is on screen", async () => {
+  using _initiatives = serveInitiatives([cleanup]);
+  using server = serveSuggestions(suggestion("early"));
+  {
+    using _environment = installInitiatives([coordinator], [CODEX_PROVIDER], () => false, {
+      initiativeLinear: true,
+    });
+    const { app, panel, show } = await openOverview();
+    await using _app = app;
+    await show("Linear");
+    await expect
+      .element(panel.getByRole("switch", { name: "Let agents change Linear" }))
+      .toBeVisible();
+    await expect.element(panel).not.toMatchTextContent(/Suggested updates/);
+    expect(server.asked).toEqual([]);
+  }
+
+  server.show();
+  using _environment = installSuggestions();
+  const { app, panel, show } = await openOverview();
+  await using _app = app;
+  await expect.element(panel.getByRole("button", { name: "Linear", exact: true })).toBeVisible();
+  const comment = suggestion("comment");
+  const update = suggestion("update", {
+    kind: "project",
+    key: null,
+    title: "Website relaunch",
+    stateName: null,
+    body: "6 of 9 issues are done.",
+    preview: "6 of 9 issues are done.",
+    health: "atRisk",
+  });
+  server.show(comment, update);
+  await show("Linear, 2 suggestions waiting");
+  await expect.element(panel.getByRole("region", { name: "Suggested updates (2)" })).toBeVisible();
+
+  const { button, open, post, says, text } = suggestionsIn(panel);
+  await expect.element(button(/^Update on Website relaunch/)).toBeVisible();
+  const answered = Deferred.makeUnsafe<void>();
+  server.beforeCheck = Deferred.await(answered);
+  await open();
+  await says(/Checking Linear…/);
+  await expect.element(post).toBeDisabled();
+  await expect.element(text).toHaveValue("Sign-in works again.");
+  Deferred.doneUnsafe(answered, Effect.void);
+  await says(/Posts as Sam Doe in Acme/);
+  const mine = "  Sign-in works again.\n\nThanks, *Kim*!  ";
+  await userEvent.fill(text, mine);
+  await post.click();
+  await vi.waitFor(() => expect(server.calls("post")).toHaveLength(1));
+  const confirmed = { initiativeId: cleanup.id, posterId: SAM.id, acceptedWarnings: [] };
+  expect(server.calls("post")[0]).toEqual({
+    ...confirmed,
+    id: "comment",
+    revision: expect.any(Number),
+    body: mine,
+    health: null,
+  });
+  await expect.element(panel.getByRole("region", { name: "Suggested updates (1)" })).toBeVisible();
+  await button("Posted and dismissed (1)").click();
+  await vi.waitFor(() =>
+    expect(
+      panel
+        .getByRole("link", { name: "Open in Linear" })
+        .elements()
+        .map((link) => link.getAttribute("href")),
+    ).toContain(POST_URL),
+  );
+  await expect.element(button(/^Comment on ENG-14/)).not.toBeInTheDocument();
+
+  // Linear refuses this one at first. The text and health stay, and can be sent again.
+  await open(/^Update on Website relaunch/);
+  await userEvent.fill(text, "7 of 9 issues are done.");
+  const health = panel.getByRole("combobox", { name: "Health" });
+  await expect.element(panel).not.toMatchTextContent(/Linear will choose one\./);
+  await health.click();
+  await page.getByRole("option", { name: "Not set" }).click();
+  await says(/Linear will choose one\./);
+  await expect.element(health).toHaveAccessibleDescription(/Linear will choose one\./);
+  await health.click();
+  await page.getByRole("option", { name: "Off track" }).click();
+  await expect.element(panel).not.toMatchTextContent(/Linear will choose one\./);
+  server.instead = () => {
+    server.change("update", {
+      body: "7 of 9 issues are done.",
+      health: "offTrack",
+      edited: true,
+      problem: "refused",
+    });
+    return server.refuse({ reason: "linear", kind: "refused", message: "Nothing was sent." });
+  };
+  await post.click();
+  await says(/Nothing was sent\.\s*Linear refused this post\. Change the text, or try again\./);
+  await expect.element(text).toHaveValue("7 of 9 issues are done.");
+  await expect.element(panel).not.toMatchTextContent(/aren't saved yet/);
+  await post.click();
+  await vi.waitFor(() => expect(server.calls("post")).toHaveLength(3));
+  for (const input of server.calls("post").slice(1)) {
+    expect(input).toEqual({
+      ...confirmed,
+      id: "update",
+      revision: expect.any(Number),
+      body: "7 of 9 issues are done.",
+      health: "offTrack",
+    });
+  }
+  await expect.element(panel.getByRole("button", { name: "Linear", exact: true })).toBeVisible();
+});
+
+it("what changed since a Linear suggestion was opened is shown before anything is posted", async () => {
+  using _initiatives = serveInitiatives([cleanup]);
+  using server = serveSuggestions(suggestion("archived"));
+  using _environment = installSuggestions();
+  using writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  const { app, panel, show } = await openOverview();
+  await using _app = app;
+  server.warnings = ["archived"];
+  await show("Linear, 1 suggestion waiting");
+  const { button, open, post, says, text } = suggestionsIn(panel);
+  await open();
+  await says(/This issue is archived in Linear\./);
+  // The second click of a double click hasn't seen what it would confirm.
+  await userEvent.dblClick(post);
+  await expect.element(button("Post anyway")).toBeEnabled();
+  expect(server.calls("post")).toEqual([]);
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(server.calls("post")).toHaveLength(1));
+  expect(server.calls("post")[0]).toMatchObject({ id: "archived", acceptedWarnings: ["archived"] });
+
+  // The key becomes another person's while the suggestion is open.
+  server.warnings = [];
+  server.show(suggestion("renamed"));
+  await open();
+  await says(/Posts as Sam Doe in Acme/);
+  const url = "https://linear.app/acme/issue/WEB-3";
+  const moved = { key: "WEB-3", title: "Fix login", stateName: "In Review", url };
+  server.change("renamed", { ...moved, revision: 1 });
+  await expect
+    .element(button("Comment on WEB-3 Fix login"))
+    .toHaveAccessibleDescription(/In Review/);
+  await vi.waitFor(() =>
+    expect(
+      panel
+        .getByRole("link", { name: "Open in Linear" })
+        .elements()
+        .map((link) => link.getAttribute("href")),
+    ).toContain(url),
+  );
+  server.inLinear = { title: "Fix the login page", stateName: "Done" };
+  const otherPoster =
+    "Nothing was sent. The Linear key in use now belongs to another person. Check the name, then post again.";
+  server.instead = () => {
+    server.poster = JO;
+    server.change("renamed", {});
+    return server.refuse({ reason: "other-poster", message: otherPoster });
+  };
+  await post.click();
+  await says(/Posts as Jo Park in Acme/);
+  await says(otherPoster);
+  await expect
+    .element(button("Comment on WEB-3 Fix the login page"))
+    .toHaveAccessibleDescription(/Done/);
+  server.inLinear = {};
+  // The list moves on and back. What Linear answered before that stays old.
+  for (const stateName of ["In Progress", "In Review"]) {
+    server.change("renamed", { stateName, revision: 2 });
+    await expect
+      .element(button(/^Comment on WEB-3/))
+      .toHaveAccessibleDescription(new RegExp(stateName));
+  }
+  await expect.element(button("Comment on WEB-3 Fix login")).toBeVisible();
+  expect(server.calls("post")).toHaveLength(2);
+  await button(/^Post (to Linear|anyway)$/).click();
+  await vi.waitFor(() => expect(server.calls("post")).toHaveLength(3));
+  expect(server.calls("post").slice(1)).toMatchObject([{ posterId: SAM.id }, { posterId: JO.id }]);
+
+  // Linear can't say whose key it is.
+  server.beforeCheck = server.refuse({
+    reason: "linear",
+    kind: "unavailable",
+    message: "T3 Code couldn't reach Linear, or Linear had a problem. Try again.",
+  });
+  server.show(suggestion("unknown"));
+  await open();
+  await says(/T3 Code couldn't reach Linear, or Linear had a problem\. Try again\./);
+  await expect.element(post).toBeDisabled();
+  await userEvent.fill(text, "My words.");
+  await expect.element(text).toHaveValue("My words.");
+  server.beforeCheck = Effect.void;
+  await button("Try again").click();
+  await says(/Posts as Jo Park in Acme/);
+  await expect.element(post).toBeEnabled();
+  await expect.element(text).toHaveValue("My words.");
+
+  // Another window's change is saved before the text typed in this one.
+  const saved = Deferred.makeUnsafe<void>();
+  server.beforeEdit = Deferred.await(saved);
+  server.show(suggestion("changed"));
+  // The words typed above outlive the suggestion they were for.
+  await says(/Your text is still here\./);
+  await button("Show current version").click();
+  await vi.waitFor(() => expect(text.elements()).toHaveLength(0));
+  await open();
+  await says(/Posts as Jo Park in Acme/);
+  await userEvent.fill(text, "My words.");
+  server.change("changed", { body: "Their words.", preview: "Their words.", edited: true });
+  Deferred.doneUnsafe(saved, Effect.void);
+  await says(/This suggestion changed\.\s*Your text is still here\./);
+  await expect.element(text).toHaveValue("My words.");
+  await button("Copy text").click();
+  await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith("My words."));
+  await button("Show current version").click();
+  await expect.element(text).toHaveValue("Their words.");
+  expect(server.calls("post")).toHaveLength(3);
+});
+
+it("Linear suggestions keep edits across tabs, lock when unsure, and need the right to post", async () => {
+  using initiatives = serveInitiatives([cleanup]);
+  using server = serveSuggestions(suggestion("edited"));
+  using writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  {
+    using _environment = installSuggestions();
+    const { app, panel, show } = await openOverview();
+    await using _app = app;
+    await show("Linear, 1 suggestion waiting");
+    const { button, off, open, readOnly, says, text } = suggestionsIn(panel);
+    await open();
+    await userEvent.fill(text, "My words.");
+    await show("Memory");
+    await vi.waitFor(() =>
+      expect(server.calls("edit")).toEqual([
+        { initiativeId: cleanup.id, id: "edited", revision: 1, body: "My words.", health: null },
+      ]),
+    );
+    await show("Linear, 1 suggestion waiting");
+    await open();
+    await expect.element(text).toHaveValue("My words.");
+
+    /** Opens the only dismissed one, whose text can be read and copied but not changed. */
+    const readDismissed = async (words: string) => {
+      await button("Posted and dismissed (1)").click();
+      await button(/^Comment on ENG-14 Fix sign-in/).click();
+      await vi.waitFor(() => {
+        const fields = [...panel.element().querySelectorAll("textarea")];
+        expect(fields.every((field) => field.matches(":read-only"))).toBe(true);
+        const shown = [panel.element().textContent, ...fields.map(({ value }) => value)];
+        expect(shown.some((part) => part?.includes(words))).toBe(true);
+      });
+      await button("Copy text").click();
+      await vi.waitFor(() => expect(writeText).toHaveBeenLastCalledWith(words));
+    };
+    await button("Dismiss").click();
+    await readDismissed("My words.");
+    await button("Restore").click();
+    await expect
+      .element(panel.getByRole("region", { name: "Suggested updates (1)" }))
+      .toBeVisible();
+    expect(server.calls("dismiss")).toMatchObject([{ id: "edited", revision: 2 }]);
+    expect(server.calls("restore")).toMatchObject([{ id: "edited", revision: 3 }]);
+
+    const unsure = { status: "unsure", mayBePosted: true } as const;
+    server.show(suggestion("unsure", unsure));
+    await open();
+    await says(
+      /This may already be in Linear\. Check and try again looks for it first and sends the same text only if it isn't there\./,
+    );
+    await readOnly();
+    await expect.element(button("Copy text")).toBeEnabled();
+    await expect.element(button("Dismiss")).toBeEnabled();
+    await expect.element(button("Post to Linear")).not.toBeInTheDocument();
+    const issueChanged = "The issue changed in Linear. Check it, then try again.";
+    server.instead = () => server.refuse({ reason: "warning", message: issueChanged });
+    await button("Check and try again").click();
+    await says(issueChanged);
+    await expect.element(panel).not.toMatchTextContent(/Nothing was sent/);
+    await button("Check and try again").click();
+    await vi.waitFor(() => expect(server.calls("post")).toHaveLength(2));
+    const resent = { id: "unsure", body: "Sign-in works again." };
+    expect(server.calls("post")).toMatchObject([resent, resent]);
+
+    server.poster = JO;
+    server.otherPoster = true;
+    server.show(suggestion("theirs", unsure));
+    await open();
+    await says(
+      "The Linear key in use now belongs to Jo Park, so T3 Code can't look for the post. Check in Linear, then copy the text or dismiss it.",
+    );
+    await off("Check and try again");
+
+    server.poster = SAM;
+    server.otherPoster = false;
+    server.show(suggestion("kept"));
+    initiatives.setList([{ ...cleanup, status: "archived" }]);
+    const checks = server.calls("check").length;
+    await expect.element(panel).toMatchTextContent(/This initiative is archived/);
+    await open();
+    await readOnly();
+    await expect.element(button("Copy text")).toBeEnabled();
+    await off(/^(Post to Linear|Dismiss)$/);
+    expect(server.calls("check")).toHaveLength(checks);
+    const long = `${"Sign-in works again. ".repeat(30)}The end.`;
+    server.show(suggestion("dismissed", { body: long, status: "dismissed", closedAt: AT }));
+    await readDismissed(long);
+    await off("Restore");
+    initiatives.setList([cleanup]);
+  }
+
+  // Posting needs the right to write to Linear, and changing a draft the right to run agents.
+  for (const [missing, mayEdit] of [
+    [[AuthSourceControlWriteScope], true],
+    [[AuthSourceControlWriteScope, AuthOrchestrationOperateScope], false],
+  ] as const) {
+    using _environment = installSuggestions();
+    await using _session = await withoutScopes(...missing);
+    server.show(suggestion(`may edit: ${mayEdit}`));
+    const { app, panel, show } = await openOverview();
+    await using _app = app;
+    await show("Linear, 1 suggestion waiting");
+    const { button, off, open, readOnly, says, text } = suggestionsIn(panel);
+    await open();
+    await says(/Posts as Sam Doe in Acme/);
+    await off("Post to Linear");
+    if (mayEdit) {
+      await expect.element(button("Dismiss")).toBeEnabled();
+      expect(text.element().matches(":read-only")).toBe(false);
+    } else {
+      await off("Dismiss");
+      await readOnly();
+    }
+  }
+  expect(server.calls("post")).toHaveLength(2);
+});
+
+it("an opened Linear suggestion that is replaced can't be posted until its new text is shown", async () => {
+  using _initiatives = serveInitiatives([cleanup]);
+  using server = serveSuggestions(suggestion("mine"));
+  using _environment = installSuggestions();
+  const { app, panel, show } = await openOverview();
+  await using _app = app;
+  await show("Linear, 1 suggestion waiting");
+  const { button, off, open, post, says, text } = suggestionsIn(panel);
+  const unchanged = () => expect.element(panel).not.toMatchTextContent(/This suggestion changed/);
+  const newer = { body: "Newer words.", preview: "Newer words." };
+
+  // This window's own save isn't a change, and neither is a project that is linked again.
+  await open();
+  const saving = Deferred.makeUnsafe<void>();
+  server.beforeEdit = Deferred.await(saving);
+  await userEvent.fill(text, "My");
+  await vi.waitFor(() => expect(server.calls("edit")).toHaveLength(1), { timeout: 5_000 });
+  // Typed while the first part is being saved.
+  await userEvent.fill(text, "My words.");
+  Deferred.doneUnsafe(saving, Effect.void);
+  await vi.waitFor(() => expect(server.calls("edit")).toHaveLength(2), { timeout: 5_000 });
+  expect(server.calls("edit")).toMatchObject([
+    { revision: 1, body: "My" },
+    { revision: 2, body: "My words." },
+  ]);
+  server.change("mine", { linked: false, revision: 3 });
+  await says(/Website relaunch isn't linked to this initiative now\./);
+  await unchanged();
+  server.change("mine", { linked: true, revision: 3 });
+  await expect.element(post).toBeEnabled();
+  await unchanged();
+
+  server.change("mine", newer);
+  await says("This suggestion changed. Your text is still here.");
+  await expect.element(text).toHaveValue("My words.");
+  await off(/^Post (to Linear|anyway)$/);
+  await expect.element(button("Copy text")).toBeEnabled();
+  // It was saved once, but now it is only here.
+  const comment = button(/^Comment on ENG-14 Fix sign-in/);
+  await comment.click();
+  await expect.element(comment).toHaveAccessibleDescription(/Not saved yet/);
+  for (const elsewhere of [null, "Memory"]) {
+    if (elsewhere !== null) {
+      await show(elsewhere);
+      await show("Linear, 1 suggestion waiting");
+    }
+    await open();
+    await says("This suggestion changed. Your text is still here.");
+    await expect.element(text).toHaveValue("My words.");
+    await off(/^Post (to Linear|anyway)$/);
+  }
+  await button("Show current version").click();
+  await expect.element(text).toHaveValue("Newer words.");
+  await unchanged();
+  await post.click();
+  await vi.waitFor(() =>
+    expect(server.calls("post")).toMatchObject([{ id: "mine", revision: 4, body: "Newer words." }]),
+  );
+
+  // The same when it is dismissed elsewhere, with the row closed.
+  await expect.element(text).not.toBeInTheDocument();
+  server.show(suggestion("dismissed"));
+  await open();
+  await userEvent.fill(text, "My words.");
+  await vi.waitFor(() => expect(server.calls("edit")).toHaveLength(3), { timeout: 5_000 });
+  server.change("dismissed", newer);
+  await says("This suggestion changed. Your text is still here.");
+  await comment.click();
+  server.change("dismissed", { status: "dismissed", closedAt: AT });
+  await says("This suggestion changed. Your text is still here.");
+  await expect.element(text).toHaveValue("My words.");
+  await button("Show current version").click();
+  await expect.element(text).not.toBeInTheDocument();
+
+  // Nothing was typed into this one, and "Post anyway" was for the old text.
+  server.warnings = ["archived"];
+  server.show(suggestion("theirs"));
+  await open();
+  await says(/This issue is archived in Linear\./);
+  await post.click();
+  await expect.element(button("Post anyway")).toBeVisible();
+  server.change("theirs", newer);
+  await says(/This suggestion changed\./);
+  await expect.element(panel).not.toMatchTextContent(/Your text is still here/);
+  await expect.element(text).toHaveValue("Sign-in works again.");
+  await off(/^Post (to Linear|anyway)$/);
+  await button("Show current version").click();
+  await expect.element(text).toHaveValue("Newer words.");
+  await post.click();
+  await button("Post anyway").click();
+  await vi.waitFor(() => expect(server.calls("post")).toHaveLength(2));
+  expect(server.calls("post")[1]).toMatchObject({
+    id: "theirs",
+    revision: 2,
+    body: "Newer words.",
+  });
+
+  // A new health or status counts too. Opening it again shows it as it is now.
+  const row = button(/^Update on Website relaunch/);
+  server.show(suggestion("update", { kind: "project", key: null, title: "Website relaunch" }));
+  await open(/^Update on Website relaunch/);
+  await post.click();
+  await expect.element(button("Post anyway")).toBeVisible();
+  server.change("update", { health: "offTrack" });
+  await says(/This suggestion changed\./);
+  const health = panel.getByRole("combobox", { name: "Health" });
+  await expect.element(health).toMatchTextContent(/Not set/);
+  await row.click();
+  await expect.element(text).not.toBeInTheDocument();
+  await row.click();
+  await expect.element(health).toMatchTextContent(/Off track/);
+  await unchanged();
+  await expect.element(post).toBeEnabled();
+  server.change("update", { status: "unsure", mayBePosted: true });
+  await says(/This suggestion changed\./);
+  await off(/^(Post to Linear|Post anyway|Check and try again)$/);
+  await button("Show current version").click();
+  await expect.element(button("Check and try again")).toBeEnabled();
+  expect(server.calls("post")).toHaveLength(2);
+});
+
+it("Linear suggestion text that isn't saved says so until the server has it", async () => {
+  using _initiatives = serveInitiatives([cleanup]);
+  using server = serveSuggestions(suggestion("unsaved"));
+  using _environment = installSuggestions();
+  const { app, panel, show } = await openOverview();
+  await using _app = app;
+  await show("Linear, 1 suggestion waiting");
+  const { button, open, says, text } = suggestionsIn(panel);
+  const lost = Effect.fail(
+    new EnvironmentRpcUnavailableError({
+      environmentId: ENVIRONMENT_ID,
+      message: "The laptop disconnected.",
+      outcomeUnknown: true,
+    }),
+  );
+  server.beforeEdit = lost;
+  const row = button(/^Comment on ENG-14 Fix sign-in/);
+  await open();
+  await says(/Posts as Sam Doe in Acme/);
+  await userEvent.fill(text, "My words.");
+  await says(/Your changes aren't saved yet\./);
+
+  // A post or dismissal that fails before the server has the text doesn't save it.
+  for (const [name, method] of [
+    ["Post to Linear", "post"],
+    ["Dismiss", "dismiss"],
+  ] as const) {
+    server.instead = () => lost;
+    await button(name).click();
+    await vi.waitFor(() => expect(server.calls(method)).toHaveLength(1));
+    await says(/The connection was lost before T3 Code knew the result\./);
+    await expect.element(text).toHaveValue("My words.");
+    await expect.element(button(name)).toBeEnabled();
+    const saves = server.calls("edit").length;
+    await button("Try again").click();
+    await vi.waitFor(() => expect(server.calls("edit")).toHaveLength(saves + 1));
+    await says(/Your changes aren't saved yet\..*connection was lost/s);
+  }
+  await row.click();
+  await expect.element(row).toHaveAccessibleDescription(/Not saved yet/);
+  await expect.element(row).not.toHaveAccessibleDescription(/Suggested/);
+  await open();
+  server.beforeEdit = Effect.void;
+  await button("Try again").click();
+  await expect.element(panel).not.toMatchTextContent(/aren't saved yet/);
+  expect(server.calls("edit").at(-1)).toMatchObject({ revision: 1, body: "My words." });
+  await row.click();
+  await expect.element(row).toHaveAccessibleDescription(/Suggested/);
+
+  // Another window posts it before the next words are saved.
+  server.beforeEdit = lost;
+  await open();
+  await userEvent.fill(text, "My last words.");
+  await says(/Your changes aren't saved yet\./);
+  await row.click();
+  server.change("unsaved", { status: "posting" });
+  await expect.element(row).toHaveAccessibleDescription(/Posting…/);
+  await expect.element(row).toHaveAccessibleDescription(/Not saved yet/);
+  await open();
+  await button("Show current version").click();
+  await expect.element(text).toHaveValue("My words.");
 });
 
 it("the sidebar and command palette lead to initiatives", async () => {

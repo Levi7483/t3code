@@ -3,6 +3,7 @@ import * as GuestShareService from "../guest/GuestShareService.ts";
 import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as LinearProjectReader from "@t3tools/issue-tracker-linear/server/LinearProjectReader";
+import * as LinearProjectWriter from "@t3tools/issue-tracker-linear/server/LinearProjectWriter";
 import * as Layer from "effect/Layer";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as OrchestrationCommandReceipts from "../persistence/OrchestrationCommandReceipts.ts";
@@ -24,6 +25,8 @@ import * as InitiativeLastSeenService from "../initiatives/InitiativeLastSeenSer
 import * as IssueTrackerHostLive from "../issue/IssueTrackerHostLive.ts";
 import * as IssueTrackerBindings from "../persistence/IssueTrackerBindings.ts";
 import * as InitiativeLinearService from "../initiatives/InitiativeLinearService.ts";
+import * as InitiativeLinearSuggestionPoster from "../initiatives/InitiativeLinearSuggestionPoster.ts";
+import * as InitiativeLinearSuggestions from "../initiatives/InitiativeLinearSuggestions.ts";
 import * as InitiativePlanService from "../initiatives/InitiativePlanService.ts";
 import * as InitiativeTaskService from "../initiatives/InitiativeTaskService.ts";
 import * as RepositoryOrigin from "../initiatives/RepositoryOrigin.ts";
@@ -370,6 +373,20 @@ const layerInitiativeLinearServiceProvided = InitiativeLinearService.layer.pipe(
     ),
   ),
 );
+const layerInitiativeLinearSuggestionsProvided = InitiativeLinearSuggestions.layer.pipe(
+  Layer.provide(layerInitiativeTaskServiceProvided),
+);
+const layerInitiativeLinearSuggestionPosterProvided = InitiativeLinearSuggestionPoster.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      layerInitiativeLinearSuggestionsProvided,
+      Layer.merge(LinearProjectReader.layer, LinearProjectWriter.layer).pipe(
+        Layer.provide(IssueTrackerHostLive.layer),
+      ),
+      layerInitiativeLinearServiceProvided,
+    ),
+  ),
+);
 const layerInitiativeWorkerStartProvided = InitiativeWorkerStart.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -514,6 +531,8 @@ export const layerProduction = Layer.mergeAll(
   layerScheduledTaskProvided,
   layerInitiativeServiceProvided,
   layerInitiativeLinearServiceProvided,
+  layerInitiativeLinearSuggestionsProvided,
+  layerInitiativeLinearSuggestionPosterProvided,
   layerInitiativePlanServiceProvided,
   layerInitiativeWorkerStartProvided,
   layerWorkflowsProvided,

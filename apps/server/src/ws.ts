@@ -183,6 +183,8 @@ import * as HomeWidgets from "./homeWidgets.ts";
 import * as InitiativeService from "./initiatives/InitiativeService.ts";
 import * as InitiativeLastSeenService from "./initiatives/InitiativeLastSeenService.ts";
 import * as InitiativeLinearService from "./initiatives/InitiativeLinearService.ts";
+import * as InitiativeLinearSuggestionPoster from "./initiatives/InitiativeLinearSuggestionPoster.ts";
+import * as InitiativeLinearSuggestions from "./initiatives/InitiativeLinearSuggestions.ts";
 import * as InitiativePlanService from "./initiatives/InitiativePlanService.ts";
 import * as InitiativeTaskService from "./initiatives/InitiativeTaskService.ts";
 import * as Keybindings from "./keybindings.ts";
@@ -3500,6 +3502,10 @@ const layerWsRpc = (
         const initiativeTasks = yield* InitiativeTaskService.InitiativeTaskService;
         const initiativePlans = yield* InitiativePlanService.InitiativePlanService;
         const initiativeLinear = yield* InitiativeLinearService.InitiativeLinearService;
+        const linearSuggestions = yield* InitiativeLinearSuggestions.InitiativeLinearSuggestions;
+        // Only the user's clicks post, so nothing but these handlers may take this service.
+        const linearSuggestionPoster =
+          yield* InitiativeLinearSuggestionPoster.InitiativeLinearSuggestionPoster;
         const workflows = yield* Workflows.Workflows;
         const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
         // The service's messages are built from its own attributes, so they are safe to send.
@@ -4194,6 +4200,32 @@ const layerWsRpc = (
             Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
               Effect.andThen(initiativeLinear.useText(input)),
               Effect.as({}),
+            ),
+          [WS_METHODS.initiativeLinearSuggestionsSubscribe]: (input) =>
+            linearSuggestions.list(input),
+          [WS_METHODS.initiativeLinearSuggestionsSubscribeDetails]: (input) =>
+            linearSuggestions.details(input),
+          [WS_METHODS.initiativeLinearSuggestionsCheck]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(linearSuggestionPoster.check(input)),
+            ),
+          [WS_METHODS.initiativeLinearSuggestionsEdit]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(linearSuggestions.edit(input)),
+            ),
+          [WS_METHODS.initiativeLinearSuggestionsDismiss]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(linearSuggestions.dismiss(input)),
+              Effect.as({}),
+            ),
+          [WS_METHODS.initiativeLinearSuggestionsRestore]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(linearSuggestions.restore(input)),
+              Effect.as({}),
+            ),
+          [WS_METHODS.initiativeLinearSuggestionsPost]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(linearSuggestionPoster.post(input)),
             ),
           [WS_METHODS.scheduledTasksDelete]: (input) =>
             Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(

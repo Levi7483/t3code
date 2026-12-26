@@ -134,6 +134,7 @@ export const makeFakeLinear = () => {
   }> = [];
   const linear = {
     requests,
+    issues,
     projects,
     pageSize: 100,
     /** Answers instead of the data below, for as long as it returns a response. */

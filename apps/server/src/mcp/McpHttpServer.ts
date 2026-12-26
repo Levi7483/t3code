@@ -98,6 +98,8 @@ import * as HomeWidgetHandlers from "./toolkits/homeWidgets/handlers.ts";
 import { InitiativeToolkit } from "./toolkits/initiative/tools.ts";
 import * as InitiativeTaskHandlers from "./toolkits/initiativeTasks/handlers.ts";
 import { InitiativeTaskToolkit } from "./toolkits/initiativeTasks/tools.ts";
+import * as InitiativeLinearHandlers from "./toolkits/initiativeLinear/handlers.ts";
+import { InitiativeLinearToolkit } from "./toolkits/initiativeLinear/tools.ts";
 import * as InitiativeHandlers from "./toolkits/initiative/handlers.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import * as ProjectHandlers from "./toolkits/project/handlers.ts";
@@ -1713,6 +1715,11 @@ const layerInitiativeTaskToolkit = servedToolkitRegistration(
   InitiativeTaskHandlers.layer,
 );
 
+const layerInitiativeLinearToolkit = servedToolkitRegistration(
+  InitiativeLinearToolkit,
+  InitiativeLinearHandlers.layer,
+);
+
 export const layerProjectRegistration = servedToolkitRegistration(
   ProjectToolkit,
   ProjectHandlers.layer,
@@ -1802,6 +1809,7 @@ export const layerTools = Layer.mergeAll(
   layerHomeWidgetToolkit,
   layerInitiativeToolkit,
   layerInitiativeTaskToolkit,
+  layerInitiativeLinearToolkit,
   layerPreviewControlsRegistration,
   layerWorktreeToolkitRegistration,
   layerPullRequestsToolkit,
