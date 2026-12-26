@@ -257,6 +257,7 @@ it.effect("approving takes only the tasks that are still what the user saw", () 
         id: "Same",
         description: "",
         fingerprint: seen.Same!.fingerprint,
+        updatedAt: expect.any(String),
       });
       yield* website.update("Edited", { description: "Drop the table" });
       yield* website.update("Busy", { worker: worker.id });
