@@ -205,7 +205,10 @@ const readOutlook = Effect.fnUntraced(function* (
   const isWoken = runs.some((run) => {
     const delivery = run.delegatedCompletion?.delivery;
     return (
-      run.status !== "rolled_back" && delivery != null && !queuedMessageIds.has(delivery.messageId)
+      run.status !== "rolled_back" &&
+      delivery != null &&
+      delivery.taskIds.length > 0 &&
+      !queuedMessageIds.has(delivery.messageId)
     );
   });
   if (isWoken) return "goes on";
