@@ -17,6 +17,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
 import * as EventSink from "../orchestration-v2/EventSink.ts";
+import { specificDatabaseErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import { INITIATIVE_HALT_MESSAGES } from "./InitiativeStore.ts";
 
 export class InitiativeLastSeenService extends Context.Service<
@@ -38,11 +39,27 @@ const encodeTasks = Schema.encodeEffect(TasksJson);
 
 const isInitiativeTaskError = Schema.is(InitiativeTaskError);
 
-/** Keeps a refusal as it is and gives any other failure `message`. */
-const failed = (message: string) => (error: unknown) =>
-  isInitiativeTaskError(error)
-    ? error
-    : new InitiativeTaskError({ reason: "failed", message, cause: error });
+/**
+ * Keeps a refusal as it is and gives any other failure `state`, followed by SQLite's reason when it
+ * has its own explanation. That one is logged and sent without a cause, which marks a failure as
+ * unexpected to clients.
+ */
+const failed =
+  (state: string) =>
+  (error: unknown): Effect.Effect<never, InitiativeTaskError> => {
+    if (isInitiativeTaskError(error)) return Effect.fail(error);
+    const explanation = specificDatabaseErrorMessage(error);
+    if (explanation === undefined) {
+      return Effect.fail(
+        new InitiativeTaskError({ reason: "failed", message: state, cause: error }),
+      );
+    }
+    const message = `${state} ${explanation}`;
+    return Effect.logWarning("Could not read or save what the user last saw of an initiative", {
+      message,
+      cause: error,
+    }).pipe(Effect.andThen(Effect.fail(new InitiativeTaskError({ reason: "failed", message }))));
+  };
 const readFailed = failed("Could not read what you last saw.");
 const saveFailed = failed("Could not save what you last saw.");
 
@@ -81,7 +98,7 @@ const make = Effect.gen(function* () {
           return { lastSeen: yield* readSaved(initiativeId) };
         }),
       )
-      .pipe(NodeSqliteClient.readOnly, Effect.mapError(readFailed));
+      .pipe(NodeSqliteClient.readOnly, Effect.catch(readFailed));
   });
 
   const mark: InitiativeLastSeenService["Service"]["mark"] = Effect.fn(
@@ -121,7 +138,7 @@ const make = Effect.gen(function* () {
         }),
       )
       .pipe(
-        Effect.mapError(saveFailed),
+        Effect.catch(saveFailed),
         Effect.tap(PubSub.publish(changes, undefined)),
         // A client that leaves halfway must not keep a saved change from the others.
         Effect.uninterruptible,
@@ -133,10 +150,10 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         // Both start before the first read, so a change between the two is not lost.
         const marked = Stream.fromSubscription(yield* PubSub.subscribe(changes));
-        const afterSequence = yield* eventSink.latestSequence().pipe(Effect.mapError(readFailed));
+        const afterSequence = yield* eventSink.latestSequence().pipe(Effect.catch(readFailed));
         const deleted = eventSink
           .stream({ threadId: initiativeId, afterSequence, eventType: "thread.deleted" })
-          .pipe(Stream.mapError(readFailed));
+          .pipe(Stream.catch((error) => Stream.fromEffect(readFailed(error))));
         return Stream.concat(
           Stream.fromEffect(read(initiativeId)),
           Stream.merge(marked, deleted).pipe(Stream.mapEffect(() => read(initiativeId))),
