@@ -2708,11 +2708,17 @@ it("the tasks tab shows each task's stage, worker and pull requests, and follows
 /** The pop-up that says why something failed. */
 const failurePopUp = (title: string) => page.getByRole("dialog").filter({ hasText: title });
 
+/** Typing must not change a field whose text is being saved, or it would be lost. */
+async function staysWhileSaving(field: Locator, text: string) {
+  await userEvent.type(field, "x");
+  await expect.element(field).toHaveValue(text);
+}
+
 it("a new task is checked first, keeps its text when refused, and is saved last in the list", async () => {
+  const refused = Deferred.makeUnsafe<never, Error>();
   await using opened = await openTasks("creating", {
     tasks: threeTasks(),
-    replyToTask: (save, index) =>
-      index === 0 ? refusedTask("An initiative can have at most 500 tasks.") : save,
+    replyToTask: (save, index) => (index === 0 ? Deferred.await(refused) : save),
   });
   const { panel, open, title, description, button, initiative, server } = opened;
   await button("New task").click();
@@ -2737,6 +2743,10 @@ it("a new task is checked first, keeps its text when refused, and is saved last 
   await userEvent.fill(description, "d".repeat(16_000));
   await expect.element(descriptionLimit).not.toBeInTheDocument();
   await button("Save").click();
+  await vi.waitFor(() => expect(server.calls).toHaveLength(1));
+  await staysWhileSaving(title, "t".repeat(200));
+  await staysWhileSaving(description, "d".repeat(16_000));
+  Deferred.doneUnsafe(refused, refusedTask("An initiative can have at most 500 tasks."));
   await expect
     .element(failurePopUp("Could not save").getByText("An initiative can have at most 500 tasks."))
     .toBeVisible();
@@ -2865,9 +2875,11 @@ it("a task changed back after a save shows the text it has now, not the text sav
 
 it("saving a task sends only what was edited, and never a description that has not loaded", async () => {
   const loaded = Deferred.makeUnsafe<void>();
+  const replies = [Deferred.makeUnsafe<void>(), Deferred.makeUnsafe<void>()];
   await using opened = await openTasks("unloaded", {
     tasks: threeTasks(),
     descriptions: { csv: "One row for each todo" },
+    replyToTask: (save, index) => Deferred.await(replies[index]!).pipe(Effect.andThen(save)),
     readTasks: (live, of) =>
       of === "list" ? live : Stream.unwrap(Deferred.await(loaded).pipe(Effect.as(live))),
   });
@@ -2878,6 +2890,9 @@ it("saving a task sends only what was edited, and never a description that has n
   await userEvent.fill(title, "Add CSV and JSON export");
   await button("Save").click();
   await vi.waitFor(() => expect(server.calls).toHaveLength(1));
+  await staysWhileSaving(title, "Add CSV and JSON export");
+  Deferred.doneUnsafe(replies[0]!, Effect.void);
+  await expect.element(title).not.toHaveAttribute("readonly");
 
   Deferred.doneUnsafe(loaded, Effect.void);
   await expect.element(description).toHaveValue("One row for each todo");
@@ -2889,6 +2904,11 @@ it("saving a task sends only what was edited, and never a description that has n
       sentTask("update", initiative, { id: "csv", description: "" }),
     ]),
   );
+  await staysWhileSaving(description, "");
+  Deferred.doneUnsafe(replies[1]!, Effect.void);
+  await expect.element(description).not.toHaveAttribute("readonly");
+  await expect.element(title).toHaveValue("Add CSV and JSON export");
+  await expect.element(description).toHaveValue("");
 });
 
 it("text being edited stays when the task changes elsewhere or the user looks at something else", async () => {
@@ -2921,20 +2941,28 @@ it("text being edited stays when the task changes elsewhere or the user looks at
   await expect.element(title).toHaveValue("Mine");
 
   const button = (name: string) => again.panel.getByRole("button", { name, exact: true });
+  const description = again.panel.getByRole("textbox", { name: "Description", exact: true });
+  await userEvent.fill(description, "My text");
   await button("Reload").click();
   await expect.element(title).toHaveValue("Theirs");
+  await expect.element(description).toHaveValue("My text");
   await expect.element(again.panel.getByText(changed)).not.toBeInTheDocument();
+  // Undone by hand, so only the title is no longer edited.
+  await userEvent.fill(title, "Theirs!");
+  await userEvent.fill(title, "Theirs");
+  await expect.element(description).toHaveValue("My text");
   await userEvent.fill(title, "Mine again");
   server.tasks.change("csv", { title: "Theirs again" });
   await expect.element(again.panel.getByText(changed)).toBeVisible();
   await button("Save").click();
   await vi.waitFor(() =>
     expect(server.calls).toEqual([
-      sentTask("update", initiative, { id: "csv", title: "Mine again" }),
+      sentTask("update", initiative, { id: "csv", title: "Mine again", description: "My text" }),
     ]),
   );
   await expect.element(again.panel.getByText(changed)).not.toBeInTheDocument();
   await expect.element(title).toHaveValue("Mine again");
+  await expect.element(description).toHaveValue("My text");
 });
 
 it("a task moves from its menu at once, and goes back when the move is refused", async () => {
@@ -2947,6 +2975,9 @@ it("a task moves from its menu at once, and goes back when the move is refused",
   await showsTasks(open, [CSV, SPEED, NOTES]);
   await act(NOTES, "Move to top");
   await showsTasks(open, [NOTES, CSV, SPEED]);
+  // Asked for in an order that never comes true, so it is not sent either.
+  await act(SPEED, "Move up");
+  await showsTasks(open, [NOTES, SPEED, CSV]);
   expect(server.calls).toHaveLength(1);
   const reason = "Could not save the task.";
   Deferred.doneUnsafe(refused, refusedTask(reason));
@@ -3079,7 +3110,7 @@ it("tasks are finished, reopened and unlinked without stopping their worker or l
       }),
     ],
   });
-  const { open, finished, finishedHeader, act, initiative, server } = opened;
+  const { open, finished, finishedHeader, act, button, initiative, server } = opened;
   const working = [CSV, "Export worker", "Working"];
   const merged = [
     SPEED,
@@ -3099,6 +3130,20 @@ it("tasks are finished, reopened and unlinked without stopping their worker or l
   await finishedHeader.click();
   await showsRows(finished, [merged, settled]);
 
+  await open.getByRole("button", { name: CSV, exact: true }).click();
+  // The second click of a double-click lands on the button that takes the first one's place.
+  for (const [pressed, next] of [
+    ["Mark done", "Reopen"],
+    ["Reopen", "Mark done"],
+  ] as const) {
+    await button(pressed).click();
+    await vi.waitFor(() => {
+      expect(button(next).element()).toHaveProperty("disabled", false);
+      expect(takesClicks(button(next))).toBe(false);
+      clickNow(button(next));
+    });
+  }
+  await button("Back to tasks").click();
   await act(CSV, "Mark done");
   await showsRows(finished, [[CSV, "Done", "Export worker"], merged, settled]);
   await userEvent.keyboard("hello");
@@ -3115,6 +3160,8 @@ it("tasks are finished, reopened and unlinked without stopping their worker or l
   await userEvent.keyboard("hello");
   expect(composerText()).toBe("");
   expect(server.calls).toEqual([
+    sentTask("update", initiative, { id: "csv", resolution: "done" }),
+    sentTask("update", initiative, { id: "csv", resolution: null }),
     sentTask("update", initiative, { id: "csv", resolution: "done" }),
     sentTask("update", initiative, { id: "csv", resolution: null }),
     sentTask("update", initiative, { id: "csv", resolution: "canceled" }),
@@ -3142,6 +3189,11 @@ it("Answer opens that worker's request, also one asked below it, and not with a 
   });
   const { panel, button } = opened;
   await button(`Answer: ${parent.title}`).click();
+  const hide = button(`Hide request: ${parent.title}`);
+  await vi.waitFor(() => {
+    expect(takesClicks(hide)).toBe(false);
+    clickNow(hide);
+  });
   const approve = button("Approve");
   await vi.waitFor(() => {
     expect(approve.elements()).toHaveLength(1);
