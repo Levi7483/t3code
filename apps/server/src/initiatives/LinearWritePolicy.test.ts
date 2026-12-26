@@ -1,22 +1,34 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
-import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { IssueOperationError, IssueTrackerKind } from "@t3tools/contracts/issue";
 import * as LinearDriver from "@t3tools/issue-tracker-linear/server/driver";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 
 import {
   BILLING,
+  gitConfig,
   type InitiativeLinearKit,
   issueUrl,
   LINEAR,
+  makeFolder,
   WEBSITE,
   withServer,
 } from "../../testkit/InitiativeLinearHarness.ts";
+import { makePullRequestServiceHarness } from "../../testkit/PullRequestServiceHarness.ts";
 import * as IssueService from "../issue/IssueService.ts";
 import * as IssueTrackerRegistry from "../issue/IssueTrackerRegistry.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as McpToolAccess from "../mcp/McpToolAccess.ts";
+import * as IssuesHandlers from "../mcp/toolkits/issues/handlers.ts";
+import { IssuesToolkit } from "../mcp/toolkits/issues/tools.ts";
+import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
+import * as WorkflowForge from "../workflows/WorkflowForge.ts";
 import * as LinearWritePolicy from "./LinearWritePolicy.ts";
 
 const INSTEAD =
@@ -312,24 +324,69 @@ const answerIssueCalls = ({ linear }: InitiativeLinearKit) => {
   };
 };
 
+const isIssueError = Schema.is(IssueOperationError);
+const isForgeError = Schema.is(WorkflowForge.WorkflowForgeError);
+
+const layerIssueService = IssueService.layer.pipe(
+  Layer.provide(LinearWritePolicy.layer),
+  Layer.provide(
+    Layer.effect(
+      IssueTrackerRegistry.IssueTrackerRegistry,
+      Effect.map(LinearDriver.make, (tracker) => IssueTrackerRegistry.fromTrackers([tracker])),
+    ),
+  ),
+);
+
+it.effect("a folder Git can't read may hold the linked repository, so its writes are refused", () =>
+  withServer(
+    (kit) =>
+      Effect.gen(function* () {
+        const missing = `${(yield* makeFolder(null)).folder}/missing`;
+        const cases = [
+          ["another clone", (yield* makeFolder(gitConfig.origin)).folder, refused.repo],
+          ["not a repository", (yield* makeFolder(null)).folder, null],
+          ["no remote", (yield* makeFolder(gitConfig.noRemote)).folder, null],
+          ["broken", (yield* makeFolder(gitConfig.broken)).folder, refused.unsure],
+          ["broken remotes", (yield* makeFolder(gitConfig.brokenRemotes)).folder, refused.unsure],
+          ["missing", missing, refused.unsure],
+        ] as const;
+        const { folder } = yield* makeFolder(gitConfig.origin);
+        const web = yield* kit.createProject("web", null, folder);
+        const website = yield* kit.createInitiative("Website", web);
+        const projects = yield* Effect.forEach(cases, ([name, root]) =>
+          Effect.tap(kit.createProject(name, null, root), (projectId) =>
+            kit.createThread(`chat in ${name}`, projectId),
+          ),
+        );
+        const policy = yield* makePolicy;
+        const asked = Effect.forEach(cases, ([name], index) =>
+          Effect.map(
+            answer(policy, {
+              caller: thread(`chat in ${name}`),
+              tracker: LINEAR,
+              projectId: projects[index]!,
+            }),
+            (told) => [name, told],
+          ),
+        );
+        const free = cases.map(([name]) => [name, null]);
+        expect(yield* asked).toEqual(free);
+        yield* website.link(WEBSITE);
+        expect(yield* asked).toEqual(cases.map(([name, , told]) => [name, told]));
+        yield* website.allowWrites(true);
+        expect(yield* asked).toEqual(free);
+      }),
+    { realGit: true },
+  ).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect("T3's own tools send Linear nothing that is refused, up to the last moment", () =>
   withServer((kit) =>
     Effect.gen(function* () {
       const { web, docs, website } = yield* seed(kit);
       const { linear } = kit;
       answerIssueCalls(kit);
-      const tracker = yield* LinearDriver.make;
-      const services = yield* Layer.build(
-        IssueService.layer.pipe(
-          Layer.provide(LinearWritePolicy.layer),
-          Layer.provide(
-            Layer.succeed(
-              IssueTrackerRegistry.IssueTrackerRegistry,
-              IssueTrackerRegistry.fromTrackers([tracker]),
-            ),
-          ),
-        ),
-      );
+      const services = yield* Layer.build(layerIssueService);
       const issues = yield* Effect.provide(IssueService.IssueService, services);
       const scope = (projectId: ProjectId) => ({
         projectId,
@@ -413,6 +470,74 @@ it.effect("T3's own tools send Linear nothing that is refused, up to the last mo
         detail: refused.own,
       });
       expect(linear.mutations()).toHaveLength(sent);
+    }),
+  ),
+);
+
+it.effect("an issue's address doesn't lead a write around the project its caller named", () =>
+  withServer((kit) =>
+    Effect.gen(function* () {
+      const { web, docs } = yield* seed(kit);
+      const { linear, accounts } = kit;
+      answerIssueCalls(kit);
+      for (const [projectId, scope] of [
+        [web, "WEB"],
+        [docs, "ENG"],
+      ] as const) {
+        const binding = { tracker: LINEAR, scope };
+        yield* accounts.set({ projectId, binding, updatedAt: "2026-07-01T00:00:00.000Z" });
+      }
+      const pullRequests = yield* makePullRequestServiceHarness({ projects: [], providers: [] });
+      const services = yield* Layer.build(
+        Layer.mergeAll(
+          WorkflowForge.layer.pipe(Layer.provide(pullRequests.layer)),
+          McpToolAccess.HandlersLayer.layer(IssuesHandlers.layer).pipe(
+            Layer.provideMerge(ThreadIssueService.layer),
+          ),
+        ).pipe(Layer.provideMerge(layerIssueService)),
+      );
+      const forge = yield* Effect.provide(WorkflowForge.WorkflowForge, services);
+      const toolkit = yield* Effect.provide(IssuesToolkit, services);
+      const told = <A, E, R>(write: Effect.Effect<A, E, R>) =>
+        Effect.match(write, {
+          onSuccess: () => null,
+          onFailure: (error) => {
+            const cause = isForgeError(error) ? error.cause : error;
+            return isIssueError(cause) ? cause.detail : cause;
+          },
+        });
+      const asWorkflow = (issue: WorkflowForge.IssueAddress) =>
+        told(forge.issues.comment(issue, "Looking"));
+      const asClient = (projectId: ProjectId, url: string) =>
+        told(
+          toolkit.handle("comment_on_issue", { projectId, url, body: "Looking" }).pipe(
+            Stream.unwrap,
+            Stream.runDrain,
+            Effect.provideService(McpInvocationContext.McpInvocationContext, {
+              environmentId: EnvironmentId.make("environment-1"),
+              requestNamespace: "client",
+              thread: undefined,
+              client: { sessionId: "client", label: "Client", access: "full-access" },
+              capabilities: new Set(["issues"] as const),
+              issuedAt: 1,
+            }),
+            Effect.provide(services),
+          ),
+        );
+      for (const [project, key, workflowTold, clientTold] of [
+        [web, "ENG-9", refused.repoWorkflow, refused.repo],
+        [docs, "WEB-9", refused.repoWorkflow, refused.repo],
+        [docs, "ENG-9", null, null],
+      ] as const) {
+        const sent = linear.mutations().length;
+        const url = issueUrl(key);
+        const answers = [yield* asWorkflow({ project, url }), yield* asClient(project, url)];
+        expect([project, key, ...answers]).toEqual([project, key, workflowTold, clientTold]);
+        expect(linear.mutations()).toHaveLength(sent + (workflowTold === null ? 2 : 0));
+      }
+      // Linear takes keys in any case, and so does the check of the linked project's issues.
+      const named = { projectId: docs, tracker: LINEAR, host: "linear.app", scope: "ENG" };
+      expect(yield* asWorkflow({ ...named, key: "eng-1" })).toBe(refused.issueWorkflow);
     }),
   ),
 );

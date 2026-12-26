@@ -282,8 +282,8 @@ const workerPullRequests = (
 };
 
 /**
- * Joins saved Linear issues `l` to the tasks `t` that show them. An issue that only keeps a
- * decision after unlinking, or whose task now names another issue, joins none.
+ * Joins saved Linear issues `l` to the tasks `t` that show them. An issue kept after
+ * unlinking, or whose task now names another issue, joins none.
  */
 export const isLinearIssueOf = (sql: SqlClient.SqlClient) => sql`
   l.coordinator_thread_id = t.coordinator_thread_id

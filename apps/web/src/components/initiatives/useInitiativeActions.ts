@@ -1,18 +1,25 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { describeInitiativeFailure } from "@t3tools/client-runtime/initiative-failure";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { Initiative, InitiativeChangeStatusInput } from "@t3tools/contracts/initiative";
 import { getMessages, msg, useMessages } from "gt-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 
 import { APP_VERSION } from "~/branding";
 import { requestConfirmDialog } from "~/confirmDialog";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { initiativeDeletionMessage } from "./confirmThreadDeletion";
-import { setInitiativeNotice } from "./initiativeNotices";
+import {
+  addNoticeArea,
+  hasNoticeArea,
+  setInitiativeBusy,
+  setInitiativeNotice,
+  useInitiativeBusy,
+} from "./initiativeNotices";
 import { showInitiativeFailure } from "./showInitiativeFailure";
 
 type Action = InitiativeChangeStatusInput["action"] | "delete";
@@ -29,7 +36,6 @@ export const INITIATIVE_FAILURE_TITLES: Record<Action | "lost", string> = {
 /** Pauses, resumes, archives, unarchives and deletes one initiative, one action at a time. */
 export function useInitiativeActions(environmentId: EnvironmentId, initiative: Initiative) {
   const m = useMessages();
-  const [busy, setBusy] = useState(false);
   const noticeAreaRef = useRef<HTMLDivElement>(null);
   const changeStatus = useAtomCommand(serverEnvironment.changeInitiativeStatus, {
     reportFailure: false,
@@ -40,14 +46,19 @@ export function useInitiativeActions(environmentId: EnvironmentId, initiative: I
   );
   const { id } = initiative;
   const threadRef = scopeThreadRef(environmentId, id);
+  const key = threadKey(threadRef);
+  const busy = useInitiativeBusy(threadRef);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells a change begun in a view that has closed whether this one shows its failure
+  useEffect(() => (noticeAreaRef.current === null ? undefined : addNoticeArea(key)), [key]);
 
   const run = async (
     action: Action,
     command: () => Promise<AtomCommandResult<unknown, unknown>>,
   ) => {
-    setBusy(true);
+    setInitiativeBusy(threadRef, true);
     const result = await command();
-    setBusy(false);
+    setInitiativeBusy(threadRef, false);
     if (result._tag !== "Failure") {
       setInitiativeNotice(threadRef, undefined);
       return true;
@@ -66,7 +77,7 @@ export function useInitiativeActions(environmentId: EnvironmentId, initiative: I
     const halts = action === "pause" || action === "archive";
     if (halts) setInitiativeNotice(threadRef, { action, failure });
     // An archive can take 30 seconds, by when the user may be looking at something else.
-    if (!halts || noticeAreaRef.current === null) {
+    if (!halts || !hasNoticeArea(threadRef)) {
       const title = INITIATIVE_FAILURE_TITLES[failure.kind === "lost" ? "lost" : action];
       showInitiativeFailure(messages(title), failure);
     }

@@ -434,7 +434,11 @@ it.effect("each kind of change either ends an approval or leaves it", () =>
         ["Linear: description", [inLinear({ description: "Changed" })], ended],
         [
           "Use Linear's text",
-          [user({ title: "Mine" }), inLinear({ title: "Changed" }), website.useText],
+          [
+            user({ title: "Mine" }),
+            inLinear({ title: "Changed" }),
+            (id: string) => website.useText(id),
+          ],
           ended,
         ],
         ["user: title", [user({ title: "Mine" })], keptAsEdited],

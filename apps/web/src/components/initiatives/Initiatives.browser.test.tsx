@@ -565,6 +565,52 @@ it("creating again after an unexpected failure or a lost connection asks for the
   ]);
 });
 
+it("a create that may have worked is named after picking another environment, and keeps its ID", async () => {
+  using _environment = installInitiatives([]);
+  const sentElsewhere: Array<unknown> = [];
+  await using _other = await connectOtherEnvironment({
+    label: "Studio",
+    projectTitle: "notes-app",
+    answers: {
+      "initiatives.subscribe": () => Stream.concat(Stream.make({ initiatives: [] }), Stream.never),
+      "initiatives.create": (input?: unknown) => {
+        sentElsewhere.push(input);
+        return refusal({ reason: "invalid", message: "Not here." });
+      },
+    },
+  });
+  // Explained by T3 Code, so without a cause, though the initiative was made.
+  const message = "The initiative was created, but T3 Code could not open it.";
+  using server = serveInitiatives([], { create: () => refusal({ reason: "failed", message }) });
+  const { app, dialog, create } = await openCreateDialog();
+  await using _app = app;
+  const notOpened = dialog.getByText(message);
+  const mayExist = dialog.getByText(/may already exist in todo-cli/);
+  const pick = async (title: string) => {
+    await dialog.getByRole("combobox", { name: "Project" }).click();
+    await page.getByRole("option", { name: title }).click();
+  };
+  await create.click();
+  await expect.element(notOpened).toBeVisible();
+  await expect.element(mayExist).not.toBeInTheDocument();
+
+  await pick("notes-app");
+  await expect.element(mayExist).toBeVisible();
+  await expect.element(notOpened).not.toBeInTheDocument();
+  await create.click();
+  await expect.element(dialog.getByText("Not here.")).toBeVisible();
+  await expect.element(mayExist).toBeVisible();
+
+  await pick("todo-cli");
+  await expect.element(mayExist).not.toBeInTheDocument();
+  await create.click();
+  await vi.waitFor(() => expect(server.calls).toHaveLength(2));
+  const idOf = (input: unknown) => (input as { readonly id: ThreadId }).id;
+  const [first, second] = server.calls.map(({ input }) => idOf(input));
+  expect(second).toBe(first);
+  expect(idOf(sentElsewhere[0])).not.toBe(first);
+});
+
 it.each([
   { alone: true, picked: true, connected: "the only environment" },
   { alone: false, picked: true, connected: "one of two environments" },
@@ -1883,6 +1929,34 @@ it("a pause that fails after the user left the Overview says so in a pop-up", as
   await expect.element(notice).not.toBeInTheDocument();
 });
 
+it("leaving the Overview during an archive and returning keeps its actions off, and a failure shows once", async () => {
+  const { initiative, chat } = separateInitiative("returning", "Trim the bundle");
+  using _environment = installInitiatives([chat]);
+  const reply = Promise.withResolvers<Effect.Effect<unknown, Error>>();
+  using server = serveInitiatives([initiative], {
+    changeStatus: () => Effect.flatten(Effect.promise(() => reply.promise)),
+  });
+  const { app, panel } = await openOverview(initiative);
+  await using _app = app;
+  const pause = panel.getByRole("button", { name: "Pause", exact: true });
+  const more = panel.getByRole("button", { name: "More actions" });
+  await more.click();
+  await page.getByRole("menuitem", { name: "Archive" }).click();
+  await vi.waitFor(() => expect(server.calls).toHaveLength(1));
+
+  app.router.history.push("/initiatives");
+  await expect.element(pause).not.toBeInTheDocument();
+  app.router.history.back();
+  await expect.element(pause).toBeDisabled();
+  await expect.element(more).toBeDisabled();
+
+  const message = "The archive failed.";
+  reply.resolve(refusal({ reason: "failed", message }));
+  await expect.element(panel.getByText(message)).toBeVisible();
+  await expect.element(pause).toBeEnabled();
+  expect(page.getByText(message).elements()).toHaveLength(1);
+});
+
 it("a failed resume, unarchive or delete shows the server's reason", async () => {
   const paused = separateInitiative("resumed", "Drop old Node versions");
   const archived = separateInitiative("shelved", "Rewrite the parser");
@@ -2232,7 +2306,13 @@ it("the Linear tab needs a server that has it, says what differs, and unlinks on
       .not.toBeInTheDocument();
   }
 
-  const flag = (taskId: string, key: string, title: string) => ({ taskId, key, title });
+  const flag = (taskId: string, key: string, title: string) => ({
+    taskId,
+    key,
+    title,
+    linkId: "link-1",
+    updatedAt: AT,
+  });
   const project = {
     linkId: "link-1",
     id: "website",
@@ -2264,6 +2344,7 @@ it("the Linear tab needs a server that has it, says what differs, and unlinks on
     "initiativeLinear.setAgentWrites": {},
     "initiativeLinear.useText": {},
     "initiativeLinear.refresh": {},
+    "initiativeLinear.link": { added: 0, notAdded: 3 },
     "initiativeLinear.unlink": { removed: 20, kept: 7 },
   })) {
     answers.use(
@@ -2273,6 +2354,23 @@ it("the Linear tab needs a server that has it, says what differs, and unlinks on
       }),
     );
   }
+  const account = {
+    tracker: "linear",
+    displayName: "Linear",
+    host: "linear.app",
+    scopeNoun: "team",
+    credential: { label: "Personal API key", helpUrl: null },
+    connected: true,
+    account: "me@acme.test",
+    detail: null,
+    workspace: "acme",
+    scopes: [],
+  };
+  answers.use(
+    answerRpc(WS_METHODS.issueTrackersList, () =>
+      Effect.succeed({ trackers: [account], bindings: {} }),
+    ),
+  );
   const changes = () => calls.filter(({ method }) => method !== "initiativeLinear.refresh");
   using _environment = installInitiatives([coordinator], [CODEX_PROVIDER], () => false, true);
   const { app, panel, show } = await openOverview();
@@ -2280,6 +2378,16 @@ it("the Linear tab needs a server that has it, says what differs, and unlinks on
   await show("Linear");
   const allow = panel.getByRole("switch", { name: "Let agents change Linear" });
   await expect.element(allow).not.toBeChecked();
+  const off = panel.getByText(/^Off: T3's own tools can't create/);
+  const on = panel.getByText(
+    "On: this initiative's agents can create, change and comment on Linear issues through T3's own tools.",
+    { exact: true },
+  );
+  const limits = panel.getByText(
+    /^T3 can't stop an agent that has its own access to Linear, .* when a branch or pull request names them\.$/,
+  );
+  for (const text of [off, limits]) await expect.element(text).toBeVisible();
+  await expect.element(on).not.toBeInTheDocument();
   await allow.click();
   await vi.waitFor(() =>
     expect(changes()).toEqual([
@@ -2291,6 +2399,8 @@ it("the Linear tab needs a server that has it, says what differs, and unlinks on
   );
   status.update((current) => ({ ...current, agentWritesAllowed: true }));
   await expect.element(allow).toBeChecked();
+  for (const text of [on, limits]) await expect.element(text).toBeVisible();
+  await expect.element(off).not.toBeInTheDocument();
 
   await expect
     .element(panel.getByRole("link", { name: "Open in Linear" }))
@@ -2311,7 +2421,12 @@ it("the Linear tab needs a server that has it, says what differs, and unlinks on
     expect(changes().slice(1)).toEqual([
       {
         method: "initiativeLinear.useText",
-        input: { initiativeId: cleanup.id, taskId: "task-14" },
+        input: {
+          initiativeId: cleanup.id,
+          taskId: "task-14",
+          linkId: "link-1",
+          updatedAt: AT,
+        },
       },
     ]),
   );
@@ -2345,6 +2460,22 @@ it("the Linear tab needs a server that has it, says what differs, and unlinks on
       project: { ...project, failure: { kind, retryAt: null } },
     }));
     await expect.element(panel.getByText(text, { exact: true })).toBeVisible();
+    if (kind !== "account-missing") continue;
+    await panel.getByRole("button", { name: "Choose account" }).click();
+    await page.getByRole("button", { name: "Use this account" }).click();
+    await vi.waitFor(() =>
+      expect(changes().slice(2)).toEqual([
+        {
+          method: "initiativeLinear.link",
+          input: {
+            initiativeId: cleanup.id,
+            projectId: "website",
+            accountId: null,
+            replacesLinkId: "link-1",
+          },
+        },
+      ]),
+    );
   }
   status.update((current) => ({ ...current, project }));
 
@@ -2355,10 +2486,10 @@ it("the Linear tab needs a server that has it, says what differs, and unlinks on
     .toMatchTextContent(
       /Unlink Website relaunch\?.*20 tasks nobody changed will be removed\. 7 tasks stay\. Nothing changes in Linear\..*2 tasks that Linear had closed go back to To do\./,
     );
-  expect(changes()).toHaveLength(2);
+  expect(changes()).toHaveLength(3);
   await confirmation.getByRole("button", { name: /^(Unlink|Confirm)$/ }).click();
   await vi.waitFor(() =>
-    expect(changes().slice(2)).toEqual([
+    expect(changes().slice(3)).toEqual([
       {
         method: "initiativeLinear.unlink",
         input: { initiativeId: cleanup.id, linkId: "link-1" },

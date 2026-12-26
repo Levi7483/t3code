@@ -21,7 +21,7 @@ export interface LinearIssueRow {
   readonly issue_id: string;
   /** The issue as last read, without its description. */
   readonly issue_json: string;
-  /** `unlinked` rows only keep `reopened_at`, for when the project is linked again. */
+  /** `unlinked` rows only keep what was decided in T3, for when the project is linked again. */
   readonly presence: LinearPresence | "unlinked";
   readonly outcome: InitiativeTaskOutcome | null;
   readonly task_id: string | null;
@@ -107,11 +107,13 @@ export function reconcileLinearIssues({
   const taskIds = new Set(tasks.map(({ id }) => id));
   const byIssueId = new Map<string, SavedTask>();
   /** Those that don't have the issue's permanent id yet. */
-  const byKey = new Map<string, SavedTask>();
+  const byKey = new Map<string, Array<SavedTask>>();
   for (const task of tasks) {
     if (task.issue?.tracker !== LINEAR_KIND) continue;
-    if (task.issue.externalId === undefined) byKey.set(task.issue.key.toLowerCase(), task);
-    else byIssueId.set(task.issue.externalId, task);
+    if (task.issue.externalId === undefined) {
+      const key = task.issue.key.toLowerCase();
+      byKey.set(key, [...(byKey.get(key) ?? []), task]);
+    } else byIssueId.set(task.issue.externalId, task);
   }
 
   const changedRows: Array<LinearIssueRow> = [];
@@ -149,26 +151,20 @@ export function reconcileLinearIssues({
       reopened_at: null,
     };
 
-    const sameKey = byKey.get(issue.identifier.toLowerCase());
+    // Workspaces reuse keys.
     const task =
       byIssueId.get(issue.id) ??
-      (sameKey?.issue && isSameIssue(sameKey.issue, reference) ? sameKey : undefined);
+      byKey
+        .get(issue.identifier.toLowerCase())
+        ?.find((other) => other.issue && isSameIssue(other.issue, reference));
     if (task !== undefined) {
       const followed =
-        row !== undefined &&
-        row.presence !== "unlinked" &&
-        row.task_id === task.id &&
-        task.issue?.externalId === issue.id
+        row !== undefined && row.task_id === task.id && task.issue?.externalId === issue.id
           ? row
           : undefined;
-      // A copy kept by an unlink follows again where nobody edited it. A task made by hand keeps
-      // its text.
+      // A task that is new to the project was linked by hand, and keeps its text.
       const follows = (field: "title" | "description") =>
-        followed !== undefined
-          ? followed[`follows_${field}`] === 1 && task[field] === followed[`linear_${field}`]
-          : (row === undefined || row.presence === "unlinked") &&
-            task.id === importedId &&
-            task[field] === text[field];
+        followed?.[`follows_${field}`] === 1 && task[field] === followed[`linear_${field}`];
       const followsTitle = follows("title");
       const followsDescription = follows("description");
       const change = {

@@ -13,12 +13,14 @@ import {
   type FakeLinearIssue,
   fileDatabase,
   FIRST_KEY,
+  gitConfig,
   type InitiativeLinearKit,
   issueUrl,
   LINEAR,
   linearAnswers,
   type LinearRequest,
   makeFakeLinear,
+  makeFolder,
   SECOND_ACCOUNT,
   SECOND_KEY,
   started,
@@ -172,6 +174,7 @@ it.effect("a link that fails partway saves neither the link nor a task", () =>
         expect(yield* kit.saved).toEqual(before);
       }
       linear.intercept = () => undefined;
+      yield* minutes(10);
 
       yield* sql`
         CREATE TRIGGER refuse_second BEFORE INSERT ON initiative_tasks WHEN NEW.title = 'Issue 2'
@@ -239,7 +242,11 @@ it.effect("one repository follows one project, whichever clone or initiative lin
 
       yield* cloned.unlink((yield* cloned.status).project!.linkId);
       yield* website.archive;
-      expect(yield* refusal(same.link(BILLING))).toEqual(taken);
+      expect(yield* refusal(same.link(BILLING))).toEqual({
+        reason: "repo-linked",
+        message:
+          "This repository is already linked to Website relaunch by the archived initiative Website. Unarchive it and unlink it there first, or link this initiative to Website relaunch too.",
+      });
       expect(yield* refusal(website.link(WEBSITE))).toEqual({
         reason: "archived",
         message: "This initiative is archived. Unarchive it to continue.",
@@ -491,16 +498,27 @@ it.effect("text edited in T3 stays until Linear's is asked for, field by field",
       yield* website.create("By hand");
       yield* website.update(first, { description: "Mine" });
       yield* website.update(second, { title: "Mine" });
-      const differs = (id: string, number: number, title: string) => ({
-        taskId: id,
-        key: `ENG-${number}`,
-        title,
+      const flagged = Effect.map(website.status, ({ project }) => project!.flagged);
+      expect((yield* flagged).map((flag) => flag.taskId)).toEqual([first, second]);
+      const shown = yield* website.seen(first);
+      expect((yield* flagged)[0]).toEqual({
+        ...shown,
+        taskId: first,
+        key: "ENG-1",
+        title: "Issue 1",
         differs: true,
         mark: null,
       });
-      const flagged = Effect.map(website.status, ({ project }) => project!.flagged);
-      expect((yield* flagged).map((flag) => flag.taskId)).toEqual([first, second]);
-      expect((yield* flagged)[0]).toEqual(differs(first, 1, "Issue 1"));
+      // Written after the tab was drawn, so its reader hasn't seen it.
+      yield* TestClock.adjust("1 second");
+      yield* website.update(first, { description: "Written since" });
+      expect((yield* flagged)[0]).toMatchObject(yield* website.seen(first));
+      const changed = "This task changed. Check it and try again.";
+      expect((yield* refusal(website.useText(first, shown))).message).toBe(changed);
+      const anotherLink = { ...(yield* website.seen(first)), linkId: "another-link" };
+      expect((yield* refusal(website.useText(first, anotherLink))).message).toBe(changed);
+      expect((yield* texts)[0]).toEqual(["Issue 1", "Written since"]);
+      yield* website.update(first, { description: "Mine" });
 
       for (const number of [1, 2, 3]) linear.issue(number, { title: "B", description: "B" });
       yield* website.refresh();
@@ -573,7 +591,9 @@ it.effect("the tab lists the tasks whose text differs or whose issue needs a loo
         else linear.issue(index + 1, change);
       }
       yield* website.refresh();
-      const flagged = cases.flatMap(({ name, change, mark, edited }, index) => {
+      const { linkId } = (yield* website.status).project!;
+      const updatedAt = new Map((yield* website.tasks).map((task) => [task.id, task.updatedAt]));
+      const listed = cases.flatMap(({ name, change, mark, edited }, index) => {
         // Shown for its text, a finished issue that Linear archived still has its mark.
         const shown =
           name === "archived once done" && edited && change !== "hide" ? "archived" : mark;
@@ -585,10 +605,14 @@ it.effect("the tab lists the tasks whose text differs or whose issue needs a loo
                 title: name,
                 differs: edited,
                 mark: shown,
+                linkId,
+                updatedAt: updatedAt.get(website.taskOf(index + 1)),
               },
             ]
           : [];
       });
+      // Only the list has the button for the text, so those can't be the ones left out.
+      const flagged = listed.toSorted((a, b) => Number(b.differs) - Number(a.differs));
       const { project } = yield* website.status;
       expect(project!.flagged).toEqual(flagged);
       expect(project!.flaggedCount).toBe(flagged.length);
@@ -599,9 +623,15 @@ it.effect("the tab lists the tasks whose text differs or whose issue needs a loo
         linear.issue(number, { archivedAt: LATER });
       }
       yield* website.refresh();
+      const last = (yield* website.tasks).at(-1)!;
+      yield* website.update(last.id, { description: "Mine" });
       const many = (yield* website.status).project!;
       expect(many.flagged).toHaveLength(50);
-      expect(many.flagged.slice(0, flagged.length)).toEqual(flagged);
+      const different = flagged.filter(({ differs }) => differs);
+      const others = flagged.filter(({ differs }) => !differs);
+      expect(many.flagged.slice(0, flagged.length + 1).map(({ taskId }) => taskId)).toEqual(
+        [...different, { taskId: last.id }, ...others].map(({ taskId }) => taskId),
+      );
       expect(many.flaggedCount).toBe(flagged.length + 60);
     }),
   ),
@@ -782,70 +812,70 @@ it.effect("opening the tab reads again only after a minute, the button always", 
   ),
 );
 
-it.effect("the server refreshes by itself, but not what is archived or on a resting computer", () =>
-  withServer((kit) =>
-    Effect.gen(function* () {
-      const { linear, outside, service, store } = kit;
-      linear.issue(1);
-      linear.issue(2, { project: { id: BILLING } });
-      const billing = yield* alone(kit, "Billing");
-      yield* billing.link(BILLING);
-      const website = yield* linked(kit);
-      yield* store.setPaused(website.initiativeId, true);
-      yield* billing.archive;
-      yield* service.start();
-      const reads = (id: string) =>
-        linear.requests.filter(
-          ({ operation, variables }) => operation === "T3ProjectIssues" && variables.id === id,
-        ).length;
-      const read = (since: string) =>
-        Effect.forkChild(
-          website.until(({ project }) => project!.lastReadAt > since && !project!.refreshing),
+it.effect(
+  "the server refreshes by itself, also on a locked computer, but not what is archived",
+  () =>
+    withServer((kit) =>
+      Effect.gen(function* () {
+        const { linear, outside, service, store } = kit;
+        linear.issue(1);
+        linear.issue(2, { project: { id: BILLING } });
+        const billing = yield* alone(kit, "Billing");
+        yield* billing.link(BILLING);
+        const website = yield* linked(kit);
+        yield* store.setPaused(website.initiativeId, true);
+        yield* billing.archive;
+        outside.hostWork = false;
+        yield* service.start();
+        const reads = (id: string) =>
+          linear.requests.filter(
+            ({ operation, variables }) => operation === "T3ProjectIssues" && variables.id === id,
+          ).length;
+        const read = (since: string) =>
+          Effect.forkChild(
+            website.until(({ project }) => project!.lastReadAt > since && !project!.refreshing),
+            { startImmediately: true },
+          );
+
+        linear.issue(1, { title: "By itself" });
+        let next = yield* read("1970-01-01T00:00:00.000Z");
+        yield* minutes(8);
+        expect(reads(WEBSITE)).toBe(1);
+        yield* minutes(4);
+        expect(reads(WEBSITE)).toBe(2);
+        const first = (yield* Fiber.join(next)).project!.lastReadAt;
+        expect((yield* website.tasks).map(brief)).toEqual([imported(1, { title: "By itself" })]);
+        expect(reads(BILLING)).toBe(1);
+
+        yield* billing.unarchive;
+        const resumed = yield* Effect.forkChild(
+          billing.until(({ project }) => project!.lastReadAt > first && !project!.refreshing),
           { startImmediately: true },
         );
+        next = yield* read(first);
+        // Billing is read a minute from now, and due again a minute after these ten.
+        yield* minutes(10);
+        yield* Fiber.join(next);
+        yield* Fiber.join(resumed);
+        expect([reads(WEBSITE), reads(BILLING)]).toEqual([3, 2]);
 
-      linear.issue(1, { title: "By itself" });
-      let next = yield* read("1970-01-01T00:00:00.000Z");
-      yield* minutes(8);
-      expect(reads(WEBSITE)).toBe(1);
-      yield* minutes(4);
-      const first = (yield* Fiber.join(next)).project!.lastReadAt;
-      expect(reads(WEBSITE)).toBe(2);
-      expect((yield* website.tasks).map(brief)).toEqual([imported(1, { title: "By itself" })]);
-      expect(reads(BILLING)).toBe(1);
-
-      outside.hostWork = false;
-      yield* minutes(30);
-      expect(reads(WEBSITE)).toBe(2);
-      yield* billing.unarchive;
-      next = yield* read(first);
-      const resumed = yield* Effect.forkChild(
-        billing.until(({ project }) => project!.lastReadAt > first && !project!.refreshing),
-        { startImmediately: true },
-      );
-      outside.hostWork = true;
-      yield* minutes(2);
-      yield* Fiber.join(next);
-      yield* Fiber.join(resumed);
-      expect([reads(WEBSITE), reads(BILLING)]).toEqual([3, 2]);
-
-      // One link that fails neither stops the other's refresh nor is asked for every minute.
-      linear.intercept = ({ variables }) =>
-        variables.id === BILLING ? new Response("", { status: 503 }) : undefined;
-      const failed = yield* Effect.forkChild(
-        billing.until(({ project }) => project!.failure !== null),
-        { startImmediately: true },
-      );
-      next = yield* read((yield* website.status).project!.lastReadAt);
-      yield* minutes(12);
-      expect((yield* Fiber.join(failed)).project!.failure).toEqual({
-        kind: "unavailable",
-        retryAt: null,
-      });
-      yield* Fiber.join(next);
-      expect([reads(WEBSITE), reads(BILLING)]).toEqual([4, 3]);
-    }),
-  ),
+        // One link that fails neither stops the other's refresh nor is asked for every minute.
+        linear.intercept = ({ variables }) =>
+          variables.id === BILLING ? new Response("", { status: 503 }) : undefined;
+        const failed = yield* Effect.forkChild(
+          billing.until(({ project }) => project!.failure !== null),
+          { startImmediately: true },
+        );
+        next = yield* read((yield* website.status).project!.lastReadAt);
+        yield* minutes(10);
+        expect((yield* Fiber.join(failed)).project!.failure).toEqual({
+          kind: "unavailable",
+          retryAt: null,
+        });
+        yield* Fiber.join(next);
+        expect([reads(WEBSITE), reads(BILLING)]).toEqual([4, 3]);
+      }),
+    ),
 );
 
 it.effect("a restart keeps the link, the switch and when Linear was last read", () =>
@@ -999,6 +1029,8 @@ it.effect("a failed refresh changes nothing but what the tab says about it", () 
         expect([kind, after.tasks, after.issues]).toEqual([kind, tasks, issues]);
         expect((yield* website.status).project).toEqual({
           ...before,
+          // Unlinking keeps what linking again couldn't bring back.
+          ...(kind === "not-found" ? { removes: 0, keeps: 2 } : { removes: 2, keeps: 0 }),
           failure: { kind, retryAt: null },
         });
         linear.intercept = () => undefined;
@@ -1020,7 +1052,7 @@ it.effect("a failed refresh changes nothing but what the tab says about it", () 
       // T3 never reads with the first account instead.
       expect(linear.requests.length).toBe(asked);
       expect(yield* other.tasks).toEqual(kept);
-      yield* other.link(WEBSITE, null);
+      yield* other.replace(linkId, WEBSITE, null);
       const chosen = (yield* other.status).project!;
       expect(chosen).toMatchObject({ accountId: null, failure: null });
       expect(chosen.linkId).not.toBe(linkId);
@@ -1062,7 +1094,7 @@ it.effect("unlinking removes only copies nobody touched, and linking again bring
   withServer((kit) =>
     Effect.gen(function* () {
       const { linear, sql } = kit;
-      for (let number = 1; number <= 15; number++) linear.issue(number);
+      for (let number = 1; number <= 19; number++) linear.issue(number);
       const website = yield* alone(kit);
       yield* website.create("By hand");
       yield* website.create("Issue 14", {
@@ -1084,14 +1116,20 @@ it.effect("unlinking removes only copies nobody touched, and linking again bring
       yield* edit(7, { resolution: "canceled" });
       yield* edit(10, { title: "Mine too" });
       yield* edit(11, { issue: null });
+      yield* edit(16, { title: "Both" });
       for (const number of [8, 9, 10, 14]) linear.issue(number, { state: done });
       linear.issue(12, { title: "Renamed", description: "Rewritten" });
       linear.hide(13);
+      // Edited in T3 first, so it stays the user's text although Linear says the same by now.
+      linear.issue(16, { title: "Both" });
+      linear.issue(17, { project: { id: BILLING }, state: done });
+      linear.issue(18, { trashed: true });
+      linear.issue(19, { archivedAt: LATER });
       yield* website.refresh();
       yield* edit(8, { resolution: null });
 
       const shown = (yield* website.status).project!;
-      expect([shown.removes, shown.keeps, shown.reopens]).toEqual([6, 10, 2]);
+      expect([shown.removes, shown.keeps, shown.reopens]).toEqual([6, 14, 3]);
       const inLinear = linear.requests.length;
       expect((yield* refusal(website.unlink("another-link"))).reason).toBe("link-changed");
       yield* sql`
@@ -1107,7 +1145,7 @@ it.effect("unlinking removes only copies nobody touched, and linking again bring
 
       // Touched after the counts were shown, so it stays.
       yield* edit(1, { description: "Just now" });
-      expect(yield* website.unlink(shown.linkId)).toEqual({ removed: 5, kept: 11 });
+      expect(yield* website.unlink(shown.linkId)).toEqual({ removed: 5, kept: 15 });
       expect(yield* website.unlink(shown.linkId)).toEqual({ alreadyUnlinked: true });
       expect((yield* website.status).project).toBeNull();
       expect(linear.requests.length).toBe(inLinear);
@@ -1123,6 +1161,11 @@ it.effect("unlinking removes only copies nobody touched, and linking again bring
         imported(8),
         imported(10, { title: "Mine too" }),
         imported(11, { key: null }),
+        // Linking again wouldn't bring these back.
+        imported(13),
+        imported(16, { title: "Both" }),
+        imported(17),
+        imported(18),
       ].map((task) => ({ ...task, linear: undefined }));
       const left = yield* website.tasks;
       expect(left.map(brief)).toEqual(kept);
@@ -1155,7 +1198,7 @@ it.effect("unlinking removes only copies nobody touched, and linking again bring
           .map(({ key }) => key),
       ).toEqual(["ENG-1", "ENG-3", "ENG-4", "ENG-10"]);
       // One whose text is Linear's follows again; one that was edited keeps its text.
-      for (const number of [3, 5]) linear.issue(number, { title: "Later" });
+      for (const number of [3, 5, 16]) linear.issue(number, { title: "Later" });
       yield* website.refresh();
       expect((yield* website.tasks).filter(({ title }) => title === "Later")).toHaveLength(1);
       expect((yield* website.tasks).find(({ issue }) => issue?.key === "ENG-5")!.title).toBe(
@@ -1165,9 +1208,220 @@ it.effect("unlinking removes only copies nobody touched, and linking again bring
       yield* website.archive;
       const { linkId } = (yield* website.status).project!;
       expect(yield* website.unlink(linkId)).toMatchObject({ removed: 3 });
+
+      // A task made by hand is no copy, not even once it has Linear's text.
+      linear.issue(20, { project: { id: BILLING } });
+      const notes = yield* alone(kit, "Notes");
+      yield* notes.create("Written by hand", {
+        issue: { tracker: LINEAR, key: "ENG-20", url: issueUrl("ENG-20") },
+      });
+      yield* notes.link(BILLING);
+      yield* notes.useText("Written by hand");
+      const own = (yield* notes.status).project!;
+      expect([own.removes, own.keeps]).toEqual([0, 1]);
+      expect(yield* notes.unlink(own.linkId)).toEqual({ removed: 0, kept: 1 });
+      expect((yield* notes.tasks).map(({ title }) => title)).toEqual(["Issue 20"]);
       expect(linear.mutations()).toEqual([]);
     }),
   ),
+);
+
+it.effect("unlinking keeps every copy once Linear no longer has the project", () =>
+  withServer((kit) =>
+    Effect.gen(function* () {
+      const { linear } = kit;
+      linear.issue(1);
+      linear.issue(2);
+      const website = yield* linked(kit);
+      const counts = Effect.map(website.status, ({ project }) => [
+        project!.failure?.kind,
+        project!.removes,
+        project!.keeps,
+      ]);
+      linear.intercept = () => new Response("", { status: 503 });
+      yield* website.refresh();
+      expect(yield* counts).toEqual(["unavailable", 2, 0]);
+      linear.intercept = () => undefined;
+      linear.projects.delete(WEBSITE);
+      yield* website.refresh();
+      expect(yield* counts).toEqual(["not-found", 0, 2]);
+      const { linkId } = (yield* website.status).project!;
+      expect(yield* website.unlink(linkId)).toEqual({ removed: 0, kept: 2 });
+      expect((yield* website.tasks).map(({ title }) => title)).toEqual(["Issue 1", "Issue 2"]);
+    }),
+  ),
+);
+
+it.effect("choosing another account for a link that is gone by then changes nothing", () =>
+  withServer((kit) =>
+    Effect.gen(function* () {
+      const { linear, accounts } = kit;
+      yield* accounts.addAccount({ tracker: LINEAR, accountId: SECOND_ACCOUNT, createdAt: LATER });
+      yield* kit.saveKey(SECOND_ACCOUNT, SECOND_KEY);
+      linear.issue(1);
+      for (const next of ["unlinked", "linked again"] as const) {
+        const website = yield* linked(kit, next);
+        const { linkId } = (yield* website.status).project!;
+        const reading = yield* linear.hold("T3ProjectIssues");
+        const choosing = yield* Effect.forkChild(
+          Effect.exit(website.replace(linkId, WEBSITE, SECOND_ACCOUNT)),
+        );
+        yield* reading.reached;
+        yield* website.unlink(linkId);
+        if (next === "linked again") yield* website.link(WEBSITE);
+        const won = yield* kit.saved;
+        yield* reading.release;
+        expect([next, Exit.isFailure(yield* Fiber.join(choosing))]).toEqual([next, true]);
+        expect(yield* kit.saved).toEqual(won);
+      }
+    }),
+  ),
+);
+
+it.effect("disconnecting Linear while the project is read saves nothing of it", () =>
+  withServer((kit) =>
+    Effect.gen(function* () {
+      const { linear } = kit;
+      linear.pageSize = 1;
+      linear.issue(1);
+      linear.issue(2);
+      const website = yield* linked(kit);
+      const { tasks, issues } = yield* kit.saved;
+      linear.issue(1, { title: "Too late" });
+      linear.issue(3);
+      const reading = yield* linear.hold("T3ProjectIssues");
+      const refreshing = yield* Effect.forkChild(Effect.exit(website.refresh()));
+      yield* reading.reached;
+      yield* kit.saveKey(null, null);
+      yield* reading.release;
+      yield* Fiber.join(refreshing);
+      const after = yield* kit.saved;
+      expect([after.tasks, after.issues]).toEqual([tasks, issues]);
+      expect((yield* website.status).project!.failure).toEqual({
+        kind: "not-connected",
+        retryAt: null,
+      });
+    }),
+  ),
+);
+
+it.effect("a rate limit counts for choosing and linking a project too, also after unlinking", () =>
+  withServer((kit) =>
+    Effect.gen(function* () {
+      const { linear, accounts, service } = kit;
+      yield* accounts.addAccount({ tracker: LINEAR, accountId: SECOND_ACCOUNT, createdAt: LATER });
+      yield* kit.saveKey(SECOND_ACCOUNT, SECOND_KEY);
+      const website = yield* linked(kit);
+      const docs = yield* alone(kit, "Docs");
+      const list = service.listProjects({ accountId: null });
+      const calls = [
+        ["the list", list],
+        ["a link", docs.link(WEBSITE)],
+        ["a refresh", website.refresh()],
+      ] as const;
+      const limits = { "retry-after": String(30 * 60) };
+      for (const [name, first] of calls) {
+        const { epochMilliseconds: now } = yield* DateTime.now;
+        linear.intercept = () => linearAnswers.rateLimited(limits);
+        const asked = linear.requests.length;
+        yield* Effect.exit(first);
+        linear.intercept = () => undefined;
+        expect([name, linear.requests.length]).toEqual([name, asked + 1]);
+        yield* minutes(29);
+        if (name === "a refresh") {
+          yield* website.unlink((yield* website.status).project!.linkId);
+        } else {
+          yield* website.refresh();
+        }
+        const told = yield* Effect.forEach(
+          [Effect.asVoid(list), Effect.asVoid(docs.link(WEBSITE))],
+          (next) =>
+            Effect.match(next, {
+              onSuccess: () => "went ahead",
+              onFailure: ({ kind, retryAt }) => `${kind} until ${retryAt && isoOf(retryAt)}`,
+            }),
+        );
+        const waits = `rate-limited until ${isoOf(now + 30 * 60_000)}`;
+        expect([name, ...told, linear.requests.length]).toEqual([name, waits, waits, asked + 1]);
+        yield* service.listProjects({ accountId: SECOND_ACCOUNT });
+        yield* minutes(1);
+        expect((yield* list).projects).toHaveLength(2);
+      }
+    }),
+  ),
+);
+
+it.effect("a task linked by hand keeps its issue beside one with the same key elsewhere", () =>
+  withServer((kit) =>
+    Effect.gen(function* () {
+      kit.linear.issue(1);
+      const website = yield* alone(kit);
+      const elsewhere = (name: string) => ({
+        tracker: LINEAR,
+        key: "ENG-1",
+        url: `https://linear.app/${name}/issue/ENG-1`,
+      });
+      yield* website.create("1 before", { issue: elsewhere("other") });
+      yield* website.create("2 ours", { issue: elsewhere("acme") });
+      yield* website.create("3 after", { issue: elsewhere("third") });
+      expect(yield* website.link(WEBSITE)).toEqual({ added: 0, notAdded: 0 });
+      expect((yield* website.tasks).map(({ title, issue }) => [title, issue])).toEqual([
+        ["1 before", elsewhere("other")],
+        ["2 ours", { ...elsewhere("acme"), externalId: "issue-1" }],
+        ["3 after", elsewhere("third")],
+      ]);
+    }),
+  ),
+);
+
+it.effect("a folder Git can't read is not linked, and a refresh keeps its known repository", () =>
+  withServer(
+    (kit) =>
+      Effect.gen(function* () {
+        kit.linear.issue(1);
+        const inFolder = (name: string, folder: string) =>
+          Effect.flatMap(kit.createProject(name, null, folder), (projectId) =>
+            kit.createInitiative(name, projectId),
+          );
+        const failures = [
+          ["broken", (yield* makeFolder(gitConfig.broken)).folder],
+          ["broken remotes", (yield* makeFolder(gitConfig.brokenRemotes)).folder],
+          ["missing", `${(yield* makeFolder(null)).folder}/missing`],
+        ] as const;
+        for (const [name, folder] of failures) {
+          const initiative = yield* inFolder(name, folder);
+          const told = yield* Effect.exit(refusal(initiative.link(BILLING)));
+          expect([name, told]).toEqual([
+            name,
+            Exit.succeed({
+              reason: "failed",
+              message: "T3 Code couldn't check which repository this project is in. Try again.",
+            }),
+          ]);
+          expect((yield* initiative.status).project).toBeNull();
+        }
+        // These have been read: they are repositories of their own.
+        for (const config of [null, gitConfig.noRemote]) {
+          const { folder } = yield* makeFolder(config);
+          const initiative = yield* inFolder(`own ${config === null}`, folder);
+          expect(yield* initiative.link(BILLING)).toEqual({ added: 0, notAdded: 0 });
+        }
+
+        const web = yield* makeFolder(gitConfig.origin);
+        const website = yield* inFolder("Website", web.folder);
+        yield* website.link(WEBSITE);
+        const clone = yield* inFolder("Clone", (yield* makeFolder(gitConfig.origin)).folder);
+        for (const config of [gitConfig.broken, gitConfig.brokenRemotes]) {
+          yield* web.configure(config);
+          kit.linear.issue(1, { title: config });
+          yield* website.refresh();
+          expect((yield* website.tasks).map(({ title }) => title)).toEqual([config.trim()]);
+          const told = yield* Effect.exit(refusal(clone.link(BILLING)));
+          expect(told).toMatchObject(Exit.succeed({ reason: "repo-linked" }));
+        }
+      }),
+    { realGit: true },
+  ).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 it.effect("a full initiative takes issues in creation order and the rest when there is room", () =>
