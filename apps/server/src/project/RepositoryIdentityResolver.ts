@@ -15,6 +15,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
@@ -209,35 +210,57 @@ const SSH_REMOTE = /^((?:ssh:\/\/)?)((?:[^-@/:][^@/:]*@)?)([A-Za-z0-9][A-Za-z0-9
 const SSH_HOST_NAME = /^[a-z0-9][a-z0-9.-]*$/u;
 const IPV4 = /^[\d.]+$/u;
 
+/**
+ * The `HostName` ssh uses for `[user@]host`, lower case. Null when ssh isn't installed or names
+ * none; fails when it gives no answer. `ssh -G` prints the configuration it would use and opens no
+ * connection.
+ */
+export const readSshHostName = Effect.fn("RepositoryIdentityResolver.readSshHostName")(function* (
+  destination: string,
+) {
+  const processRunner = yield* ProcessRunner.ProcessRunner;
+  const result = yield* processRunner
+    .run({
+      command: "ssh",
+      args: ["-G", destination],
+      timeout: Duration.seconds(5),
+      maxOutputBytes: 64_000,
+      outputMode: "truncate",
+    })
+    .pipe(
+      Effect.catchTags({
+        ProcessSpawnError: (error) =>
+          PlatformError.isPlatformError(error.cause) && error.cause.reason._tag === "NotFound"
+            ? Effect.succeed(null)
+            : Effect.fail(error),
+      }),
+    );
+  if (result === null) return null;
+  if (result.code !== 0) return yield* Effect.fail(`ssh -G exited with ${result.code}`);
+  return (
+    result.stdout
+      .split("\n")
+      .find((line) => line.startsWith("hostname "))
+      ?.slice("hostname ".length)
+      .trim()
+      .toLowerCase() ?? null
+  );
+});
+
 // Keys an SSH remote by the host its ssh config alias (`Host github.com-personal`) points at.
 // A dotted host may be a forge whose SSH endpoint has another name, so only a public forge
-// replaces it. `ssh -G` prints the configuration it would use and opens no connection.
-export const sshResolvedRemoteUrl = Effect.fn("RepositoryIdentityResolver.sshResolvedRemoteUrl")(
+// replaces it.
+const sshResolvedRemoteUrl = Effect.fn("RepositoryIdentityResolver.sshResolvedRemoteUrl")(
   function* (remoteUrl: string) {
     const match = isSshRemoteUrl(remoteUrl) ? SSH_REMOTE.exec(remoteUrl.trim()) : null;
     if (!match) return remoteUrl;
     const [, scheme = "", user = "", host = "", rest = ""] = match;
     if (sourceControlDefinitions.findByPublicHost(host)) return remoteUrl;
-    const processRunner = yield* ProcessRunner.ProcessRunner;
-    const result = yield* processRunner
-      .run({
-        command: "ssh",
-        args: ["-G", `${user}${host}`],
-        timeout: Duration.seconds(5),
-        maxOutputBytes: 64_000,
-        outputMode: "truncate",
-        timeoutBehavior: "timedOutResult",
-      })
-      .pipe(Effect.option);
-    if (result._tag === "None" || result.value.code !== 0) return remoteUrl;
-    const hostName = result.value.stdout
-      .split("\n")
-      .find((line) => line.startsWith("hostname "))
-      ?.slice("hostname ".length)
-      .trim()
-      .toLowerCase();
+    const hostName = yield* readSshHostName(`${user}${host}`).pipe(
+      Effect.orElseSucceed(() => null),
+    );
     if (
-      hostName === undefined ||
+      hostName === null ||
       !SSH_HOST_NAME.test(hostName) ||
       IPV4.test(hostName) ||
       hostName === host.toLowerCase() ||

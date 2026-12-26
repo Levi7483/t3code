@@ -10,6 +10,7 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as TestClock from "effect/testing/TestClock";
 
 import { gitConfig, makeFolder } from "../../testkit/InitiativeLinearHarness.ts";
 import * as ProcessRunner from "../processRunner.ts";
@@ -27,10 +28,33 @@ const keyOf = (folder: string) =>
 /** The `HostName` of each `Host` in the SSH config the test runs with. */
 const sshHostNames = new Map([
   ["github.com-work", "github.com"],
+  ["github.com-443", "ssh.github.com"],
   ["github.com-mirror", "git.example.com"],
+  ["gitlab.com-443", "altssh.gitlab.com"],
+  ["gitlab.example.com-work", "gitlab.example.com"],
+  ["code.example.com-work", "code.example.com"],
+  ["code.example.com", "ssh.code.internal"],
+  ["build-box", "192.0.2.7"],
+  ["build.example.com", "192.0.2.7"],
+  ["a.example.com", "b.example.com"],
+  ["b.example.com", "a.example.com"],
+  ["dash.example.com", "-oops.example.com"],
+  ["exits-later", "exits.example.com"],
 ]);
+/** Hosts for which `ssh -G` doesn't name a host. */
+const sshWithoutAnswer = {
+  exits: "exits.example.com",
+  hangs: "hangs.example.com",
+  silent: "silent.example.com",
+  notInstalled: "not-installed.example.com",
+  notAllowed: "not-allowed.example.com",
+};
+const publicHosts = new Set(["github.com", "gitlab.com"]);
 
-/** Answers `ssh -G` from `sshHostNames`, never from this computer's SSH config. */
+/**
+ * Answers `ssh -G` from `sshHostNames`, never from this computer's SSH config. Being asked about a
+ * public host, or anything but a host with at most a login name, fails the test.
+ */
 const layerSshConfig = Layer.effect(
   ChildProcessSpawner.ChildProcessSpawner,
   Effect.gen(function* () {
@@ -39,20 +63,44 @@ const layerSshConfig = Layer.effect(
       if (!ChildProcess.isStandardCommand(command) || command.command !== "ssh") {
         return spawner.spawn(command);
       }
-      const host = String(command.args.at(-1)).replace(/^.*@/, "");
-      const exitCode = Effect.succeed(ChildProcessSpawner.ExitCode(0));
+      const asked = String(command.args.at(-1));
+      const host = /^(?:[^-:@][^:@]*@)?([a-z0-9][a-z0-9.-]*)$/i.exec(asked)?.[1]?.toLowerCase();
+      if (host === sshWithoutAnswer.notInstalled || host === sshWithoutAnswer.notAllowed) {
+        return Effect.fail(
+          PlatformError.systemError({
+            _tag: host === sshWithoutAnswer.notInstalled ? "NotFound" : "PermissionDenied",
+            module: "ChildProcess",
+            method: "spawn",
+          }),
+        );
+      }
+      const hangs = host === sshWithoutAnswer.hangs;
+      const exitCode = hangs
+        ? Effect.never
+        : Effect.succeed(ChildProcessSpawner.ExitCode(host === sshWithoutAnswer.exits ? 255 : 0));
+      const stdout = () => {
+        if (host === undefined || publicHosts.has(host)) {
+          return Stream.die(new Error(`ssh must not be asked about ${asked}`));
+        }
+        if (hangs)
+          return Stream.fromEffect(TestClock.adjust("1 minute")).pipe(
+            Stream.drain,
+            Stream.concat(Stream.never),
+          );
+        const hostName =
+          host === sshWithoutAnswer.silent ? "" : `hostname ${sshHostNames.get(host) ?? host}\n`;
+        return Stream.encodeText(Stream.make(`user git\n${hostName}port 22\n`));
+      };
       return Effect.succeed(
         ChildProcessSpawner.makeHandle({
           pid: ChildProcessSpawner.ProcessId(1),
           exitCode,
           exitStatus: Effect.map(exitCode, (code) => ({ _tag: "Exited", code })),
-          isRunning: Effect.succeed(false),
+          isRunning: Effect.succeed(hangs),
           kill: () => Effect.void,
           unref: Effect.succeed(Effect.void),
           stdin: Sink.drain,
-          stdout: Stream.encodeText(
-            Stream.make(`user git\nhostname ${sshHostNames.get(host) ?? host}\nport 22\n`),
-          ),
+          stdout: stdout(),
           stderr: Stream.empty,
           all: Stream.empty,
           getInputFd: () => Sink.drain,
@@ -116,6 +164,8 @@ it.effect("two folders have one key exactly when they have the same origin", () 
         yield* cloneOf("ssh", "ssh://git@github.com/acme/web.git"),
         yield* cloneOf("scp", "git@github.com:acme/web.git"),
         yield* cloneOf("ssh alias", "git@github.com-work:acme/web.git"),
+        yield* cloneOf("ssh alias over 443", "git@github.com-443:acme/web.git"),
+        yield* cloneOf("ssh over 443", "ssh://git@ssh.github.com:443/acme/web.git"),
         yield* cloneOf("credentials", "https://me:origin-secret@GitHub.com/acme/web.git"),
         yield* insideOf(https),
         yield* worktreeOf("https"),
@@ -123,6 +173,49 @@ it.effect("two folders have one key exactly when they have the same origin", () 
       ],
       "behind an alias of another host": [
         yield* cloneOf("other ssh alias", "git@github.com-mirror:acme/web.git"),
+        yield* cloneOf("the other host", "https://git.example.com/acme/web.git"),
+      ],
+      "on another public forge": [
+        yield* cloneOf("gitlab", "https://gitlab.com/acme/web.git"),
+        yield* cloneOf("gitlab over 443", "git@altssh.gitlab.com:acme/web.git"),
+        yield* cloneOf("gitlab alias over 443", "git@gitlab.com-443:acme/web.git"),
+      ],
+      "on a private forge": [
+        yield* cloneOf("private", "https://gitlab.example.com/acme/web.git"),
+        yield* cloneOf("private ssh", "git@gitlab.example.com:acme/web.git"),
+        yield* cloneOf("private alias", "git@gitlab.example.com-work:acme/web.git"),
+        yield* cloneOf("private login", "https://me:origin-secret@gitlab.example.com/acme/web.git"),
+      ],
+      "on a private forge with another name for ssh": [
+        yield* cloneOf("renamed", "https://code.example.com/acme/web.git"),
+        yield* cloneOf("renamed ssh", "ssh://git@code.example.com/acme/web.git"),
+        yield* cloneOf("renamed alias", "git@code.example.com-work:acme/web.git"),
+      ],
+      "on a private forge that ssh reaches by its address": [
+        yield* cloneOf("address", "https://build.example.com/acme/web.git"),
+        yield* cloneOf("address ssh", "git@build.example.com:acme/web.git"),
+        yield* cloneOf("address alias", "git@build-box:acme/web.git"),
+      ],
+      "behind aliases that name each other": [
+        yield* cloneOf("loop", "https://a.example.com/acme/web.git"),
+        yield* cloneOf("loop ssh", "git@a.example.com:acme/web.git"),
+        yield* cloneOf("loop other", "https://b.example.com/acme/web.git"),
+        yield* cloneOf("loop other ssh", "git@b.example.com:acme/web.git"),
+      ],
+      "where ssh names no host": [
+        yield* cloneOf("silent", `https://${sshWithoutAnswer.silent}/acme/web.git`),
+        yield* cloneOf("silent ssh", `git@${sshWithoutAnswer.silent}:acme/web.git`),
+      ],
+      "where ssh is not installed": [
+        yield* cloneOf("not installed", `https://${sshWithoutAnswer.notInstalled}/acme/web.git`),
+        yield* cloneOf("not installed ssh", `git@${sshWithoutAnswer.notInstalled}:acme/web.git`),
+      ],
+      "whose HostName looks like an option": [
+        yield* cloneOf("dash", "https://dash.example.com/acme/web.git"),
+        yield* cloneOf("dash ssh", "git@dash.example.com:acme/web.git"),
+      ],
+      "whose host looks like an option": [
+        yield* cloneOf("dash host", "git@-oops.example.org:acme/web.git"),
       ],
       "another on it": [yield* cloneOf("docs", "https://github.com/acme/docs.git")],
       "a fork": [
@@ -162,6 +255,13 @@ it.effect("two folders have one key exactly when they have the same origin", () 
       [source, null],
       [outside, null],
       [at("missing"), "unknown"],
+      [yield* cloneOf("malformed", "file://[oops/source"), "unknown"],
+      [yield* cloneOf("malformed escape", "file:///oops%zz"), "unknown"],
+      [yield* cloneOf("exits", `https://${sshWithoutAnswer.exits}/acme/web.git`), "unknown"],
+      [yield* cloneOf("exits ssh", `git@${sshWithoutAnswer.exits}:acme/web.git`), "unknown"],
+      [yield* cloneOf("exits later", "git@exits-later:acme/web.git"), "unknown"],
+      [yield* cloneOf("hangs", `git@${sshWithoutAnswer.hangs}:acme/web.git`), "unknown"],
+      [yield* cloneOf("not allowed", `git@${sshWithoutAnswer.notAllowed}:acme/web.git`), "unknown"],
       [yield* repository("broken", gitConfig.broken), "unknown"],
       [yield* repository("broken remotes", gitConfig.brokenRemotes), "unknown"],
     ];

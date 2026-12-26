@@ -12,7 +12,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import * as ProcessRunner from "../processRunner.ts";
-import { sshResolvedRemoteUrl } from "../project/RepositoryIdentityResolver.ts";
+import { readSshHostName } from "../project/RepositoryIdentityResolver.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import { explicitBareRepositoryEnv, unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
 
@@ -40,6 +40,51 @@ const isFileUrl = (url: string) => /^file:\/\//i.test(url);
 /** Git reads `host:path` as an address only when the colon comes before any slash. */
 const isLocal = (url: string) =>
   isFileUrl(url) || /^[a-z]:[\\/]/i.test(url) || !/^[^\\/]*:/.test(url);
+
+/** The parts around the host of `scheme://[login@]host…` and `[user@]host:path`. */
+const NETWORK_URL =
+  /^([a-z][a-z0-9+.-]*:\/\/(?:[^/?#]*@)?|(?:[^/@:]*@)?)(\[[^\]]+\]|[^@:/?#]+)(.*)$/is;
+/** A leading `-` would be read by ssh as an option. */
+const SSH_CAN_LOOK_UP = /^[a-z0-9][a-z0-9._-]*$/;
+const IPV6 = /^[0-9a-f:.]*:[0-9a-f:.]*$/;
+const MAX_SSH_STEPS = 5;
+
+/** GitHub, GitLab and Bitbucket also serve SSH on port 443, under a name of its own. */
+const publicHostOf = (host: string) =>
+  [host, host.replace(/^(?:alt)?ssh\./, "")].find((name) =>
+    sourceControlDefinitions.findByPublicHost(name),
+  );
+
+/**
+ * The host that ssh ends up at from this one. HTTPS addresses take the same steps as SSH ones, so
+ * that both meet, whatever name ssh uses for the server.
+ */
+const finalHostOf = Effect.fnUntraced(function* (written: string) {
+  const seen: Array<string> = [];
+  let host = written.toLowerCase();
+  while (true) {
+    const publicHost = publicHostOf(host);
+    if (publicHost !== undefined) return publicHost;
+    // Usually ssh names the same host again. In a longer loop every member has to give one answer.
+    const loop = seen.indexOf(host);
+    if (loop !== -1) return seen.slice(loop).toSorted()[0]!;
+    if (!SSH_CAN_LOOK_UP.test(host)) return host;
+    if (seen.length > MAX_SSH_STEPS) return yield* Effect.fail("Too many SSH aliases in a row.");
+    seen.push(host);
+    const hostName = yield* readSshHostName(host);
+    if (hostName === null) continue;
+    if (IPV6.test(hostName)) return `[${hostName}]`;
+    if (SSH_CAN_LOOK_UP.test(hostName)) host = hostName;
+  }
+});
+
+const networkKeyOf = Effect.fnUntraced(function* (url: string) {
+  const [, before = "", host = "", after = ""] = NETWORK_URL.exec(url.trim()) ?? [];
+  // `helper::address` starts with the name of a Git helper, not with a host.
+  const final =
+    host === "" || after.startsWith("::") ? url : `${before}${yield* finalHostOf(host)}${after}`;
+  return sourceControlDefinitions.repositoryKeyFromRemote(final);
+});
 
 const make = Effect.gen(function* () {
   const processRunner = yield* ProcessRunner.ProcessRunner;
@@ -91,15 +136,17 @@ const make = Effect.gen(function* () {
     const url = /^origin\t(.+) \(fetch\)/m.exec(remotes.stdout)?.[1];
     if (url === undefined) return null;
     if (!isLocal(url)) {
-      const resolvedUrl = yield* sshResolvedRemoteUrl(url).pipe(
+      return yield* networkKeyOf(url).pipe(
         Effect.provideService(ProcessRunner.ProcessRunner, processRunner),
       );
-      return sourceControlDefinitions.repositoryKeyFromRemote(resolvedUrl);
     }
 
-    let target = isFileUrl(url)
-      ? yield* path.fromFileUrl(new URL(url.replace(/[?#]/g, encodeURIComponent)))
-      : url;
+    let target = url;
+    if (isFileUrl(url)) {
+      const fileUrl = url.replace(/[?#]/g, encodeURIComponent);
+      if (!URL.canParse(fileUrl)) return yield* Effect.fail("The origin is not a valid file URL.");
+      target = yield* path.fromFileUrl(new URL(fileUrl));
+    }
     if (!path.isAbsolute(target)) {
       const folders = yield* git(
         "rev-parse",
