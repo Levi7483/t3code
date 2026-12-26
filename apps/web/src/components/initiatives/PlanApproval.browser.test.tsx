@@ -24,7 +24,7 @@ import {
   signInWith,
   threadWithHistory,
 } from "../../../test/fakeEnvironment";
-import { asking, workedBy } from "../../../test/initiativeFixtures";
+import { asking, pullRequest, running, workedBy } from "../../../test/initiativeFixtures";
 import {
   CHANGED_MESSAGE,
   plannedTask,
@@ -241,6 +241,25 @@ it.each(PLACES)(
   },
 );
 
+it.each(PLACES)("$place approves a task with any id, and shows its refusal", async ({ tab }) => {
+  const message = "Its Linear issue could not be read.";
+  const refused = { reason: "failed", message };
+  await using opened = await openPlan(`any-id-${tab}`, tab, {
+    // An id that every plain object already has a value for.
+    tasks: [plannedTask("constructor", CSV, proposed)],
+    reply: () => Effect.succeed({ results: [{ id: "constructor", refused }] }),
+  });
+  const scope = scopeOf(tab, opened.panel);
+  const row = rowOf(scope, CSV);
+  await expect.element(row).toBeVisible();
+  await expect.element(row).not.toMatchTextContent(/unsaved/i);
+  expect(row.getByRole("alert").elements()).toEqual([]);
+  await vi.waitFor(() => expect(approveOf(scope, CSV).element()).toHaveProperty("disabled", false));
+  await approveOf(scope, CSV).click();
+  await expect.element(row.getByRole("alert")).toMatchTextContent(message);
+  expect(opened.server.calls).toEqual([approval(["constructor", "constructor-1"])]);
+});
+
 it.each(PLACES)("$place does not approve a row that lands under the pointer", async ({ tab }) => {
   await using opened = await openPlan(`landing-${tab}`, tab, {
     tasks: [plannedTask("csv", CSV, proposed)],
@@ -290,6 +309,13 @@ it("the card ignores clicks for a moment when something below it moves it", asyn
     });
   };
   await movedBy(() => addThread(asking(looseWorker(id, "asking", title), null, 0)));
+  // The worker's own approval stays next to the message box.
+  const bounds = (target: Locator) => target.element().getBoundingClientRect();
+  const workerApproval = page
+    .getByRole("main")
+    .getByRole("region", { name: new RegExp(title) })
+    .first();
+  expect(bounds(workerApproval).top).toBeGreaterThanOrEqual(bounds(rowOf(page, CSV)).bottom);
   await movedBy(() => addThread(looseWorker(id, "asking", title)));
   await movedBy(() =>
     useComposerDraftStore
@@ -410,6 +436,46 @@ it("Withdraw and Try again ignore clicks for a moment once their rows moved", as
   expect(server.calls).toEqual([]);
 });
 
+it.each([
+  { name: "gets longer", before: "One", after: "One\nTwo\nThree", sent: [] },
+  { name: "has loaded", before: null, after: "One\nTwo\nThree\nFour\nFive\nSix", sent: [] },
+  { name: "gets a refusal", before: "One", after: null, sent: [approval(["csv", "csv-1"])] },
+])(
+  "Withdraw and Try again ignore clicks for a moment when a description above them $name",
+  async ({ name, before, after, sent }) => {
+    const refused = { reason: "failed", message: "Its Linear issue could not be read." };
+    await using opened = await openPlan(`above ${name}`.replaceAll(" ", "-"), "Tasks", {
+      tasks: [
+        plannedTask("csv", CSV, proposed),
+        plannedTask("notes", NOTES, { ...queued, problem: SIGNED_OUT }),
+        plannedTask("speed", SPEED, queued),
+      ],
+      descriptions: { csv: before },
+      reply: () => Effect.succeed({ results: [{ id: "csv", refused }] }),
+    });
+    const { panel, server } = opened;
+    const below = panel.getByRole("button", { name: /^(Withdraw|Try again)/ });
+    const withdraw = withdrawOf(panel, SPEED);
+    await toggleDescription(rowOf(panel, CSV));
+    if (before === null) await expect.element(approveOf(panel, CSV)).toBeDisabled();
+    else {
+      await expect.element(panel.getByText(before)).toBeVisible();
+      await vi.waitFor(() => expect(takesClicks(approveOf(panel, CSV))).toBe(true));
+    }
+    await vi.waitFor(() => expect(takesClicks(withdraw)).toBe(true));
+    const { top } = withdraw.element().getBoundingClientRect();
+    if (after === null) clickNow(approveOf(panel, CSV));
+    else server.setDetails("csv", { description: after, fingerprint: "csv-1" });
+    await vi.waitFor(() => {
+      expect(withdraw.element().getBoundingClientRect().top).toBeGreaterThan(top);
+      expect(takesClicks(withdraw)).toBe(false);
+      clickNow(below);
+    });
+    await panel.hover();
+    expect(server.calls).toEqual(sent);
+  },
+);
+
 it("no place approves a task while its text has unsaved changes here", async () => {
   await using opened = await openPlan("unsaved", "Tasks", {
     tasks: [
@@ -470,6 +536,8 @@ it("no place approves a task while its text has unsaved changes here", async () 
 
 it("an overlap is named on the other task too, wherever that one is", async () => {
   const working = "Rename the config file";
+  const merged = "Shorten the help text";
+  const keptActive = "Move the docs";
   await using opened = await openPlan("overlapping", "Tasks", {
     tasks: [
       plannedTask("csv", CSV, { ...proposed, expectedFiles: ["src"] }),
@@ -485,14 +553,37 @@ it("an overlap is named on the other task too, wherever that one is", async () =
         { fingerprint: null, expectedFiles: ["src/config"] },
         workedBy(threadWithHistory("overlapping-config", 1).id),
       ),
+      // Their pull requests are merged, but the threads go on.
+      ...[
+        { id: "help", title: merged, file: "src/help" },
+        { id: "docs", title: keptActive, file: "src/docs" },
+      ].map(({ id, title, file }, index) =>
+        plannedTask(
+          id,
+          title,
+          { fingerprint: null, expectedFiles: [file] },
+          workedBy(threadWithHistory(`overlapping-${id}`, 1).id, {
+            pullRequests: [pullRequest(index + 1, "merged")],
+          }),
+        ),
+      ),
     ],
-    threads: (root) => [looseWorker(root, "config", "Config worker")],
+    threads: (root) => [
+      looseWorker(root, "config", "Config worker"),
+      running(looseWorker(root, "help", "Help worker")),
+      {
+        ...looseWorker(root, "docs", "Docs worker"),
+        shell: { settledOverride: "active", settledAt: null },
+      },
+    ],
   });
   const { panel } = opened;
   await expect.element(rowOf(panel, CSV)).toMatchTextContent(SPEED);
+  await expect.element(rowOf(panel, merged)).toMatchTextContent("Working");
+  await expect.element(rowOf(panel, keptActive)).toMatchTextContent("In review");
   await vi.waitFor(() =>
     expect(
-      [SPEED, NOTES, working].filter(
+      [SPEED, NOTES, working, merged, keptActive].filter(
         (title) => rowOf(panel, title).element().textContent?.includes(CSV) !== true,
       ),
     ).toEqual([]),
@@ -655,6 +746,42 @@ it("chosen proposals are sent back together, and the note stays when that fails"
   expect(server.calls).toEqual([sent, sent]);
 });
 
+it("the card forgets what was chosen to send back once nothing waits, not while it reads again", async () => {
+  const stopped = Deferred.makeUnsafe<never, InitiativeTaskError>();
+  const readAgain = Deferred.makeUnsafe<void>();
+  let reads = 0;
+  await using opened = await openPlan("forgetting", "Threads", {
+    tasks: [plannedTask("csv", CSV, proposed)],
+    readTasks: (live) => {
+      reads += 1;
+      return reads === 1
+        ? Stream.merge(live, Stream.fromEffect(Deferred.await(stopped)))
+        : Stream.unwrap(Deferred.await(readAgain).pipe(Effect.as(live)));
+    },
+  });
+  const { server } = opened;
+  const note = page.getByRole("textbox", { name: /note/i });
+  await page.getByRole("button", { name: "Send back", exact: true }).click();
+  await userEvent.fill(note, "Split it");
+  Deferred.doneUnsafe(stopped, refusedChange(LIST_FAILED));
+  await retry(page).click();
+  await vi.waitFor(() => expect(reads).toBe(2));
+  await expect.element(note).toHaveValue("Split it");
+  Deferred.doneUnsafe(readAgain, Effect.void);
+  await expect.element(retry(page)).not.toBeInTheDocument();
+  await expect.element(note).toHaveValue("Split it");
+
+  server.setTasks(() => []);
+  await expect.element(rowOf(page, CSV)).not.toBeInTheDocument();
+  server.setTasks(() => [plannedTask("notes", NOTES, proposed)]);
+  await expect.element(rowOf(page, NOTES)).toBeVisible();
+  await vi.waitFor(() => {
+    expect(note.elements()).toHaveLength(0);
+    expect(approveOf(page, NOTES).elements()).toHaveLength(1);
+  });
+  expect(server.calls).toEqual([]);
+});
+
 it("the worker limit saves the last number, and shows the server's again when that fails", async () => {
   const replies = Array.from({ length: 3 }, () => Deferred.makeUnsafe<void>());
   await using opened = await openPlan("limiting", "Tasks", {
@@ -735,6 +862,37 @@ it.each([
 
 const LIST_FAILED = "Could not read the tasks.";
 const retry = (scope: Scope) => scope.getByRole("button", { name: /^(Retry|Try again)$/ });
+
+it("a list that is read again wins over the limit saved while updates had stopped", async () => {
+  const stopped = Deferred.makeUnsafe<never, InitiativeTaskError>();
+  let reads = 0;
+  await using opened = await openPlan("limit-read-again", "Tasks", {
+    tasks: [],
+    queue: { limit: 3, running: 1 },
+    // Another device sets 3 again before the list is read again, so the list never says 0.
+    reply: () => Effect.succeed({}),
+    readTasks: (live) => {
+      reads += 1;
+      return reads === 1 ? Stream.merge(live, Stream.fromEffect(Deferred.await(stopped))) : live;
+    },
+  });
+  const { panel, server, show } = opened;
+  const limit = panel.getByRole("textbox", { name: "Workers at once" });
+  await expect.element(limit).toHaveValue("3");
+  Deferred.doneUnsafe(stopped, refusedChange(LIST_FAILED));
+  await expect.element(retry(panel)).toBeVisible();
+  await userEvent.fill(limit, "0");
+  await userEvent.tab();
+  await vi.waitFor(() => expect(server.calls).toHaveLength(1));
+  await expect.element(limit).toHaveValue("0");
+  server.setQueue({ running: 2 });
+  await retry(panel).click();
+  await expect.element(panel.getByText("2 running")).toBeVisible();
+  await expect.element(limit).toHaveValue("3");
+  await show("Threads");
+  await show("Tasks");
+  await expect.element(limit).toHaveValue("3");
+});
 
 it("the card says that the tasks could not be read, or are no longer updated", async () => {
   const stopped = Deferred.makeUnsafe<never, InitiativeTaskError>();
@@ -937,7 +1095,7 @@ it("a server that does not announce plan approval shows none of it, whatever it 
     queue: { stopped: { reason: "Two workers failed.", at: "2026-03-17T19:12:28.000Z" } },
     threads: (root) => [looseWorker(root, "loose", "Loose worker")],
   });
-  const { panel, show } = opened;
+  const { panel, server, show } = opened;
   const open = panel.getByRole("list", { name: "Open tasks" });
   for (const title of [CSV, SPEED, NOTES]) {
     await expect.element(rowOf(open, title)).toMatchTextContent(new RegExp(`^${title}\\s*To do$`));
@@ -954,6 +1112,12 @@ it("a server that does not announce plan approval shows none of it, whatever it 
   await rowOf(open, CSV).getByRole("button", { name: CSV, exact: true }).click();
   await expect.element(panel.getByRole("button", { name: "Mark done" })).toBeVisible();
   nothingShows();
+  // Its unsaved text blocks nothing here, so nothing of the task is read once its page is closed.
+  await vi.waitFor(() => expect(server.openDetails).toEqual(["csv"]));
+  await userEvent.fill(panel.getByRole("textbox", { name: "Description", exact: true }), "Mine");
+  await panel.getByRole("button", { name: "Back to tasks" }).click();
+  await expect.element(rowOf(open, CSV)).toBeVisible();
+  await vi.waitFor(() => expect(server.openDetails).toEqual([]));
   await show("Threads");
   await expect.element(panel.getByText("Loose worker")).toBeVisible();
   nothingShows();

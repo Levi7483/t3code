@@ -16,7 +16,7 @@ import { Button } from "../ui/button";
 import { UpdatesStopped } from "./PanelMessage";
 import { PlanApproval } from "./PlanApproval";
 import { usePanelFocus } from "./usePanelFocus";
-import { useCanDecidePlan } from "./usePlanActions";
+import { useCanDecidePlan, useForgetDecided } from "./usePlanActions";
 
 /** The proposals that showed when the user hid the card, by thread. Any other one opens it again. */
 const useHiddenProposals = create<Readonly<Record<string, ReadonlyArray<string> | undefined>>>(
@@ -61,6 +61,7 @@ function LiveCard({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
     serverEnvironment.initiativeTasksLive({ environmentId, input: { initiativeId: threadId } }),
   );
   const list = useAtomValue(initiativeTasksAtom(key));
+  useForgetDecided(threadRef, list);
   const tasks = list ?? [];
   const hidden = useHiddenProposals((byThread) => byThread[key]);
   const canChange = useCanDecidePlan(threadRef);

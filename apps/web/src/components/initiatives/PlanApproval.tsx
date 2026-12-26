@@ -1,13 +1,13 @@
-import { initiativePlanGroups, overlappingTasks } from "@t3tools/client-runtime/initiative-plan";
+import { initiativePlanGroups } from "@t3tools/client-runtime/initiative-plan";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { INITIATIVE_SEND_BACK_NOTE_MAX_CHARS } from "@t3tools/contracts/initiativePlan";
 import type { InitiativeTask, InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import { T, useGT, useLocale } from "gt-react";
-import { type ReactNode, type RefCallback, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, type RefCallback, useId, useRef, useState } from "react";
 
 import { cn } from "~/lib/utils";
-import { useShownTaskDetails } from "~/state/initiativeTasks";
+import { useInitiativeOverlaps, useShownTaskDetails } from "~/state/initiativeTasks";
 import { LandedClickGuard, useLandedClicks } from "../chat/LandedClickGuard";
 import { Button } from "../ui/button";
 import { Textarea } from "../ui/textarea";
@@ -50,21 +50,22 @@ export function PlanApproval({
   const gt = useGT();
   const headingId = useId();
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const key = threadKey(threadRef);
   const plan = usePlanActions(threadRef);
   const [opened, setOpened] = useState<ReadonlyArray<InitiativeTaskId>>([]);
   const [startedChoosing, setStartedChoosing] = useState(false);
   const { awaiting } = initiativePlanGroups(tasks);
   const ids = awaiting.map(({ id }) => id);
   const details = useShownTaskDetails(
-    threadKey(threadRef),
+    key,
     ids.filter((id) => opened.includes(id)),
   );
   const titles = new Map(tasks.map(({ id, title }) => [id, title]));
-  const overlaps = overlappingTasks(tasks);
+  const overlaps = useInitiativeOverlaps(key);
   const { pending, refused } = plan;
   const form = canChange ? plan.form : null;
   const rows = awaiting.map((task) => {
-    const shown = { fingerprint: details[task.id]?.fingerprint ?? null };
+    const shown = { fingerprint: details.get(task.id)?.fingerprint ?? null };
     return {
       task,
       overlaps: overlaps.get(task.id) ?? [],
@@ -82,20 +83,12 @@ export function PlanApproval({
       task.plan?.fingerprint,
       factsLayout(task, titles, others),
       approvable.unsaved,
-      refused[task.id],
-      details[task.id]?.state,
-      details[task.id]?.fingerprint,
+      refused.get(task.id),
+      details.get(task.id)?.state,
+      details.get(task.id)?.fingerprint,
     ]),
   ]);
   const clicks = useLandedClicks([layout]);
-
-  const isOutdated =
-    Object.keys(refused).some((id) => !ids.includes(id as InitiativeTaskId)) ||
-    (plan.form?.sending === false && ids.length === 0);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the server's list decides which tasks still wait, and a refusal must not come back with one that left
-  useEffect(() => {
-    if (isOutdated) plan.forget(ids);
-  });
 
   if (awaiting.length === 0) return null;
 
@@ -208,7 +201,7 @@ export function PlanApproval({
                   }
                 }
                 approve={canDecide ? { ...approvable, onApprove: approve } : null}
-                refused={refused[id]}
+                refused={refused.get(id)}
                 menu={renderMenu?.(task, ids)}
               />
             );

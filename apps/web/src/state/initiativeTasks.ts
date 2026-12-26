@@ -4,6 +4,7 @@ import {
   groupInitiativeWorkers,
   initiativeWorkers,
 } from "@t3tools/client-runtime/initiative-overview";
+import { overlappingTasks } from "@t3tools/client-runtime/initiative-plan";
 import {
   initiativeTaskRows,
   type InitiativeTaskRow,
@@ -50,15 +51,22 @@ const initiativePlanSupportedAtom = Atom.family((environmentId: EnvironmentId) =
 export const useInitiativePlanSupported = (environmentId: EnvironmentId): boolean =>
   useAtomValue(initiativePlanSupportedAtom(environmentId));
 
+/** The server's list as it was last read, with what went wrong. */
+export const initiativeTaskQueryAtom = (key: string) => {
+  const { environmentId, threadId } = parseThreadKey(key);
+  return serverEnvironment.initiativeTasksLive({
+    environmentId,
+    input: { initiativeId: threadId },
+  });
+};
+
 /**
  * An initiative's tasks and queue, null until they load. A server can send the plan without
  * announcing it, and then nothing of it may show or change where a task stands.
  */
 const initiativeTaskListAtom = Atom.family((key: string) => {
-  const { environmentId, threadId } = parseThreadKey(key);
-  const listAtom = environmentQueryDataAtom(
-    serverEnvironment.initiativeTasksLive({ environmentId, input: { initiativeId: threadId } }),
-  );
+  const { environmentId } = parseThreadKey(key);
+  const listAtom = environmentQueryDataAtom(initiativeTaskQueryAtom(key));
   return Atom.make((get): InitiativeTaskListResult | null => {
     const list = get(listAtom);
     if (list === null || get(initiativePlanSupportedAtom(environmentId))) return list;
@@ -87,7 +95,8 @@ export const plannedWorkerIdsAtom = Atom.family((key: string) => {
 });
 
 interface ShownTaskDetails {
-  readonly state: "loading" | "failed" | "loaded";
+  /** `stopped` still has the description that was read last. */
+  readonly state: "loading" | "failed" | "loaded" | "stopped";
   /** Of the task with the description on screen. */
   readonly fingerprint: string | null;
   readonly description: string | null;
@@ -97,10 +106,10 @@ interface ShownTaskDetails {
 
 const shownTaskDetailsAtom = Atom.family((key: string) => {
   const [thread = "", ...ids] = JSON.parse(key) as ReadonlyArray<string>;
-  return Atom.make((get): Readonly<Record<string, ShownTaskDetails>> => {
-    if (ids.length === 0) return {};
+  return Atom.make((get): ReadonlyMap<string, ShownTaskDetails> => {
+    if (ids.length === 0) return new Map();
     const { environmentId, threadId: initiativeId } = parseThreadKey(thread);
-    return Object.fromEntries(
+    return new Map(
       ids.map((id) => {
         const result = get(
           serverEnvironment.initiativeTaskDetailsLive({
@@ -109,8 +118,9 @@ const shownTaskDetailsAtom = Atom.family((key: string) => {
           }),
         );
         const details = AsyncResult.getOrElse(result, () => null);
+        const failed = result._tag === "Failure";
         const state =
-          details !== null ? "loaded" : result._tag === "Failure" ? "failed" : "loading";
+          details === null ? (failed ? "failed" : "loading") : failed ? "stopped" : "loaded";
         return [
           id,
           {
@@ -122,7 +132,7 @@ const shownTaskDetailsAtom = Atom.family((key: string) => {
         ];
       }),
     );
-  }).pipe(Atom.withEquality<Readonly<Record<string, ShownTaskDetails>>>(Equal.equals));
+  }).pipe(Atom.withEquality<ReadonlyMap<string, ShownTaskDetails>>(Equal.equals));
 });
 
 /** Which version of each of these tasks its description on screen belongs to. */
@@ -164,3 +174,16 @@ export const initiativeTaskRowsAtom = Atom.family((key: string) => {
     // By value, so a worker's update that changes no row renders nothing.
   }).pipe(Atom.withEquality<ReadonlyArray<InitiativeTaskRow> | null>(Equal.equals));
 });
+
+const initiativeOverlapsAtom = Atom.family((key: string) =>
+  Atom.make((get) => {
+    const rows = get(initiativeTaskRowsAtom(key)) ?? [];
+    return overlappingTasks(
+      rows.map(({ task }) => task),
+      new Map(rows.map(({ task, stage }) => [task.id, stage])),
+    );
+  }).pipe(Atom.withEquality<ReturnType<typeof overlappingTasks>>(Equal.equals)),
+);
+
+/** Which unfinished tasks may change the same files, by task. The same wherever tasks show. */
+export const useInitiativeOverlaps = (key: string) => useAtomValue(initiativeOverlapsAtom(key));

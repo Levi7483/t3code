@@ -2,14 +2,13 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   canApproveUnproposed,
   initiativePlanGroups,
-  overlappingTasks,
 } from "@t3tools/client-runtime/initiative-plan";
 import type { InitiativeTaskRow } from "@t3tools/client-runtime/initiative-task-list";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { T } from "gt-react";
 
-import { initiativeTasksAtom } from "~/state/initiativeTasks";
+import { initiativeTasksAtom, useInitiativeOverlaps } from "~/state/initiativeTasks";
 import { Button } from "../ui/button";
 import { ApproveButton } from "./ApproveButton";
 import { factsLayout, PlanFacts, PlanOverlap, PlanWait } from "./PlanTaskInfo";
@@ -26,11 +25,12 @@ function placeOf(row: InitiativeTaskRow) {
 /** Where the open task stands in the plan, and what its page shows of that. */
 export function usePlanPage(threadRef: ScopedThreadRef, row: InitiativeTaskRow) {
   const { refused } = usePlanActions(threadRef);
-  const tasks = useAtomValue(initiativeTasksAtom(threadKey(threadRef))) ?? [];
+  const key = threadKey(threadRef);
+  const tasks = useAtomValue(initiativeTasksAtom(key)) ?? [];
+  const overlaps = useInitiativeOverlaps(key).get(row.task.id) ?? [];
   const place = placeOf(row);
   const titles = new Map(tasks.map(({ id, title }) => [id, title]));
-  const overlaps = row.finished ? [] : (overlappingTasks(tasks).get(row.task.id) ?? []);
-  const refusal = refused[row.task.id];
+  const refusal = refused.get(row.task.id);
   return {
     place,
     /** Whether it has a button that needs its text to be saved first. */

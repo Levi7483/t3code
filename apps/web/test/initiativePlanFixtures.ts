@@ -229,9 +229,16 @@ export function servePlan(id: string, options: ServePlanOptions) {
       () => options.readTasks?.(list.subscribe()) ?? list.subscribe(),
     ),
   );
+  const openDetails: Array<string> = [];
   stack.use(
     answerRpc(WS_METHODS.initiativeTasksSubscribeDetails, (input: { readonly id: string }) =>
-      details.subscribe().pipe(
+      Stream.suspend(() => {
+        openDetails.push(input.id);
+        return details.subscribe();
+      }).pipe(
+        Stream.ensuring(
+          Effect.sync(() => void openDetails.splice(openDetails.indexOf(input.id), 1)),
+        ),
         Stream.map((all) => all[input.id]),
         Stream.filter((entry) => entry !== undefined),
         Stream.map((entry) => ({ id: input.id, ...entry })),
@@ -241,6 +248,8 @@ export function servePlan(id: string, options: ServePlanOptions) {
   return {
     initiative,
     calls,
+    /** The tasks whose descriptions are being read now. */
+    openDetails,
     change,
     setTasks,
     setDetails,

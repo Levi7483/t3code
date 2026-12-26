@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { initiativePlanGroups, overlappingTasks } from "@t3tools/client-runtime/initiative-plan";
+import { initiativePlanGroups } from "@t3tools/client-runtime/initiative-plan";
 import {
   initiativeTaskDrop,
   type InitiativeTaskRow,
@@ -14,7 +14,11 @@ import { PlusIcon } from "lucide-react";
 import { useRef, useState } from "react";
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";
-import { initiativeQueueAtom, initiativeTaskRowsAtom } from "~/state/initiativeTasks";
+import {
+  initiativeQueueAtom,
+  initiativeTaskRowsAtom,
+  useInitiativeOverlaps,
+} from "~/state/initiativeTasks";
 import { type EnvironmentQueryView, useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
 import { threadFamilies } from "~/state/threads";
@@ -37,8 +41,9 @@ import { PlanQueue } from "./PlanQueue";
 import { factsLayout } from "./PlanTaskInfo";
 import { QueueStopped } from "./QueueStopped";
 import { type InitiativeTaskDecision, useInitiativeTaskChanges } from "./useInitiativeTaskChanges";
+import { useHeight } from "./useHeight";
 import { useMovesBy } from "./useMovesBy";
-import { usePlanActions } from "./usePlanActions";
+import { useForgetDecided, usePlanActions } from "./usePlanActions";
 import { WorkerLimit } from "./WorkerLimit";
 
 interface TasksTabProps {
@@ -108,6 +113,7 @@ function LoadedTasks({
   const tasks = ordered.map(({ task }) => task);
   const queue = useAtomValue(initiativeQueueAtom(threadKey(threadRef)));
   const plan = usePlanActions(threadRef);
+  useForgetDecided(threadRef, tasks);
   const { awaiting, problems, queued } = initiativePlanGroups(tasks);
   const planned = [...awaiting, ...problems, ...queued];
   const plannedIds = new Set(planned.map(({ id }) => id));
@@ -150,17 +156,18 @@ function LoadedTasks({
       ? []
       : planned.flatMap(({ id }) => byId.get(id) ?? []);
   const titles = new Map(tasks.map(({ id, title }) => [id, title]));
-  const overlaps = overlappingTasks(tasks);
-  // What decides how high a row is, as it moves the rows below. An open task's page has its own.
+  const overlaps = useInitiativeOverlaps(threadKey(threadRef));
+  // What decides how high a listed row is, as it moves the rows below. An open task's page has its
+  // own.
   const lines =
     pageRow !== undefined
       ? []
-      : [...plannedShown, ...shown].map(({ task }) => [
-          // Shown in full, and an approved task with a new one waits for approval again.
-          awaiting.includes(task) && task.title,
+      : shown.map(({ task }) => [
           factsLayout(task, titles, overlaps.get(task.id) ?? []),
           plan.approvable(task).unsaved,
         ]);
+  const [planElement, setPlanElement] = useState<HTMLDivElement | null>(null);
+  const planHeight = useHeight(planElement);
   const viewRef = useRef<HTMLDivElement>(null);
   const noticeMoves = useMovesBy(useInitiativeNotice(threadRef), viewRef);
   const clicks = useLandedClicks([
@@ -169,6 +176,7 @@ function LoadedTasks({
     `page:${page.kind}:${pageRow?.task.id ?? ""}`,
     `plan:${canChange}:${queue?.stopped?.reason ?? ""}:${plannedShown.map(layoutOf).join()}`,
     `lines:${JSON.stringify(lines)}`,
+    ...(planHeight === null ? [] : [`plan height:${planHeight}`]),
     `rows:${archived}:${finished.length > 0}:${open.length > shownOpen.length}:${shown.map(layoutOf).join()}`,
   ]);
 
@@ -273,14 +281,18 @@ function LoadedTasks({
           />
         ) : (
           <>
-            {queue === null ? null : (
-              <>
-                <WorkerLimit threadRef={threadRef} queue={queue} canChange={canChange} />
-                <QueueStopped queue={queue} />
-              </>
+            {queue === null && planned.length === 0 ? null : (
+              <div ref={setPlanElement} className="flex flex-col gap-3">
+                {queue === null ? null : (
+                  <>
+                    <WorkerLimit threadRef={threadRef} queue={queue} canChange={canChange} />
+                    <QueueStopped queue={queue} />
+                  </>
+                )}
+                <PlanApproval {...planSection} />
+                <PlanQueue {...planSection} />
+              </div>
             )}
-            <PlanApproval {...planSection} />
-            <PlanQueue {...planSection} />
             {canChange ? (
               <div className="flex justify-end">
                 <Button

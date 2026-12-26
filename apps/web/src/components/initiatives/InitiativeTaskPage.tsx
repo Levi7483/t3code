@@ -236,7 +236,7 @@ export function InitiativeTaskPage({
   const { task, finished } = row;
   const { id, issue } = task;
   const { edits, changeEdit } = useInitiativeTaskDrafts(threadRef);
-  const edit = edits[id];
+  const edit = edits.get(id);
   const saving = edit?.saving === true;
   const details = useEnvironmentQuery(
     serverEnvironment.initiativeTaskDetailsLive({ environmentId, input: { initiativeId, id } }),

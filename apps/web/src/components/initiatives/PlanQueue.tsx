@@ -1,8 +1,10 @@
-import { initiativePlanGroups, overlappingTasks } from "@t3tools/client-runtime/initiative-plan";
+import { initiativePlanGroups } from "@t3tools/client-runtime/initiative-plan";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { InitiativeTask } from "@t3tools/contracts/initiativeTask";
 import { T, useGT } from "gt-react";
 import { type ReactNode, useId } from "react";
 
+import { useInitiativeOverlaps } from "~/state/initiativeTasks";
 import { Button } from "../ui/button";
 import { ApproveButton } from "./ApproveButton";
 import { TaskStage } from "./InitiativeTaskInfo";
@@ -35,7 +37,7 @@ export function PlanQueue({
   const { pending, approvable, approve, withdraw } = usePlanActions(threadRef);
   const { problems, queued } = initiativePlanGroups(tasks);
   const titles = new Map(tasks.map(({ id, title }) => [id, title]));
-  const overlaps = overlappingTasks(tasks);
+  const overlaps = useInitiativeOverlaps(threadKey(threadRef));
   const problemIds = problems.map(({ id }) => id);
   const queuedIds = queued.map(({ id }) => id);
   const taskTitle = (task: InitiativeTask) => (

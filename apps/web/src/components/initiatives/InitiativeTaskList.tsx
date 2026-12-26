@@ -119,7 +119,7 @@ export function InitiativeTaskList({
     canChange,
     openIds,
     titles,
-    overlaps: (entry.finished ? undefined : overlaps.get(entry.task.id)) ?? [],
+    overlaps: overlaps.get(entry.task.id) ?? [],
     approval: canChange && canApproveUnproposed(entry) ? approvable(entry.task) : null,
     ...actions,
   });
