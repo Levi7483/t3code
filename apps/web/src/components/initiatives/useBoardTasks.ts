@@ -7,6 +7,7 @@ import { type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
 import { useStableCallback } from "~/hooks/useStableCallback";
+import { useCreatedTask } from "./initiativeTaskDrafts";
 
 declare module "@tanstack/react-router" {
   interface HistoryState {
@@ -109,6 +110,15 @@ export function useBoardTasks(
     router.history.back();
   };
 
+  // Closes the form, unless the user has gone somewhere else since saving.
+  useCreatedTask({ environmentId, threadId }, (id) => {
+    const now = here();
+    if (!now.isBoard || openIn(now.search)?.kind !== "new") return;
+    setReturnedTo(id);
+    setPicked("todo");
+    close();
+  });
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- moves DOM focus once the board is drawn without the task, or with the card of a new one
   useLayoutEffect(() => {
     if (closing.current !== openKey(open)) closing.current = null;
@@ -151,14 +161,6 @@ export function useBoardTasks(
     /** Opens it beside the board. `column` is what a narrow board shows now. */
     show: useStableCallback(show),
     close: useStableCallback(close),
-    /** Closes the form, unless the user has gone somewhere else since saving. */
-    created: useStableCallback((id: InitiativeTaskId) => {
-      const now = here();
-      if (!now.isBoard || openIn(now.search)?.kind !== "new") return;
-      setReturnedTo(id);
-      setPicked("todo");
-      close();
-    }),
     noteLostFocus: useStableCallback(() => {
       if (focusNext.current === null) focusNext.current = "card";
     }),

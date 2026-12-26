@@ -16,7 +16,7 @@ import { usePanelFocus } from "./usePanelFocus";
 /** The open task, or the form for a new one, with the pages of the Tasks tab. */
 export function BoardTask({
   threadRef,
-  tasks: { open, close, created, noteLostFocus },
+  tasks: { open, close, noteLostFocus },
   row,
   canChange,
   changing,
@@ -44,12 +44,7 @@ export function BoardTask({
     <TaskRegion key={openKey(open)} onLostFocus={noteLostFocus}>
       <LandedClickGuard guarded={clicks.moved} className="flex flex-1 flex-col">
         {open.kind === "new" ? (
-          <NewTaskPage
-            threadRef={threadRef}
-            canChange={canChange}
-            onBack={close}
-            onCreated={created}
-          />
+          <NewTaskPage threadRef={threadRef} canChange={canChange} onBack={close} />
         ) : row === undefined ? (
           <PanelMessage>
             <p>

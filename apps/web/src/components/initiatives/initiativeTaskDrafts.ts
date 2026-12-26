@@ -2,7 +2,7 @@ import { createCorrection, type TaskFieldEdit } from "@t3tools/client-runtime/in
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { create } from "zustand";
 
 interface NewTaskDraft {
@@ -31,6 +31,8 @@ interface InitiativeTaskDrafts {
     | { readonly kind: "new" }
     | { readonly kind: "task"; readonly id: InitiativeTaskId };
   readonly newTask: NewTaskDraft;
+  /** The task that the last finished save of a new one added. */
+  readonly created: InitiativeTaskId | null;
   readonly edits: Readonly<Record<InitiativeTaskId, TaskEdit | undefined>>;
 }
 
@@ -51,6 +53,7 @@ export const newTaskText = ({ title, description }: NewTaskDraft) => ({
 const NOTHING_OPEN: InitiativeTaskDrafts = {
   page: { kind: "list", from: null },
   newTask: NO_NEW_TASK,
+  created: null,
   edits: {},
 };
 
@@ -84,7 +87,7 @@ export function useInitiativeTaskDrafts(ref: ScopedThreadRef) {
 export function useSavedNewTask(
   ref: ScopedThreadRef,
   isListed: (id: InitiativeTaskId) => boolean,
-  onSaved: (id: InitiativeTaskId) => void,
+  onSaved?: (id: InitiativeTaskId) => void,
 ): InitiativeTaskId | null {
   const key = threadKey(ref);
   // Only the answer, so that typing redraws nothing here.
@@ -100,8 +103,21 @@ export function useSavedNewTask(
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the server's list decides when the draft is done, or its next text would replace the saved task's
   useEffect(() => {
     if (savedId === null) return;
-    changeDrafts(key, () => ({ newTask: NO_NEW_TASK }));
-    onSaved(savedId);
+    changeDrafts(key, () => ({ newTask: NO_NEW_TASK, created: savedId }));
+    onSaved?.(savedId);
   });
   return savedId;
+}
+
+/** Calls back when a save of a new task ends while this is mounted, wherever it was started. */
+export function useCreatedTask(ref: ScopedThreadRef, onCreated: (id: InitiativeTaskId) => void) {
+  const key = threadKey(ref);
+  const created = useDrafts(({ byThread }) => byThread[key]?.created ?? null);
+  const seen = useRef(created);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a save can end after the page that started it is gone, so only the store can tell
+  useLayoutEffect(() => {
+    if (created === seen.current) return;
+    seen.current = created;
+    if (created !== null) onCreated(created);
+  });
 }

@@ -165,7 +165,7 @@ export function NewTaskPage({
   readonly canChange: boolean;
   readonly onBack: () => void;
   /** Also called when the save ends after this page has closed. */
-  readonly onCreated: (id: InitiativeTaskId) => void;
+  readonly onCreated?: (id: InitiativeTaskId) => void;
 }) {
   const gt = useGT();
   const { environmentId, threadId: initiativeId } = threadRef;
@@ -188,8 +188,8 @@ export function NewTaskPage({
       void showInitiativeTaskFailure("save", "create-task", initiativeId, result);
       return;
     }
-    change(() => ({ newTask: NO_NEW_TASK }));
-    onCreated(id);
+    change(() => ({ newTask: NO_NEW_TASK, created: id }));
+    onCreated?.(id);
   };
 
   return (

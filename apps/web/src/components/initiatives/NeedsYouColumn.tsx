@@ -45,8 +45,6 @@ const REASON_LABELS: Record<NeedsYouReason, string | Msg> = {
 
 const NO_ENTRIES: ReadonlyArray<NeedsYouEntry> = [];
 
-const NO_KEYS: ReadonlyArray<string> = [];
-
 const keyOf = ({ key }: NeedsYouEntry) => key;
 
 /**
@@ -56,7 +54,7 @@ const keyOf = ({ key }: NeedsYouEntry) => key;
 function useNeedsYouOrder(
   entries: ReadonlyArray<NeedsYouEntry>,
   familyRead: ThreadFamilyRead,
-  unread: ReadonlyArray<string>,
+  unread: ReadonlyArray<NeedsYouEntry>,
 ): ReadonlyArray<NeedsYouEntry> {
   const [fixedAt, setFixedAt] = useState<ThreadFamilyRead>("pending");
   if (fixedAt !== "settled" && familyRead !== "pending" && familyRead !== fixedAt) {
@@ -64,7 +62,7 @@ function useNeedsYouOrder(
   }
   // A retry can bring workers that the failed read did not.
   const isFixed = fixedAt === "settled" || (fixedAt === "failed" && familyRead !== "settled");
-  return useArrivalOrder(entries, keyOf, isFixed, unread);
+  return useArrivalOrder(entries, keyOf, isFixed, unread.map(keyOf));
 }
 
 /** All that waits for the user, answered right here with the rules of the Overview panel. */
@@ -106,7 +104,7 @@ export function NeedsYouColumn({
   const ordered = useNeedsYouOrder(
     needsYou?.entries ?? NO_ENTRIES,
     familyRead,
-    needsYou?.unread ?? NO_KEYS,
+    needsYou?.unread ?? NO_ENTRIES,
   );
   const coordinator = gt({ context: "an initiative's main chat" })`Coordinator`;
   const titleOf = ({ key, title }: NeedsYouEntry) => (key === "coordinator" ? coordinator : title);

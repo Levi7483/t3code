@@ -3,7 +3,7 @@ import {
   initiativeNeedsYou,
   keepBoardRows,
   keepNeedsYouEntries,
-  unreadNeedsYouKeys,
+  unreadNeedsYou,
 } from "@t3tools/client-runtime/initiative-board";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
@@ -72,7 +72,7 @@ export const coordinatorAskingAtom = Atom.family((key: string) => {
 
 type NeedsYou = ReturnType<typeof initiativeNeedsYou> & {
   /** The entries that are gone until their worker is read again. */
-  readonly unread: ReadonlyArray<string>;
+  readonly unread: ReturnType<typeof unreadNeedsYou>;
 };
 
 /** All that waits for the user, null until the tasks load. The coordinator's entry has no title. */
@@ -96,8 +96,8 @@ export const initiativeNeedsYouAtom = Atom.family((key: string) => {
       unread:
         family === "settled" || previous === null
           ? []
-          : unreadNeedsYouKeys({
-              previous: [...previous.entries.map((entry) => entry.key), ...previous.unread],
+          : unreadNeedsYou({
+              previous: [...previous.entries, ...previous.unread],
               entries,
               workers,
             }),

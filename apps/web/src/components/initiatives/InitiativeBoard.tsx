@@ -143,7 +143,7 @@ export function InitiativeBoard({
     environmentId,
     rows.some(({ task: { issue } }) => issue !== null && mayContainStandaloneIssueLink(issue.url)),
   );
-  useSavedNewTask(threadRef, (id) => byId.has(id), tasks.created);
+  useSavedNewTask(threadRef, (id) => byId.has(id));
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),

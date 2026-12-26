@@ -106,8 +106,6 @@ function coordinatorReason(asking: ReadonlyArray<EnvironmentThreadShell>): Needs
 
 const isoTime = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 
-const WORKER_KEY = "worker:";
-
 /** All that waits for the user, longest wait first. */
 export function initiativeNeedsYou(input: {
   readonly rows: Rows;
@@ -143,7 +141,7 @@ export function initiativeNeedsYou(input: {
     const { id, title } = worker.shell;
     if (shown.has(id)) continue;
     entries.push({
-      key: `${WORKER_KEY}${id}`,
+      key: `worker:${id}`,
       threadId: id,
       title: formatSubagentDisplayTitle(title),
       row: null,
@@ -175,21 +173,21 @@ export function initiativeNeedsYou(input: {
 }
 
 /**
- * The keys of workers' entries that are gone only because their worker is being read again, which a
+ * The entries of `previous` that are gone only because their worker is being read again, which a
  * reconnect does. A worker that is listed was read, so its entry is gone for good.
  */
-export function unreadNeedsYouKeys(input: {
-  readonly previous: ReadonlyArray<string>;
+export function unreadNeedsYou(input: {
+  readonly previous: ReadonlyArray<NeedsYouEntry>;
   readonly entries: ReadonlyArray<NeedsYouEntry>;
   readonly workers: WorkerGroups;
-}): ReadonlyArray<string> {
-  const known = new Set([
-    ...input.entries.map(({ key }) => key),
-    ...input.workers.flatMap(({ workers }) =>
-      workers.map(({ shell }) => `${WORKER_KEY}${shell.id}`),
-    ),
-  ]);
-  return input.previous.filter((key) => key.startsWith(WORKER_KEY) && !known.has(key));
+}): ReadonlyArray<NeedsYouEntry> {
+  const shown = new Set(input.entries.map(({ key }) => key));
+  const read = new Set(
+    input.workers.flatMap(({ workers }) => workers.map(({ shell }) => shell.id)),
+  );
+  return input.previous.filter(
+    ({ key, threadId }) => key !== "coordinator" && !shown.has(key) && !read.has(threadId),
+  );
 }
 
 /** Whether a drag does not keep the entry's task in To do. See `initiativeBoard`. */

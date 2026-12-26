@@ -152,13 +152,14 @@ export function TaskColumn({
       onMove={onMove}
     />
   );
+  // The one past the limit can't be sorted: its neighbors on screen are not those in the order.
+  const sortableIds = isTodo ? shownIds.slice(0, limit) : [];
   const items = shown.map((row, index) =>
-    isTodo ? (
+    index < sortableIds.length ? (
       <SortableCard
         key={row.task.id}
         row={row}
-        // Past the limit, its neighbors on screen are not those in the order.
-        canMove={canChange && index < limit && (isDragging || rows.length > 1)}
+        canMove={canChange && (isDragging || rows.length > 1)}
       >
         {card(row, index)}
       </SortableCard>
@@ -180,7 +181,7 @@ export function TaskColumn({
     >
       <ul aria-label={label} className="flex flex-col gap-2">
         {isTodo ? (
-          <SortableContext items={shownIds.slice(0, limit)} strategy={verticalListSortingStrategy}>
+          <SortableContext items={sortableIds} strategy={verticalListSortingStrategy}>
             {items}
           </SortableContext>
         ) : (
