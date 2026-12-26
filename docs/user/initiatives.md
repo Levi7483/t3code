@@ -46,7 +46,7 @@ An initiative can follow one Linear project, so its open issues become the initi
 1. Open the **Linear** tab in the **Overview** panel and select **Link a project**.
 2. Choose the project. If you saved several Linear accounts, choose the account first.
 
-Linking and refreshing only read from Linear. T3 Code checks the project again when you open the tab, when you select **Refresh**, and about every 10 minutes while the server runs. An issue closed or archived in Linear when you link isn't added until it reopens or is restored.
+Linking and refreshing only read from Linear. T3 Code checks the project again when you open the tab, when you select **Refresh**, and about every 10 minutes while the server runs, also when the computer is locked. An issue closed or archived in Linear when you link isn't added until it reopens or is restored.
 
 - **Text** follows Linear until someone edits it in T3 Code. After that, T3 Code keeps your text and lists the task in the tab. Select **Use Linear's text** to follow Linear again.
 - **Closed issues** count as done or canceled only while a task has no worker and no decision of yours. A worker or your own decision always wins.
@@ -56,13 +56,13 @@ An initiative holds 500 tasks. If the project has more open issues, the tab says
 
 All initiatives in the same repository, including its other worktrees and clones, have to follow the same Linear project. To switch projects, unlink first.
 
-**Unlink** shows how many tasks it will remove before you confirm. It removes only tasks from Linear that nobody edited, started or decided on. Link the project again to bring back the ones that are still open.
+**Unlink** shows how many tasks it will remove before you confirm. It removes only tasks from Linear that nobody edited, started or decided on, and linking the project again brings back the ones that are still open. A task stays if its issue left the project, or was deleted or hidden in Linear. All tasks stay if T3 Code last found that the project itself is gone from Linear, or hidden from your key.
 
 ## Changes to Linear
 
 An initiative's coordinator and workers can read Linear issues but can't create, change or comment on them through T3 Code. They put the change they suggest in their reply instead. To allow it, turn on **Let agents change Linear** in the initiative's **Linear** tab. Only you can change this setting, and it applies from the next change on.
 
-While a project is linked and the setting is off, the same goes for every other agent, workflow and outside client in that repository, and for agents elsewhere that name one of that project's issues. Without a linked project, the setting covers only the coordinator and its workers, not separate threads they start outside the initiative.
+While a project is linked and the setting is off, the same goes for every other agent, workflow and outside client in that repository, and for agents elsewhere that name one of that project's issues. An archived initiative doesn't block them. Without a linked project, the setting covers only the coordinator and its workers, not separate threads or workflows they start outside the initiative.
 
 What you do yourself in T3 Code, such as commenting on the **Issues** screen, is never blocked. T3 Code can't block an agent's own Linear connection or its use of a terminal.
 
