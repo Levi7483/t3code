@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { threadErrorText } from "@t3tools/client-runtime/state/threads";
 import type {
   PendingThreadRequests,
   ThreadPendingApproval,
@@ -11,15 +12,17 @@ import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contrac
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as DateTime from "effect/DateTime";
 import * as Atom from "effect/reactivity/Atom";
-import { T, useGT, Var } from "gt-react";
-import { type KeyboardEvent, useRef, useState } from "react";
+import { T, useGT, useMessages, Var } from "gt-react";
+import { type KeyboardEvent, useEffect, useEffectEvent, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 
 import { useComposerDraftStore } from "~/composerDraftStore";
 import { questionAttachmentDraftId } from "~/questionAttachments";
+import { showPanelOnPage } from "~/rightPanelStore";
 import { derivePendingUserInputs } from "~/session-logic";
 import { useProject, useThreadError } from "~/state/entities";
 import { useEnvironmentScope } from "~/state/session";
+import { coordinatorAskingAtom, threadAsks } from "~/state/initiativeBoard";
 import { environmentThreadDetails, environmentThreadShells } from "~/state/threads";
 import type { ChatComposerHandle } from "../chat/ChatComposer";
 import { ChildApproval } from "../chat/ChildThreadApprovals";
@@ -40,13 +43,10 @@ import { useArrivalOrder } from "./useArrivalOrder";
 type OpenThread = (threadId: ThreadId, environmentId?: EnvironmentId) => void;
 
 interface RequestContext {
-  /** The coordinator's chat, which is the thread on screen. */
-  readonly coordinatorRef: ScopedThreadRef;
+  /** The coordinator's chat when it is the thread on screen, null when no thread is. */
+  readonly coordinatorRef: ScopedThreadRef | null;
   readonly onOpenThread: OpenThread;
 }
-
-const asksHere = (thread: EnvironmentThreadShell) =>
-  thread.hasPendingApprovals || thread.hasPendingUserInput;
 
 const askedAtMs = ({ source }: EnvironmentThreadShell) =>
   source.pendingRuntimeRequest === null
@@ -72,45 +72,62 @@ interface AskingRequests {
 const NOTHING_ASKED: AskingRequests = { cards: [], others: [] };
 const nothingAskedAtom = Atom.make(NOTHING_ASKED);
 
-const askingRequestsAtom = Atom.family((key: string) => {
-  const ref = parseThreadKey(key);
-  return Atom.make((get): AskingRequests => {
-    const worker = get(environmentThreadShells.threadShellAtom(ref));
-    const threads = [
-      ...(worker !== null && asksHere(worker) ? [worker] : []),
-      ...get(environmentThreadShells.childThreadInputsAtom(ref)),
-    ].sort((left, right) => askedAtMs(left) - askedAtMs(right));
-    const cards: Array<RequestCard> = [];
-    const others: Array<EnvironmentThreadShell> = [];
-    for (const thread of threads) {
-      const threadRef = scopeThreadRef(thread.environmentId, thread.id);
-      const requests = get(environmentThreadDetails.pendingRequestsAtom(threadRef));
-      const keyOf = (requestId: RuntimeRequestId) =>
-        requestResponseKey(thread.environmentId, thread.id, requestId);
-      const approvals = requests?.approvals ?? [];
-      const question = derivePendingUserInputs(requests?.userInputs ?? [])[0];
-      if (requests === null || (approvals.length === 0 && question === undefined)) {
-        others.push(thread);
-        continue;
+const askingRequestsAtom = (
+  threadsOf: (get: Atom.AtomContext, key: string) => ReadonlyArray<EnvironmentThreadShell>,
+) =>
+  Atom.family((key: string) =>
+    Atom.make((get): AskingRequests => {
+      const threads = threadsOf(get, key).toSorted(
+        (left, right) => askedAtMs(left) - askedAtMs(right),
+      );
+      const cards: Array<RequestCard> = [];
+      const others: Array<EnvironmentThreadShell> = [];
+      for (const thread of threads) {
+        const threadRef = scopeThreadRef(thread.environmentId, thread.id);
+        const requests = get(environmentThreadDetails.pendingRequestsAtom(threadRef));
+        const keyOf = (requestId: RuntimeRequestId) =>
+          requestResponseKey(thread.environmentId, thread.id, requestId);
+        const approvals = requests?.approvals ?? [];
+        const question = derivePendingUserInputs(requests?.userInputs ?? [])[0];
+        if (requests === null || (approvals.length === 0 && question === undefined)) {
+          others.push(thread);
+          continue;
+        }
+        for (const approval of approvals) {
+          const { requestId, createdAt } = approval;
+          cards.push({ key: keyOf(requestId), thread, createdAt, approval });
+        }
+        if (question !== undefined) {
+          const { requestId, createdAt } = question;
+          cards.push({ key: keyOf(requestId), thread, createdAt, approval: null, requests });
+        }
       }
-      for (const approval of approvals) {
-        const { requestId, createdAt } = approval;
-        cards.push({ key: keyOf(requestId), thread, createdAt, approval });
-      }
-      if (question !== undefined) {
-        const { requestId, createdAt } = question;
-        cards.push({ key: keyOf(requestId), thread, createdAt, approval: null, requests });
-      }
-    }
-    cards.sort((left, right) => left.createdAt.localeCompare(right.createdAt));
-    return { cards, others };
-  });
-});
+      cards.sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+      return { cards, others };
+    }),
+  );
 
-/** All a worker and the threads below it wait on you for, in one list. Only those are loaded. */
-export function useAskingRequests(worker: ScopedThreadRef | null): AskingRequests {
+const requestsAtoms = {
+  /** Of the thread and all threads below it. */
+  family: askingRequestsAtom((get, key) => {
+    const ref = parseThreadKey(key);
+    const thread = get(environmentThreadShells.threadShellAtom(ref));
+    return [
+      ...(thread !== null && threadAsks(thread) ? [thread] : []),
+      ...get(environmentThreadShells.childThreadInputsAtom(ref)),
+    ];
+  }),
+  /** Of a coordinator, without those of its workers. */
+  own: askingRequestsAtom((get, key) => get(coordinatorAskingAtom(key))),
+};
+
+/** All a thread and the threads below it wait on you for, in one list. Only those are loaded. */
+export function useAskingRequests(
+  thread: ScopedThreadRef | null,
+  of: keyof typeof requestsAtoms = "family",
+): AskingRequests {
   const { cards, others } = useAtomValue(
-    worker === null ? nothingAskedAtom : askingRequestsAtom(threadKey(worker)),
+    thread === null ? nothingAskedAtom : requestsAtoms[of](threadKey(thread)),
   );
   return { cards: useArrivalOrder(cards, ({ key }) => key), others };
 }
@@ -122,7 +139,7 @@ export function WorkerRequests({
   advanced,
   ...context
 }: RequestContext & {
-  readonly worker: EnvironmentThreadShell;
+  readonly worker: Pick<EnvironmentThreadShell, "id" | "title">;
   readonly asking: AskingRequests;
   /** Whether the request appeared a moment ago, too recently to have been read. */
   readonly isNew: (key: string) => boolean;
@@ -204,6 +221,7 @@ function UnshownRequest({
   readonly thread: EnvironmentThreadShell;
   readonly onOpenThread: OpenThread;
 }) {
+  const m = useMessages();
   const threadRef = scopeThreadRef(thread.environmentId, thread.id);
   const loaded = useAtomValue(environmentThreadDetails.pendingRequestsAtom(threadRef)) !== null;
   const error = useThreadError(threadRef);
@@ -213,7 +231,8 @@ function UnshownRequest({
       <p role="alert" className="text-xs text-destructive">
         <T>
           Could not load the question. Open <Var>{openThread}</Var> to answer it.
-        </T>
+        </T>{" "}
+        {threadErrorText(error, m)}
       </p>
     );
   }
@@ -248,6 +267,13 @@ function WorkerQuestion({
   const gt = useGT();
   const { environmentId, id: threadId } = thread;
   const threadRef = scopeThreadRef(environmentId, threadId);
+  const showThread = useEffectEvent(() => onOpenThread(threadId, environmentId));
+  const isAlone = coordinatorRef === null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the thread's page with the panel store, where links in the question open
+  useEffect(() => {
+    if (!isAlone) return;
+    return showPanelOnPage({ environmentId, threadId }, () => showThread());
+  }, [environmentId, isAlone, threadId]);
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const project = useProject(scopeProjectRef(environmentId, thread.projectId));
   const [scrollsIntoView] = useState(advanced);

@@ -4,7 +4,6 @@
  */
 import { IssueTrackerAccountId } from "@t3tools/contracts/issue";
 import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { repositoryGroupingKeyOf } from "@t3tools/contracts/environment";
 import {
   InitiativeLinearError,
   type InitiativeLinearFailureKind,
@@ -47,14 +46,15 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as Statement from "effect/sql/Statement";
 import * as Stream from "effect/Stream";
 
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as IssueTrackerBindings from "../persistence/IssueTrackerBindings.ts";
-import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import { forkParked, withoutParentSpan } from "../serverActivation.ts";
 import { INITIATIVE_HALT_MESSAGES } from "./InitiativeStore.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
@@ -63,8 +63,10 @@ import {
   type LinearIssueRow,
   reconcileLinearIssues,
 } from "./linearIssueTasks.ts";
+import * as RepositoryOrigin from "./RepositoryOrigin.ts";
 
-const FLAGGED_SENT = 50;
+/** How many tasks the tab lists whose text is the same but whose issue needs a look. */
+const OTHER_FLAGGED_SENT = 50;
 /** How long to leave Linear alone when its rate limit doesn't say. */
 const RATE_LIMIT_WAIT = { minutes: 10 };
 const REFRESH_EVERY = { minutes: 10 };
@@ -107,7 +109,6 @@ interface Link {
   readonly projectId: string;
   readonly projectName: string;
   readonly accountId: string | null;
-  readonly repoKey: string | null;
   readonly lastReadAt: string;
   readonly failedAt: string | null;
   readonly retryAt: string | null;
@@ -204,7 +205,13 @@ const toReadFailure = Effect.fnUntraced(function* (error: LinearReadError) {
     _tag: "ReadFailure",
     kind,
     message: error.message,
-    retryAt: waitsUntil === null ? null : DateTime.formatIso(waitsUntil),
+    // The tab shows whole minutes, and has to show the time that counts.
+    retryAt:
+      waitsUntil === null
+        ? null
+        : DateTime.formatIso(
+            DateTime.makeUnsafe(Math.ceil(DateTime.toEpochMillis(waitsUntil) / 60_000) * 60_000),
+          ),
   } satisfies ReadFailure;
 });
 
@@ -215,7 +222,7 @@ const make = Effect.gen(function* () {
   const host = yield* IssueTrackerHost;
   const accounts = yield* IssueTrackerBindings.IssueTrackerBindingsRepository;
   const projects = yield* ProjectStore.ProjectStoreV2;
-  const repositoryIdentities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
+  const origins = yield* RepositoryOrigin.RepositoryOrigin;
   const eventSink = yield* EventSink.EventSinkV2;
   const random = yield* SecureRandom.SecureRandom;
   const scope = yield* Scope.Scope;
@@ -233,8 +240,9 @@ const make = Effect.gen(function* () {
   const joined = InitiativeTaskService.isLinearIssueOf(sql);
   /**
    * A copy of an issue (`l`) that nobody touched in T3 (`t`), which unlinking removes. Linking
-   * again has to bring it back, so it stays once Linear no longer has the issue or the project.
-   * It also stays while it is proposed or approved, or another task waits for it.
+   * again has to bring it back, so it stays once Linear no longer has the issue, or the project
+   * until it is read again. It also stays while it is proposed or approved, or another task waits
+   * for it.
    */
   const isUntouchedCopy = (initiativeId: ThreadId) => sql`(
     t.task_id = ${LINEAR_TASK_ID_PREFIX} || l.issue_id
@@ -245,7 +253,7 @@ const make = Effect.gen(function* () {
       AND NOT EXISTS (
         SELECT 1 FROM initiative_linear link
         WHERE link.coordinator_thread_id = l.coordinator_thread_id
-          AND link.failure_kind = 'not-found'
+          AND link.project_gone_at IS NOT NULL
       )
       AND t.task_id NOT IN (
         SELECT task_id FROM initiative_task_plans
@@ -286,7 +294,7 @@ const make = Effect.gen(function* () {
   const readLink = Effect.fnUntraced(function* (id: ThreadId) {
     const [link] = yield* sql<Link>`
       SELECT link_id AS "linkId", project_id AS "projectId", project_name AS "projectName",
-        account_id AS "accountId", repo_key AS "repoKey", last_read_at AS "lastReadAt",
+        account_id AS "accountId", last_read_at AS "lastReadAt",
         failed_at AS "failedAt", retry_at AS "retryAt", not_added AS "notAdded"
       FROM initiative_linear
       WHERE coordinator_thread_id = ${id} AND link_id IS NOT NULL
@@ -301,15 +309,64 @@ const make = Effect.gen(function* () {
     FROM initiative_linear_issues WHERE coordinator_thread_id = ${id}
   `;
 
-  /** Null for a folder without a remote. Fails when Git can't tell. */
-  const readRepoKey = Effect.fnUntraced(function* (projectId: ProjectId) {
-    const project = yield* projects.get(projectId);
+  /** Null for a folder without an `origin`. Fails when Git can't tell. */
+  const askRepoKey = Effect.fnUntraced(function* (t3ProjectId: ProjectId) {
+    const project = yield* projects.get(t3ProjectId);
     if (Option.isNone(project)) return yield* Effect.fail("The initiative's project is missing.");
-    const identity = yield* repositoryIdentities.resolve(project.value.workspaceRoot, {
-      refresh: true,
-      failIfUnknown: true,
-    });
-    return identity === null ? null : repositoryGroupingKeyOf(identity);
+    return yield* origins.keyOf(project.value.workspaceRoot);
+  });
+
+  const linksWhere = (condition: Statement.Fragment) => sql`
+    FROM initiative_linear l
+    JOIN initiatives i ON i.coordinator_thread_id = l.coordinator_thread_id
+    JOIN orchestration_v2_projection_threads t ON t.thread_id = l.coordinator_thread_id
+    WHERE l.link_id IS NOT NULL AND t.deleted_at IS NULL AND ${condition}
+  `;
+  /** The links of a kind, each with the T3 project its initiative is in now. */
+  const readLinks = (condition: Statement.Fragment) =>
+    sql<{ readonly linkId: string; readonly t3ProjectId: ProjectId }>`
+      SELECT l.link_id AS "linkId", t.project_id AS "t3ProjectId" ${linksWhere(condition)}
+    `;
+  /** The link a refresh is for, while its initiative is open. */
+  const isFollowed = (linkId: string) =>
+    sql`l.link_id = ${linkId} AND i.archive_started_at IS NULL AND t.archived_at IS NULL`;
+
+  /**
+   * Held from asking Git for a link's repository until that is saved, so an older answer never
+   * replaces a newer one. Take it before a transaction, and never while Linear is read.
+   */
+  const repoKeyLock = yield* Semaphore.make(1);
+
+  /**
+   * Saves which repositories these links are in now, and returns the links it read. The saved one
+   * stays when Git can't tell, or when the initiative went to another T3 project meanwhile.
+   */
+  const updateRepoKeys = Effect.fnUntraced(function* (condition: Statement.Fragment) {
+    const links = yield* readLinks(condition);
+    yield* Effect.forEach(
+      links,
+      Effect.fnUntraced(function* ({ linkId, t3ProjectId }) {
+        const repoKey = yield* askRepoKey(t3ProjectId).pipe(
+          Effect.tapError((cause) =>
+            Effect.logWarning("Could not check the repository of a linked initiative", {
+              linkId,
+              cause,
+            }),
+          ),
+          Effect.option,
+        );
+        if (Option.isNone(repoKey)) return;
+        yield* sql`
+          UPDATE initiative_linear SET repo_key = ${repoKey.value}
+          WHERE link_id = ${linkId} AND EXISTS (
+            SELECT 1 ${linksWhere(condition)}
+              AND l.link_id = ${linkId} AND t.project_id = ${t3ProjectId}
+          )
+        `;
+      }),
+      { concurrency: "unbounded", discard: true },
+    );
+    return links;
   });
 
   /** One repository follows one project, in archived initiatives too. */
@@ -570,7 +627,7 @@ const make = Effect.gen(function* () {
         link.failureKind === null
           ? null
           : { kind: link.failureKind as InitiativeLinearFailureKind, retryAt: link.retryAt },
-      flagged: [...differing, ...others].slice(0, FLAGGED_SENT),
+      flagged: [...differing, ...others.slice(0, OTHER_FLAGGED_SENT)],
       flaggedCount: flagged.length,
       removes,
       keeps: all!.count - removes,
@@ -658,8 +715,21 @@ const make = Effect.gen(function* () {
   const link: InitiativeLinearService["Service"]["link"] = Effect.fn(
     "InitiativeLinearService.link",
   )(function* ({ initiativeId, projectId, accountId, replacesLinkId }) {
+    const repositoryUnknown =
+      "T3 Code couldn't tell which repository this project is in. Check the address of its origin remote, then try again.";
+    const ofOthers = sql`l.coordinator_thread_id <> ${initiativeId}`;
+    /** Which repositories this initiative and the other linked ones are in now. */
+    const readRepositories = Effect.gen(function* () {
+      const { projectId: t3ProjectId } = yield* requireOpen(initiativeId);
+      const repoKey = yield* askRepoKey(t3ProjectId);
+      return { t3ProjectId, repoKey, others: yield* updateRepoKeys(ofOthers) };
+    }).pipe(Effect.mapError(failed(repositoryUnknown)));
+
     /** Returns the earlier result when this very link exists, as after a lost answer. */
-    const check = Effect.fnUntraced(function* (id: string, repoKey: string | null) {
+    const check = Effect.fnUntraced(function* (
+      id: string,
+      { t3ProjectId, repoKey, others }: Effect.Success<typeof readRepositories>,
+    ) {
       const initiative = yield* requireOpen(initiativeId);
       const current = yield* readLink(initiativeId);
       if (current !== undefined && current.projectId !== id) {
@@ -672,22 +742,21 @@ const make = Effect.gen(function* () {
         return { added: 0, notAdded: current.notAdded };
       }
       if (current?.linkId !== replacesLinkId) return yield* linkChanged();
-      yield* checkRepository({
-        initiativeId,
-        t3ProjectId: initiative.projectId,
-        repoKey,
-        projectId: id,
-      });
+      const projectOf = new Map(others.map((other) => [other.linkId, other.t3ProjectId]));
+      const moved = (yield* readLinks(ofOthers)).some(
+        (other) => projectOf.get(other.linkId) !== other.t3ProjectId,
+      );
+      if (moved || initiative.projectId !== t3ProjectId) {
+        return yield* refuse("failed", repositoryUnknown);
+      }
+      yield* checkRepository({ initiativeId, t3ProjectId, repoKey, projectId: id });
       return null;
     });
 
-    const initiative = yield* requireOpen(initiativeId).pipe(Effect.mapError(readFailed));
-    const repoKey = yield* readRepoKey(initiative.projectId).pipe(
-      Effect.mapError(
-        failed("T3 Code couldn't check which repository this project is in. Try again."),
-      ),
-    );
-    const already = yield* check(projectId, repoKey).pipe(Effect.mapError(readFailed));
+    const already = yield* check(
+      projectId,
+      yield* readRepositories.pipe(repoKeyLock.withPermits(1)),
+    ).pipe(Effect.mapError(readFailed));
     if (already !== null) return already;
     const rows = yield* readIssueRows(initiativeId).pipe(Effect.mapError(readFailed));
     const readIssues = yield* readProjectIssues(projectId, rows).pipe(Effect.mapError(readFailed));
@@ -697,39 +766,45 @@ const make = Effect.gen(function* () {
       Effect.all({ project: reader.getProject({ projectId }), read: readIssues }),
     ).pipe(Effect.mapError(toCaller(readFailed(undefined).message)));
 
-    return yield* tasks
-      .transact(
-        Effect.gen(function* () {
-          const linkedMeanwhile = yield* check(project.id, repoKey);
-          if (linkedMeanwhile !== null) return linkedMeanwhile;
-          const result = yield* applyRead(initiativeId, read);
-          const now = yield* nowIso;
-          const values = {
-            link_id: yield* random.uuidV4(),
-            project_id: project.id,
-            project_name: project.name,
-            project_url: project.url,
-            account_id: accountId,
-            repo_key: repoKey,
-            last_read_at: now,
-            failed_at: null,
-            retry_at: null,
-            failure_kind: null,
-            not_added: result.notAdded,
-            updated_at: now,
-          };
-          yield* sql`
-            INSERT INTO initiative_linear ${sql.insert({
-              coordinator_thread_id: initiativeId,
-              created_at: now,
-              ...values,
-            })}
-            ON CONFLICT (coordinator_thread_id) DO UPDATE SET ${sql.update(values)}
-          `;
-          return result;
-        }),
-      )
-      .pipe(Effect.mapError(failed(saveFailed)));
+    const save = Effect.fnUntraced(function* (
+      repositories: Effect.Success<typeof readRepositories>,
+    ) {
+      const linkedMeanwhile = yield* check(project.id, repositories);
+      if (linkedMeanwhile !== null) return linkedMeanwhile;
+      const result = yield* applyRead(initiativeId, read);
+      const now = yield* nowIso;
+      const values = {
+        link_id: yield* random.uuidV4(),
+        project_id: project.id,
+        project_name: project.name,
+        project_url: project.url,
+        account_id: accountId,
+        repo_key: repositories.repoKey,
+        last_read_at: now,
+        failed_at: null,
+        retry_at: null,
+        failure_kind: null,
+        project_gone_at: null,
+        not_added: result.notAdded,
+        updated_at: now,
+      };
+      yield* sql`
+        INSERT INTO initiative_linear ${sql.insert({
+          coordinator_thread_id: initiativeId,
+          created_at: now,
+          ...values,
+        })}
+        ON CONFLICT (coordinator_thread_id) DO UPDATE SET ${sql.update(values)}
+      `;
+      return result;
+    });
+    // Repositories can have changed while Linear was read.
+    return yield* readRepositories.pipe(
+      Effect.flatMap((repositories) =>
+        tasks.transact(save(repositories)).pipe(Effect.mapError(failed(saveFailed))),
+      ),
+      repoKeyLock.withPermits(1),
+    );
   });
 
   const unlink: InitiativeLinearService["Service"]["unlink"] = Effect.fn(
@@ -782,6 +857,7 @@ const make = Effect.gen(function* () {
               failed_at: null,
               retry_at: null,
               failure_kind: null,
+              project_gone_at: null,
               not_added: 0,
               updated_at: yield* nowIso,
             })}
@@ -798,33 +874,21 @@ const make = Effect.gen(function* () {
   });
 
   /** Runs `save` only if the link a refresh read for is still there and followed. */
-  const saveIfCurrent = <E>(
-    initiativeId: ThreadId,
-    linkId: string,
-    save: Effect.Effect<unknown, E>,
-  ) =>
+  const saveIfCurrent = <E>(linkId: string, save: Effect.Effect<unknown, E>) =>
     tasks.transact(
       Effect.gen(function* () {
-        const [current] = yield* sql<{ readonly linkId: string }>`
-          SELECT l.link_id AS "linkId"
-          FROM initiative_linear l
-          JOIN initiatives i ON i.coordinator_thread_id = l.coordinator_thread_id
-          JOIN orchestration_v2_projection_threads t ON t.thread_id = i.coordinator_thread_id
-          WHERE l.coordinator_thread_id = ${initiativeId} AND l.link_id = ${linkId}
-            AND i.archive_started_at IS NULL AND t.archived_at IS NULL AND t.deleted_at IS NULL
-        `;
-        if (current !== undefined) yield* save;
+        if ((yield* readLinks(isFollowed(linkId))).length > 0) yield* save;
       }),
     );
 
   const saveFailure = (initiativeId: ThreadId, linkId: string, { kind, retryAt }: ReadFailure) =>
     Effect.flatMap(nowIso, (now) =>
       saveIfCurrent(
-        initiativeId,
         linkId,
         sql`
           UPDATE initiative_linear SET ${sql.update({
             failure_kind: kind,
+            ...(kind === "not-found" ? { project_gone_at: now } : {}),
             failed_at: now,
             retry_at: retryAt,
             updated_at: now,
@@ -840,7 +904,6 @@ const make = Effect.gen(function* () {
 
   const runRefresh = Effect.fn("InitiativeLinearService.runRefresh")(function* (
     initiativeId: ThreadId,
-    t3ProjectId: ProjectId,
     current: Link,
   ) {
     const linkReadFailed = failed("T3 Code couldn't read the saved link. Try again.");
@@ -848,18 +911,12 @@ const make = Effect.gen(function* () {
     const readIssues = yield* readProjectIssues(current.projectId, rows).pipe(
       Effect.mapError(linkReadFailed),
     );
-    // Read first, so little time passes between reading Linear and saving it.
-    const repoKey = yield* readRepoKey(t3ProjectId).pipe(
-      Effect.catch((cause) =>
-        Effect.as(
-          Effect.logWarning("Could not check the repository of a linked initiative", {
-            initiativeId,
-            cause,
-          }),
-          current.repoKey,
-        ),
-      ),
+    const followed = yield* updateRepoKeys(isFollowed(current.linkId)).pipe(
+      repoKeyLock.withPermits(1),
+      Effect.andThen(readLinks(isFollowed(current.linkId))),
+      Effect.mapError(linkReadFailed),
     );
+    if (followed.length === 0) return;
     const read = yield* asAccount(current.accountId, readIssues).pipe(
       Effect.catch((error) =>
         error._tag === "ReadFailure"
@@ -869,18 +926,17 @@ const make = Effect.gen(function* () {
     );
     if (read === null) return;
     yield* saveIfCurrent(
-      initiativeId,
       current.linkId,
       Effect.gen(function* () {
         const { notAdded } = yield* applyRead(initiativeId, read);
         const now = yield* nowIso;
         yield* sql`
           UPDATE initiative_linear SET ${sql.update({
-            repo_key: repoKey,
             last_read_at: now,
             failed_at: null,
             retry_at: null,
             failure_kind: null,
+            project_gone_at: null,
             not_added: notAdded,
             updated_at: now,
           })}
@@ -898,7 +954,7 @@ const make = Effect.gen(function* () {
    * One run per link: a second caller waits for the first one's. It runs in the service's scope,
    * so it goes on when the window that asked is closed.
    */
-  const refreshLink = (initiativeId: ThreadId, t3ProjectId: ProjectId, current: Link) =>
+  const refreshLink = (initiativeId: ThreadId, current: Link) =>
     Effect.suspend(() => {
       const already = running.get(current.linkId);
       if (already !== undefined) return Deferred.await(already);
@@ -906,7 +962,7 @@ const make = Effect.gen(function* () {
       running.set(current.linkId, ended);
       return PubSub.publish(runningChanges, undefined).pipe(
         Effect.andThen(
-          runRefresh(initiativeId, t3ProjectId, current).pipe(
+          runRefresh(initiativeId, current).pipe(
             Effect.onExit((exit) =>
               Effect.sync(() => running.delete(current.linkId)).pipe(
                 Effect.andThen(PubSub.publish(runningChanges, undefined)),
@@ -925,17 +981,15 @@ const make = Effect.gen(function* () {
   const refresh: InitiativeLinearService["Service"]["refresh"] = Effect.fn(
     "InitiativeLinearService.refresh",
   )(function* ({ initiativeId, trigger }) {
-    const saved = yield* Effect.all({
-      initiative: requireOpen(initiativeId),
-      current: readLink(initiativeId),
-    }).pipe(Effect.mapError(failed("T3 Code couldn't read the saved link. Try again.")));
-    const { initiative, current } = saved;
+    const current = yield* Effect.andThen(requireOpen(initiativeId), readLink(initiativeId)).pipe(
+      Effect.mapError(failed("T3 Code couldn't read the saved link. Try again.")),
+    );
     if (current === undefined) return;
     if (trigger === "open" && !running.has(current.linkId)) {
       const aMinuteAgo = DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { minutes: 1 }));
       if ([current.lastReadAt, current.failedAt ?? ""].some((at) => at > aMinuteAgo)) return;
     }
-    yield* refreshLink(initiativeId, initiative.projectId, current);
+    yield* refreshLink(initiativeId, current);
   });
 
   const useText: InitiativeLinearService["Service"]["useText"] = Effect.fn(
@@ -982,12 +1036,10 @@ const make = Effect.gen(function* () {
 
   const refreshDue = Effect.gen(function* () {
     const before = DateTime.formatIso(DateTime.subtract(yield* DateTime.now, REFRESH_EVERY));
-    const due = yield* sql<
-      Link & { readonly initiativeId: ThreadId; readonly t3ProjectId: ProjectId }
-    >`
-      SELECT l.coordinator_thread_id AS "initiativeId", t.project_id AS "t3ProjectId",
+    const due = yield* sql<Link & { readonly initiativeId: ThreadId }>`
+      SELECT l.coordinator_thread_id AS "initiativeId",
         l.link_id AS "linkId", l.project_id AS "projectId", l.project_name AS "projectName",
-        l.account_id AS "accountId", l.repo_key AS "repoKey", l.last_read_at AS "lastReadAt",
+        l.account_id AS "accountId", l.last_read_at AS "lastReadAt",
         l.failed_at AS "failedAt", l.retry_at AS "retryAt", l.not_added AS "notAdded"
       FROM initiative_linear l
       JOIN initiatives i ON i.coordinator_thread_id = l.coordinator_thread_id
@@ -997,10 +1049,10 @@ const make = Effect.gen(function* () {
         AND MAX(l.last_read_at, COALESCE(l.failed_at, '')) <= ${before}
       ORDER BY l.last_read_at, l.coordinator_thread_id
     `;
-    for (const { initiativeId, t3ProjectId, ...current } of due) {
+    for (const { initiativeId, ...current } of due) {
       // One that had to wait is due again as soon as its account may ask.
       if ((yield* readWait(current.accountId)) !== null) continue;
-      yield* refreshLink(initiativeId, t3ProjectId, current).pipe(
+      yield* refreshLink(initiativeId, current).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("Could not refresh a Linear project", { initiativeId, cause }),
         ),

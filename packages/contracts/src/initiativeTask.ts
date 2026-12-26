@@ -46,7 +46,7 @@ export type InitiativeTaskPullRequest = typeof InitiativeTaskPullRequest.Type;
 export const InitiativeTaskWorker = Schema.Struct({
   threadId: ThreadId,
   gone: ForwardCompatibleNullable(Schema.Literals(["archived", "deleted"])),
-  /** The user marked the thread resolved. */
+  /** The user settled the thread. */
   resolved: Schema.Boolean,
   /** Its last turn was cut short, or it has not run one. */
   unfinished: Schema.Boolean,
@@ -167,6 +167,8 @@ export const InitiativeTaskDetails = Schema.Struct({
   description: Schema.String,
   /** Of the task with this description. Approve with it once the description was shown. */
   fingerprint: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** The task's, read together with the description. Older servers do not send it. */
+  updatedAt: Schema.optionalKey(IsoDateTime),
 });
 export type InitiativeTaskDetails = typeof InitiativeTaskDetails.Type;
 

@@ -18,6 +18,8 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
+import type { ProjectionRecordFilter } from "./ProjectionStore.ts";
+
 export const CanRememberProjectApproval = Context.Reference<boolean>(
   "t3/orchestration-v2/CanRememberProjectApproval",
   { defaultValue: () => false },
@@ -184,6 +186,12 @@ export function followUpOwnerRun(
     runs.filter(isActiveRun).toSorted((a, b) => b.ordinal - a.ordinal)[0] ?? latestExecutedRun(runs)
   );
 }
+
+/** Every run `followUpOwnerRun` can pick, so a long parent's history stays unread. */
+export const FOLLOW_UP_OWNER_RUNS = {
+  runStatuses: ["preparing", "starting", "running", "waiting"],
+  includeLatestExecutedRun: true,
+} satisfies ProjectionRecordFilter;
 
 /** A provider that cannot restart its turn for new input runs a provider switch after the turn. */
 export function providerSwitchWaitsForTurn(

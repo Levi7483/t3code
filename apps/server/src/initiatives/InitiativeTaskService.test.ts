@@ -367,7 +367,8 @@ it.effect("keeps the chosen order and sends every client each change, without de
     const empty = { worker: null, issue: null, resolution: null, createdAt: at, updatedAt: at };
     expect(a).toEqual({ id: "a", title: "a", ...empty });
     expect(yield* next).toEqual([{ tasks: [a, b] }, { tasks: [a, b] }]);
-    expect(yield* opened.next).toEqual({ id: "a", description: "Off by a day" });
+    const details = { id: "a", description: "Off by a day", updatedAt: at };
+    expect(yield* opened.next).toEqual(details);
 
     const after = (id: string | null) => ({ after: id === null ? null : taskId(id) });
     const changes = [
@@ -384,9 +385,15 @@ it.effect("keeps the chosen order and sends every client each change, without de
       const sent = (yield* next).map((list) => list.tasks.map(({ id }) => id).join(" "));
       expect(sent).toEqual([order, order]);
     }
-    yield* cleanup.update("a", { title: "Fix due dates" });
-    yield* cleanup.update("a", { description: "Off by an hour" });
-    expect(yield* opened.next).toEqual({ id: "a", description: "Off by an hour" });
+    // The description comes with the task's time, so a change to anything else sends it again.
+    const later = [after(null), { title: "Fix due dates" }, { description: "Off by an hour" }];
+    for (const [index, change] of later.entries()) {
+      yield* TestClock.setTime((index + 1) * 1_000);
+      const { updatedAt } = yield* cleanup.update("a", change);
+      expect(updatedAt).toBe(`1970-01-01T00:00:0${index + 1}.000Z`);
+      const { description } = { ...details, ...change };
+      expect(yield* opened.next).toEqual({ id: "a", description, updatedAt });
+    }
     expect(yield* release.order).toEqual(["a", "z"]);
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );

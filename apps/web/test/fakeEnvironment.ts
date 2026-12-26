@@ -1,7 +1,7 @@
 // An in-process environment for app render scenarios: a fetch stub for its HTTP API and a
 // session that answers the shell, thread and config subscriptions from fixtures. Other RPCs
 // stay pending so nothing retries on timers. Everything above the wire is the app's own.
-import { AuthStandardClientScopes } from "@t3tools/contracts/auth";
+import { type AuthEnvironmentScope, AuthStandardClientScopes } from "@t3tools/contracts/auth";
 import {
   EnvironmentId,
   MessageId,
@@ -57,7 +57,10 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as RpcSchema from "effect/rpc/RpcSchema";
 
 // Not from the package's index, which loads the driver this file stands in for.
-import { ConnectionTransientError } from "../../../packages/client-runtime/src/connection/model.ts";
+import {
+  ConnectionBlockedError,
+  ConnectionTransientError,
+} from "../../../packages/client-runtime/src/connection/model.ts";
 
 export const ENVIRONMENT_ID = EnvironmentId.make("environment-render");
 export const PROJECT_ID = ProjectId.make("project-render");
@@ -656,8 +659,11 @@ async function connectionCommands() {
   return { run, environmentCatalog };
 }
 
-/** Drops the environment's connection. It cannot come back until `reconnect` or disposal. */
-export function dropConnection() {
+/**
+ * Drops the environment's connection. It cannot come back until `reconnect` or disposal. The app
+ * keeps trying to, unless the server `refused` it for that reason.
+ */
+export function dropConnection(refused?: string) {
   const lost = closed;
   closed = Deferred.makeUnsafe();
   const back = Deferred.makeUnsafe<void>();
@@ -665,7 +671,9 @@ export function dropConnection() {
   Effect.runSync(
     Deferred.fail(
       lost,
-      new ConnectionTransientError({ reason: "transport", detail: "The socket closed." }),
+      refused === undefined
+        ? new ConnectionTransientError({ reason: "transport", detail: "The socket closed." })
+        : new ConnectionBlockedError({ reason: "permission", detail: refused }),
     ),
   );
   const reconnect = async () => {
@@ -675,6 +683,19 @@ export function dropConnection() {
     await run(environmentCatalog.retryNow, ENVIRONMENT_ID);
   };
   return { reconnect, [Symbol.asyncDispose]: reconnect };
+}
+
+let sessionScopes: ReadonlyArray<AuthEnvironmentScope> = AuthStandardClientScopes;
+
+/** Signs the open app in with only these permissions, over a new connection, until disposed. */
+export async function signInWith(scopes: ReadonlyArray<AuthEnvironmentScope>) {
+  const signIn = async (next: typeof scopes) => {
+    sessionScopes = next;
+    // The app keeps what it knows of its session for as long as the connection stays up.
+    await dropConnection().reconnect();
+  };
+  await signIn(scopes);
+  return { [Symbol.asyncDispose]: () => signIn(AuthStandardClientScopes) };
 }
 
 /** Connects a second environment with one project, which answers only the RPCs in `answers`. */
@@ -757,17 +778,20 @@ export function installFakeEnvironment(
     readonly scratchWorkspaceRoot?: string;
     /** The server runs initiatives, and so is new enough for scheduled task thread modes. */
     readonly initiatives?: boolean;
+    /** The server also keeps a list of tasks for each initiative. */
+    readonly initiativeTasks?: boolean;
     /** Initiatives can follow a Linear project. */
     readonly initiativeLinear?: boolean;
+    /** The server can show issues, also when no thread has one. */
+    readonly issues?: boolean;
   },
 ): Disposable {
-  const capabilities: Readonly<Record<string, boolean>> = options?.initiatives
-    ? {
-        initiatives: true,
-        scheduledTaskThreadModes: true,
-        ...(options.initiativeLinear ? { initiativeLinear: true } : {}),
-      }
-    : {};
+  const capabilities: Readonly<Record<string, boolean>> = {
+    ...(options?.initiatives ? { initiatives: true, scheduledTaskThreadModes: true } : {}),
+    ...(options?.initiativeTasks ? { initiativeTasks: true } : {}),
+    ...(options?.initiativeLinear ? { initiativeLinear: true } : {}),
+    ...(options?.issues ? { issues: true } : {}),
+  };
   threads = fixtures;
   baseServerConfig = {
     ...makeServerConfig(
@@ -799,7 +823,7 @@ export function installFakeEnvironment(
       return json({
         authenticated: true,
         auth,
-        scopes: AuthStandardClientScopes,
+        scopes: sessionScopes,
         sessionMethod: "browser-session-cookie",
         expiresAt: "2099-01-01T00:00:00.000Z",
       });
@@ -863,10 +887,13 @@ export function liveValue<A>(initial: A) {
   };
 }
 
-/** Answers one RPC method with `handler` until disposed. */
-export function answerRpc(method: string, handler: (input: never) => unknown): Disposable {
+/** Answers one RPC method with `handler` until disposed. It also gets the usual answer. */
+export function answerRpc(
+  method: string,
+  handler: (input: never, usual: () => unknown) => unknown,
+): Disposable {
   const previous = handlers[method];
-  handlers[method] = handler;
+  handlers[method] = (input) => handler(input, () => previous?.(input));
   return {
     [Symbol.dispose]: () => {
       if (previous) handlers[method] = previous;

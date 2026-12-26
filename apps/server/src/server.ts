@@ -77,6 +77,7 @@ import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as InitiativeLinearService from "./initiatives/InitiativeLinearService.ts";
 import * as InitiativeStore from "./initiatives/InitiativeStore.ts";
 import * as LinearWritePolicy from "./initiatives/LinearWritePolicy.ts";
+import * as RepositoryOrigin from "./initiatives/RepositoryOrigin.ts";
 import * as IssueService from "./issue/IssueService.ts";
 import * as IssueTrackerConnections from "./issue/IssueTrackerConnections.ts";
 import * as IssueTrackerBindings from "./persistence/IssueTrackerBindings.ts";
@@ -526,7 +527,11 @@ const layerPullRequestService = PullRequestService.layer.pipe(
 // instance the listing reads through.
 const layerIssueService = Layer.merge(IssueService.layer, IssueTrackerConnections.layer).pipe(
   Layer.provide(Layer.merge(IssueTrackerRegistry.layer, IssueTrackerBindings.layer)),
-  Layer.provide(LinearWritePolicy.layer.pipe(Layer.provide(InitiativeStore.layer))),
+  Layer.provide(
+    LinearWritePolicy.layer.pipe(
+      Layer.provide(Layer.merge(InitiativeStore.layer, RepositoryOrigin.layer)),
+    ),
+  ),
 );
 
 // One instance serves MCP link calls and refreshes snapshots on thread events.
