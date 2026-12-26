@@ -5,7 +5,6 @@ import {
   readTaskField,
 } from "@t3tools/client-runtime/initiative-task-list";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type { InitiativeTask } from "@t3tools/contracts/initiativeTask";
 import {
   INITIATIVE_TASK_DESCRIPTION_MAX_CHARS,
   INITIATIVE_TASK_TITLE_MAX_CHARS,
@@ -25,6 +24,7 @@ import { Button, InlineButton } from "../ui/button";
 import { Input } from "../ui/input";
 import { Spinner } from "../ui/spinner";
 import { Textarea } from "../ui/textarea";
+import { useOpenBoardIssueLink } from "./boardIssueLinks";
 import { TaskStage, TaskWorker, useTaskWorkerNames } from "./InitiativeTaskInfo";
 import { NO_NEW_TASK, newTaskText, useInitiativeTaskDrafts } from "./initiativeTaskDrafts";
 import { NotLoaded, UpdatesStopped } from "./PanelMessage";
@@ -159,9 +159,14 @@ function TaskForm({
 export function NewTaskPage({
   threadRef,
   canChange,
+  onBack,
+  onCreated,
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly canChange: boolean;
+  readonly onBack: () => void;
+  /** Also called when the save ends after this page has closed. */
+  readonly onCreated?: (id: InitiativeTaskId) => void;
 }) {
   const gt = useGT();
   const { environmentId, threadId: initiativeId } = threadRef;
@@ -184,10 +189,8 @@ export function NewTaskPage({
       void showInitiativeTaskFailure("save", "create-task", initiativeId, result);
       return;
     }
-    change(({ page }) => ({
-      newTask: NO_NEW_TASK,
-      page: page.kind === "task" ? page : { kind: "list", from: id },
-    }));
+    change(() => ({ newTask: NO_NEW_TASK, created: id }));
+    onCreated?.(id);
   };
 
   return (
@@ -203,7 +206,7 @@ export function NewTaskPage({
         change(({ newTask }) => ({ newTask: { ...newTask, description } }))
       }
       onSave={() => void save()}
-      onBack={() => change(() => ({ page: { kind: "list", from: null } }))}
+      onBack={onBack}
     />
   );
 }
@@ -211,24 +214,26 @@ export function NewTaskPage({
 export function InitiativeTaskPage({
   threadRef,
   row,
-  tasks,
   canChange,
   isChanging,
   onDecide,
+  onBack,
+  hasPanel = true,
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly row: InitiativeTaskRow;
-  /** All of the initiative's. */
-  readonly tasks: ReadonlyArray<InitiativeTask>;
   readonly canChange: boolean;
   readonly isChanging: boolean;
   readonly onDecide: (decision: InitiativeTaskDecision) => void;
+  readonly onBack: () => void;
+  /** Whether the coordinator's right panel is on screen, to open links in. */
+  readonly hasPanel?: boolean;
 }) {
   const gt = useGT();
   const { environmentId, threadId: initiativeId } = threadRef;
   const { task, finished } = row;
   const { id, issue } = task;
-  const { edits, change, changeEdit } = useInitiativeTaskDrafts(threadRef);
+  const { edits, changeEdit } = useInitiativeTaskDrafts(threadRef);
   const edit = edits[id];
   const saving = edit?.saving === true;
   const details = useEnvironmentQuery(
@@ -237,7 +242,9 @@ export function InitiativeTaskPage({
   const update = useAtomCommand(serverEnvironment.updateInitiativeTask, { reportFailure: false });
   const clicks = useLandedClicks([`description:${details.error ?? ""}`]);
   const workerName = useTaskWorkerNames(environmentId, [row]);
-  const openIssueLink = useOpenIssueLink(threadRef);
+  const openInPanel = useOpenIssueLink(threadRef);
+  const openOnPage = useOpenBoardIssueLink(threadRef);
+  const openIssueLink = hasPanel ? openInPanel : openOnPage;
   const serverTitle = { text: task.title, updatedAt: task.updatedAt };
   const serverDescription = details.data && {
     text: details.data.description,
@@ -327,7 +334,7 @@ export function InitiativeTaskPage({
           }));
         }}
         onSave={() => void save()}
-        onBack={() => change(() => ({ page: { kind: "list", from: id } }))}
+        onBack={onBack}
         about={
           <div className="flex flex-col gap-1">
             <div className="flex items-center gap-2 text-xs">
@@ -348,8 +355,13 @@ export function InitiativeTaskPage({
                 </InlineButton>
               )}
             </div>
-            <TaskWorker threadRef={threadRef} row={row} name={workerName(row)} />
-            <PlanPageInfo threadRef={threadRef} row={row} tasks={tasks} />
+            <TaskWorker
+              threadRef={threadRef}
+              row={row}
+              name={workerName(row)}
+              hasPanel={hasPanel}
+            />
+            <PlanPageInfo threadRef={threadRef} row={row} />
           </div>
         }
         actions={

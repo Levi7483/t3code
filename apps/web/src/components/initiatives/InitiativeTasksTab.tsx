@@ -1,7 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { initiativePlanGroups } from "@t3tools/client-runtime/initiative-plan";
 import {
-  createCorrection,
   initiativeTaskDrop,
   type InitiativeTaskRow,
 } from "@t3tools/client-runtime/initiative-task-list";
@@ -12,7 +11,7 @@ import type { Initiative } from "@t3tools/contracts/initiative";
 import type { InitiativeTask, InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import { T } from "gt-react";
 import { PlusIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { initiativeQueueAtom, initiativeTaskRowsAtom } from "~/state/initiativeTasks";
@@ -26,7 +25,7 @@ import { InitiativeTaskPage, NewTaskPage } from "./InitiativeTaskPage";
 import { InitiativeTaskList, type TaskActions, TASKS_PAGE_COUNT } from "./InitiativeTaskList";
 import { InitiativeTaskMenu } from "./InitiativeTaskMenu";
 import { useInitiativeNotice } from "./initiativeNotices";
-import { NO_NEW_TASK, newTaskText, useInitiativeTaskDrafts } from "./initiativeTaskDrafts";
+import { useInitiativeTaskDrafts, useSavedNewTask } from "./initiativeTaskDrafts";
 import { NotLoaded, PanelMessage, RetryLine, UpdatesStopped } from "./PanelMessage";
 import { PlanApproval } from "./PlanApproval";
 import { PlanQueue } from "./PlanQueue";
@@ -56,7 +55,7 @@ export function InitiativeTasksTab(props: TasksTabProps) {
 }
 
 /** Everything about a row that decides where it and its controls are. */
-const layoutOf = ({ task, stage, finished, doneBy, canAnswer }: InitiativeTaskRow) =>
+export const layoutOf = ({ task, stage, finished, doneBy, canAnswer }: InitiativeTaskRow) =>
   JSON.stringify([
     task.id,
     finished,
@@ -89,7 +88,7 @@ function LoadedTasks({
   );
   const archived = initiative.status === "archived";
   const canChange = canOperate && !archived;
-  const { page, newTask, change } = useInitiativeTaskDrafts(threadRef);
+  const { page, change } = useInitiativeTaskDrafts(threadRef);
   const changes = useInitiativeTaskChanges(
     threadRef,
     rows.map(({ task }) => task),
@@ -125,26 +124,18 @@ function LoadedTasks({
   );
   const workersMissing = familyRead === "failed" && shown.some(({ stage }) => stage === "unknown");
 
-  // Its reply was lost, but it was saved just as it is in the form.
-  const createdId =
-    newTask.id !== null &&
-    !newTask.saving &&
-    byId.has(newTask.id) &&
-    createCorrection(newTask.sent, newTaskText(newTask)) === null
-      ? newTask.id
-      : null;
+  const createdId = useSavedNewTask(
+    threadRef,
+    (id) => byId.has(id),
+    (id) =>
+      change((current) => ({
+        page: current.page.kind === "new" ? { kind: "list", from: id } : current.page,
+      })),
+  );
   // The page is about to go to it, also when someone has finished it by now.
   const goesToFinished =
     page.kind === "new" && createdId !== null && byId.get(createdId)?.finished === true;
   if (goesToFinished && !finishedExpanded) setFinishedExpanded(true);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the server's list decides when the draft is done, or its next text would replace the saved task's
-  useEffect(() => {
-    if (createdId === null) return;
-    change((current) => ({
-      newTask: NO_NEW_TASK,
-      page: current.page.kind === "new" ? { kind: "list", from: createdId } : current.page,
-    }));
-  });
 
   const plannedShown =
     page.kind === "new" || pageRow !== undefined
@@ -225,16 +216,25 @@ function LoadedTasks({
           </RetryLine>
         ) : null}
         {page.kind === "new" ? (
-          <NewTaskPage threadRef={threadRef} canChange={canChange} />
+          <NewTaskPage
+            threadRef={threadRef}
+            canChange={canChange}
+            onBack={() => change(() => ({ page: { kind: "list", from: null } }))}
+            onCreated={(id) =>
+              change((current) => ({
+                page: current.page.kind === "task" ? current.page : { kind: "list", from: id },
+              }))
+            }
+          />
         ) : pageRow !== undefined ? (
           <InitiativeTaskPage
             key={pageRow.task.id}
             threadRef={threadRef}
             row={pageRow}
-            tasks={tasks}
             canChange={canChange}
             isChanging={changes.changing.includes(pageRow.task.id)}
             onDecide={(decision) => decide(pageRow.task.id, decision)}
+            onBack={() => change(() => ({ page: { kind: "list", from: pageRow.task.id } }))}
           />
         ) : (
           <>

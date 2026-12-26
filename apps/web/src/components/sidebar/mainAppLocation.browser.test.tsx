@@ -70,6 +70,17 @@ describe("main app return location", () => {
     expect(router.state.location.pathname).not.toMatch(/^\/workflows\/?$/);
   });
 
+  it("does not return Back from Initiatives to an initiative's board", async () => {
+    await using screen = await render(<ReturnControls />, { router: THREAD_PATH });
+    const router = screen.router!;
+    using _tracking = { [Symbol.dispose]: startMainAppLocationTracking(router) };
+    await settled(router, router.navigate({ href: "/initiatives/environment-one/thread-two" }));
+    await settled(router, router.navigate({ href: "/initiatives" }));
+
+    await userEvent.click(screen.getByRole("button", { name: "Back to app" }));
+    await vi.waitFor(() => expect(router.state.location.pathname).toBe(THREAD_PATH));
+  });
+
   it("closes Settings opened over agent sign-in approval to the page before it", async () => {
     await using screen = await render(<ReturnControls />, { router: THREAD_PATH });
     const router = screen.router!;

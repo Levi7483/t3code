@@ -1,13 +1,15 @@
+import { useAtomValue } from "@effect/atom-react";
 import {
   canApproveUnproposed,
   initiativePlanGroups,
   overlappingTasks,
 } from "@t3tools/client-runtime/initiative-plan";
 import type { InitiativeTaskRow } from "@t3tools/client-runtime/initiative-task-list";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type { InitiativeTask } from "@t3tools/contracts/initiativeTask";
 import { T } from "gt-react";
 
+import { initiativeTasksAtom } from "~/state/initiativeTasks";
 import { Button } from "../ui/button";
 import { PlanFacts, PlanWait } from "./PlanTaskInfo";
 import { usePlanActions } from "./usePlanActions";
@@ -24,13 +26,12 @@ function placeOf(row: InitiativeTaskRow) {
 export function PlanPageInfo({
   threadRef,
   row,
-  tasks,
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly row: InitiativeTaskRow;
-  readonly tasks: ReadonlyArray<InitiativeTask>;
 }) {
   const { refused } = usePlanActions(threadRef);
+  const tasks = useAtomValue(initiativeTasksAtom(threadKey(threadRef))) ?? [];
   const place = placeOf(row);
   const { id, plan } = row.task;
   if (place === null || plan === undefined) return null;

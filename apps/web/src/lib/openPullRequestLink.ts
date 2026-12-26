@@ -318,7 +318,8 @@ export function startDeferredChangeRequestLinkOpen(panel?: ScopedThreadRef): () 
   return () => isLatestOpen() && window.location.href === location && isPanelUnchanged();
 }
 
-export function useOpenPrLink(threadRef?: ScopedThreadRef) {
+/** Without a thread, whose panel would show it, the Pull requests page does, for `environmentId`. */
+export function useOpenPrLink(threadRef?: ScopedThreadRef, environmentId?: EnvironmentId) {
   const m = useMessages();
   const openChangeRequest = useOpenChangeRequestLink(threadRef);
   const openLink = useOpenLink(threadRef);
@@ -332,7 +333,9 @@ export function useOpenPrLink(threadRef?: ScopedThreadRef) {
     if (openInBrowser && isAnchor) return false;
 
     event.preventDefault();
-    if (!openInBrowser && openChangeRequest(event, prUrl, targetThreadRef)) return true;
+    if (!openInBrowser && openChangeRequest(event, prUrl, targetThreadRef, environmentId)) {
+      return true;
+    }
 
     void openLink(prUrl, { event, threadRef: targetThreadRef }).catch((error: unknown) => {
       console.error(error);
