@@ -47,17 +47,20 @@ const isFileUrl = (url: string) => /^file:\/\//i.test(url);
 const isLocal = (url: string, platform: NodeJS.Platform) =>
   isFileUrl(url) || (platform === "win32" && /^[a-z]:/i.test(url)) || !/^[^\\/]*:/.test(url);
 
-/** The addresses Git reads itself: the first group for those that don't go through ssh. */
-const URL_FORM =
-  /^(?:(https?|ftps?|git)|ssh|git\+ssh|ssh\+git):\/\/(?:[^/?#]*@)?(\[[^\]]+\]|[^:/?#]+)(?::\d*)?(\/.*)$/is;
-/** `[user@]host:path`. After `scheme://` or `helper::`, another program decides where it goes. */
-const SCP_FORM = /^(?![a-z0-9+.-]+:(?::|\/\/))(?:[^/@:]*@)?(\[[^\]]+\]|[^@:/]+):(.*)$/is;
-/** Also for what ssh answers. Git decodes a `%`, and ssh reads a leading `-` as an option. */
-const USABLE_HOST = /^(?!-)[^\s\p{Cc}\uFFFD%/\\?#@]+$/u;
-/** `ssh`, with only options that can't change where it goes. */
-const PLAIN_SSH =
-  /^(?:[\w.~/@%+:,-]*\/)?ssh(?:\.exe)?(?:[ \t]+(?:-[46qTvC]+|-i[ \t]+[\w.~/][\w.~/@%+=:,-]*|-o[ \t]+IdentitiesOnly=\w+))*[ \t]*$/;
+/** The only addresses with a key, `scheme://[login@]host[:port]/path` and `[user@]host:path`. */
+const URL_FORM = /^(https?|git|ssh):\/\/(?:[^/@]*@)?([^/:@]+)(?::\d+)?\/(.*)$/i;
+const SCP_FORM = /^(?![a-z0-9+.-]+:(?::|\/\/))(?:[^/:@[\]]*@)?([^/:@]+):(.*)$/i;
+const HOST = /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/i;
+const SSH_PROGRAM =
+  /^(?:(?:\/usr\/bin\/|\/usr\/local\/bin\/|\/opt\/homebrew\/bin\/)?ssh|c:[\\/]windows[\\/]system32[\\/]openssh[\\/]ssh\.exe)$/i;
+/** Those that can't change where ssh goes. */
+const SSH_OPTIONS =
+  /^(?:[ \t]+(?:-[46qTvC]+|-i[ \t]+[\w.~/][\w.~/@%+=:,-]*|-o[ \t]+IdentitiesOnly=\w+))*[ \t]*$/;
 const MAX_SSH_CHANGES = 5;
+const SETTINGS = "^(remote[.]origin[.].*|core[.]sshcommand)$";
+
+const isPlainSsh = (command: string) =>
+  SSH_PROGRAM.test(command.replace(/\s.*$/s, "")) && SSH_OPTIONS.test(command.replace(/^\S+/, ""));
 
 /** Public forges also answer as `www.`, and serve SSH on port 443 as `ssh.` or `altssh.`. */
 const publicHostOf = (host: string) =>
@@ -67,81 +70,58 @@ const publicHostOf = (host: string) =>
       sourceControlDefinitions.definitions.some(({ isPublicHostname }) => isPublicHostname?.(name)),
   );
 
-const hostOf = (written: string) => written.toLowerCase().replace(/\.+$/, "");
-
 const isNotInstalled = ({ cause }: ProcessRunner.ProcessSpawnError) =>
   PlatformError.isPlatformError(cause) && cause.reason._tag === "NotFound";
 
 /**
- * The host that ssh ends up at from this one, asked as written: a `Host` in its config matches
- * capitals too. Other addresses take the same steps as SSH ones, so that both meet, whatever name
- * ssh uses for the server. Without ssh, they go where they say.
+ * The host that ssh ends up at from this one, asked as spelled because a `Host` in its config
+ * matches capitals too. HTTP addresses take the same steps as SSH ones, so that both meet, whatever
+ * name ssh uses for the server. Without ssh, they go where they say.
  */
-const finalHostOf = Effect.fnUntraced(function* (
-  written: string,
-  sshCommand: Effect.Effect<string, ProcessRunner.ProcessRunError | string> | null,
-) {
-  const seen: Array<string> = [];
+const finalHostOf = Effect.fnUntraced(function* (written: string, isSsh: boolean) {
   let host = written;
-  while (true) {
-    const name = hostOf(host);
-    const publicHost = publicHostOf(name);
+  for (let changes = 0; changes <= MAX_SSH_CHANGES; changes += 1) {
+    if (!HOST.test(host)) return yield* Effect.fail("T3 Code doesn't read this kind of host.");
+    const publicHost = publicHostOf(host.toLowerCase());
     if (publicHost !== undefined) return publicHost;
-    // Every host of a loop has to give the same answer.
-    const loop = seen.indexOf(host);
-    if (loop !== -1) return seen.slice(loop).toSorted()[0]!;
-    if (!USABLE_HOST.test(host)) {
-      return yield* Effect.fail("ssh can't be asked about this host.");
-    }
-    if (seen.length === 0 && sshCommand !== null && !PLAIN_SSH.test(yield* sshCommand)) {
-      return yield* Effect.fail("Git uses another SSH command here.");
-    }
     const next = yield* readSshHostName(host).pipe(
-      Effect.map(hostOf),
       Effect.catchTags({
         ProcessSpawnError: (error) =>
-          sshCommand === null && isNotInstalled(error) ? Effect.succeed(name) : Effect.fail(error),
+          !isSsh && isNotInstalled(error) ? Effect.succeed(host) : Effect.fail(error),
       }),
     );
-    if (next === host) return name;
-    seen.push(host);
-    if (seen.length > MAX_SSH_CHANGES) return yield* Effect.fail("Too many SSH aliases in a row.");
+    if (next === host) return host.toLowerCase();
     host = next;
   }
+  return yield* Effect.fail("Too many SSH aliases in a row.");
 });
 
 /** Every form of an address is first spelled `https://<final host>/<path>`. */
-const networkKeyOf = Effect.fnUntraced(function* (
-  written: string,
-  sshCommand: Effect.Effect<string, ProcessRunner.ProcessRunError | string>,
-) {
-  // Git also takes a port in scp form, as `[user@host:port]:path`.
-  const url = written.trim().replace(/^(?:[^/@:[]*@)?\[(?:[^\]@]*@)?([^\]:@]+)(?::\d+)?\]:/, "$1:");
-  const [, scheme, urlHost, urlPath] = URL_FORM.exec(url) ?? [];
-  const [, host = urlHost, rest = urlPath] = SCP_FORM.exec(url) ?? [];
-  if (host === undefined || rest === undefined) {
-    return yield* Effect.fail("T3 Code can't tell which server the origin is on.");
+const networkKeyOf = Effect.fnUntraced(function* (url: string, sshCommand: string) {
+  const [, scheme = "ssh", host, path] =
+    URL_FORM.exec(url) ?? SCP_FORM.exec(url)?.toSpliced(1, 0, "ssh") ?? [];
+  if (host === undefined || path === undefined || /[?#]/.test(url)) {
+    return yield* Effect.fail("T3 Code doesn't read this kind of address.");
   }
-  // Only HTTP ends a path at `?` or `#`. A `%` that escapes nothing stands for itself.
-  const parts = (/^http/i.test(scheme ?? "") ? rest.replace(/[?#].*$/s, "") : rest)
-    .replace(/%(?![0-9a-f]{2})/gi, "%25")
-    .replace(/[?#]/g, encodeURIComponent)
-    .split("/")
-    .filter((part) => part !== "");
-  if (parts.every((part) => [".", "..", ".git"].includes(part))) {
-    return yield* Effect.fail("The origin names no repository.");
+  const isSsh = scheme.toLowerCase() === "ssh";
+  if (isSsh && !isPlainSsh(sshCommand)) {
+    return yield* Effect.fail("Git uses another SSH command here.");
   }
-  const finalHost = yield* finalHostOf(
-    host.replace(/^\[|\]$/g, ""),
-    scheme === undefined ? sshCommand : null,
-  );
-  const authority = finalHost.includes(":") ? `[${finalHost}]` : finalHost;
-  const spelling = `https://${authority}/${canonicalRepositoryPath(parts.join("/"))}`;
-  return sourceControlDefinitions.canonicalRepositoryKey(
-    sourceControlDefinitions.repositoryKeyFromRemote(
-      URL.canParse(spelling) ? new URL(spelling).href : spelling,
-    ),
-  );
+  const encodedParts = path.split("/").filter((part) => part !== "");
+  const parts = yield* Effect.try({
+    try: () => encodedParts.map(decodeURIComponent),
+    catch: () => "The path of the origin can't be decoded.",
+  });
+  if (
+    parts.every((part) => part.toLowerCase() === ".git") ||
+    parts.some((part) => /^\.\.?$|[/\\\p{Cc}]/u.test(part))
+  ) {
+    return yield* Effect.fail("The path of the origin names no repository.");
+  }
+  const repository = canonicalRepositoryPath(parts.map(encodeURIComponent).join("/"));
+  const address = `https://${yield* finalHostOf(host, isSsh)}/${repository}`;
+  const key = sourceControlDefinitions.repositoryKeyFromRemote(address);
+  return sourceControlDefinitions.canonicalRepositoryKey(key);
 });
 
 const make = Effect.gen(function* () {
@@ -192,20 +172,38 @@ const make = Effect.gen(function* () {
         ? null
         : yield* Effect.fail(`git remote: ${remotes.stderr}`);
     }
+    if (!/^origin\t/m.test(remotes.stdout)) return null;
+    // Each setting is `<scope>\0<name>\n<value>\0`.
+    const { code, stdout, stderr } = yield* git(
+      "config",
+      "-z",
+      "--show-scope",
+      "--get-regexp",
+      SETTINGS,
+    );
+    // 1 when nothing matches.
+    if (code !== 0 && code !== 1) return yield* Effect.fail(`git config: ${stderr}`);
+    const settings = `\0${stdout}`;
+    // Git also names an `origin` that only the user's own settings mention, as for `prune`.
+    const isOwn = /\0(?!global|system)[a-z]+\0remote\.|\0remote\.origin\.(?:url|vcs)/;
+    if (!isOwn.test(settings)) return null;
+    // Printed with `insteadOf` applied. Without an address, Git may print the remote's name.
     const url = /^origin\t(.+) \(fetch\)/m.exec(remotes.stdout)?.[1];
-    if (url === undefined) return null;
+    if (
+      url === undefined ||
+      !/\0remote\.origin\.url\n/.test(settings) ||
+      /\0remote\.origin\.(?:url\n?\0|vcs)/.test(settings)
+    ) {
+      return yield* Effect.fail("The origin has no address of its own.");
+    }
     if (!isLocal(url, platform)) {
       // Which one counts, and that an empty one does, is as in Git.
-      const sshCommand = Effect.gen(function* () {
-        if (environment.GIT_SSH_COMMAND !== undefined) return environment.GIT_SSH_COMMAND;
-        const config = yield* git("config", "--get", "core.sshCommand");
-        if (config.code === 0) return config.stdout.replace(/\r?\n$/, "");
-        if (config.code !== 1) return yield* Effect.fail(`git config: ${config.stderr}`);
-        return environment.GIT_SSH ?? "ssh";
-      });
-      return yield* networkKeyOf(url, sshCommand).pipe(
-        Effect.provideService(ProcessRunner.ProcessRunner, processRunner),
-      );
+      const sshCommand =
+        environment.GIT_SSH_COMMAND ??
+        [...settings.matchAll(/\0core\.sshcommand\n?([^\0]*)/g)].at(-1)?.[1] ??
+        environment.GIT_SSH ??
+        "ssh";
+      return yield* networkKeyOf(url, sshCommand);
     }
 
     let target = url;
@@ -236,6 +234,7 @@ const make = Effect.gen(function* () {
   return RepositoryOrigin.of({
     keyOf: Effect.fn("RepositoryOrigin.keyOf")(function* (folder) {
       return yield* readKey(folder).pipe(
+        Effect.provideService(ProcessRunner.ProcessRunner, processRunner),
         Effect.mapError((cause) => new RepositoryOriginUnknownError({ folder, cause })),
       );
     }),

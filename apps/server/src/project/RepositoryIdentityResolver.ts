@@ -210,7 +210,7 @@ const SSH_HOST_NAME = /^[a-z0-9][a-z0-9.-]*$/u;
 const IPV4 = /^[\d.]+$/u;
 
 /**
- * The `HostName` ssh uses for `[user@]host`, lower case. Fails when ssh isn't installed, gives
+ * The `HostName` ssh uses for `[user@]host`, as spelled. Fails when ssh isn't installed, gives
  * no answer or names none. `ssh -G` prints the configuration it would use and opens no
  * connection.
  */
@@ -230,8 +230,7 @@ export const readSshHostName = Effect.fn("RepositoryIdentityResolver.readSshHost
     .split("\n")
     .find((line) => line.startsWith("hostname "))
     ?.slice("hostname ".length)
-    .trim()
-    .toLowerCase();
+    .trim();
   return hostName ? hostName : yield* Effect.fail("ssh -G named no host");
 });
 
@@ -245,6 +244,7 @@ const sshResolvedRemoteUrl = Effect.fn("RepositoryIdentityResolver.sshResolvedRe
     const [, scheme = "", user = "", host = "", rest = ""] = match;
     if (sourceControlDefinitions.findByPublicHost(host)) return remoteUrl;
     const hostName = yield* readSshHostName(`${user}${host}`).pipe(
+      Effect.map((name) => name.toLowerCase()),
       Effect.orElseSucceed(() => null),
     );
     if (
