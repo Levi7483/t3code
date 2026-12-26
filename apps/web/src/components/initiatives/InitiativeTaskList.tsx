@@ -45,11 +45,11 @@ export interface TaskActions {
   readonly onOpen: (id: InitiativeTaskId) => void;
   readonly onAnswer: (worker: { readonly id: ThreadId; readonly title: string }) => void;
   readonly onDecide: (id: InitiativeTaskId, decision: InitiativeTaskDecision) => void;
-  /** Puts a task in the place of another, as seen in `shownIds`. */
+  /** Puts a task in the place of another, in the order the user saw: that of all open tasks. */
   readonly onMove: (
     id: InitiativeTaskId,
     overId: InitiativeTaskId,
-    shownIds: ReadonlyArray<InitiativeTaskId>,
+    seenIds: ReadonlyArray<InitiativeTaskId>,
   ) => void;
 }
 
@@ -86,14 +86,18 @@ export function InitiativeTaskList({
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
+  const current = { shownIds: open.shown.map(idOf), openIds };
   // The order at pick-up, so nothing moves away from under a task being dragged.
-  const [draggedIn, setDraggedIn] = useState<ReadonlyArray<InitiativeTaskId> | null>(null);
-  const openRows = draggedIn === null ? open.shown : draggedIn.flatMap((id) => rows.get(id) ?? []);
+  const [draggedIn, setDraggedIn] = useState<typeof current | null>(null);
+  const seen = draggedIn ?? current;
+  // A task shown from further down can't be sorted: the one above it on screen is not the one above
+  // it in the order.
+  const sortableIds = seen.shownIds.filter((id, index) => seen.openIds[index] === id);
+  const openRows = seen.shownIds.flatMap((id) => rows.get(id) ?? []);
   const finishedRows =
     draggedIn === null
       ? finished.shown
-      : finished.shown.filter(({ task }) => !draggedIn.includes(task.id));
-  const shownIds = openRows.map(idOf);
+      : finished.shown.filter(({ task }) => !draggedIn.shownIds.includes(task.id));
   const workerName = useTaskWorkerNames(threadRef.environmentId, [...openRows, ...finishedRows]);
   const titleOf = (id: string | number) => rows.get(id as InitiativeTaskId)?.task.title ?? "";
   const row = (entry: InitiativeTaskRow) => ({
@@ -132,21 +136,25 @@ export function InitiativeTaskList({
         }}
         collisionDetection={closestCenter}
         modifiers={[restrictToVerticalAxis, restrictToParentElement]}
-        onDragStart={() => setDraggedIn(shownIds)}
+        onDragStart={() => setDraggedIn(current)}
         onDragCancel={() => setDraggedIn(null)}
         onDragEnd={({ active, over }) => {
           setDraggedIn(null);
           if (over === null) return;
-          actions.onMove(active.id as InitiativeTaskId, over.id as InitiativeTaskId, shownIds);
+          actions.onMove(active.id as InitiativeTaskId, over.id as InitiativeTaskId, seen.openIds);
         }}
       >
-        <SortableContext items={shownIds} strategy={verticalListSortingStrategy}>
+        <SortableContext items={sortableIds} strategy={verticalListSortingStrategy}>
           <ul aria-label={gt`Open tasks`}>
             {openRows.map((entry) => (
               <SortableTaskRow
                 key={entry.task.id}
                 {...row(entry)}
-                canMove={canChange && (draggedIn !== null || openIds.length > 1)}
+                canMove={
+                  canChange &&
+                  sortableIds.includes(entry.task.id) &&
+                  (draggedIn !== null || openIds.length > 1)
+                }
               />
             ))}
           </ul>
@@ -210,7 +218,7 @@ function SortableTaskRow({ canMove, ...props }: TaskRowProps & { readonly canMov
     transform,
     transition,
     isDragging,
-  } = useSortable({ id, disabled: !canMove });
+  } = useSortable({ id, disabled: { draggable: !canMove, droppable: !canMove } });
   return (
     <TaskRow
       {...props}

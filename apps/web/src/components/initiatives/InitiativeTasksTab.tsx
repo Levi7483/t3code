@@ -129,8 +129,8 @@ function LoadedTasks({
     if (pageRow === undefined) change(() => ({ page: { kind: "list", from: null } }));
     changes.decide(id, decision);
   };
-  const move: TaskActions["onMove"] = (id, overId, shownIds) => {
-    const drop = initiativeTaskDrop({ shownIds, openIds, id, overId });
+  const move: TaskActions["onMove"] = (id, overId, seenIds) => {
+    const drop = initiativeTaskDrop({ shownIds: seenIds, openIds, id, overId });
     if (drop === null) return;
     clicks.reset();
     changes.move(id, drop.after);
