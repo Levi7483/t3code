@@ -677,19 +677,22 @@ export function dropConnection() {
   return { reconnect, [Symbol.asyncDispose]: reconnect };
 }
 
-/** What the app's session may do. */
 let sessionScopes: ReadonlyArray<AuthEnvironmentScope> = AuthStandardClientScopes;
-/** Takes these rights from the app's session until disposed. It reads them when it connects. */
-export async function withoutScopes(
-  ...missing: ReadonlyArray<AuthEnvironmentScope>
-): Promise<AsyncDisposable> {
-  const signIn = async (scopes: typeof sessionScopes) => {
-    sessionScopes = scopes;
+
+/** Signs the open app in with only these permissions, over a new connection, until disposed. */
+export async function signInWith(scopes: ReadonlyArray<AuthEnvironmentScope>) {
+  const signIn = async (next: typeof scopes) => {
+    sessionScopes = next;
+    // The app keeps what it knows of its session for as long as the connection stays up.
     await dropConnection().reconnect();
   };
-  await signIn(AuthStandardClientScopes.filter((scope) => !missing.includes(scope)));
+  await signIn(scopes);
   return { [Symbol.asyncDispose]: () => signIn(AuthStandardClientScopes) };
 }
+
+/** The same with the usual permissions, less these. */
+export const withoutScopes = (...missing: ReadonlyArray<AuthEnvironmentScope>) =>
+  signInWith(AuthStandardClientScopes.filter((scope) => !missing.includes(scope)));
 
 /** Connects a second environment with one project, which answers only the RPCs in `answers`. */
 export async function connectOtherEnvironment(options: {
@@ -771,20 +774,20 @@ export function installFakeEnvironment(
     readonly scratchWorkspaceRoot?: string;
     /** The server runs initiatives, and so is new enough for scheduled task thread modes. */
     readonly initiatives?: boolean;
+    /** The server also keeps a list of tasks for each initiative. */
+    readonly initiativeTasks?: boolean;
     /** Initiatives can follow a Linear project. */
     readonly initiativeLinear?: boolean;
     /** Coordinators can suggest Linear updates. */
     readonly initiativeLinearSuggestions?: boolean;
   },
 ): Disposable {
-  const capabilities: Readonly<Record<string, boolean>> = options?.initiatives
-    ? {
-        initiatives: true,
-        scheduledTaskThreadModes: true,
-        ...(options.initiativeLinear ? { initiativeLinear: true } : {}),
-        ...(options.initiativeLinearSuggestions ? { initiativeLinearSuggestions: true } : {}),
-      }
-    : {};
+  const capabilities: Readonly<Record<string, boolean>> = {
+    ...(options?.initiatives ? { initiatives: true, scheduledTaskThreadModes: true } : {}),
+    ...(options?.initiativeTasks ? { initiativeTasks: true } : {}),
+    ...(options?.initiativeLinear ? { initiativeLinear: true } : {}),
+    ...(options?.initiativeLinearSuggestions ? { initiativeLinearSuggestions: true } : {}),
+  };
   threads = fixtures;
   baseServerConfig = {
     ...makeServerConfig(

@@ -40,7 +40,26 @@ const sshHostNames = new Map([
   ["b.example.com", "a.example.com"],
   ["dash.example.com", "-oops.example.com"],
   ["exits-later", "exits.example.com"],
+  ["_work", "gitlab.example.com"],
+  ["ip6-box", "2001:db8::7"],
+  ["azure-work", "ssh.dev.azure.com"],
 ]);
+/** An address that ssh leads from host to host, this many times, until it gets to `last`. */
+const afterChanges = (changes: number, last: string) => {
+  const step = (number: number) => `step${number}.of${changes}.to.${last.replaceAll(":", "-")}`;
+  for (let number = 1; number <= changes; number += 1) {
+    sshHostNames.set(step(number), number === changes ? last : step(number + 1));
+  }
+  return `git@${step(1)}:acme/web.git`;
+};
+/** This many hosts that lead from one to the next, and from the last to the first. */
+const loopOf = (size: number) => {
+  const host = (number: number) => `loop${number % size}.of${size}.example.com`;
+  return Array.from({ length: size }, (_, number) => {
+    sshHostNames.set(host(number), host(number + 1));
+    return `git@${host(number)}:acme/web.git`;
+  });
+};
 /** Hosts for which `ssh -G` doesn't name a host. */
 const sshWithoutAnswer = {
   exits: "exits.example.com",
@@ -49,7 +68,7 @@ const sshWithoutAnswer = {
   notInstalled: "not-installed.example.com",
   notAllowed: "not-allowed.example.com",
 };
-const publicHosts = new Set(["github.com", "gitlab.com"]);
+const publicHosts = new Set(["github.com", "www.github.com", "gitlab.com"]);
 
 /**
  * Answers `ssh -G` from `sshHostNames`, never from this computer's SSH config. Being asked about a
@@ -64,7 +83,7 @@ const layerSshConfig = Layer.effect(
         return spawner.spawn(command);
       }
       const asked = String(command.args.at(-1));
-      const host = /^(?:[^-:@][^:@]*@)?([a-z0-9][a-z0-9.-]*)$/i.exec(asked)?.[1]?.toLowerCase();
+      const host = /^(?:[^-:@][^:@]*@)?([a-z0-9_][a-z0-9._-]*)$/i.exec(asked)?.[1]?.toLowerCase();
       if (host === sshWithoutAnswer.notInstalled || host === sshWithoutAnswer.notAllowed) {
         return Effect.fail(
           PlatformError.systemError({
@@ -79,7 +98,7 @@ const layerSshConfig = Layer.effect(
         ? Effect.never
         : Effect.succeed(ChildProcessSpawner.ExitCode(host === sshWithoutAnswer.exits ? 255 : 0));
       const stdout = () => {
-        if (host === undefined || publicHosts.has(host)) {
+        if (host === undefined || publicHosts.has(host.replace(/\.$/, ""))) {
           return Stream.die(new Error(`ssh must not be asked about ${asked}`));
         }
         if (hangs)
@@ -129,6 +148,8 @@ it.effect("two folders have one key exactly when they have the same origin", () 
     });
     const cloneOf = (name: string, origin: string) =>
       repository(name, gitConfig.remotes({ origin }));
+    const clonesOf = (name: string, ...origins: ReadonlyArray<string>) =>
+      Effect.forEach(origins, (origin, index) => cloneOf(`${name} ${index}`, origin));
     /** A worktree at another depth than its repository, as `git worktree add` leaves it. */
     const worktreeOf = Effect.fn("worktreeOf")(function* (name: string) {
       const administration = at(name, ".git", "worktrees", "wt");
@@ -156,6 +177,7 @@ it.effect("two folders have one key exactly when they have the same origin", () 
     const relative = yield* cloneOf("relative", "../source");
     const relativeWorktree = yield* worktreeOf("relative");
     const outside = yield* insideOf(at("outside"));
+    const helper = "ext::https://gitlab.example.com/acme/web.git";
 
     const groups = {
       "on a forge": [
@@ -167,6 +189,9 @@ it.effect("two folders have one key exactly when they have the same origin", () 
         yield* cloneOf("ssh alias over 443", "git@github.com-443:acme/web.git"),
         yield* cloneOf("ssh over 443", "ssh://git@ssh.github.com:443/acme/web.git"),
         yield* cloneOf("credentials", "https://me:origin-secret@GitHub.com/acme/web.git"),
+        yield* cloneOf("dotted", "https://github.com./acme/web.git"),
+        yield* cloneOf("www", "https://www.github.com/acme/web.git"),
+        yield* cloneOf("five changes", afterChanges(5, "github.com")),
         yield* insideOf(https),
         yield* worktreeOf("https"),
         at("worktrees", "deeper", "https", "src"),
@@ -185,7 +210,131 @@ it.effect("two folders have one key exactly when they have the same origin", () 
         yield* cloneOf("private ssh", "git@gitlab.example.com:acme/web.git"),
         yield* cloneOf("private alias", "git@gitlab.example.com-work:acme/web.git"),
         yield* cloneOf("private login", "https://me:origin-secret@gitlab.example.com/acme/web.git"),
+        ...(yield* clonesOf(
+          "private form",
+          "http://gitlab.example.com/acme/web.git",
+          "git://gitlab.example.com/acme/web.git",
+          "ssh://git@gitlab.example.com/acme/web.git",
+          "ssh://gitlab.example.com/acme/web.git",
+          "git+ssh://git@gitlab.example.com/acme/web.git",
+          "ssh+git://git@gitlab.example.com/acme/web.git",
+          "gitlab.example.com:acme/web.git",
+          "git@gitlab.example.com:/acme/web.git",
+          "gitlab.example.com:/acme/web.git",
+        )),
+        ...(yield* clonesOf(
+          "private spelling",
+          "https://gitlab.example.com:8443/acme/web.git",
+          "http://gitlab.example.com:8080/acme/web.git",
+          "ssh://git@gitlab.example.com:2222/acme/web.git",
+          "git+ssh://git@gitlab.example.com:2222/acme/web.git",
+          "git://gitlab.example.com:9418/acme/web.git",
+          "http://me:origin-secret@gitlab.example.com/acme/web.git",
+          "ssh://git:origin-secret@gitlab.example.com/acme/web.git",
+          "https://gitlab.example.com/acme/web",
+          "git@gitlab.example.com:acme/web",
+          "https://gitlab.example.com/acme/web/",
+          "https://gitlab.example.com/acme/web.git/",
+          "ssh://git@gitlab.example.com/acme/web.git/",
+          "git@gitlab.example.com:acme/web.git/",
+          "https://gitlab.example.com//acme//web.git",
+          "ssh://git@gitlab.example.com//acme/web.git",
+          "git@gitlab.example.com:acme//web.git",
+          "git@gitlab.example.com://acme/web.git",
+          "HTTPS://GitLab.Example.com/Acme/Web.git",
+          "SSH://git@GitLab.Example.com/Acme/Web.git",
+          "git@GitLab.Example.com:Acme/Web.git",
+          "https://gitlab.example.com./acme/web.git",
+          "ssh://git@gitlab.example.com./acme/web.git",
+          "git@gitlab.example.com.:acme/web.git",
+        )),
+        ...(yield* clonesOf(
+          "private alias form",
+          "gitlab.example.com-work:acme/web.git",
+          "git@gitlab.example.com-work:/acme/web.git",
+          "ssh://git@gitlab.example.com-work/acme/web.git",
+          "ssh://gitlab.example.com-work/acme/web",
+          "git+ssh://git@gitlab.example.com-work/acme/web.git",
+          "ssh+git://git@gitlab.example.com-work:2222/acme/web.git",
+          "git@GitLab.Example.com-Work:acme/web.git",
+          "git@_work:acme/web.git",
+          "_work:acme/web.git",
+          "ssh://git@_work/acme/web.git",
+          afterChanges(5, "gitlab.example.com"),
+        )),
       ],
+      "with a one-part path": yield* clonesOf(
+        "one part",
+        "https://gitlab.example.com/web.git",
+        "https://gitlab.example.com/web",
+        "https://me:origin-secret@gitlab.example.com:8443/web.git/",
+        "git://gitlab.example.com/web.git",
+        "git@gitlab.example.com:web.git",
+        "gitlab.example.com:web.git",
+        "git@gitlab.example.com:/web.git",
+        "ssh://git@gitlab.example.com/web.git",
+        "git+ssh://git@gitlab.example.com:2222/web.git",
+        "git@gitlab.example.com-work:web.git",
+        "ssh://git@gitlab.example.com-work/web.git",
+        "git@_work:Web.git",
+      ),
+      "with a one-part path on another host": yield* clonesOf(
+        "one part elsewhere",
+        "https://git.example.com/web.git",
+        "git@github.com-mirror:web.git",
+      ),
+      "with a deeper path": yield* clonesOf(
+        "deeper",
+        "https://gitlab.example.com/a/b/c/web.git",
+        "ssh://git@gitlab.example.com:2222/a/b/c/web.git",
+        "git@gitlab.example.com:a/b/c/web.git",
+        "git@gitlab.example.com:/a/b/c/web",
+        "git@gitlab.example.com-work:a/b/c/web.git",
+      ),
+      "with a space in its name": yield* clonesOf(
+        "space",
+        "https://gitlab.example.com/acme/we%20b.git",
+        "ssh://git@gitlab.example.com/acme/we%20b.git",
+        "git@gitlab.example.com:acme/we b.git",
+        "git@gitlab.example.com-work:acme/we b.git",
+      ),
+      "with a space in its one-part name": yield* clonesOf(
+        "one part space",
+        "https://gitlab.example.com/we%20b.git",
+        "git@gitlab.example.com:we b.git",
+        "git@gitlab.example.com-work:we b.git",
+      ),
+      "another on the private forge": yield* clonesOf(
+        "private docs",
+        "https://gitlab.example.com/acme/docs.git",
+        "git@_work:acme/docs.git",
+      ),
+      "through a Git helper": [yield* cloneOf("helper", helper)],
+      "at an IPv6 address": yield* clonesOf(
+        "ip6",
+        "https://[2001:db8::7]/acme/web.git",
+        "ssh://git@[2001:db8::7]:2222/acme/web.git",
+        "git@[2001:db8::7]:acme/web.git",
+        "git@ip6-box:acme/web.git",
+        afterChanges(5, "2001:db8::7"),
+      ),
+      "on Azure DevOps": yield* clonesOf(
+        "azure",
+        "https://dev.azure.com/org/proj/_git/repo",
+        "https://org@dev.azure.com/org/proj/_git/repo",
+        "git@ssh.dev.azure.com:v3/org/proj/repo",
+        "ssh://git@ssh.dev.azure.com/v3/org/proj/repo",
+        "https://org.visualstudio.com/proj/_git/repo",
+        "https://org.visualstudio.com/DefaultCollection/proj/_git/repo",
+        "org@vs-ssh.visualstudio.com:v3/org/proj/repo",
+        "git@azure-work:v3/org/proj/repo",
+      ),
+      "another on Azure DevOps": yield* clonesOf(
+        "azure other",
+        "https://dev.azure.com/org/proj/_git/other",
+        "git@azure-work:v3/org/proj/other",
+      ),
+      "behind five aliases in a circle": yield* clonesOf("circle", ...loopOf(5)),
       "on a private forge with another name for ssh": [
         yield* cloneOf("renamed", "https://code.example.com/acme/web.git"),
         yield* cloneOf("renamed ssh", "ssh://git@code.example.com/acme/web.git"),
@@ -244,10 +393,12 @@ it.effect("two folders have one key exactly when they have the same origin", () 
       const key = yield* keyOf(folder);
       found.set(key, [...(found.get(key) ?? []), path.relative(home, folder)]);
     }
+    expect(found.get("unknown")).toBeUndefined();
     expect([...found.values()]).toEqual(
       Object.values(groups).map((folders) => folders.map((folder) => path.relative(home, folder))),
     );
     expect(yield* keyOf(https)).toBe(normalizeGitRemoteUrl(upstream));
+    expect(yield* keyOf(at("helper"))).toBe(normalizeGitRemoteUrl(helper));
 
     const answers: ReadonlyArray<readonly [folder: string, key: string | null]> = [
       [yield* repository("only upstream", gitConfig.remotes({ upstream })), null],
@@ -262,6 +413,13 @@ it.effect("two folders have one key exactly when they have the same origin", () 
       [yield* cloneOf("exits later", "git@exits-later:acme/web.git"), "unknown"],
       [yield* cloneOf("hangs", `git@${sshWithoutAnswer.hangs}:acme/web.git`), "unknown"],
       [yield* cloneOf("not allowed", `git@${sshWithoutAnswer.notAllowed}:acme/web.git`), "unknown"],
+      ...(yield* clonesOf(
+        "six changes",
+        afterChanges(6, "github.com"),
+        afterChanges(6, "gitlab.example.com"),
+        afterChanges(6, "2001:db8::7"),
+        ...loopOf(6),
+      )).map((folder) => [folder, "unknown"] as const),
       [yield* repository("broken", gitConfig.broken), "unknown"],
       [yield* repository("broken remotes", gitConfig.brokenRemotes), "unknown"],
     ];

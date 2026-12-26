@@ -18,13 +18,19 @@ In the mobile app, the coordinator and its workers open as ordinary threads. Cre
 
 ## Follow the work
 
-The **Overview** panel beside the coordinator chat groups the workers by what they need: waiting on you, ready for review, working, done or resolved. Select a worker to open its thread.
+The **Overview** panel beside the coordinator chat groups the workers by what they need: waiting on you, ready for review, working, done or settled. Select a worker to open its thread. **Settled** starts closed; select it to see the workers in it.
 
 When a worker asks a question or needs an approval, answer it right in the panel. Requests are queued with the longest waiting first. Once your answer is accepted, the next one opens by itself. Requests that arrive in the meantime join the end of the queue. Drag the panel's left edge to make room for long questions. To attach a file to an answer, open the worker's thread; anything you typed in the panel is there too. An answer with files attached is sent from there.
 
 In the sidebar, the target icon marks coordinator chats, so you can tell them from ordinary threads.
 
-A worker counts as resolved once all its pull requests are merged, or when you select **Mark resolved**. **Reopen** undoes either one.
+A worker counts as settled once all its pull requests are merged, or when you select **Settle**. **Reopen** undoes either one.
+
+## Tasks
+
+The **Tasks** tab lists the pieces of work in the initiative, in the order you want them done. Each task shows where it stands, taken from its worker and that worker's pull requests. The coordinator adds a task for each change you ask for, links it to the worker it starts, and marks it done once you accept the result. You can also add, edit, reorder, finish and cancel tasks yourself. The open issues of a [linked Linear project](#link-a-linear-project) are tasks here too. Marking a task done or canceling it does not stop its worker.
+
+A task also counts as done once its worker is settled, which includes having all its pull requests merged. To put such a task back on the list, select **Unlink worker**. If its Linear issue is closed too, also select **Reopen**.
 
 ## Instructions and memory
 
@@ -48,11 +54,11 @@ An initiative can follow one Linear project, so its open issues become the initi
 
 Linking and refreshing only read from Linear. T3 Code checks the project again when you open the tab, when you select **Refresh**, and about every 10 minutes while the server runs, also when the computer is locked. An issue closed or archived in Linear when you link isn't added until it reopens or is restored.
 
-- **Text** follows Linear until someone edits it in T3 Code. After that, T3 Code keeps your text and lists the task in the tab. Select **Use Linear's text** to follow Linear again.
-- **Closed issues** count as done or canceled only while a task has no worker and no decision of yours. A worker or your own decision always wins.
-- **Issues that leave the project**, or are archived or deleted in Linear, keep their task. The tab marks them, and an issue that comes back isn't added twice.
+- **Text** follows Linear until someone edits it in T3 Code. After that, T3 Code keeps your text and lists the task in the **Linear** tab. Select **Use Linear's text** to follow Linear again.
+- **Closed issues** count as done or canceled only while a task has no worker and no decision of yours. A worker or your own decision always wins. To put such a task back on the list, select **Reopen** in the **Tasks** tab.
+- **Issues that leave the project**, or are archived or deleted in Linear, keep their task. The **Linear** tab marks them, and an issue that comes back isn't added twice.
 
-An initiative holds 500 tasks. If the project has more open issues, the tab says how many weren't added. A later refresh adds them when there is room.
+An initiative holds 500 tasks. If the project has more open issues, the **Linear** tab says how many weren't added. A later refresh adds them when there is room.
 
 All initiatives in the same repository, including its other worktrees and clones, have to follow the same Linear project. Two folders count as the same repository when their `origin` remote is the same; a folder without one counts by itself. To switch projects, unlink first.
 
@@ -85,8 +91,8 @@ What you do yourself in T3 Code, such as commenting on the **Issues** screen, is
 ## Pause, archive or delete
 
 - **Pause** stops the coordinator and its workers. New messages are refused and scheduled tasks that come due are skipped. After **Resume**, stopped work stays stopped until you or the coordinator start it again. A linked Linear project keeps refreshing.
-- **Archive** also stops the work, and moves the initiative to the **Archived** list. **Unarchive** brings back its chat, workers, instructions, memory and scheduled tasks. A linked Linear project isn't refreshed while the initiative is archived.
-- **Delete** permanently removes the chat, workers, instructions, memory, scheduled tasks, suggested updates and the link to a Linear project. Nothing changes in Linear. Git branches and pull requests stay. Worktrees stay too, unless your [storage cleanup](./project-settings.md#storage-cleanup) settings remove them.
+- **Archive** also stops the work, and moves the initiative to the **Archived** list. **Unarchive** brings back its chat, workers, tasks, instructions, memory and scheduled tasks. A linked Linear project isn't refreshed while the initiative is archived.
+- **Delete** permanently removes the chat, workers, tasks, instructions, memory, scheduled tasks, suggested updates and the link to a Linear project. Nothing changes in Linear. Git branches and pull requests stay. Worktrees stay too, unless your [storage cleanup](./project-settings.md#storage-cleanup) settings remove them.
 
 If a pause or archive does not finish, the **Overview** panel says what state the initiative is in and links the workers that are in the way. An archive waits up to 30 seconds for workers to stop. A worker that keeps running blocks it, and a message queued for a worker can block it too: T3 Code never deletes your messages, so remove it yourself. Then select **Try again**.
 

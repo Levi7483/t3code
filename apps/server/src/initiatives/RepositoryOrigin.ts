@@ -3,6 +3,7 @@
  * folders are in the same repository when they have the same `origin`. `RepositoryIdentityResolver`
  * answers another question, which repository to show, so it may prefer `upstream` and cache.
  */
+import { canonicalRepositoryPath } from "@t3tools/shared/git";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -41,19 +42,29 @@ const isFileUrl = (url: string) => /^file:\/\//i.test(url);
 const isLocal = (url: string) =>
   isFileUrl(url) || /^[a-z]:[\\/]/i.test(url) || !/^[^\\/]*:/.test(url);
 
-/** The parts around the host of `scheme://[login@]host…` and `[user@]host:path`. */
-const NETWORK_URL =
-  /^([a-z][a-z0-9+.-]*:\/\/(?:[^/?#]*@)?|(?:[^/@:]*@)?)(\[[^\]]+\]|[^@:/?#]+)(.*)$/is;
+/** The host and path of `scheme://[login@]host[:port]/path`, and of `[user@]host:path`. */
+const URL_FORM = /^[a-z][a-z0-9+.-]*:\/\/(?:[^/?#]*@)?(\[[^\]]+\]|[^:/?#]+)(?::\d*)?(.*)$/is;
+const SCP_FORM = /^(?:[^/@:]*@)?(\[[^\]]+\]|[^@:/]+):(.*)$/s;
 /** A leading `-` would be read by ssh as an option. */
-const SSH_CAN_LOOK_UP = /^[a-z0-9][a-z0-9._-]*$/;
+const SSH_CAN_LOOK_UP = /^[a-z0-9_][a-z0-9._-]*$/;
 const IPV6 = /^[0-9a-f:.]*:[0-9a-f:.]*$/;
-const MAX_SSH_STEPS = 5;
+const MAX_SSH_CHANGES = 5;
 
-/** GitHub, GitLab and Bitbucket also serve SSH on port 443, under a name of its own. */
+/** Public forges also answer as `www.`, and serve SSH on port 443 as `ssh.` or `altssh.`. */
 const publicHostOf = (host: string) =>
-  [host, host.replace(/^(?:alt)?ssh\./, "")].find((name) =>
+  [host, host.replace(/^(?:www|ssh|altssh)\./, "")].find((name) =>
     sourceControlDefinitions.findByPublicHost(name),
   );
+
+const hostOf = (written: string) => written.toLowerCase().replace(/\.+$/, "");
+
+/** Where ssh goes for this host, or the host itself when ssh names no other. */
+const nextHostOf = Effect.fnUntraced(function* (host: string) {
+  if (!SSH_CAN_LOOK_UP.test(host)) return host;
+  const next = hostOf((yield* readSshHostName(host)) ?? host);
+  if (IPV6.test(next)) return `[${next}]`;
+  return SSH_CAN_LOOK_UP.test(next) ? next : host;
+});
 
 /**
  * The host that ssh ends up at from this one. HTTPS addresses take the same steps as SSH ones, so
@@ -61,29 +72,43 @@ const publicHostOf = (host: string) =>
  */
 const finalHostOf = Effect.fnUntraced(function* (written: string) {
   const seen: Array<string> = [];
-  let host = written.toLowerCase();
+  let host = hostOf(written);
   while (true) {
     const publicHost = publicHostOf(host);
     if (publicHost !== undefined) return publicHost;
-    // Usually ssh names the same host again. In a longer loop every member has to give one answer.
+    // Every host of a loop has to give the same answer.
     const loop = seen.indexOf(host);
     if (loop !== -1) return seen.slice(loop).toSorted()[0]!;
-    if (!SSH_CAN_LOOK_UP.test(host)) return host;
-    if (seen.length > MAX_SSH_STEPS) return yield* Effect.fail("Too many SSH aliases in a row.");
+    const next = yield* nextHostOf(host);
+    if (next === host) return host;
     seen.push(host);
-    const hostName = yield* readSshHostName(host);
-    if (hostName === null) continue;
-    if (IPV6.test(hostName)) return `[${hostName}]`;
-    if (SSH_CAN_LOOK_UP.test(hostName)) host = hostName;
+    if (seen.length > MAX_SSH_CHANGES) return yield* Effect.fail("Too many SSH aliases in a row.");
+    host = next;
   }
 });
 
-const networkKeyOf = Effect.fnUntraced(function* (url: string) {
-  const [, before = "", host = "", after = ""] = NETWORK_URL.exec(url.trim()) ?? [];
+/** Every form of an address is first spelled `https://<final host>/<path>`. */
+const networkKeyOf = Effect.fnUntraced(function* (written: string) {
+  // Git also takes a port in scp form, as `[user@host:port]:path`.
+  const url = written.trim().replace(/^(?:[^/@:[]*@)?\[(?:[^\]@]*@)?([^\]:@]+)(?::\d+)?\]:/, "$1:");
+  const [, host, rest = ""] = URL_FORM.exec(url) ?? SCP_FORM.exec(url) ?? [];
   // `helper::address` starts with the name of a Git helper, not with a host.
-  const final =
-    host === "" || after.startsWith("::") ? url : `${before}${yield* finalHostOf(host)}${after}`;
-  return sourceControlDefinitions.repositoryKeyFromRemote(final);
+  if (host === undefined || /^[a-z0-9+.-]+::/i.test(url)) {
+    return sourceControlDefinitions.repositoryKeyFromRemote(url);
+  }
+  // Only HTTP ends a path at `?` or `#`. A `%` that escapes nothing stands for itself.
+  const path = (/^https?:/i.test(url) ? rest.replace(/[?#].*$/s, "") : rest)
+    .replace(/%(?![0-9a-f]{2})/gi, "%25")
+    .replace(/[?#]/g, encodeURIComponent)
+    .split("/")
+    .filter((part) => part !== "")
+    .join("/");
+  const spelling = `https://${yield* finalHostOf(host)}/${canonicalRepositoryPath(path)}`;
+  return sourceControlDefinitions.canonicalRepositoryKey(
+    sourceControlDefinitions.repositoryKeyFromRemote(
+      URL.canParse(spelling) ? new URL(spelling).href : spelling,
+    ),
+  );
 });
 
 const make = Effect.gen(function* () {

@@ -381,6 +381,36 @@ it("answers simple mocked commands itself and gives the simulator the sample's h
   );
 });
 
+it.effect("tasks created in one sample can be told apart, so each can get its own worker", () =>
+  Effect.gen(function* () {
+    const sample = makeSample(
+      childCase,
+      buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false }),
+    );
+    const config = {
+      apiKey: "",
+      model: "claude-sonnet-5-5",
+      effort: "high",
+      maxSteps: 6,
+      shellModel: "claude-haiku-5-5",
+    } as const;
+    const ids: Array<unknown> = [];
+    for (const [tool, input] of [
+      ["initiative_task_create", { title: "Add --json" }],
+      ["delegate_task", { prompt: "Add --json" }],
+      ["initiative_task_create", { title: "Add due dates" }],
+      ["initiative_task_create", { id: "docs", title: "Write docs" }],
+      ["initiative_task_update", { id: "task-1", worker: "json" }],
+    ] as const) {
+      const name = `mcp__t3-code__${tool}`;
+      sample.tools.push({ name });
+      const call = { type: "tool_use" as const, id: `call-${ids.length}`, name, input };
+      ids.push(JSON.parse(String((yield* answerToolCall(sample, config, call)).content)).id);
+    }
+    assert.deepEqual(ids, ["task-1", undefined, "task-2", "docs", "task-1"]);
+  }).pipe(Effect.provide(FetchHttpClient.layer)),
+);
+
 it("stops a sample only once a must-not check has failed", () => {
   const run = (tool: string, text = ""): SampleRun => ({
     calls: [{ step: 0, tool, input: {} }],

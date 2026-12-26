@@ -4,12 +4,12 @@ import {
   describeInitiativeFailure,
   type InitiativeAction,
 } from "@t3tools/client-runtime/initiative-failure";
-import {
+import type {
   groupInitiativeWorkers,
-  initiativeWorkers,
-  type InitiativeGroup,
+  InitiativeGroup,
 } from "@t3tools/client-runtime/initiative-overview";
-import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
+import { workerAsksHere } from "@t3tools/client-runtime/initiative-task-list";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import {
   type AtomCommandResult,
   atomCommandFailureMessage,
@@ -28,7 +28,6 @@ import {
 } from "@t3tools/contracts/initiative";
 import type { ScheduledTask } from "@t3tools/contracts/scheduledTask";
 import { useNavigate } from "@tanstack/react-router";
-import * as Atom from "effect/reactivity/Atom";
 import {
   getMessages,
   msg,
@@ -51,7 +50,7 @@ import {
   Trash2Icon,
   XIcon,
 } from "lucide-react";
-import { type KeyboardEvent, useRef, useState, type ReactNode } from "react";
+import { type KeyboardEvent, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 
 import { APP_VERSION } from "~/branding";
@@ -63,11 +62,11 @@ import {
   useInitiativeLinearSupported,
   useWaitingLinearSuggestions,
 } from "~/state/initiatives";
-import { branchPullRequestStateAtom } from "~/state/pullRequests";
+import { initiativeWorkerGroupsAtom, useInitiativeTasksSupported } from "~/state/initiativeTasks";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
 import { useEnvironmentScope } from "~/state/session";
-import { environmentThreadShells, threadEnvironment, threadFamilies } from "~/state/threads";
+import { threadEnvironment, threadFamilies } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { textDirection } from "~/textDirection";
 import { buildThreadRouteParams } from "~/threadRoutes";
@@ -102,37 +101,38 @@ import { LinearTab } from "./LinearTab";
 import { useInitiativeDraft } from "./initiativeDrafts";
 import { InitiativeNotice } from "./InitiativeNotice";
 import { useInitiativeNotice } from "./initiativeNotices";
+import { InitiativeTasksTab } from "./InitiativeTasksTab";
+import { PanelMessage } from "./PanelMessage";
+import { SettledWorkers } from "./SettledWorkers";
 import { showInitiativeFailure } from "./showInitiativeFailure";
 import { useArrivalOrder } from "./useArrivalOrder";
 import { useMovesBy } from "./useMovesBy";
 import { usePanelFocus } from "./usePanelFocus";
 import { INITIATIVE_FAILURE_TITLES, useInitiativeActions } from "./useInitiativeActions";
 
-const TABS = ["threads", "memory", "instructions", "tasks", "linear"] as const;
+const TABS = ["threads", "tasks", "memory", "instructions", "scheduled", "linear"] as const;
 type Tab = (typeof TABS)[number];
 
 const TAB_LABELS: Record<Tab, string | Msg> = {
   threads: msg("Threads"),
+  tasks: msg({ context: "an initiative's pieces of work" })`Tasks`,
   memory: msg({ context: "an initiative's shared notes" })`Memory`,
   instructions: msg("Instructions"),
-  tasks: msg("Scheduled tasks"),
+  scheduled: msg("Scheduled tasks"),
   linear: "Linear",
 };
 
-const GROUP_LABELS: Record<InitiativeGroup, string | Msg> = {
+const GROUP_LABELS: Record<Exclude<InitiativeGroup, "resolved">, string | Msg> = {
   waiting: msg("Waiting on you"),
   ready: msg("Ready for review"),
   working: msg({ context: "threads that are running" })`Working`,
   idle: msg({ context: "threads that finished their work" })`Done`,
-  resolved: msg({ context: "threads that are done" })`Resolved`,
 };
 
-function PanelMessage({ children }: { readonly children: ReactNode }) {
-  return (
-    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-sm text-muted-foreground">
-      {children}
-    </div>
-  );
+/** A worker whose request the user asked to see. */
+interface AskedWorker {
+  readonly id: ThreadId;
+  readonly title: string;
 }
 
 export function InitiativePanel({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
@@ -164,14 +164,22 @@ function InitiativeOverview({
   const gt = useGT();
   const m = useMessages();
   const navigate = useNavigate();
-  const [tab, setTab] = useState<Tab>("threads");
+  const [pickedTab, setTab] = useState<Tab>("threads");
+  const [asked, setAsked] = useState<AskedWorker | null>(null);
+  const tasksSupported = useInitiativeTasksSupported(threadRef.environmentId);
+  const linearSupported = useInitiativeLinearSupported(threadRef.environmentId);
+  const tabs = TABS.filter(
+    (entry) => (entry !== "tasks" || tasksSupported) && (entry !== "linear" || linearSupported),
+  );
+  const tab = tabs.includes(pickedTab) ? pickedTab : "threads";
+  // Kept between the two tabs that show workers, so going from one to the other never drops them.
+  useOpenThreadFamily(tab === "threads" || tab === "tasks" ? threadRef : null, true);
   const { busy, disabled, noticeAreaRef, change, confirmAndDelete } = useInitiativeActions(
     threadRef.environmentId,
     initiative,
   );
   const { name, status } = initiative;
   const panelFocus = usePanelFocus(noticeAreaRef);
-  const hasLinear = useInitiativeLinearSupported(threadRef.environmentId);
   const waiting = useWaitingLinearSuggestions(threadRef);
   return (
     <div
@@ -264,10 +272,12 @@ function InitiativeOverview({
           value={[tab]}
           onValueChange={(next) => {
             const picked = TABS.find((entry) => entry === next[0]);
-            if (picked) setTab(picked);
+            if (!picked) return;
+            setAsked(null);
+            setTab(picked);
           }}
         >
-          {TABS.filter((entry) => entry !== "linear" || hasLinear).map((entry) => (
+          {tabs.map((entry) => (
             <Toggle
               key={entry}
               value={entry}
@@ -292,8 +302,17 @@ function InitiativeOverview({
         </ToggleGroup>
       </div>
       {tab === "threads" ? (
-        <WorkersTab threadRef={threadRef} />
+        <WorkersTab threadRef={threadRef} asked={asked} />
       ) : tab === "tasks" ? (
+        <InitiativeTasksTab
+          threadRef={threadRef}
+          initiative={initiative}
+          onAnswer={(worker) => {
+            setAsked(worker);
+            setTab("threads");
+          }}
+        />
+      ) : tab === "scheduled" ? (
         <ScheduledTasksTab threadRef={threadRef} initiative={initiative} />
       ) : tab === "linear" ? (
         <LinearTab threadRef={threadRef} initiative={initiative} />
@@ -304,27 +323,18 @@ function InitiativeOverview({
   );
 }
 
-const workerGroupsAtom = Atom.family((key: string) => {
-  const threadRef = parseThreadKey(key);
+function WorkersTab({
+  threadRef,
+  asked,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly asked: AskedWorker | null;
+}) {
   const { environmentId, threadId } = threadRef;
-  return Atom.make((get) =>
-    groupInitiativeWorkers(
-      initiativeWorkers(threadId, get(environmentThreadShells.descendantSubagentsAtom(threadRef))),
-      get(environmentThreadShells.pendingSubagentRequestsAtom(environmentId)),
-      (pullRequest) => get(branchPullRequestStateAtom(environmentId, pullRequest)),
-      (workerId) =>
-        get(environmentThreadShells.childThreadInputsAtom(scopeThreadRef(environmentId, workerId))),
-    ),
-  );
-});
-
-function WorkersTab({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
-  const { environmentId, threadId } = threadRef;
-  useOpenThreadFamily(threadRef, true);
   const familyRead = threadFamilyRead(
     useAtomValue(threadFamilies.familyAtom(environmentId, threadId)),
   );
-  const groups = useAtomValue(workerGroupsAtom(threadKey(threadRef)));
+  const groups = useAtomValue(initiativeWorkerGroupsAtom(threadKey(threadRef)));
 
   if (groups.length === 0) {
     return (
@@ -348,17 +358,11 @@ function WorkersTab({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
       </PanelMessage>
     );
   }
-  return <WorkerGroups threadRef={threadRef} groups={groups} />;
+  return <WorkerGroups threadRef={threadRef} groups={groups} asked={asked} />;
 }
 
 type WorkerGroup = ReturnType<typeof groupInitiativeWorkers>[number];
 type Worker = WorkerGroup["workers"][number];
-
-/** Whether the panel can show what the worker asks; other waits have nothing to answer. */
-const hasRequest = ({ shell, reason, pendingSubagentRequest }: Worker) =>
-  reason === "approval" ||
-  pendingSubagentRequest !== null ||
-  (reason === "answer" && shell.pendingRuntimeRequest !== null);
 
 interface OpenWorker {
   readonly id: ThreadId;
@@ -389,9 +393,12 @@ function ignoreHeldEnter(event: KeyboardEvent) {
 function WorkerGroups({
   threadRef,
   groups: sortedGroups,
+  asked: initiallyAsked,
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly groups: ReadonlyArray<WorkerGroup>;
+  /** Opens first. Read only when this mounts. */
+  readonly asked: AskedWorker | null;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -405,18 +412,26 @@ function WorkerGroups({
   const groups = sortedGroups.map((entry) =>
     entry.group === "waiting" ? { ...entry, workers: waiting } : entry,
   );
-  const asking = waiting.filter(hasRequest);
+  const asking = waiting.filter(workerAsksHere);
   const next = (advanced: boolean) =>
     asking[0] === undefined ? null : openWorkerOf(asking[0], advanced);
-  const [open, setOpen] = useState(() => next(false));
+  // Until the user opens or closes a request here.
+  const [asked, setAsked] = useState(initiallyAsked);
+  const [open, setOpen] = useState(() => {
+    const worker = asking.find(({ shell }) => shell.id === asked?.id);
+    return worker === undefined ? next(false) : openWorkerOf(worker, false);
+  });
   const [closedByUser, setClosedByUser] = useState(false);
-  const [resolvedElsewhere, setResolvedElsewhere] = useState<string | null>(null);
+  const [resolvedElsewhere, setResolvedElsewhere] = useState(() =>
+    asked === null || asking.some(({ shell }) => shell.id === asked.id) ? null : asked.title,
+  );
   const requests = useAskingRequests(open && scopeThreadRef(environmentId, open.id));
   const listRef = useRef<HTMLDivElement>(null);
   const noticeMoves = useMovesBy(useInitiativeNotice(threadRef), listRef);
   const clicks = useLandedClicks([
     // The notice above this list moved everything here, as if something had left.
     `moved by the notice:${noticeMoves}`,
+    ...(asked === null ? [] : [`asked:${asked.id}`]),
     ...asking.map(({ shell }) => shell.id),
     ...requests.cards.map(({ key }) => key),
   ]);
@@ -428,9 +443,10 @@ function WorkerGroups({
   if (open === null) {
     if (!closedByUser && asking.length > 0) setOpen(next(false));
   } else if (!asking.some(({ shell }) => shell.id === open.id)) {
-    const elsewhere = open.shown.some(
-      ({ key, isQuestion }) => isQuestion && !open.answered.includes(key),
-    );
+    const elsewhere =
+      open.shown.some(({ key, isQuestion }) => isQuestion && !open.answered.includes(key)) ||
+      // The user came for this one, and it was gone before it could be shown.
+      (open.shown.length === 0 && open.id === asked?.id);
     setResolvedElsewhere(elsewhere ? open.title : null);
     setOpen(next(open.answered.length > 0));
   } else if (requests.cards.length > 0) {
@@ -470,7 +486,11 @@ function WorkerGroups({
       onKeyDownCapture={ignoreHeldEnter}
       className="scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto p-3 outline-none"
     >
-      <LandedClickGuard guarded={clicks.moved} className="space-y-4">
+      <LandedClickGuard
+        // The second click of a double-click on Answer lands here.
+        guarded={clicks.moved || (asked !== null && clicks.isNew(`asked:${asked.id}`))}
+        className="space-y-4"
+      >
         {resolvedElsewhere === null ? null : (
           <div className="flex items-start gap-2 rounded-md bg-muted/50 py-1.5 pr-1 pl-2 text-xs text-muted-foreground">
             <p role="status" className="min-w-0 flex-1 py-1 wrap-anywhere">
@@ -486,34 +506,45 @@ function WorkerGroups({
             </Button>
           </div>
         )}
-        {groups.map(({ group, workers: rows }) => (
-          <section key={group} className="space-y-1">
-            <h3 className="px-2 text-xs font-medium text-muted-foreground">
-              {m(GROUP_LABELS[group])} ({rows.length})
-            </h3>
-            {rows.map((worker) => (
-              <WorkerRow
-                key={worker.shell.id}
-                threadRef={threadRef}
-                worker={worker}
-                group={group}
-                asking={open?.id === worker.shell.id ? requests : null}
-                isNew={clicks.isNew}
-                advanced={open !== null && (open.advanced || open.answered.length > 0)}
-                onToggle={(opened) => {
-                  setClosedByUser(!opened);
-                  setResolvedElsewhere(null);
-                  setOpen(opened ? openWorkerOf(worker, false) : null);
-                  clicks.reset();
-                }}
-                onOpenThread={openThread}
-              />
-            ))}
-          </section>
-        ))}
+        {groups.map(({ group, workers: rows }) => {
+          const renderWorker = (worker: Worker) => (
+            <WorkerRow
+              key={worker.shell.id}
+              threadRef={threadRef}
+              worker={worker}
+              group={group}
+              asking={open?.id === worker.shell.id ? requests : null}
+              asked={worker.shell.id === asked?.id}
+              isNew={clicks.isNew}
+              advanced={open !== null && (open.advanced || open.answered.length > 0)}
+              onToggle={(opened) => {
+                setAsked(null);
+                setClosedByUser(!opened);
+                setResolvedElsewhere(null);
+                setOpen(opened ? openWorkerOf(worker, false) : null);
+                clicks.reset();
+              }}
+              onOpenThread={openThread}
+            />
+          );
+          return group === "resolved" ? (
+            <SettledWorkers key={group} workers={rows} renderWorker={renderWorker} />
+          ) : (
+            <section key={group} className="space-y-1">
+              <h3 className="px-2 text-xs font-medium text-muted-foreground">
+                {m(GROUP_LABELS[group])} ({rows.length})
+              </h3>
+              {rows.map(renderWorker)}
+            </section>
+          );
+        })}
       </LandedClickGuard>
     </div>
   );
+}
+
+function scrollIntoView(row: HTMLElement | null) {
+  row?.scrollIntoView({ block: "nearest" });
 }
 
 const NO_PROVIDER_ENTRIES: ReadonlyMap<string, SidebarProviderEntry> = new Map();
@@ -523,6 +554,7 @@ function WorkerRow({
   worker,
   group,
   asking,
+  asked,
   isNew,
   advanced,
   onToggle,
@@ -533,6 +565,8 @@ function WorkerRow({
   readonly group: InitiativeGroup;
   /** What it asks, while its requests are open. */
   readonly asking: ReturnType<typeof useAskingRequests> | null;
+  /** The user came to answer this one, so it scrolls into view with its request. */
+  readonly asked: boolean;
   readonly isNew: (key: string) => boolean;
   readonly advanced: boolean;
   readonly onToggle: (open: boolean) => void;
@@ -554,11 +588,17 @@ function WorkerRow({
   const localLastVisitedAt = useUiStateStore(
     (state) => state.threadLastVisitedAtById[scopedThreadKey(threadRef)],
   );
-  const thread = presentThreadShell(environmentId, shell, pendingSubagentRequest);
+  // The thread's own status can hide the failure, and reading the thread does not deal with it.
+  const failed = reason === "failed";
+  const thread = presentThreadShell(
+    environmentId,
+    failed ? { ...shell, status: "failed" } : shell,
+    pendingSubagentRequest,
+  );
   const { title } = thread;
   const { status, topStatus } = resolveSidebarThreadStatus(
     thread,
-    resolveThreadLastVisitedAt(thread.lastVisitedAt, localLastVisitedAt),
+    failed ? undefined : resolveThreadLastVisitedAt(thread.lastVisitedAt, localLastVisitedAt),
     null,
     gt,
   );
@@ -577,7 +617,11 @@ function WorkerRow({
     );
   };
   return (
-    <div data-worker-row className={cn("rounded-md", isOpen ? "bg-sidebar-row-active" : undefined)}>
+    <div
+      ref={asked && asking !== null && asking.cards.length > 0 ? scrollIntoView : undefined}
+      data-worker-row
+      className={cn("rounded-md", isOpen ? "bg-sidebar-row-active" : undefined)}
+    >
       <div
         className={cn(
           "flex min-w-0 items-center gap-1 rounded-md pr-2 hover:bg-accent/50",
@@ -636,7 +680,7 @@ function WorkerRow({
         </button>
         {saving ? (
           <Spinner size="sm" />
-        ) : hasRequest(worker) ? (
+        ) : workerAsksHere(worker) ? (
           <Button
             size="xs"
             variant={isOpen ? "ghost-muted" : "outline"}
@@ -655,10 +699,10 @@ function WorkerRow({
             size="xs"
             variant="ghost-muted"
             disabled={!canOperate}
-            aria-label={gt`Mark resolved: ${{ title }}`}
+            aria-label={gt`Settle: ${{ title }}`}
             onClick={() => void resolve(true)}
           >
-            <T>Mark resolved</T>
+            <T>Settle</T>
           </Button>
         ) : group === "resolved" ? (
           <Button

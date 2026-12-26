@@ -1160,6 +1160,8 @@ type Sample = {
   readonly merged: Set<string>;
   readonly codeStore: Record<string, unknown>;
   nextTask: number;
+  /** Counts the initiative tasks this sample created, apart from its delegated ones. */
+  nextInitiativeTask: number;
   /** Threads the agent launched in this sample, by id, so reading one shows its own brief. */
   readonly threads: Map<string, { readonly title: string; readonly brief: string }>;
   /** Files T3's request_secret saved in this sample, in call order. */
@@ -1234,6 +1236,7 @@ export const makeSample = (testCase: McpToolUseCase, base: Base): Sample => {
         .find((number) => number > 0),
     codeStore: {},
     nextTask: Math.max(0, ...taskNumbers) + 1,
+    nextInitiativeTask: 1,
     threads: new Map(),
     secretFiles: [],
     plainFiles: [],
@@ -2115,7 +2118,7 @@ export const t3Default = (
     case "initiative_task_create":
     case "initiative_task_update":
       return {
-        id: input.id ?? "task-1",
+        id: input.id ?? `task-${sample.nextInitiativeTask++}`,
         title: input.title ?? "Task",
         worker: input.worker
           ? {
