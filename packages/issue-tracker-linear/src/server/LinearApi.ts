@@ -162,9 +162,15 @@ export class LinearToken extends Context.Service<LinearToken, string>()(
   "@t3tools/issue-tracker-linear/server/LinearApi/LinearToken",
 ) {}
 
-export class LinearAuth extends GraphQLMiddleware.Service<LinearAuth, { requires: LinearToken }>()(
-  "@t3tools/issue-tracker-linear/server/LinearApi/LinearAuth",
-) {}
+export class LinearAuth extends GraphQLMiddleware.Service<
+  LinearAuth,
+  { requires: LinearToken; error: IssueTrackerHost.IssueTrackerWriteRefusedError }
+>()("@t3tools/issue-tracker-linear/server/LinearApi/LinearAuth") {}
+
+/** How an operation fails: at Linear, or before it is sent. */
+export type LinearCallError =
+  | GraphQLClientError.GraphQLClientError
+  | IssueTrackerHost.IssueTrackerWriteRefusedError;
 
 const LinearGroup = LinearApiGraphQLGroup.middleware(LinearAuth);
 
@@ -232,7 +238,10 @@ const nextCursor = (pageInfo: {
   readonly endCursor: string | null;
 }) => (pageInfo.hasNextPage ? pageInfo.endCursor : null);
 
-/** Signs each request with the `LinearToken` it is sent under, and posts it to Linear. */
+/**
+ * Signs each request with the `LinearToken` it is sent under, and posts it to Linear. Both Linear
+ * clients are built on it, so a mutation without an `IssueTrackerWriteGrant` is never sent.
+ */
 export const layerClient = (httpClient: HttpClient.HttpClient) =>
   Layer.unwrap(
     Effect.gen(function* () {
@@ -241,8 +250,11 @@ export const layerClient = (httpClient: HttpClient.HttpClient) =>
       return Layer.mergeAll(
         Layer.succeed(
           LinearAuth,
-          GraphQLMiddleware.mapRequest((request) =>
+          GraphQLMiddleware.mapRequest((request, operation) =>
             Effect.gen(function* () {
+              if (operation.kind !== "query") {
+                yield* Effect.flatten(IssueTrackerHost.IssueTrackerWriteGrant);
+              }
               const token = yield* LinearToken;
               // A personal API key goes in as-is; `Bearer` is for OAuth tokens, which this is not.
               return { ...request, headers: Headers.set(request.headers, "authorization", token) };
@@ -276,18 +288,18 @@ export const make = Effect.gen(function* () {
 
   const call = Effect.fn("LinearApi.call")(function* <A>(
     operation: string,
-    run: (
-      linear: typeof client,
-    ) => Effect.Effect<A, GraphQLClientError.GraphQLClientError, LinearToken>,
+    run: (linear: typeof client) => Effect.Effect<A, LinearCallError, LinearToken>,
     token?: string,
   ): Effect.fn.Return<A, IssueTrackerError> {
     yield* Effect.annotateCurrentSpan({ "linear.operation": operation });
     const key = token ?? (yield* storedToken(operation));
     return yield* run(client).pipe(
       Effect.catch((error) =>
-        Effect.flatMap(Clock.currentTimeMillis, (now) =>
-          Effect.fail(toTrackerError(operation, error, now)),
-        ),
+        error._tag === "IssueTrackerWriteRefusedError"
+          ? Effect.fail(fail(operation, "failed", error.message))
+          : Effect.flatMap(Clock.currentTimeMillis, (now) =>
+              Effect.fail(toTrackerError(operation, error, now)),
+            ),
       ),
       Effect.provideService(LinearToken, key),
     );

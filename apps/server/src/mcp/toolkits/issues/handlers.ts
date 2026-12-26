@@ -10,6 +10,7 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
+import type { IssueWriteCaller } from "../../../initiatives/LinearWritePolicy.ts";
 import * as IssueService from "../../../issue/IssueService.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ThreadIssueService from "../../../orchestration-v2/ThreadIssueService.ts";
@@ -55,6 +56,14 @@ function listThreadIssues(
     })),
   };
 }
+
+const writeCaller = Effect.map(
+  McpInvocationContext.McpInvocationContext,
+  ({ thread, client }): IssueWriteCaller =>
+    thread !== undefined
+      ? { kind: "thread", threadId: thread.threadId }
+      : { kind: client === undefined ? "unknown" : "client" },
+);
 
 const make = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;
@@ -267,6 +276,7 @@ const make = Effect.gen(function* () {
           body: input.body ?? "",
           labels: input.labels ?? [],
           assignees: input.assignees ?? [],
+          caller: yield* writeCaller,
         });
         return {
           ...scope,
@@ -279,7 +289,12 @@ const make = Effect.gen(function* () {
     comment_on_issue: McpToolAccess.writesWithCapability((input) =>
       Effect.gen(function* () {
         const target = yield* resolveTarget(input);
-        yield* issues.comment({ ...refOf(target), body: input.body, audience: input.audience });
+        yield* issues.comment({
+          ...refOf(target),
+          body: input.body,
+          audience: input.audience,
+          caller: yield* writeCaller,
+        });
         return identityOf(target);
       }),
     ),
@@ -289,6 +304,7 @@ const make = Effect.gen(function* () {
         yield* issues.setState({
           ...refOf(target),
           state: input.state,
+          caller: yield* writeCaller,
         });
         return identityOf(target);
       }),

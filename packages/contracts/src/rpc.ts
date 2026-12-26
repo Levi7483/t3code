@@ -518,6 +518,12 @@ import {
   InitiativeSetInstructionsInput,
 } from "./initiative.ts";
 import {
+  InitiativeLinearError,
+  InitiativeLinearSetAgentWritesInput,
+  InitiativeLinearStatus,
+  InitiativeLinearSubscribeInput,
+} from "./initiativeLinear.ts";
+import {
   InitiativeTask,
   InitiativeTaskCreateInput,
   InitiativeTaskDetails,
@@ -757,6 +763,8 @@ export const WS_METHODS = {
   initiativeTasksSubscribeDetails: "initiativeTasks.subscribeDetails",
   initiativeTasksCreate: "initiativeTasks.create",
   initiativeTasksUpdate: "initiativeTasks.update",
+  initiativeLinearSubscribe: "initiativeLinear.subscribe",
+  initiativeLinearSetAgentWrites: "initiativeLinear.setAgentWrites",
   scheduledTasksUpsert: "scheduledTasks.upsert",
   scheduledTasksSetEnabled: "scheduledTasks.setEnabled",
   scheduledTasksDelete: "scheduledTasks.delete",
@@ -2839,6 +2847,19 @@ const WsInitiativeTasksUpdateRpc = Rpc.make(WS_METHODS.initiativeTasksUpdate, {
   error: Schema.Union([InitiativeTaskError, EnvironmentAuthorizationError]),
 });
 
+const WsInitiativeLinearSubscribeRpc = Rpc.make(WS_METHODS.initiativeLinearSubscribe, {
+  payload: InitiativeLinearSubscribeInput,
+  success: InitiativeLinearStatus,
+  error: Schema.Union([InitiativeLinearError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsInitiativeLinearSetAgentWritesRpc = Rpc.make(WS_METHODS.initiativeLinearSetAgentWrites, {
+  payload: InitiativeLinearSetAgentWritesInput,
+  success: Schema.Struct({}),
+  error: Schema.Union([InitiativeLinearError, EnvironmentAuthorizationError]),
+});
+
 const WsGuestShareCreateRpc = Rpc.make(WS_METHODS.guestShareCreate, {
   payload: GuestShareCreateInput,
   success: GuestShareCreateResult,
@@ -3015,6 +3036,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsInitiativeTasksSubscribeDetailsRpc,
   WsInitiativeTasksCreateRpc,
   WsInitiativeTasksUpdateRpc,
+  WsInitiativeLinearSubscribeRpc,
+  WsInitiativeLinearSetAgentWritesRpc,
   WsScheduledTasksUpsertRpc,
   WsScheduledTasksSetEnabledRpc,
   WsScheduledTasksDeleteRpc,

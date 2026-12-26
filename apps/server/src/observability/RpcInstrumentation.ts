@@ -146,6 +146,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.initiativeTasksSubscribeDetails]: "initiatives",
   [WS_METHODS.initiativeTasksCreate]: "initiatives",
   [WS_METHODS.initiativeTasksUpdate]: "initiatives",
+  [WS_METHODS.initiativeLinearSubscribe]: "initiatives",
+  [WS_METHODS.initiativeLinearSetAgentWrites]: "initiatives",
   [WS_METHODS.scheduledTasksUpsert]: "scheduledTasks",
   [WS_METHODS.scheduledTasksSetEnabled]: "scheduledTasks",
   [WS_METHODS.scheduledTasksDelete]: "scheduledTasks",

@@ -114,7 +114,18 @@ export class LinearUnexpectedAnswerError extends Schema.TaggedError<LinearUnexpe
   }
 }
 
+/** T3 stopped a write before anything was sent. */
+export class LinearWriteNotAllowedError extends Schema.TaggedError<LinearWriteNotAllowedError>()(
+  "LinearWriteNotAllowedError",
+  { operation: Schema.String, refusal: Schema.String },
+) {
+  override get message(): string {
+    return this.refusal;
+  }
+}
+
 export const LinearRequestError = Schema.Union([
+  LinearWriteNotAllowedError,
   LinearNotConnectedError,
   LinearKeyUnreadableError,
   LinearKeyRejectedError,

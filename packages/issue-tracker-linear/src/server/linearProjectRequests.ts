@@ -27,9 +27,7 @@ type Rejection = "not-found" | "refused" | "unexpected";
 
 export type Send = <A>(
   kind: SendKind,
-  run: (
-    linear: LinearClient,
-  ) => Effect.Effect<A, GraphQLClientError.GraphQLClientError, LinearApi.LinearToken>,
+  run: (linear: LinearClient) => Effect.Effect<A, LinearApi.LinearCallError, LinearApi.LinearToken>,
   reject?: (answer: A) => Rejection | undefined,
 ) => Effect.Effect<A, LinearProjectErrors.LinearRequestError>;
 
@@ -196,7 +194,16 @@ export const make = Effect.gen(function* () {
           Effect.fail(classify({ operation, kind, failure, response: captured.response, now })),
         );
       const answer = yield* run(client).pipe(
-        Effect.catch(fail),
+        Effect.catch((error) =>
+          error._tag === "IssueTrackerWriteRefusedError"
+            ? Effect.fail(
+                new LinearProjectErrors.LinearWriteNotAllowedError({
+                  operation,
+                  refusal: error.message,
+                }),
+              )
+            : fail(error),
+        ),
         Effect.timeoutOrElse({ duration: "30 seconds", orElse: () => fail("timeout") }),
         Effect.provideService(LinearApi.LinearToken, token),
         Effect.provideService(CapturedResponse, captured),

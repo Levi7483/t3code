@@ -576,7 +576,7 @@ export const layer = Layer.effect(
         comment: Effect.fn("WorkflowForge.issues.comment")(function* (issue, body) {
           const ref = yield* issueRef(issue);
           yield* issues
-            .comment({ ...ref, body })
+            .comment({ ...ref, body, caller: { kind: "workflow" } })
             .pipe(
               Effect.mapError(
                 (cause) =>
@@ -588,7 +588,7 @@ export const layer = Layer.effect(
         setState: Effect.fn("WorkflowForge.issues.setState")(function* (issue, state) {
           const ref = yield* issueRef(issue);
           yield* issues
-            .setState({ ...ref, state })
+            .setState({ ...ref, state, caller: { kind: "workflow" } })
             .pipe(
               Effect.mapError(
                 (cause) =>
@@ -617,6 +617,7 @@ export const layer = Layer.effect(
               body: input.body ?? "",
               labels: [...(input.labels ?? [])],
               assignees: [...(input.assignees ?? [])],
+              caller: { kind: "workflow" },
             })
             .pipe(
               Effect.mapError(
