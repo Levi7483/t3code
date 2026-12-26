@@ -26,7 +26,10 @@ export type InitiativeAction =
   | "create-task"
   | "save-task"
   /** Move, finish, cancel, reopen or unlink. */
-  | "change-task";
+  | "change-task"
+  /** Approve, withdraw or send back. */
+  | "change-plan"
+  | "set-worker-limit";
 
 export interface InitiativeFailure {
   /** `lost`: the server may still have done it. `unexpected`: worth reporting. */
@@ -124,9 +127,16 @@ function lostReplyMessage(action: InitiativeAction, m: M): string {
         ),
       );
     case "change-task":
+    case "change-plan":
       return m(
         msg(
           "The connection was lost before T3 Code knew the result. After reconnecting, check the task list.",
+        ),
+      );
+    case "set-worker-limit":
+      return m(
+        msg(
+          "The connection was lost before T3 Code knew whether the limit was saved. After reconnecting, check it.",
         ),
       );
     default:

@@ -3117,6 +3117,7 @@
   "e5dbc05fee37edbc": "A conexão caiu antes que o T3 Code soubesse se suas alterações foram salvas. Depois de reconectar, verifique-as e salve novamente.",
   "b5fd40b87cb406e0": "A conexão caiu antes que o T3 Code soubesse se a tarefa foi salva. Depois de reconectar, salve novamente. Ela não será adicionada duas vezes.",
   "b02499d92c282ba2": "A conexão caiu antes que o T3 Code soubesse o resultado. Depois de reconectar, verifique a lista de tarefas.",
+  "39f04aa40f54969d": "A conexão caiu antes que o T3 Code soubesse se o limite foi salvo. Depois de reconectar, verifique-o.",
   "b29efdf49b134f68": "A conexão caiu antes que o T3 Code soubesse o resultado. Depois de reconectar, verifique o status da iniciativa.",
   "cd73b9f794f67323": "Algo deu errado, e o T3 Code não sabe até onde a operação chegou. Verifique o status da iniciativa e tente novamente.",
   "0f6d03b1323bca27": "Algo deu errado. Tente novamente.",

@@ -3117,6 +3117,7 @@
   "e5dbc05fee37edbc": "Se perdió la conexión antes de que T3 Code supiera si tus cambios se habían guardado. Cuando vuelvas a conectarte, compruébalos y guarda de nuevo.",
   "b5fd40b87cb406e0": "Se perdió la conexión antes de que T3 Code supiera si la tarea se había guardado. Cuando vuelvas a conectarte, guarda de nuevo. No se añadirá dos veces.",
   "b02499d92c282ba2": "Se perdió la conexión antes de que T3 Code supiera el resultado. Cuando vuelvas a conectarte, comprueba la lista de tareas.",
+  "39f04aa40f54969d": "Se perdió la conexión antes de que T3 Code supiera si el límite se había guardado. Cuando vuelvas a conectarte, compruébalo.",
   "b29efdf49b134f68": "Se perdió la conexión antes de que T3 Code supiera el resultado. Cuando vuelvas a conectarte, comprueba el estado de la iniciativa.",
   "cd73b9f794f67323": "Algo salió mal y T3 Code no sabe hasta dónde llegó la operación. Comprueba el estado de la iniciativa y vuelve a intentarlo.",
   "0f6d03b1323bca27": "Algo salió mal. Vuelve a intentarlo.",

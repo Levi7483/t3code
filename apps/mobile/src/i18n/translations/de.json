@@ -3145,6 +3145,7 @@
   "e5dbc05fee37edbc": "Die Verbindung wurde getrennt, bevor T3 Code wusste, ob deine Änderungen gespeichert wurden. Prüfe sie nach dem erneuten Verbinden und speichere noch einmal.",
   "b5fd40b87cb406e0": "Die Verbindung wurde getrennt, bevor T3 Code wusste, ob die Aufgabe gespeichert wurde. Speichere nach dem erneuten Verbinden noch einmal. Sie wird nicht doppelt angelegt.",
   "b02499d92c282ba2": "Die Verbindung wurde getrennt, bevor T3 Code das Ergebnis kannte. Prüfe nach dem erneuten Verbinden die Aufgabenliste.",
+  "39f04aa40f54969d": "Die Verbindung wurde getrennt, bevor T3 Code wusste, ob das Limit gespeichert wurde. Prüfe es nach dem erneuten Verbinden.",
   "b29efdf49b134f68": "Die Verbindung wurde getrennt, bevor T3 Code das Ergebnis kannte. Prüfe nach dem erneuten Verbinden den Status der Initiative.",
   "cd73b9f794f67323": "Etwas ist schiefgelaufen, und T3 Code weiß nicht, wie weit der Vorgang gekommen ist. Prüfe den Status der Initiative und versuche es dann erneut.",
   "0f6d03b1323bca27": "Etwas ist schiefgelaufen. Versuche es erneut.",

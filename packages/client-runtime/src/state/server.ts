@@ -2207,6 +2207,22 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:initiative-tasks:update",
       tag: WS_METHODS.initiativeTasksUpdate,
     }),
+    approveInitiativePlan: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiative-plan:approve",
+      tag: WS_METHODS.initiativePlanApprove,
+    }),
+    withdrawInitiativePlan: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiative-plan:withdraw",
+      tag: WS_METHODS.initiativePlanWithdraw,
+    }),
+    sendBackInitiativePlan: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiative-plan:send-back",
+      tag: WS_METHODS.initiativePlanSendBack,
+    }),
+    setInitiativeWorkerLimit: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiative-plan:set-worker-limit",
+      tag: WS_METHODS.initiativePlanSetWorkerLimit,
+    }),
     setInitiativeLinearAgentWrites: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:initiative-linear:set-agent-writes",
       tag: WS_METHODS.initiativeLinearSetAgentWrites,

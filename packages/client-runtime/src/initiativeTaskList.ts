@@ -27,6 +27,10 @@ export const workerAsksHere = ({ shell, reason, pendingSubagentRequest }: Initia
   pendingSubagentRequest !== null ||
   (reason === "answer" && shell.pendingRuntimeRequest !== null);
 
+/** Its closed Linear issue finishes a task whose worker is deleted, whatever that worker left. */
+const closedByIssue = ({ worker, linear }: InitiativeTask) =>
+  worker?.gone === "deleted" && linear?.outcome === "done";
+
 /** The tasks in their saved order, each with what its worker shows right now. */
 export function initiativeTaskRows(input: {
   readonly tasks: ReadonlyArray<InitiativeTask>;
@@ -56,7 +60,14 @@ export function initiativeTaskRows(input: {
       task,
       stage,
       finished: stage === "done" || stage === "canceled",
-      doneBy: stage !== "done" || task.resolution !== null ? null : settled ? "settled" : "merged",
+      doneBy:
+        stage !== "done" || task.resolution !== null
+          ? null
+          : settled
+            ? "settled"
+            : closedByIssue(task)
+              ? null
+              : "merged",
       canAnswer: stage === "needs-you" && worker !== undefined && workerAsksHere(worker),
       workerTitle: worker === undefined ? null : formatSubagentDisplayTitle(worker.shell.title),
     };
