@@ -9,6 +9,7 @@ import { initiativeTaskStage } from "./initiativeTaskStage.ts";
 
 const hasLiveWorker = ({ worker }: InitiativeTask) => worker !== null && worker.gone !== "deleted";
 
+/** Whether the server no longer lets others wait for it. Its worker can still go on. */
 function isFinished(task: InitiativeTask): boolean {
   const stage = initiativeTaskStage(task, null);
   if (stage !== null) return stage === "done" || stage === "canceled";
@@ -60,12 +61,19 @@ function pathSegments(path: string): ReadonlyArray<string> {
 
 /**
  * The unfinished tasks that expect to change the same files as each task, where neither waits for
- * the other. Tasks that overlap with none are left out.
+ * the other. Tasks that overlap with none are left out. A task is finished when its stage says so,
+ * and where that is not known, when others no longer wait for it.
  */
 export function overlappingTasks(
   tasks: ReadonlyArray<InitiativeTask>,
+  stages: ReadonlyMap<InitiativeTaskId, InitiativeTaskRow["stage"]> = new Map(),
 ): ReadonlyMap<InitiativeTaskId, ReadonlyArray<InitiativeTaskId>> {
-  const planned = tasks.filter((task) => task.plan !== undefined && !isFinished(task));
+  const isOver = (task: InitiativeTask) => {
+    const stage = stages.get(task.id) ?? "unknown";
+    if (stage === "unknown" || stage === "loading") return isFinished(task);
+    return stage === "done" || stage === "canceled";
+  };
+  const planned = tasks.filter((task) => task.plan !== undefined && !isOver(task));
   const paths = planned.map(({ id, plan }) => ({
     id,
     paths: (plan?.expectedFiles ?? []).map(pathSegments),
@@ -80,17 +88,17 @@ export function overlappingTasks(
 
   const byId = new Map(tasks.map((task) => [task.id, task]));
   const waits = new Map<InitiativeTaskId, ReadonlySet<InitiativeTaskId>>();
-  /** All the tasks it waits for, also through others that are not finished yet. */
+  /** The tasks it still waits for, also through others. */
   const waitsFor = (id: InitiativeTaskId) => {
     const known = waits.get(id);
     if (known !== undefined) return known;
     const found = new Set<InitiativeTaskId>();
     const next = [...(byId.get(id)?.plan?.waitsFor ?? [])];
     for (let other = next.pop(); other !== undefined; other = next.pop()) {
-      if (found.has(other)) continue;
-      found.add(other);
       const task = byId.get(other);
-      if (task !== undefined && !isFinished(task)) next.push(...(task.plan?.waitsFor ?? []));
+      if (task === undefined || found.has(other) || isFinished(task)) continue;
+      found.add(other);
+      next.push(...(task.plan?.waitsFor ?? []));
     }
     waits.set(id, found);
     return found;
