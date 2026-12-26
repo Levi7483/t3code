@@ -1,0 +1,237 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect's Crypto digest is effectful; a sync hash keeps these rules pure.
+import * as NodeCrypto from "node:crypto";
+import type {
+  InitiativeTask,
+  InitiativeTaskId,
+  InitiativeTaskOutcome,
+  InitiativeTaskPlan,
+  InitiativeTaskWait,
+} from "@t3tools/contracts/initiativeTask";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
+
+export interface TaskPlanRow {
+  readonly waitsFor: ReadonlyArray<InitiativeTaskId>;
+  readonly expectedFiles: ReadonlyArray<string>;
+  /** Null for the coordinator's. */
+  readonly modelSelection: ModelSelection | null;
+  readonly proposedAt: string | null;
+  readonly approvedAt: string | null;
+  /** Null once the approval has ended, which nothing but approving again undoes. */
+  readonly approvedFingerprint: string | null;
+  /** Goes up with each decision that ends, so a fingerprint from before it no longer fits. */
+  readonly decision: number;
+  readonly sentBackAt: string | null;
+  readonly sentBackNote: string | null;
+  readonly startCommandId: string | null;
+  readonly problem: string | null;
+  readonly retryAt: string | null;
+}
+
+export interface TaskFacts {
+  readonly task: InitiativeTask;
+  readonly outcome: InitiativeTaskOutcome | null;
+}
+
+export interface PlannedTask extends TaskFacts {
+  readonly row: TaskPlanRow | undefined;
+  readonly modelSelection: ModelSelection;
+  /** Null when `needsFingerprint` says nothing depends on it. */
+  readonly fingerprint: string | null;
+}
+
+/** An archived worker still has its task; a deleted one counts as none. */
+export const hasLiveWorker = ({ worker }: Pick<InitiativeTask, "worker">) =>
+  worker !== null && worker.gone !== "deleted";
+
+/** Whether tasks that wait for this one may go on. */
+export const taskOutcome = ({
+  resolution,
+  worker,
+  lastTurnStatus,
+  settledOverride,
+  linearOutcome,
+}: {
+  readonly resolution: InitiativeTaskOutcome | null;
+  readonly worker: InitiativeTask["worker"];
+  readonly lastTurnStatus: OrchestrationV2Run["status"] | null;
+  readonly settledOverride: OrchestrationV2AppThread["settledOverride"];
+  readonly linearOutcome: InitiativeTaskOutcome | null;
+}): InitiativeTaskOutcome | null => {
+  if (resolution !== null) return resolution;
+  if (worker !== null) {
+    const merged =
+      worker.pullRequests.length > 0 &&
+      worker.pullRequests.every(({ state }) => state === "merged");
+    if (worker.gone !== null) {
+      if (worker.resolved || merged) return "done";
+    } else {
+      switch (lastTurnStatus) {
+        case "preparing":
+        case "starting":
+        case "running":
+        case "waiting":
+        case "failed":
+          return null;
+        default:
+          return worker.resolved || (merged && settledOverride !== "active") ? "done" : null;
+      }
+    }
+  }
+  return hasLiveWorker({ worker }) ? null : linearOutcome;
+};
+
+/** Names exactly what an approval covers. */
+export const fingerprintOf = ({
+  createdAt,
+  title,
+  description,
+  issue,
+  waitsFor,
+  modelSelection: { instanceId, model, options = [] },
+  decision,
+}: {
+  /** Tells the task from one that had its id before and was removed. */
+  readonly createdAt: string;
+  readonly title: string;
+  readonly description: string;
+  /** What tells the issue from others, without what a refresh may add to it. */
+  readonly issue: ReadonlyArray<string> | null;
+  readonly waitsFor: ReadonlyArray<InitiativeTaskId>;
+  readonly modelSelection: ModelSelection;
+  readonly decision: number;
+}) =>
+  NodeCrypto.createHash("sha256")
+    .update(
+      JSON.stringify([
+        createdAt,
+        title,
+        description,
+        issue,
+        [...new Set(waitsFor)].toSorted(),
+        instanceId,
+        model,
+        options
+          .map(({ id, value }) => [id, value] as const)
+          .toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)),
+        decision,
+      ]),
+    )
+    .digest("hex");
+
+export const needsFingerprint = ({ task, outcome }: TaskFacts, row: TaskPlanRow | undefined) =>
+  !hasLiveWorker(task) && (outcome === null || (row?.approvedAt ?? null) !== null);
+
+export const approvalOf = ({
+  task,
+  row,
+  fingerprint,
+}: PlannedTask): InitiativeTaskPlan["approval"] => {
+  if (row === undefined || hasLiveWorker(task)) return "none";
+  if (row.approvedAt === null) return row.proposedAt === null ? "none" : "proposed";
+  return row.approvedFingerprint !== null && row.approvedFingerprint === fingerprint
+    ? "approved"
+    : "changed";
+};
+
+/** The fingerprint a client may approve with. */
+export const shownFingerprint = ({ task, outcome, fingerprint }: PlannedTask) =>
+  hasLiveWorker(task) || outcome !== null ? null : fingerprint;
+
+export const planTasks = ({
+  tasks,
+  initiative,
+  now,
+}: {
+  /** All of the initiative's tasks. */
+  readonly tasks: ReadonlyArray<PlannedTask>;
+  readonly initiative: {
+    readonly archived: boolean;
+    readonly paused: boolean;
+    readonly queueStopped: boolean;
+  };
+  readonly now: string;
+}): ReadonlyMap<InitiativeTaskId, InitiativeTaskPlan> => {
+  const outcomes = new Map(tasks.map(({ task, outcome }) => [task.id, outcome]));
+
+  const waitOf = (task: InitiativeTask, row: TaskPlanRow): InitiativeTaskWait | null => {
+    const mark = task.linear?.mark ?? null;
+    if (mark !== null) return { kind: "issue", mark };
+    const canceled = row.waitsFor.find((id) => outcomes.get(id) === "canceled");
+    if (canceled !== undefined) {
+      return { kind: "canceled-task", taskId: canceled };
+    }
+    const taskIds = row.waitsFor.filter((id) => outcomes.get(id) !== "done");
+    if (taskIds.length > 0) return { kind: "tasks", taskIds };
+    if (row.retryAt !== null && row.retryAt > now) {
+      return {
+        kind: "retry",
+        at: row.retryAt,
+        message: row.problem ?? "",
+      };
+    }
+    if (initiative.archived) return { kind: "archived" };
+    if (initiative.paused) return { kind: "paused" };
+    if (initiative.queueStopped) return { kind: "queue-stopped" };
+    return null;
+  };
+
+  return new Map(
+    tasks.map((planned) => {
+      const { task, outcome, row, modelSelection } = planned;
+      const approval = approvalOf(planned);
+      const queued = approval === "approved" && outcome === null;
+      const starting = (row?.startCommandId ?? null) !== null && !hasLiveWorker(task);
+      const problem = queued && row?.retryAt === null ? row.problem : null;
+      const waiting =
+        queued && !starting && problem === null && row !== undefined ? waitOf(task, row) : null;
+      const plan: InitiativeTaskPlan = {
+        approval,
+        fingerprint: shownFingerprint(planned),
+        waitsFor: row?.waitsFor ?? [],
+        expectedFiles: row?.expectedFiles ?? [],
+        modelSelection,
+        queued,
+        starting,
+        ...(problem === null ? {} : { problem }),
+        ...(waiting === null ? {} : { waiting }),
+        ...(row === undefined || row.sentBackAt === null
+          ? {}
+          : { sentBack: { at: row.sentBackAt, note: row.sentBackNote ?? "" } }),
+      };
+      return [task.id, plan];
+    }),
+  );
+};
+
+/** The first tasks found, starting from `from`, that wait for each other in a circle. */
+export const findWaitLoop = (
+  waits: ReadonlyMap<InitiativeTaskId, ReadonlyArray<InitiativeTaskId>>,
+  from: ReadonlyArray<InitiativeTaskId>,
+): ReadonlyArray<InitiativeTaskId> | null => {
+  const visited = new Set<InitiativeTaskId>();
+  for (const start of from) {
+    if (visited.has(start)) continue;
+    visited.add(start);
+    // The way from `start` to the task being looked at, each with how many waits were followed.
+    const path = [{ id: start, followed: 0 }];
+    while (path.length > 0) {
+      const current = path[path.length - 1]!;
+      const next = waits.get(current.id)?.[current.followed];
+      if (next === undefined) {
+        path.pop();
+        continue;
+      }
+      current.followed += 1;
+      const at = path.findIndex(({ id }) => id === next);
+      if (at !== -1) return path.slice(at).map(({ id }) => id);
+      if (visited.has(next)) continue;
+      visited.add(next);
+      path.push({ id: next, followed: 0 });
+    }
+  }
+  return null;
+};

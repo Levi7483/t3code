@@ -350,10 +350,11 @@ describe("runMigrations", () => {
       const savedTasks = yield* initiativeTasks;
       assert.lengthOf(savedTasks, 1);
 
-      yield* runMigrations({ toMigrationInclusive: 185 });
+      yield* runMigrations({ toMigrationInclusive: 186 });
 
       assert.deepStrictEqual([yield* threads, yield* tasks], before);
       assert.deepStrictEqual(yield* initiatives, savedInitiatives);
+      assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_last_seen`, []);
       assert.deepStrictEqual(yield* initiativeTasks, savedTasks);
       // No row is an initiative without a link whose agents may not write to Linear.
       assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_linear`, []);
@@ -385,8 +386,34 @@ describe("runMigrations", () => {
       assert.deepStrictEqual(yield* initiatives, savedInitiatives);
       assert.deepStrictEqual(yield* initiativeTasks, savedTasks);
       assert.deepStrictEqual(yield* linear, savedLinear);
-      assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_last_seen`, []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_linear_suggestions`, []);
+      // No row is a task nobody proposed or approved, and an initiative with the default limit.
+      assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_task_plans`, []);
+      assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_queues`, []);
+      const saved = {
+        coordinator_thread_id: "thread-1",
+        created_at: "2026-12-04T00:00:00.000Z",
+        updated_at: "2026-12-04T00:00:00.000Z",
+      };
+      yield* sql`INSERT INTO initiative_task_plans ${sql.insert({
+        ...saved,
+        task_id: "task-1",
+        model_selection_json: '{"instanceId":"codex","model":"gpt-5"}',
+      })}`;
+      yield* sql`INSERT INTO initiative_queues ${sql.insert(saved)}`;
+      assert.deepStrictEqual(
+        yield* sql`SELECT proposed_at, approved_at, start_command_id, worker_limit, stopped_reason
+          FROM initiative_task_plans JOIN initiative_queues USING (coordinator_thread_id)`,
+        [
+          {
+            proposed_at: null,
+            approved_at: null,
+            start_command_id: null,
+            worker_limit: 3,
+            stopped_reason: null,
+          },
+        ],
+      );
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 });

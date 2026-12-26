@@ -247,9 +247,11 @@ const make = Effect.gen(function* () {
   const joined = InitiativeTaskService.isLinearIssueOf(sql);
   /**
    * A copy of an issue (`l`) that nobody touched in T3 (`t`), which unlinking removes. Linking
-   * again has to bring it back, so it stays once Linear no longer has the issue, or the project until it is read again.
+   * again has to bring it back, so it stays once Linear no longer has the issue, or the project
+   * until it is read again. It also stays while it is proposed or approved, or another task waits
+   * for it.
    */
-  const isUntouchedCopy = sql`(
+  const isUntouchedCopy = (initiativeId: ThreadId) => sql`(
     t.task_id = ${LINEAR_TASK_ID_PREFIX} || l.issue_id
       AND t.worker_thread_id IS NULL AND t.resolution IS NULL AND l.reopened_at IS NULL
       AND l.follows_title = 1 AND t.title = l.linear_title
@@ -259,6 +261,15 @@ const make = Effect.gen(function* () {
         SELECT 1 FROM initiative_linear link
         WHERE link.coordinator_thread_id = l.coordinator_thread_id
           AND link.project_gone_at IS NOT NULL
+      )
+      AND t.task_id NOT IN (
+        SELECT task_id FROM initiative_task_plans
+        WHERE coordinator_thread_id = ${initiativeId}
+          AND (proposed_at IS NOT NULL OR approved_at IS NOT NULL)
+        UNION ALL
+        SELECT waits_for.value
+        FROM initiative_task_plans plan, json_each(plan.waits_for_json) waits_for
+        WHERE plan.coordinator_thread_id = ${initiativeId}
       )
   )`;
 
@@ -581,7 +592,7 @@ const make = Effect.gen(function* () {
         json_extract(l.issue_json, '$.archivedAt') AS "archivedAt",
         CASE WHEN l.reopened_at IS NULL THEN l.outcome END AS "outcome",
         t.title <> l.linear_title OR t.description <> l.linear_description AS "differs",
-        ${isUntouchedCopy} AS "removes",
+        ${isUntouchedCopy(initiativeId)} AS "removes",
         t.worker_thread_id IS NOT NULL OR t.resolution IS NOT NULL AS "decided"
       FROM initiative_tasks t JOIN initiative_linear_issues l ON ${joined}
       WHERE t.coordinator_thread_id = ${initiativeId}
@@ -833,14 +844,20 @@ const make = Effect.gen(function* () {
           const untouched = yield* sql<{ readonly id: string }>`
             SELECT t.task_id AS "id"
             FROM initiative_tasks t JOIN initiative_linear_issues l ON ${joined}
-            WHERE t.coordinator_thread_id = ${initiativeId} AND ${isUntouchedCopy}
+            WHERE t.coordinator_thread_id = ${initiativeId} AND ${isUntouchedCopy(initiativeId)}
           `;
           if (untouched.length > 0) {
+            const removed = sql.in(untouched.map(({ id }) => id));
             yield* sql`
-              DELETE FROM initiative_tasks WHERE coordinator_thread_id = ${initiativeId}
-                AND task_id IN ${sql.in(untouched.map(({ id }) => id))}
+              DELETE FROM initiative_tasks
+              WHERE coordinator_thread_id = ${initiativeId} AND task_id IN ${removed}
+            `;
+            yield* sql`
+              DELETE FROM initiative_task_plans
+              WHERE coordinator_thread_id = ${initiativeId} AND task_id IN ${removed}
             `;
           }
+          yield* tasks.endApprovalsHeldByLinear(initiativeId);
           yield* sql`
             DELETE FROM initiative_linear_issues AS l
             WHERE coordinator_thread_id = ${initiativeId} AND reopened_at IS NULL

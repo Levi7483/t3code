@@ -42,6 +42,7 @@
     "./initiativeLastSeen": "./src/initiativeLastSeen.ts",
     "./initiativeLinear": "./src/initiativeLinear.ts",
     "./initiativeLinearSuggestion": "./src/initiativeLinearSuggestion.ts",
+    "./initiativePlan": "./src/initiativePlan.ts",
     "./initiativeTask": "./src/initiativeTask.ts",
     "./ipc": "./src/ipc.ts",
     "./issue": "./src/issue.ts",

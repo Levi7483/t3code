@@ -27,6 +27,7 @@ import * as IssueTrackerBindings from "../persistence/IssueTrackerBindings.ts";
 import * as InitiativeLinearService from "../initiatives/InitiativeLinearService.ts";
 import * as InitiativeLinearSuggestionPoster from "../initiatives/InitiativeLinearSuggestionPoster.ts";
 import * as InitiativeLinearSuggestions from "../initiatives/InitiativeLinearSuggestions.ts";
+import * as InitiativePlanService from "../initiatives/InitiativePlanService.ts";
 import * as InitiativeTaskService from "../initiatives/InitiativeTaskService.ts";
 import * as RepositoryOrigin from "../initiatives/RepositoryOrigin.ts";
 import * as InitiativeWorkerStart from "../initiatives/InitiativeWorkerStart.ts";
@@ -356,6 +357,10 @@ const layerInitiativeServiceProvided = InitiativeService.layer.pipe(
 );
 const layerInitiativeTaskServiceProvided = InitiativeTaskService.layer.pipe(
   Layer.provide(layerEventSink),
+  Layer.provide(InitiativeStore.layer),
+);
+const layerInitiativePlanServiceProvided = InitiativePlanService.layer.pipe(
+  Layer.provide(layerInitiativeTaskServiceProvided),
 );
 const layerInitiativeLinearServiceProvided = InitiativeLinearService.layer.pipe(
   Layer.provide(
@@ -528,6 +533,7 @@ export const layerProduction = Layer.mergeAll(
   layerInitiativeLinearServiceProvided,
   layerInitiativeLinearSuggestionsProvided,
   layerInitiativeLinearSuggestionPosterProvided,
+  layerInitiativePlanServiceProvided,
   layerInitiativeWorkerStartProvided,
   layerWorkflowsProvided,
   layerThreadWorkspaceServiceProvided,

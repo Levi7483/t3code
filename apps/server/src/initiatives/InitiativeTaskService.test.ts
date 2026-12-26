@@ -1187,6 +1187,8 @@ it.effect(
       expect(yield* lead.tools).toEqual(all);
       expect([yield* helper.tools, yield* nestedHelper.tools]).toEqual([reads, reads]);
       expect(yield* stranger.tools).toEqual([]);
+      expect(yield* lead.outputs).toContain('"resolution"');
+      expect(yield* lead.outputs).not.toContain('"plan"');
       const clearable = ["after", "issue", "resolution", "worker"];
       expect(yield* lead.clearable("initiative_task_update")).toEqual(clearable);
 

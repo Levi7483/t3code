@@ -88,6 +88,7 @@ export const serveTools = Effect.fn("serveTools")(function* <
         readonly result: {
           readonly tools: ReadonlyArray<{
             readonly name: string;
+            readonly outputSchema: unknown;
             readonly inputSchema: { readonly properties: Readonly<Record<string, unknown>> };
           }>;
           readonly isError?: boolean;
@@ -100,6 +101,10 @@ export const serveTools = Effect.fn("serveTools")(function* <
     return {
       tools: Effect.map(request("tools/list"), ({ result }) =>
         result.tools.map(({ name }) => name).toSorted(),
+      ),
+      /** What the tools say they return. */
+      outputs: Effect.map(request("tools/list"), ({ result }) =>
+        JSON.stringify(result.tools.map(({ outputSchema }) => outputSchema)),
       ),
       /** The fields of a tool that say they take null, without which no agent would clear one. */
       clearable: (tool: string) =>

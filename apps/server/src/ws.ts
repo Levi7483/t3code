@@ -185,6 +185,7 @@ import * as InitiativeLastSeenService from "./initiatives/InitiativeLastSeenServ
 import * as InitiativeLinearService from "./initiatives/InitiativeLinearService.ts";
 import * as InitiativeLinearSuggestionPoster from "./initiatives/InitiativeLinearSuggestionPoster.ts";
 import * as InitiativeLinearSuggestions from "./initiatives/InitiativeLinearSuggestions.ts";
+import * as InitiativePlanService from "./initiatives/InitiativePlanService.ts";
 import * as InitiativeTaskService from "./initiatives/InitiativeTaskService.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
@@ -3499,6 +3500,7 @@ const layerWsRpc = (
         const initiatives = yield* InitiativeService.InitiativeService;
         const initiativeLastSeen = yield* InitiativeLastSeenService.InitiativeLastSeenService;
         const initiativeTasks = yield* InitiativeTaskService.InitiativeTaskService;
+        const initiativePlans = yield* InitiativePlanService.InitiativePlanService;
         const initiativeLinear = yield* InitiativeLinearService.InitiativeLinearService;
         const linearSuggestions = yield* InitiativeLinearSuggestions.InitiativeLinearSuggestions;
         // Only the user's clicks post, so nothing but these handlers may take this service.
@@ -4141,9 +4143,9 @@ const layerWsRpc = (
               Effect.andThen(initiativeLastSeen.mark(input)),
             ),
           [WS_METHODS.initiativeTasksSubscribe]: (input) =>
-            initiativeTasks.subscribeList(input.initiativeId),
+            initiativeTasks.subscribeList(input.initiativeId, { plans: true }),
           [WS_METHODS.initiativeTasksSubscribeDetails]: (input) =>
-            initiativeTasks.subscribeDetails(input),
+            initiativeTasks.subscribeDetails(input, { plans: true }),
           [WS_METHODS.initiativeTasksCreate]: (input) =>
             Effect.annotateCurrentSpan({
               "initiative.id": input.initiativeId,
@@ -4153,7 +4155,26 @@ const layerWsRpc = (
             Effect.annotateCurrentSpan({
               "initiative.id": input.initiativeId,
               "initiative_task.id": input.id,
-            }).pipe(Effect.andThen(initiativeTasks.update(input))),
+            }).pipe(Effect.andThen(initiativeTasks.update(input, "user"))),
+          [WS_METHODS.initiativePlanApprove]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(initiativePlans.approve(input)),
+            ),
+          [WS_METHODS.initiativePlanWithdraw]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(initiativePlans.withdraw(input)),
+              Effect.as({}),
+            ),
+          [WS_METHODS.initiativePlanSendBack]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(initiativePlans.sendBack(input)),
+              Effect.as({}),
+            ),
+          [WS_METHODS.initiativePlanSetWorkerLimit]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(initiativePlans.setWorkerLimit(input)),
+              Effect.as({}),
+            ),
           [WS_METHODS.initiativeLinearSubscribe]: (input) => initiativeLinear.status(input),
           [WS_METHODS.initiativeLinearSetAgentWrites]: (input) =>
             Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
