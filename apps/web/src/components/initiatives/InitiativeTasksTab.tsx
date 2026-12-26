@@ -44,6 +44,7 @@ import { type InitiativeTaskDecision, useInitiativeTaskChanges } from "./useInit
 import { useMovesBy } from "./useMovesBy";
 import { useForgetDecided, usePlanActions } from "./usePlanActions";
 import { usePlanHeights } from "./usePlanHeights";
+import { useScrollJumps } from "./useScrollJumps";
 import { WorkerLimit } from "./WorkerLimit";
 
 interface TasksTabProps {
@@ -167,6 +168,8 @@ function LoadedTasks({
           plan.approvable(task).unsaved,
         ]);
   const viewRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const scrollJumps = useScrollJumps(viewRef, contentRef);
   const planHeights = usePlanHeights(
     viewRef,
     JSON.stringify([
@@ -180,11 +183,12 @@ function LoadedTasks({
   const noticeMoves = useMovesBy(useInitiativeNotice(threadRef), viewRef);
   const above = [
     `moved by the notice:${noticeMoves}`,
+    `moved by scrolling:${scrollJumps}`,
     `problems:${workersMissing}:${query.error ?? ""}`,
     `page:${page.kind}:${pageRow?.task.id ?? ""}`,
     `access:${archived}:${canChange}`,
   ];
-  // The worker limit and what is above it stay where they are when the plan below them moves.
+  // The worker limit and what is above it stay where they are when only the plan below them moves.
   const topClicks = useLandedClicks(above);
   const clicks = useLandedClicks([
     ...above,
@@ -258,7 +262,7 @@ function LoadedTasks({
       data-workspace-focus-default={page.kind === "new" || returnedTo !== null ? undefined : ""}
       className="scrollbar-gutter-both flex min-h-0 flex-1 flex-col overflow-y-auto p-3 outline-none"
     >
-      <div className="flex flex-1 flex-col gap-3">
+      <div ref={contentRef} className="flex flex-1 flex-col gap-3">
         <LandedClickGuard guarded={topClicks.moved} className="contents">
           {archived ? (
             <p className="text-xs text-muted-foreground">

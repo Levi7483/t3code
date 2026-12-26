@@ -617,6 +617,34 @@ it("the worker limit takes clicks unless it moved itself", async () => {
   expect(server.calls).toEqual(saved);
 });
 
+it("the worker limit ignores clicks when a shorter list scrolls it under the pointer", async () => {
+  const more = Array.from({ length: 26 }, (_, index) =>
+    plannedTask(`more-${index}`, `Follow-up ${index}`, queued),
+  );
+  await using opened = await openPlan("limit-scroll", "Tasks", {
+    tasks: [plannedTask("speed", SPEED, queued), ...more],
+    queue: { limit: 0 },
+  });
+  const { panel, server } = opened;
+  const raise = panel.getByRole("button", { name: "More workers at once" });
+  const topOf = (target: Locator) => target.element().getBoundingClientRect().top;
+  await vi.waitFor(() => expect(takesClicks(raise)).toBe(true));
+  const view = panel.element().querySelector("[data-tasks-view]")!;
+  const place = topOf(raise);
+  view.scrollTop = topOf(withdrawOf(panel, SPEED)) - place;
+  await panel.hover();
+  expect(topOf(raise)).toBeLessThan(place);
+  server.setTasks((tasks) => tasks.slice(0, 1));
+  await vi.waitFor(() => {
+    expect(topOf(raise)).toBe(place);
+    expect(takesClicks(raise)).toBe(false);
+    clickNow(raise);
+  });
+  await panel.hover();
+  expect(server.calls).toEqual([]);
+  await vi.waitFor(() => expect(takesClicks(raise)).toBe(true));
+});
+
 it("reads pull requests for overlaps only where tasks may change the same files", async () => {
   const read: Array<number> = [];
   using _summaries = answerRpc(WS_METHODS.pullRequestsSummary, ({ number }: { number: number }) => {
@@ -651,6 +679,8 @@ it("reads pull requests for overlaps only where tasks may change the same files"
   server.change("old-470", { expectedFiles: ["src"] });
   server.change("csv", { expectedFiles: ["src/csv.ts"] });
   await expect.element(rowOf(page, CSV)).toMatchTextContent("Old draft 470");
+  await panel.hover();
+  expect(new Set(read)).toEqual(new Set([470]));
 });
 
 it("no place approves a task while its text has unsaved changes here", async () => {
