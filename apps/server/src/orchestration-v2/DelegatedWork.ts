@@ -202,16 +202,15 @@ const readOutlook = Effect.fnUntraced(function* (
   });
   // Also when the helper the wake tells of is gone. A queued wake is one of the queued messages.
   const queuedMessageIds = new Set(work.queuedRuns.map((run) => run.userMessageId));
-  const isWoken = runs.some((run) => {
+  const deliveries = runs.flatMap((run) => {
     const delivery = run.delegatedCompletion?.delivery;
-    return (
-      run.status !== "rolled_back" &&
-      delivery != null &&
-      delivery.taskIds.length > 0 &&
-      !queuedMessageIds.has(delivery.messageId)
-    );
+    return run.status === "rolled_back" ||
+      delivery == null ||
+      queuedMessageIds.has(delivery.messageId)
+      ? []
+      : [delivery];
   });
-  if (isWoken) return "goes on";
+  if (deliveries.some((delivery) => delivery.taskIds.length > 0)) return "goes on";
   const tasks = work.backgroundTasks.filter((pending) => {
     if (pending.needsUserAction === true) return false;
     const task = subagents.find(
@@ -240,6 +239,8 @@ const readOutlook = Effect.fnUntraced(function* (
   const queued = work.queuedRuns.filter((run) => run.queueHeld !== true);
   if (!(yield* orchestrator.mayStillStartTurn(latest, queued))) return "over";
   const expectsTurn =
+    // A wake whose results were all read can still lead to a turn, or stay saved for ever.
+    deliveries.length > 0 ||
     (queued.length > 0 && !(yield* orchestrator.usageLimitHoldsQueue(threadId))) ||
     (latest !== null && (yield* orchestrator.expectsTurnAfterRun(latest)));
   return expectsTurn ? "goes on" : "just ended";
