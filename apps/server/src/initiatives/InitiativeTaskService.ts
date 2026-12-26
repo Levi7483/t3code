@@ -384,7 +384,11 @@ const make = Effect.gen(function* () {
   });
 
   /** Ends the approval and the proposal, and makes fingerprints from before this useless. */
-  const useUpApproval = Effect.fnUntraced(function* (initiativeId: ThreadId, id: InitiativeTaskId) {
+  const useUpApproval = Effect.fnUntraced(function* (
+    initiativeId: ThreadId,
+    id: InitiativeTaskId,
+    values: Record<string, null> = {},
+  ) {
     const now = DateTime.formatIso(yield* DateTime.now);
     // `start_attempt` stays, so a later start is never taken for an earlier one.
     yield* sql`
@@ -399,11 +403,10 @@ const make = Effect.gen(function* () {
         proposed_at: null,
         approved_at: null,
         approved_fingerprint: null,
-        sent_back_at: null,
-        sent_back_note: null,
         start_command_id: null,
         problem: null,
         retry_at: null,
+        ...values,
         updated_at: now,
       })}, ${endDecision(sql)}
     `;
@@ -930,7 +933,9 @@ const make = Effect.gen(function* () {
           UPDATE initiative_tasks SET ${sql.update({ ...values, updated_at: now })}
           WHERE coordinator_thread_id = ${initiativeId} AND task_id = ${id}
         `;
-        if (usesUpApproval) yield* useUpApproval(initiativeId, id);
+        if (usesUpApproval) {
+          yield* useUpApproval(initiativeId, id, { sent_back_at: null, sent_back_note: null });
+        }
         if (voidsApproval) yield* voidApproval(initiativeId, id);
         if (keepsApproval) {
           const [edited] = yield* readPlanned(initiativeId, initiative, id);
@@ -949,7 +954,7 @@ const make = Effect.gen(function* () {
     Effect.fn("InitiativeTaskService.endApprovalsHeldByLinear")(function* (initiativeId) {
       for (const { id, linear } of yield* readTasks(initiativeId)) {
         if (!holdsBack(linear)) continue;
-        // Without its closed issue the task is open again, as when a person reopens it.
+        // Without its closed issue the task is open again. A note the user sent it back with stays.
         yield* linear?.outcome == null
           ? voidApproval(initiativeId, id)
           : useUpApproval(initiativeId, id);
