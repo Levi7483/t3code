@@ -932,9 +932,13 @@ export interface ProjectionStoreV2Shape {
   readonly listAppOwnedChildThreadIds: (
     threadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionStoreV2Error>;
-  /** The app-owned child threads that Stop can skip: no work of their own and no subagents. */
+  /**
+   * The app-owned child threads that Stop can skip: no work of their own and no subagents. With
+   * `owedNoTurn`, also none that T3 Code may still give a turn after a restart or a failure.
+   */
   readonly listIdleAppOwnedChildThreadIds: (
     threadId: ThreadId,
+    options?: { readonly owedNoTurn?: true },
   ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionStoreV2Error>;
   /** The thread that delegated this app-owned task. */
   readonly findAppOwnedTaskThreadId: (
@@ -10283,7 +10287,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     // Stricter than Stop's own check, which still decides for every child this leaves out. A child
     // with a missing or unreadable thread row is left out too.
     const listIdleAppOwnedChildThreadIds: ProjectionStoreV2Shape["listIdleAppOwnedChildThreadIds"] =
-      (threadId) =>
+      (threadId, options) =>
         sql<{ readonly thread_id: string }>`
         SELECT t.thread_id
         FROM (
@@ -10339,7 +10343,32 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 INDEXED BY orchestration_v2_projection_provider_threads_pending_tasks_idx
               WHERE owner_node_id IS NOT NULL AND ${providerThreadHasPendingBackgroundTasks}
             )
-          )`.pipe(
+          )
+          ${
+            options?.owedNoTurn === true
+              ? sql`
+          AND NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_effect_outbox AS effect
+            WHERE effect.thread_id = t.thread_id
+              AND effect.status IN ('pending', 'running')
+              AND effect.effect_type = 'provider-runtime.continue'
+          )
+          -- Before its limit resume or its next continuation is saved. A reordered queue can leave
+          -- the run that ended last below the highest ordinal.
+          AND COALESCE((
+            SELECT latest.status FROM orchestration_v2_projection_runs AS latest
+            WHERE latest.thread_id = t.thread_id
+              AND latest.status <> 'queued'
+              AND NOT (
+                latest.status = 'cancelled'
+                AND json_extract(latest.payload_json, '$.startedAt') IS NULL
+              )
+            ORDER BY latest.completed_at IS NULL DESC, latest.completed_at DESC,
+              latest.ordinal DESC, latest.run_id DESC
+            LIMIT 1
+          ), '') <> 'failed'`
+              : sql``
+          }`.pipe(
           Effect.map((rows) => rows.map((row) => ThreadId.make(row.thread_id))),
           Effect.mapError(controlReadError(threadId)),
         );
@@ -10375,7 +10404,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         WHERE task.child_thread_id = ${childThreadId} AND task.origin = 'app_owned'
           AND (json_extract(task.payload_json, '$.result') IS NULL
             OR (task.completion_delivery_state = 'claimed'
-              AND json_extract(owner.payload_json, '$.delegatedCompletion.disposition') = 'open'
               AND json_type(owner.payload_json, '$.delegatedCompletion.delivery') = 'object'))
         LIMIT 1`.pipe(
           Effect.map((rows) => rows.length > 0),
@@ -13643,7 +13671,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         AND (i.run_id IS NULL OR r.status <> 'rolled_back')
         ${threadIds === undefined ? sql`` : sql`AND i.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))`}
       -- A finished delegate's result commits before its wake run exists, and a delivery run ends
-      -- before the next delivery is claimed, so an owed task holds the parent while its open
+      -- before the next delivery is claimed, so an owed task holds the parent while its
       -- cohort has a delivery reserved. Without an owning instance it holds completion, not
       -- caller access.
       UNION ALL
@@ -13663,7 +13691,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         AND task.origin = 'app_owned'
         ${threadIds === undefined ? sql`` : sql`AND task.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))`}
         AND i.status IN ('completed', 'interrupted', 'failed', 'cancelled')
-        AND json_extract(r.payload_json, '$.delegatedCompletion.disposition') = 'open'
         AND json_extract(r.payload_json, '$.delegatedCompletion.delivery.messageId') IS NOT NULL
       ${
         activeRunIds.length === 0

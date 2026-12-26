@@ -32,7 +32,6 @@ function currentDelegatedCompletionDelivery(
     (message) => message.id === completion.messageId,
   );
   if (
-    sourceRun?.delegatedCompletion?.disposition !== "open" ||
     delivery === null ||
     delivery === undefined ||
     delivery.generation !== completion.generation ||

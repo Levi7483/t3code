@@ -20,6 +20,7 @@ import * as AgentSessionScanner from "../project/AgentSessionScanner.ts";
 import * as InitiativeService from "../initiatives/InitiativeService.ts";
 import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
 import * as InitiativeTaskService from "../initiatives/InitiativeTaskService.ts";
+import * as InitiativeWorkerStart from "../initiatives/InitiativeWorkerStart.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
@@ -344,6 +345,17 @@ const layerInitiativeServiceProvided = InitiativeService.layer.pipe(
     ).pipe(Layer.provideMerge(Layer.merge(layerProjectService, ProjectionStore.layer))),
   ),
 );
+const layerInitiativeWorkerStartProvided = InitiativeWorkerStart.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      InitiativeStore.layer,
+      layerOrchestratorProvided,
+      layerThreadLaunchProvided,
+      layerThreadManagementProvided,
+      layerCommandReceiptStoreProvided,
+    ).pipe(Layer.provideMerge(Layer.merge(layerProjectService, ProjectionStore.layer))),
+  ),
+);
 const layerScheduledTaskProvided = ScheduledTaskService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -475,6 +487,7 @@ export const layerProduction = Layer.mergeAll(
   layerThreadImportProvided,
   layerScheduledTaskProvided,
   layerInitiativeServiceProvided,
+  layerInitiativeWorkerStartProvided,
   layerWorkflowsProvided,
   layerThreadWorkspaceServiceProvided,
   layerSecretRequestsProvided,
