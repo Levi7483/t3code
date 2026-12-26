@@ -349,6 +349,7 @@ const layerInitiativeWorkerStartProvided = InitiativeWorkerStart.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
       InitiativeStore.layer,
+      layerOrchestratorProvided,
       layerThreadLaunchProvided,
       layerThreadManagementProvided,
       layerCommandReceiptStoreProvided,
