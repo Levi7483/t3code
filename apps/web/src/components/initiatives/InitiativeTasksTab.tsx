@@ -14,6 +14,7 @@ import { PlusIcon } from "lucide-react";
 import { useRef, useState } from "react";
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { useWaitingLinearSuggestions } from "~/state/initiatives";
 import {
   initiativeQueueAtom,
   initiativeTaskRowsAtom,
@@ -181,8 +182,11 @@ function LoadedTasks({
     ]),
   );
   const noticeMoves = useMovesBy(useInitiativeNotice(threadRef), viewRef);
+  // Their number on the Linear tab can wrap the tabs above this view.
+  const suggestionMoves = useMovesBy(useWaitingLinearSuggestions(threadRef), viewRef);
   const above = [
     `moved by the notice:${noticeMoves}`,
+    `moved by suggestions:${suggestionMoves}`,
     `problems:${workersMissing}:${query.error ?? ""}`,
     `page:${page.kind}:${pageRow?.task.id ?? ""}`,
     `access:${archived}:${canChange}`,

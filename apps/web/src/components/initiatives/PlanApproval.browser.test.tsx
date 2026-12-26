@@ -567,6 +567,32 @@ it.each<{
   },
 );
 
+it("the Tasks tab ignores clicks for a moment when waiting suggestions wrap the tabs above it", async () => {
+  await using opened = await openPlan("suggestions-wrap", "Tasks", {
+    tasks: [plannedTask("csv", CSV, proposed), plannedTask("notes", NOTES, proposed)],
+    suggestions: true,
+  });
+  const { panel, server } = opened;
+  await setPanelWidth(panel, 336);
+  const buttons = [
+    approveOf(panel, CSV),
+    approveOf(panel, NOTES),
+    panel.getByRole("button", { name: "More workers at once" }),
+  ];
+  const top = () => buttons[0]!.element().getBoundingClientRect().top;
+  for (const [count, places] of [
+    [12, "lower"],
+    [0, "higher"],
+  ] as const) {
+    await vi.waitFor(() => expect(buttons.map(takesClicks)).toEqual([true, true, true]));
+    const before = top();
+    server.setWaitingSuggestions(count);
+    await vi.waitFor(() => expect(top()).not.toBe(before), { interval: 1 });
+    expect(buttons.map(takesClicks)).toEqual([false, false, false]);
+    expect(top() > before ? "lower" : "higher").toBe(places);
+  }
+});
+
 it("the worker limit takes clicks unless it moved itself", async () => {
   await using opened = await openPlan("limit-clicks", "Tasks", {
     tasks: [plannedTask("notes", NOTES, queued), plannedTask("speed", SPEED, queued)],

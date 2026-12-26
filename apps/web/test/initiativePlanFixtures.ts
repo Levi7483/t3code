@@ -3,6 +3,10 @@
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { Initiative } from "@t3tools/contracts/initiative";
 import type {
+  InitiativeLinearSuggestion,
+  InitiativeLinearSuggestionList,
+} from "@t3tools/contracts/initiativeLinearSuggestion";
+import type {
   InitiativePlanApproveInput,
   InitiativePlanSendBackInput,
   InitiativePlanSetWorkerLimitInput,
@@ -82,6 +86,8 @@ export interface ServePlanOptions {
   readonly queue?: Partial<InitiativeQueue>;
   /** Whether the server announces plan approval. It sends the plan and the queue either way. */
   readonly announced?: boolean;
+  /** Whether the server suggests Linear updates. None wait until `setWaitingSuggestions`. */
+  readonly suggestions?: boolean;
   /** Threads beside the coordinator's own. */
   readonly threads?: (initiative: ThreadId) => ReadonlyArray<FakeThread>;
   /** Answers the nth change. `save` does what the server does with it. */
@@ -94,6 +100,28 @@ export interface ServePlanOptions {
     live: Stream.Stream<unknown>,
   ) => Stream.Stream<unknown, InitiativeTaskError>;
 }
+
+const waitingSuggestion = (index: number): InitiativeLinearSuggestion => ({
+  id: `suggestion-${index}`,
+  kind: "issue",
+  key: `ENG-${index}`,
+  title: "Fix sign-in",
+  url: `https://linear.app/acme/issue/ENG-${index}`,
+  stateName: "In Progress",
+  health: null,
+  preview: "Sign-in works again.",
+  status: "open",
+  mayBePosted: false,
+  edited: false,
+  revision: 1,
+  projectName: "Website relaunch",
+  linked: true,
+  problem: null,
+  retryAt: null,
+  postUrl: null,
+  suggestedAt: AT,
+  closedAt: null,
+});
 
 /** A server with one initiative of its own. `calls` gets every change it is asked for. */
 export function servePlan(id: string, options: ServePlanOptions) {
@@ -117,6 +145,8 @@ export function servePlan(id: string, options: ServePlanOptions) {
         initiatives: true,
         initiativeTasks: true,
         initiativePlanApproval: options.announced ?? true,
+        initiativeLinear: options.suggestions ?? false,
+        initiativeLinearSuggestions: options.suggestions ?? false,
         acceptCommands: true,
       },
     ),
@@ -229,6 +259,10 @@ export function servePlan(id: string, options: ServePlanOptions) {
       () => options.readTasks?.(list.subscribe()) ?? list.subscribe(),
     ),
   );
+  const suggestions = liveValue<InitiativeLinearSuggestionList>({ waiting: [], closed: [] });
+  stack.use(
+    answerRpc(WS_METHODS.initiativeLinearSuggestionsSubscribe, () => suggestions.subscribe()),
+  );
   const openDetails: Array<string> = [];
   stack.use(
     answerRpc(WS_METHODS.initiativeTasksSubscribeDetails, (input: { readonly id: string }) =>
@@ -255,6 +289,11 @@ export function servePlan(id: string, options: ServePlanOptions) {
     setDetails,
     setQueue: (queue: Partial<InitiativeQueue>) =>
       void list.update((current) => ({ ...current, queue: { ...current.queue, ...queue } })),
+    setWaitingSuggestions: (count: number) =>
+      void suggestions.update(() => ({
+        waiting: Array.from({ length: count }, (_, index) => waitingSuggestion(index)),
+        closed: [],
+      })),
     setStatus: (status: Initiative["status"]) =>
       void initiatives.update(() => ({ initiatives: [{ ...initiative, status }] })),
     [Symbol.dispose]: () => stack.dispose(),
