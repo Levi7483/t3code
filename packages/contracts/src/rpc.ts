@@ -518,6 +518,16 @@ import {
   InitiativeSetInstructionsInput,
 } from "./initiative.ts";
 import {
+  InitiativeTask,
+  InitiativeTaskCreateInput,
+  InitiativeTaskDetails,
+  InitiativeTaskDetailsInput,
+  InitiativeTaskError,
+  InitiativeTaskListInput,
+  InitiativeTaskListResult,
+  InitiativeTaskUpdateInput,
+} from "./initiativeTask.ts";
+import {
   SecretRequestAnswerInput,
   SecretRequestError,
   SecretStorePastedInput,
@@ -743,6 +753,10 @@ export const WS_METHODS = {
   initiativesSaveMemory: "initiatives.saveMemory",
   initiativesChangeStatus: "initiatives.changeStatus",
   initiativesDelete: "initiatives.delete",
+  initiativeTasksSubscribe: "initiativeTasks.subscribe",
+  initiativeTasksSubscribeDetails: "initiativeTasks.subscribeDetails",
+  initiativeTasksCreate: "initiativeTasks.create",
+  initiativeTasksUpdate: "initiativeTasks.update",
   scheduledTasksUpsert: "scheduledTasks.upsert",
   scheduledTasksSetEnabled: "scheduledTasks.setEnabled",
   scheduledTasksDelete: "scheduledTasks.delete",
@@ -2799,6 +2813,32 @@ const WsInitiativesDeleteRpc = Rpc.make(WS_METHODS.initiativesDelete, {
   error: Schema.Union([InitiativeError, EnvironmentAuthorizationError]),
 });
 
+const WsInitiativeTasksSubscribeRpc = Rpc.make(WS_METHODS.initiativeTasksSubscribe, {
+  payload: InitiativeTaskListInput,
+  success: InitiativeTaskListResult,
+  error: Schema.Union([InitiativeTaskError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsInitiativeTasksSubscribeDetailsRpc = Rpc.make(WS_METHODS.initiativeTasksSubscribeDetails, {
+  payload: InitiativeTaskDetailsInput,
+  success: InitiativeTaskDetails,
+  error: Schema.Union([InitiativeTaskError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsInitiativeTasksCreateRpc = Rpc.make(WS_METHODS.initiativeTasksCreate, {
+  payload: InitiativeTaskCreateInput,
+  success: InitiativeTask,
+  error: Schema.Union([InitiativeTaskError, EnvironmentAuthorizationError]),
+});
+
+const WsInitiativeTasksUpdateRpc = Rpc.make(WS_METHODS.initiativeTasksUpdate, {
+  payload: InitiativeTaskUpdateInput,
+  success: InitiativeTask,
+  error: Schema.Union([InitiativeTaskError, EnvironmentAuthorizationError]),
+});
+
 const WsGuestShareCreateRpc = Rpc.make(WS_METHODS.guestShareCreate, {
   payload: GuestShareCreateInput,
   success: GuestShareCreateResult,
@@ -2971,6 +3011,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsInitiativesSaveMemoryRpc,
   WsInitiativesChangeStatusRpc,
   WsInitiativesDeleteRpc,
+  WsInitiativeTasksSubscribeRpc,
+  WsInitiativeTasksSubscribeDetailsRpc,
+  WsInitiativeTasksCreateRpc,
+  WsInitiativeTasksUpdateRpc,
   WsScheduledTasksUpsertRpc,
   WsScheduledTasksSetEnabledRpc,
   WsScheduledTasksDeleteRpc,

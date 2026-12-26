@@ -97,6 +97,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.initiativesSaveMemory]: AuthOrchestrationOperateScope,
   [WS_METHODS.initiativesChangeStatus]: AuthOrchestrationOperateScope,
   [WS_METHODS.initiativesDelete]: AuthOrchestrationOperateScope,
+  [WS_METHODS.initiativeTasksCreate]: AuthOrchestrationOperateScope,
+  [WS_METHODS.initiativeTasksUpdate]: AuthOrchestrationOperateScope,
   [WS_METHODS.scheduledTasksRunNow]: AuthOrchestrationOperateScope,
   [WS_METHODS.scheduledTasksRotateWebhookToken]: AuthOrchestrationOperateScope,
   [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: AuthOrchestrationOperateScope,

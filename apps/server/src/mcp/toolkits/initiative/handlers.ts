@@ -10,14 +10,14 @@ import { InitiativeToolkit } from "./tools.ts";
 
 const PAGE_CHARS = 20_000;
 
-const toFailure = (error: InitiativeError) =>
+export const toFailure = (error: Pick<InitiativeError, "reason" | "message">) =>
   new OrchestratorMcpFailure({
     code: error.reason === "failed" ? "orchestration_error" : "invalid_request",
     message: error.message,
   });
 
 /** The calling thread's own initiative. No tool takes an id, so none can reach another one. */
-const callingInitiative = Effect.gen(function* () {
+export const callingInitiative = Effect.gen(function* () {
   const { thread } = yield* McpInvocationContext.McpInvocationContext;
   const store = yield* InitiativeStore.InitiativeStore;
   const membership =
@@ -30,7 +30,7 @@ const callingInitiative = Effect.gen(function* () {
       message: "This thread is not part of an initiative.",
     });
   }
-  return { store, id: membership.initiativeId };
+  return { store, id: membership.initiativeId, role: membership.role };
 });
 
 export const layer = McpToolAccess.toLayer(InitiativeToolkit, {

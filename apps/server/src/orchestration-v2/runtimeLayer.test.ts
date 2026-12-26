@@ -50,6 +50,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import { ComposerContextId } from "@t3tools/contracts/composerContext";
+import { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
   OrchestrationV2Run,
@@ -84,6 +85,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
+import * as InitiativeTaskService from "../initiatives/InitiativeTaskService.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
 import * as ModelManifest from "../provider/ModelManifest.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
@@ -583,6 +585,7 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
       const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
       const tasks = yield* ScheduledTaskService.ScheduledTaskService;
       const store = yield* InitiativeStore.InitiativeStore;
+      const initiativeTasks = yield* InitiativeTaskService.InitiativeTaskService;
       const config = yield* ServerConfig.ServerConfig;
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -631,6 +634,12 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         yield* store.insert({ id, goal: `Goal of ${name}` });
         yield* store.setInstructions(id, `Rules of ${name}`);
         yield* store.writeMemory({ id, text: `Notes of ${name}` });
+        yield* initiativeTasks.create({
+          initiativeId: id,
+          id: InitiativeTaskId.make("task"),
+          title: `Task of ${name}`,
+          worker: workerId,
+        });
         // Reading a worker's text saves what it starts with.
         yield* store.contextFor(workerId);
         yield* tasks.upsert({
@@ -657,7 +666,10 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         const workers = yield* sql<{ readonly id: string }>`
           SELECT thread_id AS id FROM initiative_workers ORDER BY id`;
         const ids: ReadonlyArray<string> = [removed.id, kept.id];
+        const titles = yield* sql<{ readonly title: string }>`
+          SELECT title FROM initiative_tasks ORDER BY title`;
         return {
+          initiativeTasks: titles.map(({ title }) => title),
           coordinators: coordinators.map(({ id }) => id),
           workers: workers.map(({ id }) => id),
           folders: yield* Effect.filter([removed.id, kept.id], (id) =>
@@ -674,6 +686,7 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         workers: [kept.workerId, removed.workerId],
         folders: [removed.id, kept.id],
         tasks: [kept.id, removed.id],
+        initiativeTasks: ["Task of kept", "Task of removed"],
       });
 
       yield* orchestrator.dispatch({
@@ -681,13 +694,23 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         commandId: CommandId.make("initiative-delete"),
         threadId: removed.id,
       });
+      const createAfterDelete = initiativeTasks
+        .create({
+          initiativeId: removed.id,
+          id: InitiativeTaskId.make("late"),
+          title: "Late task",
+        })
+        .pipe(Effect.flip);
+      assert.equal((yield* createAfterDelete).message, "Initiative not found.");
       yield* worker.drain();
+      assert.equal((yield* createAfterDelete).message, "Initiative not found.");
 
       assert.deepEqual(yield* saved, {
         coordinators: [kept.id],
         workers: [kept.workerId],
         folders: [kept.id],
         tasks: [kept.id],
+        initiativeTasks: ["Task of kept"],
       });
       assert.isNotNull(
         (yield* orchestrator.getThreadProjection(removed.workerId)).thread.deletedAt,
@@ -695,6 +718,26 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
       const survivor = yield* store.details(kept.id);
       assert.equal(survivor.instructions, "Rules of kept");
       assert.equal(survivor.memory.trimEnd(), "Notes of kept");
+
+      yield* orchestrator.dispatch({
+        type: "thread.delete",
+        commandId: CommandId.make("initiative-worker-delete"),
+        threadId: kept.workerId,
+      });
+      yield* worker.drain();
+      const afterWorker = yield* saved;
+      assert.deepEqual(afterWorker.workers, []);
+      assert.deepEqual(afterWorker.initiativeTasks, ["Task of kept"]);
+      const [task] = (yield* initiativeTasks.list(kept.id)).tasks;
+      // Nothing reads whether a deleted worker finished.
+      const { unfinished, ...deletedWorker } = task!.worker!;
+      assert.isBoolean(unfinished);
+      assert.deepEqual(deletedWorker, {
+        threadId: kept.workerId,
+        gone: "deleted",
+        resolved: false,
+        pullRequests: [],
+      });
     }),
   );
 

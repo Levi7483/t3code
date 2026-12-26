@@ -107,6 +107,18 @@ describe("RPC authorization scopes", () => {
     expect(mcpClientScopes("full-access")).not.toContain(AuthTerminalOperateScope);
   });
 
+  it("lets readers follow initiative tasks while keeping changes behind operate scope", () => {
+    for (const method of [
+      WS_METHODS.initiativeTasksSubscribe,
+      WS_METHODS.initiativeTasksSubscribeDetails,
+    ]) {
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationReadScope);
+    }
+    for (const method of [WS_METHODS.initiativeTasksCreate, WS_METHODS.initiativeTasksUpdate]) {
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
+    }
+  });
+
   it("lets readers inspect workflow runs while keeping steering behind operate scope", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.workflowsGet)).toBe(AuthOrchestrationReadScope);
     for (const method of [

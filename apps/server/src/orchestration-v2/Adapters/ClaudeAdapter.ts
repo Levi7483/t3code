@@ -3218,6 +3218,8 @@ export const CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
   "mcp__t3-code__send_to_user",
   "mcp__t3-code__t3_submit_output",
   "mcp__t3-code__initiative_memory_read",
+  "mcp__t3-code__initiative_task_list",
+  "mcp__t3-code__initiative_task_read",
 ];
 
 // The name this adapter registers T3's MCP server under, and so the one Claude gives for it.

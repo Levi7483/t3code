@@ -16080,6 +16080,40 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     runId: RunId,
   ) => projectionStore.hasRunInterruptRequest(threadId, runId).pipe(mapDispatchError(command));
 
+  /**
+   * The completed turn a stop recorded on `run` came after, and whether it still waited on work.
+   * A repeated stop keeps what the first one found, since that one already ended the work.
+   */
+  const stoppedAfterTurn = Effect.fnUntraced(function* (input: {
+    readonly command: OrchestrationV2ServerCommand;
+    readonly run: OrchestrationV2Run;
+    readonly runs: ReadonlyArray<OrchestrationV2Run>;
+    readonly pendingWork: Parameters<typeof backgroundWorkHoldsCompletion>[0];
+  }) {
+    const { command, run } = input;
+    const turn = latestExecutedRun(input.runs);
+    // A checkpoint saved after a stop marks the completed turn interrupted.
+    if (turn?.status !== "completed" && turn?.status !== "interrupted") return undefined;
+    const requests = (yield* loadProjectionForCommand(command, ["turnItems"], {
+      turnItemTypes: ["run_interrupt_request"],
+      turnItemRunIds: [run.id, turn.id],
+    })).turnItems.flatMap((item) =>
+      item.type === "run_interrupt_request" && item.status !== "cancelled" ? [item] : [],
+    );
+    const earlier = requests.find((request) => request.runId === run.id)?.afterTurn;
+    if (earlier?.runId === turn.id) return earlier;
+    const stoppedDuringTurn = requests.some(
+      (request) => request.runId === turn.id && request.afterTurn === undefined,
+    );
+    if (turn.status !== "completed" || stoppedDuringTurn) return undefined;
+    const waiting =
+      backgroundWorkHoldsCompletion(input.pendingWork) ||
+      (yield* awaitsRestartContinuation(turn).pipe(mapDispatchError(command))) ||
+      (yield* awaitsRestartContinuation(run).pipe(mapDispatchError(command))) ||
+      (yield* awaitsRecoveredQuestion(run.threadId, run).pipe(mapDispatchError(command)));
+    return { runId: turn.id, ended: waiting ? ("waiting" as const) : ("leftover" as const) };
+  });
+
   const markStoppedRun = Effect.fnUntraced(function* (input: {
     readonly command: Extract<
       OrchestrationV2ServerCommand,
@@ -16088,6 +16122,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly events: Ref.Ref<Array<OrchestrationV2DomainEvent>>;
     readonly thread: OrchestrationV2AppThread;
     readonly run: OrchestrationV2Run;
+    /** Must include the thread's latest executed run. */
+    readonly runs: ReadonlyArray<OrchestrationV2Run>;
+    readonly pendingWork: Parameters<typeof backgroundWorkHoldsCompletion>[0];
     readonly now: DateTime.Utc;
     readonly cleanup?: true;
   }) {
@@ -16102,6 +16139,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       return;
     }
+    const afterTurn = yield* stoppedAfterTurn(input);
     yield* emit(
       events,
       command,
@@ -16131,6 +16169,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         type: "run_interrupt_request",
         message: command.reason ?? RUN_STOPPED_BY_USER_REASON,
         ...(command.stoppedBy === undefined ? {} : { stoppedBy: command.stoppedBy }),
+        ...(afterTurn === undefined ? {} : { afterTurn }),
       },
     });
   });
@@ -16286,7 +16325,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (yield* awaitsRestartContinuation(run).pipe(mapDispatchError(input.command)))) ||
         (yield* awaitsRecoveredQuestion(thread.id, run).pipe(mapDispatchError(input.command)))
       ) {
-        yield* markStoppedRun({ ...input, thread, run });
+        yield* markStoppedRun({ ...input, thread, run, runs, pendingWork: [] });
       }
       if (run.status !== "queued") continue;
       if (bufferedMessageIds.has(run.userMessageId)) {
@@ -16736,15 +16775,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           .map((attempt) => attempt.id),
       ],
     });
-    const hasBackgroundWork =
-      run?.id === projection.runs.findLast((candidate) => candidate.status !== "queued")?.id &&
-      derivePendingBackgroundWork({
-        latestRun: run,
-        providerThreads: projection.providerThreads,
-        turnItems: projection.turnItems,
-        activeProviderThreadId: projection.thread.activeProviderThreadId,
-        runs: projection.runs,
-      }).length > 0;
+    const backgroundWork =
+      run?.id === projection.runs.findLast((candidate) => candidate.status !== "queued")?.id
+        ? derivePendingBackgroundWork({
+            latestRun: run,
+            providerThreads: projection.providerThreads,
+            turnItems: projection.turnItems,
+            activeProviderThreadId: projection.thread.activeProviderThreadId,
+            runs: projection.runs,
+          })
+        : [];
+    const hasBackgroundWork = backgroundWork.length > 0;
     // A failed start has no provider turn. Background work still belongs
     // to the provider thread, so Stop reaches its latest accepted turn.
     const providerTurn =
@@ -16801,6 +16842,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
 
     const emitEvent = emit(events, command);
+    const afterTurn = yield* stoppedAfterTurn({
+      command,
+      run,
+      runs: projection.runs,
+      pendingWork: backgroundWork,
+    });
     const interruptRequestItem: OrchestrationV2TurnItem = {
       id: idAllocator.derive.runSignalTurnItem({
         runId: run.id,
@@ -16822,6 +16869,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       type: "run_interrupt_request",
       message: command.reason ?? RUN_STOPPED_BY_USER_REASON,
       ...(command.stoppedBy === undefined ? {} : { stoppedBy: command.stoppedBy }),
+      ...(afterTurn === undefined ? {} : { afterTurn }),
     };
 
     const otherProviderInterrupts: Array<PendingOrchestrationEffectV2> = [];
@@ -17422,20 +17470,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? Effect.void
         : Ref.update(effects, (existing) => [...existing, delegatedTasksStopEffect(command)]);
     const latestRun = projection.runs.findLast((run) => run.status !== "queued");
+    const backgroundWork = derivePendingBackgroundWork({
+      latestRun,
+      providerThreads: projection.providerThreads,
+      turnItems: projection.turnItems,
+      activeProviderThreadId: projection.thread.activeProviderThreadId,
+      runs: projection.runs,
+    });
     const target =
       projection.runs.findLast(
         (run) =>
           run.status === "preparing" || run.status === "starting" || run.status === "running",
-      ) ??
-      (derivePendingBackgroundWork({
-        latestRun,
-        providerThreads: projection.providerThreads,
-        turnItems: projection.turnItems,
-        activeProviderThreadId: projection.thread.activeProviderThreadId,
-        runs: projection.runs,
-      }).length > 0
-        ? latestRun
-        : undefined);
+      ) ?? (backgroundWork.length > 0 ? latestRun : undefined);
     if (target !== undefined) {
       const interruptEvents = yield* Ref.make<Array<OrchestrationV2DomainEvent>>([]);
       const interruptEffects = yield* Ref.make<Array<PendingOrchestrationEffectV2>>([]);
@@ -17489,6 +17535,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         events,
         thread: projection.thread,
         run,
+        runs: projection.runs,
+        pendingWork: backgroundWork,
         now,
         ...(ended ? { cleanup: true as const } : {}),
       });
@@ -19566,8 +19614,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "run.interrupt":
         if (pendingRestartStop !== undefined) {
+          const { runs } = yield* loadProjectionForCommand(command, ["runs"], {
+            runStatuses: ["preparing", "starting", "running", "waiting"],
+            includeLatestExecutedRun: true,
+          });
           yield* markStoppedRun({
             ...pendingRestartStop,
+            runs,
+            pendingWork: [],
             command,
             events,
             now: yield* DateTime.now,

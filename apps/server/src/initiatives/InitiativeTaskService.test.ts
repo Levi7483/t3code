@@ -1,0 +1,1192 @@
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { expect, it } from "@effect/vitest";
+import {
+  EnvironmentId,
+  EventId,
+  MessageId,
+  ProjectId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  type InitiativeTask,
+  type InitiativeTaskCreateInput,
+  type InitiativeTaskError,
+  InitiativeTaskId,
+  type InitiativeTaskIssue,
+  type InitiativeTaskUpdateInput,
+} from "@t3tools/contracts/initiativeTask";
+import { IssueTrackerKind } from "@t3tools/contracts/issue";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2Run,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { PullRequestState } from "@t3tools/contracts/pullRequest";
+import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as HttpBody from "effect/http/HttpBody";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+import * as Tracer from "effect/Tracer";
+
+import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+import * as McpHttpServer from "../mcp/McpHttpServer.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
+import * as McpToolAccess from "../mcp/McpToolAccess.ts";
+import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
+import * as InitiativeTaskHandlers from "../mcp/toolkits/initiativeTasks/handlers.ts";
+import { InitiativeTaskToolkit } from "../mcp/toolkits/initiativeTasks/tools.ts";
+import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as InitiativeService from "./InitiativeService.ts";
+import * as InitiativeStore from "./InitiativeStore.ts";
+import * as InitiativeTaskService from "./InitiativeTaskService.ts";
+
+const projectId = ProjectId.make("project:mcp-test");
+const taskId = (id: string) => InitiativeTaskId.make(id);
+const MESSAGES = {
+  archived: "This initiative is archived. Unarchive it to continue.",
+  notAWorker:
+    "Only a thread that this initiative's coordinator delegated to can be a task's worker.",
+  noThread: "That worker thread doesn't exist or was deleted.",
+};
+
+/** A server whose effect worker is off, so a deleted initiative's rows are not cleaned up yet. */
+const server = (
+  options: Pick<
+    NonNullable<Parameters<typeof McpToolkitSupport.makeMcpTestBaseLayer>[0]>,
+    "databaseLayer"
+  > = {},
+) =>
+  InitiativeTaskService.layer.pipe(
+    Layer.provideMerge(InitiativeService.layer),
+    Layer.provideMerge(
+      McpToolkitSupport.makeMcpTestBaseLayer({ name: "initiative-tasks", ...options }),
+    ),
+    Layer.fresh,
+  );
+/** The database as a file, which more than one server can open. */
+const fileDatabase = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const folder = yield* fs.makeTempDirectoryScoped({ prefix: "t3-initiative-tasks-" });
+  return SqlitePersistence.layerFromPath(path.join(folder, "state.sqlite")).pipe(
+    Layer.provide(NodeServices.layer),
+  );
+});
+const layerTest = Layer.unwrap(Effect.sync(() => Layer.merge(server(), NodeHttpServer.layerTest)));
+
+const shownPullRequest = (number: number, state: PullRequestState | null) => ({
+  projectId,
+  repository: "acme/todo-cli",
+  number,
+  url: `https://github.com/acme/todo-cli/pull/${number}`,
+  state,
+});
+const pullRequest = (
+  number: number,
+  state: PullRequestState | null,
+  source: ThreadPullRequestLink["source"] = "agent",
+): ThreadPullRequestLink => {
+  const at = "2026-06-20T00:00:00.000Z";
+  const branches = { headBranch: `change-${number}`, baseBranch: "main" };
+  const synced = { title: "Change", ...branches, isDraft: false, updatedAt: null, syncedAt: at };
+  const { repository, url } = shownPullRequest(number, state);
+  const snapshot = state === null ? null : { state, ...synced };
+  return {
+    host: "github.com",
+    repository,
+    number,
+    url,
+    source,
+    linkedAt: at,
+    snapshot,
+    stack: null,
+  };
+};
+const workerFacts = (threadId: ThreadId, facts: Partial<InitiativeTask["worker"]> = {}) => ({
+  threadId,
+  gone: null,
+  resolved: false,
+  // These fixtures' workers have run nothing, unless a test starts a run.
+  unfinished: true,
+  pullRequests: [],
+  ...facts,
+});
+const linear = (key: string, path: string, externalId?: string): InitiativeTaskIssue => ({
+  tracker: IssueTrackerKind.make("linear"),
+  key,
+  url: `https://linear.app/${path}`,
+  ...(externalId === undefined ? {} : { externalId }),
+});
+
+type CreateFields = Partial<Omit<InitiativeTaskCreateInput, "initiativeId" | "id">>;
+type UpdateFields = Omit<InitiativeTaskUpdateInput, "initiativeId" | "id">;
+type ThreadChange = Exclude<
+  Extract<OrchestrationV2DomainEvent, { readonly payload: OrchestrationV2AppThread }>["type"],
+  "thread.created"
+>;
+
+const useTasks = Effect.gen(function* () {
+  const tasks = yield* InitiativeTaskService.InitiativeTaskService;
+  const store = yield* InitiativeStore.InitiativeStore;
+  const eventSink = yield* EventSink.EventSinkV2;
+  let events = 0;
+  const nextEvent = Effect.map(DateTime.now, (occurredAt) => ({
+    id: EventId.make(`event:${(events += 1)}`),
+    occurredAt,
+  }));
+  /** Saves a thread as a command would, under the event that command records. */
+  const save = Effect.fn("save")(function* (type: ThreadChange, payload: OrchestrationV2AppThread) {
+    const event = yield* nextEvent;
+    yield* eventSink.write({ events: [{ ...event, type, threadId: payload.id, payload }] });
+    return payload;
+  });
+  const createThread = Effect.fn("createThread")(function* (
+    name: string,
+    parentThreadId: ThreadId | null = null,
+    overrides: Partial<OrchestrationV2AppThread> = {},
+  ) {
+    const id = ThreadId.make(name);
+    const payload: OrchestrationV2AppThread = {
+      ...idleThreadProjection(liveThreadShell(id)).thread,
+      lineage: {
+        rootThreadId: parentThreadId ?? id,
+        parentThreadId,
+        relationshipToParent: parentThreadId === null ? null : "subagent",
+      },
+      ...overrides,
+    };
+    const event = yield* nextEvent;
+    yield* eventSink.write({
+      events: [{ ...event, type: "thread.created", threadId: id, payload }],
+    });
+    return payload;
+  });
+  const startRun = Effect.fn("startRun")(function* (
+    threadId: ThreadId,
+    overrides: Partial<OrchestrationV2Run> = {},
+  ) {
+    const { providerInstanceId, modelSelection } = liveThreadShell(threadId);
+    const event = yield* nextEvent;
+    const runId = RunId.make(`run:${threadId}`);
+    const payload: OrchestrationV2Run = {
+      id: runId,
+      threadId,
+      ordinal: 1,
+      providerInstanceId,
+      modelSelection,
+      providerThreadId: null,
+      userMessageId: MessageId.make(`message:${threadId}`),
+      rootNodeId: null,
+      activeAttemptId: null,
+      status: "running",
+      requestedAt: event.occurredAt,
+      startedAt: null,
+      completedAt: null,
+      checkpointId: null,
+      contextHandoffId: null,
+      ...overrides,
+    };
+    yield* eventSink.write({
+      events: [{ ...event, type: "run.created", threadId, runId: payload.id, payload }],
+    });
+    return payload;
+  });
+  const createInitiative = Effect.fn("createInitiative")(function* (name: string) {
+    const { id: initiativeId } = yield* createThread(name);
+    yield* store.insert({ id: initiativeId, goal: `Goal of ${name}` });
+    const list = Effect.map(tasks.list(initiativeId), (result) => result.tasks);
+    return {
+      initiativeId,
+      create: (id: string, input: CreateFields = {}) =>
+        tasks.create({ initiativeId, id: taskId(id), title: id, ...input }),
+      update: (id: string, input: UpdateFields) =>
+        tasks.update({ initiativeId, id: taskId(id), ...input }),
+      details: (id: string) => tasks.details({ initiativeId, id: taskId(id) }),
+      list,
+      order: Effect.map(list, (all) => all.map(({ id }) => id)),
+    };
+  });
+  return { tasks, store, eventSink, nextEvent, save, createThread, startRun, createInitiative };
+});
+
+/** A client that stays subscribed: `next` is each value it is sent, `ended` why it stopped. */
+const follow = Effect.fn("follow")(function* <A, E>(stream: Stream.Stream<A, E>) {
+  const received = yield* Queue.unbounded<A>();
+  const reading = yield* stream.pipe(
+    Stream.runForEach((value) => Queue.offer(received, value)),
+    Effect.forkScoped,
+  );
+  return { next: Queue.take(received), ended: Effect.flip(Fiber.join(reading)) };
+});
+
+const refusal = <A>(change: Effect.Effect<A, InitiativeTaskError>) =>
+  Effect.map(Effect.flip(change), ({ reason, message }) => ({ reason, message }));
+
+const providerInstanceId = ProviderInstanceId.make("codex");
+const capabilities = new Set(["orchestration"] as const);
+const decodeFailure = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Struct({ code: Schema.String, message: Schema.String })),
+);
+
+/** The initiative task tools on a real `/mcp`, called with each thread's own credential. */
+const serveTaskTools = Effect.gen(function* () {
+  const registryContext = yield* Layer.build(McpSessionRegistry.layer);
+  const registry = yield* Effect.provide(McpSessionRegistry.McpSessionRegistry, registryContext);
+  yield* HttpRouter.serve(
+    McpHttpServer.layerMcpTransport(
+      McpHttpServer.toolkitRegistration(InitiativeTaskToolkit, InitiativeTaskHandlers.layer),
+    ).pipe(Layer.provide(Layer.succeedContext(registryContext))),
+    { disableListenLog: true, disableLogger: true },
+  ).pipe(Layer.build);
+  const http = yield* HttpClient.HttpClient;
+  return Effect.fn("agentOf")(function* (threadId: ThreadId) {
+    const { config } = yield* registry.issue({ threadId, providerInstanceId, capabilities });
+    const request = Effect.fn("request")(function* (method: string, name?: string, input?: object) {
+      const version = "2026-07-28";
+      const response = yield* http.post("/mcp", {
+        headers: {
+          accept: "application/json, text/event-stream",
+          authorization: config.authorizationHeader,
+          "mcp-method": method,
+          ...(name === undefined ? {} : { "mcp-name": name }),
+          "mcp-protocol-version": version,
+        },
+        body: HttpBody.jsonUnsafe({
+          jsonrpc: "2.0",
+          id: 1,
+          method,
+          params: {
+            ...(name === undefined ? {} : { name, arguments: input }),
+            _meta: {
+              "io.modelcontextprotocol/protocolVersion": version,
+              "io.modelcontextprotocol/clientCapabilities": {},
+              "io.modelcontextprotocol/clientInfo": { name: "agent", version: "1.0.0" },
+            },
+          },
+        }),
+      });
+      return (yield* response.json) as {
+        readonly result: {
+          readonly tools: ReadonlyArray<{
+            readonly name: string;
+            readonly inputSchema: { readonly properties: Readonly<Record<string, unknown>> };
+          }>;
+          readonly isError?: boolean;
+          readonly structuredContent: unknown;
+          readonly content: ReadonlyArray<{ readonly text: string }>;
+        };
+        readonly error?: { readonly message: string };
+      };
+    });
+    return {
+      tools: Effect.map(request("tools/list"), ({ result }) =>
+        result.tools.map(({ name }) => name).toSorted(),
+      ),
+      /** The fields of a tool that say they take null, without which no agent would clear one. */
+      clearable: (tool: string) =>
+        Effect.map(request("tools/list"), ({ result }) =>
+          Object.entries(result.tools.find(({ name }) => name === tool)!.inputSchema.properties)
+            .filter(([, schema]) => JSON.stringify(schema).includes('"null"'))
+            .map(([field]) => field)
+            .toSorted(),
+        ),
+      /** The tool's result, its refusal, or why there is no such tool for this thread. */
+      call: (name: string, input: object) =>
+        Effect.map(request("tools/call", `initiative_task_${name}`, input), ({ result, error }) =>
+          error !== undefined
+            ? error.message
+            : result.isError === true
+              ? decodeFailure(result.content[0]!.text)
+              : result.structuredContent,
+        ),
+    };
+  });
+});
+
+type Agent = Effect.Success<ReturnType<Effect.Success<typeof serveTaskTools>>>;
+
+/** Runs a tool's handler for a thread that would not be shown the tool. */
+const handleAs = (threadId: ThreadId, name: "create" | "list" | "update", input: object) =>
+  Effect.gen(function* () {
+    const toolkit = yield* InitiativeTaskToolkit;
+    const results = yield* toolkit
+      .handle(`initiative_task_${name}`, input as never)
+      .pipe(Stream.unwrap, Stream.runCollect);
+    return results.at(-1)?.result;
+  }).pipe(
+    Effect.provide(McpToolAccess.HandlersLayer.layer(InitiativeTaskHandlers.layer)),
+    Effect.provideService(McpInvocationContext.McpInvocationContext, {
+      environmentId: EnvironmentId.make("env-local"),
+      requestNamespace: `session:${threadId}`,
+      thread: { threadId, providerSessionId: `session:${threadId}`, providerInstanceId },
+      client: undefined,
+      capabilities,
+      issuedAt: 0,
+    }),
+  );
+
+it.effect("keeps the chosen order and sends every client each change, without descriptions", () =>
+  Effect.gen(function* () {
+    const { tasks, createInitiative } = yield* useTasks;
+    const cleanup = yield* createInitiative("cleanup");
+    const release = yield* createInitiative("release");
+    yield* release.create("a");
+    yield* release.create("z");
+    const a = yield* cleanup.create("a", { description: "Off by a day" });
+    const b = yield* cleanup.create("b");
+    const { initiativeId } = cleanup;
+    const clients = yield* Effect.replicateEffect(follow(tasks.subscribeList(initiativeId)), 2);
+    const next = Effect.forEach(clients, (client) => client.next);
+    const opened = yield* follow(tasks.subscribeDetails({ initiativeId, id: taskId("a") }));
+    const at = "1970-01-01T00:00:00.000Z";
+    const empty = { worker: null, issue: null, resolution: null, createdAt: at, updatedAt: at };
+    expect(a).toEqual({ id: "a", title: "a", ...empty });
+    expect(yield* next).toEqual([{ tasks: [a, b] }, { tasks: [a, b] }]);
+    expect(yield* opened.next).toEqual({ id: "a", description: "Off by a day" });
+
+    const after = (id: string | null) => ({ after: id === null ? null : taskId(id) });
+    const changes = [
+      [cleanup.create("c"), "a b c"],
+      [cleanup.update("c", after(null)), "c a b"],
+      [cleanup.update("c", after("a")), "a c b"],
+      [cleanup.create("d", after("a")), "a d c b"],
+      [cleanup.create("e", after(null)), "e a d c b"],
+      [cleanup.update("a", after("b")), "e d c b a"],
+      [cleanup.create("f"), "e d c b a f"],
+    ] as const;
+    for (const [change, order] of changes) {
+      yield* change;
+      const sent = (yield* next).map((list) => list.tasks.map(({ id }) => id).join(" "));
+      expect(sent).toEqual([order, order]);
+    }
+    yield* cleanup.update("a", { title: "Fix due dates" });
+    yield* cleanup.update("a", { description: "Off by an hour" });
+    expect(yield* opened.next).toEqual({ id: "a", description: "Off by an hour" });
+    expect(yield* release.order).toEqual(["a", "z"]);
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("a repeated create adds nothing and a refused change saves none of its fields", () =>
+  Effect.gen(function* () {
+    const { createInitiative, createThread, save } = yield* useTasks;
+    const now = yield* DateTime.now;
+    const cleanup = yield* createInitiative("cleanup");
+    const { initiativeId } = cleanup;
+    const release = yield* createInitiative("release");
+    const worker = yield* createThread("worker", initiativeId);
+    const second = yield* createThread("second", initiativeId);
+    const archived = yield* createThread("archived", initiativeId);
+    yield* save("thread.archived", { ...archived, archivedAt: now });
+    const deleted = yield* createThread("deleted", initiativeId);
+    yield* save("thread.deleted", { ...deleted, deletedAt: now });
+    const fork = { rootThreadId: initiativeId, parentThreadId: initiativeId } as const;
+    const outsiders = [
+      yield* createThread("other-initiative-worker", release.initiativeId),
+      yield* createThread("worker-of-worker", worker.id),
+      yield* createThread("ordinary"),
+      yield* createThread("side-chat", null, {
+        lineage: { ...fork, relationshipToParent: "fork" },
+      }),
+      yield* createThread("provider-native", initiativeId, { creationSource: "provider" }),
+    ];
+
+    const first = yield* cleanup.create("dates", { description: "Off a day", worker: worker.id });
+    const other = yield* cleanup.create("export", { worker: worker.id });
+    expect(yield* cleanup.create("dates", { title: "Again", after: null })).toEqual(first);
+    const before = [yield* cleanup.list, yield* cleanup.details("dates")];
+    expect(before).toEqual([[first, other], { ...first, description: "Off a day" }]);
+
+    const coordinator =
+      "The coordinator can't be a task's worker. Choose a thread it delegated to.";
+    const limits = {
+      title: "The title can be at most 200 characters.",
+      description: "The description can be at most 16,000 characters.",
+    };
+    const script = { ...linear("ENG-1", ""), url: "javascript:alert(1)" };
+    const refused: ReadonlyArray<
+      [Omit<CreateFields, "issue"> & { issue?: InitiativeTaskIssue }, string, string]
+    > = [
+      [{ title: " \n" }, "invalid", "Enter a title for the task."],
+      [{ title: "t".repeat(201) }, "too-long", limits.title],
+      [{ description: "d".repeat(16_001) }, "too-long", limits.description],
+      [{ after: taskId("x") }, "not-found", "The task to place this one after was not found."],
+      [{ issue: script }, "invalid", "Enter the issue's full web address."],
+      [{ worker: initiativeId }, "invalid", coordinator],
+      [{ worker: deleted.id }, "invalid", MESSAGES.noThread],
+      [{ worker: ThreadId.make("unknown") }, "invalid", MESSAGES.noThread],
+      ...outsiders.map(({ id }): [CreateFields, string, string] => [
+        { worker: id },
+        "invalid",
+        MESSAGES.notAWorker,
+      ]),
+    ];
+    const valid = { title: "Changed", description: "Changed" };
+    for (const [input, reason, message] of refused) {
+      const update = cleanup.update("dates", { ...valid, resolution: "done", ...input });
+      const create = cleanup.create("new", { ...valid, ...input });
+      expect([yield* refusal(update), yield* refusal(create)]).toEqual([
+        { reason, message },
+        { reason, message },
+      ]);
+    }
+    expect(yield* refusal(cleanup.update("x", valid))).toEqual({
+      reason: "not-found",
+      message: "Task not found.",
+    });
+    expect([yield* cleanup.list, yield* cleanup.details("dates")]).toEqual(before);
+
+    const linkTo = (id: ThreadId | null) =>
+      Effect.map(cleanup.update("dates", { worker: id }), (task) => task.worker);
+    expect(yield* linkTo(second.id)).toEqual(workerFacts(second.id));
+    expect(yield* linkTo(archived.id)).toEqual(workerFacts(archived.id, { gone: "archived" }));
+    expect(yield* linkTo(null)).toBeNull();
+    expect((yield* cleanup.list)[1]).toEqual(other);
+
+    const longest = { title: "t".repeat(200), description: "d".repeat(16_000) };
+    // Two people saving different fields at once both keep their change.
+    const edits = [{ title: longest.title }, { description: longest.description }];
+    yield* Effect.forEach(edits, (edit) => cleanup.update("dates", edit), {
+      concurrency: "unbounded",
+    });
+    expect(yield* cleanup.details("dates")).toEqual({ ...first, worker: null, ...longest });
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("an initiative holds 500 tasks, and agents read them 100 at a time", () =>
+  Effect.gen(function* () {
+    const { createInitiative } = yield* useTasks;
+    const cleanup = yield* createInitiative("cleanup");
+    const ids = Array.from({ length: 500 }, (_, index) => `task-${index}`);
+    yield* Effect.forEach(ids, (id) => cleanup.create(id), { discard: true });
+    yield* cleanup.update("task-0", { resolution: "canceled" });
+    expect(yield* refusal(cleanup.create("one-more"))).toEqual({
+      reason: "invalid",
+      message: "An initiative can have at most 500 tasks.",
+    });
+    expect((yield* cleanup.create("task-499")).id).toBe("task-499");
+    expect(yield* cleanup.order).toEqual(ids);
+    const release = yield* createInitiative("release");
+    expect((yield* release.create("a")).id).toBe("a");
+
+    const all = yield* cleanup.list;
+    const lead = yield* (yield* serveTaskTools)(cleanup.initiativeId);
+    const firstPage = { tasks: all.slice(0, 100), total: 500, nextOffset: 100 };
+    expect(yield* lead.call("list", {})).toEqual(firstPage);
+    const lastPage = { tasks: all.slice(400), total: 500 };
+    expect(yield* lead.call("list", { offset: 400 })).toEqual(lastPage);
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("every task of a worker follows that worker's own thread, also once it is gone", () =>
+  Effect.gen(function* () {
+    const { tasks, createInitiative, createThread, save } = yield* useTasks;
+    const now = yield* DateTime.now;
+    const cleanup = yield* createInitiative("cleanup");
+    let worker = yield* createThread("worker", cleanup.initiativeId);
+    const { id } = worker;
+    const other = yield* createThread("other", cleanup.initiativeId);
+    yield* cleanup.create("dates");
+    yield* cleanup.create("export");
+    yield* cleanup.create("docs", { worker: other.id });
+    const client = yield* follow(tasks.subscribeList(cleanup.initiativeId));
+    const workers = Effect.map(client.next, (list) => list.tasks.map((task) => task.worker));
+    const docs = workerFacts(other.id);
+    expect(yield* workers).toEqual([null, null, docs]);
+    // Linked only after the client subscribed.
+    yield* cleanup.update("dates", { worker: id });
+    expect(yield* workers).toEqual([workerFacts(id), null, docs]);
+    yield* cleanup.update("export", { worker: id });
+    expect(yield* workers).toEqual([workerFacts(id), workerFacts(id), docs]);
+
+    const onBranch = (number: number) => {
+      const { state: _state, ...branchPullRequest } = shownPullRequest(number, null);
+      return { branchPullRequest };
+    };
+    const links = [
+      pullRequest(12, "merged"),
+      pullRequest(13, "open"),
+      pullRequest(14, "open", "stack-dismissed"),
+      pullRequest(15, null),
+    ];
+    const merged = shownPullRequest(12, "merged");
+    const linked = [merged, shownPullRequest(13, "open"), shownPullRequest(15, null)];
+    const landed = { pullRequests: [links[0]!], branchPullRequest: null };
+    const settled = { settledOverride: "settled", settledAt: now } as const;
+    const reopened = { settledOverride: "active", settledAt: null } as const;
+    const changes: ReadonlyArray<
+      [ThreadChange, Partial<OrchestrationV2AppThread>, Parameters<typeof workerFacts>[1]]
+    > = [
+      // The branch's own pull request was unlinked, so it stays hidden.
+      [
+        "thread.pull-request-synced",
+        { pullRequests: links, ...onBranch(14) },
+        { pullRequests: linked },
+      ],
+      [
+        "thread.metadata-updated",
+        onBranch(16),
+        { pullRequests: [...linked, shownPullRequest(16, null)] },
+      ],
+      ["thread.pull-request-synced", landed, { pullRequests: [merged] }],
+      ["thread.settled", settled, { resolved: true, pullRequests: [merged] }],
+      // Pinning a resolved thread reopens it.
+      ["thread.pinned", { ...reopened, pinnedAt: now }, { pullRequests: [merged] }],
+      ["thread.settled", settled, { resolved: true, pullRequests: [merged] }],
+      ["thread.unsettled", reopened, { pullRequests: [merged] }],
+      ["thread.archived", { archivedAt: now }, { gone: "archived", pullRequests: [merged] }],
+      ["thread.unarchived", { archivedAt: null }, { pullRequests: [merged] }],
+      ["thread.deleted", { deletedAt: now }, { gone: "deleted", pullRequests: [merged] }],
+    ];
+    for (const [type, change, facts] of changes) {
+      worker = yield* save(type, { ...worker, ...change });
+      expect(yield* workers, type).toEqual([workerFacts(id, facts), workerFacts(id, facts), docs]);
+    }
+    const kept = yield* cleanup.update("dates", { worker: id, title: "Fix due dates" });
+    expect(kept.worker).toEqual(workerFacts(id, { gone: "deleted", pullRequests: [merged] }));
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+/** Writes a worker's history as the orchestrator records it. */
+const useHistory = Effect.gen(function* () {
+  const fixtures = yield* useTasks;
+  const { eventSink, nextEvent, startRun } = fixtures;
+  const minute = (count: number) => DateTime.makeUnsafe(count * 60_000);
+  const runId = (worker: ThreadId, ordinal: number) => RunId.make(`run ${ordinal}:${worker}`);
+  const isGoing = (status: OrchestrationV2Run["status"]) =>
+    ["queued", "preparing", "starting", "running", "waiting"].includes(status);
+  /** `endedAt` is in minutes. By default runs end in the order they were sent. */
+  const addRun = (
+    threadId: ThreadId,
+    ordinal: number,
+    status: OrchestrationV2Run["status"],
+    endedAt = ordinal,
+    overrides: Partial<OrchestrationV2Run> = {},
+  ) =>
+    startRun(threadId, {
+      id: runId(threadId, ordinal),
+      ordinal,
+      userMessageId: MessageId.make(`message ${ordinal}:${threadId}`),
+      status,
+      startedAt: status === "queued" ? null : minute(0),
+      completedAt: isGoing(status) ? null : minute(endedAt),
+      ...overrides,
+    });
+  const saveRun = Effect.fn("saveRun")(function* (payload: OrchestrationV2Run) {
+    const event = yield* nextEvent;
+    const { threadId } = payload;
+    yield* eventSink.write({ events: [{ ...event, type: "run.updated", threadId, payload }] });
+  });
+  const saveItem = Effect.fn("saveItem")(function* (payload: OrchestrationV2TurnItem) {
+    const event = yield* nextEvent;
+    const { threadId } = payload;
+    yield* eventSink.write({
+      events: [{ ...event, type: "turn-item.updated", threadId, payload }],
+    });
+  });
+  const itemOf = (threadId: ThreadId, ordinal: number, kind: string) => ({
+    id: TurnItemId.make(`${kind}:${runId(threadId, ordinal)}`),
+    threadId,
+    runId: runId(threadId, ordinal),
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    title: null,
+    status: "completed" as const,
+    startedAt: minute(0),
+    completedAt: minute(0),
+    updatedAt: minute(0),
+  });
+  /** A stop recorded on run `on`. With `ended` it came after run `named`. */
+  const stop = (
+    threadId: ThreadId,
+    on: number,
+    ended?: "waiting" | "leftover",
+    named = on,
+    status: OrchestrationV2TurnItem["status"] = "completed",
+  ) =>
+    saveItem({
+      ...itemOf(threadId, on, "stop"),
+      type: "run_interrupt_request",
+      status,
+      message: "Stopped by user",
+      ...(ended === undefined ? {} : { afterTurn: { runId: runId(threadId, named), ended } }),
+    });
+  /** Run `ordinal`'s message: `/compact`, sent by T3 Code itself or typed by the user. */
+  const compactMessage = Effect.fn("compactMessage")(function* (
+    threadId: ThreadId,
+    ordinal: number,
+    sender: "T3 Code" | "user",
+  ) {
+    const event = yield* nextEvent;
+    yield* eventSink.write({
+      events: [
+        {
+          ...event,
+          type: "message.updated",
+          threadId,
+          payload: {
+            id: MessageId.make(`message ${ordinal}:${threadId}`),
+            threadId,
+            runId: runId(threadId, ordinal),
+            nodeId: null,
+            role: "user",
+            text: "/compact",
+            attachments: [],
+            streaming: false,
+            createdBy: "user",
+            creationSource: "web",
+            ...(sender === "user" ? {} : { idleCompaction: "onReturn" }),
+            createdAt: minute(0),
+            updatedAt: minute(0),
+          },
+        },
+      ],
+    });
+  });
+  return { ...fixtures, addRun, saveRun, saveItem, itemOf, stop, compactMessage };
+});
+
+it.effect("a worker is unfinished when the last turn that really ran was cut short", () =>
+  Effect.gen(function* () {
+    const { createInitiative, createThread, addRun, stop, compactMessage } = yield* useHistory;
+    const cleanup = yield* createInitiative("cleanup");
+    type History = (
+      worker: ThreadId,
+    ) => ReadonlyArray<Effect.Effect<unknown, EventSink.EventSinkV2Error>>;
+    const neverStarted = { startedAt: null };
+    const lastTurns: ReadonlyArray<[string, boolean, History]> = [
+      ["none", true, () => []],
+      ["completed", false, (worker) => [addRun(worker, 1, "completed")]],
+      ["interrupted", true, (worker) => [addRun(worker, 1, "interrupted")]],
+      ["failed", true, (worker) => [addRun(worker, 1, "failed")]],
+      ["cancelled after starting", true, (worker) => [addRun(worker, 1, "cancelled")]],
+      ["rolled back", true, (worker) => [addRun(worker, 1, "rolled_back")]],
+      ["preparing", false, (worker) => [addRun(worker, 1, "preparing")]],
+      ["starting", false, (worker) => [addRun(worker, 1, "starting")]],
+      ["running", false, (worker) => [addRun(worker, 1, "running")]],
+      ["waiting", false, (worker) => [addRun(worker, 1, "waiting")]],
+    ];
+    const cases: ReadonlyArray<[string, boolean, History]> = [
+      ...lastTurns.flatMap(([name, unfinished, history]): typeof lastTurns => [
+        [name, unfinished, history],
+        [
+          `${name}, then a message cancelled before it started`,
+          unfinished,
+          (worker) => [...history(worker), addRun(worker, 2, "cancelled", 9, neverStarted)],
+        ],
+        [
+          `${name}, then a held message`,
+          unfinished,
+          (worker) => [...history(worker), addRun(worker, 2, "queued", 9, { queueHeld: true })],
+        ],
+      ]),
+      ...(
+        [
+          ["completed", ["waiting"], true],
+          ["completed", ["leftover"], false],
+          ["completed", ["waiting", "leftover"], true],
+          ["completed", ["leftover", "waiting"], true],
+          ["interrupted", ["waiting"], true],
+          ["interrupted", ["leftover"], false],
+          ["interrupted", ["waiting", "leftover"], true],
+          ["interrupted", ["leftover", "waiting"], true],
+          ["failed", ["leftover"], true],
+          ["cancelled", ["leftover"], true],
+          ["rolled_back", ["leftover"], true],
+          ["running", ["waiting"], false],
+        ] as const
+      ).map(([status, [onFollowUp, onTurn], unfinished]): (typeof lastTurns)[number] => [
+        `${status}, stopped: ${onFollowUp}${onTurn === undefined ? "" : `, then ${onTurn}`}`,
+        unfinished,
+        (worker) => [
+          addRun(worker, 1, status),
+          addRun(worker, 2, "cancelled", 9, neverStarted),
+          stop(worker, 2, onFollowUp, 1),
+          ...(onTurn === undefined ? [] : [stop(worker, 1, onTurn)]),
+        ],
+      ]),
+      [
+        "completed, then a turn cancelled after starting",
+        true,
+        (worker) => [addRun(worker, 1, "completed"), addRun(worker, 2, "cancelled")],
+      ],
+      [
+        "completed although a stop came mid-turn",
+        false,
+        (worker) => [addRun(worker, 1, "completed"), stop(worker, 1)],
+      ],
+      [
+        "interrupted by a stop mid-turn",
+        true,
+        (worker) => [addRun(worker, 1, "interrupted"), stop(worker, 1)],
+      ],
+      [
+        "completed, waiting stop withdrawn",
+        false,
+        (worker) => [addRun(worker, 1, "completed"), stop(worker, 1, "waiting", 1, "cancelled")],
+      ],
+      [
+        "interrupted, leftover stop withdrawn",
+        true,
+        (worker) => [addRun(worker, 1, "interrupted"), stop(worker, 1, "leftover", 1, "cancelled")],
+      ],
+      [
+        "completed, an earlier turn stopped while waiting",
+        false,
+        (worker) => [
+          addRun(worker, 1, "completed"),
+          addRun(worker, 2, "completed"),
+          addRun(worker, 3, "cancelled", 9, neverStarted),
+          stop(worker, 3, "waiting", 1),
+        ],
+      ],
+      [
+        "interrupted, an earlier turn stopped with leftovers",
+        true,
+        (worker) => [
+          addRun(worker, 1, "completed"),
+          addRun(worker, 2, "interrupted"),
+          stop(worker, 1, "leftover"),
+        ],
+      ],
+      [
+        "interrupted last, sent before the one that completed",
+        true,
+        (worker) => [addRun(worker, 1, "interrupted", 5), addRun(worker, 2, "completed", 3)],
+      ],
+      [
+        "completed last, sent before the one that was interrupted",
+        false,
+        (worker) => [addRun(worker, 1, "completed", 5), addRun(worker, 2, "interrupted", 3)],
+      ],
+      [
+        "running, sent before the one that was interrupted",
+        false,
+        (worker) => [addRun(worker, 1, "running"), addRun(worker, 2, "interrupted", 3)],
+      ],
+      [
+        "both ended at once, the one sent last was interrupted",
+        true,
+        (worker) => [addRun(worker, 1, "completed", 5), addRun(worker, 2, "interrupted", 5)],
+      ],
+      ...(
+        [
+          ["interrupted", "T3 Code", "completed", true],
+          ["completed", "T3 Code", "interrupted", false],
+          ["interrupted", "user", "completed", false],
+        ] as const
+      ).map(([status, sender, compaction, unfinished]): (typeof lastTurns)[number] => [
+        `${status}, then /compact by ${sender} ${compaction}`,
+        unfinished,
+        (worker) => [
+          addRun(worker, 1, status),
+          compactMessage(worker, 2, sender),
+          addRun(worker, 2, compaction),
+          addRun(worker, 3, "cancelled", 9, neverStarted),
+        ],
+      ]),
+    ];
+    for (const [name, , history] of cases) {
+      const { id: worker } = yield* createThread(name, cleanup.initiativeId);
+      yield* Effect.all(history(worker));
+      yield* cleanup.create(name, { worker });
+    }
+    expect(
+      Object.fromEntries((yield* cleanup.list).map(({ id, worker }) => [id, worker?.unfinished])),
+    ).toEqual(Object.fromEntries(cases.map(([name, unfinished]) => [name, unfinished])));
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a worker's ended turn reaches the list by itself, and its steps do not re-read it", () =>
+  Effect.gen(function* () {
+    const { tasks, createInitiative, createThread, addRun, saveRun, saveItem, itemOf, stop } =
+      yield* useHistory;
+    const cleanup = yield* createInitiative("cleanup");
+    const { id: worker } = yield* createThread("worker", cleanup.initiativeId);
+    yield* cleanup.create("dates", { worker });
+    let reads = 0;
+    const tracer = Tracer.make({
+      span: (options) => {
+        if (options.name === "InitiativeTaskService.list") reads += 1;
+        return new Tracer.NativeSpan(options);
+      },
+    });
+    const client = yield* follow(tasks.subscribeList(cleanup.initiativeId)).pipe(
+      Effect.withTracer(tracer),
+    );
+    const shown = Effect.map(client.next, (list) => [list.tasks[0]?.worker?.unfinished, reads]);
+    expect(yield* shown).toEqual([true, 1]);
+    const first = yield* addRun(worker, 1, "running");
+    expect(yield* shown).toEqual([false, 2]);
+
+    // Events of one type arrive in order, so a step that re-read the list would show in the count.
+    yield* Effect.replicateEffect(saveRun(first), 3);
+    const ended = { completedAt: yield* DateTime.now };
+    yield* saveRun({ ...first, ...ended, status: "interrupted" });
+    expect(yield* shown).toEqual([true, 3]);
+    yield* addRun(worker, 2, "completed");
+    expect(yield* shown).toEqual([false, 4]);
+    const step = { type: "reasoning", streaming: false } as const;
+    for (const text of ["Reading", "Reading store.js", "Reading store.js and dates.js"]) {
+      yield* saveItem({ ...itemOf(worker, 2, "step"), ...step, text });
+    }
+    yield* stop(worker, 2, "waiting");
+    expect(yield* shown).toEqual([true, 5]);
+    const third = yield* addRun(worker, 3, "completed");
+    expect(yield* shown).toEqual([false, 6]);
+    yield* saveRun({ ...third, status: "rolled_back" });
+    expect(yield* shown).toEqual([true, 7]);
+    const fourth = yield* addRun(worker, 4, "running");
+    expect(yield* shown).toEqual([false, 8]);
+    yield* saveRun({ ...fourth, status: "cancelled", completedAt: third.completedAt });
+    expect(yield* shown).toEqual([true, 9]);
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("finishing leaves the worker alone, and only an archive closes the list to changes", () =>
+  Effect.gen(function* () {
+    const { store, eventSink, createInitiative, createThread, startRun } = yield* useTasks;
+    const initiatives = yield* InitiativeService.InitiativeService;
+    const cleanup = yield* createInitiative("cleanup");
+    const worker = yield* createThread("worker", cleanup.initiativeId);
+    yield* startRun(worker.id);
+    const task = yield* cleanup.create("dates", { worker: worker.id });
+    const sequence = yield* eventSink.latestSequence();
+    const steps = [
+      [60_000, "done", { outcome: "done", at: "1970-01-01T00:01:00.000Z" }],
+      [120_000, "done", { outcome: "done", at: "1970-01-01T00:01:00.000Z" }],
+      [180_000, "canceled", { outcome: "canceled", at: "1970-01-01T00:03:00.000Z" }],
+      [240_000, null, null],
+    ] as const;
+    for (const [time, outcome, resolution] of steps) {
+      yield* TestClock.setTime(time);
+      const { updatedAt: _updatedAt, ...changed } = yield* cleanup.update("dates", {
+        resolution: outcome,
+      });
+      const { updatedAt: _createdAt, ...unchanged } = task;
+      expect(changed).toEqual({ ...unchanged, resolution });
+    }
+    expect(yield* eventSink.latestSequence()).toBe(sequence);
+
+    const release = yield* createInitiative("release");
+    const id = release.initiativeId;
+    yield* release.create("dates", { description: "Off by a day" });
+    yield* initiatives.changeStatus({ id, action: "pause" });
+    yield* release.create("export", { after: null });
+    yield* release.update("dates", { resolution: "canceled" });
+    const read = Effect.all([release.list, release.details("dates")]);
+    const saved = yield* read;
+    expect(saved[0].map((row) => row.resolution?.outcome)).toEqual([undefined, "canceled"]);
+    const expectReadOnly = Effect.gen(function* () {
+      const refused = { reason: "wrong-status", message: MESSAGES.archived };
+      expect(yield* refusal(release.create("docs"))).toEqual(refused);
+      expect(yield* refusal(release.update("dates", { title: "Changed" }))).toEqual(refused);
+      expect(yield* read).toEqual(saved);
+    });
+    // An archive still waiting for the running work to stop.
+    yield* store.setArchiving(id, true);
+    yield* expectReadOnly;
+    yield* store.setArchiving(id, false);
+    yield* initiatives.changeStatus({ id, action: "archive" });
+    yield* expectReadOnly;
+    yield* initiatives.changeStatus({ id, action: "unarchive" });
+    expect(yield* read).toEqual(saved);
+    expect((yield* release.update("dates", { resolution: null })).resolution).toBeNull();
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "deleting an initiative hides its tasks at once and takes no more, others keep theirs",
+  () =>
+    Effect.gen(function* () {
+      const { tasks, createInitiative } = yield* useTasks;
+      const initiatives = yield* InitiativeService.InitiativeService;
+      const cleanup = yield* createInitiative("cleanup");
+      const release = yield* createInitiative("release");
+      const { initiativeId } = cleanup;
+      yield* cleanup.create("dates");
+      const kept = yield* release.create("dates", { title: "Tag v2" });
+      const list = yield* follow(tasks.subscribeList(initiativeId));
+      const opened = yield* follow(tasks.subscribeDetails({ initiativeId, id: taskId("dates") }));
+      yield* Effect.all([list.next, opened.next]);
+
+      yield* initiatives.delete(initiativeId);
+      const gone = { reason: "not-found", message: "Initiative not found." };
+      expect(yield* refusal(cleanup.list)).toEqual(gone);
+      expect(yield* refusal(cleanup.details("dates"))).toEqual(gone);
+      expect(yield* refusal(cleanup.create("export"))).toEqual(gone);
+      expect(yield* refusal(cleanup.update("dates", { title: "Changed" }))).toEqual(gone);
+      expect([yield* list.ended, yield* opened.ended]).toMatchObject([gone, gone]);
+      expect(yield* release.list).toEqual([kept]);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+it.effect("one issue is on one task per initiative, however its address ends", () =>
+  Effect.gen(function* () {
+    const { createInitiative } = yield* useTasks;
+    const cleanup = yield* createInitiative("cleanup");
+    const release = yield* createInitiative("release");
+    const issue = linear("ENG-123", "acme/issue/ENG-123/fix-dates", "uuid-1");
+    yield* cleanup.create("dates", { title: "Fix due dates", issue });
+    yield* cleanup.create("export");
+    const renamed = linear("ENG-123", "acme/issue/ENG-123/renamed");
+    const duplicates = [
+      issue,
+      renamed,
+      linear("ENG-123", "acme/issue/ENG-123/eng-123"),
+      linear("ENG-123", "acme/issue/ENG-123?view=board#comment"),
+      // The issue moved to another workspace address, but it is the same one.
+      linear("ENG-123", "acme-inc/issue/ENG-123", "uuid-1"),
+    ];
+    const refused = {
+      reason: "invalid",
+      message: 'ENG-123 is already on the task "Fix due dates".',
+    };
+    for (const duplicate of duplicates) {
+      expect(yield* refusal(cleanup.create("new", { issue: duplicate }))).toEqual(refused);
+      expect(yield* refusal(cleanup.update("export", { issue: duplicate }))).toEqual(refused);
+    }
+    // Which of its two keys the message names is open once a move to another team changed it.
+    const moved = linear("OPS-9", "acme/issue/OPS-9/fix-dates", "uuid-1");
+    expect((yield* refusal(cleanup.update("export", { issue: moved }))).message).toMatch(
+      /^(ENG-123|OPS-9) is already on the task "Fix due dates"\.$/,
+    );
+    expect((yield* cleanup.list).map((task) => task.issue)).toEqual([issue, null]);
+
+    // Naming the same issue again without its permanent id does not lose the id.
+    expect((yield* cleanup.update("dates", { issue: renamed })).issue).toEqual({
+      ...renamed,
+      externalId: "uuid-1",
+    });
+    const corrected = { ...renamed, externalId: "uuid-2" };
+    expect((yield* cleanup.update("dates", { issue: corrected })).issue).toEqual(corrected);
+    for (const different of [
+      linear("ENG-7", "acme/issue/ENG-7/add-json", "uuid-7"),
+      linear("ENG-123", "globex/issue/ENG-123/fix-dates"),
+      linear("ENG-1234", "acme/issue/ENG-1234/fix-dates"),
+      { ...renamed, tracker: IssueTrackerKind.make("jira") },
+    ]) {
+      expect((yield* cleanup.update("export", { issue: different })).issue).toEqual(different);
+    }
+    expect((yield* release.create("dates", { issue: renamed })).issue).toEqual(renamed);
+    // The owner is named like the key: only what follows a Linear key is a title.
+    for (const [kind, address] of [
+      ["github", "github.com/123/repo-a/issues/123"],
+      ["github", "github.com/123/repo-b/issues/123"],
+      ["gitlab", "gitlab.com/group/sub/repo-a/-/issues/123"],
+      ["gitlab", "gitlab.com/group/sub/repo-b/-/issues/123"],
+    ] as const) {
+      const issue = {
+        tracker: IssueTrackerKind.make(kind),
+        key: "123",
+        url: `https://${address}`,
+      };
+      expect((yield* release.create(address, { issue })).issue).toEqual(issue);
+    }
+    yield* cleanup.update("dates", { issue: null });
+    expect((yield* cleanup.update("export", { issue: renamed })).issue).toEqual(renamed);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("of several agents adding one issue at once, only the first gets it", () =>
+  Effect.gen(function* () {
+    yield* Effect.gen(function* () {
+      const { createInitiative } = yield* useTasks;
+      const cleanup = yield* createInitiative("cleanup");
+      const issue = linear("ENG-123", "acme/issue/ENG-123");
+      const results = yield* Effect.forEach(
+        ["a", "b", "c", "d", "e", "f"],
+        (id) => Effect.result(cleanup.create(id, { issue })),
+        { concurrency: "unbounded" },
+      );
+      const saved = yield* cleanup.list;
+      expect(saved).toHaveLength(1);
+      const refused = results.flatMap((result) =>
+        Result.isFailure(result) ? [result.failure.message] : [],
+      );
+      expect(refused).toEqual(
+        Array(5).fill(`ENG-123 is already on the task "${saved[0]!.title}".`),
+      );
+    }).pipe(Effect.provide(server({ databaseLayer: yield* fileDatabase })));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("a change is sent to the others although its sender left as it was saved", () => {
+  let leaveOnceSaved = false;
+  // Interrupts the sender between the commit and whatever follows it.
+  const databaseLayer = Layer.effect(
+    SqlClient.SqlClient,
+    Effect.map(SqlClient.SqlClient, (sql) => {
+      const withTransaction: typeof sql.withTransaction = (change) =>
+        Effect.tap(sql.withTransaction(change), () =>
+          Effect.withFiber((fiber) => {
+            if (leaveOnceSaved) fiber.interruptUnsafe();
+            leaveOnceSaved = false;
+            return Effect.void;
+          }),
+        );
+      return new Proxy(sql, {
+        get: (target, property) =>
+          property === "withTransaction" ? withTransaction : Reflect.get(target, property),
+      });
+    }),
+  ).pipe(Layer.provide(SqlitePersistence.layerMemory), Layer.provide(NodeServices.layer));
+  return Effect.gen(function* () {
+    const { tasks, createInitiative } = yield* useTasks;
+    const cleanup = yield* createInitiative("cleanup");
+    const other = yield* follow(tasks.subscribeList(cleanup.initiativeId));
+    expect(yield* other.next).toEqual({ tasks: [] });
+    leaveOnceSaved = true;
+    const sender = yield* Effect.forkScoped(cleanup.create("dates"));
+    expect(Exit.hasInterrupts(yield* Fiber.await(sender))).toBe(true);
+    const saved = yield* cleanup.list;
+    expect(saved.map(({ id }) => id)).toEqual(["dates"]);
+    expect(yield* other.next).toEqual({ tasks: saved });
+  }).pipe(Effect.scoped, Effect.provide(server({ databaseLayer })));
+});
+
+it.effect("a restarted server has every task as it was", () =>
+  Effect.gen(function* () {
+    const databaseLayer = yield* fileDatabase;
+    const initiativeId = ThreadId.make("cleanup");
+    const read = Effect.gen(function* () {
+      const tasks = yield* InitiativeTaskService.InitiativeTaskService;
+      const dates = yield* tasks.details({ initiativeId, id: taskId("dates") });
+      return { ...(yield* tasks.list(initiativeId)), dates };
+    });
+    const before = yield* Effect.gen(function* () {
+      const { createInitiative, createThread } = yield* useTasks;
+      const cleanup = yield* createInitiative("cleanup");
+      const worker = (yield* createThread("worker", initiativeId)).id;
+      const issue = linear("ENG-123", "acme/issue/ENG-123", "uuid-1");
+      yield* cleanup.create("dates", { description: "Off by a day", worker, issue });
+      yield* cleanup.create("export", { after: null });
+      yield* cleanup.update("dates", { resolution: "done" });
+      return yield* read;
+    }).pipe(Effect.provide(server({ databaseLayer })));
+    expect(before.dates).toEqual({ ...before.tasks[1], description: "Off by a day" });
+    expect(yield* read.pipe(Effect.provide(server({ databaseLayer })))).toEqual(before);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "the coordinator changes its own tasks, its workers only read them, nobody else can",
+  () =>
+    Effect.gen(function* () {
+      const { store, createInitiative, createThread, startRun } = yield* useTasks;
+      const cleanup = yield* createInitiative("cleanup");
+      const release = yield* createInitiative("release");
+      const worker = yield* createThread("worker", cleanup.initiativeId);
+      const nested = yield* createThread("nested", worker.id);
+      const releaseWorker = yield* createThread("release-worker", release.initiativeId);
+      const ordinary = yield* createThread("ordinary");
+      const callers = [
+        cleanup.initiativeId,
+        release.initiativeId,
+        worker.id,
+        nested.id,
+        ordinary.id,
+      ];
+      yield* Effect.forEach(callers, (caller) => startRun(caller));
+      const [lead, otherLead, helper, nestedHelper, stranger] = yield* Effect.forEach(
+        callers,
+        yield* serveTaskTools,
+      ).pipe(Effect.map((agents) => agents as [Agent, Agent, Agent, Agent, Agent]));
+      const reads = ["initiative_task_list", "initiative_task_read"];
+      const all = ["initiative_task_create", ...reads, "initiative_task_update"];
+      expect(yield* lead.tools).toEqual(all);
+      expect([yield* helper.tools, yield* nestedHelper.tools]).toEqual([reads, reads]);
+      expect(yield* stranger.tools).toEqual([]);
+      const clearable = ["after", "issue", "resolution", "worker"];
+      expect(yield* lead.clearable("initiative_task_update")).toEqual(clearable);
+
+      const create = (agent: Agent, input: object) =>
+        Effect.map(agent.call("create", input), (task) => task as InitiativeTask);
+      const dates = { title: "Fix due dates", description: "Off by a day", clientRequestId: "1" };
+      const created = yield* create(lead, dates);
+      expect(yield* create(lead, dates)).toEqual(created);
+      // The same request id from another coordinator is another request.
+      const foreign = yield* create(otherLead, { title: "Tag v2", clientRequestId: "1" });
+      const added = yield* create(lead, { title: "Add --json", worker: worker.id, after: null });
+      expect([yield* cleanup.list, yield* release.list]).toEqual([[added, created], [foreign]]);
+      expect(added.worker).toEqual(workerFacts(worker.id, { unfinished: false }));
+
+      const update = (input: object) => lead.call("update", { id: added.id, ...input });
+      const resolution = { outcome: "done", at: "1970-01-01T00:00:00.000Z" };
+      expect(yield* update({ resolution: "done", after: created.id })).toEqual({
+        ...added,
+        resolution,
+      });
+      expect(yield* cleanup.order).toEqual([created.id, added.id]);
+      const cleared = { ...added, worker: null };
+      expect(yield* update({ resolution: null, worker: null, after: null })).toEqual(cleared);
+      const page = { tasks: [cleared, created], total: 2 };
+
+      const refused = (message: string) => ({ code: "invalid_request", message });
+      const change = { id: created.id, title: "Changed" };
+      expect(yield* update({ ...change, worker: releaseWorker.id })).toEqual(
+        refused(MESSAGES.notAWorker),
+      );
+      expect(yield* create(lead, { title: " " })).toEqual(refused("Enter a title for the task."));
+      const notFound = refused("Task not found.");
+      expect(yield* lead.call("read", { id: foreign.id })).toEqual(notFound);
+      expect(yield* lead.call("update", { ...change, id: foreign.id })).toEqual(notFound);
+      expect(yield* update({ ...change, after: foreign.id })).toEqual(
+        refused("The task to place this one after was not found."),
+      );
+      yield* store.setArchiving(cleanup.initiativeId, true);
+      expect(yield* update(change)).toEqual(refused(MESSAGES.archived));
+      yield* store.setArchiving(cleanup.initiativeId, false);
+
+      for (const reader of [lead, helper, nestedHelper]) {
+        expect(yield* reader.call("list", {})).toEqual(page);
+        const read = yield* reader.call("read", { id: created.id });
+        expect(read).toEqual({ ...created, description: "Off by a day" });
+      }
+      const hidden = "Tool 'initiative_task_update' not found";
+      expect(yield* helper.call("update", change)).toBe(hidden);
+      expect(yield* nestedHelper.call("update", change)).toBe(hidden);
+      expect(yield* stranger.call("list", {})).toBe("Tool 'initiative_task_list' not found");
+
+      // Hiding a tool is not what protects the tasks: the handlers refuse these callers too.
+      const attempt = (id: ThreadId) =>
+        Effect.all([
+          handleAs(id, "create", { title: "New" }),
+          handleAs(id, "update", change),
+          handleAs(id, "list", {}),
+        ]);
+      const readOnly = {
+        code: "capability_denied",
+        message:
+          "Only the initiative's coordinator can change its tasks. Say in your result what should change.",
+      };
+      const outside = refused("This thread is not part of an initiative.");
+      expect(yield* attempt(worker.id)).toMatchObject([readOnly, readOnly, page]);
+      expect(yield* attempt(nested.id)).toMatchObject([readOnly, readOnly, page]);
+      expect(yield* attempt(ordinary.id)).toMatchObject([outside, outside, outside]);
+      expect([yield* cleanup.list, yield* release.list]).toEqual([page.tasks, [foreign]]);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);

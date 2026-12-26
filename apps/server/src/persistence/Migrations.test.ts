@@ -260,7 +260,7 @@ describe("runMigrations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
-  it.effect("adds empty initiative tables and keeps the threads and schedules already saved", () =>
+  it.effect("adds empty initiative tables and keeps what older versions saved", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       yield* runMigrations({ toMigrationInclusive: 182 });
@@ -299,7 +299,7 @@ describe("runMigrations", () => {
       const tasks = sql`SELECT * FROM scheduled_tasks`;
       const before = [yield* threads, yield* tasks];
 
-      yield* runMigrations();
+      yield* runMigrations({ toMigrationInclusive: 183 });
 
       assert.deepStrictEqual([yield* threads, yield* tasks], before);
       assert.deepStrictEqual(
@@ -308,6 +308,29 @@ describe("runMigrations", () => {
       );
       assert.deepStrictEqual(yield* sql`SELECT * FROM initiatives`, []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_workers`, []);
+
+      yield* sql`INSERT INTO initiatives ${sql.insert({
+        coordinator_thread_id: "thread-1",
+        goal: "Clean up the todo app",
+        created_at: "2026-12-01T00:00:00.000Z",
+        updated_at: "2026-12-01T00:00:00.000Z",
+      })}`;
+      yield* sql`INSERT INTO initiative_workers ${sql.insert({
+        thread_id: "thread-2",
+        coordinator_thread_id: "thread-1",
+        context: "Write tests",
+        created_at: "2026-12-01T00:00:00.000Z",
+      })}`;
+      const initiatives = sql`SELECT * FROM initiatives JOIN initiative_workers
+        USING (coordinator_thread_id)`;
+      const savedInitiatives = yield* initiatives;
+      assert.lengthOf(savedInitiatives, 1);
+
+      yield* runMigrations();
+
+      assert.deepStrictEqual([yield* threads, yield* tasks], before);
+      assert.deepStrictEqual(yield* initiatives, savedInitiatives);
+      assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_tasks`, []);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 });

@@ -176,8 +176,8 @@ export interface McpInvocationScope {
   readonly workflows?: boolean;
   /** True while Labs → Thread groups is on here; `/mcp` reads it per request. Unset is off. */
   readonly threadGroups?: boolean;
-  /** True when the calling thread is in an initiative; `/mcp` reads it per request. Unset is not. */
-  readonly initiative?: boolean;
+  /** The calling thread's role in its initiative; `/mcp` reads it per request. Unset is in none. */
+  readonly initiative?: "coordinator" | "worker" | undefined;
   /**
    * The origin this `/mcp` request reached, e.g. a T3 Connect tunnel. Hosted clients cannot
    * see the URL they were configured with, so links they must fetch carry it. Unset in-process.
@@ -285,7 +285,14 @@ export const hiddenWhileThreadGroupsOff = (): boolean => {
 export const onlyInInitiative = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
-  return scope?.initiative === true;
+  return scope?.initiative !== undefined;
+};
+
+/** `McpSchema.EnabledWhen` for tools that change an initiative's tasks. The handler refuses too. */
+export const onlyForCoordinator = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return scope?.initiative === "coordinator";
 };
 
 /** `McpSchema.EnabledWhen` for agent feedback tools, for every client including `t3 feedback`. */

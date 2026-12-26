@@ -438,6 +438,16 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Update", "Updating", "Updated", "initiative memory"],
     "thread-update",
   ),
+  initiative_task_list: tool(["List", "Listing", "Listed", "initiative tasks"], "environment-read"),
+  initiative_task_read: tool(["Read", "Reading", "Read", "an initiative task"], "environment-read"),
+  initiative_task_create: tool(
+    ["Create", "Creating", "Created", "an initiative task"],
+    "thread-update",
+  ),
+  initiative_task_update: tool(
+    ["Update", "Updating", "Updated", "an initiative task"],
+    "thread-update",
+  ),
   t3_thread_handoff: tool(
     ["Ask", "Asking", "Asked", "to move this thread to another environment"],
     "thread-update",

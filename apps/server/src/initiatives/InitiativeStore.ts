@@ -379,8 +379,9 @@ const make = Effect.gen(function* () {
           SELECT 1 FROM initiatives WHERE coordinator_thread_id = ${threadId}
         `;
         if (rows.length > 0) {
-          // The folder goes first: a failure here leaves the row, so the retry finds it again.
+          // The row goes last: a failure before it leaves the row, so the retry finds it again.
           yield* fileSystem.remove(memoryFolder(threadId), { recursive: true, force: true });
+          yield* sql`DELETE FROM initiative_tasks WHERE coordinator_thread_id = ${threadId}`;
           yield* sql`DELETE FROM initiatives WHERE coordinator_thread_id = ${threadId}`;
           yield* notifyChanged;
         }

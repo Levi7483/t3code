@@ -39,6 +39,7 @@
     "./guestStream": "./src/guestStream.ts",
     "./homeWidget": "./src/homeWidget.ts",
     "./initiative": "./src/initiative.ts",
+    "./initiativeTask": "./src/initiativeTask.ts",
     "./ipc": "./src/ipc.ts",
     "./issue": "./src/issue.ts",
     "./keybindings": "./src/keybindings.ts",
