@@ -244,9 +244,52 @@ export type FakeLinear = ReturnType<typeof makeFakeLinear>;
 
 type Origin = string | null | "unreadable";
 
+/** The computer around the server: whether it may work, and what Git says of each folder. */
+const makeOutside = () => {
+  const holds: Array<{
+    readonly folder: string;
+    readonly reached: Deferred.Deferred<void>;
+    readonly release: Deferred.Deferred<void>;
+  }> = [];
+  const outside = {
+    origins: new Map<string, Origin>(),
+    hostWork: true,
+    gitReads: 0,
+    /** Holds back Git's next answer about this folder, which stays what it was when asked. */
+    holdGit: (folder: string) =>
+      Effect.gen(function* () {
+        const hold = {
+          folder,
+          reached: yield* Deferred.make<void>(),
+          release: yield* Deferred.make<void>(),
+        };
+        holds.push(hold);
+        return {
+          reached: Deferred.await(hold.reached),
+          release: Deferred.succeed(hold.release, undefined),
+        };
+      }),
+  };
+  const keyOf = Effect.fnUntraced(function* (folder: string) {
+    outside.gitReads += 1;
+    const origin = outside.origins.get(folder) ?? null;
+    const at = holds.findIndex((hold) => hold.folder === folder);
+    if (at !== -1) {
+      const [hold] = holds.splice(at, 1);
+      yield* Deferred.succeed(hold!.reached, undefined);
+      yield* Deferred.await(hold!.release);
+    }
+    return origin === "unreadable"
+      ? yield* new RepositoryOrigin.RepositoryOriginUnknownError({ folder })
+      : origin;
+  });
+  return Object.assign(outside, { keyOf });
+};
+type Outside = ReturnType<typeof makeOutside>;
+
 const layerServer = (
   linear: FakeLinear,
-  outside: { readonly origins: Map<string, Origin>; hostWork: boolean; gitReads: number },
+  outside: Outside,
   {
     realGit = false,
     ...options
@@ -281,16 +324,7 @@ const layerServer = (
           ? RepositoryOrigin.layer
           : Layer.succeed(
               RepositoryOrigin.RepositoryOrigin,
-              RepositoryOrigin.RepositoryOrigin.of({
-                keyOf: (folder) =>
-                  Effect.suspend(() => {
-                    outside.gitReads += 1;
-                    const origin = outside.origins.get(folder) ?? null;
-                    return origin === "unreadable"
-                      ? Effect.fail(new RepositoryOrigin.RepositoryOriginUnknownError({ folder }))
-                      : Effect.succeed(origin);
-                  }),
-              }),
+              RepositoryOrigin.RepositoryOrigin.of({ keyOf: outside.keyOf }),
             ),
       ),
     ),
@@ -300,7 +334,7 @@ const layerServer = (
     Layer.fresh,
   );
 
-const makeKit = (linear: FakeLinear, outside: Parameters<typeof layerServer>[1]) =>
+const makeKit = (linear: FakeLinear, outside: Outside) =>
   Effect.gen(function* () {
     const service = yield* InitiativeLinearService.InitiativeLinearService;
     const tasks = yield* InitiativeTaskService.InitiativeTaskService;
@@ -382,15 +416,21 @@ const makeKit = (linear: FakeLinear, outside: Parameters<typeof layerServer>[1])
     const initiativeOf = (thread: OrchestrationV2AppThread) => {
       const initiativeId = thread.id;
       const status = service.status({ initiativeId });
+      let current = thread;
       const save = (
-        type: "thread.archived" | "thread.unarchived" | "thread.deleted",
+        type:
+          | "thread.archived"
+          | "thread.unarchived"
+          | "thread.deleted"
+          | "thread.metadata-updated",
         change: Partial<OrchestrationV2AppThread>,
       ) =>
-        Effect.flatMap(nextEvent, (event) =>
-          eventSink.write({
-            events: [{ ...event, type, threadId: initiativeId, payload: { ...thread, ...change } }],
-          }),
-        );
+        Effect.flatMap(nextEvent, (event) => {
+          current = { ...current, ...change };
+          return eventSink.write({
+            events: [{ ...event, type, threadId: initiativeId, payload: current }],
+          });
+        });
       /** What a client shows of a task now, which it sends along to use Linear's text. */
       const seen = Effect.fn("seen")(function* (id: string) {
         const { project } = yield* Effect.map(Stream.runHead(status), Option.getOrThrow);
@@ -441,6 +481,8 @@ const makeKit = (linear: FakeLinear, outside: Parameters<typeof layerServer>[1])
           save("thread.archived", { archivedAt }),
         ),
         unarchive: save("thread.unarchived", { archivedAt: null }),
+        /** The coordinator goes to another T3 project, as `thread.metadata.update` does it. */
+        moveTo: (projectId: ProjectId) => save("thread.metadata-updated", { projectId }),
         /** The rows go when the server cleans up after the deleted chat. */
         delete: Effect.flatMap(DateTime.now, (deletedAt) =>
           save("thread.deleted", { deletedAt }),
@@ -490,7 +532,7 @@ export const withServer = <A, E, R>(
   options: Parameters<typeof layerServer>[2] & { readonly linear?: FakeLinear } = {},
 ) => {
   const { linear = makeFakeLinear(), ...rest } = options;
-  const outside = { origins: new Map<string, Origin>(), hostWork: true, gitReads: 0 };
+  const outside = makeOutside();
   return makeKit(linear, outside).pipe(
     Effect.flatMap(body),
     Effect.scoped,

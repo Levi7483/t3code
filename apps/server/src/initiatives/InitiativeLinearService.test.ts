@@ -3,6 +3,7 @@ import { expect, it } from "@effect/vitest";
 import type { InitiativeLinearError } from "@t3tools/contracts/initiativeLinear";
 import type { InitiativeTask } from "@t3tools/contracts/initiativeTask";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -17,6 +18,7 @@ import {
   type InitiativeLinearKit,
   issueUrl,
   LINEAR,
+  type LinkedInitiative,
   linearAnswers,
   type LinearRequest,
   makeFakeLinear,
@@ -31,6 +33,7 @@ import * as LinearWritePolicy from "./LinearWritePolicy.ts";
 
 const WEB = "github.com/acme/web";
 const DOCS = "github.com/acme/docs";
+const NEW = "github.com/acme/new";
 const LATER = "2026-07-09T00:00:00.000Z";
 const done = { name: "Done", type: "completed" };
 const canceled = { name: "Canceled", type: "canceled" };
@@ -390,22 +393,102 @@ const websiteTakesRepository = {
   message:
     "This repository is already linked to Website relaunch by the initiative Website. Unlink it there first, or link this initiative to Website relaunch too.",
 };
+const repositoryUnknown = {
+  reason: "failed",
+  message: "T3 Code couldn't check which repository this project is in. Try again.",
+};
+const told = <A>(call: Effect.Effect<A, InitiativeLinearError>) =>
+  Effect.match(call, {
+    onSuccess: () => null,
+    onFailure: ({ reason, message }) => ({ reason, message }),
+  });
+
+type Change = Effect.Effect<unknown, { readonly _tag: string }>;
+/** What can happen to an initiative while something else waits. `clone` is a T3 project. */
+const changesOf = (
+  initiative: LinkedInitiative,
+  clone: LinkedInitiative["projectId"],
+  linkId: string,
+): Record<"moves" | "is archived" | "is deleted" | "is unlinked", Change> => ({
+  moves: initiative.moveTo(clone),
+  "is archived": initiative.archive,
+  "is deleted": initiative.delete,
+  "is unlinked": initiative.unlink(linkId),
+});
+
+/** Starts `call`, and is done when that waits for something, or has ended. */
+const untilItWaits = Effect.fnUntraced(function* <A, E>(call: Effect.Effect<A, E>) {
+  const calling = yield* Effect.forkChild(Effect.andThen(Effect.sleep("1 second"), call));
+  // The clock goes on once everything it woke has nothing left to do.
+  yield* TestClock.adjust("1 second");
+  return calling;
+});
+
+/** What a call that checks a repository waits for: another check, Git, Linear, Git once more. */
+type Wait = "its turn" | "Git" | "Linear" | "Git again";
+/** Makes `change` while `call` waits for this. `asked` happens as soon as Linear is asked. */
+const during = Effect.fnUntraced(function* <A, E>(
+  kit: InitiativeLinearKit,
+  wait: Wait,
+  call: Effect.Effect<A, E>,
+  input: {
+    readonly folder: string;
+    readonly projectId: string;
+    readonly change: Change;
+    readonly asked?: () => void;
+  },
+) {
+  const { linear, outside } = kit;
+  if (wait === "its turn") {
+    const name = `holder of ${input.folder}`;
+    const holder = yield* kit.createInitiative(name, yield* kit.createProject(name, `own/${name}`));
+    yield* holder.link(BILLING);
+    const asking = yield* outside.holdGit(`/w/${name}`);
+    const holding = yield* Effect.forkChild(holder.refresh());
+    yield* asking.reached;
+    const calling = yield* untilItWaits(Effect.exit(call));
+    yield* Effect.orDie(input.change);
+    yield* asking.release;
+    yield* Fiber.join(holding);
+    return yield* Effect.flatten(Fiber.join(calling));
+  }
+  const waitsFor =
+    wait === "Git"
+      ? yield* outside.holdGit(input.folder)
+      : yield* linear.hold("T3ProjectIssues", input.projectId);
+  const calling = yield* Effect.forkChild(Effect.exit(call));
+  yield* waitsFor.reached;
+  if (wait !== "Git") input.asked?.();
+  if (wait === "Git again") {
+    const again = yield* outside.holdGit(input.folder);
+    yield* waitsFor.release;
+    yield* again.reached;
+    yield* Effect.orDie(input.change);
+    yield* again.release;
+  } else {
+    yield* Effect.orDie(input.change);
+    yield* waitsFor.release;
+  }
+  return yield* Effect.flatten(Fiber.join(calling));
+});
+
+/** Who may write to Linear from this T3 project, without being in an initiative. */
+const writesFrom = Effect.fnUntraced(function* (projectId: LinkedInitiative["projectId"]) {
+  const policy = yield* LinearWritePolicy.LinearWritePolicy;
+  return yield* Effect.match(
+    policy.authorize({ caller: { kind: "client" }, tracker: LINEAR, projectId }),
+    { onSuccess: () => "allowed", onFailure: () => "refused" },
+  );
+}, Effect.provide(LinearWritePolicy.layer));
 
 it.effect("the repositories once Linear has been read decide whether a link is saved", () =>
   Effect.gen(function* () {
     const cases = [
       ["the linked folder moves to its repository", "/w/web", DOCS, websiteTakesRepository],
       ["it moves to the linked repository", "/w/docs", WEB, websiteTakesRepository],
-      [
-        "Git can't read its folder any more",
-        "/w/docs",
-        "unreadable",
-        {
-          reason: "failed",
-          message: "T3 Code couldn't check which repository this project is in. Try again.",
-        },
-      ],
-      ["it moves to a free repository", "/w/docs", "github.com/acme/new", null],
+      ["Git can't read its folder any more", "/w/docs", "unreadable", repositoryUnknown],
+      ["its folder moves to a free repository", "/w/docs", NEW, null],
+      ["it moves to a T3 project in a free repository", "/w/new", NEW, null],
     ] as const;
     for (const [name, folder, origin, refused] of cases) {
       yield* withServer((kit) =>
@@ -426,7 +509,8 @@ it.effect("the repositories once Linear has been read decide whether a link is s
             }),
           );
           yield* reading.reached;
-          outside.origins.set(folder, origin);
+          if (folder === "/w/new") yield* docs.moveTo(yield* kit.createProject("new", origin));
+          else outside.origins.set(folder, origin);
           yield* reading.release;
           expect([name, yield* Fiber.join(linking)]).toEqual([name, refused]);
           expect((yield* docs.tasks).map(brief)).toEqual(refused === null ? [imported(1)] : []);
@@ -447,6 +531,202 @@ it.effect("the repositories once Linear has been read decide whether a link is s
             });
             expect([now, told]).toEqual([now, reason]);
           }
+        }),
+      );
+    }
+  }),
+);
+
+it.effect("a move, archive, delete or unlink during any wait of a link is what decides it", () =>
+  Effect.gen(function* () {
+    const archived = {
+      reason: "archived",
+      message: "This initiative is archived. Unarchive it to continue.",
+    };
+    const deleted = { reason: "not-found", message: "Initiative not found." };
+    const takenByArchived = {
+      reason: "repo-linked",
+      message:
+        "This repository is already linked to Website relaunch by the archived initiative Website. Unarchive it and unlink it there first, or link this initiative to Website relaunch too.",
+    };
+    // Which of the two refusals it is does not matter: the repository it had is not used.
+    const refused = expect.objectContaining({ message: expect.any(String) });
+    const cases = [
+      ["Docs", "moves", "its turn", websiteTakesRepository],
+      ["Docs", "moves", "Git", refused],
+      ["Docs", "moves", "Linear", websiteTakesRepository],
+      ["Docs", "moves", "Git again", repositoryUnknown],
+      ["Docs", "is archived", "its turn", archived],
+      ["Docs", "is archived", "Git", archived],
+      ["Docs", "is archived", "Git again", archived],
+      ["Docs", "is deleted", "its turn", deleted],
+      ["Docs", "is deleted", "Git", deleted],
+      ["Docs", "is deleted", "Git again", deleted],
+      ["Website", "moves", "its turn", websiteTakesRepository],
+      ["Website", "moves", "Git", refused],
+      ["Website", "moves", "Linear", websiteTakesRepository],
+      ["Website", "moves", "Git again", repositoryUnknown],
+      ["Website", "is archived", "its turn", takenByArchived],
+      ["Website", "is archived", "Git", takenByArchived],
+      ["Website", "is archived", "Linear", takenByArchived],
+      ["Website", "is archived", "Git again", takenByArchived],
+      ["Website", "is deleted", "its turn", null],
+      ["Website", "is deleted", "Git", null],
+      ["Website", "is deleted", "Linear", null],
+      ["Website", "is deleted", "Git again", null],
+      ["Website", "is unlinked", "its turn", null],
+      ["Website", "is unlinked", "Git", null],
+      ["Website", "is unlinked", "Linear", null],
+      ["Website", "is unlinked", "Git again", null],
+    ] as const;
+    for (const [who, what, wait, answer] of cases) {
+      yield* withServer((kit) =>
+        Effect.gen(function* () {
+          const { linear, outside } = kit;
+          linear.issue(1, { project: { id: BILLING } });
+          const web = yield* kit.createProject("web", WEB);
+          const website = yield* kit.createInitiative("Website", web);
+          yield* website.link(WEBSITE);
+          const docs = yield* kit.createInitiative("Docs", yield* kit.createProject("docs", DOCS));
+          const { linkId } = (yield* website.status).project!;
+          const initiative = who === "Docs" ? docs : website;
+          const clone = yield* kit.createProject("clone", who === "Docs" ? WEB : DOCS);
+          const newProject = yield* kit.createProject("new", NEW);
+          // By the time of the change, Website is in Docs' repository, or leaves one of its own.
+          const meet = () => {
+            if (who === "Website") outside.origins.set("/w/web", what === "moves" ? NEW : DOCS);
+          };
+          if (wait === "its turn" || wait === "Git") meet();
+          const answered = yield* during(kit, wait, told(docs.link(BILLING)), {
+            folder: who === "Docs" ? "/w/docs" : "/w/web",
+            projectId: BILLING,
+            change: changesOf(initiative, clone, linkId)[what],
+            asked: meet,
+          });
+          expect({ who, what, wait, answered }).toEqual({ who, what, wait, answered: answer });
+          const { tasks, links } = yield* kit.saved;
+          const ofDocs = (row: { readonly coordinator_thread_id?: unknown }) =>
+            row.coordinator_thread_id === docs.initiativeId;
+          const saved = answer === null ? 1 : 0;
+          expect([
+            tasks.filter(ofDocs).length,
+            links.filter((row) => ofDocs(row) && row.link_id !== null).length,
+          ]).toEqual([saved, saved]);
+          if (who === "Website" && what === "moves") {
+            outside.origins.set("/w/clone", "unreadable");
+            expect([wait, yield* writesFrom(newProject)]).toEqual([wait, "allowed"]);
+          }
+        }),
+      );
+    }
+  }),
+);
+
+it.effect(
+  "a refresh saves no repository its initiative has left, nor asks Linear for one gone",
+  () =>
+    Effect.gen(function* () {
+      for (const wait of ["its turn", "Git"] as const) {
+        for (const what of ["moves", "is archived", "is deleted", "is unlinked"] as const) {
+          yield* withServer((kit) =>
+            Effect.gen(function* () {
+              const { linear, outside } = kit;
+              const website = yield* kit.createInitiative(
+                "Website",
+                yield* kit.createProject("web", WEB),
+              );
+              yield* website.link(WEBSITE);
+              const { linkId } = (yield* website.status).project!;
+              const clone = yield* kit.createProject("clone", DOCS);
+              const writers = {
+                fromDocs: yield* kit.createProject("docs", DOCS),
+                fromNew: yield* kit.createProject("new", NEW),
+              };
+              const mine = Effect.map(kit.saved, (rows) =>
+                Object.values(rows)
+                  .flat()
+                  .filter((row) => row.coordinator_thread_id === website.initiativeId),
+              );
+              const reads = () =>
+                linear.requests.filter(({ variables }) => variables.id === WEBSITE).length;
+              const before = reads();
+              let won: Effect.Success<typeof mine> = [];
+              const refresh = during(kit, wait, Effect.exit(website.refresh()), {
+                folder: "/w/web",
+                projectId: WEBSITE,
+                change: changesOf(website, clone, linkId)[what].pipe(
+                  Effect.andThen(mine),
+                  Effect.tap((rows) => Effect.sync(() => (won = rows))),
+                ),
+              });
+              outside.origins.set("/w/web", NEW);
+              yield* refresh;
+              if (what !== "moves") {
+                expect({ wait, what, saved: yield* mine, reads: reads() - before }).toEqual({
+                  wait,
+                  what,
+                  saved: won,
+                  reads: 0,
+                });
+                return;
+              }
+              const answers = Effect.gen(function* () {
+                outside.origins.set("/w/clone", "unreadable");
+                const fromDocs = yield* writesFrom(writers.fromDocs);
+                const fromNew = yield* writesFrom(writers.fromNew);
+                outside.origins.set("/w/clone", DOCS);
+                return { wait, fromDocs, fromNew };
+              });
+              // One that had asked Git already may leave the repository saved before.
+              const first = yield* answers;
+              expect(first).toEqual({
+                wait,
+                fromDocs: wait === "Git" ? expect.any(String) : "refused",
+                fromNew: "allowed",
+              });
+              yield* website.refresh();
+              expect(yield* answers).toEqual({ wait, fromDocs: "refused", fromNew: "allowed" });
+            }),
+          );
+        }
+      }
+    }),
+);
+
+it.effect("an older answer from Git never replaces a newer one", () =>
+  Effect.gen(function* () {
+    for (const older of ["refresh", "link"] as const) {
+      yield* withServer((kit) =>
+        Effect.gen(function* () {
+          const { outside } = kit;
+          const website = yield* kit.createInitiative(
+            "Website",
+            yield* kit.createProject("web", WEB),
+          );
+          yield* website.link(WEBSITE);
+          const docs = yield* kit.createInitiative("Docs", yield* kit.createProject("docs", DOCS));
+          const other = yield* kit.createInitiative("Other", yield* kit.createProject("new", NEW));
+          // A link asks for the other initiatives' repositories too, last when Linear has been read.
+          const [wait, call, newer] =
+            older === "refresh"
+              ? (["Git", told(website.refresh()), told(docs.link(BILLING))] as const)
+              : (["Git again", told(other.link(WEBSITE)), told(website.refresh())] as const);
+          const overlapping = yield* Deferred.make<Fiber.Fiber<unknown>>();
+          yield* during(kit, wait, call, {
+            folder: "/w/web",
+            projectId: WEBSITE,
+            change: Effect.gen(function* () {
+              outside.origins.set("/w/web", DOCS);
+              yield* Deferred.succeed(overlapping, yield* untilItWaits(newer));
+            }),
+          });
+          yield* Fiber.join(yield* Deferred.await(overlapping));
+          outside.origins.set("/w/web", "unreadable");
+          expect([
+            older,
+            yield* writesFrom(docs.projectId),
+            yield* told(docs.link(BILLING)),
+          ]).toEqual([older, "refused", websiteTakesRepository]);
         }),
       );
     }
@@ -492,25 +772,16 @@ it.effect("a refresh saves the repository its folder is in now, and never an old
           );
 
           outside.origins.set("/w/web", "unreadable");
-          const policy = yield* Effect.provide(
-            LinearWritePolicy.LinearWritePolicy,
-            LinearWritePolicy.layer,
-          );
-          const writes = (projectId: typeof web) =>
-            Effect.match(
-              policy.authorize({ caller: { kind: "client" }, tracker: LINEAR, projectId }),
-              { onSuccess: () => "allowed", onFailure: ({ _tag }) => _tag },
-            );
-          const told = yield* Effect.all({
-            fromDocs: writes(docsProject),
-            fromWeb: writes(clone),
+          const after = yield* Effect.all({
+            fromDocs: writesFrom(docsProject),
+            fromWeb: writesFrom(clone),
             link: Effect.exit(refusal(docs.link(BILLING))),
           });
-          expect({ before, moves, answer, ...told }).toEqual({
+          expect({ before, moves, answer, ...after }).toEqual({
             before,
             moves,
             answer,
-            fromDocs: "IssueTrackerWriteRefusedError",
+            fromDocs: "refused",
             fromWeb: "allowed",
             link: Exit.succeed(websiteTakesRepository),
           });
@@ -1540,6 +1811,22 @@ it.effect("choosing another account for a link that is gone by then changes noth
         yield* reading.release;
         expect([next, Exit.isFailure(yield* Fiber.join(choosing))]).toEqual([next, true]);
         expect(yield* kit.saved).toEqual(won);
+      }
+      for (const wait of ["its turn", "Git", "Git again"] as const) {
+        const website = yield* linked(kit, `Unlinked during ${wait}`);
+        const { linkId } = (yield* website.status).project!;
+        const answered = yield* during(
+          kit,
+          wait,
+          told(website.replace(linkId, WEBSITE, SECOND_ACCOUNT)),
+          {
+            folder: `/w/unlinked during ${wait.toLowerCase()}`,
+            projectId: WEBSITE,
+            change: website.unlink(linkId),
+          },
+        );
+        expect([wait, answered?.reason]).toEqual([wait, "link-changed"]);
+        expect([(yield* website.status).project, yield* website.tasks]).toEqual([null, []]);
       }
     }),
   ),
