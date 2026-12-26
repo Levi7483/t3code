@@ -166,14 +166,14 @@ it.each(PLACES)("$place shows what waits for approval", async ({ tab }) => {
   const scope = scopeOf(tab, opened.panel);
   await expect.element(waitingFor(scope, 3)).toBeVisible();
   const [csv, settings, speed] = [CSV, SETTINGS, SPEED].map((title) => rowOf(scope, title));
-  await expect.element(csv!).toHaveTextContent("src/export/csv.ts");
-  await expect.element(csv!).toHaveTextContent("GPT-5.4");
+  await expect.element(csv!).toMatchTextContent("src/export/csv.ts");
+  await expect.element(csv!).toMatchTextContent("GPT-5.4");
   for (const text of ["src/export", "src/ui", "GPT-5.5", `After ${CSV}`, SPEED]) {
-    await expect.element(settings!).toHaveTextContent(text);
+    await expect.element(settings!).toMatchTextContent(text);
   }
-  await expect.element(speed!).toHaveTextContent(SETTINGS);
+  await expect.element(speed!).toMatchTextContent(SETTINGS);
   // Settings waits for it, so the folder they share is no problem.
-  await expect.element(csv!).not.toHaveTextContent(SETTINGS);
+  await expect.element(csv!).not.toMatchTextContent(SETTINGS);
   const description = scope.getByText("One row for each todo");
   await expect.element(description).not.toBeInTheDocument();
   await toggleDescription(csv!);
@@ -219,7 +219,7 @@ it.each(PLACES)(
     await expect.element(waitingFor(scope, 1)).toBeVisible();
     await expect
       .element(rowOf(scope, newTitle).getByRole("alert"))
-      .toHaveTextContent(CHANGED_MESSAGE);
+      .toMatchTextContent(CHANGED_MESSAGE);
     expect(server.calls).toEqual([first]);
     await approveOf(scope, newTitle).click();
     await vi.waitFor(() => expect(server.calls).toEqual([first, approval(["speed", "speed-2"])]));
@@ -310,7 +310,7 @@ it("tasks nobody proposed are approved from their menu and page, and withdrawn u
   });
   const { panel, server, act } = opened;
   const open = panel.getByRole("list", { name: "Open tasks" });
-  await expect.element(rowOf(panel, NOTES)).toHaveTextContent("Starting");
+  await expect.element(rowOf(panel, NOTES)).toMatchTextContent("Starting");
   await expect.element(withdrawOf(panel, NOTES)).not.toBeInTheDocument();
   await act(CSV, "Approve");
   await expect.element(failurePopUp("Could not approve").getByText(CHANGED_MESSAGE)).toBeVisible();
@@ -323,7 +323,7 @@ it("tasks nobody proposed are approved from their menu and page, and withdrawn u
     )
     .toBeVisible();
   await withdrawOf(panel, CSV).click();
-  await expect.element(rowOf(open, CSV)).toHaveTextContent("To do");
+  await expect.element(rowOf(open, CSV)).toMatchTextContent("To do");
 
   await rowOf(open, SPEED).getByRole("button", { name: SPEED, exact: true }).click();
   const approve = panel.getByRole("button", { name: "Approve", exact: true });
@@ -521,8 +521,8 @@ it("a changed task waits for approval again, and one that could not start can be
   const { panel, server } = opened;
   await expect.element(panel.getByText("Two workers in a row failed.")).toBeVisible();
   await expect.element(heading(panel, "Queued", 1)).toBeVisible();
-  await expect.element(rowOf(panel, SPEED)).toHaveTextContent("Needs you");
-  await expect.element(rowOf(panel, SPEED)).toHaveTextContent(SIGNED_OUT);
+  await expect.element(rowOf(panel, SPEED)).toMatchTextContent("Needs you");
+  await expect.element(rowOf(panel, SPEED)).toMatchTextContent(SIGNED_OUT);
   await rowOf(panel, SPEED)
     .getByRole("button", { name: /^Try again/ })
     .click();
@@ -530,7 +530,7 @@ it("a changed task waits for approval again, and one that could not start can be
   await expect.element(panel.getByText(SIGNED_OUT)).not.toBeInTheDocument();
   server.change("csv", { approval: "changed", queued: false, fingerprint: "csv-2" });
   await expect.element(waitingFor(panel, 1)).toBeVisible();
-  await expect.element(rowOf(panel, CSV)).toHaveTextContent("Changed since you approved it");
+  await expect.element(rowOf(panel, CSV)).toMatchTextContent("Changed since you approved it");
   await approveOf(panel, CSV).click();
   await expect.element(heading(panel, "Queued", 2)).toBeVisible();
   expect(server.calls).toEqual([approval(["speed", "speed-1"]), approval(["csv", "csv-2"])]);
@@ -567,8 +567,8 @@ it("approvals can be given while paused, and only read while archived or without
     await vi.waitFor(() => expect(usable(page)).toEqual([]));
     await expect.element(panel.getByText("Workers at once")).toBeVisible();
     await expect.element(waitingFor(panel, 1)).toBeVisible();
-    await expect.element(rowOf(panel, SPEED)).toHaveTextContent("Waits for a free worker");
-    await expect.element(rowOf(panel, NOTES)).toHaveTextContent(SIGNED_OUT);
+    await expect.element(rowOf(panel, SPEED)).toMatchTextContent("Waits for a free worker");
+    await expect.element(rowOf(panel, NOTES)).toMatchTextContent(SIGNED_OUT);
     await toggleDescription(rowOf(panel, CSV));
     await expect.element(panel.getByText("One row for each todo")).toBeVisible();
     await toggleDescription(rowOf(panel, CSV));
