@@ -157,7 +157,8 @@ export function TaskColumn({
       <SortableCard
         key={row.task.id}
         row={row}
-        canMove={canChange && (isDragging || rows.length > 1)}
+        // Past the limit, its neighbors on screen are not those in the order.
+        canMove={canChange && index < limit && (isDragging || rows.length > 1)}
       >
         {card(row, index)}
       </SortableCard>
@@ -179,7 +180,7 @@ export function TaskColumn({
     >
       <ul aria-label={label} className="flex flex-col gap-2">
         {isTodo ? (
-          <SortableContext items={shownIds} strategy={verticalListSortingStrategy}>
+          <SortableContext items={shownIds.slice(0, limit)} strategy={verticalListSortingStrategy}>
             {items}
           </SortableContext>
         ) : (

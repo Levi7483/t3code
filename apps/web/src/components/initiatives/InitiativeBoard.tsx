@@ -15,6 +15,7 @@ import {
   isNotHeld,
 } from "@t3tools/client-runtime/initiative-board";
 import type { InitiativeTaskRow } from "@t3tools/client-runtime/initiative-task-list";
+import { mayContainStandaloneIssueLink } from "@t3tools/client-runtime/issue-links";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -40,6 +41,7 @@ import type { BoardCardActions } from "./BoardCard";
 import { TaskColumn } from "./BoardColumn";
 import { columnDropId, columnOfDropId, createBoardDrag } from "./boardDrag";
 import { BoardTask } from "./BoardTask";
+import { useBoardIssueTrackers } from "./boardIssueLinks";
 import { useSavedNewTask } from "./initiativeTaskDrafts";
 import { STAGE_LABELS } from "./InitiativeTaskInfo";
 import { NeedsYouColumn } from "./NeedsYouColumn";
@@ -68,8 +70,6 @@ export function InitiativeBoard({
   initiativeQuery,
   rows,
   query,
-  picked,
-  onPick,
   canChange,
   tasks,
 }: {
@@ -79,9 +79,6 @@ export function InitiativeBoard({
   readonly initiativeQuery: EnvironmentQueryView<unknown>;
   readonly rows: ReadonlyArray<InitiativeTaskRow>;
   readonly query: EnvironmentQueryView<unknown>;
-  /** The one column a narrow board shows, null until the user picks. */
-  readonly picked: InitiativeBoardColumn | null;
-  readonly onPick: (column: InitiativeBoardColumn) => void;
   readonly canChange: boolean;
   readonly tasks: BoardTasks;
 }) {
@@ -112,7 +109,7 @@ export function InitiativeBoard({
   const bestColumn = needsYouCount > 0 ? "needs-you" : "todo";
   // Fixed from then on, so that answering the last question does not switch the column.
   if (firstColumn === null && familyRead !== "pending") setFirstColumn(bestColumn);
-  const selected = picked ?? firstColumn ?? bestColumn;
+  const selected = tasks.picked ?? firstColumn ?? bestColumn;
 
   const move = (
     id: InitiativeTaskId,
@@ -140,8 +137,12 @@ export function InitiativeBoard({
     }),
   );
   const decide = useStableCallback(changes.decide);
-  const openTask = useStableCallback((id: InitiativeTaskId) => tasks.show({ task: id }));
+  const openTask = useStableCallback((id: InitiativeTaskId) => tasks.show({ task: id }, selected));
   const isOpen = tasks.open !== null;
+  useBoardIssueTrackers(
+    environmentId,
+    rows.some(({ task: { issue } }) => issue !== null && mayContainStandaloneIssueLink(issue.url)),
+  );
   useSavedNewTask(threadRef, (id) => byId.has(id), tasks.created);
 
   const sensors = useSensors(
@@ -195,7 +196,7 @@ export function InitiativeBoard({
           <Select<InitiativeBoardColumn>
             value={selected}
             onValueChange={(column) => {
-              if (column !== null) onPick(column);
+              if (column !== null) tasks.pick(column);
             }}
           >
             <SelectTrigger size="sm" aria-label={gt({ context: "part of a board" })`Column`}>
@@ -344,7 +345,7 @@ export function InitiativeBoard({
         <BoardTask
           threadRef={threadRef}
           tasks={tasks}
-          row={tasks.open === null || tasks.open === "new" ? undefined : byId.get(tasks.open)}
+          row={tasks.open?.kind === "task" ? byId.get(tasks.open.id) : undefined}
           canChange={canChange}
           changing={changes.changing}
           layoutAbove={aboveTask}

@@ -1,16 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
-import {
-  INITIATIVE_BOARD_COLUMNS,
-  type InitiativeBoardColumn,
-} from "@t3tools/client-runtime/initiative-board";
+import { INITIATIVE_BOARD_COLUMNS } from "@t3tools/client-runtime/initiative-board";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { Initiative } from "@t3tools/contracts/initiative";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { part, plural, T, useGT } from "gt-react";
 import { SquareKanbanIcon } from "lucide-react";
-import { type ReactNode, useRef, useState } from "react";
-import { flushSync } from "react-dom";
+import { type ReactNode, useRef } from "react";
 
 import { isElectron } from "~/env";
 import { workspaceAreaProps } from "~/lib/workspaceFocus";
@@ -143,23 +139,18 @@ function LoadedInitiative({
     serverEnvironment.initiativeTasksLive({ environmentId, input: { initiativeId: threadId } }),
   );
   const disconnected = useDisconnected(environmentId);
-  const [picked, setPicked] = useState<InitiativeBoardColumn | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const canOperate = useAtomValue(
     serverEnvironment.updateInitiativeTask.permissionAtom(environmentId),
   );
   const canChange = canOperate && initiative.status !== "archived";
   const tasks = useBoardTasks(threadRef, search, canChange, contentRef);
-  const showNeedsYou = () => {
-    flushSync(() => setPicked("needs-you"));
-    tasks.showNeedsYou();
-  };
   return (
     <BoardPageFrame
       name={initiative.name}
       actions={
         <>
-          <NeedsYouButton threadRef={threadRef} onClick={showNeedsYou} />
+          <NeedsYouButton threadRef={threadRef} onClick={tasks.showNeedsYou} />
           {rows !== null && canChange ? (
             <NewTaskButton isInHeader onClick={() => tasks.show({ new: true })} />
           ) : null}
@@ -184,8 +175,6 @@ function LoadedInitiative({
             initiativeQuery={initiativeQuery}
             rows={rows}
             query={query}
-            picked={picked}
-            onPick={setPicked}
             canChange={canChange}
             tasks={tasks}
           />

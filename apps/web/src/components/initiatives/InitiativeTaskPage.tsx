@@ -16,7 +16,6 @@ import { type ReactNode, useEffect, useState } from "react";
 
 import { useOpenIssueLink } from "~/lib/openIssueLink";
 import { randomUUID } from "~/lib/utils";
-import { ISSUES_PANEL_REF } from "~/rightPanelStore";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -25,6 +24,7 @@ import { Button, InlineButton } from "../ui/button";
 import { Input } from "../ui/input";
 import { Spinner } from "../ui/spinner";
 import { Textarea } from "../ui/textarea";
+import { useOpenBoardIssueLink } from "./boardIssueLinks";
 import { TaskStage, TaskWorker, useTaskWorkerNames } from "./InitiativeTaskInfo";
 import { NO_NEW_TASK, newTaskText, useInitiativeTaskDrafts } from "./initiativeTaskDrafts";
 import { NotLoaded, UpdatesStopped } from "./PanelMessage";
@@ -241,7 +241,9 @@ export function InitiativeTaskPage({
   const update = useAtomCommand(serverEnvironment.updateInitiativeTask, { reportFailure: false });
   const clicks = useLandedClicks([`description:${details.error ?? ""}`]);
   const workerName = useTaskWorkerNames(environmentId, [row]);
-  const openIssueLink = useOpenIssueLink(threadRef, hasPanel ? undefined : ISSUES_PANEL_REF);
+  const openInPanel = useOpenIssueLink(threadRef);
+  const openOnPage = useOpenBoardIssueLink(threadRef);
+  const openIssueLink = hasPanel ? openInPanel : openOnPage;
   const serverTitle = { text: task.title, updatedAt: task.updatedAt };
   const serverDescription = details.data && {
     text: details.data.description,

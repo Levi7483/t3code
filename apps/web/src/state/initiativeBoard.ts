@@ -3,10 +3,12 @@ import {
   initiativeNeedsYou,
   keepBoardRows,
   keepNeedsYouEntries,
+  unreadNeedsYouKeys,
 } from "@t3tools/client-runtime/initiative-board";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
@@ -14,7 +16,7 @@ import * as Atom from "effect/reactivity/Atom";
 
 import { initiativeTaskRowsAtom, initiativeWorkerGroupsAtom } from "./initiativeTasks";
 import { environmentPresentations } from "./presentation";
-import { environmentThreadShells } from "./threads";
+import { environmentThreadShells, threadFamilies } from "./threads";
 
 type BoardRows = Parameters<typeof initiativeBoard>[0];
 
@@ -68,22 +70,38 @@ export const coordinatorAskingAtom = Atom.family((key: string) => {
   });
 });
 
-type NeedsYou = ReturnType<typeof initiativeNeedsYou>;
+type NeedsYou = ReturnType<typeof initiativeNeedsYou> & {
+  /** The entries that are gone until their worker is read again. */
+  readonly unread: ReadonlyArray<string>;
+};
 
 /** All that waits for the user, null until the tasks load. The coordinator's entry has no title. */
 export const initiativeNeedsYouAtom = Atom.family((key: string) => {
-  const { threadId } = parseThreadKey(key);
+  const { environmentId, threadId } = parseThreadKey(key);
   return Atom.make((get): NeedsYou | null => {
     const previous = Option.getOrNull(get.self<NeedsYou | null>());
     const rows = get(initiativeBoardRowsAtom(key));
     if (rows === null) return null;
+    const workers = get(initiativeWorkerGroupsAtom(key));
     const { entries, workersWithoutTask } = initiativeNeedsYou({
       rows,
-      workers: get(initiativeWorkerGroupsAtom(key)),
+      workers,
       coordinator: { id: threadId, title: "" },
       coordinatorAsking: get(coordinatorAskingAtom(key)),
     });
-    return { entries: keepNeedsYouEntries(previous?.entries ?? [], entries), workersWithoutTask };
+    const family = threadFamilyRead(get(threadFamilies.familyAtom(environmentId, threadId)));
+    return {
+      entries: keepNeedsYouEntries(previous?.entries ?? [], entries),
+      workersWithoutTask,
+      unread:
+        family === "settled" || previous === null
+          ? []
+          : unreadNeedsYouKeys({
+              previous: [...previous.entries.map((entry) => entry.key), ...previous.unread],
+              entries,
+              workers,
+            }),
+    };
     // By value, so a worker's update that changes no entry renders nothing.
   }).pipe(Atom.withEquality<NeedsYou | null>(Equal.equals));
 });

@@ -3,12 +3,11 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import { memo } from "react";
 
-import { useOpenIssueLink } from "~/lib/openIssueLink";
 import { cn } from "~/lib/utils";
-import { ISSUES_PANEL_REF } from "~/rightPanelStore";
 import { textDirection } from "~/textDirection";
 import { InlineButton } from "../ui/button";
 import { Spinner } from "../ui/spinner";
+import { useOpenBoardIssueLink } from "./boardIssueLinks";
 import { TaskWorker } from "./InitiativeTaskInfo";
 import { InitiativeTaskMenu, type InitiativeTaskMenuMove } from "./InitiativeTaskMenu";
 import type { InitiativeTaskDecision } from "./useInitiativeTaskChanges";
@@ -55,8 +54,7 @@ export function BoardCardDetails({
   readonly row: InitiativeTaskRow;
   readonly workerName: string | null;
 }) {
-  // The board has no right panel, so links open on the pages of issues and pull requests.
-  const openIssueLink = useOpenIssueLink(threadRef, ISSUES_PANEL_REF);
+  const openIssueLink = useOpenBoardIssueLink(threadRef);
   const { issue, worker } = row.task;
   if (issue === null && worker === null) return null;
   return (

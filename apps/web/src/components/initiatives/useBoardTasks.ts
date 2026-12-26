@@ -1,10 +1,22 @@
+import type { InitiativeBoardColumn } from "@t3tools/client-runtime/initiative-board";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
-import { useNavigate, useRouter } from "@tanstack/react-router";
+import { type HistoryState, useNavigate, useRouter } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import { type RefObject, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 import { useStableCallback } from "~/hooks/useStableCallback";
+
+declare module "@tanstack/react-router" {
+  interface HistoryState {
+    /**
+     * On an entry that the board pushed to open a task, so the one before it is the board. In the
+     * history, because it has to outlive the page. `column` is what a narrow board showed.
+     */
+    readonly openedOnBoard?: { readonly column: InitiativeBoardColumn | null } | undefined;
+  }
+}
 
 /** What is open beside the board, in its address. */
 export interface BoardSearch {
@@ -19,6 +31,13 @@ export const boardSearchFromUrl = (raw: Record<string, unknown>): BoardSearch =>
   const task = isTaskId(raw.task) ? raw.task : undefined;
   return { task, new: task === undefined && raw.new === true ? true : undefined };
 };
+
+type OpenOnBoard =
+  | { readonly kind: "new" }
+  | { readonly kind: "task"; readonly id: InitiativeTaskId };
+
+export const openKey = (open: OpenOnBoard | null) =>
+  open === null ? null : open.kind === "new" ? "new" : `task:${open.id}`;
 
 const isShown = (element: HTMLElement) => element.getClientRects().length > 0;
 
@@ -36,18 +55,21 @@ export function useBoardTasks(
 ) {
   const navigate = useNavigate();
   const router = useRouter();
-  const openIn = ({ task, new: isNew }: BoardSearch) =>
-    task ?? (isNew && canChange ? ("new" as const) : null);
+  const openIn = ({ task, new: isNew }: BoardSearch): OpenOnBoard | null =>
+    task !== undefined ? { kind: "task", id: task } : isNew && canChange ? { kind: "new" } : null;
   const open = openIn(search);
   const [lastOpen, setLastOpen] = useState(open);
+  const [picked, setPicked] = useState(
+    () => router.latestLocation.state.openedOnBoard?.column ?? null,
+  );
   const [returnedTo, setReturnedTo] = useState<InitiativeTaskId | null>(null);
-  if (open !== lastOpen) {
+  if (openKey(open) !== openKey(lastOpen)) {
     setLastOpen(open);
-    if (open === "new") setReturnedTo(null);
-    else if (open === null && lastOpen !== "new") setReturnedTo(lastOpen);
+    if (open?.kind === "new") setReturnedTo(null);
+    else if (open === null && lastOpen?.kind === "task") setReturnedTo(lastOpen.id);
   }
-  /** The history entry that the open task was pushed on. */
-  const openedFrom = useRef<number | null>(null);
+  /** What is closing, until the browser has gone back, which takes a moment. */
+  const closing = useRef<string | null>(null);
   const focusNext = useRef<"card" | "needs-you" | null>(null);
 
   // Read live: a click can come before the last one has been drawn.
@@ -60,32 +82,36 @@ export function useBoardTasks(
     return {
       isBoard: pathname === board.pathname,
       search: boardSearchFromUrl(raw),
-      index: state.__TSR_index,
+      openedOnBoard: state.openedOnBoard,
     };
   };
-  const go = (next: BoardSearch, replace: boolean) =>
+  const go = (
+    next: BoardSearch,
+    { replace, openedOnBoard }: Pick<HistoryState, "openedOnBoard"> & { readonly replace: boolean },
+  ) =>
     void navigate({
       to: "/initiatives/$environmentId/$initiativeId",
       params: { environmentId, initiativeId: threadId },
       search: next,
       replace,
+      state: { openedOnBoard },
     });
-  const show = (next: BoardSearch) => {
+  const show = (next: BoardSearch, column: InitiativeBoardColumn | null = picked) => {
     const now = here();
     if (now.search.task === next.task && now.search.new === next.new) return;
-    const isOpen = openIn(now.search) !== null;
-    if (!isOpen) openedFrom.current = now.index;
-    go(next, isOpen);
+    if (openIn(now.search) === null) go(next, { replace: false, openedOnBoard: { column } });
+    else go(next, { replace: true, openedOnBoard: now.openedOnBoard });
   };
   const close = () => {
-    const from = openedFrom.current;
-    openedFrom.current = null;
-    if (from !== null && here().index === from + 1) router.history.back();
-    else go({}, true);
+    if (closing.current !== null) return;
+    if (here().openedOnBoard === undefined) return go({}, { replace: true });
+    closing.current = openKey(open);
+    router.history.back();
   };
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- moves DOM focus once the board is drawn without the task, or with the card of a new one
   useLayoutEffect(() => {
+    if (closing.current !== openKey(open)) closing.current = null;
     const board = boardRef.current;
     const page = board?.closest("main");
     // Another task took its place.
@@ -115,17 +141,22 @@ export function useBoardTasks(
   });
 
   return {
-    /** The open task, "new" for the form, null for neither. */
+    /** The open task or the form for a new one, null for neither. */
     open,
     /** The task that was open or created last. */
     returnedTo,
+    /** The one column a narrow board shows, null until the user picks. */
+    picked,
+    pick: setPicked,
+    /** Opens it beside the board. `column` is what a narrow board shows now. */
     show: useStableCallback(show),
     close: useStableCallback(close),
     /** Closes the form, unless the user has gone somewhere else since saving. */
     created: useStableCallback((id: InitiativeTaskId) => {
       const now = here();
-      if (!now.isBoard || now.search.new !== true) return;
+      if (!now.isBoard || openIn(now.search)?.kind !== "new") return;
       setReturnedTo(id);
+      setPicked("todo");
       close();
     }),
     noteLostFocus: useStableCallback(() => {
@@ -133,6 +164,7 @@ export function useBoardTasks(
     }),
     /** Focuses the Needs you column, and first closes a task that covers it. */
     showNeedsYou: () => {
+      flushSync(() => setPicked("needs-you"));
       const column = boardRef.current?.querySelector<HTMLElement>(
         '[data-board-column="needs-you"]',
       );

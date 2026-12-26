@@ -10,7 +10,7 @@ import { InitiativeTaskPage, NewTaskPage } from "./InitiativeTaskPage";
 import { layoutOf } from "./InitiativeTasksTab";
 import { PanelMessage } from "./PanelMessage";
 import type { InitiativeTaskDecision } from "./useInitiativeTaskChanges";
-import type { BoardTasks } from "./useBoardTasks";
+import { type BoardTasks, openKey } from "./useBoardTasks";
 import { usePanelFocus } from "./usePanelFocus";
 
 /** The open task, or the form for a new one, with the pages of the Tasks tab. */
@@ -36,14 +36,14 @@ export function BoardTask({
   // Watched also while closed: in a narrow window, a double-click on a card ends up in its task.
   const clicks = useLandedClicks([
     `above:${layoutAbove}`,
-    `open:${open}`,
+    `open:${openKey(open)}`,
     `row:${row === undefined ? "" : layoutOf(row)}`,
   ]);
   if (open === null) return null;
   return (
-    <TaskRegion key={open} onLostFocus={noteLostFocus}>
+    <TaskRegion key={openKey(open)} onLostFocus={noteLostFocus}>
       <LandedClickGuard guarded={clicks.moved} className="flex flex-1 flex-col">
-        {open === "new" ? (
+        {open.kind === "new" ? (
           <NewTaskPage
             threadRef={threadRef}
             canChange={canChange}

@@ -59,15 +59,22 @@ const useDrafts = create<{
   readonly byThread: Readonly<Record<string, InitiativeTaskDrafts | undefined>>;
 }>(() => ({ byThread: {} }));
 
+function changeDrafts(
+  key: string,
+  update: (current: InitiativeTaskDrafts) => Partial<InitiativeTaskDrafts>,
+) {
+  useDrafts.setState(({ byThread }) => {
+    const current = byThread[key] ?? NOTHING_OPEN;
+    return { byThread: { ...byThread, [key]: { ...current, ...update(current) } } };
+  });
+}
+
 /** The Tasks tab's open page and unsaved text. A change gets the newest state, also after a save. */
 export function useInitiativeTaskDrafts(ref: ScopedThreadRef) {
   const key = threadKey(ref);
   const drafts = useDrafts((state) => state.byThread[key] ?? NOTHING_OPEN);
   const change = (update: (current: InitiativeTaskDrafts) => Partial<InitiativeTaskDrafts>) =>
-    useDrafts.setState(({ byThread }) => {
-      const current = byThread[key] ?? NOTHING_OPEN;
-      return { byThread: { ...byThread, [key]: { ...current, ...update(current) } } };
-    });
+    changeDrafts(key, update);
   const changeEdit = (id: InitiativeTaskId, update: (edit: TaskEdit) => TaskEdit) =>
     change(({ edits }) => ({ edits: { ...edits, [id]: update(edits[id] ?? {}) } }));
   return { ...drafts, change, changeEdit };
@@ -79,18 +86,21 @@ export function useSavedNewTask(
   isListed: (id: InitiativeTaskId) => boolean,
   onSaved: (id: InitiativeTaskId) => void,
 ): InitiativeTaskId | null {
-  const { newTask, change } = useInitiativeTaskDrafts(ref);
-  const savedId =
-    newTask.id !== null &&
-    !newTask.saving &&
-    isListed(newTask.id) &&
-    createCorrection(newTask.sent, newTaskText(newTask)) === null
+  const key = threadKey(ref);
+  // Only the answer, so that typing redraws nothing here.
+  const savedId = useDrafts(({ byThread }) => {
+    const { newTask } = byThread[key] ?? NOTHING_OPEN;
+    return newTask.id !== null &&
+      !newTask.saving &&
+      isListed(newTask.id) &&
+      createCorrection(newTask.sent, newTaskText(newTask)) === null
       ? newTask.id
       : null;
+  });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the server's list decides when the draft is done, or its next text would replace the saved task's
   useEffect(() => {
     if (savedId === null) return;
-    change(() => ({ newTask: NO_NEW_TASK }));
+    changeDrafts(key, () => ({ newTask: NO_NEW_TASK }));
     onSaved(savedId);
   });
   return savedId;
