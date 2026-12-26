@@ -439,7 +439,7 @@ const makeKit = (linear: FakeLinear, outside: Parameters<typeof layerServer>[1])
         status,
         requestedAt: event.occurredAt,
         startedAt: event.occurredAt,
-        completedAt: status === "running" ? null : event.occurredAt,
+        completedAt: ["completed", "failed"].includes(status) ? event.occurredAt : null,
         checkpointId: null,
         contextHandoffId: null,
       };

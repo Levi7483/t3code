@@ -144,6 +144,12 @@ it.effect("a proposal saves all of its tasks at once, each with what it needs", 
 
       yield* website.propose([{ id: taskId("A"), waitsFor: [taskId("B")] }]);
       expect((yield* plans(website)).A).toEqual({ ...saved.A, waitsFor: ["B"] });
+
+      // What it returns can be approved, also after it ended an earlier approval.
+      yield* approve(website, ["A"]);
+      const changed = plansOf(yield* website.propose([{ id: taskId("A"), waitsFor: [] }]));
+      expect(changed.A!.approval).toBe("changed");
+      expect(changed.A).toEqual((yield* plans(website)).A);
     }),
   ),
 );
@@ -208,20 +214,30 @@ it.effect("a proposal with one refused task saves nothing", () =>
         expect(yield* kit.saved, message).toEqual(before);
       }
 
-      yield* kit.sql`
-        CREATE TRIGGER refuse_last BEFORE INSERT ON initiative_task_plans WHEN NEW.task_id = 'C'
-        BEGIN SELECT RAISE(ABORT, 'disk full'); END
-      `;
-      const call = website.propose([
-        proposal("A"),
-        proposal("Base", { title: "B" }),
-        proposal("C"),
-      ]);
-      expect(yield* refusal(call)).toEqual({
-        reason: "failed",
-        message: "Could not save the proposal. Nothing was saved.",
-      });
-      expect(yield* kit.saved).toEqual(before);
+      const failures = [
+        ["initiative_task_plans", "ABORT"],
+        // As SQLite does by itself when the disk is full: it ends the whole transaction.
+        ["initiative_task_plans", "ROLLBACK"],
+        ["initiative_tasks", "ROLLBACK"],
+      ] as const;
+      for (const [table, action] of failures) {
+        yield* kit.sql.unsafe(`
+          CREATE TRIGGER refuse_last BEFORE INSERT ON ${table} WHEN NEW.task_id = 'C'
+          BEGIN SELECT RAISE(${action}, 'disk full'); END
+        `);
+        const call = website.propose([
+          proposal("A"),
+          proposal("Base", { title: "B" }),
+          proposal("C"),
+        ]);
+        expect(yield* Effect.flip(call), `${action} in ${table}`).toMatchObject({
+          reason: "failed",
+          message: "Could not save the proposal. Nothing was saved.",
+          cause: expect.anything(),
+        });
+        expect(yield* kit.saved).toEqual(before);
+        yield* kit.sql`DROP TRIGGER refuse_last`;
+      }
     }),
   ),
 );
@@ -314,32 +330,135 @@ it.effect("an approval can be withdrawn until the task's start has begun", () =>
       const website = yield* alone(kit);
       const worker = yield* kit.createThread("worker", website.projectId, website.initiativeId);
       yield* website.create("By hand");
-      const proposed = ["Proposed", "Edited", "Starting", "Busy"];
+      const proposed = ["Proposed", "Edited", "Starting", "Starting, edited", "Busy"];
       yield* website.propose(proposed.map((id) => proposal(id)));
       yield* approve(website, ["By hand", ...proposed]);
       yield* website.update("Edited", { title: "Changed" });
-      yield* savePlan(kit, "Starting", { start_command_id: "start-1" });
+      for (const id of ["Starting", "Starting, edited", "Busy"]) {
+        yield* savePlan(kit, id, { start_command_id: "start-1" });
+      }
+      yield* website.update("Starting, edited", { title: "Changed" });
       yield* website.update("Busy", { worker: worker.id });
 
       for (const id of ["By hand", "Proposed", "Edited"]) yield* website.withdraw(id);
+      const isStarting = "A worker is already being started for this task.";
       expect(yield* refusal(website.withdraw("Starting"))).toEqual({
         reason: "wrong-status",
-        message: "A worker is already being started for this task.",
+        message: isStarting,
       });
       expect(yield* refusal(website.withdraw("Busy"))).toEqual({
         reason: "wrong-status",
         message: "This task already has a worker.",
       });
-      const after = yield* plans(website);
+      // Nor can anything else about the approval change under a running start.
+      expect((yield* refusal(website.sendBack(["Starting, edited"]))).reason).toBe("wrong-status");
+      const shown = yield* plans(website);
+      const { results } = yield* website.approve(
+        ["Starting", "Starting, edited"].map((id) => ({
+          id: taskId(id),
+          fingerprint: shown[id]!.fingerprint!,
+        })),
+      );
+      const refused = { reason: "has-worker", message: isStarting };
+      expect(results.map((result) => result.refused)).toEqual([refused, refused]);
+
+      yield* website.update("Busy", { worker: null });
       expect(
-        Object.entries(after).map(([id, plan]) => [id, plan.approval, plan.queued, plan.starting]),
+        Object.entries(yield* plans(website)).map(([id, plan]) => [
+          id,
+          plan.approval,
+          plan.queued,
+          plan.starting,
+        ]),
       ).toEqual([
         ["By hand", "none", false, false],
         ["Proposed", "proposed", false, false],
         ["Edited", "proposed", false, false],
         ["Starting", "approved", true, true],
+        ["Starting, edited", "changed", false, true],
         ["Busy", "none", false, false],
       ]);
+    }),
+  ),
+);
+
+it.effect("only a proposed task keeps its model once its approval is gone", () =>
+  withServer((kit) =>
+    Effect.gen(function* () {
+      const website = yield* alone(kit);
+      for (const id of ["Withdrawn", "Reopened"]) yield* website.create(id);
+      yield* website.propose([proposal("Proposed")]);
+      yield* approve(website, ["Withdrawn", "Reopened", "Proposed"]);
+      for (const id of ["Withdrawn", "Proposed"]) yield* website.withdraw(id);
+      yield* website.update("Reopened", { resolution: "done" });
+      yield* website.update("Reopened", { resolution: null });
+      yield* website.switchModel(modelOf("gpt-6"));
+      const models = Object.entries(yield* plans(website)).map(([id, { modelSelection }]) => [
+        id,
+        modelSelection.model,
+      ]);
+      expect(models).toEqual([
+        ["Withdrawn", "gpt-6"],
+        ["Reopened", "gpt-6"],
+        ["Proposed", "gpt-5"],
+      ]);
+    }),
+  ),
+);
+
+it.effect("two initiatives that follow one Linear project keep their own approvals", () =>
+  withServer((kit) =>
+    Effect.gen(function* () {
+      for (const number of [1, 2, 3, 4]) kit.linear.issue(number);
+      const website = yield* alone(kit);
+      const other = yield* alone(kit, "other");
+      yield* website.link(WEBSITE);
+      yield* other.link(WEBSITE);
+      const ids = (yield* website.tasks).map(({ id }) => id);
+      expect((yield* other.tasks).map(({ id }) => id)).toEqual(ids);
+      const [finished, edited, proposed] = [ids[0]!, ids[1]!, ids[2]!];
+
+      yield* approve(website, ids);
+      expect(Object.values(yield* approvals(other))).toEqual(Array(4).fill("none"));
+      yield* approve(other, ids);
+      const others = Effect.map(kit.saved, (saved) =>
+        saved.plans.filter((row) => row.coordinator_thread_id === other.initiativeId),
+      );
+      const before = yield* others;
+      expect(before).toHaveLength(4);
+      yield* website.update(finished, { resolution: "done" });
+      yield* website.update(edited, { title: "Mine" }, "user");
+      yield* website.propose([proposal(proposed, { waitsFor: [edited] })]);
+      yield* website.withdraw(edited);
+      expect(yield* others).toEqual(before);
+      expect(Object.values(yield* approvals(other))).toEqual(Array(4).fill("approved"));
+    }),
+  ),
+);
+
+it.effect("an archived initiative takes no change to its plan or its limit", () =>
+  withServer((kit) =>
+    Effect.gen(function* () {
+      const website = yield* alone(kit);
+      yield* website.propose([proposal("Proposed"), proposal("Approved")]);
+      yield* approve(website, ["Approved"]);
+      const { fingerprint } = (yield* plans(website)).Proposed!;
+      yield* website.archive;
+      const before = yield* kit.saved;
+      const calls = [
+        Effect.asVoid(website.propose([proposal("New")])),
+        Effect.asVoid(website.approve([{ id: taskId("Proposed"), fingerprint: fingerprint! }])),
+        website.withdraw("Approved"),
+        website.sendBack(["Proposed"]),
+        website.setWorkerLimit(5),
+      ];
+      for (const call of calls) {
+        expect(yield* refusal(call)).toEqual({
+          reason: "wrong-status",
+          message: "This initiative is archived. Unarchive it to continue.",
+        });
+      }
+      expect(yield* kit.saved).toEqual(before);
     }),
   ),
 );
@@ -415,21 +534,64 @@ it.effect("each kind of change either ends an approval or leaves it", () =>
           waitsFor: [],
           modelSelection: COORDINATORS,
         })(id);
+      const agentRestores = (id: string, number: number) =>
+        website.update(id, { title: `Issue ${number}` });
+      const userRestores = (id: string, number: number) =>
+        website.update(id, { title: `Issue ${number}` }, "user");
+      const linearRestores = (id: string, number: number) =>
+        inLinear({ title: `Issue ${number}` })(id, number);
+      const issueAgain = (externalId?: string) => (id: string, number: number) =>
+        website.update(id, {
+          issue: { ...issue(`ENG-${number}`), ...(externalId === undefined ? {} : { externalId }) },
+        });
 
-      // The approval, whether it is queued, and whether another fingerprint is shown, or none.
-      const ended = ["changed", false, "new"] as const;
-      const kept = ["approved", true, "same"] as const;
-      const keptAsEdited = ["approved", true, "new"] as const;
-      const usedUp = ["none", false, null] as const;
-      const usedUpAndOpen = ["none", false, "same"] as const;
+      // The approval, whether it is queued, whether another fingerprint is shown, or none, and why
+      // the request that first approved it is refused when it arrives again.
+      const ended = ["changed", false, "new", "changed"] as const;
+      const kept = ["approved", true, "same", undefined] as const;
+      const keptAsEdited = ["approved", true, "new", "changed"] as const;
+      const hasWorker = ["none", false, null, "has-worker"] as const;
+      const finished = ["none", false, null, "finished"] as const;
+      const gone = ["none", false, "new", "changed"] as const;
       const highEffort = modelOf("gpt-5", [{ id: "reasoningEffort", value: "high" }]);
+      const otherAccount = { ...COORDINATORS, instanceId: ProviderInstanceId.make("codex-work") };
       const rows = [
+        ["nothing", [], kept],
+        ["withdrawn", [(id: string) => website.withdraw(id)], gone],
+        [
+          "sent back, title and back",
+          [
+            agent({ title: "Changed" }),
+            (id: string) => website.sendBack([id], "Split it"),
+            agentRestores,
+          ],
+          gone,
+        ],
         ["agent: title", [agent({ title: "Changed" })], ended],
         ["agent: description", [agent({ description: "Changed" })], ended],
         ["agent: waits for", [propose({ waitsFor: [taskId("Base")] })], ended],
         ["agent: model", [propose({ modelSelection: modelOf("gpt-6") })], ended],
         ["agent: model options", [propose({ modelSelection: highEffort })], ended],
+        ["agent: model account", [propose({ modelSelection: otherAccount })], ended],
         ["agent: issue", [agent({ issue: issue("WEB-1") })], ended],
+        ["agent: only the issue's permanent id", [issueAgain("another-id")], ended],
+        ["agent: the same issue", [issueAgain()], kept],
+        ["agent: title and back", [agent({ title: "Changed" }), agentRestores], ended],
+        [
+          "agent: waits for and back",
+          [propose({ waitsFor: [taskId("Base")] }), propose({ waitsFor: [] })],
+          ended,
+        ],
+        [
+          "agent: model and back",
+          [
+            propose({ modelSelection: modelOf("gpt-6") }),
+            propose({ modelSelection: COORDINATORS }),
+          ],
+          ended,
+        ],
+        ["Linear: title and back", [inLinear({ title: "Changed" }), linearRestores], ended],
+        ["agent: title, user: back", [agent({ title: "Changed" }), userRestores], ended],
         ["Linear: title", [inLinear({ title: "Changed" })], ended],
         ["Linear: description", [inLinear({ description: "Changed" })], ended],
         [
@@ -448,20 +610,20 @@ it.effect("each kind of change either ends an approval or leaves it", () =>
         ["user: order", [user({ after: null })], kept],
         ["agent: expected files", [propose({ expectedFiles: ["src"] })], kept],
         ["agent: the same proposal", [sameProposal], kept],
-        ["agent: worker", [link("agent")], usedUp],
-        ["user: worker", [link("user")], usedUp],
-        ["worker taken off", [link("agent"), user({ worker: null })], usedUpAndOpen],
-        ["worker deleted", [linkAndDelete], usedUpAndOpen],
-        ["worker deleted, approved again", [linkAndDelete, again], kept],
-        ["agent: done", [agent({ resolution: "done" })], usedUp],
-        ["user: canceled", [user({ resolution: "canceled" })], usedUp],
-        ["reopened", [user({ resolution: "done" }), user({ resolution: null })], usedUpAndOpen],
-        ["closed in Linear", [inLinear({ state: done })], ["approved", false, null]],
+        ["agent: worker", [link("agent")], hasWorker],
+        ["user: worker", [link("user")], hasWorker],
+        ["worker taken off", [link("agent"), user({ worker: null })], gone],
+        ["worker deleted", [linkAndDelete], gone],
+        ["worker deleted, approved again", [linkAndDelete, again], keptAsEdited],
+        ["agent: done", [agent({ resolution: "done" })], finished],
+        ["user: canceled", [user({ resolution: "canceled" })], finished],
+        ["reopened", [user({ resolution: "done" }), user({ resolution: null })], gone],
+        ["closed in Linear", [inLinear({ state: done })], ["approved", false, null, "finished"]],
         ["reopened in Linear", [inLinear({ state: done }), inLinear({ state: started })], kept],
         [
           "closed in Linear, reopened in T3",
           [inLinear({ state: canceled }), user({ resolution: null })],
-          usedUpAndOpen,
+          gone,
         ],
       ] as const;
       yield* website.create("Base");
@@ -471,15 +633,31 @@ it.effect("each kind of change either ends an approval or leaves it", () =>
       const idOf = (index: number) => ids.get(`ENG-${index + 1}`)!;
       yield* approve(website, [...rows.keys()].map(idOf));
 
-      for (const [index, [name, changes, after]] of rows.entries()) {
+      // Not proposed, and without its issue's permanent id until a refresh adds it.
+      yield* website.create("By hand", { issue: issue("ENG-100") });
+      yield* approve(website, ["By hand"]);
+      const byHand = (yield* plans(website))["By hand"];
+      linear.issue(100);
+      yield* website.refresh();
+      expect((yield* website.tasks).at(-1)!.issue).toMatchObject({ externalId: "issue-100" });
+      expect((yield* plans(website))["By hand"]).toEqual(byHand);
+
+      const outcomes: Record<string, ReadonlyArray<unknown>> = {};
+      for (const [index, [name, changes]] of rows.entries()) {
         const id = idOf(index);
-        const before = (yield* plans(website))[id]!;
+        const read = Effect.map(plans(website), (all) => all[id]!);
+        const before = yield* read;
         expect([before.approval, before.queued], name).toEqual(["approved", true]);
         for (const change of changes) yield* change(id, index + 1);
-        const { approval, queued, fingerprint } = (yield* plans(website))[id]!;
+        const plan = yield* read;
+        const { approval, queued, fingerprint } = plan;
         const shown = fingerprint === before.fingerprint ? "same" : fingerprint && "new";
-        expect([approval, queued, shown], name).toEqual(after);
+        const { results } = yield* website.approve([{ id, fingerprint: before.fingerprint! }]);
+        outcomes[name] = [approval, queued, shown, results[0]!.refused?.reason];
+        // Also what the request arrives at: a note stays, and nothing is queued by it.
+        expect.soft(yield* read, name).toEqual(plan);
       }
+      expect(outcomes).toEqual(Object.fromEntries(rows.map(([name, , after]) => [name, after])));
     }),
   ),
 );
@@ -619,7 +797,10 @@ it.effect("a task is done for the ones that wait for it once its work is", () =>
         ["turn finished, archived", archived, "completed", false],
         ["turn finished, deleted", deleted, "completed", false],
         ["settled", settled, "completed", true],
+        ["settled, preparing", settled, "preparing", false],
+        ["settled, starting", settled, "starting", false],
         ["settled, running", settled, "running", false],
+        ["settled, waiting", settled, "waiting", false],
         ["settled, failed", settled, "failed", false],
         ["settled, running, archived", { ...settled, ...archived }, "running", true],
         ["settled, failed, deleted", { ...settled, ...deleted }, "failed", true],

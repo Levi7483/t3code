@@ -24,6 +24,7 @@ import {
   SECOND_ACCOUNT,
   SECOND_KEY,
   started,
+  taskId,
   WEBSITE,
   withServer,
 } from "../../testkit/InitiativeLinearHarness.ts";
@@ -1222,6 +1223,52 @@ it.effect("unlinking removes only copies nobody touched, and linking again bring
       expect(yield* notes.unlink(own.linkId)).toEqual({ removed: 0, kept: 1 });
       expect((yield* notes.tasks).map(({ title }) => title)).toEqual(["Issue 20"]);
       expect(linear.mutations()).toEqual([]);
+    }),
+  ),
+);
+
+it.effect("unlinking keeps the copies that are proposed, approved or waited for", () =>
+  withServer((kit) =>
+    Effect.gen(function* () {
+      for (const number of [1, 2, 3, 4, 5]) kit.linear.issue(number);
+      const website = yield* linked(kit);
+      const other = yield* linked(kit, "Other");
+      const [proposed, approved, waitedFor, sentBack, plain] = [1, 2, 3, 4, 5].map(website.taskOf);
+      const plans = Effect.map(
+        website.planned,
+        ({ tasks }) => new Map(tasks.map(({ id, plan }) => [id, plan!])),
+      );
+      yield* website.create("Follow-up");
+      yield* website.propose([
+        { id: proposed! },
+        { id: sentBack! },
+        { id: taskId("Follow-up"), waitsFor: [waitedFor!] },
+      ]);
+      const { fingerprint } = (yield* plans).get(approved!)!;
+      yield* website.approve([{ id: approved!, fingerprint: fingerprint! }]);
+      yield* website.sendBack([sentBack!], "Split it");
+      // Another initiative's tasks have the same ids, and keep nothing here.
+      yield* other.propose([{ id: plain! }, { id: proposed!, waitsFor: [sentBack!] }]);
+      const before = yield* plans;
+
+      const { linkId, removes, keeps } = (yield* website.status).project!;
+      expect.soft({ removes, keeps }).toEqual({ removes: 2, keeps: 4 });
+      expect.soft(yield* website.unlink(linkId)).toEqual({ removed: 2, kept: 4 });
+      const kept = [proposed!, approved!, waitedFor!, taskId("Follow-up")];
+      expect(yield* plans).toEqual(new Map(kept.map((id) => [id, before.get(id)!])));
+
+      yield* website.link(WEBSITE);
+      const again = yield* plans;
+      expect(again.get(approved!)!.approval).toBe("approved");
+      const { approval, sentBack: note } = again.get(sentBack!)!;
+      expect([approval, note]).toEqual(["none", undefined]);
+      expect((yield* other.planned).tasks.map(({ plan }) => plan!.approval)).toEqual([
+        "proposed",
+        "none",
+        "none",
+        "none",
+        "proposed",
+      ]);
     }),
   ),
 );

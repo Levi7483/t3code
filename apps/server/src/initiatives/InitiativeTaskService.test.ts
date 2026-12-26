@@ -289,6 +289,7 @@ const serveTaskTools = Effect.gen(function* () {
         readonly result: {
           readonly tools: ReadonlyArray<{
             readonly name: string;
+            readonly outputSchema: unknown;
             readonly inputSchema: { readonly properties: Readonly<Record<string, unknown>> };
           }>;
           readonly isError?: boolean;
@@ -301,6 +302,10 @@ const serveTaskTools = Effect.gen(function* () {
     return {
       tools: Effect.map(request("tools/list"), ({ result }) =>
         result.tools.map(({ name }) => name).toSorted(),
+      ),
+      /** What the tools say they return. */
+      outputs: Effect.map(request("tools/list"), ({ result }) =>
+        JSON.stringify(result.tools.map(({ outputSchema }) => outputSchema)),
       ),
       /** The fields of a tool that say they take null, without which no agent would clear one. */
       clearable: (tool: string) =>
@@ -1136,6 +1141,8 @@ it.effect(
       expect(yield* lead.tools).toEqual(all);
       expect([yield* helper.tools, yield* nestedHelper.tools]).toEqual([reads, reads]);
       expect(yield* stranger.tools).toEqual([]);
+      expect(yield* lead.outputs).toContain('"resolution"');
+      expect(yield* lead.outputs).not.toContain('"plan"');
       const clearable = ["after", "issue", "resolution", "worker"];
       expect(yield* lead.clearable("initiative_task_update")).toEqual(clearable);
 
