@@ -1790,6 +1790,11 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.initiativesSubscribeDetails,
       idleTtlMs: 0,
     }),
+    initiativeLastSeenLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:initiative-last-seen:live",
+      tag: WS_METHODS.initiativeLastSeenSubscribe,
+      idleTtlMs: 0,
+    }),
     initiativeTasksLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:initiative-tasks:live",
       tag: WS_METHODS.initiativeTasksSubscribe,
@@ -2198,6 +2203,10 @@ export function createServerEnvironmentAtoms<R, E>(
     deleteInitiative: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:initiatives:delete",
       tag: WS_METHODS.initiativesDelete,
+    }),
+    markInitiativeSeen: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiative-last-seen:mark",
+      tag: WS_METHODS.initiativeLastSeenMark,
     }),
     createInitiativeTask: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:initiative-tasks:create",

@@ -350,10 +350,11 @@ describe("runMigrations", () => {
       const savedTasks = yield* initiativeTasks;
       assert.lengthOf(savedTasks, 1);
 
-      yield* runMigrations({ toMigrationInclusive: 185 });
+      yield* runMigrations({ toMigrationInclusive: 186 });
 
       assert.deepStrictEqual([yield* threads, yield* tasks], before);
       assert.deepStrictEqual(yield* initiatives, savedInitiatives);
+      assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_last_seen`, []);
       assert.deepStrictEqual(yield* initiativeTasks, savedTasks);
       // No row is an initiative without a link whose agents may not write to Linear.
       assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_linear`, []);

@@ -20,6 +20,7 @@ import * as AgentSessionImporter from "../project/AgentSessionImporter.ts";
 import * as AgentSessionScanner from "../project/AgentSessionScanner.ts";
 import * as InitiativeService from "../initiatives/InitiativeService.ts";
 import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
+import * as InitiativeLastSeenService from "../initiatives/InitiativeLastSeenService.ts";
 import * as IssueTrackerHostLive from "../issue/IssueTrackerHostLive.ts";
 import * as IssueTrackerBindings from "../persistence/IssueTrackerBindings.ts";
 import * as InitiativeLinearService from "../initiatives/InitiativeLinearService.ts";
@@ -471,6 +472,7 @@ export const layerCore = Layer.mergeAll(
   DelegateLaunches.layer,
   BackgroundCompactionService.layer,
   InitiativeStore.layer,
+  InitiativeLastSeenService.layer.pipe(Layer.provide(layerEventSink)),
   layerInitiativeTaskServiceProvided,
   layerOrchestratorProvided,
   layerMcpAppRequestsProvided,

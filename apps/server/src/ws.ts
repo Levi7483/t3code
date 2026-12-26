@@ -181,6 +181,7 @@ import * as ServerConfig from "./config.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
 import * as InitiativeService from "./initiatives/InitiativeService.ts";
+import * as InitiativeLastSeenService from "./initiatives/InitiativeLastSeenService.ts";
 import * as InitiativeLinearService from "./initiatives/InitiativeLinearService.ts";
 import * as InitiativePlanService from "./initiatives/InitiativePlanService.ts";
 import * as InitiativeTaskService from "./initiatives/InitiativeTaskService.ts";
@@ -3495,6 +3496,7 @@ const layerWsRpc = (
         const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
         const homeWidgets = yield* HomeWidgets.HomeWidgetService;
         const initiatives = yield* InitiativeService.InitiativeService;
+        const initiativeLastSeen = yield* InitiativeLastSeenService.InitiativeLastSeenService;
         const initiativeTasks = yield* InitiativeTaskService.InitiativeTaskService;
         const initiativePlans = yield* InitiativePlanService.InitiativePlanService;
         const initiativeLinear = yield* InitiativeLinearService.InitiativeLinearService;
@@ -4127,6 +4129,12 @@ const layerWsRpc = (
           [WS_METHODS.initiativesDelete]: (input) =>
             Effect.annotateCurrentSpan({ "initiative.id": input.id }).pipe(
               Effect.andThen(initiatives.delete(input.id)),
+            ),
+          [WS_METHODS.initiativeLastSeenSubscribe]: (input) =>
+            initiativeLastSeen.subscribe(input.initiativeId),
+          [WS_METHODS.initiativeLastSeenMark]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(initiativeLastSeen.mark(input)),
             ),
           [WS_METHODS.initiativeTasksSubscribe]: (input) =>
             initiativeTasks.subscribeList(input.initiativeId, { plans: true }),

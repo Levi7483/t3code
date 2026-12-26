@@ -109,6 +109,7 @@ describe("RPC authorization scopes", () => {
 
   it("lets readers follow initiative tasks while keeping changes behind operate scope", () => {
     for (const method of [
+      WS_METHODS.initiativeLastSeenSubscribe,
       WS_METHODS.initiativeTasksSubscribe,
       WS_METHODS.initiativeTasksSubscribeDetails,
     ]) {
@@ -121,6 +122,7 @@ describe("RPC authorization scopes", () => {
       WS_METHODS.initiativePlanWithdraw,
       WS_METHODS.initiativePlanSendBack,
       WS_METHODS.initiativePlanSetWorkerLimit,
+      WS_METHODS.initiativeLastSeenMark,
     ]) {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
     }
