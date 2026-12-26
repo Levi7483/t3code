@@ -79,7 +79,7 @@ import * as Stream from "effect/Stream";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import { providerTurnCapabilities } from "./CommandPolicy.ts";
-import { isServerStartedWorker } from "./InitiativeWorkerStartDispatch.ts";
+import { isServerStartedTask } from "./InitiativeWorkerStartDispatch.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as HistoryReads from "../diagnostics/HistoryReads.ts";
@@ -2414,33 +2414,6 @@ const make = Effect.gen(function* () {
     );
   };
 
-  /**
-   * Whether the server started this worker after the Stop being carried out was saved. Compares
-   * event sequences, because times can be equal and the Stop may be carried out after a restart.
-   */
-  const startedAfterStop = Effect.fnUntraced(function* (threadId: ThreadId, commandId: CommandId) {
-    if (!isServerStartedWorker(threadId)) return false;
-    const stop = Option.getOrNull(
-      yield* receipts
-        .getByCommandId(commandId)
-        .pipe(
-          Effect.mapError(
-            (cause) => new Orchestrator.OrchestratorProjectionError({ threadId, cause }),
-          ),
-        ),
-    );
-    if (stop === null) return false;
-    const createdAfter = yield* orchestrator
-      .streamStoredEventsFrom({
-        threadId,
-        afterSequence: stop.resultSequence,
-        throughSequence: yield* orchestrator.getThreadEventSequence(threadId),
-        eventType: "thread.created",
-      })
-      .pipe(Stream.runHead);
-    return Option.isSome(createdAfter);
-  });
-
   const stopDelegatedTasks: ThreadManagementServiceShape["stopDelegatedTasks"] = Effect.fn(
     "ThreadManagementService.stopDelegatedTasks",
   )(function* (input) {
@@ -2468,7 +2441,17 @@ const make = Effect.gen(function* () {
         ? yield* orchestrator.listIdleAppOwnedChildThreadIds(input.threadId)
         : [],
     );
-    const stoppedChildThreadIds = new Set<ThreadId>();
+    // A Stop disposes what it covers when it is saved, so any other open one was started after it.
+    const stoppedChildThreadIds = new Set(
+      subagents.flatMap((task) =>
+        isServerStartedTask(task.id) &&
+        task.childThreadId !== null &&
+        isOrchestrationV2WorkActive(task.status) &&
+        task.completionDelivery?.state !== "disposed"
+          ? [task.childThreadId]
+          : [],
+      ),
+    );
     for (const task of subagents) {
       if (task.origin !== "app_owned") continue;
       if (task.childThreadId === null) {
@@ -2512,7 +2495,6 @@ const make = Effect.gen(function* () {
       stoppedChildThreadIds.add(threadId);
       if (idleChildThreadIds.has(threadId) && !activeChildThreadIds.has(threadId)) continue;
       yield* Effect.gen(function* () {
-        if (yield* startedAfterStop(threadId, input.commandId)) return;
         let shouldStop = activeChildThreadIds.has(threadId);
         let hasAppOwnedChildren = true;
         if (!shouldStop) {

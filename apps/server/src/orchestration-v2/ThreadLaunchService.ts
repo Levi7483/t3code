@@ -74,7 +74,7 @@ import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import { isServerStartedWorker } from "./InitiativeWorkerStartDispatch.ts";
+import { isServerStartedWorker, parsePinnedBase } from "./InitiativeWorkerStartDispatch.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
@@ -724,6 +724,11 @@ const make = Effect.gen(function* () {
 
     const reused = input.reusedWorktree;
     const tracked = input.workspaceStrategy.type === "worktree" || reused !== undefined;
+    // The start chose the commit; setup uses exactly that one, or fails.
+    const pinned =
+      input.workspaceStrategy.type === "worktree" && isServerStartedWorker(threadId)
+        ? parsePinnedBase(input.workspaceStrategy.baseRef)
+        : null;
     let createdWorktreePath: string | null = null;
     let createdBranch: string | null = null;
     let createdTaskFolder: string | null = null;
@@ -738,7 +743,7 @@ const make = Effect.gen(function* () {
       yield* setupTracker.begin({
         threadId,
         branch: input.workspaceStrategy.branch ?? null,
-        baseRef: input.workspaceStrategy.baseRef,
+        baseRef: pinned?.refName ?? input.workspaceStrategy.baseRef,
         stages: WORKTREE_SETUP_STAGE_ORDER,
         ...(input.projectCheckStartedAt && { projectCheckStartedAt: input.projectCheckStartedAt }),
         fiber: yield* Effect.fiber,
@@ -867,8 +872,8 @@ const make = Effect.gen(function* () {
             })
             .pipe(Effect.mapError(mapError(input, "update-thread", threadId)));
         }
-        const requestedBaseRef = input.workspaceStrategy.baseRef;
-        let startRef = requestedBaseRef;
+        const requestedBaseRef = pinned?.refName ?? input.workspaceStrategy.baseRef;
+        let startRef = pinned?.commitSha ?? requestedBaseRef;
         let baseRefName = requestedBaseRef;
         const remote =
           input.workspaceStrategy.startFromOrigin === true && projectIsRepository
@@ -905,22 +910,11 @@ const make = Effect.gen(function* () {
           }
         }
         if (shouldFetch) yield* setupTracker.stageStatus(threadId, "fetch", "done");
-        const remoteBranch = /^refs\/remotes\/(.+)$/.exec(requestedBaseRef)?.[1];
-        if (remoteBranch !== undefined && projectIsRepository && isServerStartedWorker(threadId)) {
-          // Starting at the ref itself would make it the new branch's upstream, for `git push` to use.
-          const resolved = yield* git
-            .resolveRemoteTrackingCommit({
-              cwd: project.workspaceRoot,
-              refName: remoteBranch,
-              fallbackRemoteName: "origin",
-            })
-            .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)));
-          startRef = resolved.commitSha;
-        }
         // `:/text` bases are commit searches, not refs; `hasCommit` treats the appended
         // `^{commit}` as part of the pattern (same guard as checkWorktreeBase).
         const recordedBaseResolves =
           !projectIsRepository ||
+          isServerStartedWorker(threadId) ||
           fetchedBase ||
           startRef.startsWith(":") ||
           (yield* git
@@ -1035,7 +1029,7 @@ const make = Effect.gen(function* () {
                           projectId: project.id,
                           projectTitle: project.title,
                           workspaceRoot: project.workspaceRoot,
-                          baseRef: requestedBaseRef,
+                          baseRef: pinned?.commitSha ?? requestedBaseRef,
                           cause,
                         }),
                       ),
@@ -1047,7 +1041,7 @@ const make = Effect.gen(function* () {
                   plan: taskPlan,
                   branch: branch!,
                   projectStart: { refName: startRef, baseRefName },
-                  baseBranch: input.workspaceStrategy.baseRef,
+                  baseBranch: requestedBaseRef,
                   startFromOrigin: input.workspaceStrategy.startFromOrigin === true,
                   projectCommands: projectCommandsNow,
                   projectProgress: progress,

@@ -28,12 +28,14 @@ import {
   initiativeWorkerCommandId,
   InitiativeWorkerStartDispatch,
   isServerStartedWorker,
+  pinnedBase,
   serverStartedWorkerOwner,
 } from "../orchestration-v2/InitiativeWorkerStartDispatch.ts";
 import {
   OrchestratorCoordinatorChangedError,
   OrchestratorInitiativeHaltedError,
   OrchestratorRuntimeModeAboveCeilingError,
+  OrchestratorV2,
 } from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { unfinishedWorkerSetup } from "../orchestration-v2/RestartContinuation.ts";
@@ -43,6 +45,7 @@ import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingEr
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { forkParked } from "../serverActivation.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
 
@@ -185,6 +188,8 @@ const make = Effect.gen(function* () {
   const threadLaunch = yield* ThreadLaunchService.ThreadLaunchService;
   const projects = yield* ProjectService.ProjectService;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const orchestrator = yield* OrchestratorV2;
+  const serverSettings = yield* ServerSettings.ServerSettingsService;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const git = yield* GitVcsDriver.GitVcsDriver;
   const fileSystem = yield* FileSystem.FileSystem;
@@ -253,7 +258,10 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError(noStartingPoint));
     const branch = yield* git.readCurrentBranch(cwd).pipe(Effect.mapError(noStartingPoint));
     if (branch === null) return { baseRef: head.commitSha, commitsLeftOut: 0 };
-    const local = { baseRef: branch, commitsLeftOut: 0 };
+    const local = {
+      baseRef: pinnedBase(`refs/heads/${branch}`, head.commitSha),
+      commitsLeftOut: 0,
+    };
     const remoteName = "origin";
     if (!(yield* git.remoteExists({ cwd, remoteName }).pipe(Effect.mapError(gitFailed)))) {
       return local;
@@ -275,12 +283,7 @@ const make = Effect.gen(function* () {
       .execute({
         operation: "InitiativeWorkerStart.newestBase",
         cwd,
-        args: [
-          "rev-list",
-          "--left-right",
-          "--count",
-          `refs/heads/${branch}...${fetched.commitSha}`,
-        ],
+        args: ["rev-list", "--left-right", "--count", `${head.commitSha}...${fetched.commitSha}`],
       })
       .pipe(Effect.mapError(gitFailed));
     const [localOnly, originOnly] = stdout.trim().split(/\s+/).map(Number);
@@ -289,7 +292,10 @@ const make = Effect.gen(function* () {
     }
     return originOnly === 0
       ? local
-      : { baseRef: `refs/remotes/${fetched.remoteRefName}`, commitsLeftOut: localOnly };
+      : {
+          baseRef: pinnedBase(`refs/remotes/${fetched.remoteRefName}`, fetched.commitSha),
+          commitsLeftOut: localOnly,
+        };
   });
 
   const planWorkspace = Effect.fn("InitiativeWorkerStart.planWorkspace")(function* (
@@ -376,7 +382,7 @@ const make = Effect.gen(function* () {
   const targetRefused = Effect.fnUntraced(function* (
     error: OrchestratorMcpFailure,
     instanceId: ProviderInstanceId,
-    model: string | undefined,
+    model: string,
   ) {
     switch (error.code) {
       case "provider_unavailable":
@@ -389,10 +395,9 @@ const make = Effect.gen(function* () {
         if (provider === undefined) {
           return yield* refuse("provider-unavailable", providerRefusedMessage(provider))(error);
         }
-        const named = model === undefined ? "The default model" : `The model ${model}`;
         return yield* refuse(
           "model-unavailable",
-          `${named} isn't available from ${providerName(provider)}, so no worker was started. Choose another model.`,
+          `The model ${model} isn't available from ${providerName(provider)}, so no worker was started. Choose another model.`,
         )(error);
       }
       case "invalid_request":
@@ -412,12 +417,15 @@ const make = Effect.gen(function* () {
     const parent = { thread };
     const inherited = thread.modelSelection;
     const instanceId = requested?.providerInstanceId ?? inherited.instanceId;
-    const model =
-      requested?.model ?? (instanceId === inherited.instanceId ? inherited.model : undefined);
+    const model = requested?.model ?? inherited.model;
+    yield* threads
+      .assertProviderInstanceEnabled({ projectId: thread.projectId, commandId, instanceId })
+      .pipe(Effect.catch(providerDisabled));
     const { modelSelection, runtimeMode, interactionMode } = yield* Effect.gen(function* () {
       const target = yield* resolveTargetRechecking({
         parent,
-        target: requested,
+        // Never that provider's default model: T3 Code doesn't choose one by itself.
+        target: instanceId === inherited.instanceId ? requested : { ...requested, model },
         providers: yield* providerRegistry.getProviders,
         cwd: yield* parentWorkspaceCwd(parent),
         checkInheritedModel: true,
@@ -428,13 +436,6 @@ const make = Effect.gen(function* () {
         interactionMode: yield* resolveInteractionMode(thread.interactionMode, undefined),
       };
     }).pipe(Effect.catch((error) => targetRefused(error, instanceId, model)));
-    yield* threads
-      .assertProviderInstanceEnabled({
-        projectId: thread.projectId,
-        commandId,
-        instanceId: modelSelection.instanceId,
-      })
-      .pipe(Effect.catch(providerDisabled));
     return { thread, owner, modelSelection, runtimeMode, interactionMode };
   });
 
@@ -485,7 +486,10 @@ const make = Effect.gen(function* () {
                 if (isCoordinatorChanged(error)) return yield* error;
                 if (isHalted(error)) return yield* refuse(error.halt, error.message)(error);
                 if (isAboveCeiling(error)) {
-                  return yield* refuse("invalid-options", error.message)(error);
+                  return yield* refuse(
+                    "invalid-options",
+                    `${error.message} No worker was started. Lower the coordinator's access, then try again.`,
+                  )(error);
                 }
                 if (isProviderDisabled(error)) return yield* providerDisabled(error);
                 const receipt = Option.getOrNull(
@@ -531,21 +535,32 @@ const make = Effect.gen(function* () {
             Effect.retry({ while: isCoordinatorChanged, times: 2 }),
           ),
         ),
-        Effect.catchIf(isCoordinatorChanged, (error) => Effect.fail(coordinatorChanged(error))),
+        Effect.catchIf(isCoordinatorChanged, (error) =>
+          loadCoordinator(coordinatorThreadId).pipe(Effect.andThen(coordinatorChanged(error))),
+        ),
       );
     },
   );
 
-  const countRunning: InitiativeWorkerStart["Service"]["countRunning"] = (coordinatorThreadId) =>
-    countOccupiedWorkers(projections, coordinatorThreadId).pipe(
-      Effect.mapError(
-        (cause) =>
-          new InitiativeWorkerCountError({
-            message: "Could not read which workers are running.",
-            cause,
-          }),
-      ),
-    );
+  const countRunning: InitiativeWorkerStart["Service"]["countRunning"] = Effect.fn(
+    "InitiativeWorkerStart.countRunning",
+  )(
+    function* (coordinatorThreadId) {
+      const { restartContinuationPending } = orchestrator;
+      const limitSettings = yield* serverSettings.getSettings;
+      return yield* countOccupiedWorkers(
+        { projections, restartContinuationPending, limitSettings },
+        coordinatorThreadId,
+      );
+    },
+    Effect.mapError(
+      (cause) =>
+        new InitiativeWorkerCountError({
+          message: "Could not read which workers are running.",
+          cause,
+        }),
+    ),
+  );
 
   /** Carries on the setups the last server left unfinished. Recovery ended the ones that must not run. */
   const resumeSetups = Effect.gen(function* () {

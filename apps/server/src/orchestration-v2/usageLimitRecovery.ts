@@ -1,6 +1,7 @@
-import { CommandId, MessageId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2Command } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
 import type * as ProjectionStore from "./ProjectionStore.ts";
 
 export const MAX_OVERDUE_ARM_MS = 24 * 60 * 60 * 1000;
@@ -75,3 +76,44 @@ export function limitRecoveryCommand(
     creationSource: "server",
   };
 }
+
+/** Whether a thread that hit its usage limit will resume by itself, armed for it already or not yet. */
+export const willResumeAfterLimit = Effect.fnUntraced(function* (
+  projections: Pick<
+    ProjectionStore.ProjectionStoreV2Shape,
+    "getLimitRecoveryCandidates" | "hasRunInterruptRequest"
+  >,
+  threadId: ThreadId,
+  settings: {
+    readonly autoResumeLimitedThreads: boolean;
+    readonly snoozeLimitedThreads: boolean;
+  },
+) {
+  const now = yield* DateTime.now;
+  const [candidate] = yield* projections.getLimitRecoveryCandidates({
+    threadId,
+    now,
+    autoResume: settings.autoResumeLimitedThreads,
+    snooze: settings.snoozeLimitedThreads,
+    includePendingResumes: true,
+  });
+  if (candidate === undefined) return false;
+  const recovery = candidate.limitRecovery;
+  if (
+    recovery?.autoResume &&
+    recovery.runId === candidate.latestRunId &&
+    recovery.resetAt === candidate.usageLimitResetAt
+  )
+    return true;
+  const arm = limitRecoveryCommand(
+    candidate,
+    settings.autoResumeLimitedThreads,
+    DateTime.toEpochMillis(now),
+    settings.snoozeLimitedThreads,
+  );
+  return (
+    arm?.type === "thread.metadata.update" &&
+    arm.limitRecovery?.autoResume === true &&
+    !(yield* projections.hasRunInterruptRequest(threadId, arm.limitRecovery.runId))
+  );
+});

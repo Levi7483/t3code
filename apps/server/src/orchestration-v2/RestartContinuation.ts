@@ -16,7 +16,7 @@ import type {
 
 import * as ServerSettings from "../serverSettings.ts";
 import { isNativeMaintenanceCommand } from "./CommandPolicy.ts";
-import { isServerStartedWorker } from "./InitiativeWorkerStartDispatch.ts";
+import { isServerStartedTask, isServerStartedWorker } from "./InitiativeWorkerStartDispatch.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import {
   type BackgroundWorkLossCause,
@@ -84,23 +84,14 @@ export const restartStopRequested = Effect.fn("RestartContinuation.restartStopRe
       !isOrchestrationV2WorkActive(task.status)
     )
       return false;
-    const { turnItems: parentStops } = yield* getThreadRecords(
-      lineage.parentThreadId,
-      ["turnItems"],
-      {
+    if (isServerStartedTask(task.id)) return task.completionDelivery?.state === "disposed";
+    return (
+      (yield* getThreadRecords(lineage.parentThreadId, ["turnItems"], {
         turnItemTypes: ["run_interrupt_request"],
         turnItemStatuses: ["completed"],
         turnItemRunIds: [task.runId],
-      },
+      })).turnItems.length > 0
     );
-    // A worker the server started can belong to a turn stopped before it. A stop disposes the
-    // results still owed, so only a disposed one was there to be stopped.
-    const startedAfterStop =
-      isServerStartedWorker(thread.id) &&
-      forkedFrom?.type === "node" &&
-      taskId === forkedFrom.nodeId &&
-      task.completionDelivery?.state !== "disposed";
-    return parentStops.length > 0 && !startedAfterStop;
   },
 );
 

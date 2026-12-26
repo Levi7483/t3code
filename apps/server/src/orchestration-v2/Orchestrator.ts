@@ -241,6 +241,7 @@ import {
 import * as EffectOutbox from "./EffectOutbox.ts";
 import {
   InitiativeWorkerStartDispatch,
+  isServerStartedTask,
   serverStartedWorkerOwner,
 } from "./InitiativeWorkerStartDispatch.ts";
 import { withCommandMetrics } from "../observability/Metrics.ts";
@@ -305,7 +306,7 @@ import { canShareGroup, newGroupFor } from "./threadGroups.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
-import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
+import { willResumeAfterLimit } from "./usageLimitRecovery.ts";
 
 const isMessageQuestionAnswer = Schema.is(
   Schema.Union([TrimmedNonEmptyString, Schema.NonEmptyArray(TrimmedNonEmptyString)]),
@@ -494,13 +495,16 @@ export class OrchestratorInitiativeHaltedError extends Schema.TaggedError<Orches
   }
 }
 
-/** Not recorded as a rejection, so the worker can be worked out again and sent with the same command. */
+/**
+ * Its modes or model changed, or it was deleted, while its worker was starting. Not recorded as a
+ * rejection, so the worker can be worked out again and sent with the same command.
+ */
 export class OrchestratorCoordinatorChangedError extends Schema.TaggedError<OrchestratorCoordinatorChangedError>()(
   "OrchestratorCoordinatorChangedError",
   { commandId: CommandId, threadId: ThreadId },
 ) {
   override get message(): string {
-    return `The modes or model of coordinator ${this.threadId} changed while its worker was starting.`;
+    return `Coordinator ${this.threadId} changed while its worker was starting.`;
   }
 }
 
@@ -2666,7 +2670,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const delivery = cohort?.delivery;
       if (
         parentRun === undefined ||
-        cohort?.disposition !== "open" ||
         delivery == null ||
         delivery.taskIds.length === 0 ||
         controls.thread.archivedAt !== null ||
@@ -2771,7 +2774,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       parentRun === undefined ||
       cohort === undefined ||
-      cohort.disposition !== "open" ||
       delivery == null ||
       delivery.messageId !== input.messageId ||
       delivery.generation !== ownership?.generation
@@ -4937,17 +4939,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const emitEvent = emit(input.events, input.command);
     const wakeTaskIds = input.interruptedWakeTaskIds;
     const keptTaskIds = new Set<NodeId>();
-    if (wakeTaskIds !== undefined && cohort?.disposition === "open") {
+    if (wakeTaskIds !== undefined && cohort !== undefined) {
+      const isOpen = cohort.disposition === "open";
       const interrupted = new Set(wakeTaskIds);
       for (const task of tasks) {
         const state = task.completionDelivery?.state;
         if (!interrupted.has(task.id)) {
-          if (state === undefined || state === "pending" || state === "claimed") {
+          if (
+            (isOpen || isServerStartedTask(task.id)) &&
+            (state === undefined || state === "pending" || state === "claimed")
+          ) {
             keptTaskIds.add(task.id);
           }
           continue;
         }
         if (
+          !isOpen ||
           state !== "claimed" ||
           task.remoteChild === undefined ||
           task.remoteResultRunId === undefined
@@ -4988,7 +4995,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const nextCohort = keepOpen
       ? cohort!
       : ({
-          disposition: cohort?.disposition === "disposed" ? "disposed" : input.disposition,
+          // A wake from a closed cohort only told of workers the server started. Ending it says
+          // nothing about the others.
+          disposition:
+            cohort?.disposition === "disposed" ||
+            (cohort?.disposition === "stopped" && wakeTaskIds !== undefined)
+              ? cohort.disposition
+              : input.disposition,
           nextGeneration: cohort?.nextGeneration ?? 1,
           delivery: null,
         } as const);
@@ -9058,8 +9071,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (run) =>
             run.status === "queued" ||
             isActiveRun(run) ||
-            (run.delegatedCompletion?.disposition === "open" &&
-              run.delegatedCompletion.delivery !== null &&
+            (run.delegatedCompletion?.delivery != null &&
               !projection.messages.some(
                 (message) => message.id === run.delegatedCompletion?.delivery?.messageId,
               )),
@@ -9464,7 +9476,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
       const delivery = parentRun?.delegatedCompletion?.delivery;
       if (
-        parentRun?.delegatedCompletion?.disposition !== "open" ||
         delivery === null ||
         delivery === undefined ||
         delivery.generation !== requestedCompletion.generation ||
@@ -11930,63 +11941,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const membership = yield* initiatives
       .membershipOf(command.parentThreadId)
       .pipe(mapDispatchError(command));
-    const { runs } = yield* projectionStore
-      .getThreadRecords(command.parentThreadId, ["runs"], FOLLOW_UP_OWNER_RUNS)
-      .pipe(mapDispatchError(command));
-    const owner = membership?.role === "coordinator" ? serverStartedWorkerOwner(runs) : null;
+    const coordinator =
+      membership?.role === "coordinator"
+        ? yield* projectionStore
+            .getThreadRecords(command.parentThreadId, ["runs"], FOLLOW_UP_OWNER_RUNS)
+            .pipe(
+              Effect.catchTags({ ProjectionStoreThreadNotFoundError: () => Effect.succeed(null) }),
+              mapDispatchError(command),
+            )
+        : null;
+    if (coordinator === null || coordinator.thread.deletedAt !== null) {
+      return yield* new OrchestratorCoordinatorChangedError({
+        commandId: command.commandId,
+        threadId: command.parentThreadId,
+      });
+    }
+    const owner = serverStartedWorkerOwner(coordinator.runs);
     if (owner === null) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
-        cause: `Thread ${command.parentThreadId} is not a coordinator that has run.`,
+        cause: `Thread ${command.parentThreadId} has not run.`,
       });
     }
     return { parentRunId: owner.run.id, parentNodeId: owner.rootNodeId };
-  });
-
-  /**
-   * Stop disposed the results owed at the time; work started after it is owed a wake again.
-   * So is a worker the server starts after its coordinator was archived and unarchived.
-   * Re-reads the owner so a terminal update since `owner` was read is kept.
-   */
-  const reopenStoppedCohort = Effect.fnUntraced(function* (
-    command: Extract<
-      OrchestrationV2Command,
-      { readonly type: "message.dispatch" | "delegated_task.request" }
-    >,
-    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
-    owner: OrchestrationV2Run,
-    now: DateTime.Utc,
-  ) {
-    const isClosed = (run: OrchestrationV2Run | undefined) =>
-      run?.delegatedCompletion?.disposition === "stopped" ||
-      (command.type === "delegated_task.request" &&
-        run?.delegatedCompletion?.disposition === "disposed");
-    const currentOwner = isClosed(owner)
-      ? (yield* projectionStore
-          .getThreadRecords(owner.threadId, ["runs"], { runIds: [owner.id] })
-          .pipe(mapDispatchError(command))).runs[0]
-      : undefined;
-    if (currentOwner?.delegatedCompletion === undefined || !isClosed(currentOwner)) return;
-    yield* emit(
-      events,
-      command,
-    )({
-      type: "run.updated",
-      threadId: owner.threadId,
-      runId: currentOwner.id,
-      ...(owner.rootNodeId === null ? {} : { nodeId: owner.rootNodeId }),
-      providerInstanceId: currentOwner.providerInstanceId,
-      occurredAt: now,
-      payload: {
-        ...currentOwner,
-        delegatedCompletion: {
-          ...currentOwner.delegatedCompletion,
-          disposition: "open",
-          reopenedAfterStop: true,
-        },
-      },
-    });
   });
 
   const dispatchDelegatedTaskRequest = Effect.fn("orchestrationV2.dispatch.delegatedTaskRequest")(
@@ -12182,9 +12160,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       };
       const emitEvent = emit(events, command);
 
-      if (startedByServer !== undefined) {
-        yield* reopenStoppedCohort(command, events, parentRun, now);
-      }
       yield* emitEvent({
         type: "thread.created",
         threadId: childThreadId,
@@ -12342,7 +12317,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : (yield* projectionStore.getRun(command.threadId, answeredRunId))?.delegatedTaskId;
     const parent = yield* projectionStore
       .getThreadRecords(parentThreadId, ["runs", "subagents"], {
-        ...FOLLOW_UP_OWNER_RUNS,
+        // Every run followUpOwnerRun can pick, so a long parent's history stays unread.
+        runStatuses: ["preparing", "starting", "running", "waiting"],
+        includeLatestExecutedRun: true,
         subagentIds: [
           ...(child.forkedFrom?.type === "node" ? [child.forkedFrom.nodeId] : []),
           ...(answeredTaskId === undefined ? [] : [answeredTaskId]),
@@ -12481,7 +12458,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       result: null,
     };
     const emitEvent = emit(events, command);
-    yield* reopenStoppedCohort(command, events, owner, now);
+    // Stop disposed the results owed at the time; a follow-up started after it is owed a wake again.
+    // Re-read the owner so a terminal update since `parent` was read is kept.
+    const currentOwner =
+      owner.delegatedCompletion?.disposition === "stopped"
+        ? (yield* projectionStore
+            .getThreadRecords(parentThreadId, ["runs"], { runIds: [owner.id] })
+            .pipe(mapDispatchError(command))).runs[0]
+        : undefined;
+    if (currentOwner?.delegatedCompletion?.disposition === "stopped") {
+      yield* emitEvent({
+        type: "run.updated",
+        threadId: parentThreadId,
+        runId: currentOwner.id,
+        nodeId: owner.rootNodeId,
+        providerInstanceId: currentOwner.providerInstanceId,
+        occurredAt: now,
+        payload: {
+          ...currentOwner,
+          delegatedCompletion: {
+            ...currentOwner.delegatedCompletion,
+            disposition: "open",
+            reopenedAfterStop: true,
+          },
+        },
+      });
+    }
     yield* emitEvent({
       type: "run.updated",
       threadId: child.id,
@@ -15794,6 +15796,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  /** Reads past this command's own events, because an interrupt disposes in the same commit. */
+  const stopCoversTask = Effect.fnUntraced(function* (
+    command: OrchestrationV2ServerCommand & { readonly threadId: ThreadId },
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    taskId: NodeId,
+  ) {
+    const pending = (yield* Ref.get(events))
+      .flatMap((event) => (event.type === "subagent.updated" ? [event.payload] : []))
+      .findLast((task) => task.id === taskId);
+    const task =
+      pending ??
+      (yield* loadProjectionForCommand(command, ["subagents"], { subagentIds: [taskId] }))
+        .subagents[0];
+    return task?.completionDelivery?.state === "disposed";
+  });
+
   const settleBackgroundWork = Effect.fn("Orchestrator.settleBackgroundWork")(function* (input: {
     readonly command: Extract<
       OrchestrationV2ServerCommand,
@@ -15855,6 +15873,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     })) {
       const itemRunOrdinal = item.runId === null ? undefined : runOrdinals.get(item.runId);
       if (itemRunOrdinal !== undefined && itemRunOrdinal > input.throughRunOrdinal) continue;
+      if (
+        item.type === "subagent" &&
+        isServerStartedTask(item.subagentId) &&
+        !(yield* stopCoversTask(input.command, input.events, item.subagentId))
+      )
+        continue;
       const providerThreadId = item.providerThreadId ?? null;
       if (providerThreadId !== null && providerThreadId !== input.stoppedProviderThreadId) {
         const providerThread = input.projection.providerThreads.find(
@@ -18137,7 +18161,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       input.parentRun === undefined ||
       input.parentProjection.thread.archivedAt !== null ||
       input.parentProjection.thread.deletedAt !== null ||
-      (cohort !== undefined && cohort.disposition !== "open")
+      (cohort !== undefined && cohort.disposition !== "open" && !isServerStartedTask(input.task.id))
     ) {
       return {
         task: {
@@ -18263,7 +18287,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
     const nextCohort = {
       ...cohort,
-      disposition: "open" as const,
+      disposition: cohort?.disposition ?? ("open" as const),
       nextGeneration: generation + 1,
       delivery: {
         generation,
@@ -18913,7 +18937,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         .map((task) => task.id);
       const canReserveFollowUp =
         cohort.delivery == null &&
-        cohort.disposition === "open" &&
         projection.thread.archivedAt === null &&
         projection.thread.deletedAt === null &&
         pendingTaskIds.length > 0;
@@ -19038,7 +19061,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     const retryPlan =
       (deliveryRun.status === "failed" || deliveryRun.status === "interrupted") &&
-      cohort.disposition === "open" &&
       projection.thread.archivedAt === null &&
       projection.thread.deletedAt === null &&
       !(yield* projectionStore.hasRunInterruptRequest(threadId, runId))
@@ -19124,10 +19146,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
         const parentRun = projection.runs.find((run) => run.id === parentRunId);
         const cohort = parentRun?.delegatedCompletion;
-        if (parentRun === undefined || cohort === undefined || cohort.disposition !== "open") {
-          continue;
-        }
-        const ofParent = unread.filter(({ ownership }) => ownership.parentRunId === parentRunId);
+        if (parentRun === undefined || cohort === undefined) continue;
+        const isOpen = cohort.disposition === "open";
+        const ofParent = unread.filter(
+          ({ ownership }) =>
+            ownership.parentRunId === parentRunId &&
+            (isOpen || ownership.taskIds.some(isServerStartedTask)),
+        );
         // An unaccepted wake is still the cohort's delivery and is offered again as it is.
         if (ofParent.some(({ message }) => cohort.delivery?.messageId === message.id)) {
           yield* offerDelegatedCompletionDelivery(threadId, parentRunId);
@@ -19144,6 +19169,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 task.origin === "app_owned" &&
                 task.runId === parentRun.id &&
                 taskIds.has(task.id) &&
+                (isOpen || isServerStartedTask(task.id)) &&
                 task.completionDelivery?.state === "delivered",
             )
             .map((task) => [task.id, { state: "pending" as const, observedByRunId: null }]),
@@ -19399,34 +19425,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           if (latestRootProviderFailure(latest, turnItems)?.class === "usage_limit") {
             // Arming and settlement share this lock, including commits at the snapshot's timestamp.
             const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
-            const now = yield* DateTime.now;
-            const recoveries = yield* projectionStore
-              .getLimitRecoveryCandidates({
-                threadId: thread.id,
-                now,
-                autoResume: settings.autoResumeLimitedThreads,
-                snooze: settings.snoozeLimitedThreads,
-                includePendingResumes: true,
-              })
-              .pipe(mapDispatchError(command));
-            const recovery = recoveries[0];
-            const arm =
-              recovery &&
-              limitRecoveryCommand(
-                recovery,
-                settings.autoResumeLimitedThreads,
-                DateTime.toEpochMillis(now),
-                settings.snoozeLimitedThreads,
-              );
-            const armed =
-              recovery?.limitRecovery?.autoResume &&
-              recovery.limitRecovery.runId === recovery.latestRunId &&
-              recovery.limitRecovery.resetAt === recovery.usageLimitResetAt;
             if (
-              armed ||
-              (arm?.type === "thread.metadata.update" &&
-                arm.limitRecovery?.autoResume &&
-                !(yield* stopReachedRun(command, thread.id, arm.limitRecovery.runId)))
+              yield* willResumeAfterLimit(projectionStore, thread.id, settings).pipe(
+                mapDispatchError(command),
+              )
             ) {
               return yield* new OrchestratorDispatchError({
                 commandId: command.commandId,
@@ -20517,9 +20519,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
       if (
         deliveries.runs.some(
-          ({ delegatedCompletion }) =>
-            delegatedCompletion?.disposition === "open" &&
-            (delegatedCompletion.delivery?.taskIds.length ?? 0) > 0,
+          ({ delegatedCompletion }) => (delegatedCompletion?.delivery?.taskIds.length ?? 0) > 0,
         )
       )
         return true;

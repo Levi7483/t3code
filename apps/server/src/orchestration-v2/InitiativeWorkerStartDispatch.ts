@@ -1,4 +1,4 @@
-import { CommandId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, type NodeId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2AppThread,
   OrchestrationV2Run,
@@ -28,12 +28,30 @@ const COMMAND_ID_PREFIX = "initiative-worker-start:";
 export const initiativeWorkerCommandId = (commandId: CommandId) =>
   CommandId.make(`${COMMAND_ID_PREFIX}${commandId}`);
 
-const THREAD_ID_PREFIX = derive.delegatedTaskThread({
-  commandId: CommandId.make(COMMAND_ID_PREFIX),
-});
+const ID_SOURCE = { commandId: CommandId.make(COMMAND_ID_PREFIX) };
+const THREAD_ID_PREFIX = derive.delegatedTaskThread(ID_SOURCE);
+const TASK_ID_PREFIX = derive.delegatedTaskNode(ID_SOURCE);
 
 /** Whether the server started this worker itself. Its ID is the only saved mark of that. */
 export const isServerStartedWorker = (threadId: ThreadId) => threadId.startsWith(THREAD_ID_PREFIX);
+
+/**
+ * Whether this is the task such a worker was started for, not a follow-up to it. A Stop, pause or
+ * archive that covers it disposes its delivery; the turn it hangs under, and that turn's cohort,
+ * may have been stopped before it existed and say nothing about it.
+ */
+export const isServerStartedTask = (taskId: NodeId) => taskId.startsWith(TASK_ID_PREFIX);
+
+/**
+ * A worker's base as saved: the commit it starts from and the ref that had it. This is Git's own
+ * `describe` format, so Git reads it as the commit, even once the ref has moved or is gone.
+ */
+export const pinnedBase = (refName: string, commitSha: string) => `${refName}-0-g${commitSha}`;
+
+export const parsePinnedBase = (baseRef: string) => {
+  const [, refName, commitSha] = /^(refs\/.+)-0-g([0-9a-f]{40}|[0-9a-f]{64})$/.exec(baseRef) ?? [];
+  return refName === undefined || commitSha === undefined ? null : { refName, commitSha };
+};
 
 /** The coordinator's turn that a worker started by the server belongs to, or null if none ran. */
 export const serverStartedWorkerOwner = (runs: ReadonlyArray<OrchestrationV2Run>) => {

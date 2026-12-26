@@ -2,6 +2,7 @@ import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { InitiativeBlockingWorker } from "@t3tools/contracts/initiative";
 import {
   isOrchestrationV2WorkActive,
+  type OrchestrationV2Run,
   type OrchestrationV2Subagent,
 } from "@t3tools/contracts/orchestrationV2";
 import {
@@ -9,9 +10,12 @@ import {
   backgroundWorkNeedsUserAction,
   isPullRequestWatchTask,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
 import type { ProjectionStoreV2Shape } from "./ProjectionStore.ts";
+import { willResumeAfterLimit } from "./usageLimitRecovery.ts";
 
 export const hasRunningDelegatedTasks = (subagents: ReadonlyArray<OrchestrationV2Subagent>) =>
   subagents.some(
@@ -66,12 +70,12 @@ const readOwnWork = Effect.fnUntraced(function* (
     title: shell.title,
     active: inTurn || backgroundWorkHoldsCompletion(backgroundTasks),
     hasHeldMessage: runs.some(isHeld),
+    heldMessageIds: new Set(runs.filter(isHeld).map((run) => run.userMessageId)),
     inTurn,
     runIds: new Set(runs.map((run) => run.id)),
     backgroundTasks,
     archived: shell.archivedAt !== null,
     hasOpenRequest: shell.pendingRuntimeRequest !== null,
-    resumesByItself: shell.limitRecovery?.autoResume === true,
   };
 });
 
@@ -165,6 +169,58 @@ const isBlockedByRequest = Effect.fnUntraced(function* (
   );
 });
 
+interface OccupiedWorkerReads {
+  readonly projections: ProjectionStoreV2Shape;
+  readonly restartContinuationPending: (run: OrchestrationV2Run) => Effect.Effect<boolean>;
+  readonly limitSettings: Parameters<typeof willResumeAfterLimit>[2];
+}
+
+type OwnWork = NonNullable<Effect.Success<ReturnType<typeof readOwnWork>>>;
+
+/** Whether a worker with no turn of its own gets one without the user. */
+const willGoOn = Effect.fnUntraced(function* (
+  { projections, restartContinuationPending, limitSettings }: OccupiedWorkerReads,
+  threadId: ThreadId,
+  work: OwnWork,
+  isStuck: (helperId: ThreadId) => boolean,
+) {
+  // Stop's own read, which keeps the older runs that still owe a wake or a continuation.
+  const { runs, subagents } = yield* projections.getThreadRecords(threadId, ["runs", "subagents"], {
+    stopRunIds: [],
+    omitSettledSubagents: true,
+  });
+  // Also when the helper the wake tells of is gone, but not when the wake itself is held.
+  const isWoken = runs.some((run) => {
+    const delivery = run.delegatedCompletion?.delivery;
+    return (
+      run.status !== "rolled_back" &&
+      delivery != null &&
+      !work.heldMessageIds.has(delivery.messageId)
+    );
+  });
+  if (isWoken) return true;
+  const tasks = work.backgroundTasks.filter((pending) => {
+    if (pending.needsUserAction === true) return false;
+    const task = subagents.find(
+      (candidate) => candidate.id === pending.taskId && candidate.origin === "app_owned",
+    );
+    // A finished helper's result is on its way only as the delivery above. One that waits for the
+    // user, or is gone, can leave its task open with nothing working.
+    return (
+      task === undefined ||
+      (isOrchestrationV2WorkActive(task.status) &&
+        !(task.childThreadId !== null && isStuck(task.childThreadId)))
+    );
+  });
+  if (backgroundWorkHoldsCompletion(tasks)) return true;
+  const ended = runs.filter((run) => !work.runIds.has(run.id));
+  if (Option.isSome(yield* Effect.findFirst(ended, restartContinuationPending))) return true;
+  return (
+    latestExecutedRun(runs)?.status === "failed" &&
+    (yield* willResumeAfterLimit(projections, threadId, limitSettings))
+  );
+});
+
 interface WorkerState {
   /** Something works in the thread or in a helper below it. */
   readonly busy: boolean;
@@ -174,20 +230,21 @@ interface WorkerState {
 }
 
 /**
- * The direct workers that take a slot, however they were started. A question that a worker
- * can't go on without frees its slot even while its helpers run, so it doesn't stop everything else.
+ * The direct workers in which something goes on without the user. A question that a worker can't
+ * go on without frees its slot even while its helpers run, so it doesn't stop everything else.
  */
 export const countOccupiedWorkers = Effect.fn("DelegatedWork.countOccupiedWorkers")(function* (
-  projections: DelegatedWorkReads,
+  reads: OccupiedWorkerReads,
   threadId: ThreadId,
 ) {
+  const { projections } = reads;
   const visited = new Set([threadId]);
   const gone = new Set<ThreadId>();
   const readWorkers = Effect.fnUntraced(function* (
     parentId: ThreadId,
   ): Effect.fn.Return<
     ReadonlyMap<ThreadId, WorkerState>,
-    Effect.Error<ReturnType<typeof readOwnWork>>
+    Effect.Error<ReturnType<typeof willGoOn>>
   > {
     const states = new Map<ThreadId, WorkerState>();
     const childIds = yield* projections.listAppOwnedChildThreadIds(parentId);
@@ -204,24 +261,24 @@ export const countOccupiedWorkers = Effect.fn("DelegatedWork.countOccupiedWorker
       const blocked =
         work.hasOpenRequest && (yield* isBlockedByRequest(projections, childId, work.runIds));
       const helpers = yield* readWorkers(childId);
-      // A task for a helper that waits for the user, or is gone, can be open with nothing working.
-      const tasks = work.backgroundTasks.filter(
-        (task) =>
-          task.needsUserAction !== true &&
-          (task.kind !== "subagent" ||
-            task.childThreadId === undefined ||
-            !(gone.has(task.childThreadId) || helpers.get(task.childThreadId)?.stalled === true)),
-      );
       const helping = [...helpers.values()];
       const busy =
         helping.some((helper) => helper.busy) ||
-        (!blocked && (work.inTurn || work.resumesByItself || backgroundWorkHoldsCompletion(tasks)));
+        (!blocked &&
+          (work.inTurn ||
+            (yield* willGoOn(
+              reads,
+              childId,
+              work,
+              (helperId) => gone.has(helperId) || helpers.get(helperId)?.stalled === true,
+            ))));
       states.set(childId, {
         busy,
         blocked,
         stalled:
           !busy &&
           (work.hasOpenRequest ||
+            work.hasHeldMessage ||
             backgroundWorkNeedsUserAction(work.backgroundTasks) ||
             helping.some((helper) => helper.stalled)),
       });
