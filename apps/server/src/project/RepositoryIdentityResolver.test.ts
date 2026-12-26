@@ -254,10 +254,24 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
           run: (input) =>
             Effect.suspend(() => {
               runs.push(input.args);
-              return runner.run({
-                ...input,
-                env: { ...input.env, GIT_CONFIG_GLOBAL: globalConfig, GIT_CONFIG_NOSYSTEM: "1" },
-              });
+              // Older Git cannot name config files via git var. Supply the known fixture paths
+              // there so this exercises the stamped cache on every Git version.
+              return runner
+                .run({
+                  ...input,
+                  env: { ...input.env, GIT_CONFIG_GLOBAL: globalConfig, GIT_CONFIG_NOSYSTEM: "1" },
+                })
+                .pipe(
+                  Effect.map((result) => {
+                    if (input.args[0] !== "var" || result.code !== 129) return result;
+                    const global = input.args[1] === "GIT_CONFIG_GLOBAL";
+                    return {
+                      ...result,
+                      code: ChildProcessSpawner.ExitCode(global ? 0 : 1),
+                      stdout: global ? globalConfig : "",
+                    };
+                  }),
+                );
             }),
         }),
       );

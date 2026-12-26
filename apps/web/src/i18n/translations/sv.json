@@ -6357,6 +6357,7 @@
   "79dec753c3eed43a": "Ange ett namn på initiativet.",
   "6fe32c3cd7577d17": "Konfigurera Claude eller Codex i den här miljön först.",
   "020be73033e872c8": "Vad ska vara uppnått när det här är klart?",
+  "ceed1526daa7b185": ["Det här initiativet kan redan finnas i ", ["projectTitle"], " i en annan miljö. Om du vill öppna det väljer du det projektet igen och sedan Skapa initiativ. Om du skapar det här kan du få båda."],
   "9a71de5d8c6416d7": "Nytt initiativ",
   "1cba65542b2c6213": "Därefter öppnas koordinatorchatten. Den startar när du skickar det första meddelandet och lämnar över arbetet till andra trådar.",
   "1a07170cf3d17cbd": "Lägg till ett projekt först. Ett initiativ hör till ett projekt.",
