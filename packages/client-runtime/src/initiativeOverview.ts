@@ -78,10 +78,6 @@ export type ReadBranchPullRequestState = (
 
 const UNKNOWN_STATE: ReadBranchPullRequestState = () => null;
 
-/** The thread as its last turn left it: a message removed after a failure does not settle it. */
-const withLastTurnFailure = (shell: OrchestrationV2ThreadShell): OrchestrationV2ThreadShell =>
-  shell.status === "cancelled" && shell.lastTurnFailed ? { ...shell, status: "failed" } : shell;
-
 /** The one group a worker is in: the first that fits, in the order checked here. */
 export function initiativeWorkerPlacement(
   shell: OrchestrationV2ThreadShell,
@@ -94,7 +90,7 @@ export function initiativeWorkerPlacement(
 } {
   const thread = presentThreadShell(
     ANY_ENVIRONMENT,
-    withLastTurnFailure(shell),
+    shell.lastTurnFailed ? { ...shell, status: "failed" } : shell,
     pendingSubagentRequest,
   );
   switch (resolveThreadListStatus(thread)) {

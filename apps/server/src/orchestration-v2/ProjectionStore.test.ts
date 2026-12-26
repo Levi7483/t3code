@@ -8686,13 +8686,14 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     }),
   );
 
-  it.effect("says when a message removed before it started follows a failed turn", () =>
+  it.effect("says when a failed turn is behind a removed message or a compaction", () =>
     Effect.gen(function* () {
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
       const now = yield* DateTime.now;
       const after = (minutes: number) => DateTime.add(now, { minutes });
       const threadId = ThreadId.make("thread:last-turn-failed");
       const compactId = MessageId.make("message:last-turn-failed:compact");
+      const compactRunId = RunId.make("run:last-turn-failed:2");
       const runOf = (
         ordinal: number,
         status: OrchestrationV2Run["status"],
@@ -8720,27 +8721,47 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             createdBy: "user",
             creationSource: "web",
             idleCompaction: "onReturn",
-            runId: RunId.make("run:last-turn-failed:2"),
+            runId: compactRunId,
             role: "user",
             text: "/compact",
           }),
         ),
       );
-      const removed = runOf(3, "cancelled", { startedAt: null });
-      const steps: ReadonlyArray<[OrchestrationV2Run, OrchestrationV2Run["status"], true?]> = [
-        [runOf(1, "failed"), "failed"],
-        [removed, "cancelled", true],
-        [runOf(2, "completed", { userMessageId: compactId }), "cancelled", true],
-        [runOf(4, "queued", { startedAt: null, completedAt: null }), "queued"],
-        [runOf(4, "cancelled", { startedAt: null }), "cancelled", true],
-        [runOf(4, "completed"), "completed"],
-        [runOf(5, "cancelled", { startedAt: null }), "cancelled"],
-        [runOf(4, "rolled_back"), "cancelled"],
+      let count = 0;
+      const ran = (run: OrchestrationV2Run) =>
+        runEvent(`event:last-turn-failed:${++count}`, "run.updated", run);
+      const removed = (ordinal: number) => ran(runOf(ordinal, "cancelled", { startedAt: null }));
+      const compactingFailed = turnItemUpdatedEvent(
+        "event:last-turn-failed:compacting-failed",
+        makeTurnItem(threadId, TurnItemId.make("item:last-turn-failed"), now, {
+          type: "compaction",
+          status: "failed",
+          runId: compactRunId,
+          driver,
+        }),
+        now,
+      );
+      const steps: ReadonlyArray<
+        [OrchestrationV2DomainEvent, OrchestrationV2Run["status"], true?]
+      > = [
+        [ran(runOf(1, "failed")), "failed"],
+        [removed(3), "cancelled", true],
+        [ran(runOf(2, "completed", { userMessageId: compactId })), "cancelled", true],
+        // Claude can report that compacting failed and still complete the turn.
+        [compactingFailed, "cancelled", true],
+        [
+          ran(runOf(3, "queued", { startedAt: null, completedAt: null, queueHeld: true })),
+          "completed",
+          true,
+        ],
+        [ran(runOf(3, "queued", { startedAt: null, completedAt: null })), "queued"],
+        [removed(3), "cancelled", true],
+        [ran(runOf(4, "completed")), "completed"],
+        [removed(5), "cancelled"],
+        [ran(runOf(4, "rolled_back")), "cancelled"],
       ];
-      for (const [index, [run, status, lastTurnFailed]] of steps.entries()) {
-        yield* projectionStore.apply(
-          runEvent(`event:last-turn-failed:${index}`, "run.updated", run),
-        );
+      for (const [index, [event, status, lastTurnFailed]] of steps.entries()) {
+        yield* projectionStore.apply(event);
         const memory = yield* projectionStore.getThreadProjection(threadId);
         for (const shell of [
           (yield* projectionStore.getShellSnapshot()).threads.find((row) => row.id === threadId)!,

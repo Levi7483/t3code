@@ -97,11 +97,6 @@ describe("initiativeWorkerPlacement", () => {
       { group: "waiting", reason: "failed" },
     ],
     [
-      "a message sent after such a failure",
-      { status: "queued", lastTurnFailed: true, pullRequests: [pullRequest(12, "open")] },
-      { group: "working", reason: null },
-    ],
-    [
       "a usage limit",
       { status: "failed", lastErrorClass: "usage_limit" },
       { group: "waiting", reason: "limited" },

@@ -2837,8 +2837,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   handoffBlocked: Schema.optional(Schema.Literal(true)),
   status: OrchestrationV2ShellThreadStatus,
   /**
-   * Set only when `status` is a cancelled run's and the last turn before it failed: a message
-   * removed after a failure becomes the latest run. Absent from older servers.
+   * Set when `status` hides that the last turn failed, because the latest run is a message removed
+   * before it started or T3 Code's own compaction. Absent from older servers.
    */
   lastTurnFailed: Schema.optional(Schema.Literal(true)),
   lastError: Schema.optional(Schema.NullOr(Schema.String)),

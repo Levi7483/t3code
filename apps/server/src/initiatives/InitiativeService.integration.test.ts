@@ -537,6 +537,22 @@ const useServer = Effect.fn("useServer")(function* (turns: ReadonlyArray<Started
     const { runs } = yield* orchestrator.getThreadProjection(threadId);
     return runs.findLast((run) => run.status === "queued")!.id;
   });
+  /** T3 Code's own compaction before a message the user returns with. */
+  const compact = Effect.fn("compact")(function* (threadId: ThreadId) {
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make(`compact:${threadId}`),
+      threadId,
+      messageId: MessageId.make(`compact:${threadId}`),
+      text: "/compact",
+      idleCompaction: "onReturn",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    return yield* turnOf(threadId, 2);
+  });
   let stops = 0;
   /** Stops the thread itself, whether or not anything is running in it. */
   const stop = (threadId: ThreadId) =>
@@ -710,6 +726,7 @@ const useServer = Effect.fn("useServer")(function* (turns: ReadonlyArray<Started
     send,
     queue,
     queueAndCancel,
+    compact,
     stop,
     requestWorker,
     runningIn,
@@ -2094,20 +2111,7 @@ it.effect("a stop around T3 Code's own compaction is about the turn before it", 
           yield* left(started);
           yield* t3.finish(started);
           yield* t3.effects.drain();
-          yield* t3.orchestrator.dispatch({
-            type: "message.dispatch",
-            commandId: CommandId.make(`compact:${threadId}`),
-            threadId,
-            messageId: MessageId.make(`compact:${threadId}`),
-            text: "/compact",
-            idleCompaction: "onReturn",
-            attachments: [],
-            dispatchMode: { type: "start_immediately" },
-            createdBy: "user",
-            creationSource: "web",
-          });
-          yield* t3.effects.drain();
-          const compacting = yield* t3.turnOf(threadId, 2);
+          const compacting = yield* t3.compact(threadId);
           return { ...started, compacting };
         });
         const delegate = (started: StartedTurn) => t3.delegate(started, "Cover DST");
@@ -2141,6 +2145,49 @@ it.effect("a stop around T3 Code's own compaction is about the turn before it", 
         yield* t3.effects.drain();
         expect(yield* seen).toEqual(cutShort);
       }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("a compaction cut by a restart leaves a finished worker finished", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall({ settings: { continueThreadsAfterServerUpdate: true } });
+      const { id, threadId } = yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        const tasks = yield* InitiativeTaskService.InitiativeTaskService;
+        yield* t3.addProject(install.checkout);
+        const { id } = yield* t3.create("Todo cleanup");
+        yield* t3.send(id, "Go");
+        const coordinator = yield* t3.turnOf(id, 1);
+        const worker = yield* t3.delegate(coordinator, "Fix time zones");
+        const { threadId } = worker.turn;
+        yield* tasks.create({
+          initiativeId: id,
+          id: InitiativeTaskId.make("time-zones"),
+          title: "Fix time zones",
+          worker: threadId,
+        });
+        yield* t3.finish(worker);
+        yield* t3.finish(coordinator);
+        yield* t3.effects.drain();
+        yield* t3.compact(threadId);
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        yield* recovery.prepareForShutdown;
+        return { id, threadId };
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        const tasks = yield* InitiativeTaskService.InitiativeTaskService;
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        yield* TestClock.adjust("1 second");
+        yield* recovery.recover;
+        const { runs } = yield* t3.orchestrator.getThreadProjection(threadId);
+        expect(yield* t3.orchestrator.restartContinuationPending(runs[1]!)).toBe(true);
+        yield* t3.stop(threadId);
+        expect((yield* tasks.list(id)).tasks[0]?.worker?.unfinished).toBe(false);
+      }).pipe(Effect.provide(install.server({ restarted: false, stalled: true })));
     }),
   ),
 );

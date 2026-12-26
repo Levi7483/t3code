@@ -671,7 +671,8 @@ const useHistory = Effect.gen(function* () {
 
 it.effect("a worker is unfinished when the last turn that really ran was cut short", () =>
   Effect.gen(function* () {
-    const { createInitiative, createThread, addRun, stop, compactMessage } = yield* useHistory;
+    const { createInitiative, createThread, addRun, stop, compactMessage, saveItem, itemOf } =
+      yield* useHistory;
     const cleanup = yield* createInitiative("cleanup");
     type History = (
       worker: ThreadId,
@@ -791,6 +792,21 @@ it.effect("a worker is unfinished when the last turn that really ran was cut sho
         "both ended at once, the one sent last was interrupted",
         true,
         (worker) => [addRun(worker, 1, "completed", 5), addRun(worker, 2, "interrupted", 5)],
+      ],
+      [
+        "interrupted, then T3 Code failed to compact",
+        true,
+        (worker) => [
+          addRun(worker, 1, "interrupted"),
+          compactMessage(worker, 2, "T3 Code"),
+          addRun(worker, 2, "completed"),
+          saveItem({
+            ...itemOf(worker, 2, "compaction"),
+            type: "compaction",
+            status: "failed",
+            driver: null,
+          }),
+        ],
       ],
       ...(
         [

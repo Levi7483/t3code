@@ -60,6 +60,7 @@ import {
   sameThreadGroup,
   ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES,
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+  idleCompactionOf,
   isCompactionCommandMessage,
   isDeliveredProviderTurn,
   isDelegatedAppThread,
@@ -16121,10 +16122,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             hasActiveRun: false,
             activeProviderThreadId: work.thread.activeProviderThreadId,
           });
+    const { messages } = yield* loadProjectionForCommand(command, ["messages"], {
+      messageIds: [run.userMessageId],
+    });
+    // A restart continues no compaction, though it leaves a continuation for one to be skipped.
+    const compacting = messages.some((message) => idleCompactionOf(message) !== undefined);
     const waiting =
       backgroundWorkHoldsCompletion(pendingWork) ||
       (yield* awaitsRestartContinuation(turn).pipe(mapDispatchError(command))) ||
-      (yield* awaitsRestartContinuation(run).pipe(mapDispatchError(command))) ||
+      (!compacting && (yield* awaitsRestartContinuation(run).pipe(mapDispatchError(command)))) ||
       (yield* awaitsRecoveredQuestion(run.threadId, run).pipe(mapDispatchError(command)));
     return { runId: turn.id, ended: waiting ? ("waiting" as const) : ("leftover" as const) };
   });
