@@ -906,7 +906,7 @@ const useServer = Effect.fn("useServer")(function* (turns: ReadonlyArray<Started
         payload.result === answer &&
         payload.completionDelivery !== undefined,
     );
-  /** The coordinator has heard the worker's result, which is saved after the turn that told it. */
+  /** T3 Code has recorded that the parent got the result, which it does after the turn that told it. */
   const resultDelivered = (workerThreadId: ThreadId) =>
     recorded(
       ({ type, payload }) =>
