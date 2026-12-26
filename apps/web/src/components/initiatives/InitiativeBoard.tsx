@@ -173,7 +173,9 @@ export function InitiativeBoard({
     return stage === "todo" || stage === "queued";
   });
   const { columns, canceled, unknown, checking } = initiativeBoard(ordered, { held, approving });
-  const changing = [...changes.changing, ...approving, ...plan.pending];
+  const withdrawn = plan.withdrawn.filter((id) => byId.get(id)?.task.plan?.queued === true);
+  const unlisted = [...changes.changing, ...approving, ...withdrawn];
+  const changing = [...unlisted, ...plan.pending];
   const boardColumns = initiativeBoardColumns(hasPlan);
 
   const summary = useBoardSummary(threadRef, ordered, { canChange });
@@ -538,7 +540,7 @@ export function InitiativeBoard({
           tasks={tasks}
           row={tasks.open?.kind === "task" ? byId.get(tasks.open.id) : undefined}
           canChange={canChange}
-          changing={[...changes.changing, ...approving]}
+          changing={unlisted}
           layoutAbove={aboveTask}
           onDecide={decide}
         />

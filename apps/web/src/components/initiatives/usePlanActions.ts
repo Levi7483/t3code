@@ -45,6 +45,8 @@ export interface PlanApprovable {
 interface PlanState {
   /** The tasks whose approval, withdrawal or return is not in yet. */
   readonly pending: ReadonlyArray<InitiativeTaskId>;
+  /** Which read of the list was on screen when the server took a task out of the queue. */
+  readonly withdrawn: ReadonlyMap<InitiativeTaskId, number | undefined>;
   /** Why a task that still waits for approval was refused last. */
   readonly refused: ReadonlyMap<InitiativeTaskId, string>;
   /** Null while nothing is being chosen to send back. */
@@ -56,6 +58,7 @@ interface PlanState {
 
 const NOTHING_ASKED: PlanState = {
   pending: [],
+  withdrawn: new Map(),
   refused: new Map(),
   form: null,
   savingLimit: null,
@@ -173,9 +176,10 @@ async function saveLimit(
 export function usePlanActions(threadRef: ScopedThreadRef) {
   const { environmentId, threadId: initiativeId } = threadRef;
   const key = threadKey(threadRef);
-  const { pending, refused, form } = usePlanStates(
+  const { pending, withdrawn, refused, form } = usePlanStates(
     ({ byThread }) => byThread[key] ?? NOTHING_ASKED,
   );
+  const read = useAtomValue(initiativeTaskReadAtom(key));
   const unsaved = useUnsavedTasks(threadRef);
   const options = { reportFailure: false };
   const approveTasks = useAtomCommand(serverEnvironment.approveInitiativePlan, options);
@@ -198,6 +202,8 @@ export function usePlanActions(threadRef: ScopedThreadRef) {
 
   return {
     pending,
+    /** The withdrawn tasks that the list on screen can still show in the queue. */
+    withdrawn: [...withdrawn].flatMap(([id, seen]) => (seen === read ? [id] : [])),
     refused,
     form,
     /** `shown` is for a place that also shows the description: the version all of it belongs to. */
@@ -254,9 +260,16 @@ export function usePlanActions(threadRef: ScopedThreadRef) {
     },
     withdraw: async (id: InitiativeTaskId) => {
       if (planState(key).pending.includes(id)) return;
-      await decide(key, initiativeId, "withdraw", [id], () =>
-        withdrawTask({ environmentId, input: { initiativeId, id } }),
-      );
+      await decide(key, initiativeId, "withdraw", [id], async () => {
+        const result = await withdrawTask({ environmentId, input: { initiativeId, id } });
+        if (result._tag !== "Failure") {
+          const seen = appAtomRegistry.get(initiativeTaskReadAtom(key));
+          setPlanState(key, { withdrawn: new Map(planState(key).withdrawn).set(id, seen) });
+          // Ends a read that began before the reply, so the next list is the newer one.
+          appAtomRegistry.refresh(initiativeTaskQueryAtom(key));
+        }
+        return result;
+      });
     },
     sendBack: async (ids: ReadonlyArray<InitiativeTaskId>, text: string) => {
       const current = planState(key).form;

@@ -21,7 +21,7 @@ import {
   initiativeNeedsYouAtom,
 } from "~/state/initiativeBoard";
 import { useInitiative } from "~/state/initiatives";
-import { useInitiativePlanSupported } from "~/state/initiativeTasks";
+import { initiativeQueueAtom, useInitiativePlanSupported } from "~/state/initiativeTasks";
 import { environmentUnreachableAtom } from "~/state/presentation";
 import { type EnvironmentQueryView, useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
@@ -148,6 +148,10 @@ function LoadedInitiative({
   );
   const disconnected = useDisconnected(environmentId);
   const hasPlan = useInitiativePlanSupported(environmentId);
+  const showsWorkers = useAtomValue(
+    initiativeQueueAtom(threadKey(threadRef)),
+    (queue) => queue !== null,
+  );
   /** What a drag keeps where it was, here because the header counts without it too. */
   const [held, setHeld] = useState<HeldTasks>();
   const contentRef = useRef<HTMLDivElement>(null);
@@ -159,6 +163,7 @@ function LoadedInitiative({
   return (
     <BoardPageFrame
       name={initiative.name}
+      isCrowded={showsWorkers}
       actions={
         <>
           <NeedsYouButton threadRef={threadRef} held={held} onClick={tasks.showNeedsYou} />
@@ -173,8 +178,8 @@ function LoadedInitiative({
               variant="outline"
               onClick={() => openInitiativeChat(navigate, threadRef)}
             >
-              <MessageSquareIcon className="sm:hidden" />
-              <span className="max-sm:sr-only">
+              {showsWorkers ? <MessageSquareIcon className="sm:hidden" /> : null}
+              <span className={showsWorkers ? "max-sm:sr-only" : undefined}>
                 <T>Open chat</T>
               </span>
             </Button>
@@ -233,11 +238,14 @@ function NeedsYouButton({
 
 function BoardPageFrame({
   name,
+  isCrowded = false,
   actions,
   children,
 }: {
   /** The initiative's, null while there is none. */
   readonly name: string | null;
+  /** With so many actions that a narrow header has room for the initiative's name only. */
+  readonly isCrowded?: boolean;
   readonly actions?: ReactNode;
   readonly children: ReactNode;
 }) {
@@ -250,15 +258,14 @@ function BoardPageFrame({
       <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
         <WorkspacePageHeader electron={isElectron} className="border-b">
           <WorkspaceBreadcrumb ariaLabel={gt`Initiatives breadcrumb`} className="flex-1">
-            {/* A narrow header has room for one of them. */}
-            <WorkspaceBreadcrumbItem className={name === null ? "" : "max-sm:hidden"}>
+            <WorkspaceBreadcrumbItem className={isCrowded ? "max-sm:hidden" : ""}>
               <Link to="/initiatives" className="hover:text-foreground">
                 <T>Initiatives</T>
               </Link>
             </WorkspaceBreadcrumbItem>
             {name === null ? null : (
               <>
-                <WorkspaceBreadcrumbSeparator className="max-sm:hidden" />
+                <WorkspaceBreadcrumbSeparator className={isCrowded ? "max-sm:hidden" : ""} />
                 <WorkspaceBreadcrumbItem current>
                   <h1 className="truncate" dir={textDirection(name)}>
                     {name}

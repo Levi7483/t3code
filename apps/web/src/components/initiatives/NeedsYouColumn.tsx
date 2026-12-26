@@ -199,6 +199,7 @@ export function NeedsYouColumn({
           if (reason === "not-started") {
             if (row === null) return null;
             const { version, unsaved } = approvable(row.task);
+            const isChanging = changing.includes(row.task.id);
             return (
               <NotStartedCard
                 key={key}
@@ -206,9 +207,9 @@ export function NeedsYouColumn({
                 row={row}
                 workerName={workerName(row)}
                 canChange={canChange}
-                isChanging={changing.includes(row.task.id)}
+                isChanging={isChanging}
                 guarded={planClicks.moved}
-                fingerprint={version?.fingerprint ?? null}
+                fingerprint={isChanging ? null : (version?.fingerprint ?? null)}
                 unsaved={unsaved}
                 onOpen={onOpen}
                 onDecide={onDecide}
