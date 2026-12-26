@@ -55,7 +55,7 @@ const SSH_PROGRAM =
   /^(?:(?:\/usr\/bin\/|\/usr\/local\/bin\/|\/opt\/homebrew\/bin\/)?ssh|c:[\\/]windows[\\/]system32[\\/]openssh[\\/]ssh\.exe)$/i;
 /** Those that can't change where ssh goes. */
 const SSH_OPTIONS =
-  /^(?:[ \t]+(?:-[46qTvC]+|-i[ \t]+[\w.~/][\w.~/@%+=:,-]*|-o[ \t]+IdentitiesOnly=\w+))*[ \t]*$/;
+  /^(?:[ \t]+(?:-[46qTvC]+|-i[ \t]+(?:[\w.~/][\w.~/@%+=:,-]*|(["'])[\w.~/][\w.~/@%+=:, -]*\1)|-o[ \t]+IdentitiesOnly=\w+))*[ \t]*$/;
 const MAX_SSH_CHANGES = 5;
 const SETTINGS = "^(remote[.]origin[.].*|core[.]sshcommand)$";
 
