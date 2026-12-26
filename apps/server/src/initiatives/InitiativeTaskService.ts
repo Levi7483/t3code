@@ -56,6 +56,7 @@ import {
   shownFingerprint,
   type TaskFacts,
   taskOutcome,
+  type TaskPlanRow,
 } from "./taskPlans.ts";
 
 /** The events that can change what the list shows of a worker, or end the list. */
@@ -155,10 +156,11 @@ interface StoredPlan {
   readonly id: string;
   readonly waitsFor: string;
   readonly expectedFiles: string;
-  readonly modelSelection: string;
+  readonly modelSelection: string | null;
   readonly proposedAt: string | null;
   readonly approvedAt: string | null;
   readonly approvedFingerprint: string | null;
+  readonly decision: number;
   readonly sentBackAt: string | null;
   readonly sentBackNote: string | null;
   readonly startCommandId: string | null;
@@ -245,6 +247,24 @@ const issueAddress = ({ tracker, url }: InitiativeTaskIssue) => {
     : address;
 };
 
+const fingerprintOfTask = (
+  {
+    title,
+    description,
+    issue,
+  }: Pick<InitiativeTask, "title" | "issue"> & { readonly description: string },
+  row: Pick<TaskPlanRow, "waitsFor" | "decision"> | undefined,
+  modelSelection: ModelSelection,
+) =>
+  fingerprintOf({
+    title,
+    description,
+    issue: issue === null ? null : [issue.tracker, issue.key.toLowerCase(), issueAddress(issue)],
+    waitsFor: row?.waitsFor ?? [],
+    modelSelection,
+    decision: row?.decision ?? 0,
+  });
+
 export const isSameIssue = (left: InitiativeTaskIssue, right: InitiativeTaskIssue) =>
   left.tracker === right.tracker &&
   ((left.externalId !== undefined && left.externalId === right.externalId) ||
@@ -291,6 +311,17 @@ export const isLinearIssueOf = (sql: SqlClient.SqlClient) => sql`
     AND l.task_id = t.task_id AND l.presence <> 'unlinked'
 `;
 
+/**
+ * What else to set in `initiative_task_plans` when a proposal or an approval ends. The model of a
+ * task that was approved without a proposal is the coordinator's again.
+ */
+export const endDecision = (sql: SqlClient.SqlClient) => sql`
+  decision = decision + 1,
+  model_selection_json = CASE
+    WHEN proposed_at IS NOT NULL OR approved_at IS NULL THEN model_selection_json
+  END
+`;
+
 /** Its last turn was cut short, or it has not run one. */
 const isUnfinished = ({ lastTurnStatus, stopEnded }: LastTurn) => {
   switch (lastTurnStatus) {
@@ -322,11 +353,60 @@ const make = Effect.gen(function* () {
   const reading = <A, E>(read: Effect.Effect<A, E>) =>
     sql.withTransaction(read).pipe(NodeSqliteClient.readOnly, Effect.mapError(readFailed));
 
+  /** The approval reads `changed` from now on, also if the task becomes what it was. */
+  const voidApproval = Effect.fnUntraced(function* (initiativeId: string, id: string) {
+    yield* sql`
+      UPDATE initiative_task_plans
+      SET approved_fingerprint = NULL, decision = decision + 1,
+        updated_at = ${DateTime.formatIso(yield* DateTime.now)}
+      WHERE coordinator_thread_id = ${initiativeId} AND task_id = ${id}
+        AND approved_fingerprint IS NOT NULL
+    `;
+  });
+
+  /** Voids each approval whose task is no longer what was approved. */
+  const voidChanged = Effect.gen(function* () {
+    const approved = yield* sql<{
+      readonly initiativeId: string;
+      readonly id: string;
+      readonly title: string;
+      readonly description: string;
+      readonly issue: string | null;
+      readonly waitsFor: string;
+      readonly modelSelection: string | null;
+      readonly fingerprint: string;
+      readonly decision: number;
+    }>`
+      SELECT t.coordinator_thread_id AS "initiativeId", t.task_id AS "id", t.title, t.description,
+        t.issue_json AS "issue", p.waits_for_json AS "waitsFor",
+        p.model_selection_json AS "modelSelection", p.approved_fingerprint AS "fingerprint",
+        p.decision
+      FROM initiative_task_plans p
+      JOIN initiative_tasks t
+        ON t.coordinator_thread_id = p.coordinator_thread_id AND t.task_id = p.task_id
+      WHERE p.approved_fingerprint IS NOT NULL
+    `;
+    for (const row of approved) {
+      const current = yield* Effect.all({
+        issue: row.issue === null ? Effect.succeed(null) : decodeIssue(row.issue),
+        waitsFor: decodeWaitsFor(row.waitsFor),
+        modelSelection: decodeModelSelection(row.modelSelection),
+      }).pipe(
+        Effect.map(({ issue, waitsFor, modelSelection }) =>
+          fingerprintOfTask({ ...row, issue }, { ...row, waitsFor }, modelSelection),
+        ),
+        // What can't be read can't be what the user approved.
+        Effect.orElseSucceed(() => null),
+      );
+      if (current !== row.fingerprint) yield* voidApproval(row.initiativeId, row.id);
+    }
+  });
+
   // SQLite has one writer, so what the change checks cannot change before it is saved.
   const transact: InitiativeTaskService["Service"]["transact"] = (change) =>
     // Inside a larger transaction, the signal waits until that one is saved.
     sql
-      .withTransaction(change)
+      .withTransaction(Effect.tap(change, () => voidChanged))
       .pipe(Effect.tap(sql.afterCommit(notifyChanged)), Effect.uninterruptible);
 
   const changing = <A, E>(change: Effect.Effect<A, E>) =>
@@ -488,7 +568,7 @@ const make = Effect.gen(function* () {
     const stored = yield* sql<StoredPlan>`
       SELECT task_id AS "id", waits_for_json AS "waitsFor", expected_files_json AS "expectedFiles",
         model_selection_json AS "modelSelection", proposed_at AS "proposedAt",
-        approved_at AS "approvedAt", approved_fingerprint AS "approvedFingerprint",
+        approved_at AS "approvedAt", approved_fingerprint AS "approvedFingerprint", decision,
         sent_back_at AS "sentBackAt", sent_back_note AS "sentBackNote",
         start_command_id AS "startCommandId", problem, retry_at AS "retryAt"
       FROM initiative_task_plans
@@ -500,7 +580,10 @@ const make = Effect.gen(function* () {
         Effect.all({
           waitsFor: decodeWaitsFor(row.waitsFor),
           expectedFiles: decodeExpectedFiles(row.expectedFiles),
-          modelSelection: decodeModelSelection(row.modelSelection),
+          modelSelection:
+            row.modelSelection === null
+              ? Effect.succeed(null)
+              : decodeModelSelection(row.modelSelection),
         }).pipe(Effect.map((decoded) => [taskId, { ...row, ...decoded }] as const)),
       ),
     );
@@ -527,16 +610,7 @@ const make = Effect.gen(function* () {
         fingerprint:
           description === undefined
             ? null
-            : fingerprintOf({
-                title: task.title,
-                description,
-                issue:
-                  task.issue === null
-                    ? null
-                    : [task.issue.tracker, task.issue.key.toLowerCase(), issueAddress(task.issue)],
-                waitsFor: row?.waitsFor ?? [],
-                modelSelection,
-              }),
+            : fingerprintOfTask({ ...task, description }, row, modelSelection),
       };
     });
   });
@@ -814,9 +888,17 @@ const make = Effect.gen(function* () {
               problem: null,
               retry_at: null,
               updated_at: now,
-            })}
+            })}, ${endDecision(sql)}
             WHERE coordinator_thread_id = ${initiativeId} AND task_id = ${id}
           `;
+        }
+        // The fingerprint leaves out the permanent id, which a refresh may add.
+        if (
+          by === "agent" &&
+          values.issue_json !== undefined &&
+          values.issue_json !== (task.issue === null ? null : yield* encodeIssue(task.issue))
+        ) {
+          yield* voidApproval(initiativeId, id);
         }
         if (keepsApproval) {
           const [edited] = yield* readPlanned(initiativeId, initiative, id);

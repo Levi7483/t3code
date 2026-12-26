@@ -26,6 +26,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as SqlError from "effect/sql/SqlError";
 
 import { INITIATIVE_HALT_MESSAGES } from "./InitiativeStore.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
@@ -109,9 +110,14 @@ const make = Effect.gen(function* () {
 
   /** Runs `change` in one transaction, all or nothing, on an initiative that isn't archived. */
   const changing = <A, E>(initiativeId: ThreadId, message: string, change: Effect.Effect<A, E>) =>
-    tasks
-      .transact(Effect.andThen(requireOpen(initiativeId), change))
-      .pipe(Effect.mapError(failed(message)));
+    tasks.transact(Effect.andThen(requireOpen(initiativeId), change)).pipe(
+      // SQLite can end the whole transaction itself, as on a full disk. Undoing a part of it
+      // then fails too, which Effect reports as a defect.
+      Effect.catchDefect((defect) =>
+        SqlError.isSqlError(defect) ? Effect.fail(defect) : Effect.die(defect),
+      ),
+      Effect.mapError(failed(message)),
+    );
 
   const readPlanned = (initiativeId: ThreadId) =>
     Effect.map(
@@ -119,24 +125,46 @@ const make = Effect.gen(function* () {
       (list) => new Map(list.tasks.map((task) => [task.id, task as PlannedTask])),
     );
 
-  /** Saves a task's plan row, or adds one with the model the task has now. */
+  /** Saves a proposal or an approval, with the model the task has now unless `values` has one. */
   const savePlan = Effect.fnUntraced(function* (
     initiativeId: ThreadId,
     { id, plan }: PlannedTask,
     values: Record<string, string | null>,
   ) {
     const now = yield* nowIso;
+    const saved = {
+      model_selection_json: yield* encodeModelSelection(plan.modelSelection),
+      ...values,
+      updated_at: now,
+    };
     yield* sql`
       INSERT INTO initiative_task_plans ${sql.insert({
         coordinator_thread_id: initiativeId,
         task_id: id,
-        model_selection_json: yield* encodeModelSelection(plan.modelSelection),
         created_at: now,
-        updated_at: now,
-        ...values,
+        ...saved,
       })}
       ON CONFLICT (coordinator_thread_id, task_id)
-      DO UPDATE SET ${sql.update({ ...values, updated_at: now })}
+      DO UPDATE SET ${sql.update(saved)}
+    `;
+  });
+
+  /** Ends a task's approval, and with `proposed_at` its proposal. */
+  const saveEnd = Effect.fnUntraced(function* (
+    initiativeId: ThreadId,
+    id: InitiativeTaskId,
+    values: Record<string, string | null>,
+  ) {
+    yield* sql`
+      UPDATE initiative_task_plans SET ${sql.update({
+        approved_at: null,
+        approved_fingerprint: null,
+        problem: null,
+        retry_at: null,
+        ...values,
+        updated_at: yield* nowIso,
+      })}, ${InitiativeTaskService.endDecision(sql)}
+      WHERE coordinator_thread_id = ${initiativeId} AND task_id = ${id}
     `;
   });
 
@@ -190,6 +218,69 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const saveProposal = Effect.fnUntraced(function* (
+    initiativeId: ThreadId,
+    proposed: ReadonlyArray<InitiativeTaskProposal>,
+  ) {
+    if (proposed.length === 0) return yield* refuse("invalid", "Propose at least one task.");
+    const ids = new Set<InitiativeTaskId>();
+    for (const { id } of proposed) {
+      if (ids.has(id)) {
+        return yield* refuse("invalid", `Task "${id}" is in the proposal more than once.`);
+      }
+      ids.add(id);
+    }
+
+    const before = yield* readPlanned(initiativeId);
+    for (const proposal of proposed) {
+      yield* saveTask(initiativeId, before.get(proposal.id), proposal);
+    }
+
+    const saved = yield* readPlanned(initiativeId);
+    const waits = new Map([...saved].map(([id, { plan }]) => [id, plan.waitsFor]));
+    for (const { id, waitsFor, expectedFiles, modelSelection } of proposed) {
+      const task = saved.get(id)!;
+      const values: Record<string, string | null> = {
+        sent_back_at: null,
+        sent_back_note: null,
+      };
+      if (waitsFor !== undefined) {
+        if (waitsFor.includes(id)) {
+          return yield* refuse("invalid", `"${task.title}" can't wait for itself.`);
+        }
+        const unknown = waitsFor.find((other) => !saved.has(other));
+        if (unknown !== undefined) {
+          return yield* refuse(
+            "invalid",
+            `"${task.title}" waits for "${unknown}", which isn't a task of this initiative.`,
+          );
+        }
+        const once = [...new Set(waitsFor)];
+        waits.set(id, once);
+        values.waits_for_json = yield* encodeList(once);
+      }
+      if (expectedFiles !== undefined) {
+        values.expected_files_json = yield* encodeList(
+          yield* checkExpectedFiles(task.title, expectedFiles),
+        );
+      }
+      if (modelSelection !== undefined) {
+        values.model_selection_json = yield* encodeModelSelection(modelSelection);
+      }
+      yield* savePlan(initiativeId, task, values);
+    }
+    const loop = findWaitLoop(waits, [...ids]);
+    if (loop !== null) {
+      const names = loop.map((id) => `"${saved.get(id)!.title}"`).join(", ");
+      return yield* refuse("invalid", `These tasks wait for each other in a loop: ${names}.`);
+    }
+    yield* sql`
+      UPDATE initiative_task_plans SET proposed_at = ${yield* nowIso}
+      WHERE coordinator_thread_id = ${initiativeId} AND proposed_at IS NULL
+        AND task_id IN ${sql.in([...ids])}
+    `;
+  });
+
   const propose: InitiativePlanService["Service"]["propose"] = Effect.fn(
     "InitiativePlanService.propose",
   )(function* ({ initiativeId, tasks: proposed }) {
@@ -197,65 +288,10 @@ const make = Effect.gen(function* () {
       initiativeId,
       "Could not save the proposal. Nothing was saved.",
       Effect.gen(function* () {
-        if (proposed.length === 0) return yield* refuse("invalid", "Propose at least one task.");
-        const ids = new Set<InitiativeTaskId>();
-        for (const { id } of proposed) {
-          if (ids.has(id)) {
-            return yield* refuse("invalid", `Task "${id}" is in the proposal more than once.`);
-          }
-          ids.add(id);
-        }
-
-        const before = yield* readPlanned(initiativeId);
-        for (const proposal of proposed) {
-          yield* saveTask(initiativeId, before.get(proposal.id), proposal);
-        }
-
+        // Read once that is saved, which can end approvals and so change their fingerprints.
+        yield* tasks.transact(saveProposal(initiativeId, proposed));
         const saved = yield* readPlanned(initiativeId);
-        const waits = new Map([...saved].map(([id, { plan }]) => [id, plan.waitsFor]));
-        for (const { id, waitsFor, expectedFiles, modelSelection } of proposed) {
-          const task = saved.get(id)!;
-          const values: Record<string, string | null> = {
-            sent_back_at: null,
-            sent_back_note: null,
-          };
-          if (waitsFor !== undefined) {
-            if (waitsFor.includes(id)) {
-              return yield* refuse("invalid", `"${task.title}" can't wait for itself.`);
-            }
-            const unknown = waitsFor.find((other) => !saved.has(other));
-            if (unknown !== undefined) {
-              return yield* refuse(
-                "invalid",
-                `"${task.title}" waits for "${unknown}", which isn't a task of this initiative.`,
-              );
-            }
-            const once = [...new Set(waitsFor)];
-            waits.set(id, once);
-            values.waits_for_json = yield* encodeList(once);
-          }
-          if (expectedFiles !== undefined) {
-            values.expected_files_json = yield* encodeList(
-              yield* checkExpectedFiles(task.title, expectedFiles),
-            );
-          }
-          if (modelSelection !== undefined) {
-            values.model_selection_json = yield* encodeModelSelection(modelSelection);
-          }
-          yield* savePlan(initiativeId, task, values);
-        }
-        const loop = findWaitLoop(waits, [...ids]);
-        if (loop !== null) {
-          const names = loop.map((id) => `"${saved.get(id)!.title}"`).join(", ");
-          return yield* refuse("invalid", `These tasks wait for each other in a loop: ${names}.`);
-        }
-        yield* sql`
-          UPDATE initiative_task_plans SET proposed_at = ${yield* nowIso}
-          WHERE coordinator_thread_id = ${initiativeId} AND proposed_at IS NULL
-            AND task_id IN ${sql.in([...ids])}
-        `;
-        const after = yield* readPlanned(initiativeId);
-        return proposed.map(({ id }) => after.get(id)!);
+        return proposed.map(({ id }) => saved.get(id)!);
       }),
     );
   });
@@ -331,12 +367,7 @@ const make = Effect.gen(function* () {
         if (task.plan.starting) return yield* refuse("wrong-status", IS_STARTING);
         // Another window may have withdrawn it already.
         if (task.plan.approval !== "approved" && task.plan.approval !== "changed") return;
-        yield* savePlan(initiativeId, task, {
-          approved_at: null,
-          approved_fingerprint: null,
-          problem: null,
-          retry_at: null,
-        });
+        yield* saveEnd(initiativeId, id, {});
       }),
     );
   });
@@ -364,14 +395,10 @@ const make = Effect.gen(function* () {
               `"${task.title}" isn't waiting for your approval.`,
             );
           }
-          yield* savePlan(initiativeId, task, {
+          yield* saveEnd(initiativeId, id, {
             proposed_at: null,
-            approved_at: null,
-            approved_fingerprint: null,
             sent_back_at: now,
             sent_back_note: trimmed,
-            problem: null,
-            retry_at: null,
           });
         }
       }),

@@ -16,10 +16,14 @@ import type {
 export interface TaskPlanRow {
   readonly waitsFor: ReadonlyArray<InitiativeTaskId>;
   readonly expectedFiles: ReadonlyArray<string>;
-  readonly modelSelection: ModelSelection;
+  /** Null for the coordinator's. */
+  readonly modelSelection: ModelSelection | null;
   readonly proposedAt: string | null;
   readonly approvedAt: string | null;
+  /** Null once the approval has ended, which nothing but approving again undoes. */
   readonly approvedFingerprint: string | null;
+  /** Goes up with each decision that ends, so a fingerprint from before it no longer fits. */
+  readonly decision: number;
   readonly sentBackAt: string | null;
   readonly sentBackNote: string | null;
   readonly startCommandId: string | null;
@@ -87,6 +91,7 @@ export const fingerprintOf = ({
   issue,
   waitsFor,
   modelSelection: { instanceId, model, options = [] },
+  decision,
 }: {
   readonly title: string;
   readonly description: string;
@@ -94,6 +99,7 @@ export const fingerprintOf = ({
   readonly issue: ReadonlyArray<string> | null;
   readonly waitsFor: ReadonlyArray<InitiativeTaskId>;
   readonly modelSelection: ModelSelection;
+  readonly decision: number;
 }) =>
   NodeCrypto.createHash("sha256")
     .update(
@@ -107,6 +113,7 @@ export const fingerprintOf = ({
         options
           .map(({ id, value }) => [id, value] as const)
           .toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)),
+        decision,
       ]),
     )
     .digest("hex");
@@ -121,7 +128,9 @@ export const approvalOf = ({
 }: PlannedTask): InitiativeTaskPlan["approval"] => {
   if (row === undefined || hasLiveWorker(task)) return "none";
   if (row.approvedAt === null) return row.proposedAt === null ? "none" : "proposed";
-  return row.approvedFingerprint === fingerprint ? "approved" : "changed";
+  return row.approvedFingerprint !== null && row.approvedFingerprint === fingerprint
+    ? "approved"
+    : "changed";
 };
 
 /** The fingerprint a client may approve with. */
