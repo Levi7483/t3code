@@ -190,7 +190,7 @@ function serveTasks(
   options: TasksOptions,
 ) {
   const list = liveValue({ tasks: options.tasks ?? [] });
-  const descriptions = liveValue(options.descriptions ?? {});
+  const descriptions: Record<string, string> = { ...options.descriptions };
   const reads: Array<string> = [];
   let changes = 0;
   const now = () => new Date(Date.parse(AT) + (changes += 1) * 1_000).toISOString();
@@ -201,8 +201,10 @@ function serveTasks(
       ),
     }));
   const current = () => list.update((same) => same).tasks;
-  const describe = (id: string, text: string) =>
-    descriptions.update((current) => ({ ...current, [id]: text }));
+  const describe = (id: string, text: string) => {
+    descriptions[id] = text;
+    change(id, {});
+  };
   const read = (of: "list" | "description", live: Stream.Stream<unknown>) => {
     reads.push(of);
     return options.readTasks?.(live, of) ?? live;
@@ -222,7 +224,11 @@ function serveTasks(
     answerRpc(WS_METHODS.initiativeTasksSubscribeDetails, ({ id }: { readonly id: string }) =>
       read(
         "description",
-        Stream.map(descriptions.subscribe(), (all) => ({ id, description: all[id] ?? "" })),
+        Stream.map(list.subscribe(), ({ tasks }) => ({
+          id,
+          description: descriptions[id] ?? "",
+          updatedAt: tasks.find((task) => task.id === id)?.updatedAt,
+        })),
       ),
     ),
   );
@@ -233,14 +239,14 @@ function serveTasks(
       if (existing) return existing;
       const at = now();
       const created = { ...savedTask(id, title), createdAt: at, updatedAt: at };
-      if (description) describe(id, description);
+      if (description) descriptions[id] = description;
       list.update(({ tasks }) => ({ tasks: [...tasks, created] }));
       return created;
     },
   );
   answer(WS_METHODS.initiativeTasksUpdate, (input: InitiativeTaskUpdateInput) => {
     const { id, title, description, worker, resolution, after } = input;
-    if (description !== undefined) describe(id, description);
+    if (description !== undefined) descriptions[id] = description;
     // One update, as the server saves a change whole before it sends the list again.
     const { tasks } = list.update((before) => {
       const saved: InitiativeTask = {
@@ -2902,6 +2908,11 @@ it("a task changed back after a save shows the text it has now, not the text sav
   await using opened = await openTasks("changed-back", {
     tasks: threeTasks(),
     descriptions: { csv: "As CSV" },
+    // An older server sends a description without its time.
+    readTasks: (live, of) =>
+      of === "list"
+        ? live
+        : Stream.map(live, (sent) => ({ ...Object(sent), updatedAt: undefined })),
     // The list shows a save only later. The second one comes after two changes, a second apart.
     replyToTask: (_save, index) => {
       const updatedAt = new Date(Date.parse(AT) + index * 2_500).toISOString();
@@ -2941,6 +2952,45 @@ it("a task changed back after a save shows the text it has now, not the text sav
   await expect.element(title).toHaveValue("Mine again");
   await button("Reload").click();
   await expect.element(title).toHaveValue(CSV);
+});
+
+it("a description undone after a save stays undone when the saved one arrives late", async () => {
+  const late = Deferred.makeUnsafe<void>();
+  // Ends with a reason to show, so the page says when the late description is there.
+  const lateRead = (live: Stream.Stream<unknown>) =>
+    Stream.unwrap(
+      Deferred.await(late).pipe(
+        Effect.as(Stream.concat(Stream.take(live, 1), Stream.fromEffect(refusedTask("It ended.")))),
+      ),
+    );
+  await using opened = await openTasks("undoing", {
+    tasks: threeTasks(),
+    descriptions: { csv: "As CSV" },
+    readTasks: (live, of) =>
+      of === "list" ? live : Stream.concat(Stream.take(live, 1), lateRead(live)),
+  });
+  const { panel, open, title, description, button, initiative, server } = opened;
+  await open.getByRole("button", { name: CSV, exact: true }).click();
+  await userEvent.fill(description, "My text");
+  await button("Save").click();
+  await vi.waitFor(() => expect(server.calls).toHaveLength(1));
+  await expect.element(description).not.toHaveAttribute("readonly");
+  await userEvent.fill(description, "As CSV");
+  await expect.element(button("Save")).toBeEnabled();
+  server.tasks.change("csv", { title: "Theirs" });
+  await expect.element(title).toHaveValue("Theirs");
+  await expect.element(button("Save")).toBeEnabled();
+  Deferred.doneUnsafe(late, Effect.void);
+  await expect.element(panel.getByText("It ended.")).toBeVisible();
+  await expect.element(description).toHaveValue("As CSV");
+  await button("Save").click();
+  await vi.waitFor(() =>
+    expect(server.calls).toEqual(
+      ["My text", "As CSV"].map((text) =>
+        sentTask("update", initiative, { id: "csv", description: text }),
+      ),
+    ),
+  );
 });
 
 it("saving a task sends only what was edited, and never a description that has not loaded", async () => {

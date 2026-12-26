@@ -82,6 +82,8 @@ export type InitiativeTaskDetailsInput = typeof InitiativeTaskDetailsInput.Type;
 export const InitiativeTaskDetails = Schema.Struct({
   id: InitiativeTaskId,
   description: Schema.String,
+  /** The task's, read together with the description. Older servers do not send it. */
+  updatedAt: Schema.optionalKey(IsoDateTime),
 });
 export type InitiativeTaskDetails = typeof InitiativeTaskDetails.Type;
 

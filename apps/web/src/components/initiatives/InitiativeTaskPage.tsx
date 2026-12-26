@@ -233,9 +233,11 @@ export function InitiativeTaskPage({
   const clicks = useLandedClicks([`description:${details.error ?? ""}`]);
   const workerName = useTaskWorkerNames(environmentId, [row]);
   const openIssueLink = useOpenIssueLink(threadRef);
-  const { updatedAt } = task;
-  const serverTitle = { text: task.title, updatedAt };
-  const serverDescription = details.data && { text: details.data.description, updatedAt };
+  const serverTitle = { text: task.title, updatedAt: task.updatedAt };
+  const serverDescription = details.data && {
+    text: details.data.description,
+    updatedAt: details.data.updatedAt ?? task.updatedAt,
+  };
   const title = readTaskField(edit?.title, serverTitle);
   const description = serverDescription && readTaskField(edit?.description, serverDescription);
 

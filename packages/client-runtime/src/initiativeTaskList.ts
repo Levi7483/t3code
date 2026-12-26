@@ -114,7 +114,7 @@ export function initiativeTaskDrop(input: {
   return after === (openIds[from - 1] ?? null) ? null : { after };
 }
 
-/** A field's value on the server, with the task's `updatedAt` from the list. */
+/** A field's value on the server, with the task's `updatedAt` from the same read. */
 export interface TaskFieldValue {
   readonly text: string;
   readonly updatedAt: string;
@@ -128,8 +128,8 @@ export interface TaskFieldEdit {
 }
 
 /**
- * The text saved here until the list is later than that save. At the same time the save still
- * counts, because a description can arrive after the list.
+ * The text saved here until the server's value is later than that save. At the same time the save
+ * still counts: an older server's description has only the list's time, and can arrive after it.
  */
 const currentText = (edit: TaskFieldEdit | undefined, server: TaskFieldValue) =>
   edit?.saved !== undefined && Date.parse(server.updatedAt) <= Date.parse(edit.saved.updatedAt)

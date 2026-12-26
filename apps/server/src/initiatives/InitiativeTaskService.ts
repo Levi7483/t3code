@@ -590,7 +590,11 @@ const make = Effect.gen(function* () {
           .stream({ threadId: input.initiativeId, afterSequence, eventType: "thread.deleted" })
           .pipe(Stream.map(({ event }) => event.threadId)),
       () => true,
-      Effect.map(details(input), ({ id, description }) => ({ id, description })),
+      Effect.map(details(input), ({ id, description, updatedAt }) => ({
+        id,
+        description,
+        updatedAt,
+      })),
     );
 
   return InitiativeTaskService.of({
