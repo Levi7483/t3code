@@ -1042,12 +1042,12 @@ const make = Effect.gen(function* () {
         (threadId) => threadId === initiativeId || threadId === workerId,
         reading(
           Effect.gen(function* () {
-            const { worker, description } = yield* details(input);
+            const { worker, description, updatedAt } = yield* details(input);
             workerId = worker?.threadId;
-            if (!options?.plans) return { id, description };
+            if (!options?.plans) return { id, description, updatedAt };
             const initiative = yield* readInitiative(initiativeId);
             const [planned] = yield* readPlanned(initiativeId, initiative, id);
-            return { id, description, fingerprint: shownFingerprint(planned!) };
+            return { id, description, updatedAt, fingerprint: shownFingerprint(planned!) };
           }),
         ),
         options?.plans ? initiativeId : null,

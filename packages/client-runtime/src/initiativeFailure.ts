@@ -1,6 +1,7 @@
 import { EnvironmentAuthorizationError } from "@t3tools/contracts/auth";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { type InitiativeBlockingWorker, InitiativeError } from "@t3tools/contracts/initiative";
+import { InitiativeTaskError } from "@t3tools/contracts/initiativeTask";
 import * as Cause from "effect/Cause";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
@@ -21,7 +22,11 @@ export type InitiativeAction =
   | "unarchive"
   | "delete"
   | "save-instructions"
-  | "save-memory";
+  | "save-memory"
+  | "create-task"
+  | "save-task"
+  /** Move, finish, cancel, reopen or unlink. */
+  | "change-task";
 
 export interface InitiativeFailure {
   /** `lost`: the server may still have done it. `unexpected`: worth reporting. */
@@ -42,17 +47,20 @@ interface FailedInitiativeCommand {
 }
 
 const isInitiativeError = Schema.is(InitiativeError);
+const isInitiativeTaskError = Schema.is(InitiativeTaskError);
 const isUnavailable = Schema.is(EnvironmentRpcUnavailableError);
 const isAuthorizationError = Schema.is(EnvironmentAuthorizationError);
 
-/** The type alone, as an error's text can hold secrets. Only an `InitiativeError`'s is T3 Code's own. */
+/** The type alone, as an error's text can hold secrets. Only an initiative error's is T3 Code's own. */
 function describeError(error: unknown): string {
   if (!(error instanceof Error) || typeof error.name !== "string" || !ERROR_TYPE.test(error.name)) {
     // oxlint-disable-next-line t3code/no-untranslated-copy -- copied reports are always in English
     return "Unknown error";
   }
   // By name, because an error's cause arrives from the server as a plain `Error`.
-  return error.name === "InitiativeError" ? `${error.name}: ${error.message}` : error.name;
+  return error.name === "InitiativeError" || error.name === "InitiativeTaskError"
+    ? `${error.name}: ${error.message}`
+    : error.name;
 }
 
 function describeCauses(error: unknown): string {
@@ -89,7 +97,7 @@ export function isLostReply(cause: Cause.Cause<unknown>): boolean {
 export function mayHaveTakenEffect(cause: Cause.Cause<unknown>): boolean {
   if (isLostReply(cause)) return true;
   const error = Cause.squash(cause);
-  if (isInitiativeError(error)) return error.reason === "failed";
+  if (isInitiativeError(error) || isInitiativeTaskError(error)) return error.reason === "failed";
   return !isUnavailable(error) && !isAuthorizationError(error);
 }
 
@@ -103,9 +111,22 @@ function lostReplyMessage(action: InitiativeAction, m: M): string {
       );
     case "save-instructions":
     case "save-memory":
+    case "save-task":
       return m(
         msg(
           "The connection was lost before T3 Code knew whether your changes were saved. After reconnecting, check them and save again.",
+        ),
+      );
+    case "create-task":
+      return m(
+        msg(
+          "The connection was lost before T3 Code knew whether the task was saved. After reconnecting, save again. It won't be added twice.",
+        ),
+      );
+    case "change-task":
+      return m(
+        msg(
+          "The connection was lost before T3 Code knew the result. After reconnecting, check the task list.",
         ),
       );
     default:
@@ -133,12 +154,12 @@ export function describeInitiativeFailure(
       report: null,
     };
   }
-  if (isInitiativeError(error)) {
+  if (isInitiativeError(error) || isInitiativeTaskError(error)) {
     const unexpected = error.reason === "failed" && error.cause !== undefined;
     return {
       kind: unexpected ? "unexpected" : "known",
       message: error.message,
-      workers: error.workers ?? [],
+      workers: isInitiativeError(error) ? (error.workers ?? []) : [],
       report: unexpected ? buildReport(command, error) : null,
     };
   }
