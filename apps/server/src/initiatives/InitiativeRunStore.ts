@@ -1083,7 +1083,8 @@ const make = Effect.gen(function* () {
         };
         const [existing] = yield* readPullRequests(isPullRequest(key));
         const workerId = yield* directWorkerOf(initiativeId, threadId);
-        const workerIds = workerId === null ? [] : [workerId];
+        // The reviewer looks at every pull request, so its joining says nothing about whose it is.
+        const workerIds = workerId === null || workerId === run.reviewThreadId ? [] : [workerId];
         const taskIds = tasksOfWorker(yield* readTasks(initiativeId), workerId);
         let saved: boolean | null = true;
         if (existing === undefined) {
