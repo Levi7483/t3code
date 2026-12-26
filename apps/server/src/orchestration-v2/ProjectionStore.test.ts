@@ -28,6 +28,7 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   type OrchestrationV2DelegatedFrom,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
   type OrchestrationV2ThreadHistoryPage,
   type OrchestrationV2ThreadShellSnapshot,
@@ -8682,6 +8683,96 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         })).subagents,
         [],
       );
+    }),
+  );
+
+  it.effect("says when a failed turn is behind a removed message or a compaction", () =>
+    Effect.gen(function* () {
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const after = (minutes: number) => DateTime.add(now, { minutes });
+      const threadId = ThreadId.make("thread:last-turn-failed");
+      const compactId = MessageId.make("message:last-turn-failed:compact");
+      const compactRunId = RunId.make("run:last-turn-failed:2");
+      const runOf = (
+        ordinal: number,
+        status: OrchestrationV2Run["status"],
+        changes: Partial<OrchestrationV2Run> = {},
+      ) =>
+        makeRun(threadId, RunId.make(`run:last-turn-failed:${ordinal}`), now, {
+          ordinal,
+          status,
+          userMessageId: MessageId.make(`message:last-turn-failed:${ordinal}`),
+          startedAt: now,
+          completedAt: after(ordinal),
+          ...changes,
+        });
+      const project = ProjectId.make("project:last-turn-failed");
+      yield* projectionStore.apply(
+        threadCreatedEvent(
+          "event:last-turn-failed:thread",
+          makeThread(threadId, now, { projectId: project, title: "Last turn failed" }),
+        ),
+      );
+      yield* projectionStore.apply(
+        messageUpdatedEvent(
+          "event:last-turn-failed:compact",
+          makeMessage(threadId, compactId, now, {
+            createdBy: "user",
+            creationSource: "web",
+            idleCompaction: "onReturn",
+            runId: compactRunId,
+            role: "user",
+            text: "/compact",
+          }),
+        ),
+      );
+      let count = 0;
+      const ran = (run: OrchestrationV2Run) =>
+        runEvent(`event:last-turn-failed:${++count}`, "run.updated", run);
+      const removed = (ordinal: number) => ran(runOf(ordinal, "cancelled", { startedAt: null }));
+      const compactingFailed = turnItemUpdatedEvent(
+        "event:last-turn-failed:compacting-failed",
+        makeTurnItem(threadId, TurnItemId.make("item:last-turn-failed"), now, {
+          type: "compaction",
+          status: "failed",
+          runId: compactRunId,
+          driver,
+        }),
+        now,
+      );
+      const steps: ReadonlyArray<
+        [OrchestrationV2DomainEvent, OrchestrationV2Run["status"], true?]
+      > = [
+        [ran(runOf(1, "failed")), "failed"],
+        [removed(3), "cancelled", true],
+        [ran(runOf(2, "completed", { userMessageId: compactId })), "cancelled", true],
+        // Claude can report that compacting failed and still complete the turn.
+        [compactingFailed, "cancelled", true],
+        [
+          ran(runOf(3, "queued", { startedAt: null, completedAt: null, queueHeld: true })),
+          "completed",
+          true,
+        ],
+        [ran(runOf(3, "queued", { startedAt: null, completedAt: null })), "queued"],
+        [removed(3), "cancelled", true],
+        [ran(runOf(4, "completed")), "completed"],
+        [removed(5), "cancelled"],
+        [ran(runOf(4, "rolled_back")), "cancelled"],
+      ];
+      for (const [index, [event, status, lastTurnFailed]] of steps.entries()) {
+        yield* projectionStore.apply(event);
+        const memory = yield* projectionStore.getThreadProjection(threadId);
+        for (const shell of [
+          (yield* projectionStore.getShellSnapshot()).threads.find((row) => row.id === threadId)!,
+          ProjectionStore.threadShellFromProjection(memory),
+        ]) {
+          assert.deepEqual(
+            [index, shell.status, shell.lastTurnFailed],
+            [index, status, lastTurnFailed],
+          );
+        }
+      }
     }),
   );
 

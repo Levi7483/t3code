@@ -93,6 +93,7 @@ import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2M
 import { truncatedCommandNotificationPrefix } from "@t3tools/shared/toolActivity";
 import {
   latestRootProviderFailure,
+  latestExecutedRun,
   latestUnheldRun,
   refusedContinuationRetryAt,
   runRanAfter,
@@ -1224,6 +1225,10 @@ export interface ProjectionStoreV2Shape {
     requestId: TurnItemId,
     resultId: TurnItemId,
   ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
+  /** The thread's last turn that really ran, passing over T3 Code's own idle compactions. */
+  readonly getLastTurn: (
+    threadId: ThreadId,
+  ) => Effect.Effect<OrchestrationV2Run | undefined, ProjectionStoreV2Error>;
   /** Whether Stop reached the run. Reads one index entry, however long the thread is. */
   readonly hasRunInterruptRequest: (
     threadId: ThreadId,
@@ -1870,6 +1875,7 @@ type ShellThreadRow = {
   readonly worktree_path: string | null;
   readonly latest_run_id: string | null;
   readonly latest_run_status: string | null;
+  readonly last_turn_failed: number | null;
   readonly latest_run_requested_at: string | null;
   readonly latest_run_started_at: string | null;
   readonly latest_run_completed_at: string | null;
@@ -2638,6 +2644,10 @@ export function threadShellFromProjection(
       pendingRuntimeRequest = waitingCard;
     }
   }
+  const latestRunHidesTurn =
+    latestRun?.status === "cancelled" ||
+    ((latestRun?.status === "completed" || latestRun?.status === "interrupted") &&
+      isIdleCompactionRun(latestRun, projection));
   const latestUserMessage = userMessages[0] ?? null;
   const pendingBackgroundTasks = derivePendingBackgroundWork({
     latestRun,
@@ -2727,6 +2737,11 @@ export function threadShellFromProjection(
           ? null
           : (runlessWork?.startedAt ?? null),
     status: latestRun?.status ?? "idle",
+    ...(latestRunHidesTurn &&
+    latestExecutedRun(projection.runs.filter((run) => !isIdleCompactionRun(run, projection)))
+      ?.status === "failed"
+      ? { lastTurnFailed: true as const }
+      : {}),
     ...threadErrorSummary(
       latestRootProviderFailure(latestRun, projection.turnItems),
       providerSession?.lastError ?? null,
@@ -2809,15 +2824,25 @@ function activeProviderGoalForShell(
   return providerThreads.find((thread) => thread.id === activeProviderThreadId)?.goal ?? null;
 }
 
-function isSilentRunForShell(
+/** T3 Code's own compaction, which is not a turn of the thread unless its run fails. */
+function isIdleCompactionRun(
   run: OrchestrationV2ThreadProjection["runs"][number],
-  projection: Pick<OrchestrationV2ThreadProjection, "messages" | "turnItems">,
+  projection: Pick<OrchestrationV2ThreadProjection, "messages">,
 ): boolean {
   return (
     run.status !== "failed" &&
     projection.messages.some(
       (message) => message.id === run.userMessageId && idleCompactionOf(message) !== undefined,
-    ) &&
+    )
+  );
+}
+
+function isSilentRunForShell(
+  run: OrchestrationV2ThreadProjection["runs"][number],
+  projection: Pick<OrchestrationV2ThreadProjection, "messages" | "turnItems">,
+): boolean {
+  return (
+    isIdleCompactionRun(run, projection) &&
     !projection.turnItems.some(
       (item) => item.runId === run.id && item.type === "compaction" && item.status === "failed",
     )
@@ -2913,6 +2938,7 @@ type ShellThreadState = {
   readonly thread: OrchestrationV2ThreadProjection["thread"];
   readonly latestRunId: RunId | null;
   readonly latestRunStatus: OrchestrationV2ShellThreadStatus;
+  readonly lastTurnFailed: boolean;
   readonly latestRunRequestedAt: DateTime.Utc | null;
   readonly latestRunStartedAt: DateTime.Utc | null;
   readonly latestRunCompletedAt: DateTime.Utc | null;
@@ -3019,6 +3045,7 @@ function shellFromState(input: {
     activityRunStatus: input.state.activityRunStatus,
     activityRunStartedAt: input.state.activityRunStartedAt,
     status: input.state.latestRunStatus,
+    ...(input.state.lastTurnFailed ? { lastTurnFailed: true as const } : {}),
     lastError: input.state.lastError,
     lastErrorClass: input.state.lastErrorClass,
     lastErrorCode: input.state.lastErrorCode,
@@ -3177,8 +3204,8 @@ export const shellRunSql = (sql: SqlClient.SqlClient) => {
       )
     )`;
   };
-  // Mirrors isSilentRunForShell.
-  const isSilentShellRun = (alias: string) => {
+  // Mirrors isIdleCompactionRun.
+  const isIdleCompactionShellRun = (alias: string) => {
     const run = sql.literal(alias);
     return sql`(
       ${run}.status <> 'failed'
@@ -3186,7 +3213,14 @@ export const shellRunSql = (sql: SqlClient.SqlClient) => {
         SELECT 1 FROM orchestration_v2_projection_messages prompt
         WHERE prompt.message_id = json_extract(${run}.payload_json, '$.userMessageId')
           AND ${isIdleCompactionMessage("prompt")}
-      ) AND NOT EXISTS (
+      )
+    )`;
+  };
+  // Mirrors isSilentRunForShell.
+  const isSilentShellRun = (alias: string) => {
+    const run = sql.literal(alias);
+    return sql`(
+      ${isIdleCompactionShellRun(alias)} AND NOT EXISTS (
         SELECT 1 FROM orchestration_v2_projection_turn_items compaction
         WHERE compaction.thread_id = ${run}.thread_id AND compaction.run_id = ${run}.run_id
           AND compaction.type = 'compaction'
@@ -3195,7 +3229,31 @@ export const shellRunSql = (sql: SqlClient.SqlClient) => {
     )`;
   };
 
-  return { trimmedMessageText, isIdleCompactionMessage, isSilentShellRun };
+  /**
+   * The last turn that really ran: `latestExecutedRun` without T3 Code's own idle compactions.
+   * Those can sit between a turn and what the user does next, and say nothing about the work.
+   */
+  const lastTurnRunId = (threadId: Statement.Fragment) => sql`(
+    SELECT turn.run_id FROM orchestration_v2_projection_runs turn
+    WHERE turn.thread_id = ${threadId}
+      AND turn.status <> 'queued'
+      AND NOT (
+        turn.status = 'cancelled' AND json_extract(turn.payload_json, '$.startedAt') IS NULL
+      )
+      AND NOT ${isIdleCompactionShellRun("turn")}
+    -- latestExecutedRun: the run that ended last (runRanAfter).
+    ORDER BY turn.completed_at IS NULL DESC, turn.completed_at DESC, turn.ordinal DESC,
+      turn.run_id DESC
+    LIMIT 1
+  )`;
+
+  return {
+    trimmedMessageText,
+    isIdleCompactionMessage,
+    isIdleCompactionShellRun,
+    isSilentShellRun,
+    lastTurnRunId,
+  };
 };
 
 export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreServices> = Layer.effect(
@@ -13035,7 +13093,27 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ),
         );
 
-    const { trimmedMessageText, isIdleCompactionMessage, isSilentShellRun } = shellRunSql(sql);
+    const {
+      trimmedMessageText,
+      isIdleCompactionMessage,
+      isIdleCompactionShellRun,
+      isSilentShellRun,
+      lastTurnRunId,
+    } = shellRunSql(sql);
+    const getLastTurn: ProjectionStoreV2Shape["getLastTurn"] = (threadId) =>
+      sql
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* requireThread(threadId);
+            const [row] = yield* sql<PayloadRow>`
+              SELECT payload_json FROM orchestration_v2_projection_runs
+              WHERE run_id = ${lastTurnRunId(sql`${threadId}`)}
+            `;
+            return row === undefined ? undefined : yield* decodeRunPayload(row.payload_json);
+          }),
+        )
+        .pipe(Effect.mapError(controlReadError(threadId)));
+
     // The newest run not held or outlived before it started, matching latestUnheldRun.
     const presentedShellRunId = (threadId: Statement.Fragment) => sql`(
       SELECT candidate.run_id
@@ -13222,6 +13300,20 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               json_extract(t.payload_json, '$.worktreePath') AS worktree_path,
               presented.run_id AS latest_run_id,
               presented.status AS latest_run_status,
+              -- Finding the last turn reads every run, so only a thread with a failed one looks.
+              CASE WHEN EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_runs failed
+                WHERE failed.thread_id = t.thread_id AND failed.status = 'failed'
+              ) AND (
+                presented.status = 'cancelled'
+                OR (
+                  presented.status IN ('completed', 'interrupted')
+                  AND ${isIdleCompactionShellRun("presented")}
+                )
+              ) THEN (
+                SELECT status = 'failed' FROM orchestration_v2_projection_runs
+                WHERE run_id = ${lastTurnRunId(sql.literal("t.thread_id"))}
+              ) END AS last_turn_failed,
               presented.requested_at AS latest_run_requested_at,
               json_extract(presented.payload_json, '$.startedAt') AS latest_run_started_at,
               presented.completed_at AS latest_run_completed_at,
@@ -14127,6 +14219,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           thread,
           latestRunId,
           latestRunStatus,
+          lastTurnFailed: latestRunStatus !== "failed" && row.last_turn_failed === 1,
           latestRunRequestedAt,
           latestRunStartedAt,
           latestRunCompletedAt,
@@ -15095,6 +15188,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getPendingNativeRequests: readOnReader(getPendingNativeRequests),
       hasUnpairedRunInterruptRequest: readOnReader(hasUnpairedRunInterruptRequest),
       hasRunInterruptRequest: readOnReader(hasRunInterruptRequest),
+      getLastTurn: readOnReader(getLastTurn),
       getRunProviderRecords: readOnReader(getRunProviderRecords),
       getRunCardRecords: readOnReader(getRunCardRecords),
       isNodeStored: readOnReader(isNodeStored),

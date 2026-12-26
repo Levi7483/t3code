@@ -88,7 +88,11 @@ export function initiativeWorkerPlacement(
   readonly group: InitiativeGroup;
   readonly reason: InitiativeWorkerReason;
 } {
-  const thread = presentThreadShell(ANY_ENVIRONMENT, shell, pendingSubagentRequest);
+  const thread = presentThreadShell(
+    ANY_ENVIRONMENT,
+    shell.lastTurnFailed ? { ...shell, status: "failed" } : shell,
+    pendingSubagentRequest,
+  );
   switch (resolveThreadListStatus(thread)) {
     case "approval":
       return { group: "waiting", reason: "approval" };
