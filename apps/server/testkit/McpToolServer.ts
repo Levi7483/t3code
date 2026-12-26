@@ -43,16 +43,14 @@ export const runningRun = (threadId: ThreadId, requestedAt: DateTime.Utc): Orche
   contextHandoffId: null,
 });
 
-/** A toolkit's tools on a real `/mcp`, called with each thread's own credential. */
-export const serveTools = Effect.fn("serveTools")(function* <
-  Tools extends Record<string, Tool.Any>,
-  EX,
-  RX,
->(toolkit: Toolkit.Toolkit<Tools>, handlers: McpToolAccess.HandlersLayer<Tools, EX, RX>) {
+/** The tools `registrations` adds, on a real `/mcp`, called with each thread's own credential. */
+export const serve = Effect.fn("serve")(function* <EX, RX>(
+  registrations: Layer.Layer<never, EX, RX>,
+) {
   const registryContext = yield* Layer.build(McpSessionRegistry.layer);
   const registry = yield* Effect.provide(McpSessionRegistry.McpSessionRegistry, registryContext);
   yield* HttpRouter.serve(
-    McpHttpServer.layerMcpTransport(McpHttpServer.toolkitRegistration(toolkit, handlers)).pipe(
+    McpHttpServer.layerMcpTransport(registrations).pipe(
       Layer.provide(Layer.succeedContext(registryContext)),
     ),
     { disableListenLog: true, disableLogger: true },
@@ -115,7 +113,7 @@ export const serveTools = Effect.fn("serveTools")(function* <
             .toSorted(),
         ),
       /** The tool's result, its refusal, or why there is no such tool for this thread. */
-      call: (name: keyof Tools & string, input: object) =>
+      call: (name: string, input: object) =>
         Effect.map(request("tools/call", name, input), ({ result, error }) =>
           error !== undefined
             ? error.message
@@ -126,6 +124,12 @@ export const serveTools = Effect.fn("serveTools")(function* <
     };
   });
 });
+
+/** One toolkit's tools, as `serve` offers them. */
+export const serveTools = <Tools extends Record<string, Tool.Any>, EX, RX>(
+  toolkit: Toolkit.Toolkit<Tools>,
+  handlers: McpToolAccess.HandlersLayer<Tools, EX, RX>,
+) => serve(McpHttpServer.toolkitRegistration(toolkit, handlers));
 
 type Caller = Pick<McpInvocationContext.McpInvocationScope, "thread" | "client">;
 export const threadCaller = (threadId: ThreadId): Caller => ({

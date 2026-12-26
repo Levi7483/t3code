@@ -154,6 +154,12 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
+import {
+  membershipUnreadable,
+  scheduledStartGuard,
+  scheduledStartRefusal,
+  startRefusal,
+} from "../initiatives/coordinatorStartGate.ts";
 import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
@@ -185,6 +191,7 @@ import {
   DEFAULT_WAIT_TIMEOUT_MS,
   MAX_WAIT_TIMEOUT_MS,
   assertTargetWithinLimits,
+  dispatchFailure,
   isLiveCallerShell,
   launchCommandId,
   readableDelegatedTaskId,
@@ -2033,6 +2040,12 @@ const make = Effect.gen(function* () {
           ),
         );
 
+  const newThreadCheck = (scope: McpInvocationScope) => ({
+    beforeNewThread: scheduledStartGuard(scope.thread?.threadId).pipe(
+      Effect.provideService(InitiativeStore.InitiativeStore, initiatives),
+    ),
+  });
+
   const loadThreadRecords = <K extends ProjectionRecordField>(
     threadId: ThreadId,
     fields: ReadonlyArray<K>,
@@ -2990,10 +3003,12 @@ const make = Effect.gen(function* () {
         if (replayed !== undefined) yield* requireScheduledTaskWithinLimits(replayed, limits);
       }
       const { task } = yield* scheduledTasks
-        .upsert(upsertInput)
+        .upsert(upsertInput, newThreadCheck(scope))
         .pipe(
-          Effect.mapError((error) =>
-            failure("orchestration_error", `Could not schedule task: ${error.message}`),
+          Effect.mapError(
+            (error) =>
+              scheduledStartRefusal(error) ??
+              failure("orchestration_error", `Could not schedule task: ${error.message}`),
           ),
         );
       return yield* summarizeScheduledTask(scope, { parent, limits }, task);
@@ -3095,10 +3110,12 @@ const make = Effect.gen(function* () {
           creationSource: existing.creationSource,
         };
         const { task } = yield* scheduledTasks
-          .upsert(upsertInput)
+          .upsert(upsertInput, newThreadCheck(scope))
           .pipe(
-            Effect.mapError((error) =>
-              failure("orchestration_error", `Could not update scheduled task: ${error.message}`),
+            Effect.mapError(
+              (error) =>
+                scheduledStartRefusal(error) ??
+                failure("orchestration_error", `Could not update scheduled task: ${error.message}`),
             ),
           );
         return scheduledTaskSummary(task, false);
@@ -3497,7 +3514,24 @@ const make = Effect.gen(function* () {
           ? null
           : yield* initiatives
               .membershipOf(callerScope.thread.threadId)
-              .pipe(Effect.mapError((error) => failure("orchestration_error", error.message)));
+              .pipe(
+                Effect.mapError((error) =>
+                  initiatives.planApproval && input.role !== "review"
+                    ? membershipUnreadable()
+                    : failure("orchestration_error", error.message),
+                ),
+              );
+      const delegateCommandId = (requestKey: string) =>
+        stableCommandId({ scope: callerScope, requestKey, operation: "delegate-task" });
+      const refusal =
+        initiatives.planApproval && input.role !== "review" ? startRefusal(initiative) : null;
+      if (refusal !== null) {
+        yield* requireCapability(callerScope);
+        const retriesAccepted =
+          input.clientRequestId !== undefined &&
+          (yield* threadManagement.hasAcceptedReceipt(delegateCommandId(input.clientRequestId)));
+        if (!retriesAccepted) return yield* refusal;
+      }
       if (input.target !== undefined && environmentId !== undefined) {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
@@ -3542,11 +3576,7 @@ const make = Effect.gen(function* () {
       }
       const providers = yield* loadProviders;
       const key = yield* requestKey(input.clientRequestId);
-      const commandId = stableCommandId({
-        scope,
-        requestKey: key,
-        operation: "delegate-task",
-      });
+      const commandId = delegateCommandId(key);
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
       const target = yield* resolveTargetRechecking({
         parent,
@@ -3690,15 +3720,18 @@ const make = Effect.gen(function* () {
               // delegations deliver through the blocking tool call until `awaitTask`
               // gives up the wait (timeout, cancelled call) and upgrades the wake.
               completionWake: input.mode === "wait" ? "settled_only" : "always",
+              ...(input.role === "review" ? { role: input.role } : {}),
             })
             .pipe(
               Effect.mapError((error) =>
                 error._tag === "ThreadManagementProviderInstanceDisabledError"
                   ? threadManagementFailure(error)
-                  : failure(
-                      "orchestration_error",
-                      `Unable to create delegated task: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
-                    ),
+                  : error._tag === "OrchestratorNeedsApprovalError"
+                    ? dispatchFailure(error)
+                    : failure(
+                        "orchestration_error",
+                        `Unable to create delegated task: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+                      ),
               ),
             );
           const taskEvent = result.storedEvents.find(

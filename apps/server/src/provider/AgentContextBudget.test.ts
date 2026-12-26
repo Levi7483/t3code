@@ -31,6 +31,7 @@ import * as EnvironmentThemeService from "../environmentTheme.ts";
 import * as HomeWidgets from "../homeWidgets.ts";
 import * as GitManager from "../git/GitManager.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import { InitiativePlanApproval } from "../initiatives/InitiativePlanApproval.ts";
 import * as IssueService from "../issue/IssueService.ts";
 import * as IssueTrackerConnections from "../issue/IssueTrackerConnections.ts";
 import * as IssueTrackerRegistry from "../issue/IssueTrackerRegistry.ts";
@@ -366,6 +367,40 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
       expect(names.filter((name) => /linear|suggest/.test(name))).toEqual([
         "initiative_linear_suggest",
       ]);
+    }),
+  );
+
+  // Only a user's click may approve, send back or reorder, or change the queue or its limit.
+  it.effect("with plan approval on, the only new tool proposes tasks for the user to approve", () =>
+    Effect.gen(function* () {
+      const definitions = Effect.map(
+        McpServer.McpServer,
+        ({ tools }) =>
+          new Map(
+            tools.map(({ tool }) => [
+              tool.name,
+              JSON.stringify([tool.description, tool.inputSchema]),
+            ]),
+          ),
+      );
+      const off = yield* definitions;
+      const on = yield* definitions.pipe(
+        Effect.provide(
+          layerAdvertisedTools.pipe(
+            Layer.provide(Layer.succeed(InitiativePlanApproval, true)),
+            Layer.fresh,
+          ),
+        ),
+      );
+      const different = [...on].filter(([name, definition]) => off.get(name) !== definition);
+      expect(different.map(([name]) => name).toSorted()).toEqual([
+        "initiative_task_create",
+        "initiative_task_list",
+        "initiative_task_propose",
+        "initiative_task_update",
+      ]);
+      expect([...off.keys()].filter((name) => !on.has(name))).toEqual([]);
+      expect(off.has("initiative_task_propose")).toBe(false);
     }),
   );
 

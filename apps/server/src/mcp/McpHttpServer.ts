@@ -97,7 +97,10 @@ import { HomeWidgetToolkit } from "./toolkits/homeWidgets/tools.ts";
 import * as HomeWidgetHandlers from "./toolkits/homeWidgets/handlers.ts";
 import { InitiativeToolkit } from "./toolkits/initiative/tools.ts";
 import * as InitiativeTaskHandlers from "./toolkits/initiativeTasks/handlers.ts";
-import { InitiativeTaskToolkit } from "./toolkits/initiativeTasks/tools.ts";
+import {
+  InitiativePlannedTaskToolkit,
+  InitiativeTaskToolkit,
+} from "./toolkits/initiativeTasks/tools.ts";
 import * as InitiativeLinearHandlers from "./toolkits/initiativeLinear/handlers.ts";
 import { InitiativeLinearToolkit } from "./toolkits/initiativeLinear/tools.ts";
 import * as InitiativeHandlers from "./toolkits/initiative/handlers.ts";
@@ -1710,9 +1713,12 @@ const layerInitiativeToolkit = servedToolkitRegistration(
   InitiativeHandlers.layer,
 );
 
-const layerInitiativeTaskToolkit = servedToolkitRegistration(
-  InitiativeTaskToolkit,
-  InitiativeTaskHandlers.layer,
+export const layerInitiativeTaskToolkit = Layer.unwrap(
+  Effect.map(InitiativeStore.InitiativeStore, ({ planApproval }) =>
+    planApproval
+      ? servedToolkitRegistration(InitiativePlannedTaskToolkit, InitiativeTaskHandlers.layerPlanned)
+      : servedToolkitRegistration(InitiativeTaskToolkit, InitiativeTaskHandlers.layer),
+  ),
 );
 
 const layerInitiativeLinearToolkit = servedToolkitRegistration(
