@@ -116,8 +116,17 @@ export const running = (thread: FakeThread): FakeThread => {
   };
 };
 
+type Question = Extract<
+  FakeThread["items"][number],
+  { readonly type: "user_input_request" }
+>["questions"][number];
+
 /** The thread asking `question`, or for an approval of `npm publish` when there is none. */
-export function asking(thread: FakeThread, question: string | null, minute: number): FakeThread {
+export function asking(
+  thread: FakeThread,
+  question: string | ReadonlyArray<Question> | null,
+  minute: number,
+): FakeThread {
   const requestId = RuntimeRequestId.make(`request-${thread.id}`);
   const nodeId = NodeId.make(`node-${thread.id}`);
   const kind = question === null ? "command" : "user_input";
@@ -144,7 +153,10 @@ export function asking(thread: FakeThread, question: string | null, minute: numb
         : {
             ...item,
             type: "user_input_request",
-            questions: [{ id: "answer", header: "Question", question, options: [] }],
+            questions:
+              typeof question === "string"
+                ? [{ id: "answer", header: "Question", question, options: [] }]
+                : [...question],
           },
     ],
     runtimeRequests: [

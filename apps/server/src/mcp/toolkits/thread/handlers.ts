@@ -26,6 +26,7 @@ import {
   newCommandId,
   readCaller,
   readThread,
+  refuseSideChatAnswer,
   unavailable,
 } from "../../threadAccess.ts";
 import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedTaskModes.ts";
@@ -166,7 +167,8 @@ const required = <A>(value: A | undefined, name: string) =>
     : Effect.succeed(value);
 const writesThread = <P extends { readonly threadId?: ThreadId | undefined }, A, E, R>(
   handle: (params: P) => Effect.Effect<A, E, R>,
-) => McpToolAccess.writesThreads((params: P) => [params.threadId], handle);
+  refuse?: Parameters<typeof McpToolAccess.writesThreads<P, A, E, R>>[2],
+) => McpToolAccess.writesThreads((params: P) => [params.threadId], handle, refuse);
 
 // The tool is hidden while the setting is off. A call that still arrives is refused here too.
 const threadGroupsOn = McpInvocationContext.McpInvocationContext.pipe(
@@ -355,32 +357,34 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         return { requestId, questions: item.questions };
       }),
     ),
-    writesThread((input) =>
-      Effect.gen(function* () {
-        const requestId = yield* required(input.requestId, "requestId");
-        const answers = yield* required(input.answers, "answers");
-        const answeredBy = McpInvocationContext.callerThread(
-          yield* McpInvocationContext.McpInvocationContext,
-        );
-        const { threads, projection, item } = yield* readQuestion({
-          threadId: input.threadId,
-          requestId,
-        });
-        const questionIds = new Set(item.questions.map((question) => question.id));
-        const result = yield* threads
-          .dispatch({
-            type: "runtime-request.respond",
-            threadId: projection.thread.id,
-            commandId: yield* newCommandId(),
+    writesThread(
+      (input) =>
+        Effect.gen(function* () {
+          const requestId = yield* required(input.requestId, "requestId");
+          const answers = yield* required(input.answers, "answers");
+          const answeredBy = McpInvocationContext.callerThread(
+            yield* McpInvocationContext.McpInvocationContext,
+          );
+          const { threads, projection, item } = yield* readQuestion({
+            threadId: input.threadId,
             requestId,
-            answers: normalizeAnswerKeys(answers, questionIds),
-            createdBy: "agent",
-            creationSource: "mcp",
-            ...(answeredBy === undefined ? {} : { answeredBy }),
-          })
-          .pipe(Effect.mapError(dispatchFailure));
-        return { sequence: result.sequence };
-      }),
+          });
+          const questionIds = new Set(item.questions.map((question) => question.id));
+          const result = yield* threads
+            .dispatch({
+              type: "runtime-request.respond",
+              threadId: projection.thread.id,
+              commandId: yield* newCommandId(),
+              requestId,
+              answers: normalizeAnswerKeys(answers, questionIds),
+              createdBy: "agent",
+              creationSource: "mcp",
+              ...(answeredBy === undefined ? {} : { answeredBy }),
+            })
+            .pipe(Effect.mapError(dispatchFailure));
+          return { sequence: result.sequence };
+        }),
+      (caller, { threadId }) => refuseSideChatAnswer(caller, threadId),
     ),
   ),
   t3_submit_output: McpToolAccess.actsAsCaller((input) =>

@@ -80,6 +80,7 @@ const descriptor = {
   capabilities: {
     repositoryIdentity: true,
     sideChats: true,
+    workerSideChats: true,
     freshContext: true,
     worktreeLaunchWithoutBaseRef: true,
     fileAttachments: { maxUploadBytes: 10_000_000 },
@@ -491,6 +492,7 @@ const handlers: Record<string, (input: never) => unknown> = {
           ...(command.sideChat ? { sideChatOf: command.sourceThreadId } : {}),
           runs: [],
           items: [],
+          shell: { latestUserMessageAt: null },
         };
         threads = [...threads, fork];
         sequence += 1;
@@ -792,6 +794,8 @@ export function installFakeEnvironment(
     readonly initiativeLinearSuggestions?: boolean;
     /** The server can show issues, also when no thread has one. */
     readonly issues?: boolean;
+    /** False for a server that has side chats, but not of workers. */
+    readonly workerSideChats?: boolean;
   },
 ): Disposable {
   const capabilities: Readonly<Record<string, boolean>> = {
@@ -801,6 +805,7 @@ export function installFakeEnvironment(
     ...(options?.initiativeLinear ? { initiativeLinear: true } : {}),
     ...(options?.initiativeLinearSuggestions ? { initiativeLinearSuggestions: true } : {}),
     ...(options?.issues ? { issues: true } : {}),
+    ...(options?.workerSideChats === false ? { workerSideChats: false } : {}),
   };
   threads = fixtures;
   baseServerConfig = {

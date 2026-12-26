@@ -1,0 +1,250 @@
+import { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  type ExplainableQuestion,
+  findQuestionExplanation,
+  newQuestionExplanationThreadId,
+  questionExplanationDigest,
+  questionExplanationMessage,
+} from "./questionExplanation.ts";
+
+const storage: ExplainableQuestion = {
+  header: "Storage",
+  question: "Where should drafts live?\nThey are lost on reload.",
+  options: [
+    { label: "Server", description: "Synced everywhere", preview: "PUT /drafts\n{ id }" },
+    { label: "Browser", description: "Browser" },
+    { label: "Nowhere", value: "none", description: "Keep losing them" },
+  ],
+};
+const [server, browser, nowhere] = storage.options;
+
+describe("questionExplanationDigest", () => {
+  const digest = questionExplanationDigest({ question: storage });
+
+  it.each<[string, Partial<ExplainableQuestion>, string?]>([
+    ["header", { header: "Drafts" }],
+    ["question", { question: "Where should drafts live?" }],
+    ["option name", { options: [{ ...server!, label: "Cloud" }, browser!, nowhere!] }],
+    ["description", { options: [{ ...server!, description: "Slow" }, browser!, nowhere!] }],
+    ["preview", { options: [{ ...server!, preview: "POST /drafts" }, browser!, nowhere!] }],
+    ["value", { options: [server!, browser!, { ...nowhere!, value: "off" }] }],
+    ["order", { options: [browser!, server!, nowhere!] }],
+    ["one option fewer", { options: [server!, browser!] }],
+    ["several choices", { multiSelect: true }],
+    ["minimum", { minSelections: 2 }],
+    ["extra context", {}, "The user is offline a lot."],
+  ])("a changed %s is another question", (_name, change, context) => {
+    const changed = { question: { ...storage, ...change }, ...(context && { context }) };
+    expect(questionExplanationDigest(changed)).not.toBe(digest);
+  });
+
+  it("the same question asked again keeps its explanation", () => {
+    const again = {
+      ...storage,
+      id: "another-request",
+      required: true,
+      initialAnswer: "Server",
+      multiSelect: false,
+      options: [server!, { label: "Browser" }, nowhere!],
+    };
+    expect(questionExplanationDigest({ question: again, context: "" })).toBe(digest);
+  });
+});
+
+describe("findQuestionExplanation", () => {
+  const sideChat = (
+    id: string,
+    minute: number,
+    state: "ran" | "sent" | "unsent",
+    archivedAt: string | null = null,
+  ) => {
+    const at = `2026-06-20T00:0${minute}:00.000Z`;
+    return {
+      id: ThreadId.make(id),
+      createdAt: at,
+      archivedAt,
+      latestRun:
+        state === "ran"
+          ? {
+              runId: RunId.make(`${id}-run`),
+              status: "completed" as const,
+              requestedAt: at,
+              startedAt: at,
+              completedAt: at,
+              assistantMessageId: null,
+            }
+          : null,
+      latestUserMessageAt: state === "sent" ? at : null,
+    };
+  };
+  const of = (random: string, digest = "abc") => `side-chat:explain:${digest}:${random}`;
+  const archived = "2026-06-21T00:00:00.000Z";
+
+  it.each<
+    [string, ReadonlyArray<Parameters<typeof sideChat>>, string | null, ReadonlyArray<string>]
+  >([
+    ["none", [], null, []],
+    ["one that ran", [[of("a"), 1, "ran"]], of("a"), []],
+    ["one whose message has no run yet", [[of("a"), 1, "sent"]], of("a"), []],
+    [
+      "several, from two devices",
+      [
+        [of("z"), 1, "ran"],
+        [of("b"), 3, "sent"],
+        [of("c"), 3, "ran"],
+        [of("a"), 2, "ran"],
+      ],
+      of("c"),
+      [],
+    ],
+    [
+      "only unsent ones",
+      [
+        [of("z"), 1, "unsent"],
+        [of("a"), 3, "unsent"],
+        [of("b"), 2, "unsent"],
+      ],
+      null,
+      [of("a"), of("b"), of("z")],
+    ],
+    [
+      "a newer unsent one beside a started one",
+      [
+        [of("a"), 1, "ran"],
+        [of("b"), 2, "unsent"],
+      ],
+      of("a"),
+      [of("b")],
+    ],
+    [
+      "archived ones",
+      [
+        [of("a"), 1, "ran", archived],
+        [of("b"), 2, "unsent", archived],
+      ],
+      null,
+      [],
+    ],
+    [
+      "other side chats",
+      [
+        [of("a", "abcd"), 1, "ran"],
+        [of("a", "ab"), 1, "ran"],
+        ["0b7c", 1, "ran"],
+        ["fork:side-chat:explain:abc:a", 1, "unsent"],
+      ],
+      null,
+      [],
+    ],
+  ])("%s", (_name, rows, started, unsent) => {
+    const sideChats = rows.map((row) => sideChat(...row));
+    expect(findQuestionExplanation(sideChats, "abc")).toEqual({ started, unsent });
+  });
+
+  it("finds the one a question's own id names", () => {
+    const digest = questionExplanationDigest({ question: storage });
+    const id = newQuestionExplanationThreadId(digest, "f00d");
+    expect(id).toBe(of("f00d", digest));
+    expect(findQuestionExplanation([sideChat(id, 1, "ran")], digest).started).toBe(id);
+  });
+});
+
+describe("questionExplanationMessage", () => {
+  /** What the format asks for by name, then the copied question's lines that are not blank. */
+  const read = (message: string) => {
+    const start = message.lastIndexOf("\nQuestion (");
+    return {
+      asksFor: [...message.slice(0, start).matchAll(/\*\*([A-Z][A-Za-z ]+):/g)].map(
+        ([, name]) => name,
+      ),
+      question: message
+        .slice(start)
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line !== ""),
+    };
+  };
+  const format = ["Recommendation", "Verdict", "Pros", "Cons", "Risks", "Assumptions"];
+  const question = ["Question (Storage):", "Where should drafts live?", "They are lost on reload."];
+  const options = [
+    "A. Server",
+    "Description: Synced everywhere",
+    "Preview:",
+    "PUT /drafts",
+    "{ id }",
+    "B. Browser",
+    "C. Nowhere",
+    "Description: Keep losing them",
+  ];
+  const ownIdeas = `"These are my own suggestions, not the main thread's."`;
+  const shortened = "Some text below was shortened to fit.";
+
+  it("holds the question, its options in order and the format to answer in", () => {
+    const one = questionExplanationMessage({ question: storage });
+    expect(read(one)).toEqual({ asksFor: format, question: [...question, ...options] });
+    expect(one).not.toContain(ownIdeas);
+    expect(one).not.toContain(shortened);
+
+    const several = questionExplanationMessage({
+      question: { ...storage, multiSelect: true, minSelections: 2 },
+    });
+    expect(read(several)).toEqual({
+      asksFor: [...format, "Best combination"],
+      question: [...question, ...options],
+    });
+    expect(several).toContain("At least 2 must be chosen.");
+
+    const open = questionExplanationMessage({
+      question: { ...storage, options: [] },
+      context: "The user is offline a lot.",
+    });
+    expect(read(open)).toEqual({
+      asksFor: format,
+      question: [...question, "Context for this question:", "The user is offline a lot."],
+    });
+    expect(open).toContain("Suggest 2-4 possible answers");
+    expect(open).toContain(ownIdeas);
+  });
+
+  const limit = 40_000;
+
+  it.each([
+    { name: "previews", preview: 9_000, description: 50, cut: "Preview:" },
+    { name: "descriptions", preview: 0, description: 9_000, cut: "Description:" },
+    { name: "both", preview: 9_000, description: 9_000, cut: "Description:" },
+  ])("keeps every option's name when $name are too long", ({ preview, description, cut }) => {
+    // 28 options, so the letters go past Z. An emoji cut in half would not be well-formed.
+    const names = Array.from({ length: 28 }, (_, index) => `Option ${index + 1}`);
+    const message = questionExplanationMessage({
+      question: {
+        ...storage,
+        options: names.map((label) => ({
+          label,
+          description: "👩‍💻".repeat(description / 5),
+          ...(preview > 0 && { preview: "👩‍💻".repeat(preview / 5) }),
+        })),
+      },
+    });
+    expect(message.length).toBeLessThanOrEqual(limit);
+    // Cut to fit, not thrown away.
+    expect(message.length).toBeGreaterThan(limit * 0.9);
+    expect(message.isWellFormed()).toBe(true);
+    expect(message).toContain(shortened);
+    const letters = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ", "AA", "AB"];
+    const lines = read(message).question;
+    expect(lines.filter((line) => /^[A-Z]+\. /.test(line))).toEqual(
+      names.map((name, index) => `${letters[index]}. ${name}`),
+    );
+    const cutTexts = lines.flatMap((line, index) =>
+      line.startsWith(cut) ? [line === cut ? lines[index + 1] : line.slice(cut.length + 1)] : [],
+    );
+    expect(cutTexts).toHaveLength(28);
+    expect(new Set(cutTexts).size).toBe(1);
+    expect(cutTexts[0]).toMatch(/^(👩‍💻)+… \[shortened\]$/u);
+    if (description === 50) {
+      expect(lines).toContain(`Description: ${"👩‍💻".repeat(10)}`);
+    }
+  });
+});

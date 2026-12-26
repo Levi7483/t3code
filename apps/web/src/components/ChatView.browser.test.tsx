@@ -63,13 +63,16 @@ import {
   ENVIRONMENT_ID,
   PROJECT_ID,
   answerRpc,
+  addThread,
   dispatchedCommands,
+  dropConnection,
   installFakeEnvironment,
   pushThreadEvent,
   rejectPendingCommand,
   threadWithHistory,
   type FakeDriver,
 } from "../../test/fakeEnvironment";
+import { asking, sentAnswers } from "../../test/initiativeFixtures";
 import { openApp } from "../../test/openApp";
 import { act, stubGlobal } from "../../test/render";
 
@@ -1291,6 +1294,181 @@ it("a confirmed sidebar rename shows the new title while the server is saving it
   expect(document.querySelector(`[data-sidebar-row="${threadKey}"]`)?.textContent).not.toContain(
     thread.title,
   );
+});
+
+const draftQuestions = [
+  {
+    id: "storage",
+    header: "Storage",
+    question: "Where should drafts live?",
+    options: [
+      { label: "Server", description: "Synced everywhere", preview: "PUT /drafts" },
+      { label: "Browser", description: "Fast and local" },
+      { label: "Nowhere", description: "Keep losing them" },
+    ],
+  },
+  {
+    id: "expiry",
+    header: "Expiry",
+    question: "When do drafts expire?",
+    options: [{ label: "Never", description: "Never" }],
+  },
+];
+const explainButton = () => page.getByRole("button", { name: "Explain", exact: true });
+const openExplanationButton = () =>
+  page.getByRole("button", { name: "Open explanation", exact: true });
+const explanationForks = () =>
+  dispatchedCommands().flatMap((command) => (command.type === "thread.fork" ? [command] : []));
+/** Opening a thread marks it as visited, which starts nothing. */
+const changes = () => dispatchedCommands().filter(({ type }) => type !== "thread.visit");
+/** What was sent to a thread, which for a side chat comes after its fork. */
+const sentTo = (threadId: ThreadId) =>
+  changes().filter((command) => "threadId" in command && command.threadId === threadId);
+/** The question copied into the message, without blank lines. */
+const copiedQuestion = (text: string) =>
+  text.slice(text.lastIndexOf("Question (")).split(/\n\s*/).filter(Boolean);
+
+it("Explain sends the question on screen to a supervised side chat, and opens that one from then on", async () => {
+  await page.viewport(1400, 900);
+  const thread = asking(threadWithHistory("explain", 1), draftQuestions, 0);
+  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await expect.element(explainButton()).toBeEnabled();
+  {
+    // Whether it has an explanation is not known now.
+    await using _offline = dropConnection();
+    await expect.element(page.getByRole("button", { name: /^Explain/ })).toBeDisabled();
+  }
+  await expect.element(explainButton()).toBeEnabled();
+  await explainButton().dblClick();
+  const pane = page.getByTestId("side-thread-pane");
+  await expect.element(pane).toBeVisible();
+  expect(explanationForks()).toHaveLength(1);
+  const [{ targetThreadId, ...fork }] = explanationForks() as [
+    ReturnType<typeof explanationForks>[number],
+  ];
+  expect(fork).toMatchObject({ sourceThreadId: thread.id, sideChat: true });
+  const [mode, message, ...rest] = sentTo(targetThreadId);
+  expect(rest).toEqual([]);
+  expect(mode).toMatchObject({ type: "thread.runtime-mode.set", runtimeMode: "approval-required" });
+  if (message?.type !== "message.dispatch") throw new Error("The question was not sent");
+  expect(copiedQuestion(message.text)).toEqual([
+    "Question (Storage):",
+    "Where should drafts live?",
+    "A. Server",
+    "Description: Synced everywhere",
+    "Preview:",
+    "PUT /drafts",
+    "B. Browser",
+    "Description: Fast and local",
+    "C. Nowhere",
+    "Description: Keep losing them",
+  ]);
+
+  // Its message never reached the list, and the list's mode can be out of date.
+  const sideChat = { ...threadWithHistory(targetThreadId, 0), sideChatOf: thread.id };
+  const supervised = { runtimeMode: "approval-required", latestUserMessageAt: null } as const;
+  addThread({ ...sideChat, shell: supervised });
+  await explainButton().click();
+  await vi.waitFor(() => expect(sentTo(targetThreadId)).toHaveLength(4));
+  expect(explanationForks()).toHaveLength(1);
+  const [, , modeAgain, messageAgain] = sentTo(targetThreadId);
+  expect(modeAgain).toMatchObject({
+    type: "thread.runtime-mode.set",
+    runtimeMode: "approval-required",
+  });
+  expect(messageAgain).toMatchObject({
+    type: "message.dispatch",
+    commandId: message.commandId,
+    messageId: message.messageId,
+    text: message.text,
+  });
+
+  addThread({ ...threadWithHistory(targetThreadId, 1), sideChatOf: thread.id });
+  await expect.element(openExplanationButton()).toBeEnabled();
+  act(() => useRightPanelStore.getState().close(scopeThreadRef(ENVIRONMENT_ID, thread.id)));
+  await expect.element(pane).not.toBeInTheDocument();
+  const sent = changes().length;
+  await openExplanationButton().click();
+  await expect.element(pane.getByText(`Answer 0 for ${targetThreadId}.`)).toBeVisible();
+  expect(changes()).toHaveLength(sent);
+
+  await page.getByRole("button", { name: /^Browser/ }).click();
+  await expect.element(page.getByText("When do drafts expire?")).toBeVisible();
+  await explainButton().click();
+  await vi.waitFor(() => expect(explanationForks()).toHaveLength(2));
+  const second = explanationForks()[1]!.targetThreadId;
+  expect(second).not.toBe(targetThreadId);
+  await vi.waitFor(() => expect(sentTo(second)).toHaveLength(2));
+  const [, secondMessage] = sentTo(second);
+  expect(copiedQuestion((secondMessage as typeof message).text)).toEqual([
+    "Question (Expiry):",
+    "When do drafts expire?",
+    "A. Never",
+  ]);
+  expect(sentAnswers()).toEqual([]);
+  expect(sentTo(thread.id)).toEqual([]);
+  await page.getByRole("button", { name: /^Never/ }).click();
+  await vi.waitFor(() =>
+    expect(sentAnswers()).toMatchObject([
+      { threadId: thread.id, answers: { storage: "Browser", expiry: "Never" } },
+    ]),
+  );
+});
+
+it("an Explain that fails says why, starts again, and leaves the question to be answered", async () => {
+  await page.viewport(1400, 900);
+  const thread = asking(threadWithHistory("explain-refused", 1), draftQuestions.slice(0, 1), 0);
+  let held = "";
+  using _environment = installFakeEnvironment([thread], {
+    acceptCommands: true,
+    holdCommand: ({ type }) => type === held,
+  });
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  const stages = ["thread.fork", "thread.runtime-mode.set", "message.dispatch"] as const;
+  for (const [index, type] of stages.entries()) {
+    held = type;
+    await explainButton().dblClick();
+    await vi.waitFor(() =>
+      expect(dispatchedCommands().filter((command) => command.type === type)).toHaveLength(1),
+    );
+    await rejectPendingCommand(`No ${type} today.`);
+    await expect.element(page.getByRole("alert")).toMatchTextContent(`No ${type} today.`);
+    await expect.element(page.getByText("Where should drafts live?")).toBeVisible();
+    expect(explanationForks()).toHaveLength(index + 1);
+  }
+  const ids = explanationForks().map(({ targetThreadId }) => targetThreadId);
+  // Without Supervised nothing may be sent, and what never got its question is not kept.
+  expect(sentTo(ids[1]!).map(({ type }) => type)).toEqual([
+    "thread.runtime-mode.set",
+    "thread.delete",
+  ]);
+  expect(sentTo(ids[2]!)).toMatchObject([
+    { type: "thread.runtime-mode.set" },
+    { type: "message.dispatch" },
+    { type: "thread.delete", onlyIfUnused: true },
+  ]);
+
+  held = "";
+  await explainButton().click();
+  await expect.element(page.getByTestId("side-thread-pane")).toBeVisible();
+  await expect.element(page.getByText(/today\./)).not.toBeInTheDocument();
+  expect(new Set(explanationForks().map(({ targetThreadId }) => targetThreadId)).size).toBe(4);
+  await page.getByRole("button", { name: /^Browser/ }).click();
+  await vi.waitFor(() =>
+    expect(sentAnswers()).toMatchObject([{ threadId: thread.id, answers: { storage: "Browser" } }]),
+  );
+});
+
+it("a server that lets side chats answer their main thread's question offers no Explain", async () => {
+  const thread = asking(threadWithHistory("no-explain", 1), draftQuestions.slice(0, 1), 0);
+  using _environment = installFakeEnvironment([thread], {
+    acceptCommands: true,
+    workerSideChats: false,
+  });
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await expect.element(page.getByRole("button", { name: /^Browser/ })).toBeVisible();
+  await expect.element(explainButton()).not.toBeInTheDocument();
 });
 
 it("/fork in an embedded side chat forks from its last completed response", async () => {

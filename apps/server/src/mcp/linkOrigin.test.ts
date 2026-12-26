@@ -16,6 +16,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import {
+  type OrchestrationV2AppThread,
   type OrchestrationV2Run,
   type ThreadGroup,
   withMessageSenderNote,
@@ -284,6 +285,89 @@ const usersOwnThread = Effect.gen(function* () {
     creationSource: "web",
   });
   return threadId;
+});
+
+/** `threadId`'s agent asks which colour, and its turn waits for the answer. */
+const askLiveQuestion = Effect.fn("test.askLiveQuestion")(function* (
+  threadId: ThreadId,
+  name: string,
+) {
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const sessionId = ProviderSessionId.make(`session:${name}`);
+  const requestId = RuntimeRequestId.make(`request:${name}`);
+  const { runs } = yield* projections.getThreadProjection(threadId);
+  const nodeId = runs[0]?.rootNodeId ?? NodeId.make(`node:${name}`);
+  const now = yield* DateTime.now;
+  const event = { threadId, occurredAt: now };
+  yield* projections.apply({
+    ...event,
+    id: EventId.make(`${name}:session`),
+    type: "provider-session.attached",
+    payload: {
+      id: sessionId,
+      driver: adapter.driver,
+      providerInstanceId: instanceId,
+      status: "ready",
+      cwd: "/repo",
+      model: "gpt-5",
+      capabilities: CodexProviderCapabilities,
+      createdAt: now,
+      updatedAt: now,
+      lastError: null,
+    },
+  });
+  yield* projections.apply({
+    ...event,
+    id: EventId.make(`${name}:request`),
+    type: "runtime-request.updated",
+    payload: {
+      id: requestId,
+      nodeId,
+      providerTurnId: null,
+      nativeRequestRef: null,
+      kind: "user_input",
+      status: "pending",
+      responseCapability: { type: "live", providerSessionId: sessionId },
+      createdAt: now,
+      resolvedAt: null,
+    },
+  });
+  yield* projections.apply({
+    ...event,
+    id: EventId.make(`${name}:item`),
+    type: "turn-item.updated",
+    payload: {
+      id: TurnItemId.make(`item:${name}`),
+      threadId,
+      runId: null,
+      nodeId,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "waiting",
+      title: null,
+      startedAt: now,
+      completedAt: null,
+      updatedAt: now,
+      type: "user_input_request",
+      requestId,
+      questions: [
+        {
+          id: "colour",
+          header: "Colour",
+          question: "Which colour?",
+          options: [
+            { label: "Red", description: "Red" },
+            { label: "Green", description: "Green" },
+          ],
+          multiSelect: false,
+        },
+      ],
+    },
+  });
+  return requestId;
 });
 
 it.layer(makeTestLayer())("work a link starts", (it) => {
@@ -767,10 +851,6 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       const projections = yield* ProjectionStore.ProjectionStoreV2;
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const threadId = ThreadId.make("thread:live-question-agent-answer");
-      const sessionId = ProviderSessionId.make("session:live-question-agent-answer");
-      const requestId = RuntimeRequestId.make("request:live-question-agent-answer");
-      const nodeId = NodeId.make("node:live-question-agent-answer");
-      const now = yield* DateTime.now;
       yield* orchestrator.dispatch({
         type: "thread.create",
         commandId: CommandId.make("create:live-question-agent-answer"),
@@ -785,75 +865,7 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
         createdBy: "user",
         creationSource: "web",
       });
-      const event = { threadId, occurredAt: now };
-      yield* projections.apply({
-        ...event,
-        id: EventId.make("live-question-agent-answer:session"),
-        type: "provider-session.attached",
-        payload: {
-          id: sessionId,
-          driver: adapter.driver,
-          providerInstanceId: instanceId,
-          status: "ready",
-          cwd: "/repo",
-          model: "gpt-5",
-          capabilities: CodexProviderCapabilities,
-          createdAt: now,
-          updatedAt: now,
-          lastError: null,
-        },
-      });
-      yield* projections.apply({
-        ...event,
-        id: EventId.make("live-question-agent-answer:request"),
-        type: "runtime-request.updated",
-        payload: {
-          id: requestId,
-          nodeId,
-          providerTurnId: null,
-          nativeRequestRef: null,
-          kind: "user_input",
-          status: "pending",
-          responseCapability: { type: "live", providerSessionId: sessionId },
-          createdAt: now,
-          resolvedAt: null,
-        },
-      });
-      yield* projections.apply({
-        ...event,
-        id: EventId.make("live-question-agent-answer:item"),
-        type: "turn-item.updated",
-        payload: {
-          id: TurnItemId.make("item:live-question-agent-answer"),
-          threadId,
-          runId: null,
-          nodeId,
-          providerThreadId: null,
-          providerTurnId: null,
-          nativeItemRef: null,
-          parentItemId: null,
-          ordinal: 1,
-          status: "waiting",
-          title: null,
-          startedAt: now,
-          completedAt: null,
-          updatedAt: now,
-          type: "user_input_request",
-          requestId,
-          questions: [
-            {
-              id: "colour",
-              header: "Colour",
-              question: "Which colour?",
-              options: [
-                { label: "Red", description: "Red" },
-                { label: "Green", description: "Green" },
-              ],
-              multiSelect: false,
-            },
-          ],
-        },
-      });
+      const requestId = yield* askLiveQuestion(threadId, "live-question-agent-answer");
 
       const sender = {
         environmentId: EnvironmentId.make("environment-laptop"),
@@ -876,6 +888,159 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       assert.equal(reply?.text, "Which colour?\nGreen");
       assert.equal(reply?.createdBy, "agent");
       assert.equal(reply?.creationSource, "mcp");
+    }),
+  );
+
+  it.effect("a side chat answers no question of the threads above it, and other callers do", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const ids = new Map<string, ThreadId>();
+      const id = (name: string) => ids.get(name)!;
+      const addThread = Effect.fn("test.addThread")(function* (
+        name: string,
+        runtimeMode: OrchestrationV2AppThread["runtimeMode"],
+        parent?: readonly [string, "subagent" | "fork" | "side chat"],
+      ) {
+        const threadId = yield* launch(claudeCode, name, { runtimeMode });
+        ids.set(name, threadId);
+        const { thread } = yield* projections.getThreadProjection(threadId);
+        const occurredAt = thread.createdAt;
+        if (parent !== undefined) {
+          const [parentName, relation] = parent;
+          yield* projections.apply({
+            threadId,
+            occurredAt,
+            id: EventId.make(`${threadId}:lineage`),
+            type: "thread.created",
+            payload: {
+              ...thread,
+              creationSource: relation === "subagent" ? "mcp" : "web",
+              lineage: {
+                rootThreadId: id("coordinator"),
+                parentThreadId: id(parentName),
+                relationshipToParent: relation === "side chat" ? "fork" : relation,
+                ...(relation === "side chat" ? { sideChat: true } : {}),
+              },
+            },
+          });
+        }
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`start:${threadId}`),
+          threadId,
+          messageId: MessageId.make(`message:${threadId}`),
+          text: "Go.",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+        });
+        // As when the provider takes the turn, which these tests have none for.
+        const { attempts } = yield* projections.getThreadProjection(threadId);
+        yield* projections.apply({
+          threadId,
+          occurredAt,
+          id: EventId.make(`${threadId}:started`),
+          type: "run-attempt.updated",
+          payload: {
+            ...attempts[0]!,
+            status: "running",
+            startedAt: occurredAt,
+            startedModes: { runtimeMode, interactionMode: "default" },
+          },
+        });
+      });
+      const supervised = "approval-required";
+      yield* addThread("coordinator", supervised);
+      yield* addThread("worker", supervised, ["coordinator", "subagent"]);
+      yield* addThread("worker's side chat", supervised, ["worker", "side chat"]);
+      yield* addThread("side chat's worker", supervised, ["worker's side chat", "subagent"]);
+      yield* addThread("fork of the side chat", supervised, ["worker's side chat", "fork"]);
+      yield* addThread("fork of the worker", supervised, ["worker", "fork"]);
+      yield* addThread("full access chat", "full-access");
+      yield* addThread("its supervised side chat", supervised, ["full access chat", "side chat"]);
+      yield* addThread("its full side chat", "full-access", ["full access chat", "side chat"]);
+
+      const own =
+        "A side chat can't answer a question of the thread it belongs to. The user answers it in that thread. The question is still open.";
+      const answered = { code: undefined, status: "resolved" } as const;
+      const refused = { code: "capability_denied", status: "pending" } as const;
+      const aboveItsMode = { code: "runtime_mode_escalation_denied", status: "pending" } as const;
+      const rows: ReadonlyArray<
+        readonly [
+          caller: string,
+          target: string,
+          expected: typeof answered | typeof refused | typeof aboveItsMode,
+          message?: string,
+        ]
+      > = [
+        ["worker's side chat", "worker", refused, own],
+        ["its supervised side chat", "full access chat", refused, own],
+        ["its full side chat", "full access chat", refused, own],
+        ["worker's side chat", "coordinator", refused],
+        ["side chat's worker", "worker", refused],
+        ["side chat's worker", "worker's side chat", answered],
+        ["worker's side chat", "side chat's worker", answered],
+        ["worker's side chat", "worker's side chat", answered],
+        ["its full side chat", "worker", answered],
+        ["worker's side chat", "full access chat", aboveItsMode],
+        ["fork of the side chat", "worker", answered],
+        ["fork of the worker", "worker", answered],
+        ["worker", "coordinator", answered],
+        ["coordinator", "worker", answered],
+      ];
+      const respond = Effect.fn("test.respond")(function* (
+        caller: string,
+        target: string,
+        requestId: RuntimeRequestId,
+        args: { readonly threadId?: ThreadId } = { threadId: id(target) },
+      ) {
+        const scope: McpInvocationContext.McpInvocationScope = {
+          environmentId: boxEnvironmentId,
+          requestNamespace: `session:${id(caller)}`,
+          thread: {
+            threadId: id(caller),
+            providerSessionId: "session",
+            providerInstanceId: instanceId,
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 0,
+        };
+        const result = yield* call(scope, "t3_pending_request", {
+          action: "respond",
+          requestId,
+          answers: { colour: "Green" },
+          ...args,
+        });
+        const { runtimeRequests } = yield* projections.getThreadProjection(id(target));
+        const text = result.content[0];
+        return {
+          code: failureCode(result),
+          status: runtimeRequests.find((request) => request.id === requestId)?.status,
+          message:
+            result.isError === true && text?.type === "text"
+              ? (JSON.parse(text.text) as { message: string }).message
+              : undefined,
+        };
+      });
+      const outcomes = yield* Effect.forEach(rows, ([caller, target, , message], index) =>
+        Effect.gen(function* () {
+          const requestId = yield* askLiveQuestion(id(target), `above-${index}`);
+          const { code, status, message: said } = yield* respond(caller, target, requestId);
+          return [caller, target, { code, status }, message === undefined ? undefined : said];
+        }),
+      );
+      assert.deepEqual(
+        outcomes,
+        rows.map(([caller, target, expected, message]) => [caller, target, expected, message]),
+      );
+
+      // Without a thread the call is about the caller's own question.
+      const self = "worker's side chat";
+      const ownRequest = yield* askLiveQuestion(id(self), "above-own");
+      assert.deepInclude(yield* respond(self, self, ownRequest, {}), answered);
     }),
   );
 });

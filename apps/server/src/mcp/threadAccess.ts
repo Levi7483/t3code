@@ -283,6 +283,35 @@ export const assertSendableThread = (
       )
     : Effect.void;
 
+/**
+ * The user answers the questions of a side chat's main thread, and of every thread above that. A
+ * worker the side chat started may not answer them either.
+ */
+export const refuseSideChatAnswer = Effect.fn("mcp.refuseSideChatAnswer")(function* (
+  { caller, threads }: Caller,
+  targetThreadId: ThreadId | undefined,
+) {
+  if (caller === undefined || targetThreadId === undefined) return;
+  let belowSideChat = false;
+  let thread: OrchestrationV2ThreadShell | null = caller;
+  while (thread !== null) {
+    const lineage: OrchestrationV2ThreadShell["lineage"] = thread.lineage;
+    const { sideChat, relationshipToParent, parentThreadId } = lineage;
+    if (parentThreadId === null || (!sideChat && relationshipToParent !== "subagent")) return;
+    belowSideChat ||= sideChat === true;
+    if (belowSideChat && parentThreadId === targetThreadId) {
+      return yield* new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message:
+          thread === caller
+            ? "A side chat can't answer a question of the thread it belongs to. The user answers it in that thread. The question is still open."
+            : "This thread can't answer that thread's question, because it is a side chat below that thread or works for one. The user answers it in that thread. The question is still open.",
+      });
+    }
+    thread = yield* threads.getThreadShell(parentThreadId).pipe(Effect.mapError(unavailable));
+  }
+});
+
 /** Background subagents retain credentials until provider exit; archived threads and other instances cannot act. */
 export const isLiveCallerShell = (
   shell: Pick<
