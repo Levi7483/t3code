@@ -38,10 +38,8 @@ import {
   PlayIcon,
   PlusIcon,
   Trash2Icon,
-  XIcon,
 } from "lucide-react";
-import { type KeyboardEvent, useRef, useState } from "react";
-import { useShallow } from "zustand/react/shallow";
+import { useRef, useState } from "react";
 
 import { APP_VERSION } from "~/branding";
 import { useThreadActions } from "~/hooks/useThreadActions";
@@ -63,8 +61,7 @@ import { SettingsGroup } from "../settings/SettingsGroup";
 import { SettingsScopeProvider } from "../settings/SettingsScopeContext";
 import { useSettingsProjectGroups } from "../settings/useSettingsProjectGroups";
 import { useOpenThreadFamily } from "../ThreadRouteView";
-import { LandedClickGuard, useLandedClicks } from "../chat/LandedClickGuard";
-import { useRequestResponses } from "../chat/requestResponses";
+import { LandedClickGuard } from "../chat/LandedClickGuard";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { sidebarProviderEntriesAtom } from "../Sidebar";
 import { resolveThreadLastVisitedAt } from "../Sidebar.logic";
@@ -81,7 +78,7 @@ import { Spinner } from "../ui/spinner";
 import { Textarea } from "../ui/textarea";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
-import { useAskingRequests, WorkerRequests } from "./WorkerRequests";
+import { AnsweredElsewhere } from "./AnsweredElsewhere";
 import { InitiativeStatusBadge } from "./InitiativeStatusBadge";
 import { useInitiativeDraft } from "./initiativeDrafts";
 import { InitiativeNotice } from "./InitiativeNotice";
@@ -94,6 +91,8 @@ import { useArrivalOrder } from "./useArrivalOrder";
 import { useMovesBy } from "./useMovesBy";
 import { usePanelFocus } from "./usePanelFocus";
 import { INITIATIVE_FAILURE_TITLES, useInitiativeActions } from "./useInitiativeActions";
+import { type AskingThread, ignoreHeldEnter, useOpenRequest } from "./useOpenRequest";
+import { type useAskingRequests, WorkerRequests } from "./WorkerRequests";
 
 const TABS = ["threads", "tasks", "memory", "instructions", "scheduled"] as const;
 type Tab = (typeof TABS)[number];
@@ -112,12 +111,6 @@ const GROUP_LABELS: Record<Exclude<InitiativeGroup, "resolved">, string | Msg> =
   working: msg({ context: "threads that are running" })`Working`,
   idle: msg({ context: "threads that finished their work" })`Done`,
 };
-
-/** A worker whose request the user asked to see. */
-interface AskedWorker {
-  readonly id: ThreadId;
-  readonly title: string;
-}
 
 export function InitiativePanel({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
   const initiative = useInitiative(threadRef);
@@ -149,7 +142,7 @@ function InitiativeOverview({
   const m = useMessages();
   const navigate = useNavigate();
   const [pickedTab, setTab] = useState<Tab>("threads");
-  const [asked, setAsked] = useState<AskedWorker | null>(null);
+  const [asked, setAsked] = useState<AskingThread | null>(null);
   const tasksSupported = useInitiativeTasksSupported(threadRef.environmentId);
   const tabs = TABS.filter((entry) => entry !== "tasks" || tasksSupported);
   const tab = tabs.includes(pickedTab) ? pickedTab : "threads";
@@ -289,7 +282,7 @@ function WorkersTab({
   asked,
 }: {
   readonly threadRef: ScopedThreadRef;
-  readonly asked: AskedWorker | null;
+  readonly asked: AskingThread | null;
 }) {
   const { environmentId, threadId } = threadRef;
   const familyRead = threadFamilyRead(
@@ -325,47 +318,24 @@ function WorkersTab({
 type WorkerGroup = ReturnType<typeof groupInitiativeWorkers>[number];
 type Worker = WorkerGroup["workers"][number];
 
-interface OpenWorker {
-  readonly id: ThreadId;
-  readonly title: string;
-  /** The requests it last showed, to say what became of them once the worker is gone. */
-  readonly shown: ReadonlyArray<{ readonly key: string; readonly isQuestion: boolean }>;
-  /** The ones among them that were answered here. */
-  readonly answered: ReadonlyArray<string>;
-  /** It opened because the previous worker was answered here. */
-  readonly advanced: boolean;
-}
-
-const openWorkerOf = ({ shell }: Worker, advanced: boolean): OpenWorker => ({
+const askingThreadOf = ({ shell }: Worker): AskingThread => ({
   id: shell.id,
   title: formatSubagentDisplayTitle(shell.title),
-  shown: [],
-  answered: [],
-  advanced,
 });
-
-/** Holding Enter down answers one request, not the ones that follow it. */
-function ignoreHeldEnter(event: KeyboardEvent) {
-  if (event.repeat && event.key === "Enter" && !(event.target instanceof HTMLTextAreaElement)) {
-    event.preventDefault();
-  }
-}
 
 function WorkerGroups({
   threadRef,
   groups: sortedGroups,
-  asked: initiallyAsked,
+  asked,
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly groups: ReadonlyArray<WorkerGroup>;
   /** Opens first. Read only when this mounts. */
-  readonly asked: AskedWorker | null;
+  readonly asked: AskingThread | null;
 }) {
-  const gt = useGT();
   const m = useMessages();
   const navigate = useNavigate();
   const { environmentId } = threadRef;
-  // One request is open at a time, so only the threads behind it are loaded.
   const waiting = useArrivalOrder(
     sortedGroups.find(({ group }) => group === "waiting")?.workers ?? [],
     ({ shell }) => shell.id,
@@ -373,65 +343,15 @@ function WorkerGroups({
   const groups = sortedGroups.map((entry) =>
     entry.group === "waiting" ? { ...entry, workers: waiting } : entry,
   );
-  const asking = waiting.filter(workerAsksHere);
-  const next = (advanced: boolean) =>
-    asking[0] === undefined ? null : openWorkerOf(asking[0], advanced);
-  // Until the user opens or closes a request here.
-  const [asked, setAsked] = useState(initiallyAsked);
-  const [open, setOpen] = useState(() => {
-    const worker = asking.find(({ shell }) => shell.id === asked?.id);
-    return worker === undefined ? next(false) : openWorkerOf(worker, false);
-  });
-  const [closedByUser, setClosedByUser] = useState(false);
-  const [resolvedElsewhere, setResolvedElsewhere] = useState(() =>
-    asked === null || asking.some(({ shell }) => shell.id === asked.id) ? null : asked.title,
-  );
-  const requests = useAskingRequests(open && scopeThreadRef(environmentId, open.id));
   const listRef = useRef<HTMLDivElement>(null);
   const noticeMoves = useMovesBy(useInitiativeNotice(threadRef), listRef);
-  const clicks = useLandedClicks([
-    // The notice above this list moved everything here, as if something had left.
-    `moved by the notice:${noticeMoves}`,
-    ...(asked === null ? [] : [`asked:${asked.id}`]),
-    ...asking.map(({ shell }) => shell.id),
-    ...requests.cards.map(({ key }) => key),
-  ]);
-  // A response is dropped with its request, so what was answered here is noted while it is there.
-  const responses = useRequestResponses(
-    useShallow((state) => requests.cards.map(({ key }) => state[key]?.status)),
-  );
-
-  if (open === null) {
-    if (!closedByUser && asking.length > 0) setOpen(next(false));
-  } else if (!asking.some(({ shell }) => shell.id === open.id)) {
-    const elsewhere =
-      open.shown.some(({ key, isQuestion }) => isQuestion && !open.answered.includes(key)) ||
-      // The user came for this one, and it was gone before it could be shown.
-      (open.shown.length === 0 && open.id === asked?.id);
-    setResolvedElsewhere(elsewhere ? open.title : null);
-    setOpen(next(open.answered.length > 0));
-  } else if (requests.cards.length > 0) {
-    const shown = requests.cards.map(({ key, approval }) => ({
-      key,
-      isQuestion: approval === null,
-    }));
-    const failed = shown.filter((_, index) => responses[index] === "failed");
-    const answered = [
-      ...open.answered.filter((key) => !failed.some((card) => card.key === key)),
-      ...shown.flatMap(({ key }, index) =>
-        (responses[index] === "sending" || responses[index] === "sent") &&
-        !open.answered.includes(key)
-          ? [key]
-          : [],
-      ),
-    ];
-    if (
-      answered.join() !== open.answered.join() ||
-      shown.map(({ key }) => key).join() !== open.shown.map(({ key }) => key).join()
-    ) {
-      setOpen({ ...open, shown, answered });
-    }
-  }
+  const request = useOpenRequest({
+    threadRef,
+    asking: waiting.filter(workerAsksHere).map(askingThreadOf),
+    asked,
+    // The notice above this list moved everything here.
+    moved: [`moved by the notice:${noticeMoves}`],
+  });
 
   const openThread = (threadId: ThreadId, target: EnvironmentId = environmentId) =>
     void navigate({
@@ -443,30 +363,12 @@ function WorkerGroups({
       ref={listRef}
       tabIndex={-1}
       // Where focus goes when the control in use is gone: the open requests, or here, not Pause.
-      data-workspace-focus-default={open === null ? "" : undefined}
+      data-workspace-focus-default={request.openId === null ? "" : undefined}
       onKeyDownCapture={ignoreHeldEnter}
       className="scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto p-3 outline-none"
     >
-      <LandedClickGuard
-        // The second click of a double-click on Answer lands here.
-        guarded={clicks.moved || (asked !== null && clicks.isNew(`asked:${asked.id}`))}
-        className="space-y-4"
-      >
-        {resolvedElsewhere === null ? null : (
-          <div className="flex items-start gap-2 rounded-md bg-muted/50 py-1.5 pr-1 pl-2 text-xs text-muted-foreground">
-            <p role="status" className="min-w-0 flex-1 py-1 wrap-anywhere">
-              {gt`${{ title: resolvedElsewhere }} no longer needs your answer. It was answered elsewhere, or the agent moved on.`}
-            </p>
-            <Button
-              size="icon-xs"
-              variant="ghost-muted"
-              aria-label={gt`Dismiss`}
-              onClick={() => setResolvedElsewhere(null)}
-            >
-              <XIcon />
-            </Button>
-          </div>
-        )}
+      <LandedClickGuard guarded={request.guarded} className="space-y-4">
+        <AnsweredElsewhere title={request.answeredElsewhere} onDismiss={request.dismiss} />
         {groups.map(({ group, workers: rows }) => {
           const renderWorker = (worker: Worker) => (
             <WorkerRow
@@ -474,17 +376,11 @@ function WorkerGroups({
               threadRef={threadRef}
               worker={worker}
               group={group}
-              asking={open?.id === worker.shell.id ? requests : null}
-              asked={worker.shell.id === asked?.id}
-              isNew={clicks.isNew}
-              advanced={open !== null && (open.advanced || open.answered.length > 0)}
-              onToggle={(opened) => {
-                setAsked(null);
-                setClosedByUser(!opened);
-                setResolvedElsewhere(null);
-                setOpen(opened ? openWorkerOf(worker, false) : null);
-                clicks.reset();
-              }}
+              asking={request.openId === worker.shell.id ? request.requests : null}
+              asked={worker.shell.id === request.asked?.id}
+              isNew={request.isNew}
+              advanced={request.advanced}
+              onToggle={(opened) => request.toggle(askingThreadOf(worker), opened)}
               onOpenThread={openThread}
             />
           );
