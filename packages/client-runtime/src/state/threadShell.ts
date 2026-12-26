@@ -44,6 +44,8 @@ const EMPTY_THREADS: ReadonlyArray<OrchestrationV2ThreadShell> = Object.freeze([
 const EMPTY_SCOPED_THREAD_REFS: ReadonlyArray<ScopedThreadRef> = Object.freeze([]);
 const EMPTY_THREAD_INDEX: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell> = new Map();
 const EMPTY_SUBAGENT_REQUESTS: ReadonlyMap<ThreadId, never> = new Map<ThreadId, never>();
+const NO_INITIATIVES: ReadonlySet<ThreadId> = new Set();
+const NO_INITIATIVES_ATOM = Atom.make(NO_INITIATIVES);
 const EMPTY_SIDE_CHATS_BY_PARENT: ReadonlyMap<
   ThreadId,
   ReadonlyArray<OrchestrationV2ThreadShell>
@@ -219,6 +221,19 @@ function sideChatRequest(thread: OrchestrationV2ThreadShell): PendingSubagentReq
   return requestOf(thread) ?? (waitsOnUser(thread) ? "user_input" : null);
 }
 
+/** An initiative's worker leaves its question to the user, so one it did not wait for stays open. */
+const stoppedWorkerRequest = (
+  thread: OrchestrationV2ThreadShell,
+  initiativeIds: ReadonlySet<ThreadId>,
+): PendingSubagentRequest | null =>
+  thread.lineage.parentThreadId !== null &&
+  initiativeIds.has(thread.lineage.parentThreadId) &&
+  thread.archivedAt === null &&
+  !isProviderNativeSubagentThread(thread) &&
+  requestOf(thread) === "user_input"
+    ? "user_input"
+    : null;
+
 const asksParent = (thread: OrchestrationV2ThreadShell) =>
   subagentRequest(thread) !== null || sideChatRequest(thread) !== null;
 
@@ -226,7 +241,7 @@ const asksParent = (thread: OrchestrationV2ThreadShell) =>
  * The threads to flag for a subagent's live approval, up its
  * subagent chain and through a side chat to its parent. `delegated` are tasks this
  * environment's threads delegated to linked environments, with what each one, or its
- * own subagents, asks.
+ * own subagents, asks. `initiativeIds` are the threads that coordinate an initiative.
  */
 export function pendingSubagentRequestsByThread(
   threads: ReadonlyArray<OrchestrationV2ThreadShell>,
@@ -234,6 +249,7 @@ export function pendingSubagentRequestsByThread(
     readonly parentThreadId: ThreadId;
     readonly request: RolledUpRequest;
   }> = [],
+  initiativeIds: ReadonlySet<ThreadId> = NO_INITIATIVES,
 ): ReadonlyMap<ThreadId, RolledUpRequest> {
   const requests = new Map<ThreadId, RolledUpRequest>();
   let byId: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell> | undefined;
@@ -263,7 +279,10 @@ export function pendingSubagentRequestsByThread(
       continue;
     }
     if (child.lineage.relationshipToParent !== "subagent") continue;
-    const request = rolledUpRequest(child, subagentRequest(child));
+    const request = rolledUpRequest(
+      child,
+      subagentRequest(child) ?? stoppedWorkerRequest(child, initiativeIds),
+    );
     if (request === null) continue;
     const parent = parentId === null ? undefined : threadOf(parentId);
     const askedAt = child.pendingRuntimeRequest?.createdAt;
@@ -519,7 +538,10 @@ export function createEnvironmentThreadShellAtoms(input: {
   ) => Atom.Atom<ReadonlyArray<string> | null>;
   /** The environment's Thread groups setting. While off, its threads read as having no group. */
   readonly threadGroupsEnabledAtom: (environmentId: EnvironmentId) => Atom.Atom<boolean>;
+  /** The threads that coordinate an initiative, for a client that shows initiatives. */
+  readonly initiativeIdsAtom?: (environmentId: EnvironmentId) => Atom.Atom<ReadonlySet<ThreadId>>;
 }) {
+  const initiativeIdsAtom = input.initiativeIdsAtom ?? (() => NO_INITIATIVES_ATOM);
   // Point reads and aggregate lists share values without keeping an atom alive
   // for every listed thread. Replaced source objects can be collected.
   const scopedThreads = new WeakMap<
@@ -708,7 +730,11 @@ export function createEnvironmentThreadShellAtoms(input: {
   const localSubagentRequestsAtom = Atom.family((environmentId: EnvironmentId) => {
     let previous: ReadonlyMap<ThreadId, RolledUpRequest> = EMPTY_SUBAGENT_REQUESTS;
     return Atom.make((get) => {
-      const next = pendingSubagentRequestsByThread(get(environmentThreadsAtom(environmentId)));
+      const next = pendingSubagentRequestsByThread(
+        get(environmentThreadsAtom(environmentId)),
+        [],
+        get(initiativeIdsAtom(environmentId)),
+      );
       if (sameRequests(previous, next)) return previous;
       previous = next;
       return next;
@@ -764,6 +790,7 @@ export function createEnvironmentThreadShellAtoms(input: {
         const requests = pendingSubagentRequestsByThread(
           get(environmentThreadsAtom(environmentId)),
           delegated,
+          get(initiativeIdsAtom(environmentId)),
         );
         if (sameRequests(requestsOf(environmentId), requests)) continue;
         next.set(environmentId, requests);

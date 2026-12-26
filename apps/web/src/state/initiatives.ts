@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { Initiative } from "@t3tools/contracts/initiative";
 import * as Atom from "effect/reactivity/Atom";
@@ -48,6 +48,19 @@ const initiativeEnvironmentsKeyAtom = Atom.make((get) =>
 const environmentInitiativesAtom = Atom.family((environmentId: EnvironmentId) =>
   environmentQueryDataAtom(serverEnvironment.initiativesLive({ environmentId, input: {} })),
 );
+
+/** The threads that coordinate an initiative, the same set until one starts or goes away. */
+export const initiativeIdsAtom = Atom.family((environmentId: EnvironmentId) => {
+  let previous: ReadonlySet<ThreadId> = new Set();
+  return Atom.make((get) => {
+    const list = get(initiativesSupportedAtom(environmentId))
+      ? get(environmentInitiativesAtom(environmentId))
+      : null;
+    const next = new Set(list?.initiatives.map((initiative) => initiative.id));
+    if (next.size !== previous.size || [...next].some((id) => !previous.has(id))) previous = next;
+    return previous;
+  }).pipe(Atom.withLabel(`web-initiative-ids:${environmentId}`));
+});
 
 const initiativeListsAtom = environmentAtomList("web-initiative-lists", environmentInitiativesAtom);
 
