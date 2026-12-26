@@ -331,6 +331,7 @@ describe("runMigrations", () => {
       assert.deepStrictEqual([yield* threads, yield* tasks], before);
       assert.deepStrictEqual(yield* initiatives, savedInitiatives);
       assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_tasks`, []);
+      assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_last_seen`, []);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 });

@@ -15,6 +15,7 @@
     "./mobile-terminal-input": "./src/mobileTerminalInput.ts",
     "./mobile-thread-title": "./src/mobileThreadTitle.ts",
     "./initiative-failure": "./src/initiativeFailure.ts",
+    "./initiative-last-seen": "./src/initiativeLastSeen.ts",
     "./initiative-overview": "./src/initiativeOverview.ts",
     "./initiative-task-stage": "./src/initiativeTaskStage.ts",
     "./list-format": "./src/listFormat.ts",

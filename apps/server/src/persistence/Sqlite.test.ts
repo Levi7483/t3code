@@ -114,7 +114,7 @@ const layerT3Home = ServerConfig.layerTest(process.cwd(), { prefix: "t3-sqlite-c
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig", (it) => {
   it.effect("does not migrate a T3 home a running server owns", () =>
     Effect.gen(function* () {
-      const recorded = BUILD_MIGRATION_HEAD - 1;
+      const recorded = migrationManifest.at(-2)![0];
       yield* migrateTo(recorded);
       yield* ownT3Home();
 
