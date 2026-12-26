@@ -5,6 +5,7 @@ import {
   readTaskField,
 } from "@t3tools/client-runtime/initiative-task-list";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { InitiativeTask } from "@t3tools/contracts/initiativeTask";
 import {
   INITIATIVE_TASK_DESCRIPTION_MAX_CHARS,
   INITIATIVE_TASK_TITLE_MAX_CHARS,
@@ -27,6 +28,7 @@ import { Textarea } from "../ui/textarea";
 import { TaskStage, TaskWorker, useTaskWorkerNames } from "./InitiativeTaskInfo";
 import { NO_NEW_TASK, newTaskText, useInitiativeTaskDrafts } from "./initiativeTaskDrafts";
 import { NotLoaded, UpdatesStopped } from "./PanelMessage";
+import { needsSavedText, PlanPageActions, PlanPageInfo } from "./PlanOnPage";
 import { type InitiativeTaskDecision, showInitiativeTaskFailure } from "./useInitiativeTaskChanges";
 
 function TaskForm({
@@ -209,12 +211,15 @@ export function NewTaskPage({
 export function InitiativeTaskPage({
   threadRef,
   row,
+  tasks,
   canChange,
   isChanging,
   onDecide,
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly row: InitiativeTaskRow;
+  /** All of the initiative's. */
+  readonly tasks: ReadonlyArray<InitiativeTask>;
   readonly canChange: boolean;
   readonly isChanging: boolean;
   readonly onDecide: (decision: InitiativeTaskDecision) => void;
@@ -285,6 +290,15 @@ export function InitiativeTaskPage({
     }));
   };
 
+  const hasUnsavedText = title.dirty || description?.dirty === true;
+  // The title comes from the list and the description from the details, and either can be newer.
+  const fingerprint = task.plan?.fingerprint ?? null;
+  const showsOneVersion =
+    !saving &&
+    title.text === task.title &&
+    description !== null &&
+    description.text === details.data?.description &&
+    details.data.fingerprint === fingerprint;
   const titleChanged = title.changed && !saving;
   const descriptionChanged = description?.changed === true && !saving;
   return (
@@ -298,7 +312,7 @@ export function InitiativeTaskPage({
         }
         canChange={canChange}
         saving={saving}
-        unchanged={!title.dirty && description?.dirty !== true}
+        unchanged={!hasUnsavedText}
         onTitle={(text) =>
           changeEdit(id, (current) => ({
             ...current,
@@ -335,11 +349,18 @@ export function InitiativeTaskPage({
               )}
             </div>
             <TaskWorker threadRef={threadRef} row={row} name={workerName(row)} />
+            <PlanPageInfo threadRef={threadRef} row={row} tasks={tasks} />
           </div>
         }
         actions={
           !finished ? (
             <>
+              <PlanPageActions
+                threadRef={threadRef}
+                row={row}
+                drawnFingerprint={showsOneVersion ? fingerprint : null}
+                disabled={isChanging}
+              />
               <Button
                 size="sm"
                 variant="outline"
@@ -379,27 +400,36 @@ export function InitiativeTaskPage({
         }
         // Below the buttons, so it never moves them under the pointer.
         notice={
-          titleChanged || descriptionChanged ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <p className="text-sm text-warning-foreground" role="status">
-                {titleChanged && descriptionChanged ? (
-                  <T>The title and description changed while you were editing them.</T>
-                ) : titleChanged ? (
-                  <T>The title changed while you were editing it.</T>
-                ) : (
-                  <T>The description changed while you were editing it.</T>
-                )}
+          <>
+            {canChange && hasUnsavedText && needsSavedText(row) ? (
+              <p className="text-xs text-muted-foreground">
+                <T>Save your changes first, then you can approve the task.</T>
               </p>
-              <Button
-                size="sm"
-                variant="outline"
-                title={gt`Drops your edits and shows the new text.`}
-                onClick={() => dropDrafts({ title: titleChanged, description: descriptionChanged })}
-              >
-                <T context="show the newer text of a file">Reload</T>
-              </Button>
-            </div>
-          ) : null
+            ) : null}
+            {titleChanged || descriptionChanged ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-sm text-warning-foreground" role="status">
+                  {titleChanged && descriptionChanged ? (
+                    <T>The title and description changed while you were editing them.</T>
+                  ) : titleChanged ? (
+                    <T>The title changed while you were editing it.</T>
+                  ) : (
+                    <T>The description changed while you were editing it.</T>
+                  )}
+                </p>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  title={gt`Drops your edits and shows the new text.`}
+                  onClick={() =>
+                    dropDrafts({ title: titleChanged, description: descriptionChanged })
+                  }
+                >
+                  <T context="show the newer text of a file">Reload</T>
+                </Button>
+              </div>
+            ) : null}
+          </>
         }
       />
     </LandedClickGuard>

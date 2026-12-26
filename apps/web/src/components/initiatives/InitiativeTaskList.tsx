@@ -14,21 +14,22 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { canApproveUnproposed } from "@t3tools/client-runtime/initiative-plan";
 import type { InitiativeTaskRow } from "@t3tools/client-runtime/initiative-task-list";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
+import type { InitiativeTask, InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import { T, useGT } from "gt-react";
-import { GripVerticalIcon, MoreHorizontalIcon } from "lucide-react";
+import { GripVerticalIcon } from "lucide-react";
 import { type ComponentProps, type ReactNode, useState } from "react";
 
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { Button } from "../ui/button";
 import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
-import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { Spinner } from "../ui/spinner";
 import { TaskStage, TaskWorker, useTaskWorkerNames } from "./InitiativeTaskInfo";
+import { InitiativeTaskMenu } from "./InitiativeTaskMenu";
 import { ShowMoreButton } from "./ShowMoreButton";
 import type { InitiativeTaskDecision } from "./useInitiativeTaskChanges";
 
@@ -44,6 +45,7 @@ export interface TaskSection {
 export interface TaskActions {
   readonly onOpen: (id: InitiativeTaskId) => void;
   readonly onAnswer: (worker: { readonly id: ThreadId; readonly title: string }) => void;
+  readonly onApprove: (task: InitiativeTask) => void;
   readonly onDecide: (id: InitiativeTaskId, decision: InitiativeTaskDecision) => void;
   /** Puts a task in the place of another, as seen in `shownIds`. */
   readonly onMove: (
@@ -71,7 +73,7 @@ export function InitiativeTaskList({
   readonly threadRef: ScopedThreadRef;
   readonly rows: ReadonlyMap<InitiativeTaskId, InitiativeTaskRow>;
   readonly open: TaskSection;
-  /** All open tasks in order, also those not on screen. */
+  /** All tasks of the open list in order, also those not on screen. */
   readonly openIds: ReadonlyArray<InitiativeTaskId>;
   readonly finished: TaskSection;
   readonly finishedExpanded: boolean;
@@ -252,6 +254,7 @@ function TaskRow({
   openIds,
   onOpen,
   onAnswer,
+  onApprove,
   onDecide,
   onMove,
   handle,
@@ -262,6 +265,7 @@ function TaskRow({
   const gt = useGT();
   const { task, stage } = row;
   const { id, title, worker } = task;
+  const place = openIds.indexOf(id);
   return (
     <li
       {...item}
@@ -297,7 +301,19 @@ function TaskRow({
         {!canChange ? null : isChanging ? (
           <Spinner size="sm" />
         ) : (
-          <TaskMenu row={row} openIds={openIds} onDecide={onDecide} onMove={onMove} />
+          <InitiativeTaskMenu
+            row={row}
+            moves={{
+              up: place > 0,
+              down: place < openIds.length - 1,
+              onMove: (to) => {
+                const overId = openIds[to === "top" ? 0 : to === "up" ? place - 1 : place + 1];
+                if (overId !== undefined) onMove(id, overId, openIds);
+              },
+            }}
+            onApprove={canApproveUnproposed(row) ? () => onApprove(task) : undefined}
+            onDecide={onDecide}
+          />
         )}
       </div>
       {worker === null ? null : (
@@ -306,59 +322,5 @@ function TaskRow({
         </div>
       )}
     </li>
-  );
-}
-
-function TaskMenu({
-  row: { task, finished },
-  openIds,
-  onDecide,
-  onMove,
-}: Pick<TaskRowProps, "row" | "openIds" | "onDecide" | "onMove">) {
-  const gt = useGT();
-  const { id, title, resolution } = task;
-  const place = openIds.indexOf(id);
-  const moveTo = (over: number) => {
-    const overId = openIds[over];
-    if (overId !== undefined) onMove(id, overId, openIds);
-  };
-  return (
-    <Menu>
-      <MenuTrigger
-        render={<Button size="icon-xs" variant="ghost" aria-label={gt`Actions for ${{ title }}`} />}
-      >
-        <MoreHorizontalIcon />
-      </MenuTrigger>
-      <MenuPopup align="end">
-        {!finished ? (
-          <>
-            <MenuItem disabled={place <= 0} onClick={() => moveTo(0)}>
-              <T>Move to top</T>
-            </MenuItem>
-            <MenuItem disabled={place <= 0} onClick={() => moveTo(place - 1)}>
-              <T>Move up</T>
-            </MenuItem>
-            <MenuItem disabled={place === openIds.length - 1} onClick={() => moveTo(place + 1)}>
-              <T>Move down</T>
-            </MenuItem>
-            <MenuSeparator />
-            <MenuItem onClick={() => onDecide(id, { resolution: "done" })}>
-              <T>Mark done</T>
-            </MenuItem>
-            <MenuItem onClick={() => onDecide(id, { resolution: "canceled" })}>
-              <T>Cancel task</T>
-            </MenuItem>
-          </>
-        ) : resolution !== null ? (
-          <MenuItem onClick={() => onDecide(id, { resolution: null })}>
-            <T>Reopen</T>
-          </MenuItem>
-        ) : (
-          <MenuItem onClick={() => onDecide(id, { worker: null })}>
-            <T>Unlink worker</T>
-          </MenuItem>
-        )}
-      </MenuPopup>
-    </Menu>
   );
 }

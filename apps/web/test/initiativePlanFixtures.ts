@@ -1,0 +1,244 @@
+// An initiative whose tasks wait for approval, for tests that open the app on it. Importing the fake
+// environment here does not mock the connection driver: each test file does that itself.
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { Initiative } from "@t3tools/contracts/initiative";
+import type {
+  InitiativePlanApproveInput,
+  InitiativePlanSendBackInput,
+  InitiativePlanSetWorkerLimitInput,
+  InitiativePlanWithdrawInput,
+} from "@t3tools/contracts/initiativePlan";
+import {
+  type InitiativeQueue,
+  type InitiativeTask,
+  InitiativeTaskError,
+  InitiativeTaskId,
+  type InitiativeTaskPlan,
+  type InitiativeTaskUpdateInput,
+} from "@t3tools/contracts/initiativeTask";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
+
+import {
+  answerRpc,
+  type FakeThread,
+  installFakeEnvironment,
+  liveValue,
+  PROJECT_ID,
+  threadWithHistory,
+} from "./fakeEnvironment";
+
+const AT = "2026-03-17T19:12:28.000Z";
+
+export const taskId = InitiativeTaskId.make;
+
+/** A task as a server with plan approval sends it. Its fingerprint is `<id>-1`. */
+export const plannedTask = (
+  id: string,
+  title: string,
+  plan: Partial<InitiativeTaskPlan> = {},
+  fields: Partial<InitiativeTask> = {},
+): InitiativeTask => ({
+  id: taskId(id),
+  title,
+  worker: null,
+  issue: null,
+  resolution: null,
+  createdAt: AT,
+  updatedAt: AT,
+  ...fields,
+  plan: {
+    approval: "none",
+    fingerprint: `${id}-1`,
+    waitsFor: [],
+    expectedFiles: [],
+    modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+    queued: false,
+    starting: false,
+    ...plan,
+  },
+});
+export const proposed = { approval: "proposed" } as const;
+export const queued = { approval: "approved", queued: true } as const;
+
+export const refusedChange = (message: string) =>
+  Effect.fail(new InitiativeTaskError({ reason: "failed", message }));
+
+export const CHANGED_MESSAGE =
+  "This task changed since you last saw it. Check it and approve it again.";
+
+/** What one task's description says, and which version of the task it belongs to. */
+interface Details {
+  readonly description: string;
+  readonly fingerprint: string | null;
+}
+
+export interface ServePlanOptions {
+  readonly tasks: ReadonlyArray<InitiativeTask>;
+  /** Null for one that has not loaded. */
+  readonly descriptions?: Readonly<Record<string, string | null>>;
+  readonly queue?: Partial<InitiativeQueue>;
+  /** Whether the server announces plan approval. It sends the plan and the queue either way. */
+  readonly announced?: boolean;
+  /** Threads beside the coordinator's own. */
+  readonly threads?: (initiative: ThreadId) => ReadonlyArray<FakeThread>;
+  /** Answers the nth change. `save` does what the server does with it. */
+  readonly reply?: (
+    save: Effect.Effect<unknown>,
+    index: number,
+  ) => Effect.Effect<unknown, InitiativeTaskError>;
+}
+
+/** A server with one initiative of its own. `calls` gets every change it is asked for. */
+export function servePlan(id: string, options: ServePlanOptions) {
+  const initiative: Initiative = {
+    id: ThreadId.make(id),
+    projectId: PROJECT_ID,
+    name: `Initiative ${id}`,
+    goal: "Make the CLI reliable enough to publish",
+    status: "active",
+    createdAt: AT,
+    updatedAt: AT,
+  };
+  const stack = new DisposableStack();
+  stack.use(
+    installFakeEnvironment(
+      [
+        { ...threadWithHistory(id, 1), title: initiative.name },
+        ...(options.threads?.(initiative.id) ?? []),
+      ],
+      {
+        initiatives: true,
+        initiativeTasks: true,
+        initiativePlanApproval: options.announced ?? true,
+        acceptCommands: true,
+      },
+    ),
+  );
+  const initiatives = liveValue({ initiatives: [initiative] });
+  const list = liveValue<{
+    readonly tasks: ReadonlyArray<InitiativeTask>;
+    readonly queue: InitiativeQueue;
+  }>({ tasks: options.tasks, queue: { limit: 3, stopped: null, ...options.queue } });
+  const details = liveValue<Readonly<Record<string, Details | undefined>>>(
+    Object.fromEntries(
+      options.tasks.map((task) => {
+        const description = options.descriptions?.[task.id];
+        return [
+          task.id,
+          description === null
+            ? undefined
+            : { description: description ?? "", fingerprint: task.plan?.fingerprint ?? null },
+        ];
+      }),
+    ),
+  );
+  const setTasks = (change: (tasks: ReadonlyArray<InitiativeTask>) => typeof options.tasks) =>
+    void list.update((current) => ({ ...current, tasks: change(current.tasks) }));
+  const setDetails = (task: string, next: Details) =>
+    void details.update((current) => ({ ...current, [task]: next }));
+  /** Changes the task in the list only, where a new title or plan shows first. */
+  const change = (
+    task: string,
+    plan: Partial<InitiativeTaskPlan>,
+    fields: Partial<InitiativeTask> = {},
+  ) =>
+    setTasks((tasks) =>
+      tasks.map((entry) =>
+        entry.id === task ? { ...entry, ...fields, plan: { ...entry.plan!, ...plan } } : entry,
+      ),
+    );
+  /** A decision uses up the fingerprint it was made with. */
+  const decided = (task: string, plan: Partial<InitiativeTaskPlan>) => {
+    const fingerprint = `${task}-after-${calls.length}`;
+    change(task, { ...plan, fingerprint });
+    const { description = "" } = details.update((same) => same)[task] ?? {};
+    setDetails(task, { description, fingerprint });
+  };
+
+  const calls: Array<{ readonly method: string; readonly input: unknown }> = [];
+  const answer = <Input extends { readonly initiativeId: ThreadId }>(
+    method: string,
+    save: (input: Input) => unknown,
+  ) =>
+    stack.use(
+      answerRpc(method, (input: Input) =>
+        Effect.suspend(() => {
+          const { initiativeId: _, ...sent } = input;
+          const index = calls.push({ method, input: sent }) - 1;
+          const saved = Effect.sync(() => save(input));
+          return options.reply?.(saved, index) ?? saved;
+        }),
+      ),
+    );
+  answer(WS_METHODS.initiativePlanApprove, ({ tasks }: InitiativePlanApproveInput) => ({
+    results: tasks.map(({ id: task, fingerprint }) => {
+      const saved = list.update((same) => same).tasks.find((entry) => entry.id === task);
+      if (saved?.plan?.fingerprint !== fingerprint) {
+        return { id: task, refused: { reason: "changed", message: CHANGED_MESSAGE } };
+      }
+      const { problem: _, ...plan } = saved.plan;
+      setTasks((entries) =>
+        entries.map((entry) =>
+          entry.id === task ? { ...entry, plan: { ...plan, ...queued } } : entry,
+        ),
+      );
+      return { id: task, refused: null };
+    }),
+  }));
+  answer(WS_METHODS.initiativePlanWithdraw, ({ id: task }: InitiativePlanWithdrawInput) => {
+    decided(task, { approval: "none", queued: false });
+    return {};
+  });
+  answer(WS_METHODS.initiativePlanSendBack, ({ ids, note }: InitiativePlanSendBackInput) => {
+    for (const task of ids) {
+      decided(task, { approval: "none", sentBack: { at: AT, note: note ?? "" } });
+    }
+    return {};
+  });
+  answer(
+    WS_METHODS.initiativePlanSetWorkerLimit,
+    ({ limit }: InitiativePlanSetWorkerLimitInput) => {
+      list.update((current) => ({ ...current, queue: { ...current.queue, limit } }));
+      return {};
+    },
+  );
+  // Only the order, as nothing else about a task is changed in these tests.
+  answer(WS_METHODS.initiativeTasksUpdate, ({ id: task, after }: InitiativeTaskUpdateInput) => {
+    const updatedAt = new Date(Date.parse(AT) + calls.length * 1_000).toISOString();
+    const moved = {
+      ...list.update((same) => same).tasks.find((entry) => entry.id === task)!,
+      updatedAt,
+    };
+    setTasks((tasks) => {
+      const others = tasks.filter((entry) => entry.id !== task);
+      return others.toSpliced(others.findIndex((entry) => entry.id === after) + 1, 0, moved);
+    });
+    return moved;
+  });
+  stack.use(answerRpc("initiatives.subscribe", initiatives.subscribe));
+  stack.use(answerRpc(WS_METHODS.initiativeTasksSubscribe, list.subscribe));
+  stack.use(
+    answerRpc(WS_METHODS.initiativeTasksSubscribeDetails, (input: { readonly id: string }) =>
+      details.subscribe().pipe(
+        Stream.map((all) => all[input.id]),
+        Stream.filter((entry) => entry !== undefined),
+        Stream.map((entry) => ({ id: input.id, ...entry })),
+      ),
+    ),
+  );
+  return {
+    initiative,
+    calls,
+    change,
+    setTasks,
+    setDetails,
+    setQueue: (queue: Partial<InitiativeQueue>) =>
+      void list.update((current) => ({ ...current, queue: { ...current.queue, ...queue } })),
+    setStatus: (status: Initiative["status"]) =>
+      void initiatives.update(() => ({ initiatives: [{ ...initiative, status }] })),
+    [Symbol.dispose]: () => stack.dispose(),
+  };
+}

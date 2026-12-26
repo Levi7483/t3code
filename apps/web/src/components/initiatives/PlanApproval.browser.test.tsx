@@ -1,0 +1,702 @@
+import type * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
+import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { InitiativeTaskPlan } from "@t3tools/contracts/initiativeTask";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { expect, it, vi } from "vite-plus/test";
+import { type Locator, page, userEvent } from "vite-plus/test/browser";
+
+import "~/index.css";
+
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { initiativeTaskRowsAtom } from "~/state/initiativeTasks";
+import {
+  ENVIRONMENT_ID,
+  type FakeDriver,
+  type FakeThread,
+  signInWith,
+  threadWithHistory,
+} from "../../../test/fakeEnvironment";
+import {
+  CHANGED_MESSAGE,
+  plannedTask,
+  proposed,
+  queued,
+  refusedChange,
+  servePlan,
+  type ServePlanOptions,
+  taskId,
+} from "../../../test/initiativePlanFixtures";
+import { openApp } from "../../../test/openApp";
+
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the socket is the only fake layer, and openApp needs it mocked from the test file
+vi.mock(
+  "../../../../../packages/client-runtime/src/connection/driver.ts",
+  async (importOriginal) => {
+    const [actual, { fakeDriver }, Layer] = await Promise.all([
+      importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
+      import("../../../test/fakeEnvironment"),
+      import("effect/Layer"),
+    ]);
+    return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
+  },
+);
+
+const CSV = "Add CSV export";
+const SETTINGS = "Export settings page";
+const SPEED = "Speed up search";
+const NOTES = "Write release notes";
+const SIGNED_OUT = "Codex is signed out.";
+
+/** Opens the chat of an initiative of its own, with its panel on Threads or on Tasks. */
+async function openPlan(id: string, tab: "Threads" | "Tasks", options: ServePlanOptions) {
+  await using stack = new AsyncDisposableStack();
+  const server = stack.use(servePlan(id, options));
+  await page.viewport(1400, 900);
+  const app = stack.use(await openApp("/initiatives"));
+  await page.getByRole("main").getByText(server.initiative.name, { exact: true }).click();
+  const panel = await vi.waitFor(() => {
+    expect(app.router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${id}`);
+    const content = document.querySelector("[data-right-panel-surface-content]");
+    if (!(content instanceof HTMLElement)) throw new Error("The right panel is closed");
+    return page.elementLocator(content);
+  });
+  const show = (name: string) => panel.getByRole("button", { name, exact: true }).click();
+  await show(tab);
+  const opened = stack.move();
+  return {
+    panel,
+    show,
+    server,
+    act: async (task: string, action: string) => {
+      await panel.getByRole("button", { name: `Actions for ${task}`, exact: true }).click();
+      await page.getByRole("menuitem", { name: action, exact: true }).click();
+    },
+    [Symbol.asyncDispose]: () => opened.disposeAsync(),
+  };
+}
+
+/**
+ * The two places that show what waits for approval. On Threads the panel shows none of it, so
+ * everything on the page is the card's.
+ */
+const PLACES = [
+  { place: "the Tasks tab", tab: "Tasks" },
+  { place: "the card above the message box", tab: "Threads" },
+] as const;
+const scopeOf = (tab: "Threads" | "Tasks", panel: Locator) => (tab === "Tasks" ? panel : page);
+type Scope = ReturnType<typeof scopeOf>;
+
+/** A task's row, wherever it is. Its title comes first, and others may be named behind it. */
+const rowOf = (scope: Scope, title: string) =>
+  scope.getByRole("listitem").filter({ hasText: new RegExp(`^\\s*${title}`) });
+const approveOf = (scope: Scope, title: string) =>
+  rowOf(scope, title).getByRole("button", { name: /^Approve/ });
+const approveAll = (scope: Scope) => scope.getByRole("button", { name: "Approve all" });
+const withdrawOf = (scope: Scope, title: string) =>
+  rowOf(scope, title).getByRole("button", { name: /^Withdraw/ });
+const heading = (scope: Scope, name: string, count: number) =>
+  scope.getByRole("heading", { name: new RegExp(`^${name}\\s*\\(?${count}\\)?$`) });
+const waitingFor = (scope: Scope, count: number) =>
+  heading(scope, "Waiting for your approval", count);
+
+/** Shows or hides a row's description. */
+async function toggleDescription(row: Locator) {
+  await expect.element(row).toBeVisible();
+  const toggle = row.element().querySelector("[aria-expanded]:not([aria-haspopup])");
+  if (toggle === null) throw new Error("The row has nothing that shows its description");
+  await page.elementLocator(toggle).click();
+}
+
+const failurePopUp = (title: string) => page.getByRole("dialog").filter({ hasText: title });
+
+/** Whether a click in the middle of `target` would reach it. */
+function takesClicks(target: Locator) {
+  const element = target.element();
+  const { x, y, width, height } = element.getBoundingClientRect();
+  return element.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+}
+
+/** Clicks everything that matches at once, without waiting until it takes clicks. */
+function clickNow(target: Locator) {
+  for (const element of target.elements()) if (element instanceof HTMLElement) element.click();
+}
+
+/** Clicks once the app has what `update` sends, but has not drawn it. Returns the text on screen. */
+async function clickBeforeDrawn(id: ThreadId, update: () => void, click: () => void) {
+  const rows = initiativeTaskRowsAtom(threadKey({ environmentId: ENVIRONMENT_ID, threadId: id }));
+  const drawn: Array<string> = [];
+  const stop = appAtomRegistry.subscribe(rows, () => {
+    if (drawn.length > 0) return;
+    drawn.push(document.body.textContent ?? "");
+    click();
+  });
+  try {
+    update();
+    await vi.waitFor(() => expect(drawn).toHaveLength(1));
+  } finally {
+    stop();
+  }
+  return drawn[0]!;
+}
+
+const approval = (...tasks: ReadonlyArray<readonly [id: string, fingerprint: string]>) => ({
+  method: "initiativePlan.approve",
+  input: { tasks: tasks.map(([id, fingerprint]) => ({ id, fingerprint })) },
+});
+
+it.each(PLACES)("$place shows what waits for approval", async ({ tab }) => {
+  await using opened = await openPlan(`showing-${tab}`, tab, {
+    tasks: [
+      plannedTask("csv", CSV, { ...proposed, expectedFiles: ["src/export/csv.ts"] }),
+      plannedTask("settings", SETTINGS, {
+        ...proposed,
+        waitsFor: [taskId("csv")],
+        expectedFiles: ["src/export", "src/ui"],
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" },
+      }),
+      plannedTask("speed", SPEED, { ...proposed, expectedFiles: ["src/ui/search.tsx"] }),
+    ],
+    descriptions: { csv: "One row for each todo" },
+  });
+  const scope = scopeOf(tab, opened.panel);
+  await expect.element(waitingFor(scope, 3)).toBeVisible();
+  const [csv, settings, speed] = [CSV, SETTINGS, SPEED].map((title) => rowOf(scope, title));
+  await expect.element(csv!).toHaveTextContent("src/export/csv.ts");
+  await expect.element(csv!).toHaveTextContent("GPT-5.4");
+  for (const text of ["src/export", "src/ui", "GPT-5.5", `After ${CSV}`, SPEED]) {
+    await expect.element(settings!).toHaveTextContent(text);
+  }
+  await expect.element(speed!).toHaveTextContent(SETTINGS);
+  // Settings waits for it, so the folder they share is no problem.
+  await expect.element(csv!).not.toHaveTextContent(SETTINGS);
+  const description = scope.getByText("One row for each todo");
+  await expect.element(description).not.toBeInTheDocument();
+  await toggleDescription(csv!);
+  await expect.element(description).toBeVisible();
+  await toggleDescription(csv!);
+  await expect.element(description).not.toBeInTheDocument();
+  expect(opened.server.calls).toEqual([]);
+});
+
+it.each(PLACES)(
+  "$place approves all as drawn in one request, and shows what was refused",
+  async ({ tab }) => {
+    const answered = Deferred.makeUnsafe<void>();
+    await using opened = await openPlan(`approving-${tab}`, tab, {
+      tasks: [
+        plannedTask("csv", CSV, proposed),
+        plannedTask("speed", SPEED, proposed),
+        plannedTask("notes", NOTES, proposed),
+      ],
+      reply: (save) => Deferred.await(answered).pipe(Effect.andThen(save)),
+    });
+    const { panel, server } = opened;
+    const scope = scopeOf(tab, panel);
+    const all = approveAll(scope);
+    await vi.waitFor(() => expect(takesClicks(all)).toBe(true));
+    const newTitle = "Speed up sorting too";
+    const drawn = await clickBeforeDrawn(
+      server.initiative.id,
+      () => server.change("speed", { fingerprint: "speed-2" }, { title: newTitle }),
+      () => {
+        clickNow(all);
+        clickNow(all);
+      },
+    );
+    expect(drawn).toContain(SPEED);
+    expect(drawn).not.toContain(newTitle);
+    await expect.element(rowOf(scope, newTitle)).toBeVisible();
+    clickNow(scope.getByRole("button", { name: /^Approve/ }));
+    const first = approval(["csv", "csv-1"], ["speed", "speed-1"], ["notes", "notes-1"]);
+    await vi.waitFor(() => expect(server.calls).toEqual([first]));
+
+    Deferred.doneUnsafe(answered, Effect.void);
+    await expect.element(waitingFor(scope, 1)).toBeVisible();
+    await expect
+      .element(rowOf(scope, newTitle).getByRole("alert"))
+      .toHaveTextContent(CHANGED_MESSAGE);
+    expect(server.calls).toEqual([first]);
+    await approveOf(scope, newTitle).click();
+    await vi.waitFor(() => expect(server.calls).toEqual([first, approval(["speed", "speed-2"])]));
+    await expect.element(waitingFor(scope, 1)).not.toBeInTheDocument();
+    if (tab === "Tasks") {
+      await expect.element(heading(panel, "Queued", 3)).toBeVisible();
+      await expect.element(withdrawOf(panel, CSV)).toBeVisible();
+    }
+  },
+);
+
+it.each(PLACES)("$place does not approve a row that lands under the pointer", async ({ tab }) => {
+  await using opened = await openPlan(`landing-${tab}`, tab, {
+    tasks: [plannedTask("csv", CSV, proposed)],
+  });
+  const { panel, server } = opened;
+  const scope = scopeOf(tab, panel);
+  await vi.waitFor(() => expect(takesClicks(approveOf(scope, CSV))).toBe(true));
+  server.setTasks((tasks) => [plannedTask("notes", NOTES, proposed), ...tasks]);
+  await vi.waitFor(() => {
+    expect(rowOf(scope, NOTES).elements()).toHaveLength(1);
+    expect(takesClicks(approveOf(scope, NOTES))).toBe(false);
+    clickNow(scope.getByRole("button", { name: /^Approve/ }));
+  });
+  // Playwright waits until the button takes clicks.
+  await approveOf(scope, CSV).click();
+  await vi.waitFor(() => expect(server.calls).toEqual([approval(["csv", "csv-1"])]));
+});
+
+it("with its description open, a task is approved only as the title and the description agree", async () => {
+  await using opened = await openPlan("agreeing", "Tasks", {
+    tasks: [plannedTask("csv", CSV, proposed), plannedTask("notes", NOTES, proposed)],
+    descriptions: { csv: null },
+  });
+  const { panel, server } = opened;
+  const approve = approveOf(panel, CSV);
+  const blocked = async () => {
+    await expect.element(approve).toBeDisabled();
+    await expect.element(approveAll(panel)).toBeDisabled();
+    await expect.element(approveOf(panel, NOTES)).toBeEnabled();
+  };
+  const allowed = async () => {
+    await expect.element(approve).toBeEnabled();
+    await expect.element(approveAll(panel)).toBeEnabled();
+  };
+  await expect.element(approve).toBeEnabled();
+  await toggleDescription(rowOf(panel, CSV));
+  await blocked();
+  server.setDetails("csv", { description: "As CSV", fingerprint: "csv-1" });
+  await expect.element(panel.getByText("As CSV")).toBeVisible();
+  await allowed();
+  server.change("csv", { fingerprint: "csv-2" }, { title: `${CSV} and import` });
+  await expect.element(rowOf(panel, `${CSV} and import`)).toBeVisible();
+  await blocked();
+  server.setDetails("csv", { description: "As TSV", fingerprint: "csv-2" });
+  await expect.element(panel.getByText("As TSV")).toBeVisible();
+  await allowed();
+  // The description can also be the first to change.
+  server.setDetails("csv", { description: "As JSON", fingerprint: "csv-3" });
+  await expect.element(panel.getByText("As JSON")).toBeVisible();
+  await blocked();
+  server.change("csv", { fingerprint: "csv-3" });
+  await allowed();
+  await vi.waitFor(() => expect(takesClicks(approve)).toBe(true));
+  await clickBeforeDrawn(
+    server.initiative.id,
+    () => server.change("csv", { fingerprint: "csv-4" }),
+    () => clickNow(approve),
+  );
+  await vi.waitFor(() => expect(server.calls).toEqual([approval(["csv", "csv-3"])]));
+});
+
+it("tasks nobody proposed are approved from their menu and page, and withdrawn until they start", async () => {
+  await using opened = await openPlan("by-hand", "Tasks", {
+    tasks: [
+      plannedTask("csv", CSV),
+      plannedTask("speed", SPEED),
+      plannedTask("notes", NOTES, { ...queued, starting: true }),
+    ],
+    reply: (save, index) =>
+      index === 0
+        ? Effect.succeed({
+            results: [{ id: "csv", refused: { reason: "changed", message: CHANGED_MESSAGE } }],
+          })
+        : index === 2
+          ? refusedChange("Its worker is being started.")
+          : save,
+  });
+  const { panel, server, act } = opened;
+  const open = panel.getByRole("list", { name: "Open tasks" });
+  await expect.element(rowOf(panel, NOTES)).toHaveTextContent("Starting");
+  await expect.element(withdrawOf(panel, NOTES)).not.toBeInTheDocument();
+  await act(CSV, "Approve");
+  await expect.element(failurePopUp("Could not approve").getByText(CHANGED_MESSAGE)).toBeVisible();
+  await act(CSV, "Approve");
+  await expect.element(rowOf(open, CSV)).not.toBeInTheDocument();
+  await withdrawOf(panel, CSV).click();
+  await expect
+    .element(
+      failurePopUp("Could not take it out of the queue").getByText("Its worker is being started."),
+    )
+    .toBeVisible();
+  await withdrawOf(panel, CSV).click();
+  await expect.element(rowOf(open, CSV)).toHaveTextContent("To do");
+
+  await rowOf(open, SPEED).getByRole("button", { name: SPEED, exact: true }).click();
+  const approve = panel.getByRole("button", { name: "Approve", exact: true });
+  const title = panel.getByRole("textbox", { name: "Title", exact: true });
+  await expect.element(approve).toBeEnabled();
+  await userEvent.fill(title, "Mine");
+  await expect.element(approve).toBeDisabled();
+  await userEvent.fill(title, SPEED);
+  await expect.element(approve).toBeEnabled();
+  server.setDetails("speed", { description: "Faster", fingerprint: "speed-2" });
+  await expect.element(approve).toBeDisabled();
+  server.change("speed", { fingerprint: "speed-2" });
+  await approve.click();
+  await panel.getByRole("button", { name: "Withdraw", exact: true }).click();
+  await expect.element(approve).toBeVisible();
+  const withdrawal = (id: string) => ({ method: "initiativePlan.withdraw", input: { id } });
+  expect(server.calls).toEqual([
+    approval(["csv", "csv-1"]),
+    approval(["csv", "csv-1"]),
+    withdrawal("csv"),
+    withdrawal("csv"),
+    approval(["speed", "speed-2"]),
+    withdrawal("speed"),
+  ]);
+});
+
+it("chosen proposals are sent back together, and the note stays when that fails", async () => {
+  await using opened = await openPlan("sending-back", "Tasks", {
+    tasks: [
+      plannedTask("csv", CSV, proposed),
+      plannedTask("speed", SPEED, proposed),
+      plannedTask("notes", NOTES, proposed),
+    ],
+    reply: (save, index) => (index === 0 ? refusedChange("Nothing was changed.") : save),
+  });
+  const { panel, show, server } = opened;
+  const chosen = (title: string) => rowOf(panel, title).getByRole("checkbox");
+  const note = panel.getByRole("textbox", { name: /note/i });
+  const send = panel.getByRole("button", { name: /^Send back\D*2\D*$/ });
+  await panel.getByRole("button", { name: "Send back", exact: true }).click();
+  for (const title of [CSV, SPEED, NOTES]) await expect.element(chosen(title)).toBeChecked();
+  await expect.element(panel.getByRole("button", { name: /^Approve/ })).not.toBeInTheDocument();
+  await chosen(SPEED).click();
+  // Proposed after the choice was made.
+  server.setTasks((tasks) => [...tasks, plannedTask("settings", SETTINGS, proposed)]);
+  await expect.element(chosen(SETTINGS)).not.toBeChecked();
+  await userEvent.fill(note, "x".repeat(2_001));
+  await expect.element(send).toBeDisabled();
+  await userEvent.fill(note, "x".repeat(2_000));
+  await expect.element(send).toBeEnabled();
+  const text = "Split the export by format";
+  await userEvent.fill(note, text);
+  await send.click();
+  await expect
+    .element(failurePopUp("Could not send back").getByText("Nothing was changed."))
+    .toBeVisible();
+  await show("Threads");
+  await show("Tasks");
+  await expect.element(note).toHaveValue(text);
+  await expect.element(chosen(CSV)).toBeChecked();
+  await expect.element(chosen(SPEED)).not.toBeChecked();
+  await send.click();
+  await expect.element(waitingFor(panel, 2)).toBeVisible();
+  await expect.element(note).not.toBeInTheDocument();
+  await expect.element(approveOf(panel, SPEED)).toBeVisible();
+  const sent = {
+    method: "initiativePlan.sendBack",
+    input: { ids: ["csv", "notes"], note: text },
+  };
+  expect(server.calls).toEqual([sent, sent]);
+});
+
+it("the worker limit saves the last number, and shows the server's again when that fails", async () => {
+  const replies = Array.from({ length: 3 }, () => Deferred.makeUnsafe<void>());
+  await using opened = await openPlan("limiting", "Tasks", {
+    tasks: [],
+    queue: { limit: 3, running: 2 },
+    reply: (save, index) =>
+      Deferred.await(replies[index]!).pipe(
+        Effect.andThen(index === 2 ? refusedChange("The disk is full.") : save),
+      ),
+  });
+  const { panel, server } = opened;
+  const limit = panel.getByRole("textbox", { name: "Workers at once" });
+  const set = async (value: string) => {
+    await userEvent.fill(limit, value);
+    await userEvent.tab();
+    await expect.element(limit).toHaveValue(value);
+  };
+  const sent = (...limits: ReadonlyArray<number>) =>
+    vi.waitFor(() =>
+      expect(server.calls).toEqual(
+        limits.map((value) => ({
+          method: "initiativePlan.setWorkerLimit",
+          input: { limit: value },
+        })),
+      ),
+    );
+  await expect.element(limit).toHaveValue("3");
+  await expect.element(panel.getByText("2 running")).toBeVisible();
+  await set("10");
+  await set("7");
+  await set("0");
+  await sent(10);
+  Deferred.doneUnsafe(replies[0]!, Effect.void);
+  await sent(10, 0);
+  Deferred.doneUnsafe(replies[1]!, Effect.void);
+  await expect.element(panel.getByText("Nothing new starts")).toBeVisible();
+  await set("5");
+  await sent(10, 0, 5);
+  Deferred.doneUnsafe(replies[2]!, Effect.void);
+  await expect
+    .element(failurePopUp("Could not save the limit").getByText("The disk is full."))
+    .toBeVisible();
+  await expect.element(limit).toHaveValue("0");
+});
+
+type Wait = NonNullable<InitiativeTaskPlan["waiting"]>;
+const [csvId, speedId] = [taskId("csv"), taskId("speed")];
+
+it("every queued task says what it waits for", async () => {
+  const rows: ReadonlyArray<readonly [title: string, wait: Wait | undefined, says: RegExp]> = [
+    ["One task", { kind: "tasks", taskIds: [csvId] }, /Waits for Add CSV export/],
+    [
+      "Two tasks",
+      { kind: "tasks", taskIds: [csvId, speedId] },
+      /Waits for Add CSV export, Speed up search/,
+    ],
+    [
+      "Known and missing task",
+      { kind: "tasks", taskIds: [taskId("gone"), csvId] },
+      /Waits for Add CSV/,
+    ],
+    ["Missing task", { kind: "tasks", taskIds: [taskId("gone")] }, /gone|no longer|deleted/i],
+    [
+      "Canceled task",
+      { kind: "canceled-task", taskId: speedId },
+      /Waits for Speed up search, which was canceled/,
+    ],
+    ["Moved issue", { kind: "issue", mark: "moved" }, /Its Linear issue is in another project now/],
+    ["Archived issue", { kind: "issue", mark: "archived" }, /Its Linear issue was archived/],
+    ["Deleted issue", { kind: "issue", mark: "deleted" }, /Its Linear issue was deleted/],
+    ["Hidden issue", { kind: "issue", mark: "not-visible" }, /Its Linear issue can't be found/],
+    [
+      "Later retry",
+      { kind: "retry", at: "2099-01-01T00:00:00.000Z", message: "Could not fetch." },
+      /Could not fetch\..*Tries again at/,
+    ],
+    [
+      "Past retry",
+      { kind: "retry", at: "2026-01-01T00:00:00.000Z", message: "Could not fetch." },
+      /Could not fetch\..*Trying again soon/,
+    ],
+    ["Initiative paused", { kind: "paused" }, /Starts after you resume the initiative/],
+    ["Initiative archived", { kind: "archived" }, /unarchive/i],
+    ["Stopped queue", { kind: "queue-stopped" }, /The queue stopped/],
+    ["Free worker", { kind: "slot" }, /Waits for a free worker/],
+    // What this app gets of a reason it does not know.
+    ["Unknown reason", undefined, /Waiting to start/],
+  ];
+  await using opened = await openPlan("waiting", "Tasks", {
+    tasks: [
+      plannedTask("csv", CSV),
+      plannedTask(
+        "speed",
+        SPEED,
+        {},
+        {
+          resolution: { outcome: "canceled", at: "2026-03-17T19:12:28.000Z" },
+        },
+      ),
+      ...rows.map(([title, waiting], index) =>
+        plannedTask(`waiting-${index}`, title, {
+          ...queued,
+          ...(waiting === undefined ? {} : { waiting }),
+        }),
+      ),
+    ],
+  });
+  const { panel } = opened;
+  await expect.element(heading(panel, "Queued", rows.length)).toBeVisible();
+  for (const [title, , says] of rows) {
+    await expect.element(rowOf(panel, title)).toMatchTextContent(says);
+  }
+});
+
+it("a changed task waits for approval again, and one that could not start can be tried again", async () => {
+  await using opened = await openPlan("problems", "Tasks", {
+    tasks: [
+      plannedTask("csv", CSV, queued),
+      plannedTask("speed", SPEED, { ...queued, problem: SIGNED_OUT }),
+    ],
+    queue: { stopped: { reason: "Two workers in a row failed.", at: "2026-03-17T19:12:28.000Z" } },
+  });
+  const { panel, server } = opened;
+  await expect.element(panel.getByText("Two workers in a row failed.")).toBeVisible();
+  await expect.element(heading(panel, "Queued", 1)).toBeVisible();
+  await expect.element(rowOf(panel, SPEED)).toHaveTextContent("Needs you");
+  await expect.element(rowOf(panel, SPEED)).toHaveTextContent(SIGNED_OUT);
+  await rowOf(panel, SPEED)
+    .getByRole("button", { name: /^Try again/ })
+    .click();
+  await expect.element(heading(panel, "Queued", 2)).toBeVisible();
+  await expect.element(panel.getByText(SIGNED_OUT)).not.toBeInTheDocument();
+  server.change("csv", { approval: "changed", queued: false, fingerprint: "csv-2" });
+  await expect.element(waitingFor(panel, 1)).toBeVisible();
+  await expect.element(rowOf(panel, CSV)).toHaveTextContent("Changed since you approved it");
+  await approveOf(panel, CSV).click();
+  await expect.element(heading(panel, "Queued", 2)).toBeVisible();
+  expect(server.calls).toEqual([approval(["speed", "speed-1"]), approval(["csv", "csv-2"])]);
+});
+
+it("approvals can be given while paused, and only read while archived or without permission", async () => {
+  await using opened = await openPlan("permitted", "Tasks", {
+    tasks: [
+      plannedTask("csv", CSV, proposed),
+      plannedTask("speed", SPEED, { ...queued, waiting: { kind: "slot" } }),
+      plannedTask("notes", NOTES, { ...queued, problem: SIGNED_OUT }),
+    ],
+    descriptions: { csv: "One row for each todo" },
+  });
+  const { panel, server } = opened;
+  const isUsable = (element: Element) =>
+    !element.matches(":disabled, [readonly], [aria-disabled=true], [data-disabled]");
+  const usable = (scope: Scope) => [
+    ...scope
+      .getByRole("button", { name: /^(Approve|Send back|Withdraw|Try again)/ })
+      .elements()
+      .filter(isUsable)
+      .map((button) => /^(Approve all|\w+)/.exec(button.textContent ?? "")?.[0]),
+    ...scope
+      .getByRole("textbox", { name: "Workers at once" })
+      .elements()
+      .filter(isUsable)
+      .map(() => "limit"),
+  ];
+  const all = ["Approve", "Approve all", "Send", "Try", "Withdraw", "Withdraw", "limit"];
+  const canChange = () => vi.waitFor(() => expect(usable(panel).toSorted()).toEqual(all));
+  const canOnlyRead = async () => {
+    // The card's too.
+    await vi.waitFor(() => expect(usable(page)).toEqual([]));
+    await expect.element(panel.getByText("Workers at once")).toBeVisible();
+    await expect.element(waitingFor(panel, 1)).toBeVisible();
+    await expect.element(rowOf(panel, SPEED)).toHaveTextContent("Waits for a free worker");
+    await expect.element(rowOf(panel, NOTES)).toHaveTextContent(SIGNED_OUT);
+    await toggleDescription(rowOf(panel, CSV));
+    await expect.element(panel.getByText("One row for each todo")).toBeVisible();
+    await toggleDescription(rowOf(panel, CSV));
+  };
+  await canChange();
+  server.setStatus("archived");
+  await canOnlyRead();
+  server.setStatus("active");
+  await canChange();
+  {
+    await using _signedIn = await signInWith([AuthOrchestrationReadScope]);
+    await canOnlyRead();
+  }
+  await canChange();
+  server.setStatus("paused");
+  await canChange();
+  await approveOf(panel, CSV).click();
+  await vi.waitFor(() => expect(server.calls).toEqual([approval(["csv", "csv-1"])]));
+});
+
+const looseWorker = (root: ThreadId, name: string, title: string): FakeThread => ({
+  ...threadWithHistory(`${root}-${name}`, 1),
+  title,
+  workerOf: root,
+});
+
+it("a server that does not announce plan approval shows none of it, whatever it sends", async () => {
+  await using opened = await openPlan("unannounced", "Tasks", {
+    announced: false,
+    tasks: [
+      plannedTask("csv", CSV, proposed),
+      plannedTask("speed", SPEED, { ...queued, waiting: { kind: "slot" } }),
+      plannedTask("notes", NOTES, { ...queued, problem: SIGNED_OUT }),
+    ],
+    queue: { stopped: { reason: "Two workers failed.", at: "2026-03-17T19:12:28.000Z" } },
+    threads: (root) => [looseWorker(root, "loose", "Loose worker")],
+  });
+  const { panel, show } = opened;
+  const open = panel.getByRole("list", { name: "Open tasks" });
+  for (const title of [CSV, SPEED, NOTES]) {
+    await expect.element(rowOf(open, title)).toMatchTextContent(new RegExp(`^${title}\\s*To do$`));
+  }
+  const nothingShows = () =>
+    expect(document.body.textContent).not.toMatch(
+      /approv|Queued|Needs you|Withdraw|Workers at once|Could not start|Two workers failed|Not in the plan/i,
+    );
+  nothingShows();
+  await panel.getByRole("button", { name: `Actions for ${CSV}` }).click();
+  await expect.element(page.getByRole("menuitem", { name: "Mark done" })).toBeVisible();
+  nothingShows();
+  await userEvent.keyboard("{Escape}");
+  await rowOf(open, CSV).getByRole("button", { name: CSV, exact: true }).click();
+  await expect.element(panel.getByRole("button", { name: "Mark done" })).toBeVisible();
+  nothingShows();
+  await show("Threads");
+  await expect.element(panel.getByText("Loose worker")).toBeVisible();
+  nothingShows();
+});
+
+it("a worker of no task is marked as not in the plan, unless it is settled", async () => {
+  await using opened = await openPlan("loose", "Threads", {
+    tasks: [
+      plannedTask(
+        "csv",
+        CSV,
+        {},
+        {
+          worker: {
+            threadId: threadWithHistory("loose-linked", 1).id,
+            gone: null,
+            resolved: false,
+            unfinished: false,
+            pullRequests: [],
+          },
+        },
+      ),
+    ],
+    threads: (root) => [
+      looseWorker(root, "linked", "Linked worker"),
+      looseWorker(root, "loose", "Loose worker"),
+      {
+        ...looseWorker(root, "settled", "Settled worker"),
+        shell: {
+          settledOverride: "settled",
+          settledAt: DateTime.makeUnsafe("2026-03-17T19:12:28.000Z"),
+        },
+      },
+    ],
+  });
+  const { panel } = opened;
+  await panel.getByRole("button", { name: /^Settled/ }).click();
+  await vi.waitFor(() => {
+    const rows = [...panel.element().querySelectorAll("[data-worker-row]")].map((row) => [
+      /(Linked|Loose|Settled) worker/.exec(row.textContent ?? "")?.[1],
+      row.textContent?.includes("Not in the plan"),
+    ]);
+    expect(Object.fromEntries(rows)).toEqual({ Linked: false, Loose: true, Settled: false });
+  });
+});
+
+it("a move goes past the next task on screen, also when tasks of other groups lie between", async () => {
+  await using opened = await openPlan("moving-groups", "Tasks", {
+    tasks: [
+      plannedTask("csv", CSV, queued),
+      plannedTask("speed", SPEED),
+      plannedTask("notes", NOTES, queued),
+      plannedTask("settings", SETTINGS),
+    ],
+  });
+  const { panel, server, act } = opened;
+  const shows = (...titles: ReadonlyArray<string>) =>
+    vi.waitFor(() =>
+      expect(
+        panel
+          .getByRole("listitem")
+          .elements()
+          .map((row) => titles.find((title) => row.textContent?.trim().startsWith(title))),
+      ).toEqual(titles),
+    );
+  await shows(CSV, NOTES, SPEED, SETTINGS);
+  await act(SPEED, "Move down");
+  await shows(CSV, NOTES, SETTINGS, SPEED);
+  await act(NOTES, "Move up");
+  await shows(NOTES, CSV, SETTINGS, SPEED);
+  await vi.waitFor(() =>
+    expect(server.calls.map(({ method }) => method)).toEqual([
+      "initiativeTasks.update",
+      "initiativeTasks.update",
+    ]),
+  );
+});

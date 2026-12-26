@@ -88,6 +88,7 @@ import { useInitiativeDraft } from "./initiativeDrafts";
 import { InitiativeNotice } from "./InitiativeNotice";
 import { useInitiativeNotice } from "./initiativeNotices";
 import { InitiativeTasksTab } from "./InitiativeTasksTab";
+import { NotInPlan } from "./NotInPlan";
 import { PanelMessage } from "./PanelMessage";
 import { SettledWorkers } from "./SettledWorkers";
 import { showInitiativeFailure } from "./showInitiativeFailure";
@@ -633,6 +634,9 @@ function WorkerRow({
                 <T context="a thread whose last run was stopped">Stopped</T>
               </span>
             ) : null}
+            {group === "resolved" ? null : (
+              <NotInPlan coordinatorRef={coordinatorRef} workerId={shell.id} />
+            )}
             {thread.branch ? (
               <span className="flex min-w-0 items-center gap-1">
                 <GitBranchIcon aria-hidden className="size-3 shrink-0 text-icon-muted" />
