@@ -293,8 +293,10 @@ const makeInstall = Effect.fn("makeInstall")(function* (
   const unreadSteers = new Set<ThreadId>();
   /** Threads whose provider takes no message during a turn, as when that turn is just ending. */
   const declinedSteers = new Set<ThreadId>();
-  /** Threads whose provider never answers a message for its turn. The deferred says it got one. */
+  /** Threads whose provider doesn't answer a message for its turn. The deferred says it got one. */
   const unansweredSteers = new Map<ThreadId, Deferred.Deferred<void>>();
+  /** When such a provider declines the message after all. Without this it never answers. */
+  const lateDeclines = new Map<ThreadId, Deferred.Deferred<void>>();
   /** What runs before one of these reads, to hold or fail the command that makes it. */
   const beforeRead = new Map<
     string,
@@ -327,17 +329,19 @@ const makeInstall = Effect.fn("makeInstall")(function* (
           // Like a provider that takes a message for its running turn and hasn't read it yet.
           steerTurn: (input: Parameters<typeof session.steerTurn>[0]) => {
             const { turn, events } = turns.find(({ turn }) => turn.runId === input.runId)!;
-            if (declinedSteers.has(turn.threadId)) {
-              const { providerThread, providerTurnId } = input;
-              return new ProviderAdapter.ProviderAdapterSteerDeclinedError({
-                driver,
-                providerThreadId: providerThread.id,
-                providerTurnId,
-              });
-            }
+            const declined = new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+              driver,
+              providerThreadId: input.providerThread.id,
+              providerTurnId: input.providerTurnId,
+            });
+            if (declinedSteers.has(turn.threadId)) return declined;
             const unanswered = unansweredSteers.get(turn.threadId);
             if (unanswered !== undefined) {
-              return Deferred.succeed(unanswered, undefined).pipe(Effect.andThen(Effect.never));
+              const declines = lateDeclines.get(turn.threadId);
+              return Deferred.succeed(unanswered, undefined).pipe(
+                Effect.andThen(declines === undefined ? Effect.never : Deferred.await(declines)),
+                Effect.andThen(declined),
+              );
             }
             if (!unreadSteers.has(turn.threadId)) return session.steerTurn(input);
             return Queue.offer(events, {
@@ -504,6 +508,7 @@ const makeInstall = Effect.fn("makeInstall")(function* (
     unreadSteers,
     declinedSteers,
     unansweredSteers,
+    lateDeclines,
     databaseLayer,
   };
 });
@@ -5695,25 +5700,26 @@ it.effect.each([
     ),
 );
 
+/** For each saved result a turn of the worker is to be told of, how many tasks it covers. */
+const deliveries = Effect.fn("deliveries")(function* (
+  { orchestrator }: Effect.Success<ReturnType<typeof useServer>>,
+  threadId: ThreadId,
+) {
+  const { runs } = yield* orchestrator.getThreadProjection(threadId);
+  return runs.flatMap(({ status, delegatedCompletion }) =>
+    delegatedCompletion?.delivery == null
+      ? []
+      : [[status, delegatedCompletion.delivery.taskIds.length]],
+  );
+});
+
 it.effect(
-  "a cut worker that had read its helper's result itself takes no slot after a restart",
+  "a cut worker that had read its helper's result itself frees its slot minutes after a restart",
   () =>
     scenario(
       Effect.gen(function* () {
         const install = yield* makeInstall({
           settings: { continueThreadsAfterServerUpdate: false },
-        });
-        /** For each saved result a turn of the worker is to be told of, how many tasks it covers. */
-        const deliveries = Effect.fn("deliveries")(function* (
-          { orchestrator }: Effect.Success<ReturnType<typeof useServer>>,
-          threadId: ThreadId,
-        ) {
-          const { runs } = yield* orchestrator.getThreadProjection(threadId);
-          return runs.flatMap(({ status, delegatedCompletion }) =>
-            delegatedCompletion?.delivery == null
-              ? []
-              : [[status, delegatedCompletion.delivery.taskIds.length]],
-          );
         });
         const { id, workerThreadId } = yield* Effect.gen(function* () {
           const t3 = yield* useServer(install.turns);
@@ -5749,8 +5755,83 @@ it.effect(
           yield* t3.effects.drain();
           counts.push(yield* t3.countRunning(id));
           expect(t3.turnCounts(workerThreadId)).toEqual([1]);
-          expect(counts).toEqual([0, 0]);
+          expect(counts).toEqual([1, 0]);
         }).pipe(Effect.provide(install.server({ restarted: true })));
       }),
     ),
+);
+
+it.effect(
+  "a worker takes a slot until it is woken by a second helper, if it read the first's",
+  () =>
+    scenario(
+      Effect.gen(function* () {
+        const install = yield* makeInstall();
+        yield* Effect.gen(function* () {
+          const t3 = yield* useServer(install.turns);
+          yield* t3.addProject(install.checkout);
+          const { threadId: id } = (yield* t3.createIdle("Todo cleanup")).turn;
+          const { workerThreadId } = yield* t3.startWorker(id, "Fix time zones");
+          const worker = yield* t3.turnOf(workerThreadId, 1);
+          const first = yield* t3.delegate(worker, "Find the dates");
+          const second = yield* t3.delegate(worker, "Time the tests");
+          yield* t3.finish(worker);
+          yield* t3.finish(first, "Found.");
+          const woken = yield* t3.turnOf(workerThreadId, 2);
+          const { subagents } = yield* t3.orchestrator.getThreadProjection(workerThreadId);
+          const task = subagents.find(
+            ({ childThreadId }) => childThreadId === first.turn.threadId,
+          )!;
+          yield* t3.agents.taskStatus(scopeOf(woken), task.id);
+          yield* t3.finish(second, "Timed.");
+          yield* t3.resultSaved(second.turn.threadId, "Timed.");
+
+          // The second result waits behind the first, and is sent once this turn's files are saved.
+          const saving = yield* install.holdAt("getCheckpointCaptureContext", workerThreadId);
+          yield* t3.finish(woken);
+          yield* saving.reached;
+          expect(yield* deliveries(t3, workerThreadId)).toEqual([["completed", 0]]);
+          const counts = [yield* t3.countRunning(id)];
+          yield* TestClock.adjust("3 minutes");
+          counts.push(yield* t3.countRunning(id));
+          yield* saving.release;
+          const next = yield* t3.turnOf(workerThreadId, 3);
+          expect(lastLine(next)).toBe("Timed.");
+          expect(counts).toEqual([1, 1]);
+        }).pipe(Effect.provide(install.server({ restarted: false })));
+      }),
+    ),
+);
+
+it.effect("a worker takes a slot while its provider may still decline a result it has read", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { threadId: id } = (yield* t3.createIdle("Todo cleanup")).turn;
+        const { workerThreadId } = yield* t3.startWorker(id, "Fix time zones", {
+          target: { providerInstanceId: ProviderInstanceId.make(codex), model: "codex-test" },
+        });
+        const worker = yield* t3.turnOf(workerThreadId, 1);
+        const helper = yield* t3.delegate(worker, "Find the dates");
+        const offered = yield* Deferred.make<void>();
+        const declines = yield* Deferred.make<void>();
+        install.unansweredSteers.set(workerThreadId, offered);
+        install.lateDeclines.set(workerThreadId, declines);
+        yield* t3.finish(helper, "Found.");
+        yield* Deferred.await(offered);
+        const { subagents } = yield* t3.orchestrator.getThreadProjection(workerThreadId);
+        yield* t3.agents.taskStatus(scopeOf(worker), subagents[0]!.id);
+        yield* t3.finish(worker);
+        expect(yield* deliveries(t3, workerThreadId)).toEqual([["completed", 0]]);
+        const running = yield* t3.countRunning(id);
+        // T3 Code then sends the declined message as a turn of its own.
+        yield* Deferred.succeed(declines, undefined);
+        yield* t3.turnOf(workerThreadId, 2);
+        expect(running).toBe(1);
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
 );
