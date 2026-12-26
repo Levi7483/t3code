@@ -256,6 +256,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   initiativeLastSeen: Schema.optionalKey(Schema.Boolean),
   /** Server keeps each initiative's tasks; older servers answer their calls with a defect. */
   initiativeTasks: Schema.optionalKey(Schema.Boolean),
+  /** Server saves which of an initiative's tasks the user approved, and starts those itself. */
+  initiativePlanApproval: Schema.optionalKey(Schema.Boolean),
   /** Server links initiatives to Linear projects; older servers answer the calls with a defect. */
   initiativeLinear: Schema.optionalKey(Schema.Boolean),
   /** Server can transcribe 16 kHz mono PCM audio on the environment machine. */

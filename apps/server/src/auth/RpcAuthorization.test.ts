@@ -116,9 +116,13 @@ describe("RPC authorization scopes", () => {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationReadScope);
     }
     for (const method of [
-      WS_METHODS.initiativeLastSeenMark,
       WS_METHODS.initiativeTasksCreate,
       WS_METHODS.initiativeTasksUpdate,
+      WS_METHODS.initiativePlanApprove,
+      WS_METHODS.initiativePlanWithdraw,
+      WS_METHODS.initiativePlanSendBack,
+      WS_METHODS.initiativePlanSetWorkerLimit,
+      WS_METHODS.initiativeLastSeenMark,
     ]) {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
     }

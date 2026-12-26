@@ -656,6 +656,16 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
           )
           VALUES (${id}, 'issue-1', '{}', 'in-project')
         `;
+        yield* sql`
+          INSERT INTO initiative_task_plans (
+            coordinator_thread_id, task_id, model_selection_json, approved_at, created_at, updated_at
+          )
+          VALUES (${id}, 'task', '{"instanceId":"codex","model":"gpt-5"}', ${name}, ${name}, ${name})
+        `;
+        yield* sql`
+          INSERT INTO initiative_queues (coordinator_thread_id, worker_limit, created_at, updated_at)
+          VALUES (${id}, 5, ${name}, ${name})
+        `;
         // Reading a worker's text saves what it starts with.
         yield* store.contextFor(workerId);
         yield* tasks.upsert({
@@ -690,10 +700,16 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
           SELECT coordinator_thread_id AS id FROM initiative_linear
           UNION ALL SELECT coordinator_thread_id FROM initiative_linear_issues
           ORDER BY id`;
+        const approvals = yield* sql<{ readonly id: string }>`
+          SELECT coordinator_thread_id AS id FROM initiative_task_plans ORDER BY id`;
+        const limits = yield* sql<{ readonly id: string }>`
+          SELECT coordinator_thread_id AS id FROM initiative_queues ORDER BY id`;
         return {
           initiativeTasks: titles.map(({ title }) => title),
           seen: seen.map(({ id }) => id),
           linear: linear.map(({ id }) => id),
+          approvals: approvals.map(({ id }) => id),
+          limits: limits.map(({ id }) => id),
           coordinators: coordinators.map(({ id }) => id),
           workers: workers.map(({ id }) => id),
           folders: yield* Effect.filter([removed.id, kept.id], (id) =>
@@ -713,6 +729,8 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         initiativeTasks: ["Task of kept", "Task of removed"],
         seen: [kept.id, removed.id],
         linear: [kept.id, kept.id, removed.id, removed.id],
+        approvals: [kept.id, removed.id],
+        limits: [kept.id, removed.id],
       });
 
       yield* orchestrator.dispatch({
@@ -739,6 +757,8 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         initiativeTasks: ["Task of kept"],
         seen: [kept.id],
         linear: [kept.id, kept.id],
+        approvals: [kept.id],
+        limits: [kept.id],
       });
       assert.isNotNull(
         (yield* orchestrator.getThreadProjection(removed.workerId)).thread.deletedAt,

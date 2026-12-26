@@ -44,6 +44,10 @@ const clearable = <S extends Schema.Top>(schema: S, description: string) =>
     advertiseNull: true,
   });
 
+/** Agents are not shown plans. */
+const { plan: _plan, ...agentTaskFields } = InitiativeTask.fields;
+const AgentTask = Schema.Struct(agentTaskFields);
+
 const TaskListTool = Tool.make("initiative_task_list", {
   ...shared,
   description:
@@ -56,7 +60,7 @@ const TaskListTool = Tool.make("initiative_task_list", {
     ),
   }),
   success: Schema.Struct({
-    tasks: Schema.Array(InitiativeTask),
+    tasks: Schema.Array(AgentTask),
     total: Schema.Int,
     nextOffset: Schema.optionalKey(Schema.Int),
   }),
@@ -71,7 +75,7 @@ const TaskReadTool = Tool.make("initiative_task_read", {
   ...shared,
   description: "Read one task of this initiative, with its description.",
   parameters: Schema.Struct({ id: InitiativeTaskId }),
-  success: Schema.Struct({ ...InitiativeTask.fields, description: Schema.String }),
+  success: Schema.Struct({ ...agentTaskFields, description: Schema.String }),
 })
   .annotate(Tool.Title, "Read initiative task")
   .annotate(Tool.Readonly, true)
@@ -91,7 +95,7 @@ const TaskCreateTool = Tool.make("initiative_task_create", {
     after: clearable(InitiativeTaskId, `${AFTER} Left out, it goes last.`),
     clientRequestId: Schema.optionalKey(OrchestratorMcpClientRequestId),
   }),
-  success: InitiativeTask,
+  success: AgentTask,
 })
   .annotate(Tool.Title, "Create initiative task")
   .annotate(Tool.Destructive, false)
@@ -113,7 +117,7 @@ const TaskUpdateTool = Tool.make("initiative_task_update", {
     ),
     after: clearable(InitiativeTaskId, AFTER),
   }),
-  success: InitiativeTask,
+  success: AgentTask,
 })
   .annotate(Tool.Title, "Update initiative task")
   .annotate(Tool.Destructive, false)
