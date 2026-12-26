@@ -519,9 +519,17 @@ import {
 } from "./initiative.ts";
 import {
   InitiativeLinearError,
+  InitiativeLinearLinkInput,
+  InitiativeLinearLinkResult,
+  InitiativeLinearListProjectsInput,
+  InitiativeLinearListProjectsResult,
+  InitiativeLinearRefreshInput,
   InitiativeLinearSetAgentWritesInput,
   InitiativeLinearStatus,
   InitiativeLinearSubscribeInput,
+  InitiativeLinearUnlinkInput,
+  InitiativeLinearUnlinkResult,
+  InitiativeLinearUseTextInput,
 } from "./initiativeLinear.ts";
 import {
   InitiativeTask,
@@ -765,6 +773,11 @@ export const WS_METHODS = {
   initiativeTasksUpdate: "initiativeTasks.update",
   initiativeLinearSubscribe: "initiativeLinear.subscribe",
   initiativeLinearSetAgentWrites: "initiativeLinear.setAgentWrites",
+  initiativeLinearListProjects: "initiativeLinear.listProjects",
+  initiativeLinearLink: "initiativeLinear.link",
+  initiativeLinearUnlink: "initiativeLinear.unlink",
+  initiativeLinearRefresh: "initiativeLinear.refresh",
+  initiativeLinearUseText: "initiativeLinear.useText",
   scheduledTasksUpsert: "scheduledTasks.upsert",
   scheduledTasksSetEnabled: "scheduledTasks.setEnabled",
   scheduledTasksDelete: "scheduledTasks.delete",
@@ -2860,6 +2873,36 @@ const WsInitiativeLinearSetAgentWritesRpc = Rpc.make(WS_METHODS.initiativeLinear
   error: Schema.Union([InitiativeLinearError, EnvironmentAuthorizationError]),
 });
 
+const WsInitiativeLinearListProjectsRpc = Rpc.make(WS_METHODS.initiativeLinearListProjects, {
+  payload: InitiativeLinearListProjectsInput,
+  success: InitiativeLinearListProjectsResult,
+  error: Schema.Union([InitiativeLinearError, EnvironmentAuthorizationError]),
+});
+
+const WsInitiativeLinearLinkRpc = Rpc.make(WS_METHODS.initiativeLinearLink, {
+  payload: InitiativeLinearLinkInput,
+  success: InitiativeLinearLinkResult,
+  error: Schema.Union([InitiativeLinearError, EnvironmentAuthorizationError]),
+});
+
+const WsInitiativeLinearUnlinkRpc = Rpc.make(WS_METHODS.initiativeLinearUnlink, {
+  payload: InitiativeLinearUnlinkInput,
+  success: InitiativeLinearUnlinkResult,
+  error: Schema.Union([InitiativeLinearError, EnvironmentAuthorizationError]),
+});
+
+const WsInitiativeLinearRefreshRpc = Rpc.make(WS_METHODS.initiativeLinearRefresh, {
+  payload: InitiativeLinearRefreshInput,
+  success: Schema.Struct({}),
+  error: Schema.Union([InitiativeLinearError, EnvironmentAuthorizationError]),
+});
+
+const WsInitiativeLinearUseTextRpc = Rpc.make(WS_METHODS.initiativeLinearUseText, {
+  payload: InitiativeLinearUseTextInput,
+  success: Schema.Struct({}),
+  error: Schema.Union([InitiativeLinearError, EnvironmentAuthorizationError]),
+});
+
 const WsGuestShareCreateRpc = Rpc.make(WS_METHODS.guestShareCreate, {
   payload: GuestShareCreateInput,
   success: GuestShareCreateResult,
@@ -3038,6 +3081,11 @@ export const WsRpcGroup = RpcGroup.make(
   WsInitiativeTasksUpdateRpc,
   WsInitiativeLinearSubscribeRpc,
   WsInitiativeLinearSetAgentWritesRpc,
+  WsInitiativeLinearListProjectsRpc,
+  WsInitiativeLinearLinkRpc,
+  WsInitiativeLinearUnlinkRpc,
+  WsInitiativeLinearRefreshRpc,
+  WsInitiativeLinearUseTextRpc,
   WsScheduledTasksUpsertRpc,
   WsScheduledTasksSetEnabledRpc,
   WsScheduledTasksDeleteRpc,

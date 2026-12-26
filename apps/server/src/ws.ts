@@ -4146,6 +4146,26 @@ const layerWsRpc = (
               Effect.andThen(initiativeLinear.setAgentWrites(input)),
               Effect.as({}),
             ),
+          [WS_METHODS.initiativeLinearListProjects]: (input) =>
+            initiativeLinear.listProjects(input),
+          [WS_METHODS.initiativeLinearLink]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(initiativeLinear.link(input)),
+            ),
+          [WS_METHODS.initiativeLinearUnlink]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(initiativeLinear.unlink(input)),
+            ),
+          [WS_METHODS.initiativeLinearRefresh]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(initiativeLinear.refresh(input)),
+              Effect.as({}),
+            ),
+          [WS_METHODS.initiativeLinearUseText]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(initiativeLinear.useText(input)),
+              Effect.as({}),
+            ),
           [WS_METHODS.scheduledTasksDelete]: (input) =>
             Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
               Effect.andThen(scheduledTasks.delete(input)),

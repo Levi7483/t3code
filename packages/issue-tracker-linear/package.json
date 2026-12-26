@@ -4,7 +4,9 @@
   "type": "module",
   "exports": {
     "./shared/issueUrl": "./src/shared/issueUrl.ts",
-    "./server/driver": "./src/server/driver.ts"
+    "./server/driver": "./src/server/driver.ts",
+    "./server/LinearProjectErrors": "./src/server/LinearProjectErrors.ts",
+    "./server/LinearProjectReader": "./src/server/LinearProjectReader.ts"
   },
   "scripts": {
     "test": "vp test run --config ../../vite.config.ts --dir .",

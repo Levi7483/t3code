@@ -1,6 +1,7 @@
 import * as NodeUtil from "node:util";
 
 import { describe, expect, it } from "@effect/vitest";
+import * as Arbitrary from "effect/Arbitrary";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -12,6 +13,7 @@ import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as References from "effect/References";
 import * as Tracer from "effect/Tracer";
+import * as GraphQLClient from "effect/graphql/GraphQLClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
 import type * as HttpClientRequest from "effect/http/HttpClientRequest";
@@ -21,7 +23,10 @@ import { IssueTrackerAccountId, IssueTrackerKind } from "@t3tools/contracts/issu
 import { IssueTrackerError } from "@t3tools/source-control-core/server/IssueTracker";
 import * as IssueTrackerHost from "@t3tools/source-control-core/server/IssueTrackerHost";
 
+import * as LinearApi from "./LinearApi.ts";
+import { LinearApiGraphQLGroup } from "./LinearApi.graphql.ts";
 import * as LinearProjectReader from "./LinearProjectReader.ts";
+import { LinearProjectsGraphQLGroup } from "./LinearProjects.graphql.ts";
 import * as LinearProjectWriter from "./LinearProjectWriter.ts";
 
 const NOW = 1_800_000_000_000;
@@ -86,6 +91,18 @@ const storedKey =
   () =>
     Effect.succeed(Option.map(Option.fromNullishOr(token), (key) => ({ token: key, fields: {} })));
 
+/** The service as code that may write to Linear calls it. */
+const allowed = <S extends object>(service: S) =>
+  Object.fromEntries(
+    Object.entries(service).map(
+      ([name, call]: [string, (input: never) => Effect.Effect<never>]) => [
+        name,
+        (input: never) =>
+          Effect.provideService(call(input), IssueTrackerHost.IssueTrackerWriteGrant, Effect.void),
+      ],
+    ),
+  ) as S;
+
 /** Both services over one fake Linear, which answers each operation by name. */
 const fakeLinear = (answers: Record<string, Answer>, credentials = storedKey("lin_api_stored")) =>
   Effect.gen(function* () {
@@ -126,13 +143,15 @@ const fakeLinear = (answers: Record<string, Answer>, credentials = storedKey("li
     const writerContext = yield* Layer.build(
       LinearProjectWriter.layer.pipe(Layer.provide(outside)),
     );
+    const writer = Context.get(writerContext, LinearProjectWriter.LinearProjectWriter);
     return {
       calls,
       operations: () => calls.map((call) => call.operation),
       readerContext,
       writerContext,
       reader: Context.get(readerContext, LinearProjectReader.LinearProjectReader),
-      writer: Context.get(writerContext, LinearProjectWriter.LinearProjectWriter),
+      writer: allowed(writer),
+      ungrantedWriter: writer,
     };
   });
 
@@ -175,6 +194,7 @@ const linearIssue = (number: number, overrides: Record<string, unknown> = {}) =>
   title: `Issue ${number}`,
   description: `Details ${number}`,
   url: `https://linear.app/acme/issue/ENG-${number}`,
+  createdAt: "2026-07-01T00:00:00.000Z",
   updatedAt: "2026-07-02T00:00:00.000Z",
   canceledAt: null,
   archivedAt: null as unknown,
@@ -190,6 +210,7 @@ const readIssue = (number: number, overrides: Partial<ReadIssue> = {}): ReadIssu
   title: `Issue ${number}`,
   description: `Details ${number}`,
   url: `https://linear.app/acme/issue/ENG-${number}`,
+  createdAt: "2026-07-01T00:00:00.000Z",
   updatedAt: "2026-07-02T00:00:00.000Z",
   state: { name: "In Progress", type: "started" },
   canceledAt: null,
@@ -1796,6 +1817,105 @@ describe("Linear project services", () => {
           replies.map(([failure]) => [operation, failure, [], 1, true]),
         ),
       );
+    }),
+  );
+});
+
+describe("Linear writes", () => {
+  it.effect("no mutation is sent until its caller is allowed, while every query is", () =>
+    Effect.gen(function* () {
+      const sent: Array<string> = [];
+      const layerClient = LinearApi.layerClient(
+        HttpClient.make((request) =>
+          Effect.sync(() => {
+            const text =
+              request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "";
+            const { query } = JSON.parse(text) as Pick<Call, "query">;
+            sent.push(/^(?:query|mutation) (\w+)/.exec(query)![1]!);
+            return HttpClientResponse.fromWeb(request, refusal("Not answered"));
+          }),
+        ),
+      );
+      type Method = (
+        variables: unknown,
+      ) => Effect.Effect<unknown, { readonly _tag: string }, LinearApi.LinearToken>;
+      const send = yield* Effect.map(
+        Effect.all([
+          GraphQLClient.make(LinearApiGraphQLGroup.middleware(LinearApi.LinearAuth)),
+          GraphQLClient.make(LinearProjectsGraphQLGroup.middleware(LinearApi.LinearAuth)),
+        ]).pipe(Effect.provide(layerClient)),
+        (clients) => Object.assign({}, ...clients) as Record<string, Method>,
+      );
+      // From the groups themselves, so an operation added later is in here too.
+      const operations = [
+        ...LinearApiGraphQLGroup.operations,
+        ...LinearProjectsGraphQLGroup.operations,
+      ];
+      expect(operations.filter(({ kind }) => kind === "mutation").map(({ name }) => name)).toEqual(
+        expect.arrayContaining([
+          "T3IssueCreate",
+          "T3IssueUpdate",
+          "T3CommentCreate",
+          "T3ReactionCreate",
+          "T3ReactionDelete",
+          "T3CommentPost",
+          "T3ProjectUpdatePost",
+        ]),
+      );
+
+      const refused = new IssueTrackerHost.IssueTrackerWriteRefusedError({ message: "Not here." });
+      const results = yield* Effect.forEach(operations, ({ name, variables }) =>
+        Effect.gen(function* () {
+          const [values] = yield* Arbitrary.sampleEffect(Arbitrary.schema(variables), {
+            seed: 1,
+            count: 1,
+          });
+          const requested = (call: ReturnType<Method>) =>
+            Effect.gen(function* () {
+              sent.length = 0;
+              yield* Effect.exit(Effect.provideService(call, LinearApi.LinearToken, "lin_api_1"));
+              return [...sent];
+            });
+          const call = Effect.suspend(() => send[name]!(values));
+          const asked = (grant: typeof IssueTrackerHost.IssueTrackerWriteGrant.Service) =>
+            requested(Effect.provideService(call, IssueTrackerHost.IssueTrackerWriteGrant, grant));
+          return {
+            name,
+            ungranted: yield* requested(call),
+            refused: yield* asked(Effect.fail(refused)),
+            allowed: yield* asked(Effect.void),
+          };
+        }),
+      );
+      expect(results).toEqual(
+        operations.map(({ name, kind }) => ({
+          name,
+          ungranted: kind === "query" ? [name] : [],
+          refused: kind === "query" ? [name] : [],
+          allowed: [name],
+        })),
+      );
+    }),
+  );
+
+  it.effect("a refused post is not looked up, and says that nothing was sent", () =>
+    Effect.gen(function* () {
+      const results = yield* Effect.forEach(POSTS, (kind) =>
+        Effect.gen(function* () {
+          const { ungrantedWriter, operations } = yield* fakeLinear({
+            [kind.mutation]: () => data(kind.created(true, "target")),
+            [kind.lookup]: () => data(kind.found("target")),
+          });
+          const error = yield* Effect.flip(kind.post(ungrantedWriter));
+          return [error._tag, error.message, operations()];
+        }),
+      );
+      const refused = [
+        "LinearWriteNotAllowedError",
+        "T3 refused this change to Linear because nothing had approved it, so nothing was sent.",
+        [],
+      ];
+      expect(results).toEqual([refused, refused]);
     }),
   );
 });

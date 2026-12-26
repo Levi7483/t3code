@@ -1,0 +1,495 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as LinearProjectReader from "@t3tools/issue-tracker-linear/server/LinearProjectReader";
+import { EventId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
+import type {
+  InitiativeTaskCreateInput,
+  InitiativeTaskUpdateInput,
+} from "@t3tools/contracts/initiativeTask";
+import { IssueTrackerAccountId, IssueTrackerKind } from "@t3tools/contracts/issue";
+import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
+
+import * as ServerSecretStore from "../src/auth/ServerSecretStore.ts";
+import * as BackgroundPolicy from "../src/background/BackgroundPolicy.ts";
+import * as InitiativeLinearService from "../src/initiatives/InitiativeLinearService.ts";
+import * as InitiativeService from "../src/initiatives/InitiativeService.ts";
+import * as InitiativeStore from "../src/initiatives/InitiativeStore.ts";
+import * as InitiativeTaskService from "../src/initiatives/InitiativeTaskService.ts";
+import * as IssueTrackerHostLive from "../src/issue/IssueTrackerHostLive.ts";
+import { idleThreadProjection, liveThreadShell } from "../src/mcp/McpToolAccess.testkit.ts";
+import * as EventSink from "../src/orchestration-v2/EventSink.ts";
+import * as ProjectStore from "../src/orchestration-v2/ProjectStore.ts";
+import * as IssueTrackerBindings from "../src/persistence/IssueTrackerBindings.ts";
+import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
+import * as RepositoryIdentityResolver from "../src/project/RepositoryIdentityResolver.ts";
+import * as McpToolkitSupport from "./McpToolkitSupport.ts";
+
+export const LINEAR = IssueTrackerKind.make("linear");
+export const WEBSITE = "3f0c6f0e-8a55-4c0e-9d0b-1f6f5f0a7c11";
+export const BILLING = "a4c1f3f2-5b7e-4a39-8c55-0d9b6f2e8d22";
+export const SECOND_ACCOUNT = IssueTrackerAccountId.make("second");
+export const FIRST_KEY = "lin_api_first";
+export const SECOND_KEY = "lin_api_second";
+
+export const taskId = (id: string) => InitiativeTaskId.make(id);
+export const issueUrl = (key: string) => `https://linear.app/acme/issue/${key}`;
+export const started = { name: "In Progress", type: "started" };
+
+const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json", ...headers },
+  });
+export const linearAnswers = {
+  data: (value: unknown) => json({ data: value }),
+  refused: (message: string, code: string, status = 200) =>
+    json({ errors: [{ message, extensions: { code } }] }, status),
+  rateLimited: (headers: Record<string, string> = {}) => json({}, 429, headers),
+};
+
+const day = (number: number) =>
+  DateTime.formatIso(DateTime.makeUnsafe(Date.UTC(2026, 0, 1) + number * 86_400_000));
+
+const linearIssue = (number: number) => ({
+  id: `issue-${number}`,
+  identifier: `ENG-${number}`,
+  title: `Issue ${number}`,
+  description: `Details ${number}` as string | null,
+  url: issueUrl(`ENG-${number}`),
+  createdAt: day(number),
+  updatedAt: day(number),
+  canceledAt: null as string | null,
+  archivedAt: null as string | null,
+  trashed: null as boolean | null,
+  state: started,
+  parent: null as { readonly id: string } | null,
+  project: { id: WEBSITE } as { readonly id: string } | null,
+});
+export type FakeLinearIssue = ReturnType<typeof linearIssue>;
+
+export interface LinearRequest {
+  readonly operation: string;
+  readonly mutation: boolean;
+  readonly authorization: string | undefined;
+  readonly variables: Record<string, unknown>;
+}
+
+const decodeRequest = Schema.decodeEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      query: Schema.String,
+      variables: Schema.Record(Schema.String, Schema.Unknown),
+    }),
+  ),
+);
+
+/** Linear over HTTP: it lists newest first, and pages. */
+export const makeFakeLinear = () => {
+  const requests: Array<LinearRequest> = [];
+  const issues = new Map<number, FakeLinearIssue>();
+  const projects = new Map(
+    [
+      [WEBSITE, "Website relaunch"],
+      [BILLING, "Billing"],
+    ].map(([id, name]) => [
+      id!,
+      {
+        id: id!,
+        name: name!,
+        url: `https://linear.app/acme/project/${id}`,
+        status: { name: "Building", type: "started" },
+        archivedAt: null as string | null,
+        trashed: null as boolean | null,
+        updatedAt: day(0),
+      },
+    ]),
+  );
+  const holds: Array<{
+    readonly operation: string;
+    readonly projectId: string | undefined;
+    readonly reached: Deferred.Deferred<void>;
+    readonly release: Deferred.Deferred<void>;
+  }> = [];
+  const linear = {
+    requests,
+    projects,
+    pageSize: 100,
+    /** Answers instead of the data below, for as long as it returns a response. */
+    intercept: (_request: LinearRequest): Response | undefined => undefined,
+    /** What the tools for single issues are answered. */
+    tracker: {} as Record<string, (variables: Record<string, unknown>) => unknown>,
+    /** Adds the issue, or changes it. */
+    issue: (number: number, change: Partial<FakeLinearIssue> = {}) => {
+      issues.set(number, { ...(issues.get(number) ?? linearIssue(number)), ...change });
+    },
+    /** Deletes the issue for good, or hides it from the key. */
+    hide: (number: number) => void issues.delete(number),
+    count: (operation: string) =>
+      requests.filter((request) => request.operation === operation).length,
+    mutations: () => requests.filter(({ mutation }) => mutation).map(({ operation }) => operation),
+    /** Holds back the next request of this kind, for this project if named, until released. */
+    hold: (operation: string, projectId?: string) =>
+      Effect.gen(function* () {
+        const hold = {
+          operation,
+          projectId,
+          reached: yield* Deferred.make<void>(),
+          release: yield* Deferred.make<void>(),
+        };
+        holds.push(hold);
+        return {
+          reached: Deferred.await(hold.reached),
+          release: Deferred.succeed(hold.release, undefined),
+        };
+      }),
+  };
+  const page = (nodes: ReadonlyArray<unknown>, after: unknown) => {
+    const from = after === null || after === undefined ? 0 : Number(after);
+    const next = from + linear.pageSize;
+    return {
+      nodes: nodes.slice(from, next),
+      pageInfo: {
+        hasNextPage: next < nodes.length,
+        endCursor: next < nodes.length ? String(next) : null,
+      },
+    };
+  };
+  const newestFirst = () =>
+    [...issues.values()].toSorted((left, right) => right.createdAt.localeCompare(left.createdAt));
+  const notFound = (what: string) =>
+    linearAnswers.refused(`Entity not found: ${what}`, "INPUT_ERROR");
+  const answer = ({ operation, variables }: LinearRequest): Response => {
+    const project = projects.get(String(variables.id));
+    switch (operation) {
+      case "T3Projects":
+        return linearAnswers.data({
+          projects: page(
+            [...projects.values()].filter(
+              ({ archivedAt }) => variables.includeArchived === true || archivedAt === null,
+            ),
+            variables.after,
+          ),
+        });
+      case "T3Project":
+        return project === undefined ? notFound("Project") : linearAnswers.data({ project });
+      case "T3ProjectIssues":
+        return project === undefined
+          ? notFound("Project")
+          : linearAnswers.data({
+              project: {
+                id: project.id,
+                trashed: project.trashed,
+                issues: page(
+                  newestFirst().filter((issue) => issue.project?.id === project.id),
+                  variables.after,
+                ),
+              },
+            });
+      case "T3IssuesById":
+        return linearAnswers.data({
+          issues: page(
+            newestFirst().filter(({ id }) => (variables.ids as ReadonlyArray<string>).includes(id)),
+            variables.after,
+          ),
+        });
+      default: {
+        const reply = linear.tracker[operation];
+        return reply === undefined
+          ? linearAnswers.refused(`No answer for ${operation}`, "INPUT_ERROR", 400)
+          : linearAnswers.data(reply(variables));
+      }
+    }
+  };
+  const http = HttpClient.make((request) =>
+    Effect.gen(function* () {
+      const { body } = request;
+      const text = body._tag === "Uint8Array" ? new TextDecoder().decode(body.body) : "{}";
+      const { query, variables } = yield* decodeRequest(text).pipe(Effect.orDie);
+      const [, kind, operation] = /^(query|mutation) (\w+)/.exec(query)!;
+      const received: LinearRequest = {
+        operation: operation!,
+        mutation: kind === "mutation",
+        authorization: request.headers.authorization,
+        variables,
+      };
+      requests.push(received);
+      const at = holds.findIndex(
+        (hold) =>
+          hold.operation === operation &&
+          (hold.projectId === undefined || hold.projectId === variables.id),
+      );
+      if (at !== -1) {
+        const [hold] = holds.splice(at, 1);
+        yield* Deferred.succeed(hold!.reached, undefined);
+        yield* Deferred.await(hold!.release);
+      }
+      return HttpClientResponse.fromWeb(request, linear.intercept(received) ?? answer(received));
+    }),
+  );
+  return Object.assign(linear, { http });
+};
+export type FakeLinear = ReturnType<typeof makeFakeLinear>;
+
+/** A fork is written as its own origin, " < " and its upstream. */
+type Origin = string | null | "unreadable";
+
+const layerServer = (
+  linear: FakeLinear,
+  outside: { readonly origins: Map<string, Origin>; hostWork: boolean; gitReads: number },
+  options: Pick<
+    NonNullable<Parameters<typeof McpToolkitSupport.makeMcpTestBaseLayer>[0]>,
+    "databaseLayer"
+  >,
+) =>
+  InitiativeLinearService.layer.pipe(
+    Layer.provideMerge(InitiativeTaskService.layer),
+    Layer.provideMerge(InitiativeService.layer),
+    Layer.provideMerge(LinearProjectReader.layer),
+    Layer.provideMerge(Layer.mergeAll(IssueTrackerHostLive.layer, IssueTrackerBindings.layer)),
+    Layer.provideMerge(
+      Layer.mergeAll(
+        Layer.succeed(HttpClient.HttpClient, linear.http),
+        Layer.succeed(
+          BackgroundPolicy.BackgroundPolicy,
+          BackgroundPolicy.BackgroundPolicy.of({
+            reportClientActivity: () => Effect.void,
+            removeRpcClient: () => Effect.void,
+            snapshot: Effect.die("Unused in these tests."),
+            shouldRunScopeWork: () => Effect.succeed(true),
+            shouldRunOpportunisticWork: Effect.succeed(true),
+            shouldRunHostWork: Effect.sync(() => outside.hostWork),
+          }),
+        ),
+        Layer.succeed(
+          RepositoryIdentityResolver.RepositoryIdentityResolver,
+          RepositoryIdentityResolver.RepositoryIdentityResolver.of({
+            resolve: (cwd) =>
+              Effect.suspend(() => {
+                outside.gitReads += 1;
+                const origin = outside.origins.get(cwd) ?? null;
+                if (origin === "unreadable") {
+                  return Effect.fail(
+                    new RepositoryIdentityResolver.RepositoryIdentityUnavailableError({ cwd }),
+                  );
+                }
+                if (origin === null) return Effect.succeed(null);
+                const [own, upstream] = origin.split(" < ") as [string, string | undefined];
+                const remote = (key: string) => `https://${key}.git`;
+                return Effect.succeed({
+                  canonicalKey: upstream ?? own,
+                  locator: {
+                    source: "git-remote" as const,
+                    remoteName: upstream === undefined ? "origin" : "upstream",
+                    remoteUrl: remote(upstream ?? own),
+                  },
+                  ...(upstream === undefined
+                    ? {}
+                    : { origin: { canonicalKey: own, remoteUrl: remote(own) } }),
+                });
+              }),
+          }),
+        ),
+      ),
+    ),
+    Layer.provideMerge(
+      McpToolkitSupport.makeMcpTestBaseLayer({ name: "initiative-linear", ...options }),
+    ),
+    Layer.fresh,
+  );
+
+const makeKit = (linear: FakeLinear, outside: Parameters<typeof layerServer>[1]) =>
+  Effect.gen(function* () {
+    const service = yield* InitiativeLinearService.InitiativeLinearService;
+    const tasks = yield* InitiativeTaskService.InitiativeTaskService;
+    const store = yield* InitiativeStore.InitiativeStore;
+    const accounts = yield* IssueTrackerBindings.IssueTrackerBindingsRepository;
+    const secrets = yield* ServerSecretStore.ServerSecretStore;
+    const projects = yield* ProjectStore.ProjectStoreV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const sql = yield* SqlClient.SqlClient;
+    let events = 0;
+    const nextEvent = Effect.map(DateTime.now, (occurredAt) => ({
+      id: EventId.make(`event:${(events += 1)}`),
+      occurredAt,
+    }));
+
+    const saveKey = (account: IssueTrackerAccountId | null, token: string | null) => {
+      const name = IssueTrackerHostLive.issueTrackerSecretName(LINEAR, account);
+      return token === null
+        ? secrets.remove(name)
+        : secrets.set(
+            name,
+            IssueTrackerHostLive.encodeIssueTrackerCredential({ token, fields: {} }),
+          );
+    };
+
+    const createProject = Effect.fn("createProject")(function* (name: string, origin: Origin) {
+      const id = ProjectId.make(name);
+      const workspaceRoot = `/w/${name}`;
+      outside.origins.set(workspaceRoot, origin);
+      yield* projects.apply({
+        ...(yield* Effect.map(nextEvent, ({ id: eventId }) => ({ eventId }))),
+        sequence: events,
+        aggregateKind: "project",
+        aggregateId: id,
+        occurredAt: day(0),
+        commandId: null,
+        causationEventId: null,
+        correlationId: null,
+        metadata: {},
+        type: "project.created",
+        payload: {
+          projectId: id,
+          title: name,
+          workspaceRoot,
+          defaultModelSelection: null,
+          scripts: [],
+          createdAt: day(0),
+          updatedAt: day(0),
+        },
+      });
+      return id;
+    });
+
+    const createThread = Effect.fn("createThread")(function* (
+      name: string,
+      projectId: ProjectId,
+      parentThreadId: ThreadId | null = null,
+    ) {
+      const id = ThreadId.make(name);
+      const payload: OrchestrationV2AppThread = {
+        ...idleThreadProjection(liveThreadShell(id)).thread,
+        projectId,
+        lineage: {
+          rootThreadId: parentThreadId ?? id,
+          parentThreadId,
+          relationshipToParent: parentThreadId === null ? null : "subagent",
+        },
+      };
+      yield* eventSink.write({
+        events: [{ ...(yield* nextEvent), type: "thread.created", threadId: id, payload }],
+      });
+      return payload;
+    });
+
+    /** What a client can do with, and see of, an initiative this database already holds. */
+    const initiativeOf = (thread: OrchestrationV2AppThread) => {
+      const initiativeId = thread.id;
+      const status = service.status({ initiativeId });
+      const save = (
+        type: "thread.archived" | "thread.unarchived" | "thread.deleted",
+        change: Partial<OrchestrationV2AppThread>,
+      ) =>
+        Effect.flatMap(nextEvent, (event) =>
+          eventSink.write({
+            events: [{ ...event, type, threadId: initiativeId, payload: { ...thread, ...change } }],
+          }),
+        );
+      return {
+        initiativeId,
+        projectId: thread.projectId,
+        thread,
+        link: (projectId: string, accountId: IssueTrackerAccountId | null = null) =>
+          service.link({ initiativeId, projectId, accountId }),
+        unlink: (linkId: string) => service.unlink({ initiativeId, linkId }),
+        refresh: (trigger: "open" | "button" = "button") =>
+          service.refresh({ initiativeId, trigger }),
+        allowWrites: (allowed: boolean) => service.setAgentWrites({ initiativeId, allowed }),
+        useText: (id: string) => service.useText({ initiativeId, taskId: taskId(id) }),
+        /** What a client that opens the tab now is sent first. */
+        status: Effect.map(Stream.runHead(status), Option.getOrThrow),
+        /** What the client that stays is sent, up to the first that fits. */
+        until: (fits: (sent: Stream.Success<typeof status>) => boolean) =>
+          Effect.map(Stream.runHead(Stream.filter(status, fits)), Option.getOrThrow),
+        create: (
+          id: string,
+          input: Partial<Omit<InitiativeTaskCreateInput, "initiativeId" | "id">> = {},
+        ) => tasks.create({ initiativeId, id: taskId(id), title: id, ...input }),
+        update: (id: string, input: Omit<InitiativeTaskUpdateInput, "initiativeId" | "id">) =>
+          tasks.update({ initiativeId, id: taskId(id), ...input }),
+        /** The tasks in order, with their descriptions. */
+        tasks: Effect.flatMap(tasks.list(initiativeId), (list) =>
+          Effect.forEach(list.tasks, ({ id }) => tasks.details({ initiativeId, id })),
+        ),
+        archive: Effect.flatMap(DateTime.now, (archivedAt) =>
+          save("thread.archived", { archivedAt }),
+        ),
+        unarchive: save("thread.unarchived", { archivedAt: null }),
+        /** The rows go when the server cleans up after the deleted chat. */
+        delete: Effect.flatMap(DateTime.now, (deletedAt) =>
+          save("thread.deleted", { deletedAt }),
+        ).pipe(Effect.andThen(store.deleteForThread(initiativeId))),
+      };
+    };
+
+    const createInitiative = Effect.fn("createInitiative")(function* (
+      name: string,
+      projectId: ProjectId,
+    ) {
+      const thread = yield* createThread(name, projectId);
+      yield* store.insert({ id: thread.id, goal: `Goal of ${name}` });
+      return initiativeOf(thread);
+    });
+
+    /** Everything saved about initiatives' tasks and links, as the database holds it. */
+    const saved = Effect.all({
+      tasks: sql`SELECT * FROM initiative_tasks ORDER BY coordinator_thread_id, task_id`,
+      links: sql`SELECT * FROM initiative_linear ORDER BY coordinator_thread_id`,
+      issues: sql`SELECT * FROM initiative_linear_issues ORDER BY coordinator_thread_id, issue_id`,
+    });
+
+    yield* saveKey(null, FIRST_KEY);
+    return {
+      linear,
+      outside,
+      service,
+      store,
+      accounts,
+      eventSink,
+      sql,
+      saved,
+      saveKey,
+      createProject,
+      createThread,
+      createInitiative,
+      initiativeOf,
+    };
+  });
+export type InitiativeLinearKit = Effect.Success<ReturnType<typeof makeKit>>;
+export type LinkedInitiative = Effect.Success<ReturnType<InitiativeLinearKit["createInitiative"]>>;
+
+/** Runs `body` on a server of its own that talks to a fake Linear. */
+export const withServer = <A, E, R>(
+  body: (kit: InitiativeLinearKit) => Effect.Effect<A, E, R>,
+  options: Parameters<typeof layerServer>[2] & { readonly linear?: FakeLinear } = {},
+) => {
+  const { linear = makeFakeLinear(), ...rest } = options;
+  const outside = { origins: new Map<string, Origin>(), hostWork: true, gitReads: 0 };
+  return makeKit(linear, outside).pipe(
+    Effect.flatMap(body),
+    Effect.scoped,
+    Effect.provide(layerServer(linear, outside, rest)),
+  );
+};
+
+/** The database as a file, which a second server can open after the first. */
+export const fileDatabase = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const folder = yield* fs.makeTempDirectoryScoped({ prefix: "t3-initiative-linear-" });
+  return SqlitePersistence.layerFromPath(path.join(folder, "state.sqlite")).pipe(
+    Layer.provide(NodeServices.layer),
+  );
+});

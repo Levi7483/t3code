@@ -74,6 +74,7 @@ import { speechStreamRouteLayer } from "./speech/stream.ts";
 import * as SpeechSynthesisStreams from "./speech/synthesisStreams.ts";
 import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderRegistry.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
+import * as InitiativeLinearService from "./initiatives/InitiativeLinearService.ts";
 import * as InitiativeStore from "./initiatives/InitiativeStore.ts";
 import * as LinearWritePolicy from "./initiatives/LinearWritePolicy.ts";
 import * as IssueService from "./issue/IssueService.ts";
@@ -740,6 +741,12 @@ const layerThreadSettlementWorker = Layer.effectDiscard(
   ThreadSettlementService.make.pipe(Effect.flatMap((service) => service.start())),
 ).pipe(Layer.provide(layerPullRequestService), Layer.provide(ProjectionStoreV2.layer));
 
+const layerInitiativeLinearWorker = Layer.effectDiscard(
+  InitiativeLinearService.InitiativeLinearService.pipe(
+    Effect.flatMap((service) => service.start()),
+  ),
+);
+
 const layerIdleCompactionWorker = Layer.effectDiscard(
   IdleCompactionService.make.pipe(Effect.flatMap((service) => service.start())),
 ).pipe(Layer.provide(ProjectionStoreV2.layer));
@@ -808,6 +815,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   HeldHooksWaker.layer,
   layerThreadSettlementWorker,
   layerIdleCompactionWorker,
+  layerInitiativeLinearWorker,
   StorageCleanup.layer.pipe(
     Layer.provide(Layer.merge(ProjectionStoreV2.layer, ThreadCommandExecutor.layer)),
   ),

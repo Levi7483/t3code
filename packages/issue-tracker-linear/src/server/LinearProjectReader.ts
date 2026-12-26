@@ -33,6 +33,7 @@ export interface LinearProjectIssue {
   readonly title: string;
   readonly description: string | null;
   readonly url: string;
+  readonly createdAt: string;
   readonly updatedAt: string;
   /** The type is passed on as Linear sends it, including ones T3 doesn't know. */
   readonly state: { readonly name: string; readonly type: string };
@@ -121,6 +122,7 @@ const toIssue = (issue: LinearIssueNode): LinearProjectIssue => ({
   title: issue.title,
   description: issue.description,
   url: issue.url,
+  createdAt: issue.createdAt,
   updatedAt: issue.updatedAt,
   state: { name: issue.state.name, type: issue.state.type },
   canceledAt: issue.canceledAt,
