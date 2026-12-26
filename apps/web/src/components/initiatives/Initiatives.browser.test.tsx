@@ -1,7 +1,9 @@
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
+import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import {
   EventId,
   ProjectId,
@@ -14,6 +16,13 @@ import {
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import { type InitiativeChangeStatusInput, InitiativeError } from "@t3tools/contracts/initiative";
+import {
+  type InitiativeTask,
+  type InitiativeTaskCreateInput,
+  InitiativeTaskError,
+  InitiativeTaskId,
+  type InitiativeTaskUpdateInput,
+} from "@t3tools/contracts/initiativeTask";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2ThreadShell,
@@ -39,6 +48,8 @@ import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { RESIZABLE_WIDTH_PROPERTY } from "~/hooks/useResizableWidth";
 import { useAttachmentUploadStore } from "~/lib/attachmentUploadQueue";
 import { questionAttachmentDraftId } from "~/questionAttachments";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { environmentPresentations } from "~/state/presentation";
 import {
   addThread,
   answerRpc,
@@ -53,6 +64,7 @@ import {
   PROJECT_ID,
   pushThreadEvent,
   rejectPendingCommand,
+  signInWith,
   threadWithHistory,
   type FakeDriver,
   type FakeThread,
@@ -153,6 +165,120 @@ function serveClone(phase: ProjectCloneSnapshot["phase"], error: string | null =
 const refusal = (error: ConstructorParameters<typeof InitiativeError>[0]) =>
   Effect.fail(new InitiativeError(error));
 
+const refusedTask = (message: string) =>
+  Effect.fail(new InitiativeTaskError({ reason: "failed", message }));
+
+interface TasksOptions {
+  readonly tasks?: ReadonlyArray<InitiativeTask>;
+  readonly descriptions?: Readonly<Record<string, string>>;
+  /** Answers the nth change to a task. `save` does what the server does with it. */
+  readonly replyToTask?: (
+    save: Effect.Effect<InitiativeTask>,
+    index: number,
+  ) => Effect.Effect<InitiativeTask, Error>;
+  /** Answers a read of the list, or of one description, in place of `live`. */
+  readonly readTasks?: (
+    live: Stream.Stream<unknown>,
+    of: "list" | "description",
+  ) => Stream.Stream<unknown, Error>;
+}
+
+/** Saves tasks the way the server does. `calls` gets every change, `reads` every subscription. */
+function serveTasks(
+  answers: DisposableStack,
+  calls: Array<{ readonly method: string; readonly input: unknown }>,
+  options: TasksOptions,
+) {
+  const list = liveValue({ tasks: options.tasks ?? [] });
+  const descriptions = liveValue(options.descriptions ?? {});
+  const reads: Array<string> = [];
+  let changes = 0;
+  const now = () => new Date(Date.parse(AT) + (changes += 1) * 1_000).toISOString();
+  const change = (id: string, fields: Partial<InitiativeTask>) =>
+    list.update(({ tasks }) => ({
+      tasks: tasks.map((task) =>
+        task.id === id ? { ...task, ...fields, updatedAt: now() } : task,
+      ),
+    }));
+  const current = () => list.update((same) => same).tasks;
+  const describe = (id: string, text: string) =>
+    descriptions.update((current) => ({ ...current, [id]: text }));
+  const read = (of: "list" | "description", live: Stream.Stream<unknown>) => {
+    reads.push(of);
+    return options.readTasks?.(live, of) ?? live;
+  };
+  const answer = <Input,>(method: string, save: (input: Input) => InitiativeTask) =>
+    answers.use(
+      answerRpc(method, (input: Input) =>
+        Effect.suspend(() => {
+          const index = calls.push({ method, input }) - 1;
+          const saved = Effect.sync(() => save(input));
+          return options.replyToTask?.(saved, index) ?? saved;
+        }),
+      ),
+    );
+  answers.use(answerRpc(WS_METHODS.initiativeTasksSubscribe, () => read("list", list.subscribe())));
+  answers.use(
+    answerRpc(WS_METHODS.initiativeTasksSubscribeDetails, ({ id }: { readonly id: string }) =>
+      read(
+        "description",
+        Stream.map(descriptions.subscribe(), (all) => ({ id, description: all[id] ?? "" })),
+      ),
+    ),
+  );
+  answer(
+    WS_METHODS.initiativeTasksCreate,
+    ({ id, title, description }: InitiativeTaskCreateInput) => {
+      const existing = current().find((task) => task.id === id);
+      if (existing) return existing;
+      const at = now();
+      const created = { ...savedTask(id, title), createdAt: at, updatedAt: at };
+      if (description) describe(id, description);
+      list.update(({ tasks }) => ({ tasks: [...tasks, created] }));
+      return created;
+    },
+  );
+  answer(WS_METHODS.initiativeTasksUpdate, (input: InitiativeTaskUpdateInput) => {
+    const { id, title, description, worker, resolution, after } = input;
+    if (description !== undefined) describe(id, description);
+    change(id, {
+      ...(title === undefined ? {} : { title }),
+      ...(worker === null ? { worker } : {}),
+      ...(resolution === undefined
+        ? {}
+        : { resolution: resolution === null ? null : { outcome: resolution, at: AT } }),
+    });
+    const saved = current().find((task) => task.id === id)!;
+    if (after !== undefined) {
+      const tasks = current().filter((task) => task.id !== id);
+      const place = after === null ? 0 : tasks.findIndex((task) => task.id === after) + 1;
+      list.update(() => ({ tasks: tasks.toSpliced(place, 0, saved) }));
+    }
+    return saved;
+  });
+  return {
+    reads,
+    change,
+    describe,
+    setTasks: (tasks: ReadonlyArray<InitiativeTask>) => list.update(() => ({ tasks })),
+  };
+}
+
+const savedTask = (
+  id: string,
+  title: string,
+  fields: Partial<InitiativeTask> = {},
+): InitiativeTask => ({
+  id: InitiativeTaskId.make(id),
+  title,
+  worker: null,
+  issue: null,
+  resolution: null,
+  createdAt: AT,
+  updatedAt: AT,
+  ...fields,
+});
+
 /** Answers the initiative RPCs from `initiatives` and keeps what each one was sent. */
 function serveInitiatives(
   initiatives: ReadonlyArray<FakeInitiative>,
@@ -161,7 +287,7 @@ function serveInitiatives(
     readonly memory?: string;
     readonly create?: (input: Omit<FakeInitiative, "status">) => Effect.Effect<unknown, Error>;
     readonly changeStatus?: (input: InitiativeChangeStatusInput) => Effect.Effect<unknown, Error>;
-  } = {},
+  } & TasksOptions = {},
 ) {
   const list = liveValue({ initiatives });
   const details = liveValue({
@@ -201,8 +327,10 @@ function serveInitiatives(
         Effect.succeed(initiatives.find((entry) => entry.id === id))),
   );
   answer("initiatives.delete", (input) => Effect.succeed(input));
+  const tasks = serveTasks(answers, calls, options);
   return {
     calls,
+    tasks,
     setDetails,
     setList: (next: ReadonlyArray<FakeInitiative>) => list.update(() => ({ initiatives: next })),
     [Symbol.dispose]: () => answers.dispose(),
@@ -214,11 +342,13 @@ const installInitiatives = (
   providers: ReadonlyArray<unknown> = [CODEX_PROVIDER],
   holdCommand: NonNullable<Parameters<typeof installFakeEnvironment>[1]>["holdCommand"] = () =>
     false,
+  initiativeTasks = false,
 ) => {
   useRequestResponses.setState({}, true);
   return installFakeEnvironment(fixtures, {
     holdCommand,
     initiatives: true,
+    initiativeTasks,
     acceptCommands: true,
     providers,
     extraProjects: [todoCliProject],
@@ -237,14 +367,19 @@ const threadPath = (id: ThreadId) => `/${ENVIRONMENT_ID}/${id}`;
 async function openOverview(initiative = cleanup) {
   const app = await openDesktopApp("/initiatives");
   await main().getByText(initiative.name, { exact: true }).click();
+  return { app, ...(await openPanel(app, initiative.id)) };
+}
+
+/** The right panel of the initiative's chat, once the app shows that chat. */
+async function openPanel(app: Awaited<ReturnType<typeof openApp>>, id: ThreadId) {
   const panel = await vi.waitFor(() => {
-    expect(app.router.state.location.pathname).toBe(threadPath(initiative.id));
+    expect(app.router.state.location.pathname).toBe(threadPath(id));
     const content = document.querySelector("[data-right-panel-surface-content]");
     if (!(content instanceof HTMLElement)) throw new Error("The right panel is closed");
     return page.elementLocator(content);
   });
   const show = (tab: string) => panel.getByRole("button", { name: tab, exact: true }).click();
-  return { app, panel, show };
+  return { panel, show };
 }
 
 const worker = (
@@ -739,7 +874,10 @@ it("lists initiatives under their projects with archived ones last, to unarchive
   );
 });
 
-it("the overview groups this initiative's workers, opens them and marks them resolved", async () => {
+const SETTLED_EXPANDED = "t3code:initiative:settled-expanded";
+const settledHeader = (panel: Locator) => panel.getByRole("button", { name: /^Settled/ });
+
+it("the overview groups this initiative's workers, opens them and settles them", async () => {
   const running = RunId.make("tests-run");
   const json = worker(
     "json",
@@ -747,10 +885,15 @@ it("the overview groups this initiative's workers, opens them and marks them res
     {},
     { pullRequests: [pullRequest(12, "open")] },
   );
+  const settled = { settledOverride: "settled", settledAt: DateTime.makeUnsafe(AT) } as const;
   const config = worker("config", "Rename the config file", {
-    settledOverride: "settled",
-    settledAt: DateTime.makeUnsafe(AT),
+    ...settled,
+    // The newest, so it is listed first.
+    latestUserMessageAt: DateTime.add(DateTime.makeUnsafe(AT), { minutes: 1 }),
   });
+  const older = Array.from({ length: 36 }, (_, index) =>
+    worker(`settled-${index}`, `Old worker ${index}`, settled),
+  );
   const dates = worker("dates", "Fix due-date time zones", {
     status: "waiting",
     pendingRuntimeRequest: {
@@ -767,6 +910,7 @@ it("the overview groups this initiative's workers, opens them and marks them res
   using _environment = installInitiatives([
     coordinator,
     config,
+    ...older,
     tests,
     json,
     dates,
@@ -774,17 +918,48 @@ it("the overview groups this initiative's workers, opens them and marks them res
     { ...threadWithHistory("ordinary", 1), title: "Ordinary chat" },
   ]);
   using _server = serveInitiatives([cleanup]);
-  const { app, panel } = await openOverview();
+  localStorage.removeItem(SETTLED_EXPANDED);
+  using _closedAgain = {
+    [Symbol.dispose]: () => localStorage.removeItem(SETTLED_EXPANDED),
+  };
+  const sidebarSettled = localStorage.getItem("t3code:sidebar:settled-expanded");
+  const { app, panel, show } = await openOverview();
   await using _app = app;
   await expect
     .element(panel)
     .toMatchTextContent(
-      /Waiting on you\s*\(?1\)?.*Fix due-date time zones.*Approval.*Ready for review\s*\(?1\)?.*Add --json to todo list.*PR #12.*Working\s*\(?1\)?.*Cover store\.js with tests.*Resolved\s*\(?1\)?.*Rename the config file/s,
+      /Waiting on you\s*\(?1\)?.*Fix due-date time zones.*Approval.*Ready for review\s*\(?1\)?.*Add --json to todo list.*PR #12.*Working\s*\(?1\)?.*Cover store\.js with tests.*Settled\s*\(?37\)?/s,
     );
-  await expect.element(panel).not.toMatchTextContent(/Done \(|Write the changelog|Ordinary chat/);
+  await expect
+    .element(panel)
+    .not.toMatchTextContent(
+      /Done \(|resolved|Write the changelog|Ordinary chat|Rename the config file/i,
+    );
+  const header = settledHeader(panel);
+  const reopen = panel.getByRole("button", { name: /^Reopen: / });
+  await expect.element(header).toHaveAttribute("aria-expanded", "false");
+  await header.click();
+  await expect.element(header).toHaveAttribute("aria-expanded", "true");
+  await vi.waitFor(() => expect(reopen.elements()).toHaveLength(10));
 
-  await panel.getByRole("button", { name: /^Mark resolved/ }).click();
-  await panel.getByRole("button", { name: /^Reopen/ }).click();
+  await show("Memory");
+  await show("Threads");
+  await expect.element(header).toHaveAttribute("aria-expanded", "true");
+  expect(localStorage.getItem("t3code:sidebar:settled-expanded")).toBe(sidebarSettled);
+  expect(reopen.elements()).toHaveLength(10);
+  await panel.getByRole("button", { name: "Show 25 more", exact: true }).click();
+  await vi.waitFor(() => expect(reopen.elements()).toHaveLength(35));
+  await panel.getByRole("button", { name: "Show 2 more", exact: true }).click();
+  await vi.waitFor(() => expect(reopen.elements()).toHaveLength(37));
+  await expect.element(panel.getByRole("button", { name: /^Show \d/ })).not.toBeInTheDocument();
+
+  await panel.getByRole("button", { name: `Settle: ${json.title}`, exact: true }).click();
+  await expect.element(panel).toMatchTextContent(/Settled\s*\(?38\)?/);
+  await expect.element(panel).not.toMatchTextContent(/Ready for review/);
+  await panel.getByRole("button", { name: `Reopen: ${config.title}`, exact: true }).click();
+  await expect
+    .element(panel)
+    .toMatchTextContent(/Done\s*\(?1\)?.*Rename the config file.*Settled\s*\(?37\)?/s);
   await vi.waitFor(() =>
     expect(
       dispatchedCommands()
@@ -870,17 +1045,21 @@ it("a pull request found from a worker's branch counts beside its linked ones", 
   using _server = serveInitiatives([cleanup]);
   const { app, panel } = await openOverview();
   await using _app = app;
+  await expect.element(settledHeader(panel)).toBeVisible();
+  if (settledHeader(panel).element().getAttribute("aria-expanded") === "false") {
+    await settledHeader(panel).click();
+  }
   await expect
     .element(panel)
     .toMatchTextContent(
-      /Ready for review\s*\(?4\)?.*Validate the input.*PR #21.*Speed up startup.*PR #18.*Add --json to todo list.*PR #13.*Fix due-date time zones.*PR #7.*Done\s*\(?3\)?.*Color the output.*Sort the help text.*Drop the old parser.*Resolved\s*\(?3\)?.*Write the release notes.*Cover store\.js with tests.*Rename the config file/s,
+      /Ready for review\s*\(?4\)?.*Validate the input.*PR #21.*Speed up startup.*PR #18.*Add --json to todo list.*PR #13.*Fix due-date time zones.*PR #7.*Done\s*\(?3\)?.*Color the output.*Sort the help text.*Drop the old parser.*Settled\s*\(?3\)?.*Write the release notes.*Cover store\.js with tests.*Rename the config file/s,
     );
 
   await panel.getByRole("button", { name: `Reopen: ${merged.title}` }).click();
   await expect
     .element(panel)
     .toMatchTextContent(
-      /Done\s*\(?4\)?.*Drop the old parser.*Rename the config file.*Resolved\s*\(?2\)?.*Write the release notes.*Cover store\.js with tests/s,
+      /Done\s*\(?4\)?.*Drop the old parser.*Rename the config file.*Settled\s*\(?2\)?.*Write the release notes.*Cover store\.js with tests/s,
     );
   // The row moves before the command goes out.
   await expect
@@ -930,7 +1109,7 @@ it("a worker waits on the user while its own worker needs an approval or an answ
   await expect.element(panel).toMatchTextContent(/Waiting on you\s*\(?2\)?/);
   await expect.element(panel).toMatchTextContent(/Fix due-date time zones\s*Approval/);
   await expect.element(panel).toMatchTextContent(/Rename the config file\s*Input/);
-  await expect.element(panel).not.toMatchTextContent(/Working|Done|Pick a file name/);
+  await expect.element(panel).not.toMatchTextContent(/Working|Done|Settled|Pick a file name/);
 });
 
 type Question = Extract<
@@ -1192,13 +1371,13 @@ const alsoAsking = (older: FakeThread, newer: FakeThread): FakeThread => ({
   runtimeRequests: [...(older.runtimeRequests ?? []), ...(newer.runtimeRequests ?? [])],
 });
 
-const below = (parent: FakeThread, thread: FakeThread): FakeThread => ({
+const below = (parent: FakeThread, thread: FakeThread, root = cleanup.id): FakeThread => ({
   ...thread,
   workerOf: parent.id,
   shell: {
     ...thread.shell,
     lineage: {
-      rootThreadId: cleanup.id,
+      rootThreadId: root,
       parentThreadId: parent.id,
       relationshipToParent: "subagent",
     },
@@ -1554,7 +1733,7 @@ it("pauses, resumes and archives, and deletes only once confirmed", async () => 
   await expect
     .element(
       confirmation.getByText(
-        "Its chat, workers, instructions, memory and scheduled tasks are deleted. Git branches, worktrees and pull requests stay.",
+        "Its chat, workers, tasks, instructions, memory and scheduled tasks are deleted. Git branches, worktrees and pull requests stay.",
         { exact: true },
       ),
     )
@@ -2108,7 +2287,7 @@ it.each([
 });
 
 const INITIATIVE_IS_LOST =
-  /Its chat, workers, instructions, memory and scheduled tasks are deleted\./;
+  /Its chat, workers, tasks, instructions, memory and scheduled tasks are deleted\./;
 const deletions = (server: ReturnType<typeof serveInitiatives>) => [
   ...dispatchedCommands().filter(({ type }) => type === "thread.delete"),
   ...server.calls.filter(({ method }) => method === "initiatives.delete"),
@@ -2308,4 +2487,656 @@ it("the sidebar and command palette lead to initiatives", async () => {
   openCommandPalette({ query: "Initiatives" });
   await page.getByRole("option", { name: /^Initiatives/ }).click();
   await vi.waitFor(() => expect(app.router.state.location.pathname).toBe("/initiatives"));
+});
+
+/** Opens the Tasks tab of an initiative of its own, since unsaved text stays between tests. */
+async function openTasks(
+  id: string,
+  options: TasksOptions & {
+    readonly workers?: (initiative: ThreadId) => ReadonlyArray<FakeThread>;
+  },
+) {
+  await using stack = new AsyncDisposableStack();
+  const { initiative, chat } = separateInitiative(id, `Initiative ${id}`);
+  const workers = (options.workers?.(initiative.id) ?? []).map((thread) =>
+    thread.workerOf === cleanup.id ? { ...thread, workerOf: initiative.id } : thread,
+  );
+  stack.use(installInitiatives([chat, ...workers], undefined, undefined, true));
+  const server = stack.use(serveInitiatives([initiative], options));
+  const { app, panel, show } = await openOverview(initiative);
+  stack.use(app);
+  await show("Tasks");
+  const opened = stack.move();
+  const button = (name: string) => panel.getByRole("button", { name, exact: true });
+  return {
+    app,
+    panel,
+    show,
+    button,
+    initiative,
+    server,
+    open: panel.getByRole("list", { name: "Open tasks" }),
+    finished: panel.getByRole("list", { name: "Finished tasks" }),
+    finishedHeader: panel.getByRole("button", { name: /^Finished/ }),
+    title: panel.getByRole("textbox", { name: "Title", exact: true }),
+    description: panel.getByRole("textbox", { name: "Description", exact: true }),
+    /** Picks an action from a task's menu. */
+    act: async (task: string, action: string) => {
+      await button(`Actions for ${task}`).click();
+      await page.getByRole("menuitem", { name: action, exact: true }).click();
+    },
+    [Symbol.asyncDispose]: () => opened.disposeAsync(),
+  };
+}
+
+/** A change to a task as the server gets it. */
+const sentTask = (
+  method: "create" | "update",
+  initiative: { readonly id: ThreadId },
+  input: Record<string, unknown>,
+) => ({ method: `initiativeTasks.${method}`, input: { initiativeId: initiative.id, ...input } });
+
+/** The words each row shows, its title first and the rest sorted, so the layout is free. */
+const rowTexts = (list: Locator) =>
+  [...list.element().querySelectorAll("[data-task-row]")].map((row) => {
+    const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    const texts: Array<string> = [];
+    while (walker.nextNode()) texts.push(...(walker.currentNode.textContent ?? "").split("·"));
+    const [title, ...rest] = texts.map((text) => text.trim()).filter((text) => text !== "");
+    return [title, ...rest.toSorted()];
+  });
+const taskTitles = (list: Locator) => rowTexts(list).map(([title]) => title);
+const showsRows = (list: Locator, rows: ReadonlyArray<ReadonlyArray<string>>) =>
+  vi.waitFor(() => expect(rowTexts(list)).toEqual(rows));
+const showsTasks = (list: Locator, titles: ReadonlyArray<string>) =>
+  vi.waitFor(() => expect(taskTitles(list)).toEqual(titles));
+
+const taskWorker = (
+  threadId: ThreadId,
+  fields: Partial<NonNullable<InitiativeTask["worker"]>> = {},
+) => ({
+  worker: {
+    threadId,
+    gone: null,
+    resolved: false,
+    unfinished: false,
+    pullRequests: [],
+    ...fields,
+  },
+});
+const taskPullRequest = (number: number, state: "open" | "merged") => {
+  const { repository, url } = pullRequest(number, state);
+  return { projectId: TODO_CLI, repository, number, url, state };
+};
+const done = { resolution: { outcome: "done", at: AT } } as const;
+
+const CSV = "Add CSV export";
+const SPEED = "Speed up search";
+const NOTES = "Write release notes";
+/** Three open tasks, with a finished one in between. */
+const threeTasks = () => [
+  savedTask("csv", CSV),
+  savedTask("node", "Drop Node 18", done),
+  savedTask("speed", SPEED),
+  savedTask("notes", NOTES),
+];
+
+it("the tasks tab shows each task's stage, worker and pull requests, and follows changes", async () => {
+  const id = ThreadId.make;
+  const family = Deferred.makeUnsafe<never, Error>();
+  using _family = answerRpc(ORCHESTRATION_V2_WS_METHODS.getThreadFamily, () =>
+    Deferred.await(family),
+  );
+  using _titles = answerRpc(ORCHESTRATION_V2_WS_METHODS.getThreadTitles, () =>
+    Effect.succeed({ "tasks-help": "Help worker", "tasks-config": "Config worker" }),
+  );
+  const tasks = [
+    savedTask("csv", CSV, taskWorker(id("tasks-csv"))),
+    savedTask("node", "Drop Node 18", done),
+    savedTask(
+      "speed",
+      SPEED,
+      taskWorker(id("tasks-speed"), { pullRequests: [taskPullRequest(12, "open")] }),
+    ),
+    savedTask("charts", "Compare chart libraries", taskWorker(id("tasks-charts"))),
+    savedTask("notes", NOTES),
+    savedTask(
+      "help",
+      "Sort the help text",
+      taskWorker(id("tasks-help"), {
+        gone: "archived",
+        pullRequests: [taskPullRequest(31, "open")],
+      }),
+    ),
+    savedTask("color", "Color the output", taskWorker(id("tasks-color"), { gone: "deleted" })),
+    savedTask("config", "Rename the config file", taskWorker(id("tasks-config"))),
+  ];
+  await using opened = await openTasks("tasks", {
+    tasks,
+    workers: () => [
+      askingWorker("tasks-csv", "Export worker"),
+      worker("tasks-speed", "Search worker", {}, { pullRequests: [pullRequest(12, "open")] }),
+      worker("tasks-charts", "Research worker", {}),
+      // The app gets this one only with the workers' threads, which have not answered yet.
+      { ...worker("tasks-config", "Config worker", {}), olderSettled: true },
+    ],
+  });
+  const { app, panel, open, finished, finishedHeader, server } = opened;
+  const rows = [
+    [CSV, "Answer", "Export worker", "Needs you"],
+    [SPEED, "In review", "PR #12", "Search worker"],
+    ["Compare chart libraries", "In review", "No PR", "Research worker"],
+    [NOTES, "To do"],
+    ["Sort the help text", "Archived", "Help worker", "In review", "PR #31"],
+    ["Color the output", "Deleted worker", "To do"],
+  ];
+  await showsRows(open, [...rows, ["Rename the config file", "Config worker"]]);
+  await expect.element(open.getByLabelText("Loading status")).toBeVisible();
+  Deferred.doneUnsafe(family, refusedTask("The workers could not be read."));
+  await showsRows(open, [...rows, ["Rename the config file", "Config worker", "Unknown"]]);
+  await expect.element(open.getByLabelText("Loading status")).not.toBeInTheDocument();
+
+  const tabs = panel.getByRole("group", { name: "Initiative section" }).getByRole("button");
+  expect(tabs.elements().map(({ textContent }) => textContent)).toEqual([
+    "Threads",
+    "Tasks",
+    "Memory",
+    "Instructions",
+    "Scheduled tasks",
+  ]);
+  const links = open.getByRole("link", { name: /^PR/ }).elements();
+  expect(links.map((link) => link.getAttribute("href"))).toEqual([
+    "https://github.com/acme/todo-cli/pull/12",
+    "https://github.com/acme/todo-cli/pull/31",
+  ]);
+  // The deleted worker leads nowhere.
+  expect(
+    open
+      .getByLabelText(/^Open thread /)
+      .elements()
+      .map((link) => link.getAttribute("aria-label")),
+  ).toEqual(
+    ["Export", "Search", "Research", "Help", "Config"].map((name) => `Open thread ${name} worker`),
+  );
+  await expect.element(finishedHeader).toHaveAttribute("aria-expanded", "false");
+  await expect.element(finishedHeader).toMatchTextContent(/^Finished\s*\(?1\)?$/);
+  await expect.element(panel.getByText("Drop Node 18")).not.toBeInTheDocument();
+  await finishedHeader.click();
+  await showsRows(finished, [["Drop Node 18", "Done"]]);
+
+  // Changed by the coordinator, or in another window.
+  server.tasks.setTasks([
+    { ...tasks[4]!, title: "Write the changelog" },
+    { ...tasks[1]!, resolution: null },
+    { ...tasks[2]!, resolution: { outcome: "canceled", at: AT } },
+    tasks[3]!,
+  ]);
+  await showsRows(open, [
+    ["Write the changelog", "To do"],
+    ["Drop Node 18", "To do"],
+    ["Compare chart libraries", "In review", "No PR", "Research worker"],
+  ]);
+  await showsRows(finished, [[SPEED, "Canceled", "PR #12", "Search worker"]]);
+  await open.getByLabelText("Open thread Research worker").click();
+  await vi.waitFor(() =>
+    expect(app.router.state.location.pathname).toBe(threadPath(id("tasks-charts"))),
+  );
+});
+
+/** The pop-up that says why something failed. */
+const failurePopUp = (title: string) => page.getByRole("dialog").filter({ hasText: title });
+
+it("a new task is checked first, keeps its text when refused, and is saved last in the list", async () => {
+  await using opened = await openTasks("creating", {
+    tasks: threeTasks(),
+    replyToTask: (save, index) =>
+      index === 0 ? refusedTask("An initiative can have at most 500 tasks.") : save,
+  });
+  const { panel, open, title, description, button, initiative, server } = opened;
+  await button("New task").click();
+  await expect.element(panel.getByRole("form", { name: "New task" })).toBeVisible();
+  await userEvent.fill(title, "  ");
+  await button("Save").click();
+  const alert = (text: string) => panel.getByRole("alert").filter({ hasText: text });
+  await expect.element(alert("Enter a title for the task.")).toBeVisible();
+
+  await userEvent.fill(title, "t".repeat(201));
+  await userEvent.type(title, "{Enter}");
+  const titleLimit = alert("The title can be at most 200 characters.");
+  await expect.element(titleLimit).toBeVisible();
+  await userEvent.fill(title, "t".repeat(200));
+  await expect.element(titleLimit).not.toBeInTheDocument();
+  await userEvent.fill(description, "d".repeat(16_001));
+  const descriptionLimit = alert("The description can be at most 16,000 characters.");
+  await expect.element(descriptionLimit).toBeVisible();
+  await userEvent.type(title, "{Enter}");
+  expect(server.calls).toEqual([]);
+
+  await userEvent.fill(description, "d".repeat(16_000));
+  await expect.element(descriptionLimit).not.toBeInTheDocument();
+  await button("Save").click();
+  await expect
+    .element(failurePopUp("Could not save").getByText("An initiative can have at most 500 tasks."))
+    .toBeVisible();
+  await expect.element(title).toHaveValue("t".repeat(200));
+  await expect.element(description).toHaveValue("d".repeat(16_000));
+  await button("Save").click();
+  await showsRows(open, [
+    [CSV, "To do"],
+    [SPEED, "To do"],
+    [NOTES, "To do"],
+    ["t".repeat(200), "To do"],
+  ]);
+  const { id } = server.calls[0]!.input as InitiativeTaskCreateInput;
+  const sent = sentTask("create", initiative, {
+    id,
+    title: "t".repeat(200),
+    description: "d".repeat(16_000),
+  });
+  // Sent again unchanged, so there is nothing to correct.
+  expect(server.calls).toEqual([sent, sent]);
+
+  await button("New task").click();
+  await expect.element(title).toHaveValue("");
+});
+
+it("saving a new task again after its reply was lost leaves one task with the last text", async () => {
+  await using opened = await openTasks("resending", {
+    replyToTask: (save, index) =>
+      index === 0 ? save.pipe(Effect.andThen(Effect.interrupt)) : save,
+  });
+  const { open, title, description, button, initiative, server } = opened;
+  await button("New task").click();
+  await userEvent.fill(title, "Add exports");
+  await userEvent.fill(description, "As CSV");
+  await button("Save").click();
+  await expect
+    .element(
+      failurePopUp("Connection lost").getByText(
+        "The connection was lost before T3 Code knew whether the task was saved. After reconnecting, save again. It won't be added twice.",
+      ),
+    )
+    .toBeVisible();
+  await expect.element(description).toHaveValue("As CSV");
+  await userEvent.fill(title, CSV);
+  await button("Save").click();
+  await showsRows(open, [[CSV, "To do"]]);
+  const { id } = server.calls[0]!.input as InitiativeTaskCreateInput;
+  expect(server.calls).toEqual([
+    sentTask("create", initiative, { id, title: "Add exports", description: "As CSV" }),
+    sentTask("create", initiative, { id, title: expect.any(String), description: "As CSV" }),
+    sentTask("update", initiative, { id, title: CSV, description: "As CSV" }),
+  ]);
+});
+
+it("saving a task sends only what was edited, and never a description that has not loaded", async () => {
+  const loaded = Deferred.makeUnsafe<void>();
+  await using opened = await openTasks("unloaded", {
+    tasks: threeTasks(),
+    descriptions: { csv: "One row for each todo" },
+    readTasks: (live, of) =>
+      of === "list" ? live : Stream.unwrap(Deferred.await(loaded).pipe(Effect.as(live))),
+  });
+  const { open, title, description, button, initiative, server } = opened;
+  await open.getByRole("button", { name: CSV, exact: true }).click();
+  await expect.element(title).toHaveValue(CSV);
+  await expect.element(description).not.toBeInTheDocument();
+  await userEvent.fill(title, "Add CSV and JSON export");
+  await button("Save").click();
+  await vi.waitFor(() => expect(server.calls).toHaveLength(1));
+
+  Deferred.doneUnsafe(loaded, Effect.void);
+  await expect.element(description).toHaveValue("One row for each todo");
+  await userEvent.fill(description, "");
+  await button("Save").click();
+  await vi.waitFor(() =>
+    expect(server.calls).toEqual([
+      sentTask("update", initiative, { id: "csv", title: "Add CSV and JSON export" }),
+      sentTask("update", initiative, { id: "csv", description: "" }),
+    ]),
+  );
+});
+
+it("text being edited stays when the task changes elsewhere or the user looks at something else", async () => {
+  const other = { ...threadWithHistory("beside-tasks", 1), title: "Ordinary chat" };
+  await using opened = await openTasks("editing", {
+    tasks: threeTasks(),
+    descriptions: { csv: "As CSV" },
+    workers: () => [other],
+  });
+  const { app, show, initiative, server } = opened;
+  await opened.open.getByRole("button", { name: CSV, exact: true }).click();
+  await expect.element(opened.description).toHaveValue("As CSV");
+  await userEvent.fill(opened.title, "Mine");
+  server.tasks.change("csv", { title: "Theirs" });
+  server.tasks.describe("csv", "As TSV");
+  const changed = "The title changed while you were editing it.";
+  await expect.element(opened.panel.getByText(changed)).toBeVisible();
+  await expect.element(opened.title).toHaveValue("Mine");
+  await expect.element(opened.description).toHaveValue("As TSV");
+
+  await show("Memory");
+  await show("Tasks");
+  await expect.element(opened.title).toHaveValue("Mine");
+  app.router.history.push(threadPath(other.id));
+  await expect.element(opened.title).not.toBeInTheDocument();
+  app.router.history.push(threadPath(initiative.id));
+  const again = await openPanel(app, initiative.id);
+  await again.show("Tasks");
+  const title = again.panel.getByRole("textbox", { name: "Title", exact: true });
+  await expect.element(title).toHaveValue("Mine");
+
+  const button = (name: string) => again.panel.getByRole("button", { name, exact: true });
+  await button("Reload").click();
+  await expect.element(title).toHaveValue("Theirs");
+  await expect.element(again.panel.getByText(changed)).not.toBeInTheDocument();
+  await userEvent.fill(title, "Mine again");
+  server.tasks.change("csv", { title: "Theirs again" });
+  await expect.element(again.panel.getByText(changed)).toBeVisible();
+  await button("Save").click();
+  await vi.waitFor(() =>
+    expect(server.calls).toEqual([
+      sentTask("update", initiative, { id: "csv", title: "Mine again" }),
+    ]),
+  );
+  await expect.element(again.panel.getByText(changed)).not.toBeInTheDocument();
+  await expect.element(title).toHaveValue("Mine again");
+});
+
+it("a task moves from its menu at once, and goes back when the move is refused", async () => {
+  const refused = Deferred.makeUnsafe<never, Error>();
+  await using opened = await openTasks("moving-tasks", {
+    tasks: threeTasks(),
+    replyToTask: (save, index) => (index === 0 ? Deferred.await(refused) : save),
+  });
+  const { open, act, initiative, server } = opened;
+  await showsTasks(open, [CSV, SPEED, NOTES]);
+  await act(NOTES, "Move to top");
+  await showsTasks(open, [NOTES, CSV, SPEED]);
+  expect(server.calls).toHaveLength(1);
+  const reason = "Could not save the task.";
+  Deferred.doneUnsafe(refused, refusedTask(reason));
+  await expect.element(failurePopUp("Could not move the task").getByText(reason)).toBeVisible();
+  await showsTasks(open, [CSV, SPEED, NOTES]);
+
+  await act(NOTES, "Move up");
+  await showsTasks(open, [CSV, NOTES, SPEED]);
+  await act(CSV, "Move down");
+  await showsTasks(open, [NOTES, CSV, SPEED]);
+  await vi.waitFor(() =>
+    expect(server.calls).toEqual([
+      sentTask("update", initiative, { id: "notes", after: null }),
+      sentTask("update", initiative, { id: "notes", after: "csv" }),
+      sentTask("update", initiative, { id: "csv", after: "notes" }),
+    ]),
+  );
+});
+
+it("a task is dragged with the keyboard, and dropping it where it was sends nothing", async () => {
+  await using opened = await openTasks("dragging", { tasks: threeTasks() });
+  const { open, title, button, initiative, server } = opened;
+  const handle = button(`Reorder ${NOTES}`);
+  // Playwright waits until the list takes clicks.
+  await handle.click();
+  const press = async (key: string, says: string | RegExp) => {
+    await userEvent.keyboard(key);
+    await expect.element(page.getByText(says, { exact: true })).toBeInTheDocument();
+  };
+  const pickUp = () =>
+    press(" ", new RegExp(`^(Picked up ${NOTES}\\.|${NOTES} is back in its place\\.)$`));
+  await pickUp();
+  await press("{ArrowUp}", `${NOTES} is over ${SPEED}.`);
+  await press("{ArrowDown}", `${NOTES} is back in its place.`);
+  await press(" ", `Put ${NOTES} back.`);
+  expect(server.calls).toEqual([]);
+
+  await pickUp();
+  await press("{ArrowUp}", `${NOTES} is over ${SPEED}.`);
+  await userEvent.keyboard(" ");
+  await showsTasks(open, [CSV, NOTES, SPEED]);
+  await vi.waitFor(() =>
+    expect(server.calls).toEqual([sentTask("update", initiative, { id: "notes", after: "csv" })]),
+  );
+  await expect.element(handle).toHaveFocus();
+  // The user moved it, so the next click is not one that landed on it by accident.
+  clickNow(open.getByRole("button", { name: NOTES, exact: true }));
+  await expect.element(title).toHaveValue(NOTES);
+});
+
+it("a click that lands on a task someone else just moved is ignored", async () => {
+  const tasks = threeTasks();
+  await using opened = await openTasks("landing", { tasks });
+  const { open, panel, title, button, server } = opened;
+  await button(`Reorder ${CSV}`).click();
+  const csv = open.getByRole("button", { name: CSV, exact: true });
+  server.tasks.setTasks([tasks[2]!, tasks[0]!, tasks[1]!, tasks[3]!]);
+  await vi.waitFor(() => {
+    expect(taskTitles(open)).toEqual([SPEED, CSV, NOTES]);
+    expect(takesClicks(csv)).toBe(false);
+    clickNow(csv);
+  });
+  await showsTasks(open, [SPEED, CSV, NOTES]);
+  await expect.element(panel.getByRole("textbox")).not.toBeInTheDocument();
+  await csv.click();
+  await expect.element(title).toHaveValue(CSV);
+});
+
+it("tasks are finished, reopened and unlinked without stopping their worker or losing focus", async () => {
+  const id = ThreadId.make;
+  const running = runningWorker(worker("deciding-csv", "Export worker", {}));
+  using _titles = answerRpc(ORCHESTRATION_V2_WS_METHODS.getThreadTitles, () =>
+    Effect.succeed({ "deciding-speed": "Search worker" }),
+  );
+  await using opened = await openTasks("deciding", {
+    tasks: [
+      savedTask("csv", CSV, taskWorker(running.id)),
+      savedTask("notes", NOTES),
+      savedTask(
+        "speed",
+        SPEED,
+        taskWorker(id("deciding-speed"), {
+          gone: "archived",
+          pullRequests: [taskPullRequest(12, "merged")],
+        }),
+      ),
+      savedTask("config", "Rename the config file", taskWorker(id("deciding-config"))),
+    ],
+    workers: () => [
+      running,
+      worker("deciding-config", "Config worker", {
+        settledOverride: "settled",
+        settledAt: DateTime.makeUnsafe(AT),
+      }),
+    ],
+  });
+  const { open, finished, finishedHeader, act, initiative, server } = opened;
+  const working = [CSV, "Export worker", "Working"];
+  const merged = [
+    SPEED,
+    "Archived",
+    "Done",
+    "Done because all its worker's pull requests are merged.",
+    "PR #12",
+    "Search worker",
+  ];
+  const settled = [
+    "Rename the config file",
+    "Config worker",
+    "Done",
+    "Done because its worker is settled.",
+  ];
+  await showsRows(open, [working, [NOTES, "To do"]]);
+  await finishedHeader.click();
+  await showsRows(finished, [merged, settled]);
+
+  await act(CSV, "Mark done");
+  await showsRows(finished, [[CSV, "Done", "Export worker"], merged, settled]);
+  await userEvent.keyboard("hello");
+  expect(composerText()).toBe("");
+  await act(CSV, "Reopen");
+  await showsRows(open, [working, [NOTES, "To do"]]);
+  await act(CSV, "Cancel task");
+  await showsRows(finished, [[CSV, "Canceled", "Export worker"], merged, settled]);
+  await act(SPEED, "Unlink worker");
+  await showsRows(open, [
+    [NOTES, "To do"],
+    [SPEED, "To do"],
+  ]);
+  await userEvent.keyboard("hello");
+  expect(composerText()).toBe("");
+  expect(server.calls).toEqual([
+    sentTask("update", initiative, { id: "csv", resolution: "done" }),
+    sentTask("update", initiative, { id: "csv", resolution: null }),
+    sentTask("update", initiative, { id: "csv", resolution: "canceled" }),
+    sentTask("update", initiative, { id: "speed", worker: null }),
+  ]);
+  expect(
+    dispatchedCommands().filter(
+      (command) => "threadId" in command && command.threadId === running.id,
+    ),
+  ).toEqual([]);
+});
+
+it("Answer opens that worker's request, also one asked below it, and not with a double-click", async () => {
+  const parent = parentOf("answering-parent");
+  await using opened = await openTasks("answering", {
+    tasks: [
+      savedTask("csv", CSV, taskWorker(ThreadId.make("answering-first"))),
+      savedTask("speed", SPEED, taskWorker(parent.id)),
+    ],
+    workers: (root) => [
+      askingWorker("answering-first", "Export worker"),
+      parent,
+      below(parent, approvalOf("answering-below", 5), root),
+    ],
+  });
+  const { panel, button } = opened;
+  await button(`Answer: ${parent.title}`).click();
+  const approve = button("Approve");
+  await vi.waitFor(() => {
+    expect(approve.elements()).toHaveLength(1);
+    clickNow(approve);
+  });
+  await expect
+    .element(panel.getByRole("group", { name: `Requests from ${parent.title}` }))
+    .toBeVisible();
+  // Playwright waits until the button takes clicks.
+  await approve.click();
+  await vi.waitFor(() => expect(responses()).toHaveLength(1));
+  expect(responses()[0]).toMatchObject({ threadId: "answering-below", decision: "accept" });
+});
+
+it("a server without tasks gets no request for them and shows no tab", async () => {
+  using _environment = installInitiatives([coordinator]);
+  using server = serveInitiatives([cleanup], { tasks: threeTasks() });
+  const { app, panel, show } = await openOverview();
+  await using _app = app;
+  const tabs = ["Threads", "Memory", "Instructions", "Scheduled tasks"];
+  const section = panel.getByRole("group", { name: "Initiative section" });
+  await vi.waitFor(() =>
+    expect(
+      section
+        .getByRole("button")
+        .elements()
+        .map(({ textContent }) => textContent),
+    ).toEqual(tabs),
+  );
+  for (const tab of tabs) await show(tab);
+  await expect.element(panel.getByText("No scheduled tasks yet")).toBeVisible();
+  expect(server.tasks.reads).toEqual([]);
+});
+
+it("tasks can be changed while paused, and only read while archived or without permission", async () => {
+  await using opened = await openTasks("permissions", {
+    tasks: threeTasks(),
+    descriptions: { csv: "One row for each todo" },
+  });
+  const { panel, open, title, description, button, initiative, server } = opened;
+  const archived = panel.getByText("This initiative is archived. Unarchive it to continue.");
+  const controls = () =>
+    panel
+      .getByRole("button", { name: /^(New task|Reorder|Actions for)/ })
+      .elements()
+      .map((control) => control.getAttribute("aria-label") ?? control.textContent)
+      .toSorted();
+  const all = [
+    ...[CSV, SPEED, NOTES].map((task) => `Actions for ${task}`),
+    "New task",
+    ...[CSV, SPEED, NOTES].map((task) => `Reorder ${task}`),
+  ].toSorted();
+  const showsControls = async (mayOperate: boolean) => {
+    for (const status of ["archived", "paused", "active"] as const) {
+      server.setList([{ ...initiative, status }]);
+      const expected = mayOperate && status !== "archived" ? all : [];
+      await vi.waitFor(() => expect([status, controls()]).toEqual([status, expected]));
+      await showsTasks(open, [CSV, SPEED, NOTES]);
+      await (status === "archived"
+        ? expect.element(archived).toBeVisible()
+        : expect.element(archived).not.toBeInTheDocument());
+    }
+  };
+  await showsControls(true);
+  {
+    await using _signedIn = await signInWith([AuthOrchestrationReadScope]);
+    await vi.waitFor(() => expect(controls()).toEqual([]));
+    await showsControls(false);
+  }
+  await vi.waitFor(() => expect(controls()).toEqual(all));
+
+  await open.getByRole("button", { name: CSV, exact: true }).click();
+  await expect.element(button("Save")).toBeVisible();
+  server.setList([{ ...initiative, status: "archived" }]);
+  await expect.element(title).toHaveAttribute("readonly");
+  await expect.element(description).toHaveAttribute("readonly");
+  await expect.element(description).toHaveValue("One row for each todo");
+  for (const change of ["Save", "Mark done", "Cancel task"]) {
+    await expect.element(button(change)).not.toBeInTheDocument();
+  }
+});
+
+it("a list that could not be read says why, and is only then empty when it has no tasks", async () => {
+  const reason = "Could not read the tasks.";
+  let failing = true;
+  await using opened = await openTasks("unread", {
+    readTasks: (live) =>
+      failing ? Stream.fail(new InitiativeTaskError({ reason: "failed", message: reason })) : live,
+  });
+  const { panel, button } = opened;
+  await expect.element(panel.getByText(reason)).toBeVisible();
+  await expect.element(panel.getByText("No tasks yet")).not.toBeInTheDocument();
+  failing = false;
+  await button("Retry").click();
+  await expect.element(panel.getByText("No tasks yet")).toBeVisible();
+  await expect.element(panel.getByText(reason)).not.toBeInTheDocument();
+  await expect.element(button("New task")).toBeVisible();
+});
+
+it("losing the connection keeps the tasks and the unsaved text, and a save says why it failed", async () => {
+  await using opened = await openTasks("offline", { tasks: threeTasks() });
+  const { open, title, button, initiative, server } = opened;
+  await open.getByRole("button", { name: CSV, exact: true }).click();
+  await userEvent.fill(title, "Mine");
+  await using lost = dropConnection();
+  // Nothing on this page says so, and a save sent before the app has noticed would still arrive.
+  await vi.waitFor(() =>
+    expect(
+      appAtomRegistry.get(environmentPresentations.presentationAtom(ENVIRONMENT_ID))?.connection
+        .phase,
+    ).not.toBe("connected"),
+  );
+  await button("Save").click();
+  await expect
+    .element(failurePopUp("Could not save").getByText("Render scenarios is not connected."))
+    .toBeVisible();
+  await expect.element(title).toHaveValue("Mine");
+  expect(server.calls).toEqual([]);
+  await button("Back to tasks").click();
+  await showsTasks(open, [CSV, SPEED, NOTES]);
+  await open.getByRole("button", { name: CSV, exact: true }).click();
+  await expect.element(title).toHaveValue("Mine");
+  await lost.reconnect();
+  await button("Save").click();
+  await vi.waitFor(() =>
+    expect(server.calls).toEqual([sentTask("update", initiative, { id: "csv", title: "Mine" })]),
+  );
 });
