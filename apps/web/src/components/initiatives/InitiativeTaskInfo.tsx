@@ -18,7 +18,7 @@ import { textDirection } from "~/textDirection";
 import { buildThreadRouteParams } from "~/threadRoutes";
 import { InlineButton } from "../ui/button";
 
-const STAGE_LABELS: Record<Exclude<InitiativeTaskRowStage, "loading">, string | Msg> = {
+export const STAGE_LABELS: Record<Exclude<InitiativeTaskRowStage, "loading">, string | Msg> = {
   todo: msg({ context: "stage of an initiative's task" })`To do`,
   working: msg({ context: "stage of an initiative's task" })`Working`,
   "needs-you": msg({ context: "stage of an initiative's task" })`Needs you`,
@@ -87,14 +87,17 @@ export function TaskWorker({
   threadRef,
   row: { task, stage, doneBy },
   name,
+  hasPanel = true,
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly row: InitiativeTaskRow;
   readonly name: string | null;
+  /** Whether the coordinator's right panel is on screen, to open pull requests in. */
+  readonly hasPanel?: boolean;
 }) {
   const gt = useGT();
   const navigate = useNavigate();
-  const openPrLink = useOpenPrLink(threadRef);
+  const openPrLink = useOpenPrLink(hasPanel ? threadRef : undefined, threadRef.environmentId);
   const { worker } = task;
   if (worker === null) return null;
   const title = name ?? gt({ context: "a thread that works on a task" })`Worker`;

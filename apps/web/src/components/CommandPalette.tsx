@@ -83,6 +83,7 @@ import {
   PinIcon,
   PinOffIcon,
   PlugIcon,
+  SquareKanbanIcon,
   SquarePenIcon,
   TargetIcon,
   TextSearchIcon,
@@ -314,6 +315,7 @@ import { IssueGlyph } from "~/components/issue/issuePresentation";
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import { threadRecentUse } from "@t3tools/shared/paletteSearch";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
+import { openInitiativeBoard } from "./initiatives/openInitiative";
 
 const EMPTY_BROWSE_ENTRIES: FilesystemBrowseResult["entries"] = [];
 const ADD_PROJECT_ENTRY_GROUP = "add-project";
@@ -2146,6 +2148,16 @@ function OpenCommandPaletteDialog(props: {
         useRightPanelStore.getState().open(threadRef, "initiative");
       },
     });
+    if (activeThreadServerConfig?.environment.capabilities.initiativeTasks === true) {
+      actionItems.push({
+        kind: "action",
+        value: "action:open-initiative-board",
+        searchTerms: ["initiative board", "tasks", "columns", "kanban"],
+        title: gt`Open initiative board`,
+        icon: <SquareKanbanIcon className={ITEM_ICON_CLASS} />,
+        run: async () => openInitiativeBoard(navigate, threadRef),
+      });
+    }
   }
 
   if (workflowsReachable) {
