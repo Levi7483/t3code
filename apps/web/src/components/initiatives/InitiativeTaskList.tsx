@@ -90,7 +90,8 @@ export function InitiativeTaskList({
   // The order at pick-up, so nothing moves away from under a task being dragged.
   const [draggedIn, setDraggedIn] = useState<typeof current | null>(null);
   const seen = draggedIn ?? current;
-  // The one past the limit can't be sorted: its neighbors on screen are not those in the order.
+  // A task shown from further down can't be sorted: the one above it on screen is not the one above
+  // it in the order.
   const sortableIds = seen.shownIds.filter((id, index) => seen.openIds[index] === id);
   const openRows = seen.shownIds.flatMap((id) => rows.get(id) ?? []);
   const finishedRows =
