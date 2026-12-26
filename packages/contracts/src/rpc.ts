@@ -559,6 +559,12 @@ import {
   InitiativePlanWithdrawInput,
 } from "./initiativePlan.ts";
 import {
+  InitiativeInterview,
+  InitiativeRunError,
+  InitiativeRunInput,
+  InitiativeRunStatus,
+} from "./initiativeRun.ts";
+import {
   InitiativeTask,
   InitiativeTaskCreateInput,
   InitiativeTaskDetails,
@@ -796,6 +802,8 @@ export const WS_METHODS = {
   initiativesDelete: "initiatives.delete",
   initiativeLastSeenSubscribe: "initiativeLastSeen.subscribe",
   initiativeLastSeenMark: "initiativeLastSeen.mark",
+  initiativeRunSubscribe: "initiativeRun.subscribe",
+  initiativeRunSubscribeInterview: "initiativeRun.subscribeInterview",
   initiativeTasksSubscribe: "initiativeTasks.subscribe",
   initiativeTasksSubscribeDetails: "initiativeTasks.subscribeDetails",
   initiativeTasksCreate: "initiativeTasks.create",
@@ -2887,6 +2895,20 @@ const WsInitiativeLastSeenMarkRpc = Rpc.make(WS_METHODS.initiativeLastSeenMark, 
   error: Schema.Union([InitiativeTaskError, EnvironmentAuthorizationError]),
 });
 
+const WsInitiativeRunSubscribeRpc = Rpc.make(WS_METHODS.initiativeRunSubscribe, {
+  payload: InitiativeRunInput,
+  success: InitiativeRunStatus,
+  error: Schema.Union([InitiativeRunError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsInitiativeRunSubscribeInterviewRpc = Rpc.make(WS_METHODS.initiativeRunSubscribeInterview, {
+  payload: InitiativeRunInput,
+  success: Schema.NullOr(InitiativeInterview),
+  error: Schema.Union([InitiativeRunError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
 const WsInitiativeTasksSubscribeRpc = Rpc.make(WS_METHODS.initiativeTasksSubscribe, {
   payload: InitiativeTaskListInput,
   success: InitiativeTaskListResult,
@@ -3213,6 +3235,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsInitiativesDeleteRpc,
   WsInitiativeLastSeenSubscribeRpc,
   WsInitiativeLastSeenMarkRpc,
+  WsInitiativeRunSubscribeRpc,
+  WsInitiativeRunSubscribeInterviewRpc,
   WsInitiativeTasksSubscribeRpc,
   WsInitiativeTasksSubscribeDetailsRpc,
   WsInitiativeTasksCreateRpc,

@@ -1,0 +1,221 @@
+import * as Schema from "effect/Schema";
+
+import {
+  ForwardCompatibleNullable,
+  IsoDateTime,
+  ProjectId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
+import { InitiativeTaskId } from "./initiativeTask.ts";
+import { ModelSelection } from "./modelSelection.ts";
+import { PullRequestState } from "./pullRequest.ts";
+
+/** Limits count JavaScript string length. */
+export const INITIATIVE_RUN_QUESTION_MAX_CHARS = 1_000;
+/** Of an option's label, and of its description. */
+export const INITIATIVE_RUN_OPTION_MAX_CHARS = 300;
+export const INITIATIVE_RUN_OPTIONS_MAX = 10;
+/** Of a choice, of its reason, and of its evidence. */
+export const INITIATIVE_RUN_TEXT_MAX_CHARS = 2_000;
+export const INITIATIVE_RUN_DECISIONS_MAX = 500;
+
+/** Chosen by the client that opens the run, so a repeated click opens one. */
+export const InitiativeRunId = TrimmedNonEmptyString.check(Schema.isMaxLength(128)).pipe(
+  Schema.brand("InitiativeRunId"),
+);
+export type InitiativeRunId = typeof InitiativeRunId.Type;
+
+export const InitiativeRunDecisionId = TrimmedNonEmptyString.check(Schema.isMaxLength(128)).pipe(
+  Schema.brand("InitiativeRunDecisionId"),
+);
+export type InitiativeRunDecisionId = typeof InitiativeRunDecisionId.Type;
+
+export const InitiativeRunState = Schema.Literals([
+  "first-questions",
+  "running",
+  "ended",
+  /** Ended, and an answer the user changed still waits for its rework. */
+  "rework",
+  "finished",
+  /** Closed without the interview. Its pull requests stay held. */
+  "closed",
+]);
+export type InitiativeRunState = typeof InitiativeRunState.Type;
+
+export const InitiativeRunEndReason = Schema.Literals([
+  "goal-reached",
+  "nothing-left",
+  "end-time",
+  "user",
+  "archived",
+  "workers-failed",
+  "bypassed",
+  "fundamental",
+]);
+export type InitiativeRunEndReason = typeof InitiativeRunEndReason.Type;
+
+export const InitiativeRunDecisionKind = Schema.Literals([
+  "decision",
+  "problem",
+  "left-for-you",
+  "fundamental",
+]);
+export type InitiativeRunDecisionKind = typeof InitiativeRunDecisionKind.Type;
+
+export const InitiativeRunDecisionSource = Schema.Literals(["agent", "question", "reviewer", "t3"]);
+export type InitiativeRunDecisionSource = typeof InitiativeRunDecisionSource.Type;
+
+export const InitiativeRunConfidence = Schema.Literals(["low", "medium", "high"]);
+export type InitiativeRunConfidence = typeof InitiativeRunConfidence.Type;
+
+export const InitiativeRunReworkState = Schema.Literals(["waiting", "ready", "done", "kept"]);
+export type InitiativeRunReworkState = typeof InitiativeRunReworkState.Type;
+
+export const InitiativeRunReviewState = Schema.Literals(["running", "done", "failed", "skipped"]);
+export type InitiativeRunReviewState = typeof InitiativeRunReviewState.Type;
+
+/** `before` was there when the run started, so it is never held. */
+export const InitiativeRunPullRequestState = Schema.Literals(["before", "held", "released"]);
+export type InitiativeRunPullRequestState = typeof InitiativeRunPullRequestState.Type;
+
+export const InitiativeRunAnswer = Schema.Literals(["keep", "change"]);
+export type InitiativeRunAnswer = typeof InitiativeRunAnswer.Type;
+
+export const InitiativeRunUserMerged = Schema.Literals(["merge", "auto-merge"]);
+export type InitiativeRunUserMerged = typeof InitiativeRunUserMerged.Type;
+
+export const InitiativeRunOption = Schema.Struct({
+  label: Schema.String,
+  description: Schema.String,
+});
+export type InitiativeRunOption = typeof InitiativeRunOption.Type;
+
+const PullRequestKey = Schema.Struct({
+  host: Schema.String,
+  repository: Schema.String,
+  number: Schema.Int,
+});
+
+export const InitiativeRunDecision = Schema.Struct({
+  id: InitiativeRunDecisionId,
+  /** The interview it belongs to. */
+  round: Schema.Int,
+  kind: ForwardCompatibleNullable(InitiativeRunDecisionKind),
+  /** False for a small choice, which is listed apart. */
+  important: Schema.Boolean,
+  source: ForwardCompatibleNullable(InitiativeRunDecisionSource),
+  threadId: Schema.NullOr(ThreadId),
+  /** Null when none were named; empty when it was said to concern none. */
+  taskIds: Schema.NullOr(Schema.Array(InitiativeTaskId)),
+  header: Schema.String,
+  question: Schema.String,
+  options: Schema.Array(InitiativeRunOption),
+  choice: Schema.NullOr(Schema.String),
+  reason: Schema.NullOr(Schema.String),
+  evidence: Schema.NullOr(Schema.String),
+  confidence: ForwardCompatibleNullable(InitiativeRunConfidence),
+  /** Null while unknown, which counts as hard to undo. */
+  undoable: Schema.NullOr(Schema.Boolean),
+  answer: ForwardCompatibleNullable(InitiativeRunAnswer),
+  answerText: Schema.NullOr(Schema.String),
+  answeredAt: Schema.NullOr(IsoDateTime),
+  /** The last changed answer that a finished interview confirmed. */
+  changedTo: Schema.NullOr(Schema.String),
+  reworkState: ForwardCompatibleNullable(InitiativeRunReworkState),
+  reworkTaskIds: Schema.Array(InitiativeTaskId),
+  /** What a changed answer would touch, stacked pull requests included. */
+  pullRequests: Schema.Array(PullRequestKey),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+});
+export type InitiativeRunDecision = typeof InitiativeRunDecision.Type;
+
+export const InitiativeRunPullRequest = Schema.Struct({
+  ...PullRequestKey.fields,
+  url: Schema.String,
+  projectId: ProjectId,
+  taskId: Schema.NullOr(InitiativeTaskId),
+  threadId: Schema.NullOr(ThreadId),
+  /** The run's pull request it stands on, also after that one was merged. */
+  belowNumber: Schema.NullOr(Schema.Int),
+  state: ForwardCompatibleNullable(InitiativeRunPullRequestState),
+  /** The host couldn't make it a draft. */
+  notDraft: Schema.Boolean,
+  userReadied: Schema.Boolean,
+  userMerged: ForwardCompatibleNullable(InitiativeRunUserMerged),
+  readyAt: Schema.NullOr(IsoDateTime),
+  readyError: Schema.NullOr(Schema.String),
+  seenState: ForwardCompatibleNullable(PullRequestState),
+});
+export type InitiativeRunPullRequest = typeof InitiativeRunPullRequest.Type;
+
+export const InitiativeRun = Schema.Struct({
+  id: InitiativeRunId,
+  initiativeId: ThreadId,
+  goal: Schema.String,
+  state: ForwardCompatibleNullable(InitiativeRunState),
+  round: Schema.Int,
+  /** Goes up with each change the interview shows. */
+  revision: Schema.Int,
+  startedAt: IsoDateTime,
+  questionsUntil: Schema.NullOr(IsoDateTime),
+  endsAt: Schema.NullOr(IsoDateTime),
+  ended: Schema.NullOr(
+    Schema.Struct({
+      at: IsoDateTime,
+      reason: ForwardCompatibleNullable(InitiativeRunEndReason),
+      detail: Schema.NullOr(Schema.String),
+    }),
+  ),
+  /** The independent check of the pull requests. */
+  review: Schema.NullOr(
+    Schema.Struct({
+      threadId: Schema.NullOr(ThreadId),
+      state: ForwardCompatibleNullable(InitiativeRunReviewState),
+    }),
+  ),
+});
+export type InitiativeRun = typeof InitiativeRun.Type;
+
+export const InitiativeRunInput = Schema.Struct({ initiativeId: ThreadId });
+export type InitiativeRunInput = typeof InitiativeRunInput.Type;
+
+export const InitiativeRunStatus = Schema.Struct({
+  /** The open run, else the last finished one. */
+  run: Schema.NullOr(InitiativeRun),
+  heldPullRequests: Schema.Int,
+  /** Important decisions of the current round that wait for the user. */
+  unanswered: Schema.Int,
+  workersWorking: Schema.Int,
+  goalCheck: Schema.Struct({
+    enabled: Schema.Boolean,
+    modelSelection: Schema.NullOr(ModelSelection),
+  }),
+});
+export type InitiativeRunStatus = typeof InitiativeRunStatus.Type;
+
+export const InitiativeInterview = Schema.Struct({
+  run: InitiativeRun,
+  decisions: Schema.Array(InitiativeRunDecision),
+  pullRequests: Schema.Array(InitiativeRunPullRequest),
+  /** The tasks T3 approved for the user. */
+  approvedTasks: Schema.Array(
+    Schema.Struct({
+      taskId: InitiativeTaskId,
+      title: Schema.String,
+      reason: Schema.NullOr(Schema.String),
+    }),
+  ),
+});
+export type InitiativeInterview = typeof InitiativeInterview.Type;
+
+export class InitiativeRunError extends Schema.TaggedError<InitiativeRunError>()(
+  "InitiativeRunError",
+  {
+    /** Never add a value: clients already shipped fail to read an error with an unknown one. */
+    reason: Schema.Literals(["invalid", "not-found", "wrong-status", "changed", "failed"]),
+    message: Schema.String,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {}

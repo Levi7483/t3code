@@ -19,6 +19,7 @@ import {
   RELAY_URL_SECRET,
 } from "../cloud/config.ts";
 import * as ServerConfig from "../config.ts";
+import * as InitiativeRuns from "../initiatives/InitiativeRuns.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ServerEnvironment from "./ServerEnvironment.ts";
 
@@ -296,6 +297,18 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
       expect(second.capabilities.initiativeTasks).toBe(true);
       expect(second.capabilities.initiativeLinear).toBe(true);
       expect(second.capabilities.initiativeLinearSuggestions).toBe(true);
+      expect(second.capabilities).not.toHaveProperty("initiativeRuns");
+      const switchedOn = yield* Effect.gen(function* () {
+        const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+        return yield* serverEnvironment.getDescriptor;
+      }).pipe(
+        Effect.provide(
+          layerServerEnvironment(baseDir).pipe(
+            Layer.provide(Layer.succeed(InitiativeRuns.InitiativeRuns, true)),
+          ),
+        ),
+      );
+      expect(switchedOn.capabilities).toEqual({ ...second.capabilities, initiativeRuns: true });
       expect(second.capabilities.serverResolvedCommandContext).toBe(true);
       expect(second.capabilities.projectProviderInstanceOverrides).toBe(true);
       expect(second.capabilities.wsAckWindow).toBe(4);

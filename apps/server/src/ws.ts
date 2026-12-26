@@ -186,6 +186,7 @@ import * as InitiativeLinearService from "./initiatives/InitiativeLinearService.
 import * as InitiativeLinearSuggestionPoster from "./initiatives/InitiativeLinearSuggestionPoster.ts";
 import * as InitiativeLinearSuggestions from "./initiatives/InitiativeLinearSuggestions.ts";
 import * as InitiativePlanService from "./initiatives/InitiativePlanService.ts";
+import * as InitiativeRunFeed from "./initiatives/InitiativeRunFeed.ts";
 import * as InitiativeTaskService from "./initiatives/InitiativeTaskService.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
@@ -3499,6 +3500,7 @@ const layerWsRpc = (
         const homeWidgets = yield* HomeWidgets.HomeWidgetService;
         const initiatives = yield* InitiativeService.InitiativeService;
         const initiativeLastSeen = yield* InitiativeLastSeenService.InitiativeLastSeenService;
+        const initiativeRuns = yield* InitiativeRunFeed.InitiativeRunFeed;
         const initiativeTasks = yield* InitiativeTaskService.InitiativeTaskService;
         const initiativePlans = yield* InitiativePlanService.InitiativePlanService;
         const initiativeLinear = yield* InitiativeLinearService.InitiativeLinearService;
@@ -4142,6 +4144,10 @@ const layerWsRpc = (
             Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
               Effect.andThen(initiativeLastSeen.mark(input)),
             ),
+          [WS_METHODS.initiativeRunSubscribe]: (input) =>
+            initiativeRuns.subscribe(input.initiativeId),
+          [WS_METHODS.initiativeRunSubscribeInterview]: (input) =>
+            initiativeRuns.subscribeInterview(input.initiativeId),
           [WS_METHODS.initiativeTasksSubscribe]: (input) =>
             initiativeTasks.subscribeList(input.initiativeId, { plans: true }),
           [WS_METHODS.initiativeTasksSubscribeDetails]: (input) =>

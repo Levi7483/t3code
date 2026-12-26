@@ -46,6 +46,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceService from "../device/DeviceService.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
+import * as InitiativeRuns from "../initiatives/InitiativeRuns.ts";
 import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
 import * as MilestoneEvents from "../milestones/MilestoneEvents.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
@@ -96,6 +97,8 @@ import * as ThemeHandlers from "./toolkits/theme/handlers.ts";
 import { HomeWidgetToolkit } from "./toolkits/homeWidgets/tools.ts";
 import * as HomeWidgetHandlers from "./toolkits/homeWidgets/handlers.ts";
 import { InitiativeToolkit } from "./toolkits/initiative/tools.ts";
+import * as InitiativeRunHandlers from "./toolkits/initiativeRuns/handlers.ts";
+import { InitiativeRunToolkit } from "./toolkits/initiativeRuns/tools.ts";
 import * as InitiativeTaskHandlers from "./toolkits/initiativeTasks/handlers.ts";
 import { InitiativeTaskToolkit } from "./toolkits/initiativeTasks/tools.ts";
 import * as InitiativeLinearHandlers from "./toolkits/initiativeLinear/handlers.ts";
@@ -1715,6 +1718,14 @@ const layerInitiativeTaskToolkit = servedToolkitRegistration(
   InitiativeTaskHandlers.layer,
 );
 
+const layerInitiativeRunToolkit = Layer.unwrap(
+  Effect.map(InitiativeRuns.InitiativeRuns, (enabled) =>
+    enabled
+      ? servedToolkitRegistration(InitiativeRunToolkit, InitiativeRunHandlers.layer)
+      : Layer.empty,
+  ),
+);
+
 const layerInitiativeLinearToolkit = servedToolkitRegistration(
   InitiativeLinearToolkit,
   InitiativeLinearHandlers.layer,
@@ -1809,6 +1820,7 @@ export const layerTools = Layer.mergeAll(
   layerHomeWidgetToolkit,
   layerInitiativeToolkit,
   layerInitiativeTaskToolkit,
+  layerInitiativeRunToolkit,
   layerInitiativeLinearToolkit,
   layerPreviewControlsRegistration,
   layerWorktreeToolkitRegistration,

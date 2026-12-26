@@ -28,6 +28,8 @@ import * as InitiativeLinearService from "../initiatives/InitiativeLinearService
 import * as InitiativeLinearSuggestionPoster from "../initiatives/InitiativeLinearSuggestionPoster.ts";
 import * as InitiativeLinearSuggestions from "../initiatives/InitiativeLinearSuggestions.ts";
 import * as InitiativePlanService from "../initiatives/InitiativePlanService.ts";
+import * as InitiativeRunFeed from "../initiatives/InitiativeRunFeed.ts";
+import * as InitiativeRunStore from "../initiatives/InitiativeRunStore.ts";
 import * as InitiativeTaskService from "../initiatives/InitiativeTaskService.ts";
 import * as RepositoryOrigin from "../initiatives/RepositoryOrigin.ts";
 import * as InitiativeWorkerStart from "../initiatives/InitiativeWorkerStart.ts";
@@ -398,6 +400,20 @@ const layerInitiativeWorkerStartProvided = InitiativeWorkerStart.layer.pipe(
     ).pipe(Layer.provideMerge(Layer.merge(layerProjectService, ProjectionStore.layer))),
   ),
 );
+const layerInitiativeRunStoreProvided = InitiativeRunStore.layer.pipe(
+  Layer.provide(InitiativeStore.layer),
+);
+const layerInitiativeRunFeedProvided = InitiativeRunFeed.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      InitiativeStore.layer,
+      layerInitiativeRunStoreProvided,
+      layerInitiativeTaskServiceProvided,
+      layerInitiativeWorkerStartProvided,
+      layerEventSink,
+    ),
+  ),
+);
 const layerScheduledTaskProvided = ScheduledTaskService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -535,6 +551,8 @@ export const layerProduction = Layer.mergeAll(
   layerInitiativeLinearSuggestionPosterProvided,
   layerInitiativePlanServiceProvided,
   layerInitiativeWorkerStartProvided,
+  layerInitiativeRunStoreProvided,
+  layerInitiativeRunFeedProvided,
   layerWorkflowsProvided,
   layerThreadWorkspaceServiceProvided,
   layerSecretRequestsProvided,

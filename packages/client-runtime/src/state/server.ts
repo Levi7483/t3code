@@ -1797,6 +1797,16 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.initiativeLastSeenSubscribe,
       idleTtlMs: 0,
     }),
+    initiativeRunLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:initiative-run:live",
+      tag: WS_METHODS.initiativeRunSubscribe,
+      idleTtlMs: 0,
+    }),
+    initiativeInterviewLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:initiative-run:interview",
+      tag: WS_METHODS.initiativeRunSubscribeInterview,
+      idleTtlMs: 0,
+    }),
     initiativeTasksLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:initiative-tasks:live",
       tag: WS_METHODS.initiativeTasksSubscribe,

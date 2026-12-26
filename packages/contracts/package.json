@@ -43,6 +43,7 @@
     "./initiativeLinear": "./src/initiativeLinear.ts",
     "./initiativeLinearSuggestion": "./src/initiativeLinearSuggestion.ts",
     "./initiativePlan": "./src/initiativePlan.ts",
+    "./initiativeRun": "./src/initiativeRun.ts",
     "./initiativeTask": "./src/initiativeTask.ts",
     "./ipc": "./src/ipc.ts",
     "./issue": "./src/issue.ts",

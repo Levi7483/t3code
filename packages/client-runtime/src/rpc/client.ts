@@ -79,6 +79,8 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.initiativesSubscribe
   | typeof WS_METHODS.initiativesSubscribeDetails
   | typeof WS_METHODS.initiativeLastSeenSubscribe
+  | typeof WS_METHODS.initiativeRunSubscribe
+  | typeof WS_METHODS.initiativeRunSubscribeInterview
   | typeof WS_METHODS.initiativeTasksSubscribe
   | typeof WS_METHODS.initiativeTasksSubscribeDetails
   | typeof WS_METHODS.initiativeLinearSubscribe

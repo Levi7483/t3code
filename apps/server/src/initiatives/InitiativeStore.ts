@@ -392,6 +392,14 @@ const make = Effect.gen(function* () {
           yield* sql`
             DELETE FROM initiative_linear_suggestions WHERE coordinator_thread_id = ${threadId}
           `;
+          // The run before what belongs to it, since nothing more is saved without an open run.
+          yield* sql`DELETE FROM initiative_runs WHERE coordinator_thread_id = ${threadId}`;
+          yield* sql`
+            DELETE FROM initiative_run_decisions WHERE coordinator_thread_id = ${threadId}
+          `;
+          yield* sql`
+            DELETE FROM initiative_run_pull_requests WHERE coordinator_thread_id = ${threadId}
+          `;
           yield* sql`DELETE FROM initiatives WHERE coordinator_thread_id = ${threadId}`;
           yield* notifyChanged;
         }
