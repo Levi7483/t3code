@@ -127,6 +127,11 @@ const failurePopUp = (title: string) => page.getByRole("dialog").filter({ hasTex
 const goesTo = (app: Awaited<ReturnType<typeof openApp>>, path: string) =>
   eventually(() => expect(app.router.state.location.pathname).toBe(path));
 
+/** Finished by its closed Linear issue alone. */
+const closedInLinear = (outcome: "done" | "canceled") => ({
+  linear: { state: { name: "Closed", type: "completed" }, mark: null, outcome },
+});
+
 const CSV = "Add CSV export";
 const NODE = "Drop Node 18";
 const SPEED = "Speed up search";
@@ -157,7 +162,7 @@ it("shows each task once in its column, in the saved order, and moves it without
   const tasks = [
     savedTask("notes", NOTES),
     savedTask("speed", SPEED, workedBy(search.id, { pullRequests: [pullRequest(12, "open")] })),
-    savedTask("node", NODE, marked("done")),
+    savedTask("node", NODE, closedInLinear("done")),
     savedTask("csv", CSV, {
       ...workedBy(csv.id),
       issue: {
@@ -166,7 +171,7 @@ it("shows each task once in its column, in the saved order, and moves it without
         url: "https://linear.app/acme/issue/WEB-12",
       },
     }),
-    savedTask("logo", "Draw a logo", marked("canceled")),
+    savedTask("logo", "Draw a logo", closedInLinear("canceled")),
     savedTask("publish", "Publish the package", workedBy(publish.id)),
     savedTask("charts", "Compare chart libraries", workedBy(charts.id)),
     savedTask("config", CONFIG, workedBy(config.id)),
@@ -229,6 +234,16 @@ it("shows each task once in its column, in the saved order, and moves it without
   ]);
   await showsCards("Done", [[NOTES], [NODE], ...finished]);
   await showsCards("To do", [["Write the docs"], ["Color the output", "Deleted worker"]]);
+
+  await act(NODE, "Reopen");
+  await act("Draw a logo", "Reopen");
+  const { id: initiativeId } = fixture.initiative;
+  await eventually(() =>
+    expect(opened.server.calls).toEqual([
+      { initiativeId, id: "node", resolution: null },
+      { initiativeId, id: "logo", resolution: null },
+    ]),
+  );
 });
 
 it("a card's pull request and issue links open the pages that show them", async () => {

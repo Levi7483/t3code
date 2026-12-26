@@ -48,6 +48,7 @@ const sshHostNames = new Map([
   ["ip6-box", "2001:db8::7"],
   ["azure-work", "ssh.dev.azure.com"],
   ["Work", "gitlab.example.com"],
+  ["w", "gitlab.example.com"],
   ["company+work", "gitlab.example.com"],
   [".work", "gitlab.example.com"],
   ["a,b", "gitlab.example.com"],
@@ -298,6 +299,8 @@ it.effect("two folders have one key exactly when they have the same origin", () 
           "git@~x:acme/web.git",
           "git@büro:acme/web.git",
           afterChanges(5, "gitlab.example.com", "+"),
+          // Only Windows has drives.
+          "w:/acme/web.git",
         )),
         ...(yield* Effect.forEach(
           [
@@ -490,11 +493,13 @@ it.effect("two folders have one key exactly when they have the same origin", () 
         "https://-oops.example.org/acme/web.git",
         "git@two words:acme/web.git",
         "git@bell\u0007:acme/web.git",
+        "ssh://git@gitlab%2Eexample.com/acme/web.git",
       )).map((folder) => [folder, "unknown"] as const),
       ...(yield* clonesOf(
         "not an address",
         "ext::https://gitlab.example.com/acme/web.git",
         "other::https://github.com/acme/web.git",
+        "codecommit://gitlab.example.com/acme/web.git",
         "https:///acme/web.git",
         "ssh://git@/acme/web.git",
         "git@:acme/web.git",
@@ -502,6 +507,7 @@ it.effect("two folders have one key exactly when they have the same origin", () 
         "https://gitlab.example.com/",
         "ssh://git@gitlab.example.com/",
         "git@gitlab.example.com:",
+        "git@gitlab.example.com:.git",
         "https://github.com/",
       )).map((folder) => [folder, "unknown"] as const),
       ...(yield* Effect.forEach(
@@ -544,7 +550,11 @@ it.effect("two folders have one key exactly when they have the same origin", () 
   }).pipe(
     Effect.scoped,
     Effect.provide(
-      layerOrigin.pipe(Layer.provideMerge(layerSshConfig), Layer.provideMerge(NodeServices.layer)),
+      layerOrigin.pipe(
+        Layer.provideMerge(layerSshConfig),
+        Layer.provideMerge(NodeServices.layer),
+        Layer.provideMerge(Layer.succeed(HostProcess.Platform, "linux")),
+      ),
     ),
   ),
 );

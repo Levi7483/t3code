@@ -29,6 +29,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProjectCloneSnapshot } from "@t3tools/contracts/projectClone";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { IssueTrackerKind } from "@t3tools/contracts/issue";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type { ScheduledTask, ScheduledTaskListResult } from "@t3tools/contracts/scheduledTask";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
@@ -3611,20 +3612,31 @@ it("tasks are finished, reopened and unlinked without stopping their worker or l
   ).toEqual([]);
 });
 
-it("a task that only Linear closed can be reopened, from its page and from its menu", async () => {
-  const closed = (outcome: "done" | "canceled") => ({
-    linear: { state: { name: "Closed", type: "completed" }, mark: null, outcome },
-  });
+it("a task that only Linear closed can be reopened, and its page says what became of its issue", async () => {
+  const closed = (
+    outcome: "done" | "canceled" | null,
+    mark: NonNullable<InitiativeTask["linear"]>["mark"] = null,
+  ) => ({ linear: { state: { name: "Closed", type: "completed" }, mark, outcome } });
+  const issue = {
+    tracker: IssueTrackerKind.make("linear"),
+    key: "WEB-12",
+    url: "https://linear.app/acme/issue/WEB-12",
+  };
   await using opened = await openTasks("closed-in-linear", {
-    tasks: [savedTask("csv", CSV, closed("done")), savedTask("speed", SPEED, closed("canceled"))],
+    tasks: [
+      savedTask("csv", CSV, { ...closed("done", "archived"), issue }),
+      savedTask("speed", SPEED, closed("canceled")),
+    ],
   });
-  const { open, finished, finishedHeader, act, button, initiative, server } = opened;
+  const { panel, open, finished, finishedHeader, act, button, initiative, server } = opened;
   await finishedHeader.click();
   await showsRows(finished, [
     [CSV, "Done"],
     [SPEED, "Canceled"],
   ]);
   await finished.getByRole("button", { name: CSV, exact: true }).click();
+  const form = panel.getByRole("form");
+  await expect.element(form).toMatchTextContent(/WEB-12\s*Archived in Linear/);
   await expect.element(button("Unlink worker")).not.toBeInTheDocument();
   await button("Reopen").click();
   await expect.element(button("Mark done")).toBeVisible();
@@ -3638,6 +3650,13 @@ it("a task that only Linear closed can be reopened, from its page and from its m
     sentTask("update", initiative, { id: "csv", resolution: null }),
     sentTask("update", initiative, { id: "speed", resolution: null }),
   ]);
+
+  await open.getByRole("button", { name: SPEED, exact: true }).click();
+  await expect.element(form.getByText("To do", { exact: true })).toBeVisible();
+  const moved = form.getByText("No longer in this project", { exact: true });
+  await expect.element(moved).not.toBeInTheDocument();
+  server.tasks.setTasks([savedTask("speed", SPEED, { ...closed(null, "moved"), issue })]);
+  await expect.element(moved).toBeVisible();
 });
 
 it("unlinking Linear removes a task whose page is open: the list shows and its save is refused", async () => {
