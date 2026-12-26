@@ -506,6 +506,20 @@ it("the longest wait is first also when its worker loads late, and typed text an
   await showsTitles("Needs you", [CSV, alone.title, first.title, late.title]);
   addThread(second);
   await showsTitles("Needs you", [CSV, alone.title, first.title, late.title, second.title]);
+
+  // Nor does a reconnect that fails to read the workers send anyone there, once they are read.
+  const unread = answerRpc(ORCHESTRATION_V2_WS_METHODS.getThreadFamily, () =>
+    refusedTask("The workers could not be read."),
+  );
+  try {
+    await dropConnection().reconnect();
+    await expect.element(main().getByText("Status unknown")).toBeVisible();
+    await showsTitles("Needs you", [first.title, late.title, second.title]);
+  } finally {
+    unread[Symbol.dispose]();
+  }
+  await dropConnection().reconnect();
+  await showsTitles("Needs you", [CSV, alone.title, first.title, late.title, second.title]);
 });
 
 it("a change to one worker redraws no other card", async () => {
@@ -1275,7 +1289,7 @@ it("a column of a long list shows 50 cards and then more", async () => {
   expect(titles("Done")).toHaveLength(50);
 });
 
-it("a card shown past the limit is moved from its menu only, until the list reaches it", async () => {
+it("a card shown past the limit is moved from its menu only and is no place to drop one, until the list reaches it", async () => {
   const fixture = fakeInitiative("past-limit");
   const { id: initiativeId } = fixture.initiative;
   const names = Array.from({ length: 53 }, (_, index) => `Task ${index + 1}`);
@@ -1306,6 +1320,32 @@ it("a card shown past the limit is moved from its menu only, until the list reac
   await eventually(() =>
     expect(calls).toEqual([up, { initiativeId, id: "task-50", after: "task-48" }]),
   );
+
+  // Nor with the pointer, on it or in the gap above it.
+  const extra = card("To do", "Task 53");
+  extra.element().scrollIntoView({ block: "end" });
+  const { height } = extra.element().getBoundingClientRect();
+  for (const [title, y] of [
+    ["Task 48", height / 2],
+    ["Task 47", -2],
+  ] as const) {
+    await userEvent.hover(button(`Reorder ${title}`));
+    await commands.pointerDown();
+    try {
+      await userEvent.hover(column("Working"), { force: true });
+      await userEvent.hover(card("To do", "Task 50"), { force: true });
+      await says(`${title} is over Task 50.`);
+      await userEvent.hover(extra, { force: true, position: { x: 40, y } });
+    } finally {
+      await commands.pointerUp();
+    }
+  }
+  // Sent later, so once it is there, so are the moves of both drops.
+  const last = { initiativeId, id: "task-3", after: "task-1" };
+  await act("Task 3", "Move up");
+  await eventually(() => expect(calls).toContainEqual(last));
+  const listed = names.slice(0, 50).map((_, index) => `task-${index + 1}`);
+  expect(calls.filter(({ id, after }) => id !== "task-53" && !listed.includes(after!))).toEqual([]);
 
   await column("To do")
     .getByRole("button", { name: /^Show \d+ more$/ })
@@ -1344,7 +1384,7 @@ it("typing in a task does not draw the board again", async () => {
 
 it("a narrow board shows one column with a picker, first the one that needs you", async () => {
   const fixture = fakeInitiative("narrow");
-  const held = Deferred.makeUnsafe<void>();
+  const held = [Deferred.makeUnsafe<void>(), Deferred.makeUnsafe<void>()];
   const asks = asking(fixture.worker("asks", "Release worker"), null, 0);
   const config = running(fixture.worker("config", "Config worker"));
   await using opened = await openBoard(
@@ -1352,9 +1392,9 @@ it("a narrow board shows one column with a picker, first the one that needs you"
     {
       tasks: mixedTasks(config),
       threads: [config, asks],
-      // The second new task.
+      // After the move and the first new task.
       replyToTask: (save, index) =>
-        index === 2 ? Effect.andThen(Deferred.await(held), save) : save,
+        index < 2 ? save : Effect.andThen(Deferred.await(held[index - 2]!), save),
     },
     { width: 600 },
   );
@@ -1412,10 +1452,22 @@ it("a narrow board shows one column with a picker, first the one that needs you"
   await eventually(() => expect(opened.server.calls).toHaveLength(3));
   await taskButton("Back to tasks").click();
   await showsOnly("Needs you");
-  Deferred.doneUnsafe(held, Effect.void);
+  Deferred.doneUnsafe(held[0]!, Effect.void);
   // Sent later, so once it shows, the reply has arrived.
   const late = asking(fixture.worker("late", "Docs worker"), null, 1);
   addThread(late);
   await showsTitles("Needs you", [late.title]);
   await showsOnly("Needs you");
+
+  // One that ends after a visit to the chat shows its card on the board that is there now.
+  await create("Test the installer");
+  await eventually(() => expect(opened.server.calls).toHaveLength(4));
+  await button("Open chat").click();
+  await goesTo(opened.app, threadPath(fixture.initiative.id));
+  opened.app.router.history.back();
+  await expect.element(taskForm("New task")).toBeVisible();
+  Deferred.doneUnsafe(held[1]!, Effect.void);
+  await expect.element(taskRegion()).not.toBeInTheDocument();
+  await showsOnly("To do");
+  await expect.element(cardTitle("To do", "Test the installer")).toHaveFocus();
 });
