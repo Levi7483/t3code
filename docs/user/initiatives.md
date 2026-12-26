@@ -65,7 +65,7 @@ Linking and refreshing only read from Linear. T3 Code checks the project again w
 
 - **Text** follows Linear until someone edits it in T3 Code. After that, T3 Code keeps your text and lists the task in the **Linear** tab. Select **Use Linear's text** to follow Linear again.
 - **Closed issues** count as done or canceled only while a task has no worker and no decision of yours. A worker or your own decision always wins. To put such a task back on the list, select **Reopen** in the **Tasks** tab or on the board.
-- **Issues that leave the project**, or are archived or deleted in Linear, keep their task. The **Linear** tab marks them, and an issue that comes back isn't added twice.
+- **Issues that leave the project**, or are archived or deleted in Linear, keep their task. The task's page says so, and the **Linear** tab lists them, except closed issues that were archived. An issue that comes back isn't added twice.
 
 An initiative holds 500 tasks. If the project has more open issues, the **Linear** tab says how many weren't added. A later refresh adds them when there is room.
 
