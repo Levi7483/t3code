@@ -257,7 +257,7 @@ it.effect("one repository follows one project, whichever clone or initiative lin
       });
       outside.origins.set("/w/web-clone", "unreadable");
       expect((yield* refusal(cloned.link(BILLING))).message).toBe(
-        "T3 Code couldn't check which repository this project is in. Try again.",
+        "T3 Code couldn't tell which repository this project is in. Check the address of its origin remote, then try again.",
       );
       expect((yield* cloned.status).project).toBeNull();
       outside.origins.set("/w/web-clone", WEB);
@@ -395,7 +395,8 @@ const websiteTakesRepository = {
 };
 const repositoryUnknown = {
   reason: "failed",
-  message: "T3 Code couldn't check which repository this project is in. Try again.",
+  message:
+    "T3 Code couldn't tell which repository this project is in. Check the address of its origin remote, then try again.",
 };
 const told = <A>(call: Effect.Effect<A, InitiativeLinearError>) =>
   Effect.match(call, {
@@ -1951,7 +1952,8 @@ it.effect("a folder Git can't read is not linked, and a refresh keeps its known 
             name,
             Exit.succeed({
               reason: "failed",
-              message: "T3 Code couldn't check which repository this project is in. Try again.",
+              message:
+                "T3 Code couldn't tell which repository this project is in. Check the address of its origin remote, then try again.",
             }),
           ]);
           expect((yield* initiative.status).project).toBeNull();
@@ -1967,7 +1969,13 @@ it.effect("a folder Git can't read is not linked, and a refresh keeps its known 
         const website = yield* at("Website", web.folder);
         yield* website.link(WEBSITE);
         const clone = yield* at("Clone", (yield* makeFolder(gitConfig.origin)).folder);
-        for (const config of [gitConfig.broken, gitConfig.brokenRemotes, malformedOrigin]) {
+        for (const config of [
+          gitConfig.broken,
+          gitConfig.brokenRemotes,
+          malformedOrigin,
+          gitConfig.remotes({ origin: "" }),
+          gitConfig.remotes({ origin: "https://github.com/org/.." }),
+        ]) {
           yield* web.configure(config);
           kit.linear.issue(1, { title: config });
           yield* website.refresh();

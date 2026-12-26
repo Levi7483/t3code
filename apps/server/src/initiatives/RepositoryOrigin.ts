@@ -57,7 +57,7 @@ const SSH_PROGRAM =
 const SSH_OPTIONS =
   /^(?:[ \t]+(?:-[46qTvC]+|-i[ \t]+(?:[\w.~/][\w.~/@%+=:,-]*|(["'])[\w.~/][\w.~/@%+=:, -]*\1)|-o[ \t]+IdentitiesOnly=\w+))*[ \t]*$/;
 const MAX_SSH_CHANGES = 5;
-const SETTINGS = "^(remote[.]origin[.].*|core[.]sshcommand)$";
+const SETTINGS = "^(remote[.]origin[.](url|vcs)|core[.]sshcommand)$";
 
 const isPlainSsh = (command: string) =>
   SSH_PROGRAM.test(command.replace(/\s.*$/s, "")) && SSH_OPTIONS.test(command.replace(/^\S+/, ""));
@@ -173,20 +173,17 @@ const make = Effect.gen(function* () {
         : yield* Effect.fail(`git remote: ${remotes.stderr}`);
     }
     if (!/^origin\t/m.test(remotes.stdout)) return null;
-    // Each setting is `<scope>\0<name>\n<value>\0`.
-    const { code, stdout, stderr } = yield* git(
-      "config",
-      "-z",
-      "--show-scope",
-      "--get-regexp",
-      SETTINGS,
-    );
+    // Each setting is `<name>\n<value>\0`.
+    const { code, stdout, stderr } = yield* git("config", "-z", "--get-regexp", SETTINGS);
     // 1 when nothing matches.
     if (code !== 0 && code !== 1) return yield* Effect.fail(`git config: ${stderr}`);
     const settings = `\0${stdout}`;
-    // Git also names an `origin` that only the user's own settings mention, as for `prune`.
-    const isOwn = /\0(?!global|system)[a-z]+\0remote\.|\0remote\.origin\.(?:url|vcs)/;
-    if (!isOwn.test(settings)) return null;
+    if (!settings.includes("\0remote.origin.")) {
+      // Git also names an `origin` that only the user's own settings mention, as for `prune`.
+      const own = yield* git("config", "--local", "--get-regexp", "^remote[.]origin[.]");
+      if (own.code === 1) return null;
+      return yield* Effect.fail(`The origin has no address. ${own.stderr}`);
+    }
     // Printed with `insteadOf` applied. Without an address, Git may print the remote's name.
     const url = /^origin\t(.+) \(fetch\)/m.exec(remotes.stdout)?.[1];
     if (

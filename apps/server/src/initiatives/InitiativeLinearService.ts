@@ -705,7 +705,7 @@ const make = Effect.gen(function* () {
     "InitiativeLinearService.link",
   )(function* ({ initiativeId, projectId, accountId, replacesLinkId }) {
     const repositoryUnknown =
-      "T3 Code couldn't check which repository this project is in. Try again.";
+      "T3 Code couldn't tell which repository this project is in. Check the address of its origin remote, then try again.";
     const ofOthers = sql`l.coordinator_thread_id <> ${initiativeId}`;
     /** Which repositories this initiative and the other linked ones are in now. */
     const readRepositories = Effect.gen(function* () {
