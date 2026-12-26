@@ -4,6 +4,7 @@ import {
   isOrchestrationV2WorkActive,
   type OrchestrationV2Subagent,
 } from "@t3tools/contracts/orchestrationV2";
+import type { ServerSettingsError } from "@t3tools/contracts/settings";
 import {
   backgroundWorkHoldsCompletion,
   backgroundWorkNeedsUserAction,
@@ -13,7 +14,7 @@ import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
-import type { OrchestratorV2 } from "./Orchestrator.ts";
+import type { OrchestratorProjectionError, OrchestratorV2 } from "./Orchestrator.ts";
 import type { ProjectionStoreV2Shape } from "./ProjectionStore.ts";
 import { willResumeAfterLimit } from "./usageLimitRecovery.ts";
 
@@ -72,6 +73,10 @@ const readOwnWork = Effect.fnUntraced(function* (
     hasHeldMessage: runs.some(isHeld),
     heldMessageIds: new Set(runs.filter(isHeld).map((run) => run.userMessageId)),
     inTurn,
+    onlyQueued: runs.every((run) => run.status === "queued"),
+    queuedMessageIds: new Set(
+      runs.filter((run) => run.status === "queued").map((run) => run.userMessageId),
+    ),
     runIds: new Set(runs.map((run) => run.id)),
     backgroundTasks,
     archived: shell.archivedAt !== null,
@@ -171,15 +176,22 @@ const isBlockedByRequest = Effect.fnUntraced(function* (
 
 interface OccupiedWorkerReads {
   readonly projections: ProjectionStoreV2Shape;
-  readonly restartContinuationOwed: OrchestratorV2["Service"]["restartContinuationOwed"];
-  readonly limitSettings: Parameters<typeof willResumeAfterLimit>[2];
+  readonly orchestrator: Pick<
+    OrchestratorV2["Service"],
+    "restartContinuationOwed" | "owesTurnAfterRun" | "usageLimitHoldsQueue"
+  >;
+  /** Read after the limit it is for, which settings read earlier can miss. */
+  readonly limitSettings: Effect.Effect<
+    Parameters<typeof willResumeAfterLimit>[2],
+    ServerSettingsError
+  >;
 }
 
 type OwnWork = NonNullable<Effect.Success<ReturnType<typeof readOwnWork>>>;
 
 /** Whether a worker with no turn of its own gets one without the user. */
 const willGoOn = Effect.fnUntraced(function* (
-  { projections, restartContinuationOwed, limitSettings }: OccupiedWorkerReads,
+  { projections, orchestrator, limitSettings }: OccupiedWorkerReads,
   threadId: ThreadId,
   work: OwnWork,
   isStuck: (helperId: ThreadId) => boolean,
@@ -214,10 +226,15 @@ const willGoOn = Effect.fnUntraced(function* (
   });
   if (backgroundWorkHoldsCompletion(tasks)) return true;
   const ended = runs.filter((run) => !work.runIds.has(run.id));
-  if (Option.isSome(yield* Effect.findFirst(ended, restartContinuationOwed))) return true;
+  if (Option.isSome(yield* Effect.findFirst(ended, orchestrator.restartContinuationOwed))) {
+    return true;
+  }
+  const latest = latestExecutedRun(runs);
+  if (latest === null) return false;
+  if (yield* orchestrator.owesTurnAfterRun(latest)) return true;
   return (
-    latestExecutedRun(runs)?.status === "failed" &&
-    (yield* willResumeAfterLimit(projections, threadId, limitSettings))
+    latest.status === "failed" &&
+    (yield* willResumeAfterLimit(projections, threadId, yield* limitSettings))
   );
 });
 
@@ -245,7 +262,7 @@ export const countOccupiedWorkers = Effect.fn("DelegatedWork.countOccupiedWorker
     parentId: ThreadId,
   ): Effect.fn.Return<
     ReadonlyMap<ThreadId, WorkerState>,
-    Effect.Error<ReturnType<typeof willGoOn>>
+    Effect.Error<ReturnType<typeof willGoOn>> | OrchestratorProjectionError
   > {
     const states = new Map<ThreadId, WorkerState>();
     const childIds = yield* projections.listAppOwnedChildThreadIds(parentId);
@@ -256,10 +273,23 @@ export const countOccupiedWorkers = Effect.fn("DelegatedWork.countOccupiedWorker
     for (const childId of childIds) {
       if (idle.has(childId) || visited.has(childId)) continue;
       visited.add(childId);
-      const work = yield* readOwnWork(projections, childId);
+      let work = yield* readOwnWork(projections, childId);
       if (work === null || work.archived) {
         gone.add(childId);
         continue;
+      }
+      if (
+        work.inTurn &&
+        work.onlyQueued &&
+        (yield* reads.orchestrator.usageLimitHoldsQueue(childId))
+      ) {
+        // The same as held, until the limited turn is resumed.
+        work = {
+          ...work,
+          inTurn: false,
+          hasHeldMessage: true,
+          heldMessageIds: work.queuedMessageIds,
+        };
       }
       const blocked =
         work.hasOpenRequest && (yield* isBlockedByRequest(projections, childId, work.runIds));

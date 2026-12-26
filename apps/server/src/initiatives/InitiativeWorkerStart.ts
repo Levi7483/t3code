@@ -550,14 +550,15 @@ const make = Effect.gen(function* () {
     "InitiativeWorkerStart.countRunning",
   )(
     function* (coordinatorThreadId) {
-      const { restartContinuationOwed } = orchestrator;
-      const limitSettings = yield* serverSettings.getSettings;
+      const before = yield* serverSettings.getSettings;
+      // Switched on before the limit, or off after the resume was armed: it resumes in both cases.
+      const limitSettings = Effect.map(serverSettings.getSettings, (after) => ({
+        snoozeLimitedThreads: after.snoozeLimitedThreads,
+        autoResumeLimitedThreads: before.autoResumeLimitedThreads || after.autoResumeLimitedThreads,
+      }));
       return yield* sql
         .withTransaction(
-          countOccupiedWorkers(
-            { projections, restartContinuationOwed, limitSettings },
-            coordinatorThreadId,
-          ),
+          countOccupiedWorkers({ projections, orchestrator, limitSettings }, coordinatorThreadId),
         )
         .pipe(NodeSqliteClient.readOnly);
     },

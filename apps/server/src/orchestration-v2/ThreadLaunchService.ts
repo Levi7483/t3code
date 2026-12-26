@@ -356,6 +356,13 @@ function failureDetail(error: unknown): string {
   return `Workspace preparation failed: ${error instanceof Error ? error.message : String(error)}`;
 }
 
+const serverPinnedBase = (threadId: ThreadId, baseRef: string) =>
+  isServerStartedWorker(threadId) ? parsePinnedBase(baseRef) : null;
+
+/** The base as the setup card names it: `main`, not the full ref and commit saved for a worker. */
+const shownBaseRef = (threadId: ThreadId, baseRef: string) =>
+  serverPinnedBase(threadId, baseRef)?.refName.replace(/^refs\/(?:heads|remotes)\//, "") ?? baseRef;
+
 const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const setupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
@@ -726,8 +733,8 @@ const make = Effect.gen(function* () {
     const tracked = input.workspaceStrategy.type === "worktree" || reused !== undefined;
     // The start chose the commit; setup uses exactly that one, or fails.
     const pinned =
-      input.workspaceStrategy.type === "worktree" && isServerStartedWorker(threadId)
-        ? parsePinnedBase(input.workspaceStrategy.baseRef)
+      input.workspaceStrategy.type === "worktree"
+        ? serverPinnedBase(threadId, input.workspaceStrategy.baseRef)
         : null;
     let createdWorktreePath: string | null = null;
     let createdBranch: string | null = null;
@@ -743,9 +750,7 @@ const make = Effect.gen(function* () {
       yield* setupTracker.begin({
         threadId,
         branch: input.workspaceStrategy.branch ?? null,
-        baseRef:
-          pinned?.refName.replace(/^refs\/(?:heads|remotes)\//, "") ??
-          input.workspaceStrategy.baseRef,
+        baseRef: shownBaseRef(threadId, input.workspaceStrategy.baseRef),
         stages: WORKTREE_SETUP_STAGE_ORDER,
         ...(input.projectCheckStartedAt && { projectCheckStartedAt: input.projectCheckStartedAt }),
         fiber: yield* Effect.fiber,
@@ -754,7 +759,7 @@ const make = Effect.gen(function* () {
       yield* setupTracker.begin({
         threadId,
         branch: input.workspaceStrategy.branch ?? null,
-        baseRef: reused.baseRef,
+        baseRef: shownBaseRef(threadId, reused.baseRef),
         stages: ["setup-script", "agent"],
         fiber: yield* Effect.fiber,
       });
