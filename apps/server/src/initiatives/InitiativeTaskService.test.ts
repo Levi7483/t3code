@@ -1147,6 +1147,35 @@ it.effect(
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
+it.effect("a mark that can't be saved says why and leaves the snapshot as it was", () =>
+  Effect.gen(function* () {
+    const { createInitiative } = yield* useTasks;
+    const sql = yield* SqlClient.SqlClient;
+    const { initiativeId } = yield* createInitiative("cleanup");
+    const columns = (count: number, column: string) =>
+      Array.from({ length: count }, (_, index) => [`task-${index}`, column] as const);
+    const lastSeen = yield* markSeen(initiativeId, columns(500, "working"));
+    yield* TestClock.setTime(60_000);
+    expect(yield* refusal(markSeen(initiativeId, columns(501, "done")))).toEqual({
+      reason: "invalid",
+      message: "An initiative can have at most 500 tasks.",
+    });
+    expect(yield* readLastSeen(initiativeId)).toEqual({ lastSeen });
+
+    yield* sql`PRAGMA query_only = ON`;
+    const unsaved = yield* refusal(markSeen(initiativeId, columns(1, "done")));
+    const unread = yield* refusal(readLastSeen(initiativeId));
+    yield* sql`PRAGMA query_only = OFF`;
+    expect(yield* readLastSeen(initiativeId)).toEqual({ lastSeen });
+    const readOnly =
+      "The T3 Code server database is read-only (SQLITE_READONLY). On the machine running the server, check that its data directory is writable and its disk is mounted read-write, then retry.";
+    expect([unsaved, unread]).toEqual([
+      { reason: "failed", message: `Could not save what you last saw. ${readOnly}` },
+      { reason: "failed", message: `Could not read what you last saw. ${readOnly}` },
+    ]);
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
 it.effect("a change is sent to the others although its sender left as it was saved", () => {
   let leaveOnceSaved = false;
   // Interrupts the sender between the commit and whatever follows it.
@@ -1178,6 +1207,16 @@ it.effect("a change is sent to the others although its sender left as it was sav
     const saved = yield* cleanup.list;
     expect(saved.map(({ id }) => id)).toEqual(["dates"]);
     expect(yield* other.next).toEqual({ tasks: saved });
+
+    const { subscribe } = yield* InitiativeLastSeenService.InitiativeLastSeenService;
+    const otherSeen = yield* follow(subscribe(cleanup.initiativeId));
+    expect(yield* otherSeen.next).toEqual({ lastSeen: null });
+    leaveOnceSaved = true;
+    const marker = yield* Effect.forkScoped(markSeen(cleanup.initiativeId, [["dates", "todo"]]));
+    expect(Exit.hasInterrupts(yield* Fiber.await(marker))).toBe(true);
+    expect(yield* otherSeen.next).toEqual({
+      lastSeen: { at: "1970-01-01T00:00:00.000Z", tasks: [{ id: "dates", column: "todo" }] },
+    });
   }).pipe(Effect.scoped, Effect.provide(server({ databaseLayer })));
 });
 
@@ -1202,7 +1241,18 @@ it.effect("a restarted server has every task as it was", () =>
       yield* cleanup.create("dates", { description: "Off by a day", worker, issue });
       yield* cleanup.create("export", { after: null });
       yield* cleanup.update("dates", { resolution: "done" });
-      yield* markSeen(initiativeId, [["dates", "done"]]);
+      const seen = { at: "1970-01-01T00:00:00.000Z", tasks: [{ id: "dates", column: "done" }] };
+      // Of two marks at once, the one that doesn't know the column must not bring back the old one.
+      for (const columns of [
+        ["done", null],
+        [null, "done"],
+      ]) {
+        yield* markSeen(initiativeId, [["dates", "working"]]);
+        yield* Effect.forEach(columns, (column) => markSeen(initiativeId, [["dates", column]]), {
+          concurrency: "unbounded",
+        });
+        expect(yield* readLastSeen(initiativeId)).toEqual({ lastSeen: seen });
+      }
       return yield* read;
     }).pipe(Effect.provide(server({ databaseLayer })));
     expect(before.dates).toEqual({ ...before.tasks[1], description: "Off by a day" });
