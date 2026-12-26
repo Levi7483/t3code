@@ -6094,6 +6094,7 @@
   "79dec753c3eed43a": "Enter a name for the initiative.",
   "6fe32c3cd7577d17": "Set up Claude or Codex on this environment first.",
   "020be73033e872c8": "What should be true when this is done?",
+  "6328ddb099e828d6": ["This initiative may already exist in ", ["projectTitle"], " on another environment. Creating it here makes a second one. To open the first one instead, choose that project again and select Create initiative."],
   "9a71de5d8c6416d7": "New initiative",
   "1cba65542b2c6213": "Its coordinator chat opens next. It starts when you send the first message, and hands the work to other threads.",
   "1a07170cf3d17cbd": "Add a project first. An initiative belongs to one.",

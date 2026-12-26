@@ -8,7 +8,7 @@ import { describeInitiativeFailure, isLostReply } from "@t3tools/client-runtime/
 import { scheduledTaskDefaultModel } from "@t3tools/client-runtime/scheduled-task-model";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
 import { atomCommandFailureMessage } from "@t3tools/client-runtime/state/runtime";
-import { CommandId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, type EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ProjectCloneSnapshot } from "@t3tools/contracts/projectClone";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { createModelSelection } from "@t3tools/shared/model";
@@ -259,12 +259,24 @@ function CreateInitiativeForm({
   const { environmentId } = project;
   const [name, setName] = useState("");
   const [goal, setGoal] = useState("");
-  const [error, setError] = useState<{
+  const [failure, setFailure] = useState<{
+    readonly environmentId: EnvironmentId;
     readonly message: string;
     readonly report: string | null;
   } | null>(null);
-  // Kept for retries, so one whose reply was lost opens what it made instead of making another.
-  const [id] = useState(newThreadId);
+  const setError = (error: { readonly message: string; readonly report: string | null }) =>
+    setFailure({ environmentId, ...error });
+  const error = failure?.environmentId === environmentId ? failure : null;
+  // The attempts that may have made the initiative. Trying again there sends the same ID, which
+  // opens what was made; another environment can't know about it and would make a second one.
+  const [unsettled, setUnsettled] = useState<
+    ReadonlyArray<{
+      readonly environmentId: EnvironmentId;
+      readonly id: ThreadId;
+      readonly projectTitle: string;
+    }>
+  >([]);
+  const elsewhere = unsettled.filter((attempt) => attempt.environmentId !== environmentId);
   const [picked, setPicked] = useState<ModelSelection | null>(null);
   const clone = useProjectClone(scopeProjectRef(environmentId, project.id));
   const pendingClone = clone === null || clone.phase === "done" ? null : clone;
@@ -293,8 +305,10 @@ function CreateInitiativeForm({
         report: null,
       });
     }
-    setError(null);
+    setFailure(null);
     setBusy(true);
+    const earlier = unsettled.find((attempt) => attempt.environmentId === environmentId);
+    const id = earlier?.id ?? newThreadId();
     const result = await create({
       environmentId,
       input: {
@@ -308,18 +322,20 @@ function CreateInitiativeForm({
     });
     if (result._tag === "Failure") {
       setBusy(false);
-      setError(
-        describeInitiativeFailure(
-          {
-            action: "create",
-            initiativeId: id,
-            cause: result.cause,
-            appVersion: APP_VERSION,
-            time: new Date().toISOString(),
-          },
-          m,
-        ),
+      const described = describeInitiativeFailure(
+        {
+          action: "create",
+          initiativeId: id,
+          cause: result.cause,
+          appVersion: APP_VERSION,
+          time: new Date().toISOString(),
+        },
+        m,
       );
+      setError(described);
+      if (earlier === undefined && described.kind !== "known") {
+        setUnsettled([...unsettled, { environmentId, id, projectTitle: project.title }]);
+      }
       return;
     }
     const threadRef = scopeThreadRef(environmentId, id);
@@ -398,6 +414,11 @@ function CreateInitiativeForm({
               />
             )}
           </div>
+          {elsewhere.map(({ environmentId, projectTitle }) => (
+            <p key={environmentId} className="text-sm text-warning-foreground" role="status">
+              {gt`This initiative may already exist in ${{ projectTitle }} on another environment. Creating it here makes a second one. To open the first one instead, choose that project again and select Create initiative.`}
+            </p>
+          ))}
           {error === null ? null : (
             <div className="flex flex-col items-start gap-2">
               <p className="text-sm text-destructive" role="alert">

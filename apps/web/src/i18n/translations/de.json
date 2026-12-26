@@ -6794,6 +6794,7 @@
   "79dec753c3eed43a": "Gib einen Namen für die Initiative ein.",
   "6fe32c3cd7577d17": "Richte zuerst Claude oder Codex in dieser Umgebung ein.",
   "020be73033e872c8": "Was soll erreicht sein, wenn alles fertig ist?",
+  "6328ddb099e828d6": ["Diese Initiative existiert möglicherweise bereits in ", ["projectTitle"], " auf einer anderen Umgebung. Wenn du sie hier erstellst, entsteht eine zweite. Um stattdessen die erste zu öffnen, wähle wieder dieses Projekt und dann „Initiative erstellen“."],
   "9a71de5d8c6416d7": "Neue Initiative",
   "1cba65542b2c6213": "Als Nächstes öffnet sich der Koordinator-Chat. Er beginnt, wenn du die erste Nachricht sendest, und gibt die Arbeit an andere Threads weiter.",
   "1a07170cf3d17cbd": "Füge zuerst ein Projekt hinzu. Eine Initiative gehört immer zu einem Projekt.",

@@ -9,9 +9,10 @@ interface FailedHalt {
 }
 
 // Outside the panel, which unmounts whenever another tab shows.
-const useNotices = create<{ readonly byThread: Readonly<Record<string, FailedHalt | undefined>> }>(
-  () => ({ byThread: {} }),
-);
+const useNotices = create<{
+  readonly byThread: Readonly<Record<string, FailedHalt | undefined>>;
+  readonly busy: Readonly<Record<string, boolean | undefined>>;
+}>(() => ({ byThread: {}, busy: {} }));
 
 /** The initiative's last pause or archive when it failed, until dismissed or a change succeeds. */
 export const useInitiativeNotice = (ref: ScopedThreadRef) =>
@@ -19,3 +20,26 @@ export const useInitiativeNotice = (ref: ScopedThreadRef) =>
 
 export const setInitiativeNotice = (ref: ScopedThreadRef, notice: FailedHalt | undefined) =>
   useNotices.setState(({ byThread }) => ({ byThread: { ...byThread, [threadKey(ref)]: notice } }));
+
+/** Whether the initiative is being changed, also when that began in a view that has closed since. */
+export const useInitiativeBusy = (ref: ScopedThreadRef) =>
+  useNotices((state) => state.busy[threadKey(ref)] === true);
+
+export const setInitiativeBusy = (ref: ScopedThreadRef, busy: boolean) =>
+  useNotices.setState((state) => ({
+    busy: { ...state.busy, [threadKey(ref)]: busy || undefined },
+  }));
+
+const noticeAreas = new Map<string, number>();
+
+/** Counts a mounted element that shows the initiative's notice, until the returned cleanup runs. */
+export function addNoticeArea(key: string) {
+  noticeAreas.set(key, (noticeAreas.get(key) ?? 0) + 1);
+  return () => {
+    const left = (noticeAreas.get(key) ?? 0) - 1;
+    if (left > 0) noticeAreas.set(key, left);
+    else noticeAreas.delete(key);
+  };
+}
+
+export const hasNoticeArea = (ref: ScopedThreadRef) => noticeAreas.has(threadKey(ref));
