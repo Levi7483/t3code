@@ -3045,8 +3045,7 @@ it("an opened Linear suggestion that is replaced can't be posted until its new t
   await unchanged();
 
   server.change("mine", newer);
-  await says(/This suggestion changed\./);
-  await expect.element(panel).not.toMatchTextContent(/Your text is still here/);
+  await says("This suggestion changed. Your text is still here.");
   await expect.element(text).toHaveValue("My words.");
   await off(/^Post (to Linear|anyway)$/);
   await expect.element(button("Copy text")).toBeEnabled();
