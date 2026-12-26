@@ -573,21 +573,42 @@ it("the Tasks tab ignores clicks for a moment when waiting suggestions wrap the 
     suggestions: true,
   });
   const { panel, server } = opened;
-  await setPanelWidth(panel, 336);
   const buttons = [
     approveOf(panel, CSV),
     approveOf(panel, NOTES),
     panel.getByRole("button", { name: "More workers at once" }),
   ];
   const top = () => buttons[0]!.element().getBoundingClientRect().top;
+  const linear = panel.getByRole("button", { name: /^Linear/ });
+  const suggest = async (count: number) => {
+    server.setWaitingSuggestions(count);
+    const shown = count === 0 ? "" : `${count}`;
+    await vi.waitFor(
+      () => expect(linear.element().textContent?.replaceAll(/\D/g, "")).toBe(shown),
+      { interval: 1 },
+    );
+  };
+  // Where the number wraps the tabs depends on the font.
+  const wrapsAt = async (width: number) => {
+    await setPanelWidth(panel, width);
+    await suggest(0);
+    const before = top();
+    await suggest(12);
+    return top() !== before;
+  };
+  let width = 380;
+  while (!(await wrapsAt(width))) {
+    width -= 6;
+    expect(width).toBeGreaterThan(280);
+  }
+  await suggest(0);
   for (const [count, places] of [
     [12, "lower"],
     [0, "higher"],
   ] as const) {
     await vi.waitFor(() => expect(buttons.map(takesClicks)).toEqual([true, true, true]));
     const before = top();
-    server.setWaitingSuggestions(count);
-    await vi.waitFor(() => expect(top()).not.toBe(before), { interval: 1 });
+    await suggest(count);
     expect(buttons.map(takesClicks)).toEqual([false, false, false]);
     expect(top() > before ? "lower" : "higher").toBe(places);
   }
