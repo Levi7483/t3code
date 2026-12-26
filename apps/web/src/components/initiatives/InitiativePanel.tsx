@@ -448,11 +448,17 @@ function WorkerRow({
   const localLastVisitedAt = useUiStateStore(
     (state) => state.threadLastVisitedAtById[scopedThreadKey(threadRef)],
   );
-  const thread = presentThreadShell(environmentId, shell, pendingSubagentRequest);
+  // The thread's own status can hide the failure, and reading the thread does not deal with it.
+  const failed = reason === "failed";
+  const thread = presentThreadShell(
+    environmentId,
+    failed ? { ...shell, status: "failed" } : shell,
+    pendingSubagentRequest,
+  );
   const { title } = thread;
   const { status, topStatus } = resolveSidebarThreadStatus(
     thread,
-    resolveThreadLastVisitedAt(thread.lastVisitedAt, localLastVisitedAt),
+    failed ? undefined : resolveThreadLastVisitedAt(thread.lastVisitedAt, localLastVisitedAt),
     null,
     gt,
   );
