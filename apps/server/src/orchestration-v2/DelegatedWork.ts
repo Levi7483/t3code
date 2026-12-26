@@ -71,12 +71,8 @@ const readOwnWork = Effect.fnUntraced(function* (
     title: shell.title,
     active: inTurn || backgroundWorkHoldsCompletion(backgroundTasks),
     hasHeldMessage: runs.some(isHeld),
-    heldMessageIds: new Set(runs.filter(isHeld).map((run) => run.userMessageId)),
-    inTurn,
-    onlyQueued: runs.every((run) => run.status === "queued"),
-    queuedMessageIds: new Set(
-      runs.filter((run) => run.status === "queued").map((run) => run.userMessageId),
-    ),
+    isRunning: runs.some((run) => run.status !== "queued"),
+    queuedRuns: runs.filter((run) => run.status === "queued"),
     runIds: new Set(runs.map((run) => run.id)),
     backgroundTasks,
     archived: shell.archivedAt !== null,
@@ -178,7 +174,7 @@ interface OccupiedWorkerReads {
   readonly projections: ProjectionStoreV2Shape;
   readonly orchestrator: Pick<
     OrchestratorV2["Service"],
-    "restartContinuationOwed" | "owesTurnAfterRun" | "usageLimitHoldsQueue"
+    "restartContinuationOwed" | "mayStillStartTurn" | "expectsTurnAfterRun" | "usageLimitHoldsQueue"
   >;
   /** Read after the limit it is for, which settings read earlier can miss. */
   readonly limitSettings: Effect.Effect<
@@ -189,8 +185,11 @@ interface OccupiedWorkerReads {
 
 type OwnWork = NonNullable<Effect.Success<ReturnType<typeof readOwnWork>>>;
 
-/** Whether a worker with no turn of its own gets one without the user. */
-const willGoOn = Effect.fnUntraced(function* (
+/**
+ * Whether a worker with no turn running goes on without the user. What is saved as coming counts
+ * for as long as it is saved. Any other turn is only expected, and counts for a limited time.
+ */
+const readOutlook = Effect.fnUntraced(function* (
   { projections, orchestrator, limitSettings }: OccupiedWorkerReads,
   threadId: ThreadId,
   work: OwnWork,
@@ -201,16 +200,15 @@ const willGoOn = Effect.fnUntraced(function* (
     stopRunIds: [],
     omitSettledSubagents: true,
   });
-  // Also when the helper the wake tells of is gone, but not when the wake itself is held.
+  // Also when the helper the wake tells of is gone. A queued wake is one of the queued messages.
+  const queuedMessageIds = new Set(work.queuedRuns.map((run) => run.userMessageId));
   const isWoken = runs.some((run) => {
     const delivery = run.delegatedCompletion?.delivery;
     return (
-      run.status !== "rolled_back" &&
-      delivery != null &&
-      !work.heldMessageIds.has(delivery.messageId)
+      run.status !== "rolled_back" && delivery != null && !queuedMessageIds.has(delivery.messageId)
     );
   });
-  if (isWoken) return true;
+  if (isWoken) return "goes on";
   const tasks = work.backgroundTasks.filter((pending) => {
     if (pending.needsUserAction === true) return false;
     const task = subagents.find(
@@ -224,18 +222,24 @@ const willGoOn = Effect.fnUntraced(function* (
         !(task.childThreadId !== null && isStuck(task.childThreadId)))
     );
   });
-  if (backgroundWorkHoldsCompletion(tasks)) return true;
+  if (backgroundWorkHoldsCompletion(tasks)) return "goes on";
   const ended = runs.filter((run) => !work.runIds.has(run.id));
   if (Option.isSome(yield* Effect.findFirst(ended, orchestrator.restartContinuationOwed))) {
-    return true;
+    return "goes on";
   }
   const latest = latestExecutedRun(runs);
-  if (latest === null) return false;
-  if (yield* orchestrator.owesTurnAfterRun(latest)) return true;
-  return (
-    latest.status === "failed" &&
+  if (
+    latest?.status === "failed" &&
     (yield* willResumeAfterLimit(projections, threadId, yield* limitSettings))
-  );
+  ) {
+    return "goes on";
+  }
+  const queued = work.queuedRuns.filter((run) => run.queueHeld !== true);
+  if (!(yield* orchestrator.mayStillStartTurn(latest, queued))) return "over";
+  const expectsTurn =
+    (queued.length > 0 && !(yield* orchestrator.usageLimitHoldsQueue(threadId))) ||
+    (latest !== null && (yield* orchestrator.expectsTurnAfterRun(latest)));
+  return expectsTurn ? "goes on" : "just ended";
 });
 
 interface WorkerState {
@@ -244,6 +248,8 @@ interface WorkerState {
   readonly blocked: boolean;
   /** Nothing goes on until the user acts, in the thread itself or below it. */
   readonly stalled: boolean;
+  /** Its last turn ended too long ago for its task to still get a result by itself. */
+  readonly over: boolean;
 }
 
 /**
@@ -262,7 +268,7 @@ export const countOccupiedWorkers = Effect.fn("DelegatedWork.countOccupiedWorker
     parentId: ThreadId,
   ): Effect.fn.Return<
     ReadonlyMap<ThreadId, WorkerState>,
-    Effect.Error<ReturnType<typeof willGoOn>> | OrchestratorProjectionError
+    Effect.Error<ReturnType<typeof readOutlook>> | OrchestratorProjectionError
   > {
     const states = new Map<ThreadId, WorkerState>();
     const childIds = yield* projections.listAppOwnedChildThreadIds(parentId);
@@ -273,47 +279,34 @@ export const countOccupiedWorkers = Effect.fn("DelegatedWork.countOccupiedWorker
     for (const childId of childIds) {
       if (idle.has(childId) || visited.has(childId)) continue;
       visited.add(childId);
-      let work = yield* readOwnWork(projections, childId);
+      const work = yield* readOwnWork(projections, childId);
       if (work === null || work.archived) {
         gone.add(childId);
         continue;
-      }
-      if (
-        work.inTurn &&
-        work.onlyQueued &&
-        (yield* reads.orchestrator.usageLimitHoldsQueue(childId))
-      ) {
-        // The same as held, until the limited turn is resumed.
-        work = {
-          ...work,
-          inTurn: false,
-          hasHeldMessage: true,
-          heldMessageIds: work.queuedMessageIds,
-        };
       }
       const blocked =
         work.hasOpenRequest && (yield* isBlockedByRequest(projections, childId, work.runIds));
       const helpers = yield* readWorkers(childId);
       const helping = [...helpers.values()];
-      const busy =
-        helping.some((helper) => helper.busy) ||
-        (!blocked &&
-          (work.inTurn ||
-            (yield* willGoOn(
-              reads,
-              childId,
-              work,
-              (helperId) => gone.has(helperId) || helpers.get(helperId)?.stalled === true,
-            ))));
+      const isHelped = helping.some((helper) => helper.busy);
+      const outlook =
+        isHelped || blocked || work.isRunning
+          ? null
+          : yield* readOutlook(reads, childId, work, (helperId) => {
+              const helper = helpers.get(helperId);
+              return gone.has(helperId) || helper?.stalled === true || helper?.over === true;
+            });
+      const busy = isHelped || (!blocked && work.isRunning) || outlook === "goes on";
       states.set(childId, {
         busy,
         blocked,
         stalled:
           !busy &&
           (work.hasOpenRequest ||
-            work.hasHeldMessage ||
+            work.queuedRuns.length > 0 ||
             backgroundWorkNeedsUserAction(work.backgroundTasks) ||
             helping.some((helper) => helper.stalled)),
+        over: outlook === "over",
       });
     }
     return states;

@@ -614,13 +614,22 @@ export interface OrchestratorV2Shape {
     run: OrchestrationV2Run,
   ) => Effect.Effect<boolean, EffectOutbox.EffectOutboxError | ProjectionStoreV2Error>;
   /**
-   * Whether the server starts another turn by itself for what this ended run left behind: a steer
-   * or wake nobody read, or a hold it releases. It can take the run's whole checkpoint to do so.
+   * The time limit on every turn that is only expected and not saved as coming: some never come. It
+   * runs from when the last turn ended with its files saved, or a message was queued if later.
    */
-  readonly owesTurnAfterRun: (
+  readonly mayStillStartTurn: (
+    latest: OrchestrationV2Run | null,
+    queued: ReadonlyArray<OrchestrationV2Run>,
+  ) => Effect.Effect<boolean, EffectOutbox.EffectOutboxError>;
+  /**
+   * Whether this ended run left something the server normally starts a turn for: a steer or wake
+   * nobody read, or a hold it releases. A guess: it can stay true for ever, so ask
+   * `mayStillStartTurn` too.
+   */
+  readonly expectsTurnAfterRun: (
     run: OrchestrationV2Run,
-  ) => Effect.Effect<boolean, EffectOutbox.EffectOutboxError | ProjectionStoreV2Error>;
-  /** Whether what is queued waits for a usage limit, which lifts only by a resume or by the user. */
+  ) => Effect.Effect<boolean, ProjectionStoreV2Error>;
+  /** Whether the last turn hit a usage limit that keeps what is queued from starting. */
   readonly usageLimitHoldsQueue: (
     threadId: ThreadId,
   ) => Effect.Effect<boolean, OrchestratorProjectionError>;
@@ -1047,7 +1056,7 @@ function delegatedTasksStopEffect(command: {
 }
 
 const WORKSPACE_PREPARATION_INPUT = "Preparing workspace";
-/** How long automatic settlement waits for a queued turn to start. */
+/** How long automatic settlement and the count of running workers wait for a turn to start. */
 export const QUEUED_TURN_START_GRACE_MS = 2 * 60 * 1_000;
 const RUNTIME_REQUEST_DELIVERY_FAILED_MESSAGE =
   "T3 Code could not confirm that your answer reached the agent. If the run stays stuck, stop it and try again.";
@@ -18097,28 +18106,38 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
   });
 
-  const owesTurnAfterRun = Effect.fn("OrchestratorV2.owesTurnAfterRun")(function* (
+  const mayStillStartTurn = Effect.fn("OrchestratorV2.mayStillStartTurn")(function* (
+    latest: OrchestrationV2Run | null,
+    queued: ReadonlyArray<OrchestrationV2Run>,
+  ) {
+    const since = queued.map((run) => DateTime.toEpochMillis(run.requestedAt));
+    if (latest?.completedAt != null) since.push(DateTime.toEpochMillis(latest.completedAt));
+    // What a completed run leaves behind waits for its checkpoint.
+    if (latest?.status === "completed") {
+      const capture = yield* effectOutbox.get(`effect:checkpoint.capture:${latest.id}`);
+      if (Option.isSome(capture)) {
+        if (capture.value.status === "pending" || capture.value.status === "running") return true;
+        since.push(Date.parse(capture.value.updatedAt));
+      }
+    }
+    const now = DateTime.toEpochMillis(yield* DateTime.now);
+    return Math.abs(now - Math.max(...since)) < QUEUED_TURN_START_GRACE_MS;
+  });
+
+  const expectsTurnAfterRun = Effect.fn("OrchestratorV2.expectsTurnAfterRun")(function* (
     run: OrchestrationV2Run,
   ) {
     const { threadId } = run;
-    for (const steer of (yield* readUnreadSteers(threadId)).steers) {
-      if (!(yield* projectionStore.hasRunInterruptRequest(threadId, steer.run.id))) return true;
-    }
+    // A restart cut this one: its wakes are not sent again and its steers wait for the user.
+    if (run.status === "cancelled") return false;
+    const { steers } = yield* readUnreadSteers(threadId, [run.id]);
+    if (steers.length > 0 && !(yield* projectionStore.hasRunInterruptRequest(threadId, run.id)))
+      return true;
     for (const wakes of yield* readUnreadWakes(threadId, run.id)) {
       const owed = yield* readOwedWakes(threadId, wakes);
       if (owed !== null && (owed.isOffered || owed.reopenedTaskIds.length > 0)) return true;
     }
-    if (run.status !== "completed" || (yield* readUnattendedHolds(threadId, run.id)).length === 0)
-      return false;
-    // Holds are released once, when the run ends. Those put on later wait for the user.
-    const capture = yield* effectOutbox.get(`effect:checkpoint.capture:${run.id}`);
-    return (
-      Option.exists(capture, ({ status }) => status === "pending" || status === "running") ||
-      (run.completedAt !== null &&
-        Math.abs(
-          DateTime.toEpochMillis(yield* DateTime.now) - DateTime.toEpochMillis(run.completedAt),
-        ) < QUEUED_TURN_START_GRACE_MS)
-    );
+    return run.status === "completed" && (yield* readUnattendedHolds(threadId, run.id)).length > 0;
   });
 
   const runInterruptWaiters = new Map<RunId, Set<Deferred.Deferred<void>>>();
@@ -21580,7 +21599,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     restartContinuationOwed: Effect.fn("OrchestratorV2.restartContinuationOwed")(function (run) {
       return restartBlocksAutoSettlement(run);
     }),
-    owesTurnAfterRun,
+    mayStillStartTurn,
+    expectsTurnAfterRun,
     usageLimitHoldsQueue: Effect.fn("OrchestratorV2.usageLimitHoldsQueue")(function* (threadId) {
       const projection = yield* readCommandProjection(threadId, {
         omitOlderCompletedRuns: true,
@@ -21588,13 +21608,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
       const next = nextQueuedRun(projection);
       if (next === undefined) return false;
-      // As when the last turn ended: a limit that resets later starts nothing.
-      const endedAt = latestExecutedRun(projection.runs)?.completedAt ?? (yield* DateTime.now);
-      return usageLimitHoldsQueue(
-        projection,
-        queuedRunModelSelection(projection, next).instanceId,
-        endedAt,
-      );
+      return usageLimitHoldsQueue(projection, queuedRunModelSelection(projection, next).instanceId);
     }),
     awaitRestartContinuation: Effect.fn("OrchestratorV2.awaitRestartContinuation")(function (run) {
       return effectOutbox.awaitSettled(`effect:restart-continuation:${run.id}`).pipe(Effect.ignore);
