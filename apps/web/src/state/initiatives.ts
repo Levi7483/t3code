@@ -62,6 +62,24 @@ export const initiativeIdsAtom = Atom.family((environmentId: EnvironmentId) => {
   }).pipe(Atom.withLabel(`web-initiative-ids:${environmentId}`));
 });
 
+/**
+ * The environments whose initiatives have loaded, or that have none. When one's list first
+ * arrives it can flag a thread for a question that was already open.
+ */
+export const initiativesKnownKeyAtom = Atom.make((get) => {
+  const configs = get(environmentPresentations.serverConfigsAtom);
+  return environmentIdsKey(
+    get(environmentSummaries.environmentIdsAtom).filter(
+      (id) =>
+        configs.has(id) &&
+        (!get(initiativesSupportedAtom(id)) || get(environmentInitiativesAtom(id)) !== null),
+    ),
+  );
+}).pipe(Atom.withLabel("web-initiatives-known"));
+
+export const initiativesKnownIn = (key: string, environmentId: EnvironmentId) =>
+  key.split("\n").includes(environmentId);
+
 const initiativeListsAtom = environmentAtomList("web-initiative-lists", environmentInitiativesAtom);
 
 const createPermissionsAtom = environmentAtomList(

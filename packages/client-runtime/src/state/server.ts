@@ -1781,7 +1781,7 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:home-widgets:live",
       tag: WS_METHODS.homeWidgetsSubscribe,
     }),
-    // Agents change these often, so none stays subscribed once nothing shows it.
+    // Agents change these often, so none stays subscribed once nothing reads it.
     initiativesLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:initiatives:live",
       tag: WS_METHODS.initiativesSubscribe,

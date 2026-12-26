@@ -28,6 +28,7 @@ import { isWindowsPlatform } from "../lib/utils";
 import { selectActiveRightPanelSurface, useRightPanelStore } from "../rightPanelStore";
 import { environmentSummaries } from "../state/presentation";
 import { environmentShell } from "../state/shell";
+import { initiativesKnownIn, initiativesKnownKeyAtom } from "../state/initiatives";
 import { environmentThreadShells } from "../state/threads";
 import {
   hasDesktopNotifications,
@@ -85,6 +86,7 @@ interface WatchedEnvironment {
   unsubscribe: () => void;
   previous: Map<ThreadId, NotificationState>;
   reconnecting: boolean;
+  initiativesKnown: boolean;
   readonly gate: ReturnType<typeof createThreadNotificationGate<ThreadId>>;
 }
 
@@ -374,6 +376,11 @@ export function startThreadNotifications(
       environmentThreadShells.pendingSubagentRequestsAtom(environmentId),
     );
     const delegatedUnderParent = registry.get(environmentThreadShells.delegatedUnderParentAtom);
+    // Requests the initiative list reveals when it first loads were open before, so they stay quiet.
+    const initiativesLoaded =
+      !entry.initiativesKnown &&
+      initiativesKnownIn(registry.get(initiativesKnownKeyAtom), environmentId);
+    if (initiativesLoaded) entry.initiativesKnown = true;
     const changed: Array<[NotificationState | undefined, NotificationState]> = [];
     for (const rawThread of threads) {
       const sideChat = rawThread.lineage.sideChat === true;
@@ -435,7 +442,9 @@ export function startThreadNotifications(
         backgroundWake: rawThread.latestRunBackgroundWake === true,
       };
       next.set(thread.id, state);
-      changed.push([prior, state]);
+      const revealed =
+        initiativesLoaded && subagentRequest !== null && prior?.subagentRequest === null;
+      changed.push([revealed ? undefined : prior, state]);
       closeVisitedPending(environmentId, thread);
     }
     entry.reconnecting = false;
@@ -458,6 +467,7 @@ export function startThreadNotifications(
     const entry: WatchedEnvironment = {
       previous: new Map(),
       reconnecting: false,
+      initiativesKnown: false,
       unsubscribe: () => {},
       gate: createThreadNotificationGate<ThreadId>((threadId, kind) => {
         const state = entry.previous.get(threadId);
@@ -505,7 +515,9 @@ export function startThreadNotifications(
       environmentThreadShells.delegatedUnderParentAtom,
       reobserve,
     );
+    const unsubscribeInitiatives = registry.subscribe(initiativesKnownKeyAtom, reobserve);
     entry.unsubscribe = () => {
+      unsubscribeInitiatives();
       unsubscribeShell();
       unsubscribeRequests();
       unsubscribeDelegated();

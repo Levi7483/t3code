@@ -1,5 +1,5 @@
 import type { AnyRouter } from "@tanstack/react-router";
-import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
@@ -69,6 +69,10 @@ vi.mock(import("../state/threads"), async (original) => {
     },
   };
 });
+vi.mock(import("../state/initiatives"), async (original) => {
+  const { make } = await import("effect/reactivity/Atom");
+  return { ...(await original()), initiativesKnownKeyAtom: make("") };
+});
 vi.mock(import("../state/projects"), async (original) => {
   const actual = await original();
   return {
@@ -102,6 +106,8 @@ vi.mock(import("../threadNotifications"), async (original) => ({
   setNotificationBadge: state.badge,
 }));
 
+import { initiativesKnownKeyAtom } from "../state/initiatives";
+import { threadNotificationTag } from "../threadNotifications";
 import { useUiStateStore } from "../uiStateStore";
 import { startThreadNotifications } from "./ThreadNotificationCoordinator";
 
@@ -109,6 +115,7 @@ let registry: AtomRegistry.AtomRegistry;
 const shellAtom = Atom.family((_id: string) => Atom.make<unknown>(null));
 const environmentIdsAtom = Atom.make<ReadonlyArray<string>>([]);
 const noRequestsAtom = Atom.make<ReadonlyMap<string, "approval" | "user_input">>(new Map());
+const initiativesKnownAtom = initiativesKnownKeyAtom as Atom.Writable<string>;
 const noDelegatedAtom = Atom.make<ReadonlySet<string>>(new Set<string>());
 const projectsAtom = Atom.make(
   ["project", "other"].map((id) => ({
@@ -236,6 +243,7 @@ function setup() {
   stack.defer(() => useUiStateStore.setState({ sidebarProjectScopeKeys: [] }));
   registry.set(environmentIdsAtom, ["one", "two"]);
   registry.set(noRequestsAtom, new Map());
+  registry.set(initiativesKnownAtom, "");
   state.shells.set("one", shell());
   state.shells.set("two", shell());
   focused = false;
@@ -290,6 +298,29 @@ it("notifies for a request added while a cursor-only snapshot keeps the thread l
   registry.set(noRequestsAtom, new Map([["thread", "approval"]]));
   await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
   expect(TestNotification.sent[0]?.title).toBe("Approval needed");
+});
+
+it("stays quiet about a question the initiative list reveals when it first loads", async () => {
+  await using app = setup();
+  app.setEnvironmentIds(["one"]);
+  state.shells.set("one", shell({}, { id: "later" }));
+  app.start();
+
+  Atom.batch(() => {
+    registry.set(noRequestsAtom, new Map([["thread", "user_input"]]));
+    registry.set(initiativesKnownAtom, "one");
+  });
+  registry.set(
+    noRequestsAtom,
+    new Map([
+      ["thread", "user_input"],
+      ["later", "user_input"],
+    ]),
+  );
+  await vi.waitFor(() => expect(TestNotification.sent).not.toHaveLength(0));
+  expect(TestNotification.sent.map(({ tag }) => tag)).toEqual([
+    threadNotificationTag(EnvironmentId.make("one"), ThreadId.make("later")),
+  ]);
 });
 
 it.each(["hasPendingApprovals"] as const)(

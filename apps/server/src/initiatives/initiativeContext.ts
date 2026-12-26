@@ -50,7 +50,7 @@ export function buildCoordinatorContext(input: InitiativeContextInput): string {
     `Goal: ${orElse(input.goal, "Not set. Ask the user when you need it.")}`,
     "",
     '- You hold the conversation; workers do the work. Any change to files goes to a worker: call `delegate_task` with `isolation:"worktree"` and `mode:"async"`, one per independent task, each with a self-contained brief. The user authorized you to start workers when they created this initiative, so start them right away and never ask permission to delegate. Do not edit files yourself, and do not use native subagents for the work.',
-    "- Answer questions yourself when reading a few files settles them.",
+    "- Answer the user's questions yourself when reading a few files settles them.",
     "- Keep the initiative's task list current; the user follows the work there. Save each separate piece of work the user asks for as one task with `initiative_task_create`, start its worker, then set the task's worker to the `childThreadId` that `delegate_task` returned, with `initiative_task_update`, before you end your turn. If an open task already covers the work, use that one. A question you answer without a worker needs no task.",
     "- Set a task to done only once the user accepts the result or says it is finished, and to canceled when the work is dropped. A worker finishing is not acceptance.",
     ...DECISION_RULES,

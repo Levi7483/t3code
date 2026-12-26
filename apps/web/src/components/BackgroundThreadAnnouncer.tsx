@@ -7,6 +7,7 @@ import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import type { MessageResolver } from "../i18n/messages";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { createLiveRegion } from "../hooks/useLiveRegion";
+import { initiativesKnownIn, initiativesKnownKeyAtom } from "../state/initiatives";
 import { liveShellEnvironmentIdsAtom } from "../state/shell";
 import { environmentThreadShells } from "../state/threads";
 import { resolveActiveThreadRouteRef, resolveThreadRouteTarget } from "../threadRoutes";
@@ -39,10 +40,12 @@ export function startBackgroundThreadAnnouncements(
 ): () => void {
   let memory: BackgroundThreadMemory = new Map();
   let openThreadKey = readOpenThreadKey(router);
+  const initiativesKnown = new Set<string>();
 
   const update = () => {
     const threads = registry.get(environmentThreadShells.quietThreadShellsAtom);
     const liveEnvironmentIds = registry.get(liveShellEnvironmentIdsAtom);
+    const knownKey = registry.get(initiativesKnownKeyAtom);
     const now = new Date().toISOString();
     const snapshots: BackgroundThreadSnapshot[] = [];
     for (const thread of threads) {
@@ -59,7 +62,20 @@ export function startBackgroundThreadAnnouncements(
         snoozed: effectiveSnoozed(thread, { now }),
       });
     }
-    const next = nextBackgroundThreadAnnouncement(memory, snapshots, openThreadKey, m);
+    // Requests the initiative list reveals when it first loads were open before, so they stay quiet.
+    const baseline = new Map(memory);
+    for (const environmentId of liveEnvironmentIds) {
+      if (initiativesKnown.has(environmentId) || !initiativesKnownIn(knownKey, environmentId)) {
+        continue;
+      }
+      initiativesKnown.add(environmentId);
+      for (const { environmentId: owner, id, pendingSubagentRequest } of threads) {
+        if (owner === environmentId && pendingSubagentRequest != null) {
+          baseline.delete(scopedThreadKey(scopeThreadRef(owner, id)));
+        }
+      }
+    }
+    const next = nextBackgroundThreadAnnouncement(baseline, snapshots, openThreadKey, m);
     memory = next.memory;
     if (next.announcement !== null) backgroundThreadLiveRegion.announce(next.announcement);
   };
@@ -75,6 +91,7 @@ export function startBackgroundThreadAnnouncements(
   const unsubscribes = [
     registry.subscribe(environmentThreadShells.quietThreadShellsAtom, update),
     registry.subscribe(liveShellEnvironmentIdsAtom, update),
+    registry.subscribe(initiativesKnownKeyAtom, update),
     router.subscribe("onResolved", updateOpenThread),
     useComposerDraftStore.subscribe(updateOpenThread),
   ];

@@ -198,11 +198,16 @@ const atOrAfter = (at: DateTime.Utc | null | undefined, since: DateTime.Utc) =>
 // The server wakes an idle parent for its child's question in a later commit, and again when a
 // blocking wait on the child ends, unless the user stopped it. Until a run requested after the
 // question ends, or a stop after it, the coordinator is still about to answer.
-const wakeIsPending = (parent: OrchestrationV2ThreadShell, askedAt: DateTime.Utc) =>
+// An initiative's coordinator can also hear of it inside the run it is in, and leaves it to the user.
+const wakeIsPending = (
+  parent: OrchestrationV2ThreadShell,
+  askedAt: DateTime.Utc,
+  coordinatesInitiative: boolean,
+) =>
   parent.status === "queued" ||
   !(
     atOrAfter(parent.latestRunRequestedAt, askedAt) ||
-    ((parent.status === "interrupted" || parent.status === "cancelled") &&
+    ((coordinatesInitiative || parent.status === "interrupted" || parent.status === "cancelled") &&
       atOrAfter(parent.latestRunCompletedAt, askedAt))
   );
 
@@ -234,8 +239,10 @@ const stoppedWorkerRequest = (
     ? "user_input"
     : null;
 
-const asksParent = (thread: OrchestrationV2ThreadShell) =>
-  subagentRequest(thread) !== null || sideChatRequest(thread) !== null;
+const asksParent = (thread: OrchestrationV2ThreadShell, initiativeIds: ReadonlySet<ThreadId>) =>
+  subagentRequest(thread) !== null ||
+  sideChatRequest(thread) !== null ||
+  stoppedWorkerRequest(thread, initiativeIds) !== null;
 
 /**
  * The threads to flag for a subagent's live approval, up its
@@ -290,7 +297,7 @@ export function pendingSubagentRequestsByThread(
       request === "user_input" &&
       parent !== undefined &&
       askedAt !== undefined &&
-      wakeIsPending(parent, askedAt)
+      wakeIsPending(parent, askedAt, initiativeIds.has(parent.id))
     ) {
       continue;
     }
@@ -983,7 +990,9 @@ export function createEnvironmentThreadShellAtoms(input: {
 
   const hasChildThreadInputsAtom = Atom.make((get) => {
     for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
-      if (get(environmentThreadsAtom(environmentId)).some(asksParent)) return true;
+      const initiativeIds = get(initiativeIdsAtom(environmentId));
+      const threads = get(environmentThreadsAtom(environmentId));
+      if (threads.some((thread) => asksParent(thread, initiativeIds))) return true;
     }
     return false;
   }).pipe(Atom.withLabel("environment-has-child-thread-inputs"));
@@ -1039,7 +1048,7 @@ export function createEnvironmentThreadShellAtoms(input: {
           if (seen.has(childKey)) continue;
           seen.add(childKey);
           pending.push(childKey);
-          if (asksParent(thread)) {
+          if (asksParent(thread, get(initiativeIdsAtom(environmentId)))) {
             next.push(
               scopedThread(
                 environmentId,

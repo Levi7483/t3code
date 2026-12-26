@@ -467,15 +467,23 @@ describe("v2 thread shell lists", () => {
       },
     };
     const parent = threads.threadShellAtom({ environmentId, threadId: root.id });
+    const inputs = threads.childThreadInputsAtom({ environmentId, threadId: root.id });
     const dispose = registry.mount(parent);
     const show = (...shown: ReadonlyArray<OrchestrationV2ThreadShell>) => {
       registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: shown });
       return registry.get(parent)?.pendingSubagentRequest ?? null;
     };
     expect(show(root, worker)).toBeNull();
+    expect(registry.get(inputs)).toEqual([]);
 
     registry.set(initiativeIdsAtom(environmentId), new Set([root.id]));
     expect(show(root, worker)).toBe("user_input");
+    expect(registry.get(inputs).map((thread) => thread.id)).toEqual([worker.id]);
+    // It heard of the question inside the run it was in, so no later run was requested.
+    const before = DateTime.makeUnsafe("2026-06-19T23:00:00.000Z");
+    const heardMidRun = { ...root, latestRunRequestedAt: before, status: "completed" as const };
+    expect(show({ ...heardMidRun, latestRunCompletedAt: before }, worker)).toBeNull();
+    expect(show({ ...heardMidRun, latestRunCompletedAt: askedAt }, worker)).toBe("user_input");
     expect(show({ ...root, status: "running", activityRunStatus: "running" }, worker)).toBeNull();
     expect(show(root, { ...worker, archivedAt: askedAt })).toBeNull();
     expect(show(root, { ...worker, pendingRuntimeRequest: null })).toBeNull();
