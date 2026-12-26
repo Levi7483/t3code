@@ -109,6 +109,15 @@ async function act(task: string, action: string) {
   await page.getByRole("menuitem", { name: action, exact: true }).click();
 }
 
+/** In the Overview panel beside the chat. */
+const initiativeSection = (name: string) =>
+  page
+    .getByRole("group", { name: "Initiative section" })
+    .getByRole("button", { name, exact: true });
+const tabTask = (title: string) =>
+  page.getByRole("list", { name: "Open tasks" }).getByRole("button", { name: title, exact: true });
+const tabTitle = () => page.getByRole("textbox", { name: "Title", exact: true });
+
 const failurePopUp = (title: string) => page.getByRole("dialog").filter({ hasText: title });
 const goesTo = (app: Awaited<ReturnType<typeof openApp>>, path: string) =>
   vi.waitFor(() => expect(app.router.state.location.pathname).toBe(path));
@@ -948,6 +957,214 @@ it("a board whose initiative stopped updating says why, once, and can try again"
   await expect.element(main().getByText(/^This initiative is archived\./)).toBeVisible();
   await expect.element(problem).not.toBeInTheDocument();
   expect(titles("To do")).toEqual([CSV, SPEED]);
+});
+
+const taskRegion = () => main().getByRole("region", { name: "Task", exact: true });
+const taskForm = (name: string) => taskRegion().getByRole("form", { name, exact: true });
+const taskTitle = () => taskRegion().getByRole("textbox", { name: "Title", exact: true });
+const taskButton = (name: string) => taskRegion().getByRole("button", { name, exact: true });
+/** The title of a card, which opens its task. */
+const cardTitle = (name: string, title: string) =>
+  card(name, title).getByRole("button", { name: title, exact: true });
+
+it("a card opens its task beside the columns, and Back closes it before it leaves the board", async () => {
+  const fixture = fakeInitiative("opening");
+  const { id: initiativeId, name } = fixture.initiative;
+  const publish = asking(fixture.worker("publish", "Release worker"), null, 0);
+  await using opened = await openBoard(
+    fixture,
+    {
+      tasks: [
+        savedTask("csv", CSV),
+        savedTask("speed", SPEED),
+        savedTask("publish", "Publish the package", workedBy(publish.id)),
+      ],
+      threads: [publish],
+    },
+    { path: "/initiatives" },
+  );
+  const { app, server } = opened;
+  const board = boardPath(initiativeId);
+  const opensTask = (task: string | undefined) =>
+    vi.waitFor(() => expect(app.router.state.location.search).toEqual(task ? { task } : {}));
+  await button(`Open board: ${name}`).click();
+  await showsTitles("To do", [CSV, SPEED]);
+  await cardTitle("To do", CSV).click();
+  await expect.element(taskForm(CSV)).toBeVisible();
+  await opensTask("csv");
+  expect(column("To do").element().getBoundingClientRect().right).toBeLessThanOrEqual(
+    taskRegion().element().getBoundingClientRect().left,
+  );
+  const both = "Add CSV and TSV export";
+  await userEvent.fill(taskTitle(), both);
+  await taskButton("Save").click();
+  await showsTitles("To do", [both, SPEED]);
+
+  await cardTitle("Needs you", "Publish the package").click();
+  await expect.element(taskForm("Publish the package")).toBeVisible();
+  expect(taskRegion().elements()).toHaveLength(1);
+  await opensTask("publish");
+  await taskButton("Mark done").click();
+  await showsTitles("Done", ["Publish the package"]);
+  await expect.element(taskButton("Reopen")).toBeVisible();
+  expect(server.calls).toEqual([
+    { initiativeId, id: "csv", title: both },
+    { initiativeId, id: "publish", resolution: "done" },
+  ]);
+
+  // The tasks replaced each other, so one step back closes the last one.
+  await cardTitle("To do", both).click();
+  await expect.element(taskForm(both)).toBeVisible();
+  await taskTitle().click();
+  app.router.history.back();
+  await expect.element(taskRegion()).not.toBeInTheDocument();
+  await opensTask(undefined);
+  await goesTo(app, board);
+  await expect.element(cardTitle("To do", both)).toHaveFocus();
+  await cardTitle("To do", SPEED).click();
+  await taskButton("Back to tasks").click();
+  await expect.element(taskRegion()).not.toBeInTheDocument();
+  await goesTo(app, board);
+  await expect.element(cardTitle("To do", SPEED)).toHaveFocus();
+  app.router.history.back();
+  await goesTo(app, "/initiatives");
+});
+
+it("a copied link opens the board with its task, in place of the columns when it is narrow", async () => {
+  const fixture = fakeInitiative("copied");
+  const board = boardPath(fixture.initiative.id);
+  const tasks = [savedTask("csv", CSV), savedTask("speed", SPEED)];
+  await using opened = await openBoard(fixture, { tasks }, { path: `${board}?task=speed` });
+  const { history } = opened.app.router;
+  await expect.element(taskForm(SPEED)).toBeVisible();
+  await showsTitles("To do", [CSV, SPEED]);
+  // Wide enough for several columns, but not for them and a task.
+  await page.viewport(1_000, 900);
+  await expect.element(column("To do")).not.toBeInTheDocument();
+  await expect.element(taskForm(SPEED)).toBeVisible();
+  await taskButton("Back to tasks").click();
+  await showsTitles("To do", [CSV, SPEED]);
+  await expect.element(taskRegion()).not.toBeInTheDocument();
+  await expect.element(cardTitle("To do", SPEED)).toHaveFocus();
+  await goesTo(opened.app, board);
+
+  await page.viewport(1_800, 900);
+  history.push(`${board}?task=speed`);
+  await expect.element(taskForm(SPEED)).toBeVisible();
+  opened.server.setTasks(tasks.slice(0, 1));
+  await expect.element(taskRegion().getByText("This task is no longer on the list.")).toBeVisible();
+  await expect.element(taskForm(SPEED)).not.toBeInTheDocument();
+  await taskButton("Close").click();
+  await expect.element(taskRegion()).not.toBeInTheDocument();
+  await showsTitles("To do", [CSV]);
+
+  history.push("/initiatives");
+  await goesTo(opened.app, "/initiatives");
+  history.push(`${board}?task=%5B1%5D&new=maybe&column=done`);
+  await showsTitles("To do", [CSV]);
+  await expect.element(taskRegion()).not.toBeInTheDocument();
+});
+
+it("New task adds a card to To do, and a save that ends late moves nobody", async () => {
+  const fixture = fakeInitiative("adding");
+  const { id: initiativeId } = fixture.initiative;
+  const held = [Deferred.makeUnsafe<void>(), Deferred.makeUnsafe<void>()];
+  await using opened = await openBoard(fixture, {
+    // The first is saved at once.
+    replyToTask: (save, index) =>
+      index === 0 ? save : Effect.andThen(Deferred.await(held[index - 1]!), save),
+  });
+  const { app, server } = opened;
+  const add = async (title: string) => {
+    await expect.element(taskForm("New task")).toBeVisible();
+    await expect.element(taskTitle()).toHaveValue("");
+    await userEvent.fill(taskTitle(), title);
+    await taskButton("Save").click();
+  };
+  await expect.element(main().getByText("No tasks yet")).toBeVisible();
+  // In the header and where the tasks would be.
+  await vi.waitFor(() => expect(button("New task").elements()).toHaveLength(2));
+  await button("New task").last().click();
+  await add(CSV);
+  await showsTitles("To do", [CSV]);
+  await expect.element(taskRegion()).not.toBeInTheDocument();
+
+  await button("New task").click();
+  await add(SPEED);
+  await vi.waitFor(() => expect(server.calls).toHaveLength(2));
+  await cardTitle("To do", CSV).click();
+  await expect.element(taskForm(CSV)).toBeVisible();
+  const { href } = app.router.state.location;
+  Deferred.doneUnsafe(held[0]!, Effect.void);
+  await showsTitles("To do", [CSV, SPEED]);
+  // Sent later, so once it shows, the reply has arrived.
+  addThread(asking(fixture.worker("asks", "Release worker"), null, 0));
+  await showsTitles("Needs you", ["Release worker"]);
+  await expect.element(taskForm(CSV)).toBeVisible();
+  expect(app.router.state.location.href).toBe(href);
+
+  await button("New task").click();
+  await add(NOTES);
+  await vi.waitFor(() => expect(server.calls).toHaveLength(3));
+  await button("Open chat").click();
+  await goesTo(app, threadPath(initiativeId));
+  await initiativeSection("Tasks").click();
+  Deferred.doneUnsafe(held[1]!, Effect.void);
+  await expect.element(tabTask(NOTES)).toBeVisible();
+  await page.getByRole("button", { name: "New task", exact: true }).click();
+  await expect.element(tabTitle()).toHaveValue("");
+  expect(app.router.state.location.pathname).toBe(threadPath(initiativeId));
+  expect(server.calls).toEqual(
+    [CSV, SPEED, NOTES].map((title) => expect.objectContaining({ initiativeId, title })),
+  );
+});
+
+it("the board and the Tasks tab share unsaved text, but not which page is open", async () => {
+  const fixture = fakeInitiative("sharing");
+  await using _opened = await openBoard(fixture, {
+    tasks: [savedTask("csv", CSV), savedTask("speed", SPEED)],
+  });
+  await button("Open chat").click();
+  await initiativeSection("Tasks").click();
+  await tabTask(CSV).click();
+  await userEvent.fill(tabTitle(), "Add CSV and TSV");
+  await page.getByRole("button", { name: "Open board", exact: true }).click();
+  await cardTitle("To do", CSV).click();
+  await expect.element(taskTitle()).toHaveValue("Add CSV and TSV");
+  await userEvent.fill(taskTitle(), "Add TSV export");
+  await button("New task").click();
+  await expect.element(taskForm("New task")).toBeVisible();
+  await userEvent.fill(taskTitle(), NOTES);
+  await button("Open chat").click();
+  await initiativeSection("Tasks").click();
+  await expect.element(tabTitle()).toHaveValue("Add TSV export");
+  await page.getByRole("button", { name: "Back to tasks", exact: true }).click();
+  await page.getByRole("button", { name: "New task", exact: true }).click();
+  await expect.element(tabTitle()).toHaveValue(NOTES);
+});
+
+it("an open task can only be read while archived or without permission", async () => {
+  const fixture = fakeInitiative("reading-task");
+  const { initiative } = fixture;
+  await using opened = await openBoard(
+    fixture,
+    { tasks: [savedTask("csv", CSV)] },
+    { path: `${boardPath(initiative.id)}?task=csv` },
+  );
+  const changes = ["New task", "Mark done", "Cancel task", "Save"];
+  const offers = (names: ReadonlyArray<string>) =>
+    vi.waitFor(() => {
+      expect(changes.filter((name) => button(name).elements().length > 0)).toEqual(names);
+      expect(taskTitle().element().hasAttribute("readonly")).toBe(names.length === 0);
+    });
+  await expect.element(taskTitle()).toHaveValue(CSV);
+  await offers(changes);
+  opened.server.setInitiatives([{ ...initiative, status: "archived" }]);
+  await offers([]);
+  opened.server.setInitiatives([initiative]);
+  await offers(changes);
+  await using _signedIn = await signInWith([AuthOrchestrationReadScope]);
+  await offers([]);
 });
 
 it("a column of a long list shows 50 cards and then more", async () => {

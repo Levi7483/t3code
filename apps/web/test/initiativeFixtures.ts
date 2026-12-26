@@ -11,6 +11,8 @@ import {
 import type { Initiative, InitiativeListResult } from "@t3tools/contracts/initiative";
 import {
   type InitiativeTask,
+  type InitiativeTaskCreateInput,
+  type InitiativeTaskDetailsInput,
   InitiativeTaskError,
   InitiativeTaskId,
   type InitiativeTaskUpdateInput,
@@ -234,7 +236,8 @@ export function serveInitiative(
   );
   const initiatives = liveValue<InitiativeListResult>({ initiatives: [initiative] });
   const list = liveValue({ tasks: options.tasks ?? [] });
-  const calls: Array<InitiativeTaskUpdateInput> = [];
+  const calls: Array<InitiativeTaskCreateInput | InitiativeTaskUpdateInput> = [];
+  const descriptions = new Map<InitiativeTaskId, string>();
   let reads = 0;
   const { listed = Effect.void } = options;
   stack.use(
@@ -262,12 +265,25 @@ export function serveInitiative(
       return options.readTasks?.(live) ?? live;
     }),
   );
+  stack.use(
+    answerRpc(
+      WS_METHODS.initiativeTasksSubscribeDetails,
+      ({ id }: Pick<InitiativeTaskDetailsInput, "id">) =>
+        Stream.map(list.subscribe(), ({ tasks }) => ({
+          id,
+          description: descriptions.get(id) ?? "",
+          updatedAt: tasks.find((task) => task.id === id)?.updatedAt ?? AT,
+        })),
+    ),
+  );
   const save = (input: InitiativeTaskUpdateInput) => {
-    const { id, resolution, after } = input;
+    const { id, title, description, resolution, after } = input;
+    if (description !== undefined) descriptions.set(id, description);
     const updatedAt = new Date(Date.parse(AT) + calls.length * 1_000).toISOString();
     const { tasks } = list.update((before) => {
       const task: InitiativeTask = {
         ...before.tasks.find((entry) => entry.id === id)!,
+        ...(title === undefined ? {} : { title }),
         ...(resolution === undefined
           ? {}
           : { resolution: resolution === null ? null : { outcome: resolution, at: AT } }),
@@ -282,12 +298,23 @@ export function serveInitiative(
     });
     return tasks.find((task) => task.id === id)!;
   };
-  stack.use(
-    answerRpc(WS_METHODS.initiativeTasksUpdate, (input: InitiativeTaskUpdateInput) =>
+  const reply =
+    <Input extends (typeof calls)[number]>(change: (input: Input) => InitiativeTask) =>
+    (input: Input) =>
       Effect.suspend(() => {
         const index = calls.push(input) - 1;
-        const saved = Effect.sync(() => save(input));
+        const saved = Effect.sync(() => change(input));
         return options.replyToTask?.(saved, index) ?? saved;
+      });
+  stack.use(answerRpc(WS_METHODS.initiativeTasksUpdate, reply(save)));
+  stack.use(
+    answerRpc(
+      WS_METHODS.initiativeTasksCreate,
+      reply(({ id, title, description = "" }: InitiativeTaskCreateInput) => {
+        const task = savedTask(id, title);
+        descriptions.set(id, description);
+        list.update(({ tasks }) => ({ tasks: [...tasks, task] }));
+        return task;
       }),
     ),
   );
