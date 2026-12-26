@@ -37,6 +37,8 @@ export class LinearWritePolicy extends Context.Service<
       readonly tracker: IssueTrackerKind;
       /** The project the write goes through. */
       readonly projectId: ProjectId;
+      /** The project the caller named, when the issue's address led to another one. */
+      readonly namedProjectId?: ProjectId | undefined;
       /** The issue to change; absent for a new one. */
       readonly key?: string | undefined;
       /** Run only when `key` is one that a blocking initiative knows. */
@@ -116,20 +118,25 @@ const make = Effect.gen(function* () {
       AND t.archived_at IS NULL AND t.deleted_at IS NULL
   `.pipe(NodeSqliteClient.readOnly);
 
-  /** Null for a folder without a remote, which is a repository of its own. */
+  /**
+   * Null for a folder without a remote, which is a repository of its own. A folder Git can't read
+   * could be any.
+   */
   const repoKeyOf = Effect.fnUntraced(function* (projectId: ProjectId) {
     const project = yield* orUnsure(projects.get(projectId));
     if (Option.isNone(project)) return yield* unsure();
-    const identity = yield* orUnsure(repositoryIdentities.resolve(project.value.workspaceRoot));
+    const identity = yield* orUnsure(
+      repositoryIdentities.resolve(project.value.workspaceRoot, { failIfUnknown: true }),
+    );
     return identity === null ? null : repositoryGroupingKeyOf(identity);
   });
 
   const authorize: LinearWritePolicy["Service"]["authorize"] = Effect.fn(
     "LinearWritePolicy.authorize",
-  )(function* ({ caller, tracker, projectId, key, issueUrl }) {
+  )(function* ({ caller, tracker, projectId, namedProjectId, key, issueUrl }) {
     if (tracker !== LINEAR_KIND || caller.kind === "user") return;
     if (caller.kind === "unknown") return yield* unsure();
-    const writtenFrom = new Set([projectId]);
+    const writtenFrom = new Set([projectId, namedProjectId ?? projectId]);
     if (caller.kind === "thread") {
       const membership = yield* orUnsure(store.membershipOf(caller.threadId));
       if (membership !== null) {

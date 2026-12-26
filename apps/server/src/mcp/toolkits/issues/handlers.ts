@@ -294,6 +294,7 @@ const make = Effect.gen(function* () {
           body: input.body,
           audience: input.audience,
           caller: yield* writeCaller,
+          namedProjectId: input.projectId,
         });
         return identityOf(target);
       }),
@@ -305,6 +306,7 @@ const make = Effect.gen(function* () {
           ...refOf(target),
           state: input.state,
           caller: yield* writeCaller,
+          namedProjectId: input.projectId,
         });
         return identityOf(target);
       }),
