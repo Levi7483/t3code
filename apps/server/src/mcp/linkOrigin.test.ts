@@ -10,6 +10,7 @@ import {
   NodeId,
   ProjectId,
   ProviderSessionId,
+  ProviderTurnId,
   RunId,
   RuntimeRequestId,
   ThreadId,
@@ -34,6 +35,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as McpSchema from "effect/ai/McpSchema";
+import * as Stream from "effect/Stream";
 import * as McpServer from "effect/ai/McpServer";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
@@ -49,6 +51,7 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadForkService from "../orchestration-v2/ThreadForkService.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -74,7 +77,30 @@ const adapter: ProviderAdapter.ProviderAdapter["Service"] = {
   driver: ProviderDriverKind.make("codex"),
   getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
   planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
-  openSession: () => Effect.die("No provider process needed for these commands"),
+  // A restart needs the session its turn runs in, though these commands never reach a provider.
+  openSession: ({ providerSessionId, runtimePolicy }) =>
+    Effect.map(
+      DateTime.now,
+      (now) =>
+        ({
+          instanceId,
+          driver: adapter.driver,
+          providerSessionId,
+          providerSession: {
+            id: providerSessionId,
+            driver: adapter.driver,
+            providerInstanceId: instanceId,
+            status: "ready",
+            cwd: runtimePolicy.cwd,
+            model: "gpt-5.1-codex",
+            capabilities: CodexProviderCapabilities,
+            createdAt: now,
+            updatedAt: now,
+            lastError: null,
+          },
+          events: Stream.never,
+        }) as unknown as ProviderAdapter.ProviderAdapterSessionRuntime,
+    ),
 };
 
 const makeTestLayer = () => {
@@ -897,6 +923,51 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const ids = new Map<string, ThreadId>();
       const id = (name: string) => ids.get(name)!;
+      // As when the provider takes the turn, which these tests have none for.
+      const takeTurn = Effect.fn("test.takeTurn")(function* (
+        threadId: ThreadId,
+        runtimeMode: OrchestrationV2AppThread["runtimeMode"],
+      ) {
+        const { attempts, runs, thread } = yield* projections.getThreadProjection(threadId);
+        const run = runs[0]!;
+        const attempt = attempts.find(({ id }) => id === run.activeAttemptId)!;
+        const occurredAt = thread.createdAt;
+        const event = (name: string) => ({
+          threadId,
+          occurredAt,
+          id: EventId.make(`${attempt.id}:${name}`),
+        });
+        yield* projections.apply({
+          ...event("started"),
+          type: "run-attempt.updated",
+          payload: {
+            ...attempt,
+            status: "running",
+            startedAt: occurredAt,
+            startedModes: { runtimeMode, interactionMode: "default" },
+          },
+        });
+        yield* projections.apply({
+          ...event("running"),
+          type: "run.updated",
+          payload: { ...run, status: "running", startedAt: occurredAt },
+        });
+        yield* projections.apply({
+          ...event("turn"),
+          type: "provider-turn.updated",
+          payload: {
+            id: ProviderTurnId.make(`turn:${attempt.id}`),
+            providerThreadId: attempt.providerThreadId,
+            nodeId: attempt.rootNodeId,
+            runAttemptId: attempt.id,
+            nativeTurnRef: null,
+            ordinal: attempt.attemptOrdinal,
+            status: "running",
+            startedAt: occurredAt,
+            completedAt: null,
+          },
+        });
+      });
       const addThread = Effect.fn("test.addThread")(function* (
         name: string,
         runtimeMode: OrchestrationV2AppThread["runtimeMode"],
@@ -936,20 +1007,7 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
           attachments: [],
           dispatchMode: { type: "start_immediately" },
         });
-        // As when the provider takes the turn, which these tests have none for.
-        const { attempts } = yield* projections.getThreadProjection(threadId);
-        yield* projections.apply({
-          threadId,
-          occurredAt,
-          id: EventId.make(`${threadId}:started`),
-          type: "run-attempt.updated",
-          payload: {
-            ...attempts[0]!,
-            status: "running",
-            startedAt: occurredAt,
-            startedModes: { runtimeMode, interactionMode: "default" },
-          },
-        });
+        yield* takeTurn(threadId, runtimeMode);
       });
       const supervised = "approval-required";
       yield* addThread("coordinator", supervised);
@@ -990,11 +1048,12 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
         ["worker", "coordinator", answered],
         ["coordinator", "worker", answered],
       ];
-      const respond = Effect.fn("test.respond")(function* (
+      const use = Effect.fn("test.use")(function* (
         caller: string,
         target: string,
-        requestId: RuntimeRequestId,
-        args: { readonly threadId?: ThreadId } = { threadId: id(target) },
+        requestId: RuntimeRequestId | undefined,
+        tool: string,
+        args: Record<string, unknown>,
       ) {
         const scope: McpInvocationContext.McpInvocationScope = {
           environmentId: boxEnvironmentId,
@@ -1008,12 +1067,7 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
           capabilities: new Set(["orchestration"]),
           issuedAt: 0,
         };
-        const result = yield* call(scope, "t3_pending_request", {
-          action: "respond",
-          requestId,
-          answers: { colour: "Green" },
-          ...args,
-        });
+        const result = yield* call(scope, tool, args);
         const { runtimeRequests } = yield* projections.getThreadProjection(id(target));
         const text = result.content[0];
         return {
@@ -1025,6 +1079,18 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
               : undefined,
         };
       });
+      const respond = (
+        caller: string,
+        target: string,
+        requestId: RuntimeRequestId,
+        args: { readonly threadId?: ThreadId } = { threadId: id(target) },
+      ) =>
+        use(caller, target, requestId, "t3_pending_request", {
+          action: "respond",
+          requestId,
+          answers: { colour: "Green" },
+          ...args,
+        });
       const outcomes = yield* Effect.forEach(rows, ([caller, target, , message], index) =>
         Effect.gen(function* () {
           const requestId = yield* askLiveQuestion(id(target), `above-${index}`);
@@ -1041,6 +1107,69 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       const self = "worker's side chat";
       const ownRequest = yield* askLiveQuestion(id(self), "above-own");
       assert.deepInclude(yield* respond(self, self, ownRequest, {}), answered);
+
+      // A restart ends the question and goes on with the side chat's text as if the user had answered.
+      yield* addThread("quiet chat", supervised);
+      yield* addThread("its side chat", supervised, ["quiet chat", "side chat"]);
+      const { thread, providerThreads } = yield* projections.getThreadProjection(id("worker"));
+      yield* (yield* ProviderSessionManager.ProviderSessionManagerV2).open({
+        threadId: thread.id,
+        providerSessionId: providerThreads[0]!.providerSessionId!,
+        modelSelection: thread.modelSelection,
+        runtimePolicy: { runtimeMode: supervised, interactionMode: "default", cwd: process.cwd() },
+      });
+      const kept = { ...refused, restarted: false } as const;
+      const sent = { code: undefined, status: "pending", restarted: false } as const;
+      // The provider ends the question when its turn stops, so here it still reads as pending.
+      const restarted = { ...sent, restarted: true } as const;
+      const unasked = { ...restarted, status: undefined } as const;
+      const sends: ReadonlyArray<
+        readonly [
+          caller: string,
+          target: string,
+          mode: "queue" | "restart",
+          expected: typeof kept | typeof sent | typeof restarted | typeof unasked,
+        ]
+      > = [
+        ["worker's side chat", "worker", "restart", kept],
+        ["its full side chat", "full access chat", "restart", kept],
+        ["worker's side chat", "coordinator", "restart", kept],
+        ["side chat's worker", "worker", "restart", kept],
+        ["worker's side chat", "worker", "queue", sent],
+        ["its side chat", "quiet chat", "restart", unasked],
+        ["fork of the worker", "worker", "restart", restarted],
+        ["worker", "coordinator", "restart", restarted],
+      ];
+      const sendOutcomes = yield* Effect.forEach(sends, ([caller, target, mode, expected], index) =>
+        Effect.gen(function* () {
+          const requestId =
+            expected === unasked ? undefined : yield* askLiveQuestion(id(target), `send-${index}`);
+          const { runs, thread } = yield* projections.getThreadProjection(id(target));
+          const { code, status, message } = yield* use(
+            caller,
+            target,
+            requestId,
+            "t3_thread_send",
+            {
+              threadId: id(target),
+              message: "The user chose Green.",
+              mode,
+            },
+          );
+          if (code === "capability_denied") {
+            assert.match(message ?? "", /user answers/i);
+            assert.match(message ?? "", /still open/i);
+          }
+          const after = yield* projections.getThreadProjection(id(target));
+          const restarted = after.runs[0]!.activeAttemptId !== runs[0]!.activeAttemptId;
+          if (restarted) yield* takeTurn(thread.id, thread.runtimeMode);
+          return [caller, target, mode, { code, status, restarted }];
+        }),
+      );
+      assert.deepEqual(
+        sendOutcomes,
+        sends.map((send) => [...send]),
+      );
     }),
   );
 });

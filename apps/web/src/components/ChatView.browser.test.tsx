@@ -1323,7 +1323,13 @@ const explanationForks = () =>
 const changes = () => dispatchedCommands().filter(({ type }) => type !== "thread.visit");
 /** What was sent to a thread, which for a side chat comes after its fork. */
 const sentTo = (threadId: ThreadId) =>
-  changes().filter((command) => "threadId" in command && command.threadId === threadId);
+  changes().filter(
+    (command) =>
+      "threadId" in command &&
+      command.threadId === threadId &&
+      // A fork of a thread that is not in plan mode may or may not be told so again.
+      !(command.type === "thread.interaction-mode.set" && command.interactionMode === "default"),
+  );
 /** The question copied into the message, without blank lines. */
 const copiedQuestion = (text: string) =>
   text.slice(text.lastIndexOf("Question (")).split(/\n\s*/).filter(Boolean);
@@ -1458,6 +1464,47 @@ it("an Explain that fails says why, starts again, and leaves the question to be 
   await vi.waitFor(() =>
     expect(sentAnswers()).toMatchObject([{ threadId: thread.id, answers: { storage: "Browser" } }]),
   );
+});
+
+it("Explain in plan mode leaves plan mode before it sends, and sends nothing when it cannot", async () => {
+  await page.viewport(1400, 900);
+  const thread = asking(
+    { ...threadWithHistory("explain-plan", 1), shell: { interactionMode: "plan" } },
+    draftQuestions.slice(0, 1),
+    0,
+  );
+  let refuse = true;
+  using _environment = installFakeEnvironment([thread], {
+    acceptCommands: true,
+    holdCommand: ({ type }) => refuse && type === "thread.interaction-mode.set",
+  });
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  const sent = (type: string) => changes().filter((command) => command.type === type);
+  await explainButton().click();
+  await vi.waitFor(() => expect(explanationForks()).toHaveLength(1));
+  await vi.waitFor(() => expect(sent("thread.interaction-mode.set")).toHaveLength(1));
+  await rejectPendingCommand("No mode today.");
+  await expect.element(page.getByRole("alert")).toMatchTextContent("No mode today.");
+  expect(sent("message.dispatch")).toEqual([]);
+
+  refuse = false;
+  await explainButton().click();
+  await expect.element(page.getByTestId("side-thread-pane")).toBeVisible();
+  const { targetThreadId } = explanationForks().at(-1)!;
+  const commands = changes().filter(
+    (command) => "threadId" in command && command.threadId === targetThreadId,
+  );
+  expect(commands).toContainEqual(
+    expect.objectContaining({ type: "thread.interaction-mode.set", interactionMode: "default" }),
+  );
+  // Both modes come first, in either order.
+  expect(commands.at(-1)).toMatchObject({ type: "message.dispatch" });
+  expect(commands).toContainEqual(
+    expect.objectContaining({ type: "thread.runtime-mode.set", runtimeMode: "approval-required" }),
+  );
+  expect(sent("message.dispatch")).toHaveLength(1);
+  // Only the explanation leaves plan mode.
+  expect(sentTo(thread.id)).toEqual([]);
 });
 
 it("a server that lets side chats answer their main thread's question offers no Explain", async () => {

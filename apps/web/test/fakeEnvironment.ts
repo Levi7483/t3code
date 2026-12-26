@@ -492,7 +492,13 @@ const handlers: Record<string, (input: never) => unknown> = {
           ...(command.sideChat ? { sideChatOf: command.sourceThreadId } : {}),
           runs: [],
           items: [],
-          shell: { latestUserMessageAt: null },
+          shell: {
+            latestUserMessageAt: null,
+            // Copied, as the server does.
+            interactionMode:
+              threads.find(({ id }) => id === command.sourceThreadId)?.shell?.interactionMode ??
+              "default",
+          },
         };
         threads = [...threads, fork];
         sequence += 1;

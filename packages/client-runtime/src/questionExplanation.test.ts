@@ -206,6 +206,14 @@ describe("questionExplanationMessage", () => {
     });
     expect(open).toContain("Suggest 2-4 possible answers");
     expect(open).toContain(ownIdeas);
+
+    // A shell command that only reads can still stop at an approval, and nothing gets explained.
+    for (const message of [one, several, open]) {
+      const instructions = message.slice(0, message.lastIndexOf("\nQuestion ("));
+      expect(instructions).toMatch(/\b(file|read)[^.]*\btools?\b/i);
+      expect(instructions).toMatch(/\bshell\b/i);
+      expect(instructions).toMatch(/\bapprov/i);
+    }
   });
 
   const limit = 40_000;

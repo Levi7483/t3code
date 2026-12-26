@@ -1410,6 +1410,37 @@ it("Explain opens a tab beside the Overview, which then shows the same question 
         command.type === "message.dispatch" && command.threadId !== forks[0]!.targetThreadId,
     ),
   ).toEqual([]);
+
+  // Reading it again through its tab, not the button.
+  const reread = async () => {
+    await page.getByRole("button", { name: /^Explain: Time zone/ }).click();
+    await expect.element(pane).toBeVisible();
+  };
+  const overview = async () => {
+    await page.getByRole("button", { name: "Overview", exact: true }).click();
+    await expect.element(pane).not.toBeInTheDocument();
+  };
+  await reread();
+  await overview();
+  await expect.element(panel.getByText(zoneQuestion.question)).toBeVisible();
+  await expect.element(typed).toHaveValue("UTC");
+
+  // A question the user picks in between is the one to come back to.
+  await panel.getByRole("button", { name: `Answer: ${first.title}`, exact: true }).click();
+  await expect.element(panel.getByText("Which registry?")).toBeVisible();
+  await reread();
+  await overview();
+  await expect.element(panel.getByText("Which registry?")).toBeVisible();
+  await expect.element(typed).toHaveValue("");
+
+  // One that stopped waiting is not, and nobody was on it to be told.
+  await panel.getByRole("button", { name: `Answer: ${second.title}`, exact: true }).click();
+  await expect.element(typed).toHaveValue("UTC");
+  await reread();
+  addThread(runningWorker(second));
+  await overview();
+  await expect.element(panel.getByText("Which registry?")).toBeVisible();
+  await expect.element(panel).not.toMatchTextContent(/no longer needs your answer/);
 });
 
 const composerText = () => page.getByTestId("composer-editor").element().textContent;
