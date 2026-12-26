@@ -518,6 +518,12 @@ import {
   InitiativeSetInstructionsInput,
 } from "./initiative.ts";
 import {
+  InitiativeLastSeen,
+  InitiativeLastSeenInput,
+  InitiativeLastSeenResult,
+  InitiativeMarkSeenInput,
+} from "./initiativeLastSeen.ts";
+import {
   InitiativeLinearError,
   InitiativeLinearLinkInput,
   InitiativeLinearLinkResult,
@@ -781,6 +787,8 @@ export const WS_METHODS = {
   initiativesSaveMemory: "initiatives.saveMemory",
   initiativesChangeStatus: "initiatives.changeStatus",
   initiativesDelete: "initiatives.delete",
+  initiativeLastSeenSubscribe: "initiativeLastSeen.subscribe",
+  initiativeLastSeenMark: "initiativeLastSeen.mark",
   initiativeTasksSubscribe: "initiativeTasks.subscribe",
   initiativeTasksSubscribeDetails: "initiativeTasks.subscribeDetails",
   initiativeTasksCreate: "initiativeTasks.create",
@@ -2855,6 +2863,19 @@ const WsInitiativesDeleteRpc = Rpc.make(WS_METHODS.initiativesDelete, {
   error: Schema.Union([InitiativeError, EnvironmentAuthorizationError]),
 });
 
+const WsInitiativeLastSeenSubscribeRpc = Rpc.make(WS_METHODS.initiativeLastSeenSubscribe, {
+  payload: InitiativeLastSeenInput,
+  success: InitiativeLastSeenResult,
+  error: Schema.Union([InitiativeTaskError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsInitiativeLastSeenMarkRpc = Rpc.make(WS_METHODS.initiativeLastSeenMark, {
+  payload: InitiativeMarkSeenInput,
+  success: InitiativeLastSeen,
+  error: Schema.Union([InitiativeTaskError, EnvironmentAuthorizationError]),
+});
+
 const WsInitiativeTasksSubscribeRpc = Rpc.make(WS_METHODS.initiativeTasksSubscribe, {
   payload: InitiativeTaskListInput,
   success: InitiativeTaskListResult,
@@ -3155,6 +3176,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsInitiativesSaveMemoryRpc,
   WsInitiativesChangeStatusRpc,
   WsInitiativesDeleteRpc,
+  WsInitiativeLastSeenSubscribeRpc,
+  WsInitiativeLastSeenMarkRpc,
   WsInitiativeTasksSubscribeRpc,
   WsInitiativeTasksSubscribeDetailsRpc,
   WsInitiativeTasksCreateRpc,

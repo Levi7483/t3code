@@ -109,12 +109,17 @@ describe("RPC authorization scopes", () => {
 
   it("lets readers follow initiative tasks while keeping changes behind operate scope", () => {
     for (const method of [
+      WS_METHODS.initiativeLastSeenSubscribe,
       WS_METHODS.initiativeTasksSubscribe,
       WS_METHODS.initiativeTasksSubscribeDetails,
     ]) {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationReadScope);
     }
-    for (const method of [WS_METHODS.initiativeTasksCreate, WS_METHODS.initiativeTasksUpdate]) {
+    for (const method of [
+      WS_METHODS.initiativeLastSeenMark,
+      WS_METHODS.initiativeTasksCreate,
+      WS_METHODS.initiativeTasksUpdate,
+    ]) {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
     }
   });

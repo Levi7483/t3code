@@ -385,6 +385,7 @@ describe("runMigrations", () => {
       assert.deepStrictEqual(yield* initiatives, savedInitiatives);
       assert.deepStrictEqual(yield* initiativeTasks, savedTasks);
       assert.deepStrictEqual(yield* linear, savedLinear);
+      assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_last_seen`, []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_linear_suggestions`, []);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

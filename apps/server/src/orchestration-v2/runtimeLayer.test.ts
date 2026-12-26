@@ -84,6 +84,7 @@ import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.t
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as InitiativeLastSeenService from "../initiatives/InitiativeLastSeenService.ts";
 import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
 import * as InitiativeTaskService from "../initiatives/InitiativeTaskService.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
@@ -586,6 +587,7 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
       const tasks = yield* ScheduledTaskService.ScheduledTaskService;
       const store = yield* InitiativeStore.InitiativeStore;
       const initiativeTasks = yield* InitiativeTaskService.InitiativeTaskService;
+      const lastSeen = yield* InitiativeLastSeenService.InitiativeLastSeenService;
       const config = yield* ServerConfig.ServerConfig;
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -640,6 +642,10 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
           title: `Task of ${name}`,
           worker: workerId,
         });
+        yield* lastSeen.mark({
+          initiativeId: id,
+          tasks: [{ id: InitiativeTaskId.make("task"), column: "working" }],
+        });
         yield* sql`
           INSERT INTO initiative_linear (coordinator_thread_id, agent_writes, created_at, updated_at)
           VALUES (${id}, 1, ${name}, ${name})
@@ -689,6 +695,8 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         const workers = yield* sql<{ readonly id: string }>`
           SELECT thread_id AS id FROM initiative_workers ORDER BY id`;
         const ids: ReadonlyArray<string> = [removed.id, kept.id];
+        const seen = yield* sql<{ readonly id: string }>`
+          SELECT coordinator_thread_id AS id FROM initiative_last_seen ORDER BY id`;
         const titles = yield* sql<{ readonly title: string }>`
           SELECT title FROM initiative_tasks ORDER BY title`;
         const linear = yield* sql<{ readonly id: string }>`
@@ -700,6 +708,7 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         return {
           suggestions: suggestions.map(({ body }) => body),
           initiativeTasks: titles.map(({ title }) => title),
+          seen: seen.map(({ id }) => id),
           linear: linear.map(({ id }) => id),
           coordinators: coordinators.map(({ id }) => id),
           workers: workers.map(({ id }) => id),
@@ -718,6 +727,7 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         folders: [removed.id, kept.id],
         tasks: [kept.id, removed.id],
         initiativeTasks: ["Task of kept", "Task of removed"],
+        seen: [kept.id, removed.id],
         linear: [kept.id, kept.id, removed.id, removed.id],
         suggestions: ["Draft of kept", "Draft of removed"],
       });
@@ -744,6 +754,7 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         folders: [kept.id],
         tasks: [kept.id],
         initiativeTasks: ["Task of kept"],
+        seen: [kept.id],
         linear: [kept.id, kept.id],
         suggestions: ["Draft of kept"],
       });
@@ -763,6 +774,7 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
       const afterWorker = yield* saved;
       assert.deepEqual(afterWorker.workers, []);
       assert.deepEqual(afterWorker.initiativeTasks, ["Task of kept"]);
+      assert.deepEqual(afterWorker.seen, [kept.id]);
       const [task] = (yield* initiativeTasks.list(kept.id)).tasks;
       // Nothing reads whether a deleted worker finished.
       const { unfinished, ...deletedWorker } = task!.worker!;
