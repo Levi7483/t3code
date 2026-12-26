@@ -34,13 +34,14 @@ export const INITIATIVE_TASK_FAILURE_TITLES = {
   withdraw: msg("Could not take it out of the queue"),
   sendBack: msg("Could not send back"),
   limit: msg("Could not save the limit"),
+  seen: msg("Could not mark the board as seen"),
 };
 
 export async function showInitiativeTaskFailure(
   what: keyof typeof INITIATIVE_TASK_FAILURE_TITLES,
   action: Extract<
     InitiativeAction,
-    "create-task" | "save-task" | "change-task" | "change-plan" | "set-worker-limit"
+    "create-task" | "save-task" | "change-task" | "change-plan" | "set-worker-limit" | "mark-seen"
   >,
   initiativeId: ThreadId,
   { cause }: Extract<AtomCommandResult<unknown, unknown>, { readonly _tag: "Failure" }>,

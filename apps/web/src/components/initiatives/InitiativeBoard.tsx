@@ -24,7 +24,7 @@ import type { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import { useNavigate } from "@tanstack/react-router";
 import { part, plural, T, useGT, useMessages } from "gt-react";
 import { GripVerticalIcon, PlusIcon } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { useStableCallback } from "~/hooks/useStableCallback";
@@ -40,6 +40,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import type { BoardCardActions } from "./BoardCard";
 import { TaskColumn } from "./BoardColumn";
 import { columnDropId, columnOfDropId, createBoardDrag } from "./boardDrag";
+import { BoardSummary, useBoardSummary } from "./BoardSummary";
 import { BoardTask } from "./BoardTask";
 import { useBoardIssueTrackers } from "./boardIssueLinks";
 import { useSavedNewTask } from "./initiativeTaskDrafts";
@@ -50,6 +51,7 @@ import { PanelMessage, RetryLine } from "./PanelMessage";
 import type { BoardTasks } from "./useBoardTasks";
 import { useDisconnected } from "./useDisconnected";
 import { useInitiativeTaskChanges } from "./useInitiativeTaskChanges";
+import { useMovesBy } from "./useMovesBy";
 
 const useNeedsYou = (threadRef: ScopedThreadRef) =>
   useAtomValue(initiativeNeedsYouAtom(threadKey(threadRef)));
@@ -105,6 +107,10 @@ export function InitiativeBoard({
   const byId = new Map(rows.map((row) => [row.task.id, row]));
   const ordered = changes.tasks.flatMap(({ id }) => byId.get(id) ?? []);
   const { columns, canceled, unknown, checking } = initiativeBoard(ordered, drag?.held);
+
+  const summary = useBoardSummary(threadRef, ordered, { canChange });
+  const columnsRef = useRef<HTMLDivElement>(null);
+  const summaryMoves = useMovesBy(summary.layout, columnsRef);
 
   const bestColumn = needsYouCount > 0 ? "needs-you" : "todo";
   // Fixed from then on, so that answering the last question does not switch the column.
@@ -169,6 +175,7 @@ export function InitiativeBoard({
     checking > 0,
     unknown.length,
     familyRead !== "pending" && (needsYou?.workersWithoutTask ?? 0) > 0,
+    summaryMoves,
   ]);
   // The open task takes some or all of the columns' width.
   const layoutAbove = `${isOpen}:${aboveTask}`;
@@ -181,10 +188,16 @@ export function InitiativeBoard({
       onPointerDownCapture={() => setDoneHint(false)}
       onKeyDownCapture={() => setDoneHint(false)}
     >
+      <BoardSummary
+        summary={summary}
+        rows={ordered}
+        onOpen={openTask}
+        onLostFocus={tasks.focusBoard}
+      />
       <BoardStrip
         threadRef={threadRef}
         status={initiative.status}
-        queries={[initiativeQuery, query]}
+        queries={[initiativeQuery, query, summary.query]}
         familyRead={familyRead}
         workersError={workersError}
         checking={checking}
@@ -214,7 +227,7 @@ export function InitiativeBoard({
           </Select>
         </div>
       )}
-      <div className="flex min-h-0 flex-1 gap-3">
+      <div ref={columnsRef} className="flex min-h-0 flex-1 gap-3">
         <DndContext
           sensors={sensors}
           accessibility={{
