@@ -33,7 +33,10 @@ import {
 } from "./InitiativeTaskInfo";
 import { NO_NEW_TASK, newTaskText, useInitiativeTaskDrafts } from "./initiativeTaskDrafts";
 import { NotLoaded, UpdatesStopped } from "./PanelMessage";
+import { PlanPageActions, PlanPageInfo, usePlanPage } from "./PlanOnPage";
+import { UnsavedLine } from "./PlanTaskInfo";
 import { type InitiativeTaskDecision, showInitiativeTaskFailure } from "./useInitiativeTaskChanges";
+import { usePlanActions } from "./usePlanActions";
 
 function TaskForm({
   name,
@@ -236,17 +239,33 @@ export function InitiativeTaskPage({
   const gt = useGT();
   const m = useMessages();
   const { environmentId, threadId: initiativeId } = threadRef;
-  const { task, finished } = row;
+  const { task, finished, doneBy } = row;
   const { id, issue } = task;
   const { edits, changeEdit } = useInitiativeTaskDrafts(threadRef);
-  const edit = edits[id];
+  const edit = edits.get(id);
   const saving = edit?.saving === true;
   const details = useEnvironmentQuery(
     serverEnvironment.initiativeTaskDetailsLive({ environmentId, input: { initiativeId, id } }),
   );
   const update = useAtomCommand(serverEnvironment.updateInitiativeTask, { reportFailure: false });
+  const planPage = usePlanPage(threadRef, row);
+  const { approvable } = usePlanActions(threadRef);
   const mark = task.linear?.mark ?? null;
-  const clicks = useLandedClicks([`description:${details.error ?? ""}`, `mark:${mark}`]);
+  const clicks = useLandedClicks([
+    `description:${details.error ?? ""}`,
+    `mark:${mark}`,
+    `plan:${planPage.layout}`,
+  ]);
+  // The server's, so that the user's own typing doesn't count. Nobody has read a version yet that
+  // appeared a moment ago.
+  const versionClicks = useLandedClicks([
+    JSON.stringify([
+      task.title,
+      task.plan?.fingerprint,
+      details.data?.description,
+      details.data?.fingerprint,
+    ]),
+  ]);
   const workerName = useTaskWorkerNames(environmentId, [row]);
   const openInPanel = useOpenIssueLink(threadRef);
   const openOnPage = useOpenBoardIssueLink(threadRef);
@@ -303,6 +322,15 @@ export function InitiativeTaskPage({
     }));
   };
 
+  const hasUnsavedText = title.dirty || description?.dirty === true;
+  // The title comes from the list and the description from the details, and either can be newer.
+  const showsServerText =
+    title.text === task.title &&
+    description !== null &&
+    description.text === details.data?.description;
+  const { version, unsaved } = approvable(task, {
+    fingerprint: (showsServerText ? details.data?.fingerprint : null) ?? null,
+  });
   const titleChanged = title.changed && !saving;
   const descriptionChanged = description?.changed === true && !saving;
   return (
@@ -316,7 +344,7 @@ export function InitiativeTaskPage({
         }
         canChange={canChange}
         saving={saving}
-        unchanged={!title.dirty && description?.dirty !== true}
+        unchanged={!hasUnsavedText}
         onTitle={(text) =>
           changeEdit(id, (current) => ({
             ...current,
@@ -361,11 +389,21 @@ export function InitiativeTaskPage({
               name={workerName(row)}
               hasPanel={hasPanel}
             />
+            <PlanPageInfo threadRef={threadRef} row={row} page={planPage} />
           </div>
         }
         actions={
           !finished ? (
             <>
+              <LandedClickGuard guarded={versionClicks.moved} className="contents">
+                <PlanPageActions
+                  threadRef={threadRef}
+                  row={row}
+                  page={planPage}
+                  version={version}
+                  disabled={isChanging}
+                />
+              </LandedClickGuard>
               <Button
                 size="sm"
                 variant="outline"
@@ -383,7 +421,7 @@ export function InitiativeTaskPage({
                 <T>Cancel task</T>
               </Button>
             </>
-          ) : task.resolution !== null || task.worker === null ? (
+          ) : doneBy === null ? (
             <Button
               size="sm"
               variant="outline"
@@ -405,27 +443,40 @@ export function InitiativeTaskPage({
         }
         // Below the buttons, so it never moves them under the pointer.
         notice={
-          titleChanged || descriptionChanged ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <p className="text-sm text-warning-foreground" role="status">
-                {titleChanged && descriptionChanged ? (
-                  <T>The title and description changed while you were editing them.</T>
-                ) : titleChanged ? (
-                  <T>The title changed while you were editing it.</T>
-                ) : (
-                  <T>The description changed while you were editing it.</T>
-                )}
+          <>
+            {!canChange || !planPage.needsSavedText ? null : hasUnsavedText ? (
+              <p className="text-xs text-muted-foreground">
+                <T>Save your changes first, then you can approve the task.</T>
               </p>
-              <Button
-                size="sm"
-                variant="outline"
-                title={gt`Drops your edits and shows the new text.`}
-                onClick={() => dropDrafts({ title: titleChanged, description: descriptionChanged })}
-              >
-                <T context="show the newer text of a file">Reload</T>
-              </Button>
-            </div>
-          ) : null
+            ) : unsaved === "new-task" ? (
+              <div className="text-xs">
+                <UnsavedLine place={unsaved} />
+              </div>
+            ) : null}
+            {titleChanged || descriptionChanged ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-sm text-warning-foreground" role="status">
+                  {titleChanged && descriptionChanged ? (
+                    <T>The title and description changed while you were editing them.</T>
+                  ) : titleChanged ? (
+                    <T>The title changed while you were editing it.</T>
+                  ) : (
+                    <T>The description changed while you were editing it.</T>
+                  )}
+                </p>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  title={gt`Drops your edits and shows the new text.`}
+                  onClick={() =>
+                    dropDrafts({ title: titleChanged, description: descriptionChanged })
+                  }
+                >
+                  <T context="show the newer text of a file">Reload</T>
+                </Button>
+              </div>
+            ) : null}
+          </>
         }
       />
     </LandedClickGuard>

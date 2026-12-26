@@ -27,11 +27,16 @@ type Rows = ReadonlyArray<InitiativeTaskRow>;
 type WorkerGroups = ReturnType<typeof groupInitiativeWorkers>;
 type Worker = WorkerGroups[number]["workers"][number];
 
+/** Whether a thread works on the task. A deleted one is gone, and no list has it. */
+const hasWorker = ({ worker }: InitiativeTaskRow["task"]) =>
+  worker !== null && worker.gone !== "deleted";
+
 const PLACES: Record<
   InitiativeTaskRowStage,
   InitiativeBoardColumn | "canceled" | "unknown" | "checking"
 > = {
   todo: "todo",
+  queued: "todo",
   working: "working",
   "needs-you": "needs-you",
   "in-review": "in-review",
@@ -49,8 +54,12 @@ export function initiativeBoard(rows: Rows, held: ReadonlyArray<InitiativeTaskId
   const byId = new Map(rows.map((row) => [row.task.id, row]));
   const heldIds = new Set(held);
   const rest = rows.filter(({ task }) => !heldIds.has(task.id));
-  const at = (place: (typeof PLACES)[InitiativeTaskRowStage]) =>
-    rest.filter(({ stage }) => PLACES[stage] === place);
+  // Needs you lists workers, so a task that could not start has no entry there.
+  const placeOf = ({ stage, task }: InitiativeTaskRow) =>
+    !hasWorker(task) && task.plan?.problem !== undefined && stage === "needs-you"
+      ? "todo"
+      : PLACES[stage];
+  const at = (place: ReturnType<typeof placeOf>) => rest.filter((row) => placeOf(row) === place);
   const columns: Record<InitiativeBoardColumn, Rows> = {
     todo: [...held.flatMap((id) => byId.get(id) ?? []), ...at("todo")],
     working: at("working"),
@@ -122,7 +131,7 @@ export function initiativeNeedsYou(input: {
   const entries: Array<NeedsYouEntry> = [];
   for (const row of rows) {
     const { task, stage } = row;
-    if (stage !== "needs-you" || task.worker === null) continue;
+    if (stage !== "needs-you" || task.worker === null || !hasWorker(task)) continue;
     const { threadId } = task.worker;
     const worker = byId.get(threadId);
     entries.push({

@@ -784,6 +784,8 @@ export function installFakeEnvironment(
     readonly initiatives?: boolean;
     /** The server also keeps a list of tasks for each initiative. */
     readonly initiativeTasks?: boolean;
+    /** The user approves an initiative's tasks before their workers start. */
+    readonly initiativePlanApproval?: boolean;
     /** Initiatives can follow a Linear project. */
     readonly initiativeLinear?: boolean;
     /** Coordinators can suggest Linear updates. */
@@ -795,6 +797,7 @@ export function installFakeEnvironment(
   const capabilities: Readonly<Record<string, boolean>> = {
     ...(options?.initiatives ? { initiatives: true, scheduledTaskThreadModes: true } : {}),
     ...(options?.initiativeTasks ? { initiativeTasks: true } : {}),
+    ...(options?.initiativePlanApproval ? { initiativePlanApproval: true } : {}),
     ...(options?.initiativeLinear ? { initiativeLinear: true } : {}),
     ...(options?.initiativeLinearSuggestions ? { initiativeLinearSuggestions: true } : {}),
     ...(options?.issues ? { issues: true } : {}),

@@ -1,9 +1,16 @@
-import { createCorrection, type TaskFieldEdit } from "@t3tools/client-runtime/initiative-task-list";
+import {
+  createCorrection,
+  readTaskField,
+  type TaskFieldEdit,
+} from "@t3tools/client-runtime/initiative-task-list";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
+import { useAtomValue } from "@effect/atom-react";
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { create } from "zustand";
+
+import { initiativeTasksAtom, useShownTaskDetails } from "~/state/initiativeTasks";
 
 interface NewTaskDraft {
   /** Chosen by the first save, so that saving again adds nothing. */
@@ -33,7 +40,7 @@ interface InitiativeTaskDrafts {
   readonly newTask: NewTaskDraft;
   /** The task that the last finished save of a new one added. */
   readonly created: InitiativeTaskId | null;
-  readonly edits: Readonly<Record<InitiativeTaskId, TaskEdit | undefined>>;
+  readonly edits: ReadonlyMap<InitiativeTaskId, TaskEdit>;
 }
 
 export const NO_NEW_TASK: NewTaskDraft = {
@@ -54,7 +61,7 @@ const NOTHING_OPEN: InitiativeTaskDrafts = {
   page: { kind: "list", from: null },
   newTask: NO_NEW_TASK,
   created: null,
-  edits: {},
+  edits: new Map(),
 };
 
 // Outside the panel, which unmounts whenever another tab or thread shows.
@@ -79,8 +86,58 @@ export function useInitiativeTaskDrafts(ref: ScopedThreadRef) {
   const change = (update: (current: InitiativeTaskDrafts) => Partial<InitiativeTaskDrafts>) =>
     changeDrafts(key, update);
   const changeEdit = (id: InitiativeTaskId, update: (edit: TaskEdit) => TaskEdit) =>
-    change(({ edits }) => ({ edits: { ...edits, [id]: update(edits[id] ?? {}) } }));
+    change(({ edits }) => ({ edits: new Map(edits).set(id, update(edits.get(id) ?? {})) }));
   return { ...drafts, change, changeEdit };
+}
+
+/** Where a task has text of this window that is not saved. */
+export type UnsavedPlace = "page" | "new-task";
+
+const isTyped = (edit: TaskFieldEdit | undefined) =>
+  edit?.draft !== undefined && edit.draft.text !== edit.draft.base;
+
+/**
+ * The tasks of a plan with text that is not saved yet, or is being saved, also while their page is
+ * closed. Without plan approval no task has a plan, and nothing is watched.
+ */
+export function useUnsavedTasks(ref: ScopedThreadRef): ReadonlyMap<InitiativeTaskId, UnsavedPlace> {
+  const key = threadKey(ref);
+  const tasks = useAtomValue(initiativeTasksAtom(key)) ?? [];
+  const planned = tasks.filter(({ plan }) => plan !== undefined);
+  // Both selectors return text, so that typing redraws nothing until the answer changes.
+  const described = useDrafts(({ byThread }) =>
+    JSON.stringify(
+      planned.flatMap(({ id }) => (isTyped(byThread[key]?.edits.get(id)?.description) ? [id] : [])),
+    ),
+  );
+  const details = useShownTaskDetails(key, JSON.parse(described) as Array<InitiativeTaskId>);
+  const unsaved = useDrafts(({ byThread }) => {
+    const { edits, newTask } = byThread[key] ?? NOTHING_OPEN;
+    const places = planned.flatMap(({ id, title, updatedAt }) => {
+      const edit = edits.get(id);
+      if (edit !== undefined) {
+        const saved = details.get(id);
+        const isUnsaved =
+          edit.saving === true ||
+          readTaskField(edit.title, { text: title, updatedAt }).dirty ||
+          (isTyped(edit.description) &&
+            // Unknown until the saved description has loaded.
+            (saved === undefined ||
+              saved.description === null ||
+              readTaskField(edit.description, {
+                text: saved.description,
+                updatedAt: saved.updatedAt ?? updatedAt,
+              }).dirty));
+        if (isUnsaved) return [[id, "page"]];
+      }
+      const isNew =
+        newTask.id === id &&
+        (newTask.saving || createCorrection(newTask.sent, newTaskText(newTask)) !== null);
+      return isNew ? [[id, "new-task"]] : [];
+    });
+    return JSON.stringify(places);
+  });
+  return new Map(JSON.parse(unsaved) as Array<[InitiativeTaskId, UnsavedPlace]>);
 }
 
 /** Finds the new task on the list when its reply was lost, but it was saved just as in the form. */

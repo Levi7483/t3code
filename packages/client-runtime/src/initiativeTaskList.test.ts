@@ -114,6 +114,18 @@ describe("initiativeTaskRows", () => {
   const merged = { pullRequests: states("merged") };
   const unmerged = { pullRequests: states("open") };
   const kept = { resolved: true };
+  // As a server with plan approval sends it, where a closed issue also finishes a deleted worker's task.
+  const planned = {
+    plan: {
+      approval: "none",
+      fingerprint: "1",
+      waitsFor: [],
+      expectedFiles: [],
+      modelSelection: null,
+      queued: false,
+      starting: false,
+    },
+  } as const;
   /**
    * The stage, `finished` for that section, what made it done, and `answer` when that is offered.
    * The saved order mixes open and finished tasks, and `?` is a worker not known yet.
@@ -157,6 +169,21 @@ describe("initiativeTaskRows", () => {
     ["deleted", deleted({}), "todo"],
     ["deleted, settled", deleted(kept), "done finished settled"],
     ["deleted, merged", deleted(merged), "done finished merged"],
+    [
+      "deleted, completed in Linear",
+      { ...planned, ...deleted(unmerged), ...closedInLinear("done") },
+      "done finished",
+    ],
+    [
+      "deleted, canceled in Linear",
+      { ...planned, ...deleted({}), ...closedInLinear("canceled") },
+      "canceled finished",
+    ],
+    [
+      "deleted, merged, completed in Linear",
+      { ...planned, ...deleted(merged), ...closedInLinear("done") },
+      "done finished merged",
+    ],
   ];
   const workers = new Map(
     groupInitiativeWorkers(shells, new Map([[ThreadId.make("parent"), "approval"]])).flatMap(

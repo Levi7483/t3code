@@ -26,15 +26,22 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { showInitiativeFailure } from "./showInitiativeFailure";
 import { INITIATIVE_FAILURE_TITLES } from "./useInitiativeActions";
 
-const FAILURE_TITLES = {
+export const INITIATIVE_TASK_FAILURE_TITLES = {
   save: msg("Could not save"),
   move: msg("Could not move the task"),
   update: msg("Could not update the task"),
+  approve: msg("Could not approve"),
+  withdraw: msg("Could not take it out of the queue"),
+  sendBack: msg("Could not send back"),
+  limit: msg("Could not save the limit"),
 };
 
 export async function showInitiativeTaskFailure(
-  what: keyof typeof FAILURE_TITLES,
-  action: Extract<InitiativeAction, "create-task" | "save-task" | "change-task">,
+  what: keyof typeof INITIATIVE_TASK_FAILURE_TITLES,
+  action: Extract<
+    InitiativeAction,
+    "create-task" | "save-task" | "change-task" | "change-plan" | "set-worker-limit"
+  >,
   initiativeId: ThreadId,
   { cause }: Extract<AtomCommandResult<unknown, unknown>, { readonly _tag: "Failure" }>,
 ) {
@@ -44,7 +51,11 @@ export async function showInitiativeTaskFailure(
     messages,
   );
   showInitiativeFailure(
-    messages(failure.kind === "lost" ? INITIATIVE_FAILURE_TITLES.lost : FAILURE_TITLES[what]),
+    messages(
+      failure.kind === "lost"
+        ? INITIATIVE_FAILURE_TITLES.lost
+        : INITIATIVE_TASK_FAILURE_TITLES[what],
+    ),
     failure,
   );
 }

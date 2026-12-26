@@ -1,6 +1,7 @@
 import { ProjectId, RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { InitiativeTask } from "@t3tools/contracts/initiativeTask";
+import type { InitiativeTask, InitiativeTaskPlan } from "@t3tools/contracts/initiativeTask";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { PullRequestState } from "@t3tools/contracts/pullRequest";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import { expect, it } from "vite-plus/test";
@@ -177,7 +178,100 @@ it.each<[string, InitiativeTask["linear"], Task, OrchestrationV2ThreadShell | nu
   ],
   ["completed, with a worker", linearIssue("done"), task(), shell(running), "working"],
   ["canceled, its worker deleted", linearIssue("canceled"), deleted(), null, "todo"],
+  ["completed, its worker deleted", linearIssue("done"), deleted("open"), null, "in-review"],
 ])("Linear issue: %s", (_name, linear, given, workerShell, stage) => {
   const followed = linear === undefined ? given : { ...given, linear };
   expect(initiativeTaskStage(followed, workerShell)).toBe(stage);
 });
+
+const plan = (fields: Partial<InitiativeTaskPlan>): InitiativeTaskPlan => ({
+  approval: "none",
+  fingerprint: "fingerprint",
+  waitsFor: [],
+  expectedFiles: [],
+  modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+  queued: false,
+  starting: false,
+  ...fields,
+});
+const approved = { approval: "approved", queued: true } as const;
+const noWorker: Task = { ...task(), worker: null };
+type Stage = ReturnType<typeof initiativeTaskStage>;
+
+/**
+ * Queued and problem are the same as unapproved where an approval changes nothing. A task without a
+ * plan has the stage of an unapproved one unless given.
+ */
+it.each<
+  [
+    name: string,
+    given: Task & Pick<InitiativeTask, "linear">,
+    workerShell: OrchestrationV2ThreadShell | null,
+    unapproved: Stage,
+    queued: Stage,
+    problem: Stage,
+    withoutPlan?: Stage,
+  ]
+>([
+  ["no worker", noWorker, null, "todo", "queued", "needs-you"],
+  ["issue open", { ...noWorker, linear: linearIssue(null) }, null, "todo", "queued", "needs-you"],
+  ["deleted", deleted(), null, "todo", "queued", "needs-you"],
+  ["deleted, one open", deleted("open"), null, "in-review", "queued", "needs-you"],
+  ["deleted, all merged", deleted("merged"), null, "done", "done", "done"],
+  ["deleted, settled", gone("deleted", [], true), null, "done", "done", "done"],
+  ["issue completed", { ...noWorker, linear: linearIssue("done") }, null, "done", "done", "done"],
+  [
+    "deleted with one open, issue completed",
+    { ...deleted("open"), linear: linearIssue("done") },
+    null,
+    "done",
+    "done",
+    "done",
+    "in-review",
+  ],
+  [
+    "deleted, issue canceled",
+    { ...deleted(), linear: linearIssue("canceled") },
+    null,
+    "canceled",
+    "canceled",
+    "canceled",
+    "todo",
+  ],
+  ["marked done", { ...task({}, "done"), worker: null }, null, "done", "done", "done"],
+  [
+    "deleted, marked canceled",
+    task({ gone: "deleted" }, "canceled"),
+    null,
+    "canceled",
+    "canceled",
+    "canceled",
+  ],
+  ["running", task(), shell(running), "working", "working", "working"],
+  ["finished", task(), shell(), "in-review", "in-review", "in-review"],
+  ["not loaded", task(), null, null, null, null],
+  ["archived", archived(), null, "in-review", "in-review", "in-review"],
+])(
+  "approval: %s",
+  (_name, given, workerShell, unapproved, queued, problem, withoutPlan = unapproved) => {
+    const stage = (fields: Partial<InitiativeTaskPlan>) =>
+      initiativeTaskStage({ ...given, plan: plan(fields) }, workerShell);
+    expect({
+      withoutPlan: initiativeTaskStage(given, workerShell),
+      none: stage({}),
+      proposed: stage({ approval: "proposed" }),
+      changed: stage({ approval: "changed" }),
+      queued: stage(approved),
+      starting: stage({ ...approved, starting: true }),
+      problem: stage({ ...approved, problem: "Codex is signed out." }),
+    }).toEqual({
+      withoutPlan,
+      none: unapproved,
+      proposed: unapproved,
+      changed: unapproved,
+      queued,
+      starting: queued,
+      problem,
+    });
+  },
+);

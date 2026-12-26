@@ -18,6 +18,7 @@
     "./initiative-failure": "./src/initiativeFailure.ts",
     "./initiative-last-seen": "./src/initiativeLastSeen.ts",
     "./initiative-overview": "./src/initiativeOverview.ts",
+    "./initiative-plan": "./src/initiativePlan.ts",
     "./initiative-task-list": "./src/initiativeTaskList.ts",
     "./initiative-task-stage": "./src/initiativeTaskStage.ts",
     "./list-format": "./src/listFormat.ts",

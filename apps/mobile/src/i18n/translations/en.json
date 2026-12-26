@@ -3111,6 +3111,7 @@
   "e5dbc05fee37edbc": "The connection was lost before T3 Code knew whether your changes were saved. After reconnecting, check them and save again.",
   "b5fd40b87cb406e0": "The connection was lost before T3 Code knew whether the task was saved. After reconnecting, save again. It won't be added twice.",
   "b02499d92c282ba2": "The connection was lost before T3 Code knew the result. After reconnecting, check the task list.",
+  "39f04aa40f54969d": "The connection was lost before T3 Code knew whether the limit was saved. After reconnecting, check it.",
   "b29efdf49b134f68": "The connection was lost before T3 Code knew the result. After reconnecting, check the initiative's status.",
   "cd73b9f794f67323": "Something went wrong, and T3 Code can't tell how far it got. Check the initiative's status, then try again.",
   "0f6d03b1323bca27": "Something went wrong. Try again.",

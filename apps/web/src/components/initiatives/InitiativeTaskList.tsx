@@ -14,6 +14,7 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { canApproveUnproposed } from "@t3tools/client-runtime/initiative-plan";
 import type { InitiativeTaskRow } from "@t3tools/client-runtime/initiative-task-list";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -29,8 +30,10 @@ import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
 import { Spinner } from "../ui/spinner";
 import { TaskStage, TaskWorker, useTaskWorkerNames } from "./InitiativeTaskInfo";
 import { InitiativeTaskMenu } from "./InitiativeTaskMenu";
+import { PlanOverlap, UnsavedLine } from "./PlanTaskInfo";
 import { ShowMoreButton } from "./ShowMoreButton";
 import type { InitiativeTaskDecision } from "./useInitiativeTaskChanges";
+import type { PlanApprovable, PlanVersion } from "./usePlanActions";
 
 export const TASKS_PAGE_COUNT = 50;
 
@@ -44,6 +47,7 @@ export interface TaskSection {
 export interface TaskActions {
   readonly onOpen: (id: InitiativeTaskId) => void;
   readonly onAnswer: (worker: { readonly id: ThreadId; readonly title: string }) => void;
+  readonly onApprove: (version: PlanVersion) => void;
   readonly onDecide: (id: InitiativeTaskId, decision: InitiativeTaskDecision) => void;
   /** Puts a task in the place of another, in the order the user saw: that of all open tasks. */
   readonly onMove: (
@@ -66,12 +70,15 @@ export function InitiativeTaskList({
   changing,
   canChange,
   returnedTo,
+  titles,
+  overlaps,
+  approvable,
   ...actions
 }: TaskActions & {
   readonly threadRef: ScopedThreadRef;
   readonly rows: ReadonlyMap<InitiativeTaskId, InitiativeTaskRow>;
   readonly open: TaskSection;
-  /** All open tasks in order, also those not on screen. */
+  /** All tasks of the open list in order, also those not on screen. */
   readonly openIds: ReadonlyArray<InitiativeTaskId>;
   readonly finished: TaskSection;
   readonly finishedExpanded: boolean;
@@ -80,6 +87,9 @@ export function InitiativeTaskList({
   readonly canChange: boolean;
   /** The task whose page was just left, which gets the focus. */
   readonly returnedTo: InitiativeTaskId | null;
+  readonly titles: ReadonlyMap<InitiativeTaskId, string>;
+  readonly overlaps: ReadonlyMap<InitiativeTaskId, ReadonlyArray<InitiativeTaskId>>;
+  readonly approvable: (task: InitiativeTaskRow["task"]) => PlanApprovable;
 }) {
   const gt = useGT();
   const sensors = useSensors(
@@ -108,6 +118,9 @@ export function InitiativeTaskList({
     isChanging: changing.includes(entry.task.id),
     canChange,
     openIds,
+    titles,
+    overlaps: overlaps.get(entry.task.id) ?? [],
+    approval: canChange && canApproveUnproposed(entry) ? approvable(entry.task) : null,
     ...actions,
   });
   return (
@@ -205,6 +218,10 @@ interface TaskRowProps extends TaskActions {
   readonly isChanging: boolean;
   readonly canChange: boolean;
   readonly openIds: ReadonlyArray<InitiativeTaskId>;
+  readonly titles: ReadonlyMap<InitiativeTaskId, string>;
+  readonly overlaps: ReadonlyArray<InitiativeTaskId>;
+  /** Null for a task that nobody has to approve. */
+  readonly approval: PlanApprovable | null;
 }
 
 function SortableTaskRow({ canMove, ...props }: TaskRowProps & { readonly canMove: boolean }) {
@@ -244,8 +261,8 @@ function SortableTaskRow({ canMove, ...props }: TaskRowProps & { readonly canMov
 }
 
 /** Shows the row left or created, also when it reaches the list after the page has closed. */
-function returnTo(title: HTMLButtonElement | null) {
-  title?.closest("[data-task-row]")?.scrollIntoView({ block: "nearest" });
+export function returnTo(title: HTMLButtonElement | null) {
+  title?.closest("li")?.scrollIntoView({ block: "nearest" });
   const list = title?.closest("[data-tasks-view]");
   if (list && list === list.ownerDocument.activeElement) title?.focus({ preventScroll: true });
 }
@@ -258,8 +275,12 @@ function TaskRow({
   isChanging,
   canChange,
   openIds,
+  titles,
+  overlaps,
+  approval,
   onOpen,
   onAnswer,
+  onApprove,
   onDecide,
   onMove,
   handle,
@@ -316,6 +337,7 @@ function TaskRow({
                 if (overId !== undefined) onMove(id, overId, openIds);
               },
             }}
+            approve={approval === null ? undefined : { version: approval.version, onApprove }}
             onDecide={onDecide}
           />
         )}
@@ -325,6 +347,12 @@ function TaskRow({
           <TaskWorker threadRef={threadRef} row={row} name={workerName} />
         </div>
       )}
+      <div className={cn("pr-1 text-xs", handle ? "pl-8.5" : "pl-1")}>
+        <PlanOverlap titles={titles} overlaps={overlaps} />
+        {approval === null || approval.unsaved === null ? null : (
+          <UnsavedLine place={approval.unsaved} />
+        )}
+      </div>
     </li>
   );
 }

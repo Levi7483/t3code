@@ -2,17 +2,20 @@ import type { InitiativeTaskRow } from "@t3tools/client-runtime/initiative-task-
 import type { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import { T, useGT } from "gt-react";
 import { MoreHorizontalIcon } from "lucide-react";
+import { useState } from "react";
 
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import type { InitiativeTaskDecision } from "./useInitiativeTaskChanges";
+import type { PlanVersion } from "./usePlanActions";
 
 export type InitiativeTaskMenuMove = "top" | "up" | "down";
 
 /** What can be done with a task without opening it. */
 export function InitiativeTaskMenu({
-  row: { task, finished },
+  row: { task, finished, doneBy },
   moves,
+  approve,
   onDecide,
 }: {
   readonly row: InitiativeTaskRow;
@@ -22,12 +25,26 @@ export function InitiativeTaskMenu({
     readonly down: boolean;
     readonly onMove: (to: InitiativeTaskMenuMove) => void;
   } | null;
+  /** Undefined for a task that nobody has to approve, or that waits elsewhere. */
+  readonly approve?:
+    | {
+        /** Null while it can't be approved. */
+        readonly version: PlanVersion | null;
+        readonly onApprove: (version: PlanVersion) => void;
+      }
+    | undefined;
   readonly onDecide: (id: InitiativeTaskId, decision: InitiativeTaskDecision) => void;
 }) {
   const gt = useGT();
-  const { id, title, resolution, worker } = task;
+  const { id, title } = task;
+  // Of the task as it was when the menu opened. A newer one is not what the user chose to approve.
+  const [version, setVersion] = useState<PlanVersion | null>(null);
   return (
-    <Menu>
+    <Menu
+      onOpenChange={(open) => {
+        if (open) setVersion(approve?.version ?? null);
+      }}
+    >
       <MenuTrigger
         render={<Button size="icon-xs" variant="ghost" aria-label={gt`Actions for ${{ title }}`} />}
       >
@@ -36,6 +53,19 @@ export function InitiativeTaskMenu({
       <MenuPopup align="end">
         {!finished ? (
           <>
+            {approve === undefined ? null : (
+              <>
+                <MenuItem
+                  disabled={version === null || approve.version === null}
+                  onClick={() => {
+                    if (version !== null) approve.onApprove(version);
+                  }}
+                >
+                  <T context="verb, lets a task of an initiative start">Approve</T>
+                </MenuItem>
+                <MenuSeparator />
+              </>
+            )}
             {moves === null ? null : (
               <>
                 <MenuItem disabled={!moves.up} onClick={() => moves.onMove("top")}>
@@ -57,7 +87,7 @@ export function InitiativeTaskMenu({
               <T>Cancel task</T>
             </MenuItem>
           </>
-        ) : resolution !== null || worker === null ? (
+        ) : doneBy === null ? (
           <MenuItem onClick={() => onDecide(id, { resolution: null })}>
             <T>Reopen</T>
           </MenuItem>
