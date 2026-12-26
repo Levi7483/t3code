@@ -239,7 +239,7 @@ export function InitiativeTaskPage({
   const gt = useGT();
   const m = useMessages();
   const { environmentId, threadId: initiativeId } = threadRef;
-  const { task, finished } = row;
+  const { task, finished, doneBy } = row;
   const { id, issue } = task;
   const { edits, changeEdit } = useInitiativeTaskDrafts(threadRef);
   const edit = edits.get(id);
@@ -421,7 +421,7 @@ export function InitiativeTaskPage({
                 <T>Cancel task</T>
               </Button>
             </>
-          ) : task.resolution !== null || task.worker === null ? (
+          ) : doneBy === null ? (
             <Button
               size="sm"
               variant="outline"

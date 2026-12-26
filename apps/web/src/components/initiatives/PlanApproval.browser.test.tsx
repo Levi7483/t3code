@@ -699,6 +699,30 @@ it("Save takes clicks right after a shorter description moved the view", async (
   expect(blocks()).toBe(false);
 });
 
+it("a task that its closed Linear issue finished reopens, also with a deleted worker", async () => {
+  const deleted = workedBy(threadWithHistory("reopen-worker", 1).id, { gone: "deleted" });
+  const closed = (outcome: "done" | "canceled") => ({
+    ...deleted,
+    linear: { state: { name: "Closed", type: "completed" }, mark: null, outcome },
+  });
+  await using opened = await openPlan("reopen", "Tasks", {
+    tasks: [
+      plannedTask("csv", CSV, {}, closed("done")),
+      plannedTask("notes", NOTES, {}, closed("canceled")),
+    ],
+  });
+  const { panel } = opened;
+  await panel.getByRole("button", { name: /^Finished/ }).click();
+  for (const title of [CSV, NOTES]) {
+    await panel.getByRole("button", { name: `Actions for ${title}` }).click();
+    await expect.element(page.getByRole("menuitem", { name: "Reopen" })).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await panel.getByRole("button", { name: title, exact: true }).click();
+    await expect.element(panel.getByRole("button", { name: "Reopen" })).toBeVisible();
+    await panel.getByRole("button", { name: "Back to tasks" }).click();
+  }
+});
+
 it("reads pull requests for overlaps only where tasks may change the same files", async () => {
   const read: Array<number> = [];
   using _summaries = answerRpc(WS_METHODS.pullRequestsSummary, ({ number }: { number: number }) => {

@@ -13,7 +13,7 @@ export type InitiativeTaskMenuMove = "top" | "up" | "down";
 
 /** What can be done with a task without opening it. */
 export function InitiativeTaskMenu({
-  row: { task, finished },
+  row: { task, finished, doneBy },
   moves,
   approve,
   onDecide,
@@ -36,7 +36,7 @@ export function InitiativeTaskMenu({
   readonly onDecide: (id: InitiativeTaskId, decision: InitiativeTaskDecision) => void;
 }) {
   const gt = useGT();
-  const { id, title, resolution, worker } = task;
+  const { id, title } = task;
   // Of the task as it was when the menu opened. A newer one is not what the user chose to approve.
   const [version, setVersion] = useState<PlanVersion | null>(null);
   return (
@@ -87,7 +87,7 @@ export function InitiativeTaskMenu({
               <T>Cancel task</T>
             </MenuItem>
           </>
-        ) : resolution !== null || worker === null ? (
+        ) : doneBy === null ? (
           <MenuItem onClick={() => onDecide(id, { resolution: null })}>
             <T>Reopen</T>
           </MenuItem>

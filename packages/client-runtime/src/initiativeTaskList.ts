@@ -14,7 +14,7 @@ export interface InitiativeTaskRow {
   readonly task: InitiativeTask;
   readonly stage: InitiativeTaskRowStage;
   readonly finished: boolean;
-  /** What its worker did to make it done, when nobody marked it so. */
+  /** What its worker did to make it done. Null when a decision or its Linear issue finished it. */
   readonly doneBy: "settled" | "merged" | null;
   readonly canAnswer: boolean;
   /** Null while the worker's thread is not loaded. */
@@ -26,10 +26,6 @@ export const workerAsksHere = ({ shell, reason, pendingSubagentRequest }: Initia
   reason === "approval" ||
   pendingSubagentRequest !== null ||
   (reason === "answer" && shell.pendingRuntimeRequest !== null);
-
-/** Its closed Linear issue finishes a task whose worker is deleted, whatever that worker left. */
-const closedByIssue = ({ worker, linear, plan }: InitiativeTask) =>
-  plan !== undefined && worker?.gone === "deleted" && linear?.outcome === "done";
 
 /** The tasks in their saved order, each with what its worker shows right now. */
 export function initiativeTaskRows(input: {
@@ -48,14 +44,16 @@ export function initiativeTaskRows(input: {
       (task.worker.gone === null
         ? worker?.shell.settledOverride === "settled"
         : task.worker.resolved);
-    const stage =
+    const stageOf = (of: InitiativeTask) =>
       initiativeTaskStage(
-        task,
+        of,
         worker?.shell ?? null,
         worker?.pendingSubagentRequest,
         // Nothing it could answer changes the stage of a settled worker that is gone.
         task.worker !== null && task.worker.gone !== null && settled ? undefined : readState,
-      ) ?? (input.workersPending ? "loading" : "unknown");
+      );
+    const stage = stageOf(task) ?? (input.workersPending ? "loading" : "unknown");
+    const { linear: _, ...withoutIssue } = task;
     return {
       task,
       stage,
@@ -65,9 +63,10 @@ export function initiativeTaskRows(input: {
           ? null
           : settled
             ? "settled"
-            : closedByIssue(task)
-              ? null
-              : "merged",
+            : // Its closed Linear issue can finish it too, once the worker is deleted.
+              stageOf(withoutIssue) === "done"
+              ? "merged"
+              : null,
       canAnswer: stage === "needs-you" && worker !== undefined && workerAsksHere(worker),
       workerTitle: worker === undefined ? null : formatSubagentDisplayTitle(worker.shell.title),
     };
