@@ -730,7 +730,7 @@ const make = Effect.gen(function* () {
           taskIds: union(
             pr.taskIds,
             pr.taskId === null ? [] : [pr.taskId],
-            [pr.threadId, ...pr.workerIds].flatMap((workerId) => tasksOfWorker(tasks, workerId)),
+            pr.workerIds.flatMap((workerId) => tasksOfWorker(tasks, workerId)),
             reworks.flatMap(({ id, reworked }) =>
               threadPullRequestKeysEqual(reworked, {
                 host: pr.host,
@@ -1082,9 +1082,10 @@ const make = Effect.gen(function* () {
           ...keyOf({ host, repository, number, url }),
         };
         const [existing] = yield* readPullRequests(isPullRequest(key));
-        const workerId = yield* directWorkerOf(initiativeId, threadId);
+        const directWorker = yield* directWorkerOf(initiativeId, threadId);
         // The reviewer looks at every pull request, so its joining says nothing about whose it is.
-        const workerIds = workerId === null || workerId === run.reviewThreadId ? [] : [workerId];
+        const workerId = directWorker === run.reviewThreadId ? null : directWorker;
+        const workerIds = workerId === null ? [] : [workerId];
         const taskIds = tasksOfWorker(yield* readTasks(initiativeId), workerId);
         let saved: boolean | null = true;
         if (existing === undefined) {
@@ -1098,7 +1099,7 @@ const make = Effect.gen(function* () {
             baseBranch: input.baseBranch ?? null,
             headSha: input.headSha ?? null,
             belowNumber: null,
-            threadId: workerId ?? threadId,
+            threadId: directWorker ?? threadId,
             taskId: taskIds.length === 1 ? taskIds[0]! : null,
             workerIds,
             taskIds,

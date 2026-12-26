@@ -564,10 +564,12 @@ it.effect("a pull request keeps every worker and task that ever joined it", () =
       ]);
 
       yield* join(single, 2);
+      // Joined by the reviewer alone, so nobody knows whose it is.
+      yield* join(team.reviewer, 4);
       yield* decide(idle);
       const [decision] = yield* runs.decisions(id);
       const touched = pullRequestsTouched(decision!, yield* runs.pullRequests(id));
-      expect(touched.map(({ number }) => number)).toEqual([1]);
+      expect(touched.map(({ number }) => number)).toEqual([1, 4]);
     }),
   ),
 );
