@@ -1,11 +1,12 @@
 import { CommandId, type ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { ProviderOptionSelection } from "@t3tools/contracts/model";
+import { PROVIDER_DISPLAY_NAMES, type ProviderOptionSelection } from "@t3tools/contracts/model";
 import type {
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
 import type { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { isProviderAvailable, type ServerProvider } from "@t3tools/contracts/server";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import * as Cause from "effect/Cause";
@@ -29,7 +30,11 @@ import {
   isServerStartedWorker,
   serverStartedWorkerOwner,
 } from "../orchestration-v2/InitiativeWorkerStartDispatch.ts";
-import { OrchestratorInitiativeHaltedError } from "../orchestration-v2/Orchestrator.ts";
+import {
+  OrchestratorCoordinatorChangedError,
+  OrchestratorInitiativeHaltedError,
+  OrchestratorRuntimeModeAboveCeilingError,
+} from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { unfinishedWorkerSetup } from "../orchestration-v2/RestartContinuation.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
@@ -127,28 +132,48 @@ const gitFailed = refuse(
   "Git could not compare the project's branch with origin, so no worker was started. Try again.",
 );
 
-const targetRefused = (error: OrchestratorMcpFailure) => {
-  switch (error.code) {
-    case "provider_unavailable":
-      return refuse("provider-unavailable", error.message)(error);
-    case "model_unavailable":
-      return refuse("model-unavailable", error.message)(error);
-    case "invalid_request":
-    case "runtime_mode_escalation_denied":
-      return refuse("invalid-options", error.message)(error);
-    default:
-      return refuse("failed", error.message)(error);
+const notCoordinator = refuse(
+  "not-found",
+  "This thread isn't an initiative's coordinator, so it can't be given workers.",
+);
+const coordinatorChanged = refuse(
+  "failed",
+  "The coordinator's settings changed while the worker was starting, so no worker was started. Try again.",
+);
+const optionsRefused = refuse(
+  "invalid-options",
+  "The chosen options don't fit this model or would give the worker more access than its coordinator, so no worker was started. Choose other options.",
+);
+
+const providerName = (provider: ServerProvider) =>
+  provider.displayName ?? PROVIDER_DISPLAY_NAMES[provider.driver] ?? provider.driver;
+
+const providerOffMessage = (name: string) =>
+  `${name} is turned off, so no worker was started. Turn it on in Settings, or choose another provider.`;
+
+const providerRefusedMessage = (provider: ServerProvider | undefined) => {
+  if (provider === undefined) {
+    return "The provider for this worker is no longer set up, so no worker was started. Add it in Settings, or choose another provider.";
   }
+  const name = providerName(provider);
+  // A provider this build can't run holds placeholders for the rest.
+  if (isProviderAvailable(provider)) {
+    if (!provider.enabled) return providerOffMessage(name);
+    if (!provider.installed) {
+      return `${name} isn't installed, so no worker was started. Install it, or choose another provider.`;
+    }
+    if (provider.auth.status === "unauthenticated") {
+      return `${name} is signed out, so no worker was started. Sign in to it in Settings, then try again.`;
+    }
+  }
+  return `${name} can't start a worker right now. Check it in Settings, then try again.`;
 };
 
+const isCoordinatorChanged = Schema.is(OrchestratorCoordinatorChangedError);
+const isAboveCeiling = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
 const isHalted = Schema.is(OrchestratorInitiativeHaltedError);
 const isProviderDisabled = Schema.is(
   ThreadManagementService.ThreadManagementProviderInstanceDisabledError,
-);
-
-const providerDisabled = refuse(
-  "provider-unavailable",
-  "The worker's provider is turned off for this project. Turn it on in Settings, then try again.",
 );
 
 const storageRetry = { times: 4, schedule: Schedule.exponential("500 millis") };
@@ -194,7 +219,7 @@ const make = Effect.gen(function* () {
     const shell = yield* threads.getThreadShell(threadId).pipe(Effect.mapError(readFailed));
     if (shell === null || shell.deletedAt !== null) return yield* notFound();
     const membership = yield* initiatives.membershipOf(threadId).pipe(Effect.mapError(readFailed));
-    if (membership?.role !== "coordinator") return yield* notFound();
+    if (membership?.role !== "coordinator") return yield* notCoordinator();
     const halt = membership.halt ?? (shell.archivedAt === null ? null : "archived");
     if (halt !== null) {
       return yield* refuse(halt, InitiativeStore.INITIATIVE_HALT_MESSAGES[halt])();
@@ -330,6 +355,89 @@ const make = Effect.gen(function* () {
     if (run !== undefined) yield* threadLaunch.prepareRun({ commandId, threadId, runId: run.id });
   });
 
+  const findProvider = (instanceId: ProviderInstanceId) =>
+    providerRegistry.getProviders.pipe(
+      Effect.map((providers) => providers.find((provider) => provider.instanceId === instanceId)),
+    );
+
+  const providerDisabled = Effect.fnUntraced(function* (
+    error: ThreadManagementService.ThreadManagementProviderInstanceDisabledError,
+  ) {
+    const provider = yield* findProvider(error.instanceId);
+    return yield* refuse(
+      "provider-unavailable",
+      provider === undefined
+        ? providerRefusedMessage(provider)
+        : providerOffMessage(providerName(provider)),
+    )(error);
+  });
+
+  /** The resolver words its refusals for an agent; these are for the user. */
+  const targetRefused = Effect.fnUntraced(function* (
+    error: OrchestratorMcpFailure,
+    instanceId: ProviderInstanceId,
+    model: string | undefined,
+  ) {
+    switch (error.code) {
+      case "provider_unavailable":
+        return yield* refuse(
+          "provider-unavailable",
+          providerRefusedMessage(yield* findProvider(instanceId)),
+        )(error);
+      case "model_unavailable": {
+        const provider = yield* findProvider(instanceId);
+        if (provider === undefined) {
+          return yield* refuse("provider-unavailable", providerRefusedMessage(provider))(error);
+        }
+        const named = model === undefined ? "The default model" : `The model ${model}`;
+        return yield* refuse(
+          "model-unavailable",
+          `${named} isn't available from ${providerName(provider)}, so no worker was started. Choose another model.`,
+        )(error);
+      }
+      case "invalid_request":
+      case "runtime_mode_escalation_denied":
+        return yield* optionsRefused(error);
+      default:
+        return yield* refuse("failed", error.message)(error);
+    }
+  });
+
+  /** What the worker would be now. The dispatch refuses it if the coordinator changes before it. */
+  const resolveWorker = Effect.fn("InitiativeWorkerStart.resolveWorker")(function* (
+    { coordinatorThreadId, target: requested }: InitiativeWorkerStartInput,
+    commandId: CommandId,
+  ) {
+    const { thread, owner } = yield* loadCoordinator(coordinatorThreadId);
+    const parent = { thread };
+    const inherited = thread.modelSelection;
+    const instanceId = requested?.providerInstanceId ?? inherited.instanceId;
+    const model =
+      requested?.model ?? (instanceId === inherited.instanceId ? inherited.model : undefined);
+    const { modelSelection, runtimeMode, interactionMode } = yield* Effect.gen(function* () {
+      const target = yield* resolveTargetRechecking({
+        parent,
+        target: requested,
+        providers: yield* providerRegistry.getProviders,
+        cwd: yield* parentWorkspaceCwd(parent),
+        checkInheritedModel: true,
+      });
+      return {
+        modelSelection: target.modelSelection,
+        runtimeMode: yield* resolveRuntimeMode(thread.runtimeMode, undefined, target),
+        interactionMode: yield* resolveInteractionMode(thread.interactionMode, undefined),
+      };
+    }).pipe(Effect.catch((error) => targetRefused(error, instanceId, model)));
+    yield* threads
+      .assertProviderInstanceEnabled({
+        projectId: thread.projectId,
+        commandId,
+        instanceId: modelSelection.instanceId,
+      })
+      .pipe(Effect.catch(providerDisabled));
+    return { thread, owner, modelSelection, runtimeMode, interactionMode };
+  });
+
   const start: InitiativeWorkerStart["Service"]["start"] = Effect.fn("InitiativeWorkerStart.start")(
     function* (input) {
       const { coordinatorThreadId } = input;
@@ -337,35 +445,20 @@ const make = Effect.gen(function* () {
       const started = yield* findStarted(commandId, coordinatorThreadId);
       if (started !== null) return { workerThreadId: started, commitsLeftOut: null };
 
-      const { thread, owner } = yield* loadCoordinator(coordinatorThreadId);
-      const parent = { thread };
-      const target = yield* resolveTargetRechecking({
-        parent,
-        target: input.target,
-        providers: yield* providerRegistry.getProviders,
-        cwd: yield* parentWorkspaceCwd(parent),
-        checkInheritedModel: true,
-      }).pipe(Effect.mapError(targetRefused));
-      const runtimeMode = yield* resolveRuntimeMode(thread.runtimeMode, undefined, target).pipe(
-        Effect.mapError(targetRefused),
-      );
-      const interactionMode = yield* resolveInteractionMode(thread.interactionMode, undefined).pipe(
-        Effect.mapError(targetRefused),
-      );
-      yield* threads
-        .assertProviderInstanceEnabled({
-          projectId: thread.projectId,
-          commandId,
-          instanceId: target.modelSelection.instanceId,
-        })
-        .pipe(Effect.mapError(providerDisabled));
-      const { workspaceStrategy, commitsLeftOut } = yield* planWorkspace(thread);
+      const resolved = yield* resolveWorker(input, commandId);
+      const { workspaceStrategy, commitsLeftOut } = yield* planWorkspace(resolved.thread);
 
       const workerThreadId = derive.delegatedTaskThread({ commandId });
       const title = firstLineTitle(input.title);
       // The worker is saved before its setup is scheduled, so a caller that goes away must not
       // stop it in between.
-      return yield* Effect.gen(function* () {
+      const save = Effect.fnUntraced(function* ({
+        thread,
+        owner,
+        modelSelection,
+        runtimeMode,
+        interactionMode,
+      }: Effect.Success<ReturnType<typeof resolveWorker>>) {
         startedHere.add(workerThreadId);
         const { replayed } = yield* threads
           .dispatch({
@@ -378,18 +471,22 @@ const make = Effect.gen(function* () {
             parentNodeId: owner.rootNodeId,
             task: input.brief,
             ...(title === undefined ? {} : { title }),
-            modelSelection: target.modelSelection,
+            modelSelection,
             runtimeMode,
             interactionMode,
             ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
             completionWake: "always",
           })
           .pipe(
-            Effect.provideService(InitiativeWorkerStartDispatch, coordinatorThreadId),
+            Effect.provideService(InitiativeWorkerStartDispatch, thread),
             Effect.catchCause((cause) =>
               Effect.gen(function* () {
                 const error = Cause.squash(cause);
+                if (isCoordinatorChanged(error)) return yield* error;
                 if (isHalted(error)) return yield* refuse(error.halt, error.message)(error);
+                if (isAboveCeiling(error)) {
+                  return yield* refuse("invalid-options", error.message)(error);
+                }
                 if (isProviderDisabled(error)) return yield* providerDisabled(error);
                 const receipt = Option.getOrNull(
                   yield* receipts
@@ -405,12 +502,17 @@ const make = Effect.gen(function* () {
                     true,
                   )(error);
                 }
-                // Saved, but the reply was lost.
+                // Saved, but the reply was lost, or another coordinator used the ID first.
+                yield* findStarted(commandId, coordinatorThreadId);
                 return { replayed: false };
               }),
             ),
           );
-        if (replayed === true) return { workerThreadId, commitsLeftOut: null };
+        if (replayed === true) {
+          // A call at the same time saved it, perhaps for another coordinator.
+          yield* findStarted(commandId, coordinatorThreadId);
+          return { workerThreadId, commitsLeftOut: null };
+        }
         yield* prepare(workerThreadId, commandId).pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning("Could not schedule a worker's setup; a restart carries it on", {
@@ -420,7 +522,17 @@ const make = Effect.gen(function* () {
           ),
         );
         return { workerThreadId, commitsLeftOut };
-      }).pipe(Effect.uninterruptible);
+      }, Effect.uninterruptible);
+
+      return yield* save(resolved).pipe(
+        Effect.catchIf(isCoordinatorChanged, () =>
+          resolveWorker(input, commandId).pipe(
+            Effect.flatMap(save),
+            Effect.retry({ while: isCoordinatorChanged, times: 2 }),
+          ),
+        ),
+        Effect.catchIf(isCoordinatorChanged, (error) => Effect.fail(coordinatorChanged(error))),
+      );
     },
   );
 

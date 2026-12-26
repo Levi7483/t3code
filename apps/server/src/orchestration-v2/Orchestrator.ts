@@ -494,6 +494,16 @@ export class OrchestratorInitiativeHaltedError extends Schema.TaggedError<Orches
   }
 }
 
+/** Not recorded as a rejection, so the worker can be worked out again and sent with the same command. */
+export class OrchestratorCoordinatorChangedError extends Schema.TaggedError<OrchestratorCoordinatorChangedError>()(
+  "OrchestratorCoordinatorChangedError",
+  { commandId: CommandId, threadId: ThreadId },
+) {
+  override get message(): string {
+    return `The modes or model of coordinator ${this.threadId} changed while its worker was starting.`;
+  }
+}
+
 export class OrchestratorCommandPreviouslyRejectedError extends Schema.TaggedError<OrchestratorCommandPreviouslyRejectedError>()(
   "OrchestratorCommandPreviouslyRejectedError",
   {
@@ -537,6 +547,7 @@ export const OrchestratorV2Error = Schema.Union([
   OrchestratorRuntimeModeAboveCeilingError,
   OrchestratorSteerBlockedByQuestionError,
   OrchestratorInitiativeHaltedError,
+  OrchestratorCoordinatorChangedError,
 ]);
 export type OrchestratorV2Error = typeof OrchestratorV2Error.Type;
 
@@ -11935,6 +11946,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   /**
    * Stop disposed the results owed at the time; work started after it is owed a wake again.
+   * So is a worker the server starts after its coordinator was archived and unarchived.
    * Re-reads the owner so a terminal update since `owner` was read is kept.
    */
   const reopenStoppedCohort = Effect.fnUntraced(function* (
@@ -11946,13 +11958,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     owner: OrchestrationV2Run,
     now: DateTime.Utc,
   ) {
-    const currentOwner =
-      owner.delegatedCompletion?.disposition === "stopped"
-        ? (yield* projectionStore
-            .getThreadRecords(owner.threadId, ["runs"], { runIds: [owner.id] })
-            .pipe(mapDispatchError(command))).runs[0]
-        : undefined;
-    if (currentOwner?.delegatedCompletion?.disposition !== "stopped") return;
+    const isClosed = (run: OrchestrationV2Run | undefined) =>
+      run?.delegatedCompletion?.disposition === "stopped" ||
+      (command.type === "delegated_task.request" &&
+        run?.delegatedCompletion?.disposition === "disposed");
+    const currentOwner = isClosed(owner)
+      ? (yield* projectionStore
+          .getThreadRecords(owner.threadId, ["runs"], { runIds: [owner.id] })
+          .pipe(mapDispatchError(command))).runs[0]
+      : undefined;
+    if (currentOwner?.delegatedCompletion === undefined || !isClosed(currentOwner)) return;
     yield* emit(
       events,
       command,
@@ -11980,8 +11995,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
       effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     ) {
+      const resolvedCoordinator = yield* InitiativeWorkerStartDispatch;
       const startedByServer =
-        (yield* InitiativeWorkerStartDispatch) === command.parentThreadId
+        resolvedCoordinator?.id === command.parentThreadId
           ? yield* serverStartedWorkerParent(command)
           : undefined;
       const { parentRunId, parentNodeId } = startedByServer ?? command;
@@ -11992,6 +12008,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             (cause) => new OrchestratorProjectionError({ threadId: command.parentThreadId, cause }),
           ),
         );
+      if (
+        startedByServer !== undefined &&
+        resolvedCoordinator !== undefined &&
+        (parentProjection.thread.runtimeMode !== resolvedCoordinator.runtimeMode ||
+          parentProjection.thread.interactionMode !== resolvedCoordinator.interactionMode ||
+          !modelSelectionsEqual(
+            parentProjection.thread.modelSelection,
+            resolvedCoordinator.modelSelection,
+          ))
+      ) {
+        return yield* new OrchestratorCoordinatorChangedError({
+          commandId: command.commandId,
+          threadId: command.parentThreadId,
+        });
+      }
       const parentRun = parentProjection.runs.find((candidate) => candidate.id === parentRunId);
       if (
         parentRun === undefined ||
@@ -20158,7 +20189,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             cause._tag === "OrchestratorThreadAboveModeLimitError" ||
             cause._tag === "OrchestratorRuntimeModeAboveCeilingError" ||
             cause._tag === "OrchestratorSteerBlockedByQuestionError" ||
-            cause._tag === "OrchestratorInitiativeHaltedError"
+            cause._tag === "OrchestratorInitiativeHaltedError" ||
+            cause._tag === "OrchestratorCoordinatorChangedError"
           ) {
             return yield* cause;
           }

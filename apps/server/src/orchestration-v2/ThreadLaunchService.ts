@@ -914,8 +914,8 @@ const make = Effect.gen(function* () {
               refName: remoteBranch,
               fallbackRemoteName: "origin",
             })
-            .pipe(Effect.option);
-          if (Option.isSome(resolved)) startRef = resolved.value.commitSha;
+            .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)));
+          startRef = resolved.commitSha;
         }
         // `:/text` bases are commit searches, not refs; `hasCommit` treats the appended
         // `^{commit}` as part of the pattern (same guard as checkWorktreeBase).

@@ -1,4 +1,4 @@
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { InitiativeBlockingWorker } from "@t3tools/contracts/initiative";
 import {
   isOrchestrationV2WorkActive,
@@ -6,6 +6,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import {
   backgroundWorkHoldsCompletion,
+  backgroundWorkNeedsUserAction,
   isPullRequestWatchTask,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Effect from "effect/Effect";
@@ -66,9 +67,10 @@ const readOwnWork = Effect.fnUntraced(function* (
     active: inTurn || backgroundWorkHoldsCompletion(backgroundTasks),
     hasHeldMessage: runs.some(isHeld),
     inTurn,
+    runIds: new Set(runs.map((run) => run.id)),
     backgroundTasks,
     archived: shell.archivedAt !== null,
-    waitsForUser: shell.pendingRuntimeRequest !== null,
+    hasOpenRequest: shell.pendingRuntimeRequest !== null,
     resumesByItself: shell.limitRecovery?.autoResume === true,
   };
 });
@@ -134,17 +136,46 @@ export const listActiveDelegatedWorkers = Effect.fn("DelegatedWork.listActiveDel
   },
 );
 
+/**
+ * Whether the thread's turn can't go on until the user answers. The shell can't tell: it shows one
+ * request of several, and calls a link card blocking although its agent doesn't wait for it.
+ */
+const isBlockedByRequest = Effect.fnUntraced(function* (
+  projections: DelegatedWorkReads,
+  threadId: ThreadId,
+  liveRunIds: ReadonlySet<RunId>,
+) {
+  const { runtimeRequests, turnItems } = yield* projections.getThreadRecords(
+    threadId,
+    ["runtimeRequests", "turnItems"],
+    {
+      runtimeRequestStatuses: ["pending"],
+      turnItemTypes: ["secret_request"],
+      turnItemStatuses: ["waiting"],
+    },
+  );
+  return (
+    runtimeRequests.some(
+      (request) =>
+        request.status === "pending" &&
+        // The user is never shown this one.
+        request.kind !== "auth_refresh" &&
+        request.responseCapability.type !== "message",
+    ) || turnItems.some((item) => item.runId !== null && liveRunIds.has(item.runId))
+  );
+});
+
 interface WorkerState {
   /** Something works in the thread or in a helper below it. */
   readonly busy: boolean;
-  readonly waitsForUser: boolean;
+  readonly blocked: boolean;
   /** Nothing goes on until the user acts, in the thread itself or below it. */
   readonly stalled: boolean;
 }
 
 /**
- * The direct workers that take a slot, however they were started. A question to the user frees a
- * worker's slot even while its helpers run, so one question doesn't stop everything else.
+ * The direct workers that take a slot, however they were started. A question that a worker
+ * can't go on without frees its slot even while its helpers run, so it doesn't stop everything else.
  */
 export const countOccupiedWorkers = Effect.fn("DelegatedWork.countOccupiedWorkers")(function* (
   projections: DelegatedWorkReads,
@@ -170,27 +201,33 @@ export const countOccupiedWorkers = Effect.fn("DelegatedWork.countOccupiedWorker
         gone.add(childId);
         continue;
       }
+      const blocked =
+        work.hasOpenRequest && (yield* isBlockedByRequest(projections, childId, work.runIds));
       const helpers = yield* readWorkers(childId);
       // A task for a helper that waits for the user, or is gone, can be open with nothing working.
       const tasks = work.backgroundTasks.filter(
         (task) =>
-          task.kind !== "subagent" ||
-          task.childThreadId === undefined ||
-          !(gone.has(task.childThreadId) || helpers.get(task.childThreadId)?.stalled === true),
+          task.needsUserAction !== true &&
+          (task.kind !== "subagent" ||
+            task.childThreadId === undefined ||
+            !(gone.has(task.childThreadId) || helpers.get(task.childThreadId)?.stalled === true)),
       );
       const helping = [...helpers.values()];
       const busy =
         helping.some((helper) => helper.busy) ||
-        (!work.waitsForUser &&
-          (work.inTurn || work.resumesByItself || backgroundWorkHoldsCompletion(tasks)));
+        (!blocked && (work.inTurn || work.resumesByItself || backgroundWorkHoldsCompletion(tasks)));
       states.set(childId, {
         busy,
-        waitsForUser: work.waitsForUser,
-        stalled: !busy && (work.waitsForUser || helping.some((helper) => helper.stalled)),
+        blocked,
+        stalled:
+          !busy &&
+          (work.hasOpenRequest ||
+            backgroundWorkNeedsUserAction(work.backgroundTasks) ||
+            helping.some((helper) => helper.stalled)),
       });
     }
     return states;
   });
   const workers = yield* readWorkers(threadId);
-  return [...workers.values()].filter((worker) => worker.busy && !worker.waitsForUser).length;
+  return [...workers.values()].filter((worker) => worker.busy && !worker.blocked).length;
 });

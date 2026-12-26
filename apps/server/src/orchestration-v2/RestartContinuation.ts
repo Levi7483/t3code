@@ -94,18 +94,12 @@ export const restartStopRequested = Effect.fn("RestartContinuation.restartStopRe
       },
     );
     // A worker the server started can belong to a turn stopped before it. A stop disposes the
-    // results still owed, so a disposed one tells a stop after the start, even at the same time.
-    const { startedAt } = task;
+    // results still owed, so only a disposed one was there to be stopped.
     const startedAfterStop =
       isServerStartedWorker(thread.id) &&
       forkedFrom?.type === "node" &&
       taskId === forkedFrom.nodeId &&
-      task.completionDelivery?.state !== "disposed" &&
-      startedAt !== null &&
-      parentStops.every((stop) => {
-        const stoppedAt = stop.completedAt ?? stop.startedAt;
-        return stoppedAt !== null && DateTime.isLessThanOrEqualTo(stoppedAt, startedAt);
-      });
+      task.completionDelivery?.state !== "disposed";
     return parentStops.length > 0 && !startedAfterStop;
   },
 );
