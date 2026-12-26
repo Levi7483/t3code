@@ -1,8 +1,7 @@
 /**
- * What the user typed into suggested Linear updates. It is kept outside the panel, which unmounts
- * whenever another tab shows, and it saves itself. What is done to one draft runs in turn.
- *
- * An open suggestion keeps the text it was opened with, so only text the user has seen is posted.
+ * What the user typed into suggested Linear updates, kept while the panel is unmounted. It saves
+ * itself, and only text the user has seen is posted. Someone else's change is told by revision: each
+ * change on the server adds one, a save makes one change and a post two (it starts, it ends).
  */
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -32,15 +31,20 @@ export interface SuggestionFailure {
   readonly message: string;
 }
 
-export interface SuggestionEdit extends EditedSuggestion {
-  /** The draft as it was, for its name when it is gone from the server. */
-  readonly draft: LinearSuggestionDraft;
-  /** The server has this text, as `revision`. */
-  readonly saved: boolean;
-  /** What the server may have because of this window: the text at `revision`, and any sent since. */
-  readonly sent: ReadonlyArray<SuggestionText>;
-  /** The states the draft may be in without anyone else having acted on it. */
-  readonly statuses: ReadonlyArray<LinearSuggestionDraft["status"]>;
+/** A save or post that failed or wasn't answered, so the server may have it all the same. */
+interface SentSuggestion extends SuggestionText {
+  readonly action: "save" | "post";
+  /** The last revision it can have made. */
+  readonly lastRevision: number;
+}
+
+export interface SuggestionEdit extends SuggestionText {
+  /** The version this window last confirmed: opened, or answered to its own save. */
+  readonly base: LinearSuggestionDraft;
+  /** The user typed or picked something in this window. */
+  readonly typed: boolean;
+  /** Sent since `base`. */
+  readonly sent: ReadonlyArray<SentSuggestion>;
   /** Saves itself in a moment. */
   readonly saveDue: boolean;
   readonly saving: boolean;
@@ -63,11 +67,12 @@ export const suggestionKey = (ref: ScopedThreadRef, id: string) => `${prefixOf(r
 const same = (a: SuggestionText, b: SuggestionText) => a.body === b.body && a.health === b.health;
 const isBusy = ({ saving, action }: SuggestionEdit) => saving || action !== null;
 
-const read = (key: string) => useEdits.getState().byKey[key];
+/** What this window keeps for a draft now, outside React. */
+export const readSuggestionEdit = (key: string) => useEdits.getState().byKey[key];
 const write = (key: string, edit: SuggestionEdit | undefined) =>
   useEdits.setState(({ byKey }) => ({ byKey: { ...byKey, [key]: edit } }));
 const patch = (key: string, change: Partial<SuggestionEdit>) => {
-  const edit = read(key);
+  const edit = readSuggestionEdit(key);
   if (edit !== undefined) write(key, { ...edit, ...change });
 };
 
@@ -86,71 +91,93 @@ const cancelTimer = (key: string) => {
   timers.delete(key);
 };
 
-const startEdit = (draft: LinearSuggestionDraft): SuggestionEdit => {
-  const { body, health, revision, status } = draft;
+const startEdit = (base: LinearSuggestionDraft): SuggestionEdit => ({
+  base,
+  body: base.body,
+  health: base.health,
+  typed: false,
+  sent: [],
+  saveDue: false,
+  saving: false,
+  action: null,
+  saveFailure: null,
+  actionFailure: null,
+});
+
+type Live = OpenedSuggestion["saved"];
+
+/** An older version is one the server hasn't updated here yet. */
+const isOnServer = (edit: SuggestionEdit, live: Live) =>
+  live !== null &&
+  same(edit, live !== undefined && live.revision >= edit.base.revision ? live : edit.base);
+
+/** Whether a version newer than `base` can only be there because of this window. */
+const isOwnVersion = ({ base, sent }: SuggestionEdit, live: LinearSuggestionDraft) =>
+  sent.some(
+    (request) =>
+      same(request, live) &&
+      live.revision <= request.lastRevision &&
+      (live.status === "open" || request.action === "post"),
+  ) ||
+  // The post it was opened during ended.
+  (base.status === "posting" && same(base, live) && live.revision === base.revision + 1);
+
+const isChangedElsewhere = (edit: SuggestionEdit, live: Live) => {
+  if (isBusy(edit) || live === undefined) return false;
+  if (live === null || live.status === "posted" || live.status === "dismissed") return true;
+  return live.revision > edit.base.revision && !isOwnVersion(edit, live);
+};
+
+/** What is on screen: this window's edit, or a newer version opened over an edit with no other text. */
+const shownEdit = (
+  edit: SuggestionEdit | undefined,
+  opened: LinearSuggestionDraft,
+): SuggestionEdit => {
+  if (edit === undefined) return startEdit(opened);
+  const isNewer = opened.revision > edit.base.revision;
+  // Own text keeps its old base, so it still counts as changed and can't overwrite a version unseen.
+  if (!isNewer || isBusy(edit) || (edit.typed && !same(edit, opened))) return edit;
+  return { ...startEdit(opened), typed: edit.typed };
+};
+
+/** What to show for it. */
+export const viewSuggestion = (edit: SuggestionEdit | undefined, suggestion: OpenedSuggestion) => {
+  const shown = shownEdit(edit, suggestion.opened);
+  const isChanged = isChangedElsewhere(shown, suggestion.saved);
+  const isUnsaved = shown.typed && !isOnServer(shown, suggestion.saved);
   return {
-    draft,
-    body,
-    health,
-    revision,
-    saved: true,
-    sent: [{ body, health }],
-    statuses: [status],
-    saveDue: false,
-    saving: false,
-    action: null,
-    saveFailure: null,
-    actionFailure: null,
+    body: shown.body,
+    health: shown.health,
+    /** Someone else changed, posted, dismissed or removed it, so nothing can be done with it. */
+    isChanged,
+    /** The user typed something that the server doesn't have. */
+    isUnsaved,
+    /** Nothing is on its way that would save it. */
+    isLeftUnsaved: isUnsaved && !isChanged && !isBusy(shown) && !shown.saveDue,
+    /** The text outlives a closed row, and a draft that is gone. */
+    isKept: isUnsaved,
   };
 };
 
-/** Whether this window has text for the draft that the server doesn't. */
-export const isUnsaved = (
-  edit: SuggestionEdit | undefined,
-  saved: LinearSuggestionDraft | null | undefined,
-) => edit !== undefined && !edit.saved && (!saved || !same(edit, saved));
-
-/** Whether nothing is on its way that would save the text. */
-export const isLeftUnsaved = (edit: SuggestionEdit, saved: OpenedSuggestion["saved"]) =>
-  isUnsaved(edit, saved) && !isBusy(edit) && !edit.saveDue;
-
-/** What is on screen: the draft as it was opened, with what this window did to it since. */
-export const shownSuggestion = (
-  edit: SuggestionEdit | undefined,
-  opened: LinearSuggestionDraft,
-): SuggestionEdit =>
-  edit !== undefined &&
-  (isBusy(edit) || isUnsaved(edit, opened) || edit.revision >= opened.revision)
-    ? edit
-    : startEdit(opened);
-
-/** Whether the user typed something on screen that isn't what the server has. */
-export const hasOwnText = (shown: SuggestionEdit, { opened, saved }: OpenedSuggestion) =>
-  !same(shown, opened) && (!saved || !same(shown, saved));
-
-const hasSent = (edit: SuggestionEdit, saved: LinearSuggestionDraft) =>
-  edit.sent.some((text) => same(text, saved));
-
-/** Whether someone else changed, posted, dismissed or removed what is on screen. */
-export const isChangedElsewhere = (shown: SuggestionEdit, saved: OpenedSuggestion["saved"]) => {
-  if (isBusy(shown) || saved === undefined) return false;
-  if (saved === null || saved.status === "posted" || saved.status === "dismissed") return true;
-  // An older revision is one the server hasn't updated here yet.
-  return (
-    saved.revision >= shown.revision &&
-    !(hasSent(shown, saved) && shown.statuses.includes(saved.status))
-  );
-};
-
-/** What the next change starts from: the text on screen, on the latest revision of it. */
-const latest = (key: string, { opened, saved }: OpenedSuggestion): SuggestionEdit => {
-  const shown = shownSuggestion(read(key), opened);
+/** What the next change starts from: what is on screen, on the newest version that is its own. */
+const latest = (key: string, suggestion: OpenedSuggestion): SuggestionEdit => {
+  const shown = shownEdit(readSuggestionEdit(key), suggestion.opened);
+  const { saved } = suggestion;
   return saved &&
     !isBusy(shown) &&
-    saved.revision > shown.revision &&
-    !isChangedElsewhere(shown, saved)
-    ? { ...shown, revision: saved.revision, sent: [saved], statuses: [saved.status] }
+    saved.revision > shown.base.revision &&
+    isOwnVersion(shown, saved)
+    ? { ...shown, base: saved, sent: [] }
     : shown;
+};
+
+/** Notes what is about to be sent, to know it again if the answer is lost. */
+const noteSent = (key: string, edit: SuggestionEdit, action: SentSuggestion["action"]) => {
+  const { base, body, health, sent } = edit;
+  // The server also takes a post from an older revision if it has the same text by then.
+  const from = sent.filter((request) => same(request, edit)).map((request) => request.lastRevision);
+  const lastRevision = action === "save" ? base.revision + 1 : Math.max(base.revision, ...from) + 2;
+  patch(key, { sent: [...sent, { action, body, health, lastRevision }] });
 };
 
 type Send<A> = (
@@ -162,30 +189,26 @@ export type SaveSuggestion = Send<{ readonly revision: number }>;
 export const saveSuggestion = (key: string, send: SaveSuggestion) => {
   cancelTimer(key);
   return inTurn(key, async () => {
-    const edit = read(key);
+    const edit = readSuggestionEdit(key);
     // A post or dismissal takes the text along.
-    if (edit === undefined || edit.saved || edit.action !== null) return;
+    if (edit === undefined || !edit.typed || edit.action !== null) return;
     patch(key, { saveDue: false });
-    const { body, health, revision, sent } = edit;
+    const { base, body, health, sent } = edit;
     if (body.length > INITIATIVE_LINEAR_SUGGESTION_MAX_CHARS) return;
-    const text = { body, health };
-    if (sent.length === 1 && same(sent[0]!, text)) return patch(key, { saved: true });
-    patch(key, { saving: true, sent: [...sent, text] });
-    const result = await send({ ...text, revision });
-    const now = read(key);
-    if (now === undefined) return;
-    write(
+    if (sent.length === 0 && same(edit, base)) return;
+    noteSent(key, edit, "save");
+    patch(key, { saving: true });
+    const result = await send({ body, health, revision: base.revision });
+    patch(
       key,
       "value" in result
         ? {
-            ...now,
+            base: { ...base, body, health, status: "open", revision: result.value.revision },
+            sent: [],
             saving: false,
-            revision: result.value.revision,
-            sent: [text],
-            saved: same(now, text),
             saveFailure: null,
           }
-        : { ...now, saving: false, saveFailure: result.failure },
+        : { saving: false, saveFailure: result.failure },
     );
   });
 };
@@ -199,8 +222,11 @@ export const changeSuggestion = (
 ) => {
   const edit = latest(key, suggestion);
   if (edit.action !== null) return;
-  write(key, { ...edit, ...change, saved: false, saveDue: true, actionFailure: null });
+  // Nothing can be saved over someone else's change.
+  const saveDue = !isChangedElsewhere(edit, suggestion.saved);
+  write(key, { ...edit, ...change, typed: true, saveDue, actionFailure: null });
   cancelTimer(key);
+  if (!saveDue) return;
   timers.set(
     key,
     setTimeout(() => void saveSuggestion(key, send), SAVE_AFTER_MS),
@@ -208,14 +234,21 @@ export const changeSuggestion = (
 };
 
 /** Saves again what couldn't be saved. */
-export const retrySave = (key: string, suggestion: OpenedSuggestion, send: SaveSuggestion) => {
-  write(key, latest(key, suggestion));
+export const retrySave = async (
+  key: string,
+  suggestion: OpenedSuggestion,
+  send: SaveSuggestion,
+) => {
+  const edit = latest(key, suggestion);
+  if (isChangedElsewhere(edit, suggestion.saved)) return;
+  write(key, edit);
   return saveSuggestion(key, send);
 };
 
 /**
  * Posts or dismisses the text on screen, once however often it is asked. Returns why it failed,
- * which stays with the draft, and the text with it. Undefined: it was already on its way.
+ * which stays with the draft, and the text with it. Undefined: nothing was sent, as it was
+ * already on its way or someone else changed it.
  */
 export const actOnSuggestion = async <A>(
   key: string,
@@ -224,27 +257,21 @@ export const actOnSuggestion = async <A>(
   send: Send<A>,
 ): Promise<SuggestionFailure | null | undefined> => {
   const edit = latest(key, suggestion);
-  if (edit.action !== null) return undefined;
+  if (edit.action !== null || isChangedElsewhere(edit, suggestion.saved)) return undefined;
   cancelTimer(key);
   write(key, { ...edit, action, saveDue: false, actionFailure: null });
   return inTurn(key, async () => {
-    const { body, health, revision, sent, statuses } = read(key) ?? edit;
-    const result = await send({ body, health, revision });
+    const current = readSuggestionEdit(key) ?? edit;
+    const { base, body, health } = current;
+    // A dismissal ends the draft if it arrives, so there is no newer version to know again.
+    if (action === "post") noteSent(key, current, "post");
+    const result = await send({ body, health, revision: base.revision });
     if ("value" in result) {
       write(key, undefined);
       return null;
     }
     const { failure } = result;
-    const mayBeSent = failure.reason === null || failure.reason === "unsure";
-    patch(key, {
-      action: null,
-      actionFailure: failure,
-      saveFailure: null,
-      sent: [...sent, { body, health }],
-      ...(action === "post"
-        ? { statuses: [...statuses, "posting", ...(mayBeSent ? (["unsure"] as const) : [])] }
-        : {}),
-    });
+    patch(key, { action: null, actionFailure: failure, saveFailure: null });
     return failure;
   });
 };
@@ -257,15 +284,13 @@ export const dropSuggestionEdit = (key: string) => {
 
 export const useSuggestionEdit = (key: string) => useEdits((state) => state.byKey[key]);
 
-/** The drafts with text of this window's own that may be nowhere else. */
-export const useUnsavedSuggestions = (ref: ScopedThreadRef) => {
+/** The drafts the user typed something for in this window. */
+export const useTypedSuggestions = (ref: ScopedThreadRef) => {
   const prefix = prefixOf(ref);
   return useEdits(
     useShallow((state) =>
       Object.entries(state.byKey).flatMap(([key, edit]) =>
-        edit !== undefined && key.startsWith(prefix) && !edit.saved && !isBusy(edit)
-          ? [edit.draft]
-          : [],
+        edit?.typed && key.startsWith(prefix) ? [edit.base] : [],
       ),
     ),
   );

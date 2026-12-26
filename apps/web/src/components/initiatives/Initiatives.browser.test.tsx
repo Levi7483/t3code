@@ -2573,6 +2573,8 @@ function serveSuggestions(...initial: ReadonlyArray<Suggestion>) {
     poster: SAM,
     warnings: [] as NonNullable<InitiativeLinearSuggestionCheck["target"]>["warnings"],
     otherPoster: false,
+    /** What Linear says about the place, where that isn't what the list says. */
+    inLinear: {} as Partial<Pick<Suggestion, "key" | "title" | "stateName">>,
     beforeCheck: Effect.void as Effect.Effect<void, InitiativeLinearSuggestionError>,
     beforeEdit: Effect.void as Effect.Effect<void, EnvironmentRpcUnavailableError>,
     /** What happens instead of the post or dismissal, once. */
@@ -2620,8 +2622,9 @@ function serveSuggestions(...initial: ReadonlyArray<Suggestion>) {
     Effect.suspend(() => server.beforeCheck).pipe(
       Effect.map((): InitiativeLinearSuggestionCheck => {
         const { key, title, url, stateName } = current.find((draft) => draft.id === id)!;
-        const { poster, warnings, otherPoster } = server;
-        return { poster, target: { key, title, url, stateName, warnings }, otherPoster };
+        const { poster, warnings, otherPoster, inLinear } = server;
+        const target = { key, title, url, stateName, warnings, ...inLinear };
+        return { poster, target, otherPoster };
       }),
     ),
   );
@@ -2831,10 +2834,11 @@ it("what changed since a Linear suggestion was opened is shown before anything i
   const { button, open, post, says, text } = suggestionsIn(panel);
   await open();
   await says(/This issue is archived in Linear\./);
-  await post.click();
-  await expect.element(button("Post anyway")).toBeVisible();
+  // The second click of a double click hasn't seen what it would confirm.
+  await userEvent.dblClick(post);
+  await expect.element(button("Post anyway")).toBeEnabled();
   expect(server.calls("post")).toEqual([]);
-  await button("Post anyway").click();
+  await userEvent.keyboard("{Enter}");
   await vi.waitFor(() => expect(server.calls("post")).toHaveLength(1));
   expect(server.calls("post")[0]).toMatchObject({ id: "archived", acceptedWarnings: ["archived"] });
 
@@ -2843,6 +2847,21 @@ it("what changed since a Linear suggestion was opened is shown before anything i
   server.show(suggestion("renamed"));
   await open();
   await says(/Posts as Sam Doe in Acme/);
+  const url = "https://linear.app/acme/issue/WEB-3";
+  const moved = { key: "WEB-3", title: "Fix login", stateName: "In Review", url };
+  server.change("renamed", { ...moved, revision: 1 });
+  await expect
+    .element(button("Comment on WEB-3 Fix login"))
+    .toHaveAccessibleDescription(/In Review/);
+  await vi.waitFor(() =>
+    expect(
+      panel
+        .getByRole("link", { name: "Open in Linear" })
+        .elements()
+        .map((link) => link.getAttribute("href")),
+    ).toContain(url),
+  );
+  server.inLinear = { title: "Fix the login page", stateName: "Done" };
   const otherPoster =
     "Nothing was sent. The Linear key in use now belongs to another person. Check the name, then post again.";
   server.instead = () => {
@@ -2853,6 +2872,10 @@ it("what changed since a Linear suggestion was opened is shown before anything i
   await post.click();
   await says(/Posts as Jo Park in Acme/);
   await says(otherPoster);
+  await expect
+    .element(button("Comment on WEB-3 Fix the login page"))
+    .toHaveAccessibleDescription(/Done/);
+  server.inLinear = {};
   expect(server.calls("post")).toHaveLength(2);
   await button(/^Post (to Linear|anyway)$/).click();
   await vi.waitFor(() => expect(server.calls("post")).toHaveLength(3));
@@ -2880,6 +2903,9 @@ it("what changed since a Linear suggestion was opened is shown before anything i
   const saved = Deferred.makeUnsafe<void>();
   server.beforeEdit = Deferred.await(saved);
   server.show(suggestion("changed"));
+  // The words typed above outlive the suggestion they were for.
+  await says(/Your text is still here\./);
+  await button("Show current version").click();
   await vi.waitFor(() => expect(text.elements()).toHaveLength(0));
   await open();
   await says(/Posts as Jo Park in Acme/);
@@ -3049,6 +3075,20 @@ it("an opened Linear suggestion that is replaced can't be posted until its new t
   await expect.element(text).toHaveValue("My words.");
   await off(/^Post (to Linear|anyway)$/);
   await expect.element(button("Copy text")).toBeEnabled();
+  // It was saved once, but now it is only here.
+  const comment = button(/^Comment on ENG-14 Fix sign-in/);
+  await comment.click();
+  await expect.element(comment).toHaveAccessibleDescription(/Not saved yet/);
+  for (const elsewhere of [null, "Memory"]) {
+    if (elsewhere !== null) {
+      await show(elsewhere);
+      await show("Linear, 1 suggestion waiting");
+    }
+    await open();
+    await says("This suggestion changed. Your text is still here.");
+    await expect.element(text).toHaveValue("My words.");
+    await off(/^Post (to Linear|anyway)$/);
+  }
   await button("Show current version").click();
   await expect.element(text).toHaveValue("Newer words.");
   await unchanged();
@@ -3056,6 +3096,21 @@ it("an opened Linear suggestion that is replaced can't be posted until its new t
   await vi.waitFor(() =>
     expect(server.calls("post")).toMatchObject([{ id: "mine", revision: 4, body: "Newer words." }]),
   );
+
+  // The same when it is dismissed elsewhere, with the row closed.
+  await expect.element(text).not.toBeInTheDocument();
+  server.show(suggestion("dismissed"));
+  await open();
+  await userEvent.fill(text, "My words.");
+  await vi.waitFor(() => expect(server.calls("edit")).toHaveLength(3), { timeout: 5_000 });
+  server.change("dismissed", newer);
+  await says("This suggestion changed. Your text is still here.");
+  await comment.click();
+  server.change("dismissed", { status: "dismissed", closedAt: AT });
+  await says("This suggestion changed. Your text is still here.");
+  await expect.element(text).toHaveValue("My words.");
+  await button("Show current version").click();
+  await expect.element(text).not.toBeInTheDocument();
 
   // Nothing was typed into this one, and "Post anyway" was for the old text.
   server.warnings = ["archived"];
@@ -3152,6 +3207,19 @@ it("Linear suggestion text that isn't saved says so until the server has it", as
   expect(server.calls("edit").at(-1)).toMatchObject({ revision: 1, body: "My words." });
   await row.click();
   await expect.element(row).toHaveAccessibleDescription(/Suggested/);
+
+  // Another window posts it before the next words are saved.
+  server.beforeEdit = lost;
+  await open();
+  await userEvent.fill(text, "My last words.");
+  await says(/Your changes aren't saved yet\./);
+  await row.click();
+  server.change("unsaved", { status: "posting" });
+  await expect.element(row).toHaveAccessibleDescription(/Posting…/);
+  await expect.element(row).toHaveAccessibleDescription(/Not saved yet/);
+  await open();
+  await button("Show current version").click();
+  await expect.element(text).toHaveValue("My words.");
 });
 
 it("the sidebar and command palette lead to initiatives", async () => {

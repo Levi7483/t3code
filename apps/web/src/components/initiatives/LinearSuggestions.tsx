@@ -29,17 +29,12 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import { LinearSettingsButton } from "./LinearProjectPicker";
 import {
   dropSuggestionEdit,
-  hasOwnText,
-  isChangedElsewhere,
-  isLeftUnsaved,
-  isUnsaved,
   type LinearSuggestionDraft,
-  shownSuggestion,
   type SuggestionEdit,
-  type SuggestionFailure,
   suggestionKey,
   useSuggestionEdit,
-  useUnsavedSuggestions,
+  useTypedSuggestions,
+  viewSuggestion,
 } from "./linearSuggestionEdits";
 import { isLinearKeyProblem } from "./useLinearActions";
 import {
@@ -60,7 +55,10 @@ const isKeyProblem = (kind: InitiativeLinearSuggestionProblem | null) =>
   kind !== "refused" && kind !== "id-in-use" && isLinearKeyProblem(kind);
 
 type Actions = ReturnType<typeof useSuggestionActions>;
-type Place = Pick<InitiativeLinearSuggestion, "key" | "title">;
+type Place = Pick<InitiativeLinearSuggestion, "key" | "title" | "url" | "stateName">;
+
+const isSamePlace = (a: Place, b: Place) =>
+  a.key === b.key && a.title === b.title && a.url === b.url && a.stateName === b.stateName;
 
 /** What the coordinator suggests to post to Linear. Only the user's click here posts it. */
 export function LinearSuggestions({
@@ -76,13 +74,13 @@ export function LinearSuggestions({
   const { timestampFormat } = useEnvironmentSettings(threadRef.environmentId);
   const actions = useSuggestionActions(threadRef, timestampFormat);
   const list = useEnvironmentQuery(useLinearSuggestionsAtom(threadRef), m);
-  const unsaved = useUnsavedSuggestions(threadRef);
+  const typed = useTypedSuggestions(threadRef);
   const [openId, setOpenId] = useState<string | null>(null);
   if (list.data === null && list.error === null) return null;
 
   const { waiting, closed } = list.data ?? { waiting: [], closed: [] };
   const gone =
-    list.data === null ? [] : unsaved.filter((draft) => !waiting.some(({ id }) => id === draft.id));
+    list.data === null ? [] : typed.filter((draft) => !waiting.some(({ id }) => id === draft.id));
   if (list.data !== null && waiting.length + closed.length + gone.length === 0) return null;
   const count = waiting.length;
   return (
@@ -135,7 +133,7 @@ export function LinearSuggestions({
   );
 }
 
-function PlaceName({ place: { key, title } }: { readonly place: Place }) {
+function PlaceName({ place: { key, title } }: { readonly place: Pick<Place, "key" | "title"> }) {
   const gt = useGT();
   return key === null ? gt`Update on ${{ title }}` : gt`Comment on ${{ key }} ${{ title }}`;
 }
@@ -185,10 +183,8 @@ function SuggestionRow({
   const target = { environmentId, input: { initiativeId, id: item.id } };
   const edit = useSuggestionEdit(suggestionKey(threadRef, item.id));
   const details = useEnvironmentQuery(
-    // Also tells whether the server has the text of a closed row after all.
-    isOpen || edit?.saved === false
-      ? serverEnvironment.initiativeLinearSuggestionDetailsLive(target)
-      : null,
+    // Also tells whether the server has the text of a closed row.
+    isOpen || edit?.typed ? serverEnvironment.initiativeLinearSuggestionDetailsLive(target) : null,
     m,
   );
   const check = useEnvironmentQuery(
@@ -199,20 +195,26 @@ function SuggestionRow({
   );
   // Undefined until the server says, null once the draft is gone there.
   const saved = details.data ?? (details.isSuccess ? null : undefined);
-  const unsaved = isUnsaved(edit, saved) ? edit : undefined;
-  if (isGone && (saved === undefined || unsaved === undefined)) return null;
+  const known = saved ?? edit?.base;
+  const view = known === undefined ? undefined : viewSuggestion(edit, { opened: known, saved });
+  const own = view?.isKept ? view : undefined;
+  const answer = check.data?.target ?? null;
+  // Linear knows best until the list brings something newer than its answer.
+  const [answered, setAnswered] = useState({ answer, item });
+  if (answered.answer !== answer) setAnswered({ answer, item });
+  if (isGone && (saved === undefined || own === undefined)) return null;
 
-  const place = check.data?.target ?? item;
+  const place = answer !== null && isSamePlace(answered.item, item) ? answer : item;
   const { stateName } = place;
-  const { health } = unsaved ?? item;
-  const draft = saved ?? unsaved?.draft;
+  const { health } = own ?? item;
+  const draft = saved ?? (own && edit?.base);
   const isPosting = item.status === "posting" || edit?.action === "post";
-  const notSaved = !isOpen && unsaved !== undefined ? gt`Not saved yet` : null;
+  const notSaved = !isOpen && view?.isUnsaved ? gt`Not saved yet` : null;
   const facts = [
     stateName,
     // An open one has a field for it.
     item.kind === "project" && health !== null && !isOpen ? m(HEALTH_LABELS[health]) : null,
-    item.status === "unsure" ? notSaved : null,
+    item.status === "unsure" || (isPosting && edit?.action !== "post") ? notSaved : null,
   ].filter((fact) => fact !== null);
   return (
     <li className="flex min-w-0 flex-col gap-2 py-2">
@@ -284,6 +286,7 @@ function SuggestionRow({
           archived={archived}
           actions={actions}
           nameId={`${id}-name`}
+          url={place.url}
           onClose={onClose}
         />
       )}
@@ -300,6 +303,7 @@ function SuggestionEditor({
   archived,
   actions,
   nameId,
+  url,
   onClose,
 }: {
   readonly threadRef: ScopedThreadRef;
@@ -311,6 +315,7 @@ function SuggestionEditor({
   readonly archived: boolean;
   readonly actions: Actions;
   readonly nameId: string;
+  readonly url: string;
   readonly onClose: (() => void) | undefined;
 }) {
   const gt = useGT();
@@ -329,11 +334,10 @@ function SuggestionEditor({
   const [opened, setOpened] = useState(draft);
 
   const suggestion = { opened, saved };
-  const shown = shownSuggestion(edit, opened);
-  const { body, health } = shown;
-  const isChanged = isChangedElsewhere(shown, saved);
+  const { body, health, isChanged, isKept, isLeftUnsaved } = viewSuggestion(edit, suggestion);
+  const action = edit?.action ?? null;
   const isUnsure = draft.status === "unsure" && !isChanged;
-  const isBusy = saved === undefined || shown.action !== null || draft.status === "posting";
+  const isBusy = saved === undefined || action !== null || draft.status === "posting";
   const canType =
     canEdit && !archived && !isBusy && (isChanged || draft.status === "open") && saved !== null;
   const healthLabel = gt`Health`;
@@ -349,10 +353,13 @@ function SuggestionEditor({
     // The post itself can still be found where its place can't.
     (answer.target === null && !isUnsure);
 
-  const post = async () => {
+  const post = async (isDoubleClick: boolean) => {
     if (answer === null) return;
     // An unsure one is looked for first, which needs no such agreement.
-    if (warnings.length > 0 && !accepts && !isUnsure) return setAccepts(true);
+    if (warnings.length > 0 && !isUnsure) {
+      if (!accepts) return setAccepts(true);
+      if (isDoubleClick) return;
+    }
     const failure = await actions.post(suggestion, answer, accepts ? warnings : []);
     if (failure === null) return onClose?.();
     if (failure?.reason !== "other-poster" && failure?.reason !== "warning") return;
@@ -431,7 +438,7 @@ function SuggestionEditor({
           <CircleAlertIcon />
           <AlertDescription>
             <p role="status">
-              {hasOwnText(shown, suggestion) ? (
+              {isKept ? (
                 <T>This suggestion changed. Your text is still here.</T>
               ) : (
                 <T>This suggestion changed.</T>
@@ -444,8 +451,7 @@ function SuggestionEditor({
           threadRef={threadRef}
           draft={draft}
           edit={edit}
-          saveFailure={shown.saveFailure}
-          isUnsaved={isLeftUnsaved(shown, saved)}
+          isLeftUnsaved={isLeftUnsaved}
           check={check}
           answer={answer}
           isUnsure={isUnsure}
@@ -459,9 +465,9 @@ function SuggestionEditor({
           <Button
             size="sm"
             disabled={!canPost || isBusy || isBlocked || isTooLong || body.trim() === ""}
-            onClick={() => void post()}
+            onClick={(event) => void post(event.detail > 1)}
           >
-            {shown.action === "post" ? <Spinner size="sm" /> : null}
+            {action === "post" ? <Spinner size="sm" /> : null}
             {isUnsure ? (
               <T>Check and try again</T>
             ) : accepts && warnings.length > 0 ? (
@@ -488,7 +494,7 @@ function SuggestionEditor({
           </Button>
         )}
         <span className="ml-auto text-xs">
-          <OpenInLinear href={answer?.target?.url ?? draft.url} describedBy={nameId} />
+          <OpenInLinear href={url} describedBy={nameId} />
         </span>
       </div>
     </div>
@@ -500,8 +506,7 @@ function SuggestionStatus({
   threadRef,
   draft,
   edit,
-  saveFailure,
-  isUnsaved: isUnsavedText,
+  isLeftUnsaved,
   check,
   answer,
   isUnsure,
@@ -511,10 +516,7 @@ function SuggestionStatus({
   readonly threadRef: ScopedThreadRef;
   readonly draft: LinearSuggestionDraft;
   readonly edit: SuggestionEdit | undefined;
-  /** Why the last save failed. */
-  readonly saveFailure: SuggestionFailure | null;
-  /** The server doesn't have the text, and nothing is about to save it. */
-  readonly isUnsaved: boolean;
+  readonly isLeftUnsaved: boolean;
   readonly check: EnvironmentQueryView<InitiativeLinearSuggestionCheck>;
   /** What the check says, once it does. */
   readonly answer: InitiativeLinearSuggestionCheck | null;
@@ -541,7 +543,8 @@ function SuggestionStatus({
       ? null
       : suggestionProblemText({ kind: problem, retryAt }, timestampFormat, m);
   const actionFailure = edit?.action === null ? edit.actionFailure : null;
-  const saveAgain = isUnsavedText ? onSaveAgain : undefined;
+  const saveFailure = edit?.saveFailure ?? null;
+  const saveAgain = isLeftUnsaved ? onSaveAgain : undefined;
   const canTryAgain = hasNoAnswer || saveAgain !== undefined;
   const tryAgain = () => {
     saveAgain?.();
@@ -610,7 +613,7 @@ function SuggestionStatus({
           {gt`Posts as ${{ name: answer.poster.name }} in ${{ workspace: answer.poster.workspace }}`}
         </p>
       )}
-      {notices.length === 0 && !isUnsavedText ? null : (
+      {notices.length === 0 && !isLeftUnsaved ? null : (
         <Alert variant="warning" size="compact" controlAlignment="first-line">
           <CircleAlertIcon />
           <AlertDescription>
@@ -619,7 +622,7 @@ function SuggestionStatus({
                 {notice}
               </p>
             ))}
-            {isUnsavedText ? (
+            {isLeftUnsaved ? (
               <p role="status" className="wrap-anywhere">
                 <T>Your changes aren't saved yet.</T>
                 {saveFailure === null ? null : ` ${saveFailure.message}`}
