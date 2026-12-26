@@ -69,7 +69,7 @@ Linking and refreshing only read from Linear. T3 Code checks the project again w
 
 An initiative holds 500 tasks. If the project has more open issues, the **Linear** tab says how many weren't added. A later refresh adds them when there is room.
 
-All initiatives in the same repository, including its other worktrees and clones, have to follow the same Linear project. Two folders count as the same repository when their `origin` remote is the same; a folder without one counts by itself. To switch projects, unlink first.
+All initiatives in the same repository, including its other worktrees and clones, have to follow the same Linear project. Two folders count as the same repository when their `origin` remote is the same; a folder without one counts by itself. T3 Code follows the host aliases in your SSH config, and when it can't tell which repository a folder is in, it refuses to link the project and refuses agents' changes to Linear from that folder. To switch projects, unlink first.
 
 **Unlink** shows how many tasks it will remove before you confirm. It removes only tasks from Linear that nobody edited, started or decided on, and linking the project again brings back the ones that are still open. A task stays if its issue left the project, or was deleted or hidden in Linear. If the project itself is gone from Linear, or hidden from your key, all tasks stay until T3 Code can read it again.
 
