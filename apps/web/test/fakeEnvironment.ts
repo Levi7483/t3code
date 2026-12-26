@@ -1,7 +1,7 @@
 // An in-process environment for app render scenarios: a fetch stub for its HTTP API and a
 // session that answers the shell, thread and config subscriptions from fixtures. Other RPCs
 // stay pending so nothing retries on timers. Everything above the wire is the app's own.
-import { AuthStandardClientScopes } from "@t3tools/contracts/auth";
+import { type AuthEnvironmentScope, AuthStandardClientScopes } from "@t3tools/contracts/auth";
 import {
   EnvironmentId,
   MessageId,
@@ -677,6 +677,19 @@ export function dropConnection() {
   return { reconnect, [Symbol.asyncDispose]: reconnect };
 }
 
+let sessionScopes: ReadonlyArray<AuthEnvironmentScope> = AuthStandardClientScopes;
+
+/** Signs the open app in with only these permissions, over a new connection, until disposed. */
+export async function signInWith(scopes: ReadonlyArray<AuthEnvironmentScope>) {
+  const signIn = async (next: typeof scopes) => {
+    sessionScopes = next;
+    // The app keeps what it knows of its session for as long as the connection stays up.
+    await dropConnection().reconnect();
+  };
+  await signIn(scopes);
+  return { [Symbol.asyncDispose]: () => signIn(AuthStandardClientScopes) };
+}
+
 /** Connects a second environment with one project, which answers only the RPCs in `answers`. */
 export async function connectOtherEnvironment(options: {
   readonly label: string;
@@ -757,11 +770,14 @@ export function installFakeEnvironment(
     readonly scratchWorkspaceRoot?: string;
     /** The server runs initiatives, and so is new enough for scheduled task thread modes. */
     readonly initiatives?: boolean;
+    /** The server also keeps a list of tasks for each initiative. */
+    readonly initiativeTasks?: boolean;
   },
 ): Disposable {
-  const capabilities: Readonly<Record<string, boolean>> = options?.initiatives
-    ? { initiatives: true, scheduledTaskThreadModes: true }
-    : {};
+  const capabilities: Readonly<Record<string, boolean>> = {
+    ...(options?.initiatives ? { initiatives: true, scheduledTaskThreadModes: true } : {}),
+    ...(options?.initiativeTasks ? { initiativeTasks: true } : {}),
+  };
   threads = fixtures;
   baseServerConfig = {
     ...makeServerConfig(
@@ -793,7 +809,7 @@ export function installFakeEnvironment(
       return json({
         authenticated: true,
         auth,
-        scopes: AuthStandardClientScopes,
+        scopes: sessionScopes,
         sessionMethod: "browser-session-cookie",
         expiresAt: "2099-01-01T00:00:00.000Z",
       });

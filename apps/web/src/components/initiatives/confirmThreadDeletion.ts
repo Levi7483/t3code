@@ -20,12 +20,12 @@ export function initiativeDeletionMessage(
     resolveWorktreeCleanup(settings, projectId).worktreeOnDelete
       ? m(
           msg(
-            "Its chat, workers, instructions, memory and scheduled tasks are deleted. Git branches and pull requests stay. Your cleanup settings also remove its worktrees.",
+            "Its chat, workers, tasks, instructions, memory and scheduled tasks are deleted. Git branches and pull requests stay. Your cleanup settings also remove its worktrees.",
           ),
         )
       : m(
           msg(
-            "Its chat, workers, instructions, memory and scheduled tasks are deleted. Git branches, worktrees and pull requests stay.",
+            "Its chat, workers, tasks, instructions, memory and scheduled tasks are deleted. Git branches, worktrees and pull requests stay.",
           ),
         ),
   ].join("\n");
@@ -68,7 +68,7 @@ export function confirmThreadDeletion(input: {
         ? [
             m(
               msg(
-                "If this includes an initiative, its chat, workers, instructions, memory and scheduled tasks are deleted too.",
+                "If this includes an initiative, its chat, workers, tasks, instructions, memory and scheduled tasks are deleted too.",
               ),
             ),
           ]
