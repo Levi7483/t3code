@@ -345,6 +345,13 @@ describe("initiativeBoardDrop", () => {
     ["where someone else just moved it", "DCAWB", "CAB", "ABC", "C", "A", "nothing"],
     ["behind only a task that left To do", "DAWBC", "BC", "ABC", "C", "B", "W"],
     ["that left To do itself", "DAWBC", "AB", "ABC", "C", "A", "nothing"],
+    // Others changed the list during the drag. E is one more task, and N is new.
+    ["behind one that moved away", "BACE", "BACE", "ABCE", "E", "C", "nothing"],
+    ["to the top, where another is now", "CAB", "CAB", "ABC", "B", "A", "nothing"],
+    ["to the end, where another is now", "ACB", "ACB", "ABC", "A", "C", "nothing"],
+    ["where only a new task came between", "ANBC", "ANBC", "ABC", "C", "B", "A"],
+    ["in front of one that left To do", "ABCE", "ACE", "ABCE", "E", "B", "A"],
+    ["while another moved elsewhere", "EABC", "EABC", "ABCE", "C", "B", "A"],
   ])("a task dropped %s", (_name, order, todo, shown, id, over, after) => {
     const drop = initiativeBoardDrop({
       order: [...order].map(taskId),
