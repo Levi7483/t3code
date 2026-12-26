@@ -743,7 +743,9 @@ const make = Effect.gen(function* () {
       yield* setupTracker.begin({
         threadId,
         branch: input.workspaceStrategy.branch ?? null,
-        baseRef: pinned?.refName ?? input.workspaceStrategy.baseRef,
+        baseRef:
+          pinned?.refName.replace(/^refs\/(?:heads|remotes)\//, "") ??
+          input.workspaceStrategy.baseRef,
         stages: WORKTREE_SETUP_STAGE_ORDER,
         ...(input.projectCheckStartedAt && { projectCheckStartedAt: input.projectCheckStartedAt }),
         fiber: yield* Effect.fiber,

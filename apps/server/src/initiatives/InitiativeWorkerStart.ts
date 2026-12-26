@@ -9,6 +9,7 @@ import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { isProviderAvailable, type ServerProvider } from "@t3tools/contracts/server";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -17,6 +18,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import { resolveInteractionMode, resolveRuntimeMode } from "../mcp/delegatedTaskModes.ts";
 import { firstLineTitle } from "../mcp/firstLineTitle.ts";
@@ -182,6 +184,7 @@ const isProviderDisabled = Schema.is(
 const storageRetry = { times: 4, schedule: Schedule.exponential("500 millis") };
 
 const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const initiatives = yield* InitiativeStore.InitiativeStore;
   const threads = yield* ThreadManagementService.ThreadManagementService;
@@ -253,10 +256,11 @@ const make = Effect.gen(function* () {
 
   /** The newer of the project's own branch and the same branch on origin. */
   const newestBase = Effect.fn("InitiativeWorkerStart.newestBase")(function* (cwd: string) {
-    const head = yield* git
-      .resolveCommit({ cwd, revision: "HEAD" })
-      .pipe(Effect.mapError(noStartingPoint));
+    // The commit comes from the branch that was read, since another one can be checked out meanwhile.
     const branch = yield* git.readCurrentBranch(cwd).pipe(Effect.mapError(noStartingPoint));
+    const head = yield* git
+      .resolveCommit({ cwd, revision: branch === null ? "HEAD" : `refs/heads/${branch}` })
+      .pipe(Effect.mapError(noStartingPoint));
     if (branch === null) return { baseRef: head.commitSha, commitsLeftOut: 0 };
     const local = {
       baseRef: pinnedBase(`refs/heads/${branch}`, head.commitSha),
@@ -546,12 +550,16 @@ const make = Effect.gen(function* () {
     "InitiativeWorkerStart.countRunning",
   )(
     function* (coordinatorThreadId) {
-      const { restartContinuationPending } = orchestrator;
+      const { restartContinuationOwed } = orchestrator;
       const limitSettings = yield* serverSettings.getSettings;
-      return yield* countOccupiedWorkers(
-        { projections, restartContinuationPending, limitSettings },
-        coordinatorThreadId,
-      );
+      return yield* sql
+        .withTransaction(
+          countOccupiedWorkers(
+            { projections, restartContinuationOwed, limitSettings },
+            coordinatorThreadId,
+          ),
+        )
+        .pipe(NodeSqliteClient.readOnly);
     },
     Effect.mapError(
       (cause) =>

@@ -151,7 +151,6 @@ import {
   backgroundWorkHoldsCompletion,
   backgroundWorkNeedsUserAction,
   derivePendingBackgroundWork,
-  hasPendingBackgroundSubagent,
   isPullRequestWatchTask,
   pendingBackgroundTurnItems,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -241,6 +240,7 @@ import {
 import * as EffectOutbox from "./EffectOutbox.ts";
 import {
   InitiativeWorkerStartDispatch,
+  hasBackgroundSubagentOfItsOwn,
   isServerStartedTask,
   serverStartedWorkerOwner,
 } from "./InitiativeWorkerStartDispatch.ts";
@@ -275,6 +275,7 @@ import {
   type ActiveThreadPageQuery,
   type OlderSettledThreadsQuery,
   type ShellSnapshotOptions,
+  type ProjectionStoreV2Error,
 } from "./ProjectionStore.ts";
 import { ProviderAdapterRegistryV2 } from "./ProviderAdapterRegistry.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
@@ -604,6 +605,13 @@ export interface OrchestratorV2Shape {
   /** Stop on a restart-cancelled run with a recovered question emits no run or request update. */
   readonly awaitRunInterrupt: (threadId: ThreadId, runId: RunId) => Effect.Effect<void>;
   readonly restartContinuationPending: (run: OrchestrationV2Run) => Effect.Effect<boolean>;
+  /**
+   * The same, but also while a continuation that failed to start waits to be saved again, and a
+   * failed read fails.
+   */
+  readonly restartContinuationOwed: (
+    run: OrchestrationV2Run,
+  ) => Effect.Effect<boolean, EffectOutbox.EffectOutboxError | ProjectionStoreV2Error>;
   /** Declined continuations emit no thread event; this still wakes waiters. */
   readonly awaitRestartContinuation: (run: OrchestrationV2Run) => Effect.Effect<void>;
   readonly dispatch: (
@@ -4946,7 +4954,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const state = task.completionDelivery?.state;
         if (!interrupted.has(task.id)) {
           if (
-            (isOpen || isServerStartedTask(task.id)) &&
+            (isOpen || isServerStartedTask(task)) &&
             (state === undefined || state === "pending" || state === "claimed")
           ) {
             keptTaskIds.add(task.id);
@@ -11927,7 +11935,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           shell.archivedAt === null &&
           shell.activeRunId === null &&
           shell.latestRunId === run.id &&
-          hasPendingBackgroundSubagent(shell.pendingBackgroundTasks, run.providerInstanceId),
+          hasBackgroundSubagentOfItsOwn(shell, run.providerInstanceId),
       ),
       Effect.mapError(
         (cause) => new OrchestratorProjectionError({ threadId: run.threadId, cause }),
@@ -15875,7 +15883,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (itemRunOrdinal !== undefined && itemRunOrdinal > input.throughRunOrdinal) continue;
       if (
         item.type === "subagent" &&
-        isServerStartedTask(item.subagentId) &&
+        isServerStartedTask({ id: item.subagentId, childThreadId: item.childThreadId }) &&
         !(yield* stopCoversTask(input.command, input.events, item.subagentId))
       )
         continue;
@@ -18161,7 +18169,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       input.parentRun === undefined ||
       input.parentProjection.thread.archivedAt !== null ||
       input.parentProjection.thread.deletedAt !== null ||
-      (cohort !== undefined && cohort.disposition !== "open" && !isServerStartedTask(input.task.id))
+      (cohort !== undefined && cohort.disposition !== "open" && !isServerStartedTask(input.task))
     ) {
       return {
         task: {
@@ -19148,10 +19156,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const cohort = parentRun?.delegatedCompletion;
         if (parentRun === undefined || cohort === undefined) continue;
         const isOpen = cohort.disposition === "open";
+        const serverStarted = new Set(
+          projection.subagents.filter(isServerStartedTask).map((task) => task.id),
+        );
         const ofParent = unread.filter(
           ({ ownership }) =>
             ownership.parentRunId === parentRunId &&
-            (isOpen || ownership.taskIds.some(isServerStartedTask)),
+            (isOpen || ownership.taskIds.some((id) => serverStarted.has(id))),
         );
         // An unaccepted wake is still the cohort's delivery and is offered again as it is.
         if (ofParent.some(({ message }) => cohort.delivery?.messageId === message.id)) {
@@ -19169,7 +19180,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 task.origin === "app_owned" &&
                 task.runId === parentRun.id &&
                 taskIds.has(task.id) &&
-                (isOpen || isServerStartedTask(task.id)) &&
+                (isOpen || serverStarted.has(task.id)) &&
                 task.completionDelivery?.state === "delivered",
             )
             .map((task) => [task.id, { state: "pending" as const, observedByRunId: null }]),
@@ -21482,6 +21493,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return awaitsRestartContinuation(run).pipe(Effect.orElseSucceed(() => false));
       },
     ),
+    restartContinuationOwed: Effect.fn("OrchestratorV2.restartContinuationOwed")(function (run) {
+      return restartBlocksAutoSettlement(run);
+    }),
     awaitRestartContinuation: Effect.fn("OrchestratorV2.awaitRestartContinuation")(function (run) {
       return effectOutbox.awaitSettled(`effect:restart-continuation:${run.id}`).pipe(Effect.ignore);
     }),

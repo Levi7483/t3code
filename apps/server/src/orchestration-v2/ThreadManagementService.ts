@@ -2444,7 +2444,7 @@ const make = Effect.gen(function* () {
     // A Stop disposes what it covers when it is saved, so any other open one was started after it.
     const stoppedChildThreadIds = new Set(
       subagents.flatMap((task) =>
-        isServerStartedTask(task.id) &&
+        isServerStartedTask(task) &&
         task.childThreadId !== null &&
         isOrchestrationV2WorkActive(task.status) &&
         task.completionDelivery?.state !== "disposed"

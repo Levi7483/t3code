@@ -84,7 +84,7 @@ export const restartStopRequested = Effect.fn("RestartContinuation.restartStopRe
       !isOrchestrationV2WorkActive(task.status)
     )
       return false;
-    if (isServerStartedTask(task.id)) return task.completionDelivery?.state === "disposed";
+    if (isServerStartedTask(task)) return task.completionDelivery?.state === "disposed";
     return (
       (yield* getThreadRecords(lineage.parentThreadId, ["turnItems"], {
         turnItemTypes: ["run_interrupt_request"],

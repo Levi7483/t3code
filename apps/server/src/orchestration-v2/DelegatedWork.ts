@@ -2,7 +2,6 @@ import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { InitiativeBlockingWorker } from "@t3tools/contracts/initiative";
 import {
   isOrchestrationV2WorkActive,
-  type OrchestrationV2Run,
   type OrchestrationV2Subagent,
 } from "@t3tools/contracts/orchestrationV2";
 import {
@@ -14,6 +13,7 @@ import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
+import type { OrchestratorV2 } from "./Orchestrator.ts";
 import type { ProjectionStoreV2Shape } from "./ProjectionStore.ts";
 import { willResumeAfterLimit } from "./usageLimitRecovery.ts";
 
@@ -171,7 +171,7 @@ const isBlockedByRequest = Effect.fnUntraced(function* (
 
 interface OccupiedWorkerReads {
   readonly projections: ProjectionStoreV2Shape;
-  readonly restartContinuationPending: (run: OrchestrationV2Run) => Effect.Effect<boolean>;
+  readonly restartContinuationOwed: OrchestratorV2["Service"]["restartContinuationOwed"];
   readonly limitSettings: Parameters<typeof willResumeAfterLimit>[2];
 }
 
@@ -179,7 +179,7 @@ type OwnWork = NonNullable<Effect.Success<ReturnType<typeof readOwnWork>>>;
 
 /** Whether a worker with no turn of its own gets one without the user. */
 const willGoOn = Effect.fnUntraced(function* (
-  { projections, restartContinuationPending, limitSettings }: OccupiedWorkerReads,
+  { projections, restartContinuationOwed, limitSettings }: OccupiedWorkerReads,
   threadId: ThreadId,
   work: OwnWork,
   isStuck: (helperId: ThreadId) => boolean,
@@ -214,7 +214,7 @@ const willGoOn = Effect.fnUntraced(function* (
   });
   if (backgroundWorkHoldsCompletion(tasks)) return true;
   const ended = runs.filter((run) => !work.runIds.has(run.id));
-  if (Option.isSome(yield* Effect.findFirst(ended, restartContinuationPending))) return true;
+  if (Option.isSome(yield* Effect.findFirst(ended, restartContinuationOwed))) return true;
   return (
     latestExecutedRun(runs)?.status === "failed" &&
     (yield* willResumeAfterLimit(projections, threadId, limitSettings))
@@ -232,6 +232,7 @@ interface WorkerState {
 /**
  * The direct workers in which something goes on without the user. A question that a worker can't
  * go on without frees its slot even while its helpers run, so it doesn't stop everything else.
+ * Run it in one read transaction: a worker that changes between two reads can look idle in both.
  */
 export const countOccupiedWorkers = Effect.fn("DelegatedWork.countOccupiedWorkers")(function* (
   reads: OccupiedWorkerReads,
@@ -249,7 +250,9 @@ export const countOccupiedWorkers = Effect.fn("DelegatedWork.countOccupiedWorker
     const states = new Map<ThreadId, WorkerState>();
     const childIds = yield* projections.listAppOwnedChildThreadIds(parentId);
     if (childIds.length === 0) return states;
-    const idle = new Set(yield* projections.listIdleAppOwnedChildThreadIds(parentId));
+    const idle = new Set(
+      yield* projections.listIdleAppOwnedChildThreadIds(parentId, { owedNoTurn: true }),
+    );
     for (const childId of childIds) {
       if (idle.has(childId) || visited.has(childId)) continue;
       visited.add(childId);

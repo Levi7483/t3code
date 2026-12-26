@@ -932,9 +932,13 @@ export interface ProjectionStoreV2Shape {
   readonly listAppOwnedChildThreadIds: (
     threadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionStoreV2Error>;
-  /** The app-owned child threads that Stop can skip: no work of their own and no subagents. */
+  /**
+   * The app-owned child threads that Stop can skip: no work of their own and no subagents. With
+   * `owedNoTurn`, also none that T3 Code may still give a turn after a restart or a failure.
+   */
   readonly listIdleAppOwnedChildThreadIds: (
     threadId: ThreadId,
+    options?: { readonly owedNoTurn?: true },
   ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionStoreV2Error>;
   /** The thread that delegated this app-owned task. */
   readonly findAppOwnedTaskThreadId: (
@@ -10283,7 +10287,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     // Stricter than Stop's own check, which still decides for every child this leaves out. A child
     // with a missing or unreadable thread row is left out too.
     const listIdleAppOwnedChildThreadIds: ProjectionStoreV2Shape["listIdleAppOwnedChildThreadIds"] =
-      (threadId) =>
+      (threadId, options) =>
         sql<{ readonly thread_id: string }>`
         SELECT t.thread_id
         FROM (
@@ -10339,7 +10343,32 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 INDEXED BY orchestration_v2_projection_provider_threads_pending_tasks_idx
               WHERE owner_node_id IS NOT NULL AND ${providerThreadHasPendingBackgroundTasks}
             )
-          )`.pipe(
+          )
+          ${
+            options?.owedNoTurn === true
+              ? sql`
+          AND NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_effect_outbox AS effect
+            WHERE effect.thread_id = t.thread_id
+              AND effect.status IN ('pending', 'running')
+              AND effect.effect_type = 'provider-runtime.continue'
+          )
+          -- Before its limit resume or its next continuation is saved. A reordered queue can leave
+          -- the run that ended last below the highest ordinal.
+          AND COALESCE((
+            SELECT latest.status FROM orchestration_v2_projection_runs AS latest
+            WHERE latest.thread_id = t.thread_id
+              AND latest.status <> 'queued'
+              AND NOT (
+                latest.status = 'cancelled'
+                AND json_extract(latest.payload_json, '$.startedAt') IS NULL
+              )
+            ORDER BY latest.completed_at IS NULL DESC, latest.completed_at DESC,
+              latest.ordinal DESC, latest.run_id DESC
+            LIMIT 1
+          ), '') <> 'failed'`
+              : sql``
+          }`.pipe(
           Effect.map((rows) => rows.map((row) => ThreadId.make(row.thread_id))),
           Effect.mapError(controlReadError(threadId)),
         );

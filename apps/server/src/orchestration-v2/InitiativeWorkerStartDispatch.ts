@@ -2,8 +2,11 @@ import { CommandId, type NodeId, type ThreadId } from "@t3tools/contracts/baseSc
 import type {
   OrchestrationV2AppThread,
   OrchestrationV2Run,
+  OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
+import { hasPendingBackgroundSubagent } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Context from "effect/Context";
 
 import { followUpOwnerRun } from "./CommandPolicy.ts";
@@ -38,9 +41,32 @@ export const isServerStartedWorker = (threadId: ThreadId) => threadId.startsWith
 /**
  * Whether this is the task such a worker was started for, not a follow-up to it. A Stop, pause or
  * archive that covers it disposes its delivery; the turn it hangs under, and that turn's cohort,
- * may have been stopped before it existed and say nothing about it.
+ * may have been stopped before it existed and say nothing about it. A client can give a follow-up
+ * an ID like this one, but not the thread that goes with it.
  */
-export const isServerStartedTask = (taskId: NodeId) => taskId.startsWith(TASK_ID_PREFIX);
+export const isServerStartedTask = (task: {
+  readonly id: NodeId | string;
+  readonly childThreadId?: ThreadId | null | undefined;
+}) =>
+  task.id.startsWith(TASK_ID_PREFIX) &&
+  task.childThreadId === `${THREAD_ID_PREFIX}${task.id.slice(TASK_ID_PREFIX.length)}`;
+
+/**
+ * Whether a background subagent of the provider's own keeps the agent at work after its turn. A
+ * worker the server started says nothing about that: its coordinator can have been idle all along.
+ */
+export const hasBackgroundSubagentOfItsOwn = (
+  shell: Pick<OrchestrationV2ThreadShell, "pendingBackgroundTasks">,
+  providerInstanceId: ProviderInstanceId | undefined,
+) =>
+  hasPendingBackgroundSubagent(
+    shell.pendingBackgroundTasks?.filter(
+      (task) =>
+        task.kind !== "subagent" ||
+        !isServerStartedTask({ id: task.taskId, childThreadId: task.childThreadId }),
+    ),
+    providerInstanceId,
+  );
 
 /**
  * A worker's base as saved: the commit it starts from and the ref that had it. This is Git's own
