@@ -40,11 +40,12 @@ export function ignoreHeldEnter(event: KeyboardEvent) {
 
 /** One request is open at a time, so only the threads behind it are loaded. */
 export function useOpenRequest({
-  threadRef: { environmentId },
+  threadRef: { environmentId, threadId },
   asking,
   asked: initiallyAsked,
   moved,
 }: {
+  /** The coordinator, which can be one of `asking` too, with only its own requests. */
   readonly threadRef: ScopedThreadRef;
   /** In the order they open. */
   readonly asking: ReadonlyArray<AskingThread>;
@@ -65,7 +66,10 @@ export function useOpenRequest({
   const [resolvedElsewhere, setResolvedElsewhere] = useState(() =>
     asked === null || asking.some(({ id }) => id === asked.id) ? null : asked.title,
   );
-  const requests = useAskingRequests(open && scopeThreadRef(environmentId, open.id));
+  const requests = useAskingRequests(
+    open && scopeThreadRef(environmentId, open.id),
+    open?.id === threadId ? "own" : "family",
+  );
   const clicks = useLandedClicks([
     ...moved,
     ...(asked === null ? [] : [`asked:${asked.id}`]),

@@ -1,0 +1,283 @@
+import { useAtomValue } from "@effect/atom-react";
+import { connectionErrorText } from "@t3tools/client-runtime/connection";
+import {
+  INITIATIVE_BOARD_COLUMNS,
+  type InitiativeBoardColumn,
+} from "@t3tools/client-runtime/initiative-board";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { Initiative } from "@t3tools/contracts/initiative";
+import { Link, useNavigate } from "@tanstack/react-router";
+import { part, plural, T, useGT, useMessages } from "gt-react";
+import { SquareKanbanIcon } from "lucide-react";
+import { type ReactNode, useRef, useState } from "react";
+import { flushSync } from "react-dom";
+
+import { isElectron } from "~/env";
+import { workspaceAreaProps } from "~/lib/workspaceFocus";
+import {
+  initiativeBoardRowsAtom,
+  initiativeBoardSupportedAtom,
+  initiativeNeedsYouAtom,
+} from "~/state/initiativeBoard";
+import { useInitiative } from "~/state/initiatives";
+import { environmentUnreachableAtom, useEnvironmentConnection } from "~/state/presentation";
+import { type EnvironmentQueryView, useEnvironmentQuery } from "~/state/query";
+import { serverEnvironment } from "~/state/server";
+import { textDirection } from "~/textDirection";
+import { PageEmptyState } from "../PageEmptyState";
+import { useOpenThreadFamily } from "../ThreadRouteView";
+import { Button } from "../ui/button";
+import { SidebarInset } from "../ui/sidebar";
+import {
+  WorkspaceBreadcrumb,
+  WorkspaceBreadcrumbItem,
+  WorkspaceBreadcrumbSeparator,
+} from "../WorkspaceBreadcrumb";
+import { WorkspacePageHeader } from "../WorkspacePageHeader";
+import { InitiativeBoard } from "./InitiativeBoard";
+import { openInitiativeChat } from "./openInitiative";
+
+type BoardInitiative =
+  | { readonly kind: "loading" | "missing" | "unsupported" }
+  | { readonly kind: "disconnected"; readonly reason: string | null }
+  | { readonly kind: "failed"; readonly query: EnvironmentQueryView<unknown> }
+  | { readonly kind: "ready"; readonly initiative: Initiative };
+
+const NOT_CONNECTED_PHASES: ReadonlySet<string> = new Set(["offline", "error", "unsupported"]);
+
+/** The initiative, or why there is no board for it. Asks a server only for what it knows. */
+function useBoardInitiative(threadRef: ScopedThreadRef): BoardInitiative {
+  const m = useMessages();
+  const { environmentId } = threadRef;
+  const unreachable = useAtomValue(environmentUnreachableAtom(environmentId));
+  const supported = useAtomValue(initiativeBoardSupportedAtom(environmentId));
+  const { connection } = useEnvironmentConnection(environmentId);
+  const query = useEnvironmentQuery(
+    supported === true ? serverEnvironment.initiativesLive({ environmentId, input: {} }) : null,
+  );
+  const initiative = useInitiative(threadRef);
+  if (unreachable) return { kind: "missing" };
+  if (supported === null) {
+    return connection !== null && NOT_CONNECTED_PHASES.has(connection.phase)
+      ? { kind: "disconnected", reason: connectionErrorText(connection, m) }
+      : { kind: "loading" };
+  }
+  if (!supported) return { kind: "unsupported" };
+  if (initiative === undefined) {
+    return query.error === null || query.isPending
+      ? { kind: "loading" }
+      : { kind: "failed", query };
+  }
+  return initiative === null ? { kind: "missing" } : { kind: "ready", initiative };
+}
+
+export function InitiativeBoardPage({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
+  const found = useBoardInitiative(threadRef);
+  if (found.kind === "ready") {
+    return <LoadedInitiative threadRef={threadRef} initiative={found.initiative} />;
+  }
+  return (
+    <BoardPageFrame name={null}>
+      {found.kind === "loading" ? (
+        <BoardLoading />
+      ) : found.kind === "failed" ? (
+        <BoardFailed query={found.query} />
+      ) : (
+        <div className="flex min-h-0 flex-1 items-center p-6">
+          {found.kind === "missing" ? (
+            <PageEmptyState
+              icon={<SquareKanbanIcon />}
+              title={<T>Initiative not found</T>}
+              description={
+                <T>It was deleted, the link is wrong, or its environment isn't connected here.</T>
+              }
+            >
+              <Button size="sm" render={<Link to="/initiatives" />}>
+                <T>Open initiatives</T>
+              </Button>
+            </PageEmptyState>
+          ) : found.kind === "disconnected" ? (
+            <PageEmptyState
+              icon={<SquareKanbanIcon />}
+              title={<T>This environment isn't connected.</T>}
+              description={found.reason}
+            >
+              <Button size="sm" render={<Link to="/settings/connections" />}>
+                <T>Open Environments</T>
+              </Button>
+            </PageEmptyState>
+          ) : (
+            <PageEmptyState
+              icon={<SquareKanbanIcon />}
+              title={<T>The board isn't available</T>}
+              description={<T>Update T3 Code on this environment to use it.</T>}
+            />
+          )}
+        </div>
+      )}
+    </BoardPageFrame>
+  );
+}
+
+function LoadedInitiative({
+  threadRef,
+  initiative,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly initiative: Initiative;
+}) {
+  const navigate = useNavigate();
+  const { environmentId, threadId } = threadRef;
+  // Without it, workers that settled a while ago are not known.
+  useOpenThreadFamily(threadRef, true);
+  const rows = useAtomValue(initiativeBoardRowsAtom(threadKey(threadRef)));
+  const query = useEnvironmentQuery(
+    serverEnvironment.initiativeTasksLive({ environmentId, input: { initiativeId: threadId } }),
+  );
+  const [picked, setPicked] = useState<InitiativeBoardColumn | null>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const showNeedsYou = () => {
+    flushSync(() => setPicked("needs-you"));
+    const column = contentRef.current?.querySelector<HTMLElement>(
+      '[data-board-column="needs-you"]',
+    );
+    column?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    column?.focus({ preventScroll: true });
+  };
+  return (
+    <BoardPageFrame
+      name={initiative.name}
+      actions={
+        <>
+          <NeedsYouButton threadRef={threadRef} onClick={showNeedsYou} />
+          {/* The chat of an archived initiative is archived too. */}
+          {initiative.status === "archived" ? null : (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => openInitiativeChat(navigate, threadRef)}
+            >
+              <T>Open chat</T>
+            </Button>
+          )}
+        </>
+      }
+    >
+      <div ref={contentRef} className="flex min-h-0 flex-1 flex-col">
+        {rows !== null ? (
+          <InitiativeBoard
+            threadRef={threadRef}
+            initiative={initiative}
+            rows={rows}
+            query={query}
+            picked={picked}
+            onPick={setPicked}
+          />
+        ) : query.error === null || query.isPending ? (
+          <BoardLoading />
+        ) : (
+          <BoardFailed query={query} />
+        )}
+      </div>
+    </BoardPageFrame>
+  );
+}
+
+const needsYouCount = (needsYou: { readonly entries: ReadonlyArray<unknown> } | null) =>
+  needsYou?.entries.length ?? 0;
+
+function NeedsYouButton({
+  threadRef,
+  onClick,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly onClick: () => void;
+}) {
+  const gt = useGT();
+  const count = useAtomValue(initiativeNeedsYouAtom(threadKey(threadRef)), needsYouCount);
+  return count === 0 ? null : (
+    <Button size="sm" variant="warning-outline" onClick={onClick}>
+      {gt`${plural(
+        { count },
+        { one: part`${{ count }} needs you`, other: part`${{ count }} need you` },
+      )}`}
+    </Button>
+  );
+}
+
+function BoardPageFrame({
+  name,
+  actions,
+  children,
+}: {
+  /** The initiative's, null while there is none. */
+  readonly name: string | null;
+  readonly actions?: ReactNode;
+  readonly children: ReactNode;
+}) {
+  const gt = useGT();
+  return (
+    <SidebarInset
+      {...workspaceAreaProps("initiative-board", 1)}
+      className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
+    >
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+        <WorkspacePageHeader electron={isElectron} className="border-b">
+          <WorkspaceBreadcrumb ariaLabel={gt`Initiatives breadcrumb`} className="flex-1">
+            <WorkspaceBreadcrumbItem>
+              <Link to="/initiatives" className="hover:text-foreground">
+                <T>Initiatives</T>
+              </Link>
+            </WorkspaceBreadcrumbItem>
+            {name === null ? null : (
+              <>
+                <WorkspaceBreadcrumbSeparator />
+                <WorkspaceBreadcrumbItem current>
+                  <h1 className="truncate" dir={textDirection(name)}>
+                    {name}
+                  </h1>
+                </WorkspaceBreadcrumbItem>
+              </>
+            )}
+          </WorkspaceBreadcrumb>
+          {actions}
+        </WorkspacePageHeader>
+        {children}
+      </div>
+    </SidebarInset>
+  );
+}
+
+function BoardLoading() {
+  const gt = useGT();
+  return (
+    <div
+      role="status"
+      aria-label={gt`Loading the board`}
+      className="flex min-h-0 flex-1 gap-3 overflow-hidden p-3"
+    >
+      {INITIATIVE_BOARD_COLUMNS.map((column) => (
+        <div key={column} className="min-w-64 flex-1 rounded-lg bg-muted/40" />
+      ))}
+    </div>
+  );
+}
+
+function BoardFailed({
+  query: { error, refresh },
+}: {
+  readonly query: EnvironmentQueryView<unknown>;
+}) {
+  return (
+    <div
+      role="alert"
+      className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-sm"
+    >
+      <p className="text-muted-foreground">{error}</p>
+      <Button size="sm" variant="outline" onClick={refresh}>
+        <T>Try again</T>
+      </Button>
+    </div>
+  );
+}

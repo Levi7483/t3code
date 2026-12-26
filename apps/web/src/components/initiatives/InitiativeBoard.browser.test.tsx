@@ -1,0 +1,743 @@
+import type * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
+import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { InitiativeTaskError } from "@t3tools/contracts/initiativeTask";
+import { IssueTrackerKind } from "@t3tools/contracts/issue";
+import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
+import { expect, it, vi } from "vite-plus/test";
+import { commands, type Locator, page, userEvent } from "vite-plus/test/browser";
+
+import "~/index.css";
+
+import { openCommandPalette } from "~/commandPaletteBus";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { environmentPresentations } from "~/state/presentation";
+import { resolveThreadRouteTarget } from "~/threadRoutes";
+import {
+  addThread,
+  answerRpc,
+  dropConnection,
+  ENVIRONMENT_ID,
+  signInWith,
+  type FakeDriver,
+  type FakeThread,
+} from "../../../test/fakeEnvironment";
+import {
+  asking,
+  fakeInitiative,
+  marked,
+  pullRequest,
+  refusedTask,
+  running,
+  savedTask,
+  sentAnswers,
+  serveInitiative,
+  settled,
+  workedBy,
+} from "../../../test/initiativeFixtures";
+import { openApp } from "../../../test/openApp";
+
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the socket is the only fake layer, and openApp needs it mocked from the test file
+vi.mock(
+  "../../../../../packages/client-runtime/src/connection/driver.ts",
+  async (importOriginal) => {
+    const [actual, { fakeDriver }, Layer] = await Promise.all([
+      importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
+      import("../../../test/fakeEnvironment"),
+      import("effect/Layer"),
+    ]);
+    return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
+  },
+);
+
+type Served = Parameters<typeof serveInitiative>[2] & {
+  readonly threads?: ReadonlyArray<FakeThread>;
+  readonly coordinator?: FakeThread;
+};
+
+const boardPath = (id: string) => `/initiatives/${ENVIRONMENT_ID}/${id}`;
+const threadPath = (id: string) => `/${ENVIRONMENT_ID}/${id}`;
+const main = () => page.getByRole("main");
+const button = (name: string | RegExp) => main().getByRole("button", { name, exact: true });
+const column = (name: string) => main().getByRole("region", { name, exact: true });
+const header = (name: string) => column(name).getByRole("heading").first();
+
+/** Serves an initiative and opens the app wide enough for all five columns, on its board. */
+async function openBoard(
+  fixture: ReturnType<typeof fakeInitiative>,
+  { threads = [], coordinator = fixture.coordinator, ...served }: Served = {},
+  { path = boardPath(fixture.initiative.id), width = 1_800 } = {},
+) {
+  await using stack = new AsyncDisposableStack();
+  const server = stack.use(serveInitiative(fixture.initiative, [coordinator, ...threads], served));
+  await page.viewport(width, 900);
+  const app = stack.use(await openApp(path));
+  const opened = stack.move();
+  return { app, server, [Symbol.asyncDispose]: () => opened.disposeAsync() };
+}
+
+/** The words on each card of a column, its title first and the rest sorted, so the layout is free. */
+const cards = (name: string) =>
+  column(name)
+    .getByRole("list", { name, exact: true })
+    .elements()
+    .flatMap((list) => [...list.children])
+    .map((card) => {
+      const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+      const texts: Array<string> = [];
+      while (walker.nextNode()) texts.push(...(walker.currentNode.textContent ?? "").split("·"));
+      const [title = "", ...rest] = texts.map((text) => text.trim()).filter((text) => text !== "");
+      return [title, ...rest.toSorted()];
+    });
+const titles = (name: string) => cards(name).map(([title]) => title);
+const showsCards = (name: string, expected: ReadonlyArray<ReadonlyArray<string>>) =>
+  vi.waitFor(() => expect(cards(name)).toEqual(expected));
+const showsTitles = (name: string, expected: ReadonlyArray<string>) =>
+  vi.waitFor(() => expect(titles(name)).toEqual(expected));
+const card = (name: string, title: string) =>
+  column(name)
+    .getByRole("list", { name, exact: true })
+    .getByRole("listitem")
+    .filter({ hasText: title });
+
+async function act(task: string, action: string) {
+  await button(`Actions for ${task}`).click();
+  await page.getByRole("menuitem", { name: action, exact: true }).click();
+}
+
+const failurePopUp = (title: string) => page.getByRole("dialog").filter({ hasText: title });
+const goesTo = (app: Awaited<ReturnType<typeof openApp>>, path: string) =>
+  vi.waitFor(() => expect(app.router.state.location.pathname).toBe(path));
+
+const CSV = "Add CSV export";
+const NODE = "Drop Node 18";
+const SPEED = "Speed up search";
+const NOTES = "Write release notes";
+const CONFIG = "Rename the config file";
+/** To do is not first in the list, and a task of another column is in the middle of it. */
+const mixedTasks = (worker: FakeThread) => [
+  savedTask("node", NODE, marked("done")),
+  savedTask("csv", CSV),
+  savedTask("config", CONFIG, workedBy(worker.id)),
+  savedTask("speed", SPEED),
+  savedTask("notes", NOTES),
+];
+
+it("shows each task once in its column, in the saved order, and moves it without a reload", async () => {
+  const fixture = fakeInitiative("columns");
+  const { worker } = fixture;
+  const csv = worker("csv", "Export worker");
+  const search = worker("search", "Search worker");
+  const charts = worker("charts", "Research worker");
+  const config = worker("config", "Config worker", settled);
+  const publish = asking(worker("publish", "Release worker"), null, 0);
+  const help = ThreadId.make("columns-help");
+  const merged = ThreadId.make("columns-merged");
+  using _titles = answerRpc(ORCHESTRATION_V2_WS_METHODS.getThreadTitles, () =>
+    Effect.succeed({ [help]: "Help worker", [merged]: "Login worker" }),
+  );
+  const tasks = [
+    savedTask("notes", NOTES),
+    savedTask("speed", SPEED, workedBy(search.id, { pullRequests: [pullRequest(12, "open")] })),
+    savedTask("node", NODE, marked("done")),
+    savedTask("csv", CSV, {
+      ...workedBy(csv.id),
+      issue: {
+        tracker: IssueTrackerKind.make("linear"),
+        key: "WEB-12",
+        url: "https://linear.app/acme/issue/WEB-12",
+      },
+    }),
+    savedTask("logo", "Draw a logo", marked("canceled")),
+    savedTask("publish", "Publish the package", workedBy(publish.id)),
+    savedTask("charts", "Compare chart libraries", workedBy(charts.id)),
+    savedTask("config", CONFIG, workedBy(config.id)),
+    savedTask(
+      "help",
+      "Sort the help text",
+      workedBy(help, { gone: "archived", pullRequests: [pullRequest(31, "open")] }),
+    ),
+    savedTask("color", "Color the output", workedBy(ThreadId.make("gone"), { gone: "deleted" })),
+    savedTask(
+      "login",
+      "Fix the login",
+      workedBy(merged, { gone: "archived", pullRequests: [pullRequest(7, "merged")] }),
+    ),
+  ];
+  await using opened = await openBoard(fixture, {
+    tasks,
+    threads: [running(csv), search, charts, config, publish],
+  });
+  const working = [CSV, "Export worker", "WEB-12"];
+  const reviewed = [
+    ["Compare chart libraries", "No PR", "Research worker"],
+    ["Sort the help text", "Archived", "Help worker", "PR #31"],
+  ];
+  const finished = [
+    [CONFIG, "Config worker", "Done because its worker is settled."],
+    [
+      "Fix the login",
+      "Archived",
+      "Done because all its worker's pull requests are merged.",
+      "Login worker",
+      "PR #7",
+    ],
+  ];
+  await showsCards("To do", [[NOTES], ["Color the output", "Deleted worker"]]);
+  await showsCards("Working", [working]);
+  await showsTitles("Needs you", ["Publish the package"]);
+  await showsCards("In review", [[SPEED, "PR #12", "Search worker"], ...reviewed]);
+  await showsCards("Done", [[NODE], ...finished]);
+  // The Canceled group has its own count.
+  await expect.element(header("Done")).toMatchTextContent(/^Done\s*\(?3\)?$/);
+  const canceled = column("Done").getByRole("button", { name: /^Canceled/ });
+  await expect.element(canceled).toMatchTextContent(/^Canceled\s*\(?1\)?$/);
+  await expect.element(canceled).toHaveAttribute("aria-expanded", "false");
+  await expect.element(main().getByText("Draw a logo")).not.toBeInTheDocument();
+  await canceled.click();
+  await expect.element(column("Done").getByText("Draw a logo")).toBeVisible();
+
+  addThread(csv);
+  await showsCards("In review", [
+    [SPEED, "PR #12", "Search worker"],
+    [CSV, "Export worker", "No PR", "WEB-12"],
+    ...reviewed,
+  ]);
+  await showsCards("Working", []);
+  opened.server.setTasks([
+    { ...tasks[0]!, ...marked("done") },
+    savedTask("docs", "Write the docs"),
+    ...tasks.slice(2),
+  ]);
+  await showsCards("Done", [[NOTES], [NODE], ...finished]);
+  await showsCards("To do", [["Write the docs"], ["Color the output", "Deleted worker"]]);
+});
+
+it("the palette, the list and the Overview open the board, and the board opens the chat", async () => {
+  const fixture = fakeInitiative("ways");
+  const { id, name } = fixture.initiative;
+  await using opened = await openBoard(
+    fixture,
+    {
+      tasks: [savedTask("csv", CSV)],
+      threads: [fixture.worker("one", "First helper"), fixture.worker("two", "Second helper")],
+    },
+    { path: threadPath(id) },
+  );
+  const { app, server } = opened;
+  const threadsTab = page
+    .getByRole("group", { name: "Initiative section" })
+    .getByRole("button", { name: "Threads", exact: true });
+  await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+  await expect.element(threadsTab).not.toBeInTheDocument();
+  openCommandPalette({ query: "initiative board" });
+  await page.getByRole("option", { name: /Open initiative board/ }).click();
+  await goesTo(app, boardPath(id));
+  await showsTitles("To do", [CSV]);
+  // Shortcuts, the sidebar and the palette act on the thread they find here.
+  const params = Object.assign({}, ...app.router.state.matches.map((match) => match.params));
+  expect(resolveThreadRouteTarget(params)).toBeNull();
+
+  await button("Open chat").click();
+  await goesTo(app, threadPath(id));
+  await expect.element(threadsTab).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Open board", exact: true }).click();
+  await goesTo(app, boardPath(id));
+  await button("2 workers without a task").click();
+  await goesTo(app, threadPath(id));
+  await expect.element(threadsTab).toHaveAttribute("aria-pressed", "true");
+
+  app.router.history.push("/initiatives");
+  await button(`Open board: ${name}`).click();
+  await goesTo(app, boardPath(id));
+  app.router.history.back();
+  await goesTo(app, "/initiatives");
+  server.setInitiatives([{ ...fixture.initiative, status: "archived" }]);
+  await expect.element(button(`Unarchive ${name}`)).toBeVisible();
+  await button(`Open board: ${name}`).click();
+  await goesTo(app, boardPath(id));
+  await showsTitles("To do", [CSV]);
+});
+
+const REQUESTS = /^Requests from /;
+const openRequests = () => column("Needs you").getByRole("group", { name: REQUESTS });
+
+it("answers what waits for you in one place, longest wait first and one at a time", async () => {
+  const fixture = fakeInitiative("answering-board");
+  const { worker, initiative } = fixture;
+  const publish = asking(worker("publish", "Release worker"), null, 5);
+  const alone = asking(worker("alone", "Date worker"), "Which time zone?", 0);
+  await using _opened = await openBoard(fixture, {
+    tasks: [
+      savedTask("csv", CSV),
+      savedTask("publish", "Publish the package", workedBy(publish.id)),
+    ],
+    threads: [publish, alone],
+    coordinator: asking(fixture.coordinator, "Which provider?", 2),
+  });
+  const order = [alone.title, "Coordinator", "Publish the package"];
+  await showsTitles("Needs you", order);
+  await expect.element(button("3 need you")).toBeVisible();
+  await expect.element(openRequests()).toMatchTextContent(/Which time zone\?/);
+  expect(openRequests().elements()).toHaveLength(1);
+  const typed = openRequests().getByRole("textbox", { name: "Your answer" });
+  await userEvent.fill(typed, "UT");
+  await card("Needs you", alone.title)
+    .getByRole("button", { name: /^Hide request: / })
+    .click();
+  await expect.element(openRequests()).not.toBeInTheDocument();
+  await card("Needs you", alone.title)
+    .getByRole("button", { name: /^Answer: / })
+    .click();
+  await expect.element(typed).toHaveValue("UT");
+  await typed.click();
+  await userEvent.keyboard("{End}");
+
+  // It has waited longest, but nothing may move while an answer is being typed.
+  const late = asking(worker("late", "Docs worker"), "Which language?", -5);
+  addThread(late);
+  await showsTitles("Needs you", [...order, late.title]);
+  await expect.element(button("4 need you")).toBeVisible();
+  await userEvent.keyboard("C");
+  await expect.element(typed).toHaveValue("UTC");
+
+  await openRequests()
+    .getByRole("button", { name: /^Submit/ })
+    .click();
+  await vi.waitFor(() => expect(sentAnswers()).toHaveLength(1));
+  addThread(running(alone));
+  await expect.element(openRequests()).toMatchTextContent(/Which provider\?/);
+  await showsTitles("Needs you", ["Coordinator", "Publish the package", late.title]);
+  await userEvent.fill(typed, "The first");
+  await openRequests()
+    .getByRole("button", { name: /^Submit/ })
+    .click();
+  await vi.waitFor(() => expect(sentAnswers()).toHaveLength(2));
+
+  const approve = openRequests().getByRole("button", { name: "Approve", exact: true });
+  addThread(running(fixture.coordinator));
+  // The rest of a double-click lands on the approval that took the question's place.
+  await vi.waitFor(() => {
+    const element = approve.element();
+    if (!(element instanceof HTMLElement)) throw new Error("Approve is not a button");
+    const { x, y, width, height } = element.getBoundingClientRect();
+    expect(element.contains(document.elementFromPoint(x + width / 2, y + height / 2))).toBe(false);
+    element.click();
+  });
+  expect(sentAnswers()).toHaveLength(2);
+  // Playwright waits until the button takes clicks.
+  await approve.click();
+  await vi.waitFor(() => expect(sentAnswers()).toHaveLength(3));
+  expect(sentAnswers()).toMatchObject([
+    { threadId: alone.id, answers: { answer: "UTC" } },
+    { threadId: initiative.id, answers: { answer: "The first" } },
+    { threadId: publish.id, decision: "accept" },
+  ]);
+});
+
+it("says why each one waits, and offers every request once", async () => {
+  const fixture = fakeInitiative("reasons");
+  const { worker } = fixture;
+  const shared = asking(worker("shared", "Release worker"), null, 1);
+  const finished = asking(worker("finished", "Date worker"), "Which time zone?", 2);
+  const failed = worker("failed", "Export worker", { status: "failed" });
+  const limited = worker("limited", "Search worker", {
+    status: "failed",
+    lastErrorClass: "usage_limit",
+  });
+  const stopped = worker("stopped", "Config worker", { status: "interrupted" });
+  await using _opened = await openBoard(fixture, {
+    tasks: [
+      savedTask("first", "Publish the package", workedBy(shared.id)),
+      savedTask("second", "Tag the release", workedBy(shared.id)),
+      savedTask("dates", "Fix the dates", { ...workedBy(finished.id), ...marked("done") }),
+      savedTask("csv", CSV, workedBy(failed.id)),
+      savedTask("speed", SPEED, workedBy(limited.id)),
+      savedTask("config", CONFIG, workedBy(stopped.id, { unfinished: true })),
+    ],
+    threads: [shared, finished, failed, limited, stopped],
+    coordinator: asking(fixture.coordinator, "Which provider?", 3),
+  });
+  const reasons = [
+    "Needs approval",
+    "Asks a question",
+    "Waits for you",
+    "Failed",
+    "Hit a usage limit",
+    "Didn't finish",
+  ];
+  const offers = (title: string) =>
+    card("Needs you", title)
+      .getByRole("button", { name: /^(Answer|Hide request): / })
+      .elements().length;
+  await vi.waitFor(() =>
+    expect(
+      cards("Needs you").map(([title = "", ...words]) => [
+        title,
+        ...words.filter((word) => reasons.includes(word)),
+        offers(title),
+      ]),
+    ).toEqual([
+      [CSV, "Failed", 0],
+      [SPEED, "Hit a usage limit", 0],
+      [CONFIG, "Didn't finish", 0],
+      ["Publish the package", "Needs approval", 1],
+      ["Tag the release", "Needs approval", 0],
+      [finished.title, "Asks a question", 1],
+      ["Coordinator", "Asks a question", 1],
+    ]),
+  );
+  await showsTitles("Done", ["Fix the dates"]);
+  await expect.element(button("7 need you")).toBeVisible();
+
+  // The coordinator's requests are its own, not those of every worker below it.
+  await card("Needs you", "Coordinator")
+    .getByRole("button", { name: /^Answer: / })
+    .click();
+  await expect.element(openRequests()).toMatchTextContent(/Which provider\?/);
+  expect(openRequests().elements()).toHaveLength(1);
+  await expect.element(openRequests()).not.toMatchTextContent(/Which time zone|npm publish/);
+});
+
+it("a To do card is reordered with the keyboard, and goes back when that is refused", async () => {
+  const fixture = fakeInitiative("reordering");
+  const config = running(fixture.worker("config", "Config worker"));
+  const reason = "Could not save the task.";
+  await using opened = await openBoard(fixture, {
+    tasks: mixedTasks(config),
+    threads: [config],
+    replyToTask: (save, index) => (index === 0 ? refusedTask(reason) : save),
+  });
+  const { initiative } = fixture;
+  await showsTitles("To do", [CSV, SPEED, NOTES]);
+  const handle = button(`Reorder ${NOTES}`);
+  await handle.click();
+  const press = async (key: string, says: string | RegExp) => {
+    await userEvent.keyboard(key);
+    await expect.element(page.getByText(says, { exact: true })).toBeInTheDocument();
+  };
+  const pickUp = () =>
+    press(" ", new RegExp(`^(Picked up ${NOTES}\\.|${NOTES} is back in its place\\.)$`));
+  const toTop = async () => {
+    await pickUp();
+    await press("{ArrowUp}", `${NOTES} is over ${SPEED}.`);
+    await press("{ArrowUp}", `${NOTES} is over ${CSV}.`);
+  };
+  await pickUp();
+  await press("{ArrowUp}", `${NOTES} is over ${SPEED}.`);
+  await press("{ArrowDown}", `${NOTES} is back in its place.`);
+  await press(" ", `Put ${NOTES} back.`);
+  expect(opened.server.calls).toEqual([]);
+
+  // Behind the finished task above To do, not at the top of the whole list.
+  const move = { initiativeId: initiative.id, id: "notes", after: "node" };
+  await toTop();
+  await userEvent.keyboard(" ");
+  const refusal = failurePopUp("Could not move the task");
+  await expect.element(refusal.getByText(reason)).toBeVisible();
+  await showsTitles("To do", [CSV, SPEED, NOTES]);
+  expect(opened.server.calls).toEqual([move]);
+
+  await handle.click();
+  await toTop();
+  await userEvent.keyboard(" ");
+  await showsTitles("To do", [NOTES, CSV, SPEED]);
+  await vi.waitFor(() => expect(opened.server.calls).toEqual([move, move]));
+});
+
+it("a card dropped on another column goes back, and Done says how to finish a task", async () => {
+  const fixture = fakeInitiative("dropping");
+  const config = running(fixture.worker("config", "Config worker"));
+  await using opened = await openBoard(fixture, { tasks: mixedTasks(config), threads: [config] });
+  await showsTitles("To do", [CSV, SPEED, NOTES]);
+  const handles = main().getByRole("button", { name: /^Reorder / });
+  expect(handles.elements().map((handle) => handle.getAttribute("aria-label"))).toEqual(
+    [CSV, SPEED, NOTES].map((title) => `Reorder ${title}`),
+  );
+  const hint = main().getByRole("status").filter({ hasText: "Use Mark done in the card's menu." });
+  /** The last place is where the card is dropped. */
+  const drag = async (places: ReadonlyArray<Locator>, beforeDrop: () => Promise<unknown>) => {
+    await userEvent.hover(button(`Reorder ${NOTES}`));
+    await commands.pointerDown();
+    try {
+      // Forced, since the dragged card is under the pointer.
+      for (const place of places) await userEvent.hover(place, { force: true });
+      await beforeDrop();
+    } finally {
+      await commands.pointerUp();
+    }
+  };
+  const staysPut = async () => {
+    await showsTitles("To do", [CSV, SPEED, NOTES]);
+    await showsTitles("Working", [CONFIG]);
+    await showsTitles("Done", [NODE]);
+    expect(opened.server.calls).toEqual([]);
+  };
+
+  await drag([column("Working"), column("Done")], () => expect.element(hint).toBeVisible());
+  await expect.element(hint).toBeVisible();
+  await staysPut();
+  await drag([column("Done"), column("Working")], () =>
+    expect.element(hint).not.toBeInTheDocument(),
+  );
+  await staysPut();
+  // The same gesture does move a card inside To do.
+  await drag([column("Done"), card("To do", CSV)], () =>
+    expect.element(page.getByText(`${NOTES} is over ${CSV}.`, { exact: true })).toBeInTheDocument(),
+  );
+  await showsTitles("To do", [NOTES, CSV, SPEED]);
+  await vi.waitFor(() =>
+    expect(opened.server.calls).toEqual([
+      { initiativeId: fixture.initiative.id, id: "notes", after: "node" },
+    ]),
+  );
+});
+
+it("only an initiative that isn't archived can be changed, and only with permission", async () => {
+  const fixture = fakeInitiative("permitted");
+  const { initiative } = fixture;
+  const asks = asking(fixture.worker("asks", "Release worker"), null, 0);
+  const config = running(fixture.worker("config", "Config worker"));
+  await using opened = await openBoard(fixture, {
+    tasks: mixedTasks(config),
+    threads: [config, asks],
+  });
+  const lines = {
+    archived: main().getByText("This initiative is archived. Unarchive it to continue."),
+    paused: main().getByText("This initiative is paused."),
+  };
+  const controls = () =>
+    main()
+      .getByRole("button", { name: /^(Reorder|Actions for|Answer|Hide request|Approve|Open chat)/ })
+      .elements()
+      .map((control) => control.getAttribute("aria-label") ?? control.textContent)
+      .map((name) => name.replace(/^Hide request: .*/, "Hide request"))
+      .toSorted();
+  const showsControls = async (all: ReadonlyArray<string>, reading: ReadonlyArray<string>) => {
+    for (const status of ["archived", "paused", "active"] as const) {
+      opened.server.setInitiatives([{ ...initiative, status }]);
+      const expected = status === "archived" ? [] : [...all, ...reading].toSorted();
+      await vi.waitFor(() => expect([status, controls()]).toEqual([status, expected]));
+      for (const [line, shown] of Object.entries(lines)) {
+        await (line === status
+          ? expect.element(shown).toBeVisible()
+          : expect.element(shown).not.toBeInTheDocument());
+      }
+      expect(titles("To do")).toEqual([CSV, SPEED, NOTES]);
+      expect(cards("Needs you").at(0)).toContain("Needs approval");
+    }
+  };
+  const all = [
+    ...[NODE, CSV, CONFIG, SPEED, NOTES].map((title) => `Actions for ${title}`),
+    ...[CSV, SPEED, NOTES].map((title) => `Reorder ${title}`),
+    "Approve",
+    "Hide request",
+  ];
+  await showsControls(all, ["Open chat"]);
+  await using _signedIn = await signInWith([AuthOrchestrationReadScope]);
+  await showsControls([], ["Open chat"]);
+});
+
+it("says that tasks are loading or could not be read, and is only then empty", async () => {
+  const fixture = fakeInitiative("reading");
+  const reason = "Could not read the tasks.";
+  const refused = Deferred.makeUnsafe<never, InitiativeTaskError>();
+  let read = (_live: Stream.Stream<unknown>): Stream.Stream<unknown, Error> =>
+    Stream.fromEffect(Deferred.await(refused));
+  await using _opened = await openBoard(fixture, {
+    threads: [asking(fixture.worker("asks", "Release worker"), null, 0)],
+    readTasks: (live) => read(live),
+  });
+  const empty = main().getByText("No tasks yet");
+  const problem = main().getByText(reason);
+  const loading = main().getByRole("status", { name: "Loading the board" });
+  await expect.element(loading).toBeVisible();
+  await expect.element(empty).not.toBeInTheDocument();
+  Deferred.doneUnsafe(refused, refusedTask(reason));
+  await expect.element(problem).toBeVisible();
+  await expect.element(loading).not.toBeInTheDocument();
+  await expect.element(empty).not.toBeInTheDocument();
+  read = (live) => live;
+  await button("Try again").click();
+  await expect.element(empty).toBeVisible();
+  await expect.element(problem).not.toBeInTheDocument();
+  await showsTitles("Needs you", ["Release worker"]);
+});
+
+it("tasks whose worker is not known are above the columns, never in a guessed one", async () => {
+  const fixture = fakeInitiative("checking");
+  const family = Deferred.makeUnsafe<never, Error>();
+  using unread = answerRpc(ORCHESTRATION_V2_WS_METHODS.getThreadFamily, () =>
+    Deferred.await(family),
+  );
+  // The app gets these only with the workers' threads, which have not answered yet.
+  const old = ["config", "speed"].map((name) =>
+    fixture.worker(name, `Worker ${name}`, {}, { olderSettled: true }),
+  );
+  const csv = running(fixture.worker("csv", "Export worker"));
+  const tasks = [
+    savedTask("config", CONFIG, workedBy(old[0]!.id)),
+    savedTask("notes", NOTES),
+    savedTask("speed", SPEED, workedBy(old[1]!.id)),
+    savedTask("csv", CSV, workedBy(csv.id)),
+  ];
+  await using _opened = await openBoard(fixture, { tasks, threads: [csv, ...old] });
+  const checking = main().getByText("Checking 2 tasks…");
+  const unknown = main().getByText("Status unknown");
+  const columns = () =>
+    ["To do", "Working", "Needs you", "In review", "Done"].map((name) => titles(name));
+  await expect.element(checking).toBeVisible();
+  await vi.waitFor(() => expect(columns()).toEqual([[NOTES], [CSV], [], [], []]));
+
+  Deferred.doneUnsafe(family, refusedTask("The workers could not be read."));
+  await expect.element(unknown).toBeVisible();
+  await expect.element(checking).not.toBeInTheDocument();
+  await expect.element(main().getByText(CONFIG)).toBeVisible();
+  await expect.element(main().getByText(SPEED)).toBeVisible();
+  expect(columns()).toEqual([[NOTES], [CSV], [], [], []]);
+  unread[Symbol.dispose]();
+  await button("Try again").first().click();
+  await showsTitles("Done", [CONFIG, SPEED]);
+  await expect.element(unknown).not.toBeInTheDocument();
+});
+
+it("a wrong link and a deleted initiative lead to the list, but not while the list loads", async () => {
+  const fixture = fakeInitiative("deleting");
+  const listed = Deferred.makeUnsafe<void>();
+  await using opened = await openBoard(
+    fixture,
+    { tasks: [savedTask("csv", CSV)], listed: Deferred.await(listed) },
+    { path: boardPath("never-existed") },
+  );
+  const { app, server } = opened;
+  const missing = main().getByText("Initiative not found");
+  await expect.element(main().getByRole("status", { name: "Loading the board" })).toBeVisible();
+  await expect.element(missing).not.toBeInTheDocument();
+  Deferred.doneUnsafe(listed, Effect.void);
+  await expect.element(missing).toBeVisible();
+  await main().getByText("Open initiatives").click();
+  await goesTo(app, "/initiatives");
+  app.router.history.push(`/initiatives/environment-gone/${fixture.initiative.id}`);
+  await expect.element(missing).toBeVisible();
+  app.router.history.push(boardPath(fixture.initiative.id));
+  await showsTitles("To do", [CSV]);
+  await expect.element(missing).not.toBeInTheDocument();
+  server.setInitiatives([]);
+  await expect.element(missing).toBeVisible();
+});
+
+it("a server too old for tasks offers no way to the board and gets no request for them", async () => {
+  const fixture = fakeInitiative("too-old");
+  const { id, name } = fixture.initiative;
+  await using opened = await openBoard(fixture, { supportsTasks: false }, { path: "/initiatives" });
+  const { app, server } = opened;
+  await expect.element(main().getByText(name)).toBeVisible();
+  await expect.element(button(`Open board: ${name}`)).not.toBeInTheDocument();
+  await main().getByText(name).click();
+  await expect.element(page.getByText("No workers yet")).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Open board", exact: true }))
+    .not.toBeInTheDocument();
+  openCommandPalette({ query: "initiative" });
+  await expect
+    .element(page.getByRole("option", { name: /Open initiative overview/ }))
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("option", { name: /Open initiative board/ }))
+    .not.toBeInTheDocument();
+  await userEvent.keyboard("{Escape}");
+  app.router.history.push(boardPath(id));
+  await expect.element(main().getByText("The board isn't available")).toBeVisible();
+  expect(server.reads()).toBe(0);
+});
+
+it("losing the connection keeps the board, and a move says why it failed and goes back", async () => {
+  const fixture = fakeInitiative("offline-board");
+  const config = running(fixture.worker("config", "Config worker"));
+  await using opened = await openBoard(fixture, { tasks: mixedTasks(config), threads: [config] });
+  await showsTitles("To do", [CSV, SPEED, NOTES]);
+  await using _lost = dropConnection();
+  // A move sent before the app has noticed would still arrive.
+  await vi.waitFor(() =>
+    expect(
+      appAtomRegistry.get(environmentPresentations.presentationAtom(ENVIRONMENT_ID))?.connection
+        .phase,
+    ).not.toBe("connected"),
+  );
+  await act(NOTES, "Move to top");
+  await expect
+    .element(
+      failurePopUp("Could not move the task").getByText("Render scenarios is not connected."),
+    )
+    .toBeVisible();
+  await showsTitles("To do", [CSV, SPEED, NOTES]);
+  await showsTitles("Working", [CONFIG]);
+  await showsTitles("Done", [NODE]);
+  expect(opened.server.calls).toEqual([]);
+});
+
+it("a column of a long list shows 50 cards and then more", async () => {
+  const names = Array.from({ length: 500 }, (_, index) => `Task ${index + 1}`);
+  await using _opened = await openBoard(fakeInitiative("large"), {
+    // Every fifth task is done.
+    tasks: names.map((name, index) =>
+      savedTask(`task-${index}`, name, index % 5 === 0 ? marked("done") : {}),
+    ),
+  });
+  const todo = names.filter((_, index) => index % 5 !== 0);
+  await showsTitles("To do", todo.slice(0, 50));
+  await expect.element(header("To do")).toMatchTextContent(/^To do\s*\(?400\)?$/);
+  await showsTitles("Done", names.filter((_, index) => index % 5 === 0).slice(0, 50));
+  await column("To do").getByRole("button", { name: "Show 50 more" }).click();
+  await showsTitles("To do", todo.slice(0, 100));
+  expect(titles("Done")).toHaveLength(50);
+});
+
+it("a narrow board shows one column with a picker, first the one that needs you", async () => {
+  const fixture = fakeInitiative("narrow");
+  const asks = asking(fixture.worker("asks", "Release worker"), null, 0);
+  const config = running(fixture.worker("config", "Config worker"));
+  await using opened = await openBoard(
+    fixture,
+    { tasks: mixedTasks(config), threads: [config, asks] },
+    { width: 600 },
+  );
+  const showsOnly = (name: string) =>
+    vi.waitFor(() =>
+      expect(
+        ["To do", "Working", "Needs you", "In review", "Done"].filter(
+          (each) => column(each).elements().length > 0,
+        ),
+      ).toEqual([name]),
+    );
+  await showsOnly("Needs you");
+  await main().getByRole("combobox", { name: "Column" }).click();
+  await vi.waitFor(() =>
+    expect(
+      page
+        .getByRole("option")
+        .elements()
+        .map(({ textContent }) => textContent),
+    ).toEqual(["To do (3)", "Working (1)", "Needs you (1)", "In review (0)", "Done (1)"]),
+  );
+  await page.getByRole("option", { name: "To do (3)" }).click();
+  await showsOnly("To do");
+  await act(NOTES, "Move up");
+  await showsTitles("To do", [CSV, NOTES, SPEED]);
+  await vi.waitFor(() =>
+    expect(opened.server.calls).toEqual([
+      { initiativeId: fixture.initiative.id, id: "notes", after: "csv" },
+    ]),
+  );
+
+  await button("1 needs you").click();
+  await showsOnly("Needs you");
+  await openRequests().getByRole("button", { name: "Approve", exact: true }).click();
+  await vi.waitFor(() => expect(sentAnswers()).toHaveLength(1));
+  addThread(running(asks));
+  await expect.element(main().getByRole("button", { name: /needs? you$/ })).not.toBeInTheDocument();
+  await showsOnly("Needs you");
+});

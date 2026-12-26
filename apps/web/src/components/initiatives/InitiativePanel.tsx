@@ -84,6 +84,7 @@ import { useInitiativeDraft } from "./initiativeDrafts";
 import { InitiativeNotice } from "./InitiativeNotice";
 import { useInitiativeNotice } from "./initiativeNotices";
 import { InitiativeTasksTab } from "./InitiativeTasksTab";
+import { OpenBoardButton } from "./OpenBoardButton";
 import { PanelMessage } from "./PanelMessage";
 import { SettledWorkers } from "./SettledWorkers";
 import { showInitiativeFailure } from "./showInitiativeFailure";
@@ -170,6 +171,7 @@ function InitiativeOverview({
           <InitiativeStatusBadge status={status} />
           <span className="flex-1" />
           {busy ? <Spinner size="sm" /> : null}
+          {tasksSupported ? <OpenBoardButton threadRef={threadRef} label={gt`Open board`} /> : null}
           {status === "archived" ? (
             <Button
               size="xs"

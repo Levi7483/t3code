@@ -134,7 +134,7 @@ export function initiativeWorkerPlacement(
 }
 
 /** A thread's summary holds only its newest request, so an older one still open is not seen here. */
-const askedAtMs = ({ shell, askingBelow, activityAt }: InitiativeWorkerRow) => {
+export const workerAskedAtMs = ({ shell, askingBelow, activityAt }: InitiativeWorkerRow) => {
   const askedAt = [shell, ...askingBelow.map(({ source }) => source)].flatMap(
     ({ pendingRuntimeRequest }) =>
       pendingRuntimeRequest === null
@@ -173,7 +173,8 @@ export function groupInitiativeWorkers(
   placed.sort((left, right) => Date.parse(right.activityAt) - Date.parse(left.activityAt));
   return DISPLAY_ORDER.flatMap((group) => {
     const workers = placed.filter((worker) => worker.group === group);
-    if (group === "waiting") workers.sort((left, right) => askedAtMs(left) - askedAtMs(right));
+    if (group === "waiting")
+      workers.sort((left, right) => workerAskedAtMs(left) - workerAskedAtMs(right));
     return workers.length === 0 ? [] : [{ group, workers }];
   });
 }

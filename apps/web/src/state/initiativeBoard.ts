@@ -1,0 +1,84 @@
+import {
+  type initiativeBoard,
+  initiativeNeedsYou,
+  keepBoardRows,
+} from "@t3tools/client-runtime/initiative-board";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import * as Equal from "effect/Equal";
+import * as Option from "effect/Option";
+import * as Atom from "effect/reactivity/Atom";
+
+import { initiativeTaskRowsAtom, initiativeWorkerGroupsAtom } from "./initiativeTasks";
+import { environmentPresentations } from "./presentation";
+import { environmentThreadShells } from "./threads";
+
+type BoardRows = Parameters<typeof initiativeBoard>[0];
+
+/** Whether this environment has all that a board needs, null until it is known. */
+export const initiativeBoardSupportedAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get): boolean | null => {
+    const config = get(environmentPresentations.serverConfigsAtom).get(environmentId);
+    if (config === undefined) return null;
+    const { initiatives, initiativeTasks } = config.environment.capabilities;
+    return initiatives === true && initiativeTasks === true;
+  }),
+);
+
+/** The task rows for the board: one that did not change stays the same object. */
+export const initiativeBoardRowsAtom = Atom.family((key: string) =>
+  Atom.make((get): BoardRows | null => {
+    const previous = Option.getOrNull(get.self<BoardRows | null>());
+    const rows = get(initiativeTaskRowsAtom(key));
+    return rows === null ? null : keepBoardRows(previous ?? [], rows);
+  }),
+);
+
+export const threadAsks = (thread: EnvironmentThreadShell) =>
+  thread.hasPendingApprovals || thread.hasPendingUserInput;
+
+/**
+ * The coordinator while it asks, and the asking threads below it that no worker on the board stands
+ * for, such as its side chats and tasks on linked environments.
+ */
+export const coordinatorAskingAtom = Atom.family((key: string) => {
+  const threadRef = parseThreadKey(key);
+  return Atom.make((get): ReadonlyArray<EnvironmentThreadShell> => {
+    const coordinator = get(environmentThreadShells.threadShellAtom(threadRef));
+    const own = coordinator !== null && threadAsks(coordinator) ? [coordinator] : [];
+    const below = get(environmentThreadShells.childThreadInputsAtom(threadRef));
+    if (below.length === 0) return own;
+    const keyOf = ({ environmentId, id }: EnvironmentThreadShell) =>
+      threadKey(scopeThreadRef(environmentId, id));
+    const ofWorkers = new Set(
+      get(initiativeWorkerGroupsAtom(key))
+        .flatMap(({ workers }) => workers)
+        .flatMap(({ shell }) => {
+          const worker = scopeThreadRef(threadRef.environmentId, shell.id);
+          return [
+            threadKey(worker),
+            ...get(environmentThreadShells.childThreadInputsAtom(worker)).map(keyOf),
+          ];
+        }),
+    );
+    return [...own, ...below.filter((thread) => !ofWorkers.has(keyOf(thread)))];
+  });
+});
+
+/** All that waits for the user, null until the tasks load. The coordinator's entry has no title. */
+export const initiativeNeedsYouAtom = Atom.family((key: string) => {
+  const { threadId } = parseThreadKey(key);
+  return Atom.make((get) => {
+    const rows = get(initiativeBoardRowsAtom(key));
+    if (rows === null) return null;
+    return initiativeNeedsYou({
+      rows,
+      workers: get(initiativeWorkerGroupsAtom(key)),
+      coordinator: { id: threadId, title: "" },
+      coordinatorAsking: get(coordinatorAskingAtom(key)),
+    });
+    // By value, so a worker's update that changes no entry renders nothing.
+  }).pipe(Atom.withEquality<ReturnType<typeof initiativeNeedsYou> | null>(Equal.equals));
+});

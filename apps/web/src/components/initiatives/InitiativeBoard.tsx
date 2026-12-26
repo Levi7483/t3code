@@ -1,0 +1,413 @@
+import { useAtomValue } from "@effect/atom-react";
+import {
+  DndContext,
+  DragOverlay,
+  KeyboardSensor,
+  PointerSensor,
+  useSensor,
+  useSensors,
+} from "@dnd-kit/core";
+import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
+import {
+  INITIATIVE_BOARD_COLUMNS,
+  initiativeBoard,
+  type InitiativeBoardColumn,
+  initiativeBoardDrop,
+} from "@t3tools/client-runtime/initiative-board";
+import type { InitiativeTaskRow } from "@t3tools/client-runtime/initiative-task-list";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
+import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { Initiative } from "@t3tools/contracts/initiative";
+import type { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
+import { useNavigate } from "@tanstack/react-router";
+import { part, plural, T, useGT, useMessages } from "gt-react";
+import { GripVerticalIcon } from "lucide-react";
+import { useState } from "react";
+import { createPortal } from "react-dom";
+
+import { useStableCallback } from "~/hooks/useStableCallback";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { initiativeNeedsYouAtom } from "~/state/initiativeBoard";
+import type { EnvironmentQueryView } from "~/state/query";
+import { serverEnvironment } from "~/state/server";
+import { threadFamilies } from "~/state/threads";
+import { textDirection } from "~/textDirection";
+import { InlineButton } from "../ui/button";
+import { usePortalContainer } from "../ui/portal-container";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import type { BoardCardActions } from "./BoardCard";
+import { TaskColumn } from "./BoardColumn";
+import { boardCollisions, columnDropId, columnOfDropId } from "./boardDrag";
+import { STAGE_LABELS } from "./InitiativeTaskInfo";
+import { NeedsYouColumn } from "./NeedsYouColumn";
+import { openInitiativeChat } from "./openInitiative";
+import { PanelMessage, RetryLine } from "./PanelMessage";
+import { useInitiativeTaskChanges } from "./useInitiativeTaskChanges";
+
+const useNeedsYou = (threadRef: ScopedThreadRef) =>
+  useAtomValue(initiativeNeedsYouAtom(threadKey(threadRef)));
+
+const idOf = ({ task }: InitiativeTaskRow) => task.id;
+
+interface Drag {
+  readonly id: InitiativeTaskId;
+  /** To do at pick-up, so nothing moves away from under the dragged card. */
+  readonly held: ReadonlyArray<InitiativeTaskId>;
+  /** The keyboard moves a card inside To do only. */
+  readonly byPointer: boolean;
+}
+
+export function InitiativeBoard({
+  threadRef,
+  initiative,
+  rows,
+  query,
+  picked,
+  onPick,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly initiative: Initiative;
+  readonly rows: ReadonlyArray<InitiativeTaskRow>;
+  readonly query: EnvironmentQueryView<unknown>;
+  /** The one column a narrow board shows, null until the user picks. */
+  readonly picked: InitiativeBoardColumn | null;
+  readonly onPick: (column: InitiativeBoardColumn) => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const { environmentId, threadId } = threadRef;
+  const archived = initiative.status === "archived";
+  const canOperate = useAtomValue(
+    serverEnvironment.updateInitiativeTask.permissionAtom(environmentId),
+  );
+  const canChange = canOperate && !archived;
+  const familyRead = threadFamilyRead(
+    useAtomValue(threadFamilies.familyAtom(environmentId, threadId)),
+  );
+  const needsYou = useNeedsYou(threadRef);
+  const needsYouCount = needsYou?.entries.length ?? 0;
+  const portalContainer = usePortalContainer();
+  const changes = useInitiativeTaskChanges(
+    threadRef,
+    rows.map(({ task }) => task),
+  );
+  const [drag, setDrag] = useState<Drag | null>(null);
+  const [doneHint, setDoneHint] = useState(false);
+  const [ownMoves, setOwnMoves] = useState(0);
+  const [firstColumn, setFirstColumn] = useState<InitiativeBoardColumn | null>(null);
+
+  const byId = new Map(rows.map((row) => [row.task.id, row]));
+  const ordered = changes.tasks.flatMap(({ id }) => byId.get(id) ?? []);
+  const { columns, canceled, unknown, checking } = initiativeBoard(ordered, drag?.held);
+
+  const bestColumn = needsYouCount > 0 ? "needs-you" : "todo";
+  // Fixed from then on, so that answering the last question does not switch the column.
+  if (firstColumn === null && familyRead !== "pending") setFirstColumn(bestColumn);
+  const selected = picked ?? firstColumn ?? bestColumn;
+
+  const move = (
+    id: InitiativeTaskId,
+    findOver: (todoIds: ReadonlyArray<InitiativeTaskId>) => InitiativeTaskId | undefined,
+    onScreen?: ReadonlyArray<InitiativeTaskId>,
+  ) => {
+    const todoIds = initiativeBoard(ordered).columns.todo.map(idOf);
+    const overId = findOver(todoIds);
+    if (overId === undefined) return;
+    const drop = initiativeBoardDrop({
+      order: ordered.map(idOf),
+      todoIds,
+      shownIds: onScreen ?? todoIds,
+      id,
+      overId,
+    });
+    if (drop === null) return;
+    setOwnMoves(ownMoves + 1);
+    changes.move(id, drop.after);
+  };
+  const moveInMenu = useStableCallback<Parameters<BoardCardActions["onMove"]>, void>((id, to) =>
+    move(id, (todoIds) => {
+      const place = todoIds.indexOf(id);
+      return todoIds[to === "top" ? 0 : to === "up" ? place - 1 : place + 1];
+    }),
+  );
+  const decide = useStableCallback(changes.decide);
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+  const nameOf = (id: string | number) => {
+    const column = columnOfDropId(id);
+    return column === undefined
+      ? (byId.get(id as InitiativeTaskId)?.task.title ?? "")
+      : m(STAGE_LABELS[column]);
+  };
+  const draggedTitle = drag === null ? null : nameOf(drag.id);
+
+  const isEmpty = rows.length === 0;
+  const shownColumns = INITIATIVE_BOARD_COLUMNS.filter(
+    (column) => !isEmpty || (column === "needs-you" && needsYouCount > 0),
+  );
+  const layoutAbove = JSON.stringify([
+    initiative.status,
+    query.error,
+    familyRead === "failed",
+    checking > 0,
+    unknown.length,
+    familyRead !== "pending" && (needsYou?.workersWithoutTask ?? 0) > 0,
+  ]);
+  const takesDrops = drag?.byPointer === true;
+  const countOf = (column: InitiativeBoardColumn) =>
+    column === "needs-you" ? needsYouCount : columns[column].length;
+  return (
+    <div
+      className="@container flex min-h-0 flex-1 flex-col gap-3 p-3"
+      onPointerDownCapture={() => setDoneHint(false)}
+      onKeyDownCapture={() => setDoneHint(false)}
+    >
+      <BoardStrip
+        threadRef={threadRef}
+        status={initiative.status}
+        query={query}
+        familyRead={familyRead}
+        checking={checking}
+        unknown={unknown}
+        workersWithoutTask={needsYou?.workersWithoutTask ?? 0}
+      />
+      {isEmpty ? null : (
+        <div className="@min-[40rem]:hidden">
+          <Select<InitiativeBoardColumn>
+            value={selected}
+            onValueChange={(column) => {
+              if (column !== null) onPick(column);
+            }}
+          >
+            <SelectTrigger size="sm" aria-label={gt({ context: "part of a board" })`Column`}>
+              <SelectValue>
+                {m(STAGE_LABELS[selected])} ({countOf(selected)})
+              </SelectValue>
+            </SelectTrigger>
+            <SelectPopup>
+              {INITIATIVE_BOARD_COLUMNS.map((column) => (
+                <SelectItem key={column} value={column}>
+                  {m(STAGE_LABELS[column])} ({countOf(column)})
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        </div>
+      )}
+      <DndContext
+        sensors={sensors}
+        accessibility={{
+          screenReaderInstructions: {
+            draggable: gt`To pick up a task, press Space or Enter. Use the arrow keys to move it, Space or Enter to drop it, and Escape to cancel.`,
+          },
+          announcements: {
+            onDragStart: ({ active }) => gt`Picked up ${{ item: nameOf(active.id) }}.`,
+            onDragOver: ({ active, over }) =>
+              over === null
+                ? undefined
+                : over.id === active.id
+                  ? gt`${{ item: nameOf(active.id) }} is back in its place.`
+                  : gt`${{ item: nameOf(active.id) }} is over ${{ target: nameOf(over.id) }}.`,
+            onDragMove: () => undefined,
+            onDragEnd: ({ active, over }) =>
+              over === null || over.id === active.id || columnOfDropId(over.id) !== undefined
+                ? gt`Put ${{ item: nameOf(active.id) }} back.`
+                : gt`Dropped ${{ item: nameOf(active.id) }} at ${{ target: nameOf(over.id) }}.`,
+            onDragCancel: ({ active }) => gt`Put ${{ item: nameOf(active.id) }} back.`,
+          },
+        }}
+        collisionDetection={boardCollisions}
+        onDragStart={({ active, activatorEvent }) => {
+          setDoneHint(false);
+          setDrag({
+            id: active.id as InitiativeTaskId,
+            held: columns.todo.map(idOf),
+            byPointer: activatorEvent.type !== "keydown",
+          });
+        }}
+        onDragOver={({ over }) => setDoneHint(over?.id === columnDropId("done"))}
+        onDragCancel={() => {
+          setDrag(null);
+          setDoneHint(false);
+        }}
+        onDragEnd={({ active, over }) => {
+          setDrag(null);
+          if (over === null || columnOfDropId(over.id) !== undefined) return;
+          move(
+            active.id as InitiativeTaskId,
+            () => over.id as InitiativeTaskId,
+            columns.todo.map(idOf),
+          );
+        }}
+      >
+        <div className="flex min-h-0 flex-1 gap-3 overflow-x-auto">
+          {shownColumns.map((column) =>
+            column === "needs-you" ? (
+              <NeedsYouColumn
+                key={`${column}:${canChange}`}
+                threadRef={threadRef}
+                canChange={canChange}
+                changing={changes.changing}
+                selected={isEmpty || selected === column}
+                takesDrops={takesDrops}
+                layoutAbove={layoutAbove}
+                onDecide={decide}
+              />
+            ) : (
+              <TaskColumn
+                key={column}
+                threadRef={threadRef}
+                column={column}
+                rows={columns[column]}
+                canceled={column === "done" ? canceled : NO_ROWS}
+                canChange={canChange}
+                changing={changes.changing}
+                selected={selected === column}
+                takesDrops={takesDrops}
+                isDragging={drag !== null}
+                hint={
+                  column === "done" && doneHint ? (
+                    <p
+                      role="status"
+                      className="absolute inset-x-2 top-9 z-10 rounded-md border bg-popover p-2 text-xs shadow-md"
+                    >
+                      <T>Use Mark done in the card's menu.</T>
+                    </p>
+                  ) : null
+                }
+                layoutAbove={layoutAbove}
+                ownMoves={ownMoves}
+                onDecide={decide}
+                onMove={moveInMenu}
+              />
+            ),
+          )}
+          {isEmpty ? (
+            <PanelMessage>
+              <T>No tasks yet</T>
+            </PanelMessage>
+          ) : null}
+        </div>
+        {/* Columns cut off what scrolls out of them, so the dragged card is drawn outside. */}
+        {createPortal(
+          <DragOverlay dropAnimation={null} zIndex={100}>
+            {draggedTitle === null ? null : (
+              <div className="flex items-start gap-1 rounded-md border bg-popover px-2 py-1.5 text-sm font-medium shadow-md">
+                <GripVerticalIcon aria-hidden className="mt-1 size-3.5 shrink-0 text-icon-muted" />
+                <span className="min-w-0 wrap-anywhere" dir={textDirection(draggedTitle)}>
+                  {draggedTitle}
+                </span>
+              </div>
+            )}
+          </DragOverlay>,
+          portalContainer ?? document.body,
+        )}
+      </DndContext>
+    </div>
+  );
+}
+
+const NO_ROWS: ReadonlyArray<InitiativeTaskRow> = [];
+
+/** What the columns can't say: the state of the initiative, and what is missing from them. */
+function BoardStrip({
+  threadRef,
+  status,
+  query,
+  familyRead,
+  checking,
+  unknown,
+  workersWithoutTask,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly status: Initiative["status"];
+  readonly query: EnvironmentQueryView<unknown>;
+  readonly familyRead: ReturnType<typeof threadFamilyRead>;
+  readonly checking: number;
+  readonly unknown: ReadonlyArray<InitiativeTaskRow>;
+  readonly workersWithoutTask: number;
+}) {
+  const gt = useGT();
+  const navigate = useNavigate();
+  const { environmentId, threadId } = threadRef;
+  const readWorkers = () => threadFamilies.refresh(appAtomRegistry, environmentId, threadId);
+  const tryAgain = <T>Try again</T>;
+  const statusUnknown = <T>Status unknown</T>;
+  // Wrong while some may still turn up.
+  const unlinked = familyRead === "pending" ? 0 : workersWithoutTask;
+  const unlinkedText = gt`${plural(
+    { count: unlinked },
+    {
+      one: part`${{ count: unlinked }} worker without a task`,
+      other: part`${{ count: unlinked }} workers without a task`,
+    },
+  )}`;
+  const lines = [
+    status === "archived" ? (
+      <p key="status" className="text-sm text-muted-foreground">
+        <T>This initiative is archived. Unarchive it to continue.</T>
+      </p>
+    ) : status === "paused" ? (
+      <p key="status" className="text-sm text-muted-foreground">
+        <T>This initiative is paused.</T>
+      </p>
+    ) : null,
+    query.error === null ? null : (
+      <RetryLine key="list" isPending={query.isPending} onRetry={query.refresh} label={tryAgain}>
+        {query.error}
+      </RetryLine>
+    ),
+    familyRead === "failed" ? (
+      <RetryLine key="workers" onRetry={readWorkers} label={tryAgain}>
+        <T>Could not load the workers.</T>
+      </RetryLine>
+    ) : null,
+    checking === 0 ? null : (
+      <p key="checking" role="status" className="text-sm text-muted-foreground">
+        {gt`${plural(
+          { count: checking },
+          {
+            one: part`Checking ${{ count: checking }} task…`,
+            other: part`Checking ${{ count: checking }} tasks…`,
+          },
+        )}`}
+      </p>
+    ),
+    unknown.length === 0 ? null : (
+      <div key="unknown" className="text-sm">
+        {/* The line above has the same button. */}
+        {familyRead === "failed" ? (
+          <p className="text-warning-foreground">{statusUnknown}</p>
+        ) : (
+          <RetryLine isPending={familyRead === "pending"} onRetry={readWorkers} label={tryAgain}>
+            {statusUnknown}
+          </RetryLine>
+        )}
+        <ul className="max-h-24 overflow-y-auto text-muted-foreground">
+          {unknown.map(({ task: { id, title } }) => (
+            <li key={id} className="truncate" dir={textDirection(title)}>
+              {title}
+            </li>
+          ))}
+        </ul>
+      </div>
+    ),
+    unlinked === 0 ? null : (
+      <div key="unlinked" className="text-sm">
+        {/* The chat of an archived initiative can't be opened. */}
+        {status === "archived" ? (
+          <p className="text-muted-foreground">{unlinkedText}</p>
+        ) : (
+          <InlineButton tone="muted" onClick={() => openInitiativeChat(navigate, threadRef)}>
+            {unlinkedText}
+          </InlineButton>
+        )}
+      </div>
+    ),
+  ].filter((line) => line !== null);
+  return lines.length === 0 ? null : <div className="flex flex-col gap-2">{lines}</div>;
+}

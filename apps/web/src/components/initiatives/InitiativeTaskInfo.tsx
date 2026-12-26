@@ -18,7 +18,7 @@ import { textDirection } from "~/textDirection";
 import { buildThreadRouteParams } from "~/threadRoutes";
 import { InlineButton } from "../ui/button";
 
-const STAGE_LABELS: Record<Exclude<InitiativeTaskRowStage, "loading">, string | Msg> = {
+export const STAGE_LABELS: Record<Exclude<InitiativeTaskRowStage, "loading">, string | Msg> = {
   todo: msg({ context: "stage of an initiative's task" })`To do`,
   working: msg({ context: "stage of an initiative's task" })`Working`,
   "needs-you": msg({ context: "stage of an initiative's task" })`Needs you`,

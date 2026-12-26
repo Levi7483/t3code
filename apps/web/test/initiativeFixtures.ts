@@ -1,0 +1,265 @@
+// An initiative with its tasks and workers, for tests that open the app on it. Importing the fake
+// environment here does not mock the connection driver: each test file does that itself.
+import {
+  NodeId,
+  ProviderSessionId,
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import type { Initiative, InitiativeListResult } from "@t3tools/contracts/initiative";
+import {
+  type InitiativeTask,
+  InitiativeTaskError,
+  InitiativeTaskId,
+  type InitiativeTaskUpdateInput,
+} from "@t3tools/contracts/initiativeTask";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
+
+import { useRequestResponses } from "~/components/chat/requestResponses";
+import {
+  answerRpc,
+  dispatchedCommands,
+  type FakeThread,
+  installFakeEnvironment,
+  liveValue,
+  PROJECT_ID,
+  threadWithHistory,
+} from "./fakeEnvironment";
+
+const AT = "2026-03-17T19:12:28.000Z";
+
+export const savedTask = (
+  id: string,
+  title: string,
+  fields: Partial<InitiativeTask> = {},
+): InitiativeTask => ({
+  id: InitiativeTaskId.make(id),
+  title,
+  worker: null,
+  issue: null,
+  resolution: null,
+  createdAt: AT,
+  updatedAt: AT,
+  ...fields,
+});
+export const marked = (outcome: "done" | "canceled") => ({ resolution: { outcome, at: AT } });
+
+/** What a task saves of its worker. */
+export const workedBy = (
+  threadId: ThreadId,
+  fields: Partial<NonNullable<InitiativeTask["worker"]>> = {},
+) => ({
+  worker: {
+    threadId,
+    gone: null,
+    resolved: false,
+    unfinished: false,
+    pullRequests: [],
+    ...fields,
+  },
+});
+export const pullRequest = (number: number, state: "open" | "merged") => ({
+  projectId: PROJECT_ID,
+  repository: "acme/website",
+  number,
+  url: `https://github.com/acme/website/pull/${number}`,
+  state,
+});
+
+export const settled = {
+  settledOverride: "settled",
+  settledAt: DateTime.makeUnsafe(AT),
+} as const;
+
+/** The thread with a run under way, and nothing it waits on the user for. */
+export const running = (thread: FakeThread): FakeThread => {
+  const run = RunId.make(`${thread.id}-run`);
+  return {
+    ...thread,
+    runtimeRequests: [],
+    shell: {
+      ...thread.shell,
+      status: "running",
+      latestRunId: run,
+      activeRunId: run,
+      pendingRuntimeRequest: null,
+    },
+  };
+};
+
+/** The thread asking `question`, or for an approval of `npm publish` when there is none. */
+export function asking(thread: FakeThread, question: string | null, minute: number): FakeThread {
+  const requestId = RuntimeRequestId.make(`request-${thread.id}`);
+  const nodeId = NodeId.make(`node-${thread.id}`);
+  const kind = question === null ? "command" : "user_input";
+  const createdAt = DateTime.add(DateTime.makeUnsafe(AT), { minutes: minute });
+  const item = {
+    ...thread.items[0]!,
+    id: TurnItemId.make(`ask-${thread.id}`),
+    nodeId,
+    providerThreadId: null,
+    ordinal: 10,
+    requestId,
+  };
+  return {
+    ...thread,
+    shell: {
+      ...thread.shell,
+      status: "waiting",
+      pendingRuntimeRequest: { id: requestId, kind, createdAt },
+    },
+    items: [
+      ...thread.items,
+      question === null
+        ? { ...item, type: "approval_request", requestKind: "command", prompt: "npm publish" }
+        : {
+            ...item,
+            type: "user_input_request",
+            questions: [{ id: "answer", header: "Question", question, options: [] }],
+          },
+    ],
+    runtimeRequests: [
+      {
+        id: requestId,
+        nodeId,
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind,
+        status: "pending",
+        responseCapability: {
+          type: "live",
+          providerSessionId: ProviderSessionId.make(`session-${thread.id}`),
+        },
+        createdAt,
+        resolvedAt: null,
+      },
+    ],
+  };
+}
+
+/** An initiative with its own ids, since the app keeps drafts and lists between tests. */
+export function fakeInitiative(id: string) {
+  const initiative: Initiative = {
+    id: ThreadId.make(id),
+    projectId: PROJECT_ID,
+    name: `Website ${id}`,
+    goal: "Launch the new website",
+    status: "active",
+    createdAt: AT,
+    updatedAt: AT,
+  };
+  return {
+    initiative,
+    coordinator: { ...threadWithHistory(id, 1), title: initiative.name } satisfies FakeThread,
+    worker: (
+      name: string,
+      title: string,
+      shell: Partial<OrchestrationV2ThreadShell> = {},
+      options: Partial<FakeThread> = {},
+    ): FakeThread => ({
+      ...threadWithHistory(`${id}-${name}`, 1),
+      title,
+      workerOf: initiative.id,
+      shell,
+      ...options,
+    }),
+  };
+}
+
+export const refusedTask = (message: string) =>
+  Effect.fail(new InitiativeTaskError({ reason: "failed", message }));
+
+/** A server with this initiative. `calls` gets every change to a task, `reads` counts its lists. */
+export function serveInitiative(
+  initiative: Initiative,
+  threads: ReadonlyArray<FakeThread>,
+  options: {
+    readonly tasks?: ReadonlyArray<InitiativeTask>;
+    readonly supportsTasks?: boolean;
+    /** Holds the list of initiatives back until it is done. */
+    readonly listed?: Effect.Effect<void>;
+    /** Answers the nth change to a task. `save` does what the server does with it. */
+    readonly replyToTask?: (
+      save: Effect.Effect<InitiativeTask>,
+      index: number,
+    ) => Effect.Effect<InitiativeTask, Error>;
+    /** Answers a read of the tasks, in place of `live`. */
+    readonly readTasks?: (live: Stream.Stream<unknown>) => Stream.Stream<unknown, Error>;
+  } = {},
+) {
+  useRequestResponses.setState({}, true);
+  const stack = new DisposableStack();
+  stack.use(
+    installFakeEnvironment(threads, {
+      initiatives: true,
+      initiativeTasks: options.supportsTasks ?? true,
+      acceptCommands: true,
+    }),
+  );
+  const initiatives = liveValue<InitiativeListResult>({ initiatives: [initiative] });
+  const list = liveValue({ tasks: options.tasks ?? [] });
+  const calls: Array<InitiativeTaskUpdateInput> = [];
+  let reads = 0;
+  const { listed = Effect.void } = options;
+  stack.use(
+    answerRpc("initiatives.subscribe", () =>
+      Stream.unwrap(Effect.as(listed, initiatives.subscribe())),
+    ),
+  );
+  stack.use(
+    answerRpc(WS_METHODS.initiativeTasksSubscribe, () => {
+      reads += 1;
+      const live = list.subscribe();
+      return options.readTasks?.(live) ?? live;
+    }),
+  );
+  const save = (input: InitiativeTaskUpdateInput) => {
+    const { id, resolution, after } = input;
+    const updatedAt = new Date(Date.parse(AT) + calls.length * 1_000).toISOString();
+    const { tasks } = list.update((before) => {
+      const task: InitiativeTask = {
+        ...before.tasks.find((entry) => entry.id === id)!,
+        ...(resolution === undefined
+          ? {}
+          : { resolution: resolution === null ? null : { outcome: resolution, at: AT } }),
+        updatedAt,
+      };
+      if (after === undefined) {
+        return { tasks: before.tasks.map((entry) => (entry.id === id ? task : entry)) };
+      }
+      const others = before.tasks.filter((entry) => entry.id !== id);
+      const place = others.findIndex((entry) => entry.id === after) + 1;
+      return { tasks: others.toSpliced(place, 0, task) };
+    });
+    return tasks.find((task) => task.id === id)!;
+  };
+  stack.use(
+    answerRpc(WS_METHODS.initiativeTasksUpdate, (input: InitiativeTaskUpdateInput) =>
+      Effect.suspend(() => {
+        const index = calls.push(input) - 1;
+        const saved = Effect.sync(() => save(input));
+        return options.replyToTask?.(saved, index) ?? saved;
+      }),
+    ),
+  );
+  return {
+    calls,
+    reads: () => reads,
+    setTasks: (tasks: ReadonlyArray<InitiativeTask>) => void list.update(() => ({ tasks })),
+    setInitiatives: (next: ReadonlyArray<Initiative>) =>
+      void initiatives.update(() => ({ initiatives: [...next] })),
+    [Symbol.dispose]: () => stack.dispose(),
+  };
+}
+
+/** The answers the app sent to workers and coordinators. */
+export const sentAnswers = () =>
+  dispatchedCommands().flatMap((command) =>
+    command.type === "runtime-request.respond" ? [command] : [],
+  );

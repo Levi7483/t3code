@@ -22,10 +22,12 @@ interface Query {
 export function RetryLine({
   isPending = false,
   onRetry,
+  label,
   children,
 }: {
   readonly isPending?: boolean;
   readonly onRetry: () => void;
+  readonly label?: ReactNode;
   readonly children: ReactNode;
 }) {
   return (
@@ -34,7 +36,7 @@ export function RetryLine({
         {children}
       </p>
       <Button size="xs" variant="outline" disabled={isPending} onClick={onRetry}>
-        <T>Retry</T>
+        {label ?? <T>Retry</T>}
       </Button>
     </div>
   );
