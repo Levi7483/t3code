@@ -51,7 +51,7 @@ const initiativePlanSupportedAtom = Atom.family((environmentId: EnvironmentId) =
 export const useInitiativePlanSupported = (environmentId: EnvironmentId): boolean =>
   useAtomValue(initiativePlanSupportedAtom(environmentId));
 
-/** The server's list as it was last read, with what went wrong. */
+/** The server's list as it was last read, with what went wrong. Refreshing it reads it again. */
 export const initiativeTaskQueryAtom = (key: string) => {
   const { environmentId, threadId } = parseThreadKey(key);
   return serverEnvironment.initiativeTasksLive({
@@ -73,6 +73,11 @@ const initiativeTaskListAtom = Atom.family((key: string) => {
     return { tasks: list.tasks.map(({ plan: _, ...task }) => task) };
   });
 });
+
+/** Which read of the list is on screen. It stays while a new one is under way or has failed. */
+export const initiativeTaskReadAtom = Atom.family((key: string) =>
+  Atom.make((get) => AsyncResult.getOrElse(get(initiativeTaskQueryAtom(key)), () => null)?.read),
+);
 
 export const initiativeTasksAtom = Atom.family((key: string) =>
   Atom.make(
@@ -153,36 +158,42 @@ export const initiativeWorkerGroupsAtom = Atom.family((key: string) => {
   );
 });
 
+const taskRows = (
+  get: Atom.AtomContext,
+  key: string,
+  tasks: ReadonlyArray<InitiativeTask>,
+): ReadonlyArray<InitiativeTaskRow> => {
+  const { environmentId, threadId } = parseThreadKey(key);
+  const workers = get(initiativeWorkerGroupsAtom(key)).flatMap((group) => group.workers);
+  return initiativeTaskRows({
+    tasks,
+    workers: new Map(workers.map((worker) => [worker.shell.id, worker])),
+    workersPending:
+      threadFamilyRead(get(threadFamilies.familyAtom(environmentId, threadId))) === "pending",
+    readPullRequestState: (pullRequest) =>
+      get(branchPullRequestStateAtom(environmentId, pullRequest)),
+  });
+};
+
 /**
  * An initiative's tasks with what their workers show, null until the list loads. Idle workers are
  * known only while the initiative's thread family is mounted.
  */
-export const initiativeTaskRowsAtom = Atom.family((key: string) => {
-  const { environmentId, threadId } = parseThreadKey(key);
-  return Atom.make((get): ReadonlyArray<InitiativeTaskRow> | null => {
+export const initiativeTaskRowsAtom = Atom.family((key: string) =>
+  Atom.make((get): ReadonlyArray<InitiativeTaskRow> | null => {
     const tasks = get(initiativeTasksAtom(key));
-    if (tasks === null) return null;
-    const workers = get(initiativeWorkerGroupsAtom(key)).flatMap((group) => group.workers);
-    return initiativeTaskRows({
-      tasks,
-      workers: new Map(workers.map((worker) => [worker.shell.id, worker])),
-      workersPending:
-        threadFamilyRead(get(threadFamilies.familyAtom(environmentId, threadId))) === "pending",
-      readPullRequestState: (pullRequest) =>
-        get(branchPullRequestStateAtom(environmentId, pullRequest)),
-    });
+    return tasks && taskRows(get, key, tasks);
     // By value, so a worker's update that changes no row renders nothing.
-  }).pipe(Atom.withEquality<ReadonlyArray<InitiativeTaskRow> | null>(Equal.equals));
-});
+  }).pipe(Atom.withEquality<ReadonlyArray<InitiativeTaskRow> | null>(Equal.equals)),
+);
 
 const initiativeOverlapsAtom = Atom.family((key: string) =>
-  Atom.make((get) => {
-    const rows = get(initiativeTaskRowsAtom(key)) ?? [];
-    return overlappingTasks(
-      rows.map(({ task }) => task),
-      new Map(rows.map(({ task, stage }) => [task.id, stage])),
-    );
-  }).pipe(Atom.withEquality<ReturnType<typeof overlappingTasks>>(Equal.equals)),
+  Atom.make((get) =>
+    overlappingTasks(
+      get(initiativeTasksAtom(key)) ?? [],
+      (tasks) => new Map(taskRows(get, key, tasks).map(({ task, stage }) => [task.id, stage])),
+    ),
+  ).pipe(Atom.withEquality<ReturnType<typeof overlappingTasks>>(Equal.equals)),
 );
 
 /** Which unfinished tasks may change the same files, by task. The same wherever tasks show. */

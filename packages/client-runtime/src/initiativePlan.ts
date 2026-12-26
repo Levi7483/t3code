@@ -9,10 +9,13 @@ import { initiativeTaskStage } from "./initiativeTaskStage.ts";
 
 const hasLiveWorker = ({ worker }: InitiativeTask) => worker !== null && worker.gone !== "deleted";
 
+const isOver = (stage: InitiativeTaskRow["stage"] | null) =>
+  stage === "done" || stage === "canceled";
+
 /** Whether the server no longer lets others wait for it. Its worker can still go on. */
 function isFinished(task: InitiativeTask): boolean {
   const stage = initiativeTaskStage(task, null);
-  if (stage !== null) return stage === "done" || stage === "canceled";
+  if (stage !== null) return isOver(stage);
   // The thread of a live worker is not loaded here, so this goes by what the server says about it.
   const { worker } = task;
   return (
@@ -63,17 +66,17 @@ function pathSegments(path: string): ReadonlyArray<string> {
  * The unfinished tasks that expect to change the same files as each task, where neither waits for
  * the other. Tasks that overlap with none are left out. A task is finished when its stage says so,
  * and where that is not known, when others no longer wait for it.
+ * `stagesOf` is asked only about tasks that would overlap, as reading a stage can take requests.
  */
 export function overlappingTasks(
   tasks: ReadonlyArray<InitiativeTask>,
-  stages: ReadonlyMap<InitiativeTaskId, InitiativeTaskRow["stage"]> = new Map(),
+  stagesOf: (
+    tasks: ReadonlyArray<InitiativeTask>,
+  ) => ReadonlyMap<InitiativeTaskId, InitiativeTaskRow["stage"]> = () => new Map(),
 ): ReadonlyMap<InitiativeTaskId, ReadonlyArray<InitiativeTaskId>> {
-  const isOver = (task: InitiativeTask) => {
-    const stage = stages.get(task.id) ?? "unknown";
-    if (stage === "unknown" || stage === "loading") return isFinished(task);
-    return stage === "done" || stage === "canceled";
-  };
-  const planned = tasks.filter((task) => task.plan !== undefined && !isOver(task));
+  const planned = tasks.filter(
+    (task) => task.plan !== undefined && !isOver(initiativeTaskStage(task, null)),
+  );
   const paths = planned.map(({ id, plan }) => ({
     id,
     paths: (plan?.expectedFiles ?? []).map(pathSegments),
@@ -120,12 +123,19 @@ export function overlappingTasks(
       }
     }
   }
+  if (overlaps.size === 0) return new Map();
+  const marked = planned.filter(({ id }) => overlaps.has(id));
+  const stages = stagesOf(marked);
+  const unfinished = marked.filter((task) => {
+    const stage = stages.get(task.id) ?? "unknown";
+    return stage === "unknown" || stage === "loading" ? !isFinished(task) : !isOver(stage);
+  });
   return new Map(
-    planned.flatMap(({ id }) => {
-      const others = overlaps.get(id);
-      return others === undefined
-        ? []
-        : [[id, planned.flatMap((task) => (others.has(task.id) ? [task.id] : []))]];
+    unfinished.flatMap(({ id }) => {
+      const others = unfinished.flatMap((task) =>
+        overlaps.get(id)?.has(task.id) === true ? [task.id] : [],
+      );
+      return others.length === 0 ? [] : [[id, others]];
     }),
   );
 }

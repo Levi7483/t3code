@@ -982,6 +982,8 @@ const runServerUpdate = Effect.fn("ServerUpdate.run")(function (options: ServerU
   );
 });
 
+let initiativeTaskReads = 0;
+
 const USAGE_STALE_TIME_MS = 2 * 60_000;
 const USAGE_IDLE_TTL_MS = 30 * 60_000;
 const USAGE_MAX_STALE_MS = 60_000;
@@ -1794,6 +1796,13 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:initiative-tasks:live",
       tag: WS_METHODS.initiativeTasksSubscribe,
       idleTtlMs: 0,
+      // A list that did not change changes nothing here, so only this tells that it was read again.
+      transform: (lists) =>
+        Stream.suspend(() => {
+          initiativeTaskReads += 1;
+          const read = initiativeTaskReads;
+          return lists.pipe(Stream.map((list) => ({ ...list, read })));
+        }),
     }),
     initiativeTaskDetailsLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:initiative-tasks:details",
