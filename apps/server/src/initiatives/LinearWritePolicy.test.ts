@@ -180,6 +180,10 @@ it.effect("a repository is blocked while any initiative linked in it is live and
           projectId,
           ...(key === undefined ? {} : { key, issueUrl: Effect.succeed(issueUrl(key)) }),
         });
+      const { gitReads } = kit.outside;
+      expect(yield* asks("chat in web", web)).toBe(refused.repo);
+      // Its own project settles it.
+      expect(kit.outside.gitReads).toBe(gitReads);
       const outsiders = Effect.all([asks("chat in web", web), asks("chat in docs", docs, "ENG-1")]);
       const blocked = [refused.repo, refused.issue];
       const free = [null, null];
@@ -349,6 +353,13 @@ it.effect("a folder Git can't read may hold the linked repository, so its writes
           ["broken", (yield* makeFolder(gitConfig.broken)).folder, refused.unsure],
           ["broken remotes", (yield* makeFolder(gitConfig.brokenRemotes)).folder, refused.unsure],
           ["missing", missing, refused.unsure],
+          [
+            "through a Git helper",
+            (yield* makeFolder(
+              gitConfig.remotes({ origin: "ext::https://github.com/acme/web.git" }),
+            )).folder,
+            refused.unsure,
+          ],
         ] as const;
         const { folder } = yield* makeFolder(gitConfig.origin);
         const web = yield* kit.createProject("web", null, folder);
@@ -375,6 +386,121 @@ it.effect("a folder Git can't read may hold the linked repository, so its writes
         expect(yield* asked).toEqual(cases.map(([name, , told]) => [name, told]));
         yield* website.allowWrites(true);
         expect(yield* asked).toEqual(free);
+      }),
+    { realGit: true },
+  ).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("which repository a write comes from is what Git says at that moment", () =>
+  withServer(
+    (kit) =>
+      Effect.gen(function* () {
+        const inRepository = Effect.fn("inRepository")(function* (name: string, repository = name) {
+          const { folder, configure } = yield* makeFolder(gitConfig.originOf(`acme/${repository}`));
+          return { configure, projectId: yield* kit.createProject(name, null, folder) };
+        });
+        const web = yield* inRepository("web");
+        const website = yield* kit.createInitiative("Website", web.projectId);
+        yield* website.link(WEBSITE);
+        const api = yield* inRepository("api");
+        const billing = yield* kit.createInitiative("Billing", api.projectId);
+
+        const clones = {
+          web: yield* inRepository("clone of web", "web"),
+          docs: yield* inRepository("clone of docs", "docs"),
+          api: yield* inRepository("clone of api", "api"),
+          notes: yield* inRepository("clone of notes", "notes"),
+        };
+        const policy = yield* makePolicy;
+        const asked = (name: keyof typeof clones) =>
+          answer(policy, {
+            caller: workflow,
+            tracker: LINEAR,
+            projectId: clones[name].projectId,
+          });
+        const { repoWorkflow: blocked, unsure } = refused;
+        const steps: ReadonlyArray<
+          readonly [
+            change: string,
+            effect: Effect.Effect<unknown, { readonly _tag: string }>,
+            told: Record<keyof typeof clones, string | null>,
+          ]
+        > = [
+          ["nothing", Effect.void, { web: blocked, docs: null, api: null, notes: null }],
+          [
+            "the writer now has the linked repository as its origin",
+            clones.notes.configure(gitConfig.origin),
+            { web: blocked, docs: null, api: null, notes: blocked },
+          ],
+          [
+            "the writer's folder can't be read any more",
+            clones.notes.configure(gitConfig.broken),
+            { web: blocked, docs: null, api: null, notes: unsure },
+          ],
+          [
+            "the linked project now has another origin, and wasn't refreshed since",
+            web.configure(gitConfig.originOf("acme/docs")),
+            { web: null, docs: blocked, api: null, notes: unsure },
+          ],
+          [
+            "the linked project's folder can't be read, so its last known repository counts",
+            web.configure(gitConfig.broken),
+            { web: blocked, docs: null, api: null, notes: unsure },
+          ],
+          [
+            "a second repository is linked",
+            billing.link(BILLING),
+            { web: blocked, docs: null, api: blocked, notes: unsure },
+          ],
+        ];
+        for (const [change, effect, told] of steps) {
+          yield* effect;
+          const answers = yield* Effect.all({
+            web: asked("web"),
+            docs: asked("docs"),
+            api: asked("api"),
+            notes: asked("notes"),
+          });
+          expect({ change, ...answers }).toEqual({ change, ...told });
+        }
+      }),
+    { realGit: true },
+  ).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("only the same origin makes a write one from the linked repository", () =>
+  withServer(
+    (kit) =>
+      Effect.gen(function* () {
+        const at = (name: string, folder: string) => kit.createProject(name, null, folder);
+        const repository = (name: string, remotes: Record<string, string>) =>
+          Effect.flatMap(makeFolder(gitConfig.remotes(remotes)), ({ folder }) => at(name, folder));
+        const [web, docs] = ["https://github.com/acme/web.git", "https://github.com/acme/docs.git"];
+        const { folder: source } = yield* makeFolder(gitConfig.noRemote);
+        for (const [name, remotes] of [
+          ["linked", { origin: web }],
+          ["linked clone of a folder", { origin: source }],
+          ["linked with only an upstream", { upstream: docs }],
+        ] as const) {
+          const initiative = yield* kit.createInitiative(name, yield* repository(name, remotes));
+          yield* initiative.link(WEBSITE);
+        }
+        const policy = yield* makePolicy;
+        for (const [name, projectId, told] of [
+          ["clone", yield* repository("clone", { origin: web }), refused.repoWorkflow],
+          ["folder clone", yield* repository("folder", { origin: source }), refused.repoWorkflow],
+          ["the folder itself", yield* at("source", source), null],
+          ["only the upstream", yield* repository("upstream", { upstream: web }), null],
+          [
+            "a fork",
+            yield* repository("fork", { origin: "https://github.com/me/web.git", upstream: web }),
+            null,
+          ],
+          ["clone of a linked one's upstream", yield* repository("docs", { origin: docs }), null],
+        ] as const) {
+          const request = { caller: workflow, tracker: LINEAR, projectId };
+          expect([name, yield* answer(policy, request)]).toEqual([name, told]);
+        }
       }),
     { realGit: true },
   ).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
@@ -508,9 +634,12 @@ it.effect("an issue's address doesn't lead a write around the project its caller
         });
       const asWorkflow = (issue: WorkflowForge.IssueAddress) =>
         told(forge.issues.comment(issue, "Looking"));
-      const asClient = (projectId: ProjectId, url: string) =>
+      const asClient = (
+        tool: "comment_on_issue" | "set_issue_state",
+        params: { readonly projectId: ProjectId; readonly url: string },
+      ) =>
         told(
-          toolkit.handle("comment_on_issue", { projectId, url, body: "Looking" }).pipe(
+          toolkit.handle(tool, { ...params, body: "Looking", state: "Done" }).pipe(
             Stream.unwrap,
             Stream.runDrain,
             Effect.provideService(McpInvocationContext.McpInvocationContext, {
@@ -531,9 +660,21 @@ it.effect("an issue's address doesn't lead a write around the project its caller
       ] as const) {
         const sent = linear.mutations().length;
         const url = issueUrl(key);
-        const answers = [yield* asWorkflow({ project, url }), yield* asClient(project, url)];
-        expect([project, key, ...answers]).toEqual([project, key, workflowTold, clientTold]);
-        expect(linear.mutations()).toHaveLength(sent + (workflowTold === null ? 2 : 0));
+        const answers = [
+          yield* asWorkflow({ project, url }),
+          yield* asClient("comment_on_issue", { projectId: project, url }),
+          yield* asClient("set_issue_state", { projectId: project, url }),
+        ];
+        expect([project, key, ...answers]).toEqual([
+          project,
+          key,
+          workflowTold,
+          clientTold,
+          clientTold,
+        ]);
+        expect(linear.mutations().slice(sent)).toEqual(
+          workflowTold === null ? ["T3CommentCreate", "T3CommentCreate", "T3IssueUpdate"] : [],
+        );
       }
       // Linear takes keys in any case, and so does the check of the linked project's issues.
       const named = { projectId: docs, tracker: LINEAR, host: "linear.app", scope: "ENG" };

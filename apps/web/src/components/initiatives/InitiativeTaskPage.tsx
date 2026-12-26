@@ -10,7 +10,7 @@ import {
   INITIATIVE_TASK_TITLE_MAX_CHARS,
   InitiativeTaskId,
 } from "@t3tools/contracts/initiativeTask";
-import { T, useGT, useLocale } from "gt-react";
+import { T, useGT, useLocale, useMessages } from "gt-react";
 import { ArrowLeftIcon } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 
@@ -25,7 +25,12 @@ import { Input } from "../ui/input";
 import { Spinner } from "../ui/spinner";
 import { Textarea } from "../ui/textarea";
 import { useOpenBoardIssueLink } from "./boardIssueLinks";
-import { TaskStage, TaskWorker, useTaskWorkerNames } from "./InitiativeTaskInfo";
+import {
+  LINEAR_MARK_LABELS,
+  TaskStage,
+  TaskWorker,
+  useTaskWorkerNames,
+} from "./InitiativeTaskInfo";
 import { NO_NEW_TASK, newTaskText, useInitiativeTaskDrafts } from "./initiativeTaskDrafts";
 import { NotLoaded, UpdatesStopped } from "./PanelMessage";
 import { PlanPageActions, PlanPageInfo, usePlanPage } from "./PlanOnPage";
@@ -232,6 +237,7 @@ export function InitiativeTaskPage({
   readonly hasPanel?: boolean;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const { environmentId, threadId: initiativeId } = threadRef;
   const { task, finished } = row;
   const { id, issue } = task;
@@ -244,7 +250,12 @@ export function InitiativeTaskPage({
   const update = useAtomCommand(serverEnvironment.updateInitiativeTask, { reportFailure: false });
   const planPage = usePlanPage(threadRef, row);
   const { approvable } = usePlanActions(threadRef);
-  const clicks = useLandedClicks([`description:${details.error ?? ""}`, `plan:${planPage.layout}`]);
+  const mark = task.linear?.mark ?? null;
+  const clicks = useLandedClicks([
+    `description:${details.error ?? ""}`,
+    `mark:${mark}`,
+    `plan:${planPage.layout}`,
+  ]);
   // The server's, so that the user's own typing doesn't count. Nobody has read a version yet that
   // appeared a moment ago.
   const versionClicks = useLandedClicks([
@@ -351,7 +362,7 @@ export function InitiativeTaskPage({
         onBack={onBack}
         about={
           <div className="flex flex-col gap-1">
-            <div className="flex items-center gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-x-2 text-xs">
               <TaskStage stage={row.stage} />
               {issue === null ? null : (
                 <InlineButton
@@ -367,6 +378,9 @@ export function InitiativeTaskPage({
                 >
                   {issue.key}
                 </InlineButton>
+              )}
+              {mark === null ? null : (
+                <span className="text-muted-foreground">{m(LINEAR_MARK_LABELS[mark])}</span>
               )}
             </div>
             <TaskWorker
@@ -407,7 +421,7 @@ export function InitiativeTaskPage({
                 <T>Cancel task</T>
               </Button>
             </>
-          ) : task.resolution !== null ? (
+          ) : task.resolution !== null || task.worker === null ? (
             <Button
               size="sm"
               variant="outline"

@@ -104,6 +104,7 @@ export const definition = defineSourceControl({
   // `az repos` reads need the checkout's organization and project, so a bare hostname names no
   // repository this client can act on.
   publicHost: null,
+  isPublicHostname: isAzureHostname,
   publishDescription: "dev.azure.com",
   publishHost: () => "dev.azure.com",
   newRepositoryOwner: () => null,

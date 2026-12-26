@@ -29,6 +29,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProjectCloneSnapshot } from "@t3tools/contracts/projectClone";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { IssueTrackerKind } from "@t3tools/contracts/issue";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type { ScheduledTask, ScheduledTaskListResult } from "@t3tools/contracts/scheduledTask";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
@@ -249,8 +250,11 @@ function serveTasks(
     if (description !== undefined) descriptions[id] = description;
     // One update, as the server saves a change whole before it sends the list again.
     const { tasks } = list.update((before) => {
+      const { linear, ...task } = before.tasks.find((entry) => entry.id === id)!;
       const saved: InitiativeTask = {
-        ...before.tasks.find((task) => task.id === id)!,
+        ...task,
+        // A decision about a task replaces what its Linear issue said.
+        ...(linear && { linear: resolution === null ? { ...linear, outcome: null } : linear }),
         ...(title === undefined ? {} : { title }),
         ...(worker === null ? { worker } : {}),
         ...(resolution === undefined
@@ -353,15 +357,16 @@ const installInitiatives = (
   providers: ReadonlyArray<unknown> = [CODEX_PROVIDER],
   holdCommand: NonNullable<Parameters<typeof installFakeEnvironment>[1]>["holdCommand"] = () =>
     false,
-  initiativeTasks = false,
-  initiativeLinear = false,
+  features: Pick<
+    NonNullable<Parameters<typeof installFakeEnvironment>[1]>,
+    "initiativeTasks" | "initiativeLinear"
+  > = {},
 ) => {
   useRequestResponses.setState({}, true);
   return installFakeEnvironment(fixtures, {
     holdCommand,
     initiatives: true,
-    initiativeTasks,
-    initiativeLinear,
+    ...features,
     acceptCommands: true,
     providers,
     extraProjects: [todoCliProject],
@@ -2592,15 +2597,19 @@ it("the Linear tab needs a server that has it, says what differs, and unlinks on
     ),
   );
   const changes = () => calls.filter(({ method }) => method !== "initiativeLinear.refresh");
-  using _environment = installInitiatives(
-    [coordinator],
-    [CODEX_PROVIDER],
-    () => false,
-    false,
-    true,
-  );
+  using _environment = installInitiatives([coordinator], undefined, undefined, {
+    initiativeLinear: true,
+  });
   const { app, panel, show } = await openOverview();
   await using _app = app;
+  const tabs = panel.getByRole("group", { name: "Initiative section" }).getByRole("button");
+  expect(tabs.elements().map(({ textContent }) => textContent)).toEqual([
+    "Threads",
+    "Memory",
+    "Instructions",
+    "Scheduled tasks",
+    "Linear",
+  ]);
   await show("Linear");
   const allow = panel.getByRole("switch", { name: "Let agents change Linear" });
   await expect.element(allow).not.toBeChecked();
@@ -2754,7 +2763,9 @@ async function openTasks(
   const workers = (options.workers?.(initiative.id) ?? []).map((thread) =>
     thread.workerOf === cleanup.id ? { ...thread, workerOf: initiative.id } : thread,
   );
-  stack.use(installInitiatives([chat, ...workers], undefined, undefined, true));
+  stack.use(
+    installInitiatives([chat, ...workers], undefined, undefined, { initiativeTasks: true }),
+  );
   const server = stack.use(serveInitiatives([initiative], options));
   const { app, panel, show } = await openOverview(initiative);
   stack.use(app);
@@ -3599,6 +3610,80 @@ it("tasks are finished, reopened and unlinked without stopping their worker or l
       (command) => "threadId" in command && command.threadId === running.id,
     ),
   ).toEqual([]);
+});
+
+it("a task that only Linear closed can be reopened, and its page says what became of its issue", async () => {
+  const closed = (
+    outcome: "done" | "canceled" | null,
+    mark: NonNullable<InitiativeTask["linear"]>["mark"] = null,
+  ) => ({ linear: { state: { name: "Closed", type: "completed" }, mark, outcome } });
+  const issue = {
+    tracker: IssueTrackerKind.make("linear"),
+    key: "WEB-12",
+    url: "https://linear.app/acme/issue/WEB-12",
+  };
+  await using opened = await openTasks("closed-in-linear", {
+    tasks: [
+      savedTask("csv", CSV, { ...closed("done", "archived"), issue }),
+      savedTask("speed", SPEED, closed("canceled")),
+    ],
+  });
+  const { panel, open, finished, finishedHeader, act, button, initiative, server } = opened;
+  await finishedHeader.click();
+  await showsRows(finished, [
+    [CSV, "Done"],
+    [SPEED, "Canceled"],
+  ]);
+  await finished.getByRole("button", { name: CSV, exact: true }).click();
+  const form = panel.getByRole("form");
+  await expect.element(form).toMatchTextContent(/WEB-12\s*Archived in Linear/);
+  await expect.element(button("Unlink worker")).not.toBeInTheDocument();
+  await button("Reopen").click();
+  await expect.element(button("Mark done")).toBeVisible();
+  await button("Back to tasks").click();
+  await act(SPEED, "Reopen");
+  await showsRows(open, [
+    [CSV, "To do"],
+    [SPEED, "To do"],
+  ]);
+  expect(server.calls).toEqual([
+    sentTask("update", initiative, { id: "csv", resolution: null }),
+    sentTask("update", initiative, { id: "speed", resolution: null }),
+  ]);
+
+  await open.getByRole("button", { name: SPEED, exact: true }).click();
+  await expect.element(form.getByText("To do", { exact: true })).toBeVisible();
+  const moved = form.getByText("No longer in this project", { exact: true });
+  await expect.element(moved).not.toBeInTheDocument();
+  server.tasks.setTasks([savedTask("speed", SPEED, { ...closed(null, "moved"), issue })]);
+  await expect.element(moved).toBeVisible();
+});
+
+it("unlinking Linear removes a task whose page is open: the list shows and its save is refused", async () => {
+  const reply = Deferred.makeUnsafe<never, InitiativeTaskError>();
+  const tasks = threeTasks();
+  await using opened = await openTasks("unlinked", {
+    tasks,
+    replyToTask: () => Deferred.await(reply),
+  });
+  const { panel, open, title, button, initiative, server } = opened;
+  await open.getByRole("button", { name: CSV, exact: true }).click();
+  await userEvent.fill(title, "Mine");
+  await button("Save").click();
+  await vi.waitFor(() =>
+    expect(server.calls).toEqual([sentTask("update", initiative, { id: "csv", title: "Mine" })]),
+  );
+  server.tasks.setTasks(tasks.slice(1));
+  await showsTasks(open, [SPEED, NOTES]);
+  await expect.element(panel.getByRole("textbox")).not.toBeInTheDocument();
+  Deferred.doneUnsafe(
+    reply,
+    Effect.fail(new InitiativeTaskError({ reason: "not-found", message: "Task not found." })),
+  );
+  await expect.element(failurePopUp("Could not save").getByText("Task not found.")).toBeVisible();
+  await showsTasks(open, [SPEED, NOTES]);
+  await open.getByRole("button", { name: SPEED, exact: true }).click();
+  await expect.element(title).toHaveValue(SPEED);
 });
 
 it("Answer opens that worker's request, also one asked below it, and not with a double-click", async () => {

@@ -118,7 +118,6 @@
   "e5dbc05fee37edbc": "Połączenie zostało utracone, zanim T3 Code ustalił, czy zmiany zostały zapisane. Po ponownym połączeniu sprawdź je i zapisz ponownie.",
   "b5fd40b87cb406e0": "Połączenie zostało utracone, zanim T3 Code ustalił, czy zadanie zostało zapisane. Po ponownym połączeniu zapisz je ponownie. Nie zostanie dodane dwa razy.",
   "b02499d92c282ba2": "Połączenie zostało utracone, zanim T3 Code poznał wynik. Po ponownym połączeniu sprawdź listę zadań.",
-  "39f04aa40f54969d": "Połączenie zostało utracone, zanim T3 Code dowiedział się, czy limit został zapisany. Po ponownym połączeniu sprawdź go.",
   "b29efdf49b134f68": "Połączenie zostało utracone, zanim T3 Code poznał wynik. Po ponownym połączeniu sprawdź stan inicjatywy.",
   "cd73b9f794f67323": "Coś poszło nie tak i T3 Code nie wie, jak daleko zaszła operacja. Sprawdź stan inicjatywy, a potem spróbuj ponownie.",
   "cd1f04ec5213bc69": ["zamknął to jako ", ["reason"]],
@@ -7996,7 +7995,6 @@
   "e1798c659ab01581": ["Wczytywanie rozmowy ", ["term", "select", { "cr": "change request", "mr": "merge request", "other": "pull request" }]],
   "17d60a07476eb42f": "Recenzenci",
   "ab8222ce9132da09": "Opis",
-  "617d1655f1ec9c45": "Najpierw zapisz zmiany, a potem możesz zatwierdzić zadanie.",
   "4b6691bdc680904e": "Tytuł i opis zmieniły się podczas edycji.",
   "a970bd54a979d688": "Tytuł zmienił się podczas edycji.",
   "982dce952ac923f1": "Opis zmienił się podczas edycji.",
@@ -10693,7 +10691,6 @@
   "1c4e8f979f5fe1f0": "Nasłuchiwanie",
   "9eef6c4b1c023fee": ["Włącz ", ["title"]],
   "8e922e5211799412": ["Akcje dla ", ["title"]],
-  "40a39fee6b8ef553": "Zatwierdź",
   "c725502f3dfe0b5d": "Zakończone",
   "8c97f967a181bb45": "Przenieś na górę",
   "8b56e0605e19e3dc": "Zaplanowane uruchomienie",
@@ -10775,7 +10772,6 @@
   "82e295a8f9c38981": "Wstrzymana",
   "d31e4b7ea0624023": "Zarchiwizowana",
   "150cd9a51ed5633d": "Do zrobienia",
-  "946bbe32c4a475dd": "W kolejce",
   "2d52526a18d19487": "W toku",
   "31ed4e770431fe6f": "Czeka na ciebie",
   "80325408bc8bcf8d": "W przeglądzie",
@@ -12116,6 +12112,50 @@
   "0dc07abf1d5d7722": "Wczytywanie inicjatyw…",
   "39c7e274b934adba": "Nie ma jeszcze inicjatyw",
   "1668e7f1e732861f": "Inicjatywa to jeden czat, który prowadzi duże przedsięwzięcie: przekazuje pracę innym wątkom, a one korzystają z jego instrukcji i pamięci.",
+  "2bc8f34b70898767": ["Od teraz T3 Code odczytuje ", ["name"], " za pomocą tego konta."],
+  "5244eca9c292096d": "Konto Linear",
+  "a20db2ec4e457672": "Wczytywanie projektów",
+  "0d77317043269532": "Otwórz ustawienia",
+  "4a674ec133a1d70c": "Powiąż projekt Linear",
+  "389ac77ac0b1cdc1": "Wybierz konto Linear",
+  "c470bb31cc68fdfe": "Jego otwarte zgłoszenia stają się zadaniami tej inicjatywy i są aktualizowane zgodnie z Linear. W Linear nic się nie zmienia.",
+  "2e6b99637d67cf3a": "Linear nie jest połączony. Połącz go w Ustawieniach.",
+  "73bcdc43b7e33b6f": "Użyj tego konta",
+  "0e3f895eb7f51c30": "To konto Linear nie ma żadnych projektów.",
+  "a3efe65145b1bbe7": "Brak pasujących projektów.",
+  "58a56cb3f0905132": "Pokaż więcej",
+  "06edaaf13e29edc7": "Zarchiwizowane w Linear",
+  "0029b751ef24f7ca": "Usunięte w Linear",
+  "9bb4d24d3ee79f7d": "Nie jest już w tym projekcie",
+  "f203c963548d862e": "Usunięte w Linear lub niewidoczne dla tego klucza",
+  "79f92922a77218c7": [["issueCount", "plural", { "one": [["issueCount"], " zgłoszenie"], "few": [["issueCount"], " zgłoszenia"], "many": [["issueCount"], " zgłoszeń"], "other": [["issueCount"], " zgłoszenia"] }]],
+  "5f5aa135201acd69": [
+    [
+      "notAdded",
+      "plural",
+      {
+        "one": ["Nie dodano ", ["notAdded"], " zgłoszenia, ponieważ inicjatywa mieści 500 zadań."],
+        "few": ["Nie dodano ", ["notAdded"], " zgłoszeń, ponieważ inicjatywa mieści 500 zadań."],
+        "many": ["Nie dodano ", ["notAdded"], " zgłoszeń, ponieważ inicjatywa mieści 500 zadań."],
+        "other": ["Nie dodano ", ["notAdded"], " zgłoszenia, ponieważ inicjatywa mieści 500 zadań."]
+      }
+    ]
+  ],
+  "579e3d31cb7eddfe": ["I jeszcze ", ["more"]],
+  "9502d85d98203a53": "Powiąż projekt Linear, aby zamienić jego otwarte zgłoszenia w zadania tej inicjatywy i na bieżąco je aktualizować.",
+  "ac9afec38998fed1": "Powiąż projekt",
+  "1001edacc7326204": "Otwórz w Linear",
+  "8d1b5f1831672ff4": ["Zaktualizowano ", { "i": 1, "v": "v" }],
+  "0873c92c97f73f56": "Odwiąż",
+  "466ff59b25df3151": "Ta inicjatywa jest zarchiwizowana, więc nie jest odświeżana.",
+  "a272a10979975f3b": "Wybierz konto",
+  "aa7e2204139e317c": "Zadania do sprawdzenia",
+  "f013b74c4786ed1b": "Tekst inny niż w Linear",
+  "fa2e45a0f2fcc7f1": "Użyj tekstu z Linear",
+  "0fa1cdfd8eceb02f": "Pozwól agentom zmieniać Linear",
+  "f3881163200f8b65": "Włączone: agenci tej inicjatywy mogą tworzyć, zmieniać i komentować zgłoszenia w Linear za pomocą narzędzi T3.",
+  "a5647442b4e5ee6f": "Wyłączone: narzędzia T3 nie mogą tworzyć, zmieniać ani komentować zgłoszeń w Linear na polecenie agentów tej inicjatywy, a dopóki projekt jest powiązany, także innych agentów i automatyzacji w tym repozytorium. Twoje własne kliknięcia nadal działają.",
+  "3ebde3d3eb791c5e": "T3 nie może powstrzymać agenta, który ma własny dostęp do Linear, na przykład przez łącznik lub serwer MCP Linear, klucz API w swoim środowisku albo zalogowaną przeglądarkę. Integracja Linear z Git też może przenosić zgłoszenia, gdy wymienia je gałąź lub pull request.",
   "69bd768376380636": "Zadaje pytanie",
   "6df1c22606e6f9af": "Czeka na ciebie",
   "bb69c0ef35eaa96e": "Niepowodzenie",
@@ -12140,12 +12180,64 @@
   "1608937fe2efdfd5": "Wystąpił problem podczas przywracania z archiwum",
   "fa35966bd0726a0f": "Wystąpił problem podczas usuwania",
   "ffc2957424ad927e": "Utracono połączenie",
+  "f9be24316c3da18b": "Linear nie jest połączony. Połącz go w Ustawieniach.",
+  "2c3b4537805f7d51": "Konto Linear użyte do tego powiązania nie jest już zapisane. Wybierz inne konto.",
+  "b8463f87cbf98613": "Linear odrzucił zapisany klucz API. Zastąp go w Ustawieniach.",
+  "0c2709575ae551c3": "T3 Code nie mógł odczytać klucza Linear zapisanego na tym serwerze. Spróbuj ponownie. Jeśli problem się powtarza, zastąp klucz w Ustawieniach.",
+  "b45ee933fba09d13": "Projekt został usunięty w Linear albo ten klucz go nie widzi. Twoje zadania się nie zmieniły. Sprawdź swój dostęp w Linear lub odwiąż projekt.",
+  "5b3bffac78249bf4": "Projekt został usunięty w Linear albo ten klucz go nie widzi.",
+  "ad4e0b7fe346d05b": "Ten klucz Linear nie ma uprawnień do odczytu projektu. Poproś o dostęp lub użyj innego klucza.",
+  "6eec4a30a2cc3185": "Osiągnięto limit zapytań Linear. Spróbuj ponownie później.",
+  "4aabb699d10ead49": ["Osiągnięto limit zapytań Linear. T3 Code nie wyśle kolejnego zapytania przed ", ["time"], "."],
+  "1e8dbb0359ee4737": "T3 Code nie mógł połączyć się z Linear albo w Linear wystąpił problem. T3 Code sam spróbuje ponownie; możesz też wybrać „Odśwież”.",
+  "38f6c2e420b90e34": "T3 Code nie mógł połączyć się z Linear albo w Linear wystąpił problem. Spróbuj ponownie.",
+  "c200ddf048a12b5c": "Nie udało się odczytać odpowiedzi Linear. T3 Code sam spróbuje ponownie; możesz też wybrać „Odśwież”.",
+  "b14f1e4b079404d2": "Nie udało się odczytać odpowiedzi Linear. Spróbuj ponownie.",
+  "506d7d93f87eb4da": "Połączenie zostało utracone, zanim T3 Code poznał wynik. Po ponownym połączeniu sprawdź tę kartę i spróbuj ponownie.",
+  "fb285df968ee40f5": "Nie udało się odświeżyć",
+  "038543d9904222d8": ["Odwiązać ", ["name"], "?"],
+  "a95090f38fd385e7": [
+    [
+      "removes",
+      "plural",
+      {
+        "one": [["removes"], " zadanie, którego nikt nie zmieniał, zostanie usunięte."],
+        "few": [["removes"], " zadania, których nikt nie zmieniał, zostaną usunięte."],
+        "many": [["removes"], " zadań, których nikt nie zmieniał, zostanie usuniętych."],
+        "other": [["removes"], " zadania, których nikt nie zmieniał, zostanie usunięte."]
+      }
+    ]
+  ],
+  "de5b897772e4a7d2": [["keeps", "plural", { "one": [["keeps"], " zadanie zostanie."], "few": [["keeps"], " zadania zostaną."], "many": [["keeps"], " zadań zostanie."], "other": [["keeps"], " zadania zostanie."] }]],
+  "21a77f04e21f9b2f": "W Linear nic się nie zmieni.",
+  "8071c8d12c62aa8b": [
+    [
+      "reopens",
+      "plural",
+      {
+        "one": [["reopens"], " zadanie zamknięte przez Linear wróci do „Do zrobienia”."],
+        "few": [["reopens"], " zadania zamknięte przez Linear wrócą do „Do zrobienia”."],
+        "many": [["reopens"], " zadań zamkniętych przez Linear wróci do „Do zrobienia”."],
+        "other": [["reopens"], " zadania zamkniętego przez Linear wróci do „Do zrobienia”."]
+      }
+    ]
+  ],
+  "9f0fcc081705363d": "Nie udało się odwiązać",
+  "96f541a42a97a498": "Odwiązano.",
+  "52f983d22e70b98e": [
+    [
+      "removed",
+      "plural",
+      {
+        "one": ["Odwiązano. Usunięte zadania: ", ["removed"], ", zachowane: ", ["kept"], "."],
+        "few": ["Odwiązano. Usunięte zadania: ", ["removed"], ", zachowane: ", ["kept"], "."],
+        "many": ["Odwiązano. Usunięte zadania: ", ["removed"], ", zachowane: ", ["kept"], "."],
+        "other": ["Odwiązano. Usunięte zadania: ", ["removed"], ", zachowane: ", ["kept"], "."]
+      }
+    ]
+  ],
   "7937da5f5ef1fa21": "Nie udało się przenieść zadania",
   "f4f43f80db453903": "Nie udało się zaktualizować zadania",
-  "7368a1f4842c59df": "Nie udało się zatwierdzić",
-  "e9d80673b798e6d7": "Nie udało się usunąć z kolejki",
-  "e8ab579e1366d832": "Nie udało się odesłać",
-  "74f4a0820a3e1246": "Nie udało się zapisać limitu",
   "929573e3cfc82ae9": "Jednocześnie można pobierać lub zmieniać tylko jeden model. Poczekaj na zakończenie bieżącej operacji i spróbuj ponownie.",
   "07eef13e9bd59a25": "Dodaj słowa oddzielone przecinkami",
   "79bd76f73cb78738": ["Dodaj słowo lub frazę do ", ["label"]],
@@ -13955,50 +14047,14 @@
   "7411bdeb7cecff5d": ["Wylogować wszystkich pozostałych klientów na ", ["environment"], "?"],
   "a3ba97233cdeb61c": ["Wylogować wszystkich pozostałych klientów w środowiskach (", ["count"], ")?"],
   "5effc6199cade99e": ["Połączenia z innych komputerów przestaną działać: ", ["machines"], "."],
-  "2bc8f34b70898767": ["Od teraz T3 Code odczytuje ", ["name"], " za pomocą tego konta."],
-  "5244eca9c292096d": "Konto Linear",
-  "a20db2ec4e457672": "Wczytywanie projektów",
-  "0d77317043269532": "Otwórz ustawienia",
-  "4a674ec133a1d70c": "Powiąż projekt Linear",
-  "389ac77ac0b1cdc1": "Wybierz konto Linear",
-  "c470bb31cc68fdfe": "Jego otwarte zgłoszenia stają się zadaniami tej inicjatywy i są aktualizowane zgodnie z Linear. W Linear nic się nie zmienia.",
-  "2e6b99637d67cf3a": "Linear nie jest połączony. Połącz go w Ustawieniach.",
-  "73bcdc43b7e33b6f": "Użyj tego konta",
-  "0e3f895eb7f51c30": "To konto Linear nie ma żadnych projektów.",
-  "a3efe65145b1bbe7": "Brak pasujących projektów.",
-  "58a56cb3f0905132": "Pokaż więcej",
-  "06edaaf13e29edc7": "Zarchiwizowane w Linear",
-  "0029b751ef24f7ca": "Usunięte w Linear",
-  "9bb4d24d3ee79f7d": "Nie jest już w tym projekcie",
-  "f203c963548d862e": "Usunięte w Linear lub niewidoczne dla tego klucza",
-  "79f92922a77218c7": [["issueCount", "plural", { "one": [["issueCount"], " zgłoszenie"], "few": [["issueCount"], " zgłoszenia"], "many": [["issueCount"], " zgłoszeń"], "other": [["issueCount"], " zgłoszenia"] }]],
-  "5f5aa135201acd69": [
-    [
-      "notAdded",
-      "plural",
-      {
-        "one": ["Nie dodano ", ["notAdded"], " zgłoszenia, ponieważ inicjatywa mieści 500 zadań."],
-        "few": ["Nie dodano ", ["notAdded"], " zgłoszeń, ponieważ inicjatywa mieści 500 zadań."],
-        "many": ["Nie dodano ", ["notAdded"], " zgłoszeń, ponieważ inicjatywa mieści 500 zadań."],
-        "other": ["Nie dodano ", ["notAdded"], " zgłoszenia, ponieważ inicjatywa mieści 500 zadań."]
-      }
-    ]
-  ],
-  "579e3d31cb7eddfe": ["I jeszcze ", ["more"]],
-  "9502d85d98203a53": "Powiąż projekt Linear, aby zamienić jego otwarte zgłoszenia w zadania tej inicjatywy i na bieżąco je aktualizować.",
-  "ac9afec38998fed1": "Powiąż projekt",
-  "1001edacc7326204": "Otwórz w Linear",
-  "8d1b5f1831672ff4": ["Zaktualizowano ", { "i": 1, "v": "v" }],
-  "0873c92c97f73f56": "Odwiąż",
-  "466ff59b25df3151": "Ta inicjatywa jest zarchiwizowana, więc nie jest odświeżana.",
-  "a272a10979975f3b": "Wybierz konto",
-  "aa7e2204139e317c": "Zadania do sprawdzenia",
-  "f013b74c4786ed1b": "Tekst inny niż w Linear",
-  "fa2e45a0f2fcc7f1": "Użyj tekstu z Linear",
-  "0fa1cdfd8eceb02f": "Pozwól agentom zmieniać Linear",
-  "f3881163200f8b65": "Włączone: agenci tej inicjatywy mogą tworzyć, zmieniać i komentować zgłoszenia w Linear za pomocą narzędzi T3.",
-  "a5647442b4e5ee6f": "Wyłączone: narzędzia T3 nie mogą tworzyć, zmieniać ani komentować zgłoszeń w Linear na polecenie agentów tej inicjatywy, a dopóki projekt jest powiązany, także innych agentów i automatyzacji w tym repozytorium. Twoje własne kliknięcia nadal działają.",
-  "3ebde3d3eb791c5e": "T3 nie może powstrzymać agenta, który ma własny dostęp do Linear, na przykład przez łącznik lub serwer MCP Linear, klucz API w swoim środowisku albo zalogowaną przeglądarkę. Integracja Linear z Git też może przenosić zgłoszenia, gdy wymienia je gałąź lub pull request.",
+  "39f04aa40f54969d": "Połączenie zostało utracone, zanim T3 Code dowiedział się, czy limit został zapisany. Po ponownym połączeniu sprawdź go.",
+  "617d1655f1ec9c45": "Najpierw zapisz zmiany, a potem możesz zatwierdzić zadanie.",
+  "40a39fee6b8ef553": "Zatwierdź",
+  "946bbe32c4a475dd": "W kolejce",
+  "7368a1f4842c59df": "Nie udało się zatwierdzić",
+  "e9d80673b798e6d7": "Nie udało się usunąć z kolejki",
+  "e8ab579e1366d832": "Nie udało się odesłać",
+  "74f4a0820a3e1246": "Nie udało się zapisać limitu",
   "30c5f7274f6f7561": "Poza planem",
   "f00a43762a006478": ["Czeka na twoje zatwierdzenie (", ["count"], ")"],
   "cda7425369fb422d": ["Notatka może mieć maksymalnie ", ["max"], " znaków. Ma ", ["length"], "."],
@@ -14062,61 +14118,5 @@
   "e0381d87799cb0e1": "Mniej wątków roboczych naraz",
   "fd5cb421e5814da2": "Więcej wątków roboczych naraz",
   "46e6a5809bd0c66b": [["count"], " w toku"],
-  "196e067a23d9ae9d": "Wątki robocze naraz",
-  "f9be24316c3da18b": "Linear nie jest połączony. Połącz go w Ustawieniach.",
-  "2c3b4537805f7d51": "Konto Linear użyte do tego powiązania nie jest już zapisane. Wybierz inne konto.",
-  "b8463f87cbf98613": "Linear odrzucił zapisany klucz API. Zastąp go w Ustawieniach.",
-  "0c2709575ae551c3": "T3 Code nie mógł odczytać klucza Linear zapisanego na tym serwerze. Spróbuj ponownie. Jeśli problem się powtarza, zastąp klucz w Ustawieniach.",
-  "b45ee933fba09d13": "Projekt został usunięty w Linear albo ten klucz go nie widzi. Twoje zadania się nie zmieniły. Sprawdź swój dostęp w Linear lub odwiąż projekt.",
-  "5b3bffac78249bf4": "Projekt został usunięty w Linear albo ten klucz go nie widzi.",
-  "ad4e0b7fe346d05b": "Ten klucz Linear nie ma uprawnień do odczytu projektu. Poproś o dostęp lub użyj innego klucza.",
-  "6eec4a30a2cc3185": "Osiągnięto limit zapytań Linear. Spróbuj ponownie później.",
-  "4aabb699d10ead49": ["Osiągnięto limit zapytań Linear. T3 Code nie wyśle kolejnego zapytania przed ", ["time"], "."],
-  "1e8dbb0359ee4737": "T3 Code nie mógł połączyć się z Linear albo w Linear wystąpił problem. T3 Code sam spróbuje ponownie; możesz też wybrać „Odśwież”.",
-  "38f6c2e420b90e34": "T3 Code nie mógł połączyć się z Linear albo w Linear wystąpił problem. Spróbuj ponownie.",
-  "c200ddf048a12b5c": "Nie udało się odczytać odpowiedzi Linear. T3 Code sam spróbuje ponownie; możesz też wybrać „Odśwież”.",
-  "b14f1e4b079404d2": "Nie udało się odczytać odpowiedzi Linear. Spróbuj ponownie.",
-  "506d7d93f87eb4da": "Połączenie zostało utracone, zanim T3 Code poznał wynik. Po ponownym połączeniu sprawdź tę kartę i spróbuj ponownie.",
-  "fb285df968ee40f5": "Nie udało się odświeżyć",
-  "038543d9904222d8": ["Odwiązać ", ["name"], "?"],
-  "a95090f38fd385e7": [
-    [
-      "removes",
-      "plural",
-      {
-        "one": [["removes"], " zadanie, którego nikt nie zmieniał, zostanie usunięte."],
-        "few": [["removes"], " zadania, których nikt nie zmieniał, zostaną usunięte."],
-        "many": [["removes"], " zadań, których nikt nie zmieniał, zostanie usuniętych."],
-        "other": [["removes"], " zadania, których nikt nie zmieniał, zostanie usunięte."]
-      }
-    ]
-  ],
-  "de5b897772e4a7d2": [["keeps", "plural", { "one": [["keeps"], " zadanie zostanie."], "few": [["keeps"], " zadania zostaną."], "many": [["keeps"], " zadań zostanie."], "other": [["keeps"], " zadania zostanie."] }]],
-  "21a77f04e21f9b2f": "W Linear nic się nie zmieni.",
-  "8071c8d12c62aa8b": [
-    [
-      "reopens",
-      "plural",
-      {
-        "one": [["reopens"], " zadanie zamknięte przez Linear wróci do „Do zrobienia”."],
-        "few": [["reopens"], " zadania zamknięte przez Linear wrócą do „Do zrobienia”."],
-        "many": [["reopens"], " zadań zamkniętych przez Linear wróci do „Do zrobienia”."],
-        "other": [["reopens"], " zadania zamkniętego przez Linear wróci do „Do zrobienia”."]
-      }
-    ]
-  ],
-  "9f0fcc081705363d": "Nie udało się odwiązać",
-  "96f541a42a97a498": "Odwiązano.",
-  "52f983d22e70b98e": [
-    [
-      "removed",
-      "plural",
-      {
-        "one": ["Odwiązano. Usunięte zadania: ", ["removed"], ", zachowane: ", ["kept"], "."],
-        "few": ["Odwiązano. Usunięte zadania: ", ["removed"], ", zachowane: ", ["kept"], "."],
-        "many": ["Odwiązano. Usunięte zadania: ", ["removed"], ", zachowane: ", ["kept"], "."],
-        "other": ["Odwiązano. Usunięte zadania: ", ["removed"], ", zachowane: ", ["kept"], "."]
-      }
-    ]
-  ]
+  "196e067a23d9ae9d": "Wątki robocze naraz"
 }

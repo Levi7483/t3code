@@ -522,7 +522,8 @@ const migrationEntries = [
   [183, "Initiatives", () => import("./Migrations/183_Initiatives.ts")],
   [184, "InitiativeTasks", () => import("./Migrations/184_InitiativeTasks.ts")],
   [185, "InitiativeLinear", () => import("./Migrations/185_InitiativeLinear.ts")],
-  [186, "InitiativePlans", () => import("./Migrations/186_InitiativePlans.ts")],
+  [186, "InitiativeLastSeen", () => import("./Migrations/186_InitiativeLastSeen.ts")],
+  [187, "InitiativePlans", () => import("./Migrations/187_InitiativePlans.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

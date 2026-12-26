@@ -28,15 +28,15 @@ A worker counts as settled once all its pull requests are merged, or when you se
 
 ## Tasks
 
-The **Tasks** tab lists the pieces of work in the initiative, in the order you want them done. Each task shows where it stands, taken from its worker and that worker's pull requests. The coordinator adds a task for each change you ask for, links it to the worker it starts, and marks it done once you accept the result. You can also add, edit, reorder, finish and cancel tasks yourself. Marking a task done or canceling it does not stop its worker.
+The **Tasks** tab lists the pieces of work in the initiative, in the order you want them done. Each task shows where it stands, taken from its worker and that worker's pull requests. The coordinator adds a task for each change you ask for, links it to the worker it starts, and marks it done once you accept the result. You can also add, edit, reorder, finish and cancel tasks yourself. The open issues of a [linked Linear project](#link-a-linear-project) are tasks here too. Marking a task done or canceling it does not stop its worker.
 
-A task also counts as done once its worker is settled, which includes having all its pull requests merged. To put such a task back on the list, select **Unlink worker**.
+A task also counts as done once its worker is settled, which includes having all its pull requests merged. To put such a task back on the list, select **Unlink worker**. If its Linear issue is closed too, also select **Reopen**.
 
 ## Board
 
 The board shows the same tasks in columns: **To do**, **Working**, **Needs you**, **In review** and **Done**. Open it from the top of the **Overview** panel, from the **Initiatives** page, or with **Open initiative board** in the command palette while you are in the coordinator's chat.
 
-- Cards move by themselves as their workers and pull requests change, so you can't drag one to another column. Drag a card inside **To do** to change the order of the work. A card's menu can move it too, and marks its task done or cancels it.
+- Cards move by themselves as their workers, pull requests and linked Linear issues change, so you can't drag one to another column. Drag a card inside **To do** to change the order of the work. A card's menu can move it too, and marks its task done or cancels it.
 - Select a card's title to open its task beside the board, where you can edit it, mark it done or cancel it. **New task** adds one. What you type is also there in the **Tasks** tab until you save it. Back closes the task first, and then leaves the board.
 - **Needs you** holds everything that waits for you, longest wait first: tasks, workers without a task, and the coordinator. Answer questions and approvals there without opening a thread.
 - Workers without a task are otherwise not on the board. The line above the columns says how many there are and opens them in the **Overview** panel.
@@ -63,15 +63,17 @@ An initiative can follow one Linear project, so its open issues become the initi
 
 Linking and refreshing only read from Linear. T3 Code checks the project again when you open the tab, when you select **Refresh**, and about every 10 minutes while the server runs, also when the computer is locked. An issue closed or archived in Linear when you link isn't added until it reopens or is restored.
 
-- **Text** follows Linear until someone edits it in T3 Code. After that, T3 Code keeps your text and lists the task in the tab. Select **Use Linear's text** to follow Linear again.
-- **Closed issues** count as done or canceled only while a task has no worker and no decision of yours. A worker or your own decision always wins.
-- **Issues that leave the project**, or are archived or deleted in Linear, keep their task. The tab marks them, and an issue that comes back isn't added twice.
+- **Text** follows Linear until someone edits it in T3 Code. After that, T3 Code keeps your text and lists the task in the **Linear** tab. Select **Use Linear's text** to follow Linear again.
+- **Closed issues** count as done or canceled only while a task has no worker and no decision of yours. A worker or your own decision always wins. To put such a task back on the list, select **Reopen** in the **Tasks** tab or on the board.
+- **Issues that leave the project**, or are archived or deleted in Linear, keep their task. The task's page says so, and the **Linear** tab lists them, except closed issues that were archived. An issue that comes back isn't added twice.
 
-An initiative holds 500 tasks. If the project has more open issues, the tab says how many weren't added. A later refresh adds them when there is room.
+An initiative holds 500 tasks. If the project has more open issues, the **Linear** tab says how many weren't added. A later refresh adds them when there is room.
 
-All initiatives in the same repository, including its other worktrees and clones, have to follow the same Linear project. To switch projects, unlink first.
+All initiatives in the same repository, including its other worktrees and clones, have to follow the same Linear project. Two folders count as the same repository when their `origin` remote is the same; a folder without one counts by itself. T3 Code follows the host aliases in your SSH config. To switch projects, unlink first.
 
-**Unlink** shows how many tasks it will remove before you confirm. It removes only tasks from Linear that nobody edited, started or decided on, and linking the project again brings back the ones that are still open. A task stays if its issue left the project, or was deleted or hidden in Linear. All tasks stay if T3 Code last found that the project itself is gone from Linear, or hidden from your key.
+T3 Code reads `origin` addresses that start with `https://`, `http://`, `ssh://` or `git://`, ones like `git@github.com:acme/web.git`, and folders on the same computer. If it can't tell which repository a folder is in, because `origin` has another kind of address or Git is set to use a custom SSH command, it won't link a project there and won't let agents in that folder change Linear. Set `origin` to the HTTPS or SSH address your Git host shows for cloning, then try again. With a custom SSH command, use the HTTPS address, or move the command's options to your SSH config.
+
+**Unlink** shows how many tasks it will remove before you confirm. It removes only tasks from Linear that nobody edited, started or decided on, and linking the project again brings back the ones that are still open. A task stays if its issue left the project, or was deleted or hidden in Linear. If the project itself is gone from Linear, or hidden from your key, all tasks stay until T3 Code can read it again.
 
 ## Changes to Linear
 

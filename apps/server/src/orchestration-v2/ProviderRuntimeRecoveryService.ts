@@ -28,6 +28,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { isServerStartedWorker } from "./InitiativeWorkerStartDispatch.ts";
 import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { adoptStepTurn } from "../workflows/WorkflowStore.ts";
@@ -35,6 +36,7 @@ import {
   restartContinuationBlocked,
   restartContinuationRun,
   restartStopRequested,
+  unfinishedWorkerSetup,
 } from "./RestartContinuation.ts";
 import { isBufferedProviderNotification, isUnreadSteer } from "./NotificationMailbox.ts";
 import { queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
@@ -416,9 +418,23 @@ export const make = Effect.gen(function* () {
               projection.nodes.some((node) => node.id === request.nodeId && node.runId === run.id),
           ),
       );
+      const readError = (cause: unknown) =>
+        new ProviderRuntimeRecoveryError({
+          operation: "read-projections",
+          threadId: projection.thread.id,
+          cause,
+        });
+      const workerSetup =
+        projection.thread.archivedAt === null && projection.thread.deletedAt === null
+          ? yield* unfinishedWorkerSetup(
+              projections.getThreadRecords,
+              projection.thread.id,
+              runs,
+            ).pipe(Effect.mapError(readError))
+          : undefined;
       // In a halted initiative these end with the other cut runs, as the stop would have ended them.
       const membership =
-        unstartedRuns.length === 0
+        unstartedRuns.length === 0 && workerSetup === undefined
           ? null
           : yield* initiatives.membershipOf(projection.thread.id).pipe(
               Effect.mapError(
@@ -431,6 +447,18 @@ export const make = Effect.gen(function* () {
               ),
             );
       const resendableRuns = membership?.halt == null ? unstartedRuns : [];
+      // The server carries this setup on after a restart. Cutting it would settle its task as failed.
+      const keptSetup =
+        workerSetup !== undefined &&
+        membership?.halt === null &&
+        !(yield* restartStopRequested(
+          projections.getThreadRecords,
+          projection.thread,
+          workerSetup,
+        ).pipe(Effect.mapError(readError)))
+          ? workerSetup
+          : undefined;
+      if (keptSetup !== undefined) runs = runs.filter((run) => run !== keptSetup);
       const queuedRuns = projection.runs.filter((run) => run.status === "queued");
       const pendingRuns = [...unstartedRuns, ...queuedRuns];
       const queuedMessages =
@@ -477,32 +505,39 @@ export const make = Effect.gen(function* () {
           )
           .map((message) => message.id),
       );
-      const resendCandidates = continueAfterRestart
-        ? resendableRuns.filter((run) => {
-            if (retryableMessageIds.has(run.userMessageId)) {
-              // Only the first send, before even a speculative start that recovery rewound.
-              return (
-                run.ordinal === 1 &&
-                stored.runs.length === 1 &&
-                stored.runs[0]?.status === "starting" &&
-                stored.runs[0].startedAt === null &&
-                run.queueHeld !== true &&
-                pendingRequests.length === 0
-              );
-            }
-            // Nobody reviews a delegated, agent-sent, scheduled or workflow prompt. Of the system's,
-            // only one a workflow step claims below is sent again.
-            return queuedMessages.some(
-              (message) =>
-                message.id === run.userMessageId &&
-                message.notification === undefined &&
-                message.delegatedCompletion === undefined &&
-                (message.scheduledTaskId !== undefined ||
-                  message.creationSource === "mcp" ||
-                  systemMessageIds.has(message.id)),
+      const resendCandidates = resendableRuns
+        // A worker the server started has never run yet, so there is no turn of it to continue.
+        .filter(
+          (run) =>
+            continueAfterRestart ||
+            (membership?.role === "worker" &&
+              isServerStartedWorker(projection.thread.id) &&
+              run.ordinal === 1),
+        )
+        .filter((run) => {
+          if (retryableMessageIds.has(run.userMessageId)) {
+            // Only the first send, before even a speculative start that recovery rewound.
+            return (
+              run.ordinal === 1 &&
+              stored.runs.length === 1 &&
+              stored.runs[0]?.status === "starting" &&
+              stored.runs[0].startedAt === null &&
+              run.queueHeld !== true &&
+              pendingRequests.length === 0
             );
-          })
-        : [];
+          }
+          // Nobody reviews a delegated, agent-sent, scheduled or workflow prompt. Of the system's,
+          // only one a workflow step claims below is sent again.
+          return queuedMessages.some(
+            (message) =>
+              message.id === run.userMessageId &&
+              message.notification === undefined &&
+              message.delegatedCompletion === undefined &&
+              (message.scheduledTaskId !== undefined ||
+                message.creationSource === "mcp" ||
+                systemMessageIds.has(message.id)),
+          );
+        });
       const resentRuns: Array<OrchestrationV2ThreadProjection["runs"][number]> = [];
       const resends: Array<EffectOutbox.PendingOrchestrationEffectV2> = [];
       for (const run of resendCandidates) {
@@ -1001,7 +1036,10 @@ export const make = Effect.gen(function* () {
       const cutRunEventCount = events.length;
       const cancelledStaleNodeIds = new Set<string>();
       for (const item of projection.turnItems ?? []) {
-        if (item.runId !== null && recoveredNonterminalRunIds.has(item.runId)) {
+        if (
+          item.runId !== null &&
+          (recoveredNonterminalRunIds.has(item.runId) || item.runId === keptSetup?.id)
+        ) {
           continue;
         }
         if (!isBackgroundCapableTurnItemType(item.type)) {

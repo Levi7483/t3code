@@ -2,8 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { Initiative } from "@t3tools/contracts/initiative";
 import type { InitiativeLinearProject } from "@t3tools/contracts/initiativeLinear";
-import type { InitiativeTaskLinearMark } from "@t3tools/contracts/initiativeTask";
-import { msg, part, plural, T, useGT, useMessages, Var } from "gt-react";
+import { part, plural, T, useGT, useMessages, Var } from "gt-react";
 import { CircleAlertIcon, ExternalLinkIcon, LinkIcon } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 
@@ -19,15 +18,9 @@ import { Label } from "../ui/label";
 import { RefreshIcon } from "../ui/refresh-icon";
 import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
+import { LINEAR_MARK_LABELS } from "./InitiativeTaskInfo";
 import { LinearProjectPicker, LinearSettingsButton } from "./LinearProjectPicker";
 import { isLinearKeyProblem, linearFailureText, useLinearActions } from "./useLinearActions";
-
-const MARK_LABELS: Record<InitiativeTaskLinearMark, string> = {
-  archived: msg("Archived in Linear"),
-  deleted: msg("Deleted in Linear"),
-  moved: msg("No longer in this project"),
-  "not-visible": msg("Deleted in Linear, or hidden from this key"),
-};
 
 type Actions = ReturnType<typeof useLinearActions>;
 
@@ -276,7 +269,9 @@ function FlaggedTasks({
                   </span>
                 ) : null}
                 {mark === null ? null : (
-                  <span className="text-xs text-muted-foreground">{m(MARK_LABELS[mark])}</span>
+                  <span className="text-xs text-muted-foreground">
+                    {m(LINEAR_MARK_LABELS[mark])}
+                  </span>
                 )}
               </div>
               {differs ? (

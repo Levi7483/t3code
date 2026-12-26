@@ -413,8 +413,7 @@ export const layer: Layer.Layer<
               (run) => run.id === ownership.parentRunId,
             )?.delegatedCompletion;
             if (
-              cohort?.disposition !== "open" ||
-              cohort.delivery?.messageId !== input.messageId ||
+              cohort?.delivery?.messageId !== input.messageId ||
               cohort.delivery.generation !== ownership.generation ||
               cohort.delivery.taskIds.length === 0
             )

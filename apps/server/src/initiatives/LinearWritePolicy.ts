@@ -4,7 +4,6 @@
  * Whatever can't be looked up refuses the write.
  */
 import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { repositoryGroupingKeyOf } from "@t3tools/contracts/environment";
 import type { IssueError, IssueTrackerKind } from "@t3tools/contracts/issue";
 import { LINEAR_HOST, LINEAR_KIND } from "@t3tools/issue-tracker-linear/shared/issueUrl";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -17,8 +16,8 @@ import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
-import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
+import * as RepositoryOrigin from "./RepositoryOrigin.ts";
 
 export type IssueWriteCaller =
   /** A signed-in T3 app. */
@@ -76,7 +75,7 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const store = yield* InitiativeStore.InitiativeStore;
   const projects = yield* ProjectStore.ProjectStoreV2;
-  const repositoryIdentities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
+  const origins = yield* RepositoryOrigin.RepositoryOrigin;
 
   const orUnsure = <A, E, R>(lookup: Effect.Effect<A, E, R>) =>
     lookup.pipe(
@@ -107,7 +106,7 @@ const make = Effect.gen(function* () {
 
   const readBlockingLinks = sql<{
     readonly initiativeId: string;
-    readonly projectId: string;
+    readonly projectId: ProjectId;
     readonly repoKey: string | null;
   }>`
     SELECT l.coordinator_thread_id AS "initiativeId", t.project_id AS "projectId",
@@ -118,17 +117,30 @@ const make = Effect.gen(function* () {
       AND t.archived_at IS NULL AND t.deleted_at IS NULL
   `.pipe(NodeSqliteClient.readOnly);
 
-  /**
-   * Null for a folder without a remote, which is a repository of its own. A folder Git can't read
-   * could be any.
-   */
+  /** What Git says now. Null for a folder without an `origin`, which counts by itself. */
   const repoKeyOf = Effect.fnUntraced(function* (projectId: ProjectId) {
-    const project = yield* orUnsure(projects.get(projectId));
-    if (Option.isNone(project)) return yield* unsure();
-    const identity = yield* orUnsure(
-      repositoryIdentities.resolve(project.value.workspaceRoot, { failIfUnknown: true }),
+    const project = yield* projects.get(projectId);
+    if (Option.isNone(project)) return yield* Effect.fail("The project is missing.");
+    return yield* origins.keyOf(project.value.workspaceRoot);
+  });
+
+  /**
+   * Whether a write from these projects touches the repository of a link that blocks. A writer's
+   * folder that Git can't read could be any repository. A linked one is then still the repository
+   * it was when Linear was last read.
+   */
+  const touchesLinkedRepository = Effect.fnUntraced(function* (
+    writtenFrom: ReadonlySet<ProjectId>,
+    links: ReadonlyArray<{ readonly projectId: ProjectId; readonly repoKey: string | null }>,
+  ) {
+    if (links.some(({ projectId }) => writtenFrom.has(projectId))) return true;
+    const written = yield* orUnsure(Effect.forEach(writtenFrom, repoKeyOf));
+    const linked = yield* Effect.forEach(
+      links,
+      ({ projectId, repoKey }) => repoKeyOf(projectId).pipe(Effect.orElseSucceed(() => repoKey)),
+      { concurrency: "unbounded" },
     );
-    return identity === null ? null : repositoryGroupingKeyOf(identity);
+    return written.some((key) => key !== null && linked.includes(key));
   });
 
   const authorize: LinearWritePolicy["Service"]["authorize"] = Effect.fn(
@@ -151,18 +163,11 @@ const make = Effect.gen(function* () {
 
     const links = yield* orUnsure(readBlockingLinks);
     if (links.length === 0) return;
-    const inRepository = refuse(
-      caller,
-      "An initiative in this repository doesn't write to Linear, so nothing was sent.",
-    );
-    if (links.some((link) => writtenFrom.has(link.projectId as ProjectId))) {
-      return yield* inRepository;
-    }
-    for (const from of writtenFrom) {
-      const repoKey = yield* repoKeyOf(from);
-      if (repoKey !== null && links.some((link) => link.repoKey === repoKey)) {
-        return yield* inRepository;
-      }
+    if (yield* touchesLinkedRepository(writtenFrom, links)) {
+      return yield* refuse(
+        caller,
+        "An initiative in this repository doesn't write to Linear, so nothing was sent.",
+      );
     }
 
     if (key === undefined) return;

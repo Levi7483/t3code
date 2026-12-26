@@ -148,9 +148,9 @@ function InitiativeOverview({
   const [pickedTab, setTab] = useState<Tab>("threads");
   const [asked, setAsked] = useState<AskingThread | null>(null);
   const tasksSupported = useInitiativeTasksSupported(threadRef.environmentId);
-  const hasLinear = useInitiativeLinearSupported(threadRef.environmentId);
+  const linearSupported = useInitiativeLinearSupported(threadRef.environmentId);
   const tabs = TABS.filter(
-    (entry) => (entry !== "tasks" || tasksSupported) && (entry !== "linear" || hasLinear),
+    (entry) => (entry !== "tasks" || tasksSupported) && (entry !== "linear" || linearSupported),
   );
   const tab = tabs.includes(pickedTab) ? pickedTab : "threads";
   // Kept between the two tabs that show workers, so going from one to the other never drops them.

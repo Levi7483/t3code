@@ -20,11 +20,14 @@ import * as AgentSessionImporter from "../project/AgentSessionImporter.ts";
 import * as AgentSessionScanner from "../project/AgentSessionScanner.ts";
 import * as InitiativeService from "../initiatives/InitiativeService.ts";
 import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
+import * as InitiativeLastSeenService from "../initiatives/InitiativeLastSeenService.ts";
 import * as IssueTrackerHostLive from "../issue/IssueTrackerHostLive.ts";
 import * as IssueTrackerBindings from "../persistence/IssueTrackerBindings.ts";
 import * as InitiativeLinearService from "../initiatives/InitiativeLinearService.ts";
 import * as InitiativePlanService from "../initiatives/InitiativePlanService.ts";
 import * as InitiativeTaskService from "../initiatives/InitiativeTaskService.ts";
+import * as RepositoryOrigin from "../initiatives/RepositoryOrigin.ts";
+import * as InitiativeWorkerStart from "../initiatives/InitiativeWorkerStart.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
@@ -363,7 +366,19 @@ const layerInitiativeLinearServiceProvided = InitiativeLinearService.layer.pipe(
       layerEventSink,
       LinearProjectReader.layer.pipe(Layer.provideMerge(IssueTrackerHostLive.layer)),
       IssueTrackerBindings.layer,
+      RepositoryOrigin.layer,
     ),
+  ),
+);
+const layerInitiativeWorkerStartProvided = InitiativeWorkerStart.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      InitiativeStore.layer,
+      layerOrchestratorProvided,
+      layerThreadLaunchProvided,
+      layerThreadManagementProvided,
+      layerCommandReceiptStoreProvided,
+    ).pipe(Layer.provideMerge(Layer.merge(layerProjectService, ProjectionStore.layer))),
   ),
 );
 const layerScheduledTaskProvided = ScheduledTaskService.layer.pipe(
@@ -457,6 +472,7 @@ export const layerCore = Layer.mergeAll(
   DelegateLaunches.layer,
   BackgroundCompactionService.layer,
   InitiativeStore.layer,
+  InitiativeLastSeenService.layer.pipe(Layer.provide(layerEventSink)),
   layerInitiativeTaskServiceProvided,
   layerOrchestratorProvided,
   layerMcpAppRequestsProvided,
@@ -499,6 +515,7 @@ export const layerProduction = Layer.mergeAll(
   layerInitiativeServiceProvided,
   layerInitiativeLinearServiceProvided,
   layerInitiativePlanServiceProvided,
+  layerInitiativeWorkerStartProvided,
   layerWorkflowsProvided,
   layerThreadWorkspaceServiceProvided,
   layerSecretRequestsProvided,

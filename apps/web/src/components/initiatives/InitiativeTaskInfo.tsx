@@ -6,6 +6,7 @@ import type {
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { InitiativeTaskLinearMark } from "@t3tools/contracts/initiativeTask";
 import { useNavigate } from "@tanstack/react-router";
 import { msg, type Msg, T, useGT, useMessages } from "gt-react";
 import type { ReactNode } from "react";
@@ -27,6 +28,13 @@ export const STAGE_LABELS: Record<Exclude<InitiativeTaskRowStage, "loading">, st
   done: msg({ context: "stage of an initiative's task" })`Done`,
   canceled: msg({ context: "stage of an initiative's task" })`Canceled`,
   unknown: msg({ context: "stage of an initiative's task" })`Unknown`,
+};
+
+export const LINEAR_MARK_LABELS: Record<InitiativeTaskLinearMark, string> = {
+  archived: msg("Archived in Linear"),
+  deleted: msg("Deleted in Linear"),
+  moved: msg("No longer in this project"),
+  "not-visible": msg("Deleted in Linear, or hidden from this key"),
 };
 
 export function TaskStage({ stage }: { readonly stage: InitiativeTaskRowStage }) {

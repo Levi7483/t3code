@@ -381,6 +381,7 @@ const make = Effect.gen(function* () {
         if (rows.length > 0) {
           // The row goes last: a failure before it leaves the row, so the retry finds it again.
           yield* fileSystem.remove(memoryFolder(threadId), { recursive: true, force: true });
+          yield* sql`DELETE FROM initiative_last_seen WHERE coordinator_thread_id = ${threadId}`;
           yield* sql`DELETE FROM initiative_tasks WHERE coordinator_thread_id = ${threadId}`;
           yield* sql`
             DELETE FROM initiative_linear_issues WHERE coordinator_thread_id = ${threadId}
