@@ -27,6 +27,7 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import { InitiativeTaskId, type InitiativeTaskListResult } from "@t3tools/contracts/initiativeTask";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -39,6 +40,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -71,6 +73,7 @@ import * as UsageLimitRecoveryWorker from "../orchestration-v2/UsageLimitRecover
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
@@ -256,6 +259,12 @@ type InterceptedRead =
   | "getThreadSubagents"
   | "listLiveNestedThreads";
 
+/** What runs before each read of a thread's records that the effect it is provided to makes. */
+const BeforeOwnRead = Context.Reference<(threadId: ThreadId) => Effect.Effect<void>>(
+  "InitiativeServiceTest/BeforeOwnRead",
+  { defaultValue: () => () => Effect.void },
+);
+
 /** One T3 Code data folder and repository. Each `server` build is a server started on them. */
 const makeInstall = Effect.fn("makeInstall")(function* (
   options: {
@@ -280,6 +289,8 @@ const makeInstall = Effect.fn("makeInstall")(function* (
   const heldStops = new Map<ThreadId, Deferred.Deferred<void>>();
   /** Threads whose provider confirms a stop and then never reports that the turn ended. */
   const silentStops = new Set<ThreadId>();
+  /** Threads whose agent never reads a message sent during its turn, though its provider took it. */
+  const unreadSteers = new Set<ThreadId>();
   /** What runs before one of these reads, to hold or fail the command that makes it. */
   const beforeRead = new Map<
     string,
@@ -287,8 +298,8 @@ const makeInstall = Effect.fn("makeInstall")(function* (
   >();
   const intercept = (read: InterceptedRead, threadId: ThreadId) =>
     Effect.suspend(() => beforeRead.get(`${read}:${threadId}`) ?? Effect.void);
-  const adapters = drivers.map((driver) =>
-    McpToolkitSupport.makeScriptedProviderAdapter({
+  const adapters = drivers.map((driver) => {
+    const adapter = McpToolkitSupport.makeScriptedProviderAdapter({
       instanceId: ProviderInstanceId.make(driver),
       driver,
       model: `${driver}-test`,
@@ -303,8 +314,28 @@ const makeInstall = Effect.fn("makeInstall")(function* (
         if (held !== undefined) yield* Deferred.await(held);
         if (!silentStops.has(stopped.turn.threadId)) yield* endTurn(stopped, "interrupted");
       }),
-    }),
-  );
+    });
+    return {
+      ...adapter,
+      openSession: (input: Parameters<typeof adapter.openSession>[0]) =>
+        Effect.map(adapter.openSession(input), (session) => ({
+          ...session,
+          // Like a provider that takes a message for its running turn and hasn't read it yet.
+          steerTurn: (input: Parameters<typeof session.steerTurn>[0]) => {
+            const { turn, events } = turns.find(({ turn }) => turn.runId === input.runId)!;
+            if (!unreadSteers.has(turn.threadId)) return session.steerTurn(input);
+            return Queue.offer(events, {
+              type: "steer.updated",
+              driver,
+              threadId: turn.threadId,
+              runId: input.runId,
+              messageId: input.message.messageId,
+              status: "pending",
+            });
+          },
+        })),
+    };
+  });
   const databaseLayer = SqlitePersistence.layerFromPath(path.join(baseDir, "state.sqlite")).pipe(
     Layer.provide(NodeServices.layer),
   );
@@ -389,11 +420,14 @@ const makeInstall = Effect.fn("makeInstall")(function* (
                 store.getThreadAttachmentIds(threadId),
               ),
             getThreadRecords: (threadId, fields, filter) =>
-              Effect.andThen(
-                fields.length === 1 && fields[0] === "subagents"
-                  ? intercept("getThreadSubagents", threadId)
-                  : Effect.void,
-                store.getThreadRecords(threadId, fields, filter),
+              BeforeOwnRead.pipe(
+                Effect.flatMap((before) => before(threadId)),
+                Effect.andThen(
+                  fields.length === 1 && fields[0] === "subagents"
+                    ? intercept("getThreadSubagents", threadId)
+                    : Effect.void,
+                ),
+                Effect.andThen(store.getThreadRecords(threadId, fields, filter)),
               ),
             listLiveNestedThreads: (threadId) =>
               Effect.andThen(
@@ -451,6 +485,8 @@ const makeInstall = Effect.fn("makeInstall")(function* (
     beforeRead,
     holdAt,
     holdStopOf,
+    unreadSteers,
+    databaseLayer,
   };
 });
 
@@ -563,10 +599,11 @@ const useServer = Effect.fn("useServer")(function* (turns: ReadonlyArray<Started
     text: string,
     sender: Sender = "user",
     dispatchMode: "start_immediately" | "queue_after_active" = "start_immediately",
+    commandId = `send:${threadId}:${text}`,
   ) =>
     orchestrator.dispatch({
       type: "message.dispatch",
-      commandId: CommandId.make(`send:${threadId}:${text}`),
+      commandId: CommandId.make(commandId),
       threadId,
       messageId: MessageId.make(`message:${threadId}:${text}`),
       text,
@@ -3687,14 +3724,26 @@ it.effect("T3 Code starts a worker for a coordinator that is idle, and for one i
         yield* t3.addProject(install.checkout);
         const coordinator = yield* t3.createIdle("Todo cleanup");
         const { threadId: id, runId } = coordinator.turn;
-        const byAgent = yield* t3.agents
-          .delegateTask(scopeOf(coordinator), { task: "Fix time zones", mode: "async" })
-          .pipe(Effect.flip);
-        const byClient = yield* t3.requestWorker(coordinator, "Fix time zones").pipe(Effect.flip);
-        expect([byAgent.message, "cause" in byClient ? byClient.cause : byClient]).toEqual([
+        /** What the coordinator's agent and a client are told when they delegate in that turn. */
+        const delegateIn = Effect.fn("delegateIn")(function* (started: StartedTurn, task: string) {
+          const byAgent = yield* t3.agents
+            .delegateTask(scopeOf(started), { task, mode: "async" })
+            .pipe(
+              Effect.match({ onSuccess: () => "started", onFailure: ({ message }) => message }),
+            );
+          const byClient = yield* t3.requestWorker(started, task).pipe(
+            Effect.match({
+              onSuccess: () => "started",
+              onFailure: (error) => ("cause" in error ? error.cause : error),
+            }),
+          );
+          return [byAgent, byClient];
+        });
+        const refused = [
           "Delegated tasks require an active run owned by this MCP provider session.",
           `Parent run ${runId} is not active.`,
-        ]);
+        ];
+        expect(yield* delegateIn(coordinator, "Fix time zones")).toEqual(refused);
         expect(yield* t3.workers(id)).toEqual([]);
 
         const brief = "Due dates are a day off.\n\nhttps://linear.app/acme/issue/TODO-1";
@@ -3710,6 +3759,8 @@ it.effect("T3 Code starts a worker for a coordinator that is idle, and for one i
         // Two lines above every delegated brief say which thread it comes from.
         expect(worker.turn.message.text.split("\n").slice(2).join("\n")).toBe(brief);
         expect(worker.turn.runtimePolicy.initiative?.role).toBe("worker");
+        // The coordinator's own agent is still not at work.
+        expect(yield* delegateIn(coordinator, "Update the docs")).toEqual(refused);
 
         yield* t3.finish(worker, "Due dates now use UTC.");
         const woken = yield* t3.turnOf(id, 2);
@@ -3725,9 +3776,15 @@ it.effect("T3 Code starts a worker for a coordinator that is idle, and for one i
         yield* t3.finish(other, "Added.");
         const wokenAgain = yield* t3.turnOf(id, 3);
         expect(lastLine(wokenAgain)).toBe("Added.");
+        const byCoordinator = yield* t3.delegate(wokenAgain, "Update the changelog");
         yield* t3.finish(wokenAgain);
         yield* t3.effects.drain();
         expect(t3.turnCounts(id, first.workerThreadId, second.workerThreadId)).toEqual([3, 1, 1]);
+        expect(yield* t3.runningIn(byCoordinator.turn.threadId)).toHaveLength(1);
+        expect(yield* delegateIn(wokenAgain, "Update the changelog")).toEqual([
+          "started",
+          "started",
+        ]);
       }).pipe(Effect.provide(install.server({ restarted: false })));
     }),
   ),
@@ -3810,6 +3867,12 @@ it.effect.each(
   ].flatMap((row) => [
     { ...row, start: false, when: "alone" },
     { ...row, start: true, when: "beside a worker T3 Code started" },
+    {
+      ...row,
+      start: false,
+      when: "with a command ID like T3 Code's own",
+      commandId: "initiative-worker-start:carry-on",
+    },
   ]) as ReadonlyArray<{
     readonly halt: "pause" | "archive";
     readonly lift: "resume" | "unarchive";
@@ -3817,10 +3880,11 @@ it.effect.each(
     readonly toldOfStop: boolean;
     readonly start: boolean;
     readonly when: string;
+    readonly commandId?: string;
   }>,
 )(
   "a message to an ordinary worker after $halt and $lift ends the same $when",
-  ({ halt, lift, startedBy, toldOfStop, start }) =>
+  ({ halt, lift, startedBy, toldOfStop, start, commandId }) =>
     scenario(
       Effect.gen(function* () {
         const install = yield* makeInstall();
@@ -3844,7 +3908,7 @@ it.effect.each(
             );
           }
           yield* t3.initiatives.changeStatus({ id, action: lift });
-          yield* t3.send(threadId, "Carry on");
+          yield* t3.send(threadId, "Carry on", "user", "start_immediately", commandId);
           const followUp = yield* t3.turnOf(threadId, 2);
           const started = start ? yield* t3.startWorker(id, "Fix time zones") : null;
           yield* t3.finish(followUp, "Written.");
@@ -3989,34 +4053,58 @@ it.effect("a worker that finishes while its coordinator is still stopping is rep
   ),
 );
 
-it.effect("an interrupted wake doesn't lose the result of another worker T3 Code started", () =>
+it.effect.each([
+  { how: "a wake is interrupted", unread: false },
+  { how: "a turn takes it and ends without reading it", unread: true },
+])("the result of a worker T3 Code started isn't lost when $how", ({ unread }) =>
   scenario(
     Effect.gen(function* () {
       const install = yield* makeInstall();
       yield* Effect.gen(function* () {
         const t3 = yield* useServer(install.turns);
         yield* t3.addProject(install.checkout);
-        const { threadId: id } = (yield* t3.createIdle("Todo cleanup")).turn;
+        const { id } = yield* t3.create("Todo cleanup", { driver: codex });
+        yield* t3.send(id, "Go");
+        const coordinator = yield* t3.turnOf(id, 1);
+        // With a worker of its own, the pause ends what this turn's workers may still wake.
+        const ordinary = yield* t3.delegate(coordinator, "Write the release notes");
+        yield* t3.finish(coordinator);
         yield* t3.initiatives.changeStatus({ id, action: "pause" });
+        yield* t3.runEnds(ordinary, "interrupted");
         yield* t3.initiatives.changeStatus({ id, action: "resume" });
-        const [one, two] = yield* Effect.forEach(["Fix time zones", "Add --json"], (title) =>
+        const start = (title: string) =>
           t3
             .startWorker(id, title)
-            .pipe(Effect.flatMap(({ workerThreadId }) => t3.turnOf(workerThreadId, 1))),
-        );
-        yield* t3.finish(one!, "Fixed.");
-        const wake = yield* t3.turnOf(id, 2);
-        expect(lastLine(wake)).toBe("Fixed.");
-        yield* t3.finish(two!, "Added.");
-        yield* t3.resultSaved(two!.turn.threadId, "Added.");
-        // As another agent interrupts a turn, which holds nothing back.
-        yield* t3.orchestrator.dispatch({
-          type: "run.interrupt",
-          commandId: CommandId.make("interrupt-wake"),
-          threadId: id,
-          runId: wake.turn.runId,
-        });
-        yield* t3.runEnds(wake, "interrupted");
+            .pipe(Effect.flatMap(({ workerThreadId }) => t3.turnOf(workerThreadId, 1)));
+        const worker = yield* start("Add --json");
+        const { threadId } = worker.turn;
+        if (!unread) {
+          yield* t3.finish(yield* start("Fix time zones"), "Fixed.");
+          const wake = yield* t3.turnOf(id, 2);
+          expect(lastLine(wake)).toBe("Fixed.");
+          yield* t3.finish(worker, "Added.");
+          yield* t3.resultSaved(threadId, "Added.");
+          // As another agent interrupts a turn, which holds nothing back.
+          yield* t3.orchestrator.dispatch({
+            type: "run.interrupt",
+            commandId: CommandId.make("interrupt-wake"),
+            threadId: id,
+            runId: wake.turn.runId,
+          });
+          yield* t3.runEnds(wake, "interrupted");
+        } else {
+          install.unreadSteers.add(id);
+          yield* t3.send(id, "How is it going?");
+          const asked = yield* t3.turnOf(id, 2);
+          yield* t3.finish(worker, "Added.");
+          yield* t3.recorded(
+            ({ type, payload }) =>
+              type === "subagent.updated" &&
+              payload.childThreadId === threadId &&
+              payload.completionDelivery?.state === "delivered",
+          );
+          yield* t3.finish(asked);
+        }
         const next = yield* t3.turnOf(id, 3);
         expect(lastLine(next)).toBe("Added.");
         yield* t3.finish(next);
@@ -4035,7 +4123,7 @@ it.effect(
         const install = yield* makeInstall({
           settings: { continueThreadsAfterServerUpdate: true },
         });
-        const { stoppedFirst, startedFirst, before } = yield* Effect.gen(function* () {
+        const { stoppedFirst, startedFirst, before, followedUp } = yield* Effect.gen(function* () {
           const t3 = yield* useServer(install.turns);
           yield* t3.addProject(install.checkout);
           const { id } = yield* t3.create("Stopped, then started");
@@ -4046,8 +4134,19 @@ it.effect(
           yield* t3.finish(worker, "Fixed.");
           yield* t3.finish(yield* t3.turnOf(id, 2));
           const other = yield* t3.createIdle("Started, then stopped");
+          const third = yield* t3.create("Stopped, then its worker told to go on");
+          yield* t3.send(third.id, "Go");
+          const ordinary = yield* t3.delegate(yield* t3.turnOf(third.id, 1), "Fix the links");
+          yield* t3.stop(third.id);
+          yield* t3.recorded(
+            ({ type, payload }) =>
+              type === "subagent.updated" &&
+              payload.childThreadId === ordinary.turn.threadId &&
+              payload.status === "interrupted",
+          );
           yield* t3.effects.drain();
           return {
+            followedUp: ordinary.turn.threadId,
             stoppedFirst: id,
             startedFirst: other.turn.threadId,
             before: worker.turn.threadId,
@@ -4067,6 +4166,7 @@ it.effect(
             return workerThreadId;
           });
           yield* t3.send(before, "Check the tests too", "schedule");
+          yield* t3.send(followedUp, "Carry on", "agent");
           yield* t3.stop(stoppedFirst);
           const later = yield* start(stoppedFirst, "Add --json");
           const earlier = yield* start(startedFirst, "Add --csv");
@@ -4076,6 +4176,8 @@ it.effect(
 
         yield* Effect.gen(function* () {
           const t3 = yield* useServer(install.turns);
+          // The coordinator's last turn was stopped, so its ordinary worker's follow-up isn't resent.
+          expect(yield* t3.runStatuses(followedUp)).toEqual(["interrupted", "cancelled"]);
           // Each Stop is done with every worker before the coordinator's next turn.
           yield* t3.send(stoppedFirst, "Carry on");
           yield* t3.turnOf(stoppedFirst, 3);
@@ -4815,6 +4917,7 @@ it.effect("a worker starts from the newer of the local branch and origin", () =>
           inCheckout("diff"),
         ]);
 
+        const setups = yield* WorktreeSetupTracker.WorktreeSetupTracker;
         const start = Effect.fn("start")(function* (when: string) {
           const before = yield* userCheckout;
           const { workerThreadId, commitsLeftOut } = yield* t3.startWorker(id, when);
@@ -4826,6 +4929,7 @@ it.effect("a worker starts from the newer of the local branch and origin", () =>
             startsFrom: yield* t3.git(cwd!, "rev-parse", "HEAD"),
             commitsLeftOut,
             baseName: yield* t3.readBranchBase(install.checkout, thread.branch!),
+            shownBase: (yield* setups.get(workerThreadId))?.baseRef,
             uncommitted: yield* t3.git(cwd!, "status", "--porcelain"),
             // A plain `git push` from the worker must not reach the project's own branch.
             upstream: yield* inCheckout(
@@ -4871,6 +4975,7 @@ it.effect("a worker starts from the newer of the local branch and origin", () =>
             startsFrom,
             commitsLeftOut,
             baseName,
+            shownBase: startsFrom === merged ? "origin/main" : (baseName ?? startsFrom),
             uncommitted: "",
             upstream: "",
           })),
@@ -4884,6 +4989,32 @@ it.effect("a worker starts from the newer of the local branch and origin", () =>
         expect(yield* t3.workers(id)).toHaveLength(rows.length);
         yield* inCheckout("remote", "set-url", "origin", origin);
         expect((yield* start("offline")).startsFrom).toBe(merged);
+
+        // The user switches branches between the two reads of what is checked out.
+        yield* inCheckout("remote", "remove", "origin");
+        yield* setMain(local);
+        const gitDriver = yield* GitVcsDriver.GitVcsDriver;
+        const { resolveCommit, readCurrentBranch } = gitDriver;
+        let isSwitched = false;
+        const switchOnce = Effect.suspend(() => {
+          if (isSwitched) return Effect.void;
+          isSwitched = true;
+          return Effect.orDie(inCheckout("switch", "wip"));
+        });
+        using _commit = vi
+          .spyOn(gitDriver, "resolveCommit")
+          .mockImplementation((input) => Effect.tap(resolveCommit(input), switchOnce));
+        using _branch = vi
+          .spyOn(gitDriver, "readCurrentBranch")
+          .mockImplementation((cwd) => Effect.tap(readCurrentBranch(cwd), switchOnce));
+        const { workerThreadId } = yield* t3.startWorker(id, "during a switch");
+        const { turn } = yield* t3.turnOf(workerThreadId, 1);
+        const { thread } = yield* t3.orchestrator.getThreadProjection(workerThreadId);
+        const baseName = yield* t3.readBranchBase(install.checkout, thread.branch!);
+        expect([
+          ["main", local],
+          ["wip", base],
+        ]).toContainEqual([baseName, yield* t3.git(turn.runtimePolicy.cwd!, "rev-parse", "HEAD")]);
       }).pipe(Effect.provide(install.server({ restarted: false })));
     }),
   ),
@@ -5143,8 +5274,29 @@ it.effect.each([{ who: "worker" }, { who: "worker's helper" }])(
           yield* sweep;
           yield* count("waits for the reset");
           yield* TestClock.adjust("1 minute");
+          // The resume starts after the count's first look at the worker and before its second.
+          const reached = yield* Deferred.make<void>();
+          const isResumed = yield* Deferred.make<void>();
+          let looks = 0;
+          const counting = yield* count("resumes meanwhile").pipe(
+            Effect.provideService(BeforeOwnRead, (threadId) =>
+              threadId === limited.turn.threadId && ++looks === 2
+                ? Deferred.succeed(reached, undefined).pipe(
+                    Effect.andThen(Deferred.await(isResumed)),
+                    // A count that keeps the resume waiting until it is done is right too.
+                    Effect.timeoutOption("5 seconds"),
+                    TestClock.withLive,
+                    Effect.asVoid,
+                  )
+                : Effect.void,
+            ),
+            Effect.forkScoped,
+          );
+          yield* Effect.raceFirst(Deferred.await(reached), Fiber.await(counting));
           yield* sweep;
           const resumed = yield* t3.turnOf(limited.turn.threadId, 2);
+          yield* Deferred.succeed(isResumed, undefined);
+          yield* Fiber.join(counting);
           yield* count("resumed");
           yield* t3.finish(resumed, "Sorted.");
           if (above !== null) yield* t3.finish(yield* t3.turnOf(above.turn.threadId, 3));
@@ -5160,6 +5312,7 @@ it.effect.each([{ who: "worker" }, { who: "worker's helper" }])(
           expect(counts).toEqual([
             ["just hit it", 1],
             ["waits for the reset", 1],
+            ["resumes meanwhile", 1],
             ["resumed", 1],
             ["done", 0],
             ["another one hit it and won't resume by itself", 0],
@@ -5201,10 +5354,10 @@ it.effect("a worker its helper is about to wake takes a slot", () =>
 );
 
 it.effect.each([
-  { continues: true, running: 2 },
+  { continues: true, running: 3 },
   { continues: false, running: 0 },
 ])(
-  "after a restart, $running of two cut workers take a slot when continuing is $continues",
+  "after a restart, $running of three cut workers take a slot when continuing is $continues",
   ({ continues, running }) =>
     scenario(
       Effect.gen(function* () {
@@ -5222,8 +5375,12 @@ it.effect.each([
             // What the user sends a busy worker is held after a restart.
             if (title === "Add --json") yield* t3.queue(worker, "Then add --csv");
           }
+          const { workerThreadId } = yield* t3.startWorker(threadId, "Run the slow tests");
+          const waiting = yield* t3.turnOf(workerThreadId, 1);
+          yield* leaveCommandRunning(waiting, "npm run test:slow", true);
+          yield* t3.finish(waiting);
           yield* t3.effects.drain();
-          expect(yield* t3.countRunning(threadId)).toBe(2);
+          expect(yield* t3.countRunning(threadId)).toBe(3);
           const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
           yield* recovery.prepareForShutdown;
           return threadId;
@@ -5233,7 +5390,21 @@ it.effect.each([
           const t3 = yield* useServer(install.turns);
           const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
           yield* recovery.recover;
-          expect(yield* t3.countRunning(id)).toBe(running);
+          const counted = Effect.match(t3.countRunning(id), {
+            onSuccess: (count) => count,
+            onFailure: (error) => error._tag,
+          });
+          const before = yield* counted;
+          // What to continue can't be read, so a count without it could be too low.
+          yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            yield* sql`UPDATE orchestration_v2_effect_outbox SET payload_json = '{'
+              WHERE effect_type = 'provider-runtime.continue'`;
+          }).pipe(Effect.provide(install.databaseLayer));
+          expect([before, yield* counted]).toEqual([
+            running,
+            continues ? "InitiativeWorkerCountError" : running,
+          ]);
         }).pipe(
           // It has saved what to continue, and hasn't sent it yet.
           Effect.provide(
