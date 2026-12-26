@@ -119,7 +119,7 @@ export const pullRequestsTouched = <PullRequest extends TouchablePullRequest>(
     );
   } else if (worker !== null) {
     own = prs.some(isOfWorker) ? prs.filter((pr) => isOfWorker(pr) || isUnknown(pr)) : prs;
-  } else if (prKey != null) {
+  } else if (taskIds === null && prKey != null) {
     const named = prs.filter(
       (pr) =>
         pr.host === prKey.host && pr.repository === prKey.repository && pr.number === prKey.number,

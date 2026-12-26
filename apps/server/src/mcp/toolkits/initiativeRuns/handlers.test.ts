@@ -77,6 +77,13 @@ it.effect("only agents of an initiative with an open run can save a decision", (
       expect(yield* attempt(McpToolServer.threadCaller(ordinary.id))).toMatchObject(NO_RUN);
       expect(yield* attempt(linked)).toMatchObject({ code: "capability_denied" });
       expect(yield* kit.runs.decisions(cleanup.runId)).toHaveLength(3);
+
+      const { runs } = kit;
+      const values = { ended: { reason: "user" as const } };
+      yield* runs.move({ runId: cleanup.runId, from: ["first-questions"], to: "ended", values });
+      yield* runs.move({ runId: cleanup.runId, from: ["ended"], to: "finished" });
+      const last = yield* agentOf(cleanup.initiativeId);
+      expect(yield* last.call(TOOL, { none: true })).toEqual(NO_RUN);
     }),
   ),
 );
@@ -85,7 +92,8 @@ it.effect("an agent hears what was saved, what the user answered, and what to tr
   withTool((kit, agentOf) =>
     Effect.gen(function* () {
       const { sql } = kit;
-      const { initiativeId, runId, thread } = yield* kit.openRun("cleanup");
+      const { initiativeId, runId, thread, create } = yield* kit.openRun("cleanup");
+      yield* create("dates");
       yield* kit.startTurn(thread);
       const session = Effect.fn("session")(function* (threadId: ThreadId) {
         const agent = yield* agentOf(threadId);
@@ -95,17 +103,25 @@ it.effect("an agent hears what was saved, what the user answered, and what to tr
       const save = yield* session(initiativeId);
       const decisions = kit.runs.decisions(runId);
 
-      const retry = { ...complete, clientRequestId: "1" };
-      const first = yield* save(retry);
+      const first = yield* save(complete);
       expect(first).toEqual({ id: expect.any(String), note: "Saved." });
-      expect(yield* save({ ...retry, question: "Which date library?" })).toEqual(first);
-      // A later session may use the key again for something else.
-      const later = yield* (yield* session(initiativeId))({ ...retry, question: "Which format?" });
-      expect(later.id).not.toBe(first.id);
-      expect(yield* save({ id: first.id, choice: "Luxon" })).toEqual(first);
+      // The question makes a retry safe, also in a later session. A key can't make it another one.
+      expect(yield* (yield* session(initiativeId))(complete)).toEqual(first);
+      yield* Effect.exit(save({ ...complete, clientRequestId: "1" }));
+      expect(yield* decisions).toMatchObject([{ decisionId: first.id }]);
+      const forDates = yield* save({ ...complete, tasks: ["dates"] });
+      expect(forDates).toEqual({ id: expect.any(String), note: "Saved." });
+      expect(forDates.id).not.toBe(first.id);
+      expect(yield* save({ ...complete, choice: "Luxon" })).toMatchObject(
+        invalid("You saved this question for different tasks. Pass the id or the tasks."),
+      );
+      expect(yield* save({ id: first.id, choice: "Luxon" })).toEqual({
+        id: first.id,
+        note: 'Saved. This replaced your earlier choice "Temporal". If they are two decisions, save the earlier one again with a more specific question.',
+      });
       const saved = [
-        { decisionId: first.id, question: "Which date library?", choice: "Luxon" },
-        { decisionId: later.id, question: "Which format?", choice: "Temporal" },
+        { decisionId: first.id, question: complete.question, choice: "Luxon" },
+        { decisionId: forDates.id, question: complete.question, choice: "Temporal" },
       ];
       expect(yield* decisions).toMatchObject(saved);
 

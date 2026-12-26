@@ -1,5 +1,12 @@
 import { expect, it } from "@effect/vitest";
-import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  NodeId,
+  ProviderThreadId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
@@ -13,6 +20,12 @@ import {
   withRuns,
 } from "../../testkit/InitiativeRunHarness.ts";
 import { taskPlanRow } from "../../testkit/InitiativeRunRows.ts";
+import {
+  makeProviderThread,
+  makeTurnItem,
+  providerThreadUpdatedEvent,
+  turnItemUpdatedEvent,
+} from "../../testkit/PersistenceFixtures.ts";
 import * as InitiativeRunFeed from "./InitiativeRunFeed.ts";
 import * as InitiativeWorkerStart from "./InitiativeWorkerStart.ts";
 
@@ -81,14 +94,30 @@ it.effect("a client follows the run's status, and its working workers only while
         [decide(initiativeId, { question: "Small?", important: false }), { unanswered: 0 }],
         [decide(initiativeId, { question: "Later?", kind: "left-for-you" }), { unanswered: 0 }],
         [decide(initiativeId, { question: "Open?" }), { unanswered: 1 }],
+        [
+          runs.record({
+            threadId: null,
+            runId: id,
+            source: "t3",
+            kind: "fundamental",
+            key: "stop",
+            question: "Stop?",
+          }),
+          { unanswered: 2 },
+        ],
         [kit.join(initiativeId, 1), { heldPullRequests: 1 }],
         [kit.join(initiativeId, 2, { state: "before" }), { heldPullRequests: 1 }],
         [move("first-questions", { values: { round: 2 } }), { unanswered: 0 }],
+        [decide(initiativeId, { question: "Next?" }), { unanswered: 1 }],
       ] as const;
       for (const [change, status] of steps) {
         yield* change;
         expect(yield* client.next).toMatchObject(status);
       }
+      // This tells no one by itself. A task that changes does.
+      yield* sql`UPDATE initiative_run_decisions SET answer = 'keep'`;
+      yield* cleanup.create("dates");
+      expect(yield* client.next).toMatchObject({ unanswered: 0 });
       // Nothing a client sees, so what it is sent next is the end.
       yield* move("running", { values: { checkedCommit: "abc" } });
       yield* move("running", { to: "ended", values: { ended: { reason: "user" } } });
@@ -107,6 +136,70 @@ it.effect("a client follows the run's status, and its working workers only while
   ),
 );
 
+it.effect.each(["asks for a secret", "ends its background work", "is deleted"] as const)(
+  "a worker that %s no longer counts as working",
+  (change) =>
+    withFeed((kit, feed) =>
+      Effect.gen(function* () {
+        const { initiativeId } = yield* kit.openRun("cleanup");
+        const { initiativeId: elsewhere } = yield* kit.openRun("release");
+        const worker = yield* kit.worker("worker", initiativeId);
+        yield* kit.startTurn(yield* kit.worker("other", elsewhere));
+        const now = yield* DateTime.now;
+        let events = 0;
+        const background = (...taskIds: ReadonlyArray<string>) =>
+          kit.eventSink.write({
+            events: [
+              providerThreadUpdatedEvent(
+                `background:${(events += 1)}`,
+                makeProviderThread(worker.id, ProviderThreadId.make("worker-session"), now, {
+                  pendingBackgroundTasks: taskIds.map((taskId) => ({
+                    taskId,
+                    kind: "background_task",
+                  })),
+                }),
+              ),
+            ],
+          });
+        const secret = (status: "waiting" | "completed") =>
+          kit.eventSink.write({
+            events: [
+              turnItemUpdatedEvent(
+                `secret:${status}`,
+                makeTurnItem(worker.id, TurnItemId.make("secret"), now, {
+                  type: "secret_request",
+                  runId: RunId.make(`run:${worker.id}`),
+                  nodeId: NodeId.make("secret"),
+                  status,
+                  label: "Test credential",
+                  reason: "To sign in",
+                  secretStatus: status === "waiting" ? "pending" : "saved",
+                }),
+              ),
+            ],
+          });
+        // Each stops the worker, and starts it again if that is possible.
+        const steps = {
+          "asks for a secret": [secret("waiting"), secret("completed")],
+          "ends its background work": [background(), background("build")],
+          "is deleted": [kit.saveThread("thread.deleted", { ...worker, deletedAt: now })],
+        }[change];
+        if (change === "ends its background work") {
+          yield* background("build");
+          yield* kit.createRun(worker, "completed");
+        } else {
+          yield* kit.startTurn(worker);
+        }
+        const client = yield* follow(feed.subscribe(initiativeId));
+        expect(yield* client.next).toMatchObject({ workersWorking: 1 });
+        for (const [index, step] of steps.entries()) {
+          yield* step;
+          expect(yield* client.next).toMatchObject({ workersWorking: index });
+        }
+      }),
+    ),
+);
+
 it.effect("the interview has the run's decisions with their pull requests and rework", () =>
   withFeed((kit, feed) =>
     Effect.gen(function* () {
@@ -115,7 +208,8 @@ it.effect("the interview has the run's decisions with their pull requests and re
       const empty = yield* follow(feed.subscribeInterview(without.initiativeId));
       expect(yield* empty.next).toBeNull();
 
-      const { initiativeId, runId: id, create } = yield* kit.openRun("cleanup");
+      const { initiativeId, runId: id, create, update } = yield* kit.openRun("cleanup");
+      const { id: other } = yield* kit.worker("other", initiativeId);
       const { id: worker } = yield* kit.worker("worker", initiativeId);
       yield* create("dates", { worker });
       yield* create("by-user");
@@ -133,7 +227,7 @@ it.effect("the interview has the run's decisions with their pull requests and re
       });
       yield* kit.join(worker, 1, { headBranch: "dates", baseBranch: "main" });
       yield* kit.join(initiativeId, 2, { headBranch: "export", baseBranch: "dates" });
-      yield* kit.join(initiativeId, 3);
+      yield* kit.join(other, 3);
 
       const client = yield* follow(feed.subscribeInterview(initiativeId));
       const key = (number: number) => ({ host: "github.com", repository: "acme/web", number });
@@ -181,7 +275,7 @@ it.effect("the interview has the run's decisions with their pull requests and re
         pullRequests: [
           pullRequest(1, { taskId: "dates", threadId: worker }),
           pullRequest(2, { belowNumber: 1 }),
-          pullRequest(3, {}),
+          pullRequest(3, { threadId: other }),
         ],
         approvedTasks: [
           { taskId: taskId("rework"), title: "rework", reason: null },
@@ -193,14 +287,21 @@ it.effect("the interview has the run's decisions with their pull requests and re
       const answer = { answer: "change", answer_text: "Luxon", answered_at: at };
       yield* kit.setDecision(decision.decisionId, answer);
       yield* runs.updatePullRequest({ runId: id, ...key(3) }, { state: "released" });
-      expect(yield* client.next).toEqual({
+      const later = {
         ...interview,
         run: expect.objectContaining({ id, revision: 5 }),
         decisions: [{ ...shown, answer: "change", answerText: "Luxon", answeredAt: at }],
         pullRequests: [
           ...interview.pullRequests.slice(0, 2),
-          pullRequest(3, { state: "released" }),
+          pullRequest(3, { threadId: other, state: "released" }),
         ],
+      };
+      expect(yield* client.next).toEqual(later);
+      yield* update("dates", { title: "Fix the dates" });
+      const [rework, dates] = interview.approvedTasks;
+      expect(yield* client.next).toEqual({
+        ...later,
+        approvedTasks: [rework, { ...dates, title: "Fix the dates" }],
       });
     }),
   ),

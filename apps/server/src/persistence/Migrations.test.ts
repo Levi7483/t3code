@@ -15,7 +15,7 @@ import {
   databaseMigrationProgress,
   DATABASE_MIGRATION_PROGRESS_MESSAGE,
 } from "@t3tools/shared/databaseMigrationLog";
-import { runRow } from "../../testkit/InitiativeRunRows.ts";
+import { pullRequestRow, runRow } from "../../testkit/InitiativeRunRows.ts";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 
 import { BUILD_MIGRATION_HEAD, migrationManifest, runMigrations } from "./Migrations.ts";
@@ -492,6 +492,15 @@ describe("runMigrations", () => {
           revision: 0,
           review_tries: 0,
         })),
+      );
+      const joined = pullRequestRow(
+        { runId: "run-3", initiativeId: "thread-1", at: saved.created_at },
+        1,
+      );
+      yield* sql`INSERT INTO initiative_run_pull_requests ${sql.insert(joined)}`;
+      assert.deepStrictEqual(
+        yield* sql`SELECT worker_ids_json, task_ids_json FROM initiative_run_pull_requests`,
+        [{ worker_ids_json: "[]", task_ids_json: "[]" }],
       );
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

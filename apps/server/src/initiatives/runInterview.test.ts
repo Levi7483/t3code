@@ -28,12 +28,11 @@ describe("decisionId", () => {
       decisionId(run, { ...asked, question: "Which library parses date s?" }),
       // The same two values, as each kind of source, and split elsewhere.
       decisionId(run, { threadId: thread("a"), question: "bc" }),
-      decisionId(run, { threadId: thread("a"), clientRequestId: "bc" }),
       decisionId(run, { requestId: "a", questionId: "bc" }),
       decisionId(run, { requestId: "ab", questionId: "c" }),
       decisionId(run, { key: "abc" }),
       // Only a question's text is made alike.
-      decisionId(run, { threadId: thread("a"), clientRequestId: "BC" }),
+      decisionId(run, { requestId: "a", questionId: "BC" }),
       decisionId(run, { key: "ABC" }),
     ];
     expect(new Set(ids).size).toBe(ids.length);
@@ -46,6 +45,8 @@ describe("pullRequestsTouched", () => {
     name: string,
     from: {
       readonly thread?: string;
+      readonly workers?: ReadonlyArray<string>;
+      readonly state?: "before" | "held" | "released";
       readonly tasks?: ReadonlyArray<string>;
       readonly below?: number;
     } = {},
@@ -56,8 +57,11 @@ describe("pullRequestsTouched", () => {
       repository,
       number: Number(number),
       threadId: from.thread === undefined ? null : thread(from.thread),
-      taskIds: tasks(from.tasks ?? []),
+      workerIds: (from.workers ?? []).map(thread),
+      // Of a task of its own unless told otherwise, so that it is known what it is for.
+      taskIds: tasks(from.tasks ?? [name]),
       belowNumber: from.below ?? null,
+      state: from.state ?? ("held" as const),
     };
   };
   const prs = [
@@ -99,17 +103,93 @@ describe("pullRequestsTouched", () => {
     ["of two tasks, one without a PR", null, ["planned", "loop"], web(30, 31)],
     ["of a worker without a task", "no-task-yet", null, web(40)],
     ["of a worker whose PR has no task", "no-task-yet", ["loop"], web(30, 31, 40)],
-    ["of a worker without a PR", "idle", null, []],
+    ["of a worker without a PR", "idle", null, all],
     ["of the run as a whole", null, null, all],
   ])("a decision %s", (_, worker, named, touched) => {
     const decision = {
       workerThreadId: worker === null ? null : thread(worker),
       taskIds: named === null ? null : tasks(named),
+      prKey: null,
     };
     expect(
       pullRequestsTouched(decision, prs).map(
         ({ host, repository, number }) => `${host}:${repository}#${number}`,
       ),
     ).toEqual(touched);
+  });
+
+  const linked = [
+    pr("github.com:acme/web#1", { tasks: ["dates"] }),
+    pr("github.com:acme/web#2", { below: 1 }),
+    pr("github.com:acme/web#3", { thread: "lead", workers: ["other", "later"], tasks: [] }),
+    pr("github.com:acme/web#4", { thread: "maker" }),
+    pr("github.com:acme/web#5", { state: "before", tasks: [], thread: "lead" }),
+    pr("github.com:acme/web#6", { below: 5 }),
+  ];
+  // Nobody knows whose the first is: only the coordinator joined it.
+  const unknown = [
+    pr("github.com:acme/web#7", { thread: "lead", tasks: [] }),
+    pr("github.com:acme/web#8", { below: 7 }),
+    pr("github.com:acme/web#9", { state: "released", tasks: [] }),
+  ];
+  const touch = (
+    worker: string | null,
+    named: ReadonlyArray<string> | null,
+    prKey: { readonly host: string; readonly repository: string; readonly number: number } | null,
+    from: typeof linked,
+  ) =>
+    pullRequestsTouched(
+      {
+        workerThreadId: worker === null ? null : thread(worker),
+        taskIds: named === null ? null : tasks(named),
+        prKey,
+      },
+      from,
+    ).map(({ number }) => number);
+  const every = [1, 2, 3, 4, 5, 6];
+
+  it.each<
+    readonly [
+      worker: string | null,
+      tasks: ReadonlyArray<string> | null,
+      known: ReadonlyArray<number>,
+      unknown: ReadonlyArray<number>,
+    ]
+  >([
+    [null, null, every, [7, 8, 9]],
+    [null, [], [], []],
+    [null, ["dates"], [1, 2], [7, 8, 9]],
+    [null, ["planned"], [], [7, 8, 9]],
+    ["later", null, [3], [7, 8, 9]],
+    ["later", [], [3], [7, 8, 9]],
+    ["later", ["dates"], [1, 2, 3], [7, 8, 9]],
+    ["later", ["planned"], [3], [7, 8, 9]],
+    ["maker", null, [4], [7, 8, 9]],
+    ["maker", [], [4], [7, 8, 9]],
+    ["maker", ["dates"], [1, 2, 4], [7, 8, 9]],
+    ["maker", ["planned"], [4], [7, 8, 9]],
+    ["idle", null, every, [7, 8, 9]],
+    ["idle", [], every, [7, 8, 9]],
+    ["idle", ["dates"], [1, 2], [7, 8, 9]],
+    ["idle", ["planned"], [], [7, 8, 9]],
+  ])("a decision of worker %s and tasks %j", (worker, named, known, unclear) => {
+    expect(touch(worker, named, null, linked)).toEqual(known);
+    expect(touch(worker, named, null, [...linked, ...unknown])).toEqual([...known, ...unclear]);
+    // A pull request it names counts only when nothing else says whose it is.
+    if (worker !== null || named !== null) {
+      const prKey = { host: "github.com", repository: "acme/web", number: 5 };
+      expect(touch(worker, named, prKey, linked)).toEqual(known);
+    }
+  });
+
+  it.each([
+    ["with one on top", { number: 1 }, [1, 2]],
+    ["from before the run", { number: 5 }, [5, 6]],
+    ["that never joined", { number: 99 }, every],
+    ["of another repository", { repository: "acme/api", number: 1 }, every],
+    ["of another host", { host: "gitlab.com", number: 1 }, every],
+  ])("a decision about one pull request %s", (_, key, touched) => {
+    const prKey = { host: "github.com", repository: "acme/web", ...key };
+    expect(touch(null, null, prKey, linked)).toEqual(touched);
   });
 });

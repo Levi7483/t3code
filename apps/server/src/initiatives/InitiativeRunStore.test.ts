@@ -23,6 +23,13 @@ import {
 } from "../../testkit/InitiativeRunHarness.ts";
 import { pullRequestsTouched } from "./runInterview.ts";
 
+/** What names a question that T3 caught. */
+const request = {
+  requestId: "request-1",
+  questionId: "question-1",
+  runId: RunId.make("turn-1"),
+  plainText: true,
+};
 const at = (second: number) => `1970-01-01T00:00:0${second}.000Z`;
 const NO_RUN = {
   reason: "wrong-status",
@@ -92,6 +99,12 @@ it.effect("an initiative has one open run at a time, and opening it again change
       });
       yield* store.setArchiving(initiativeId, false);
       yield* store.setPaused(initiativeId, true);
+      // Its chat can be archived without the initiative having begun to.
+      yield* release.archive;
+      expect(yield* refusal(open("x", { initiativeId: release.initiativeId }))).toEqual({
+        reason: "wrong-status",
+        message: "This initiative is archived. Unarchive it to continue.",
+      });
 
       const goal = "g".repeat(4_000);
       const first = yield* open("first", {
@@ -324,6 +337,7 @@ const withTeam = Effect.fn("withTeam")(function* (kit: InitiativeRunKit) {
   const several = (yield* kit.worker("several", lead)).id;
   const helper = (yield* kit.worker("helper", single)).id;
   const reviewer = (yield* kit.worker("reviewer", lead)).id;
+  const reviewHelper = (yield* kit.worker("review-helper", reviewer)).id;
   yield* run.create("dates", { worker: single });
   yield* run.create("export", { worker: several });
   yield* run.create("import", { worker: several });
@@ -334,7 +348,7 @@ const withTeam = Effect.fn("withTeam")(function* (kit: InitiativeRunKit) {
     to: "running",
     values: { reviewThreadId: reviewer, reviewState: "running" },
   });
-  return { ...run, lead, idle, single, several, helper, reviewer };
+  return { ...run, lead, idle, single, several, helper, reviewer, reviewHelper };
 });
 
 it.effect("T3 adds the worker and its tasks to a decision, and to a pull request", () =>
@@ -342,7 +356,7 @@ it.effect("T3 adds the worker and its tasks to a decision, and to a pull request
     Effect.gen(function* () {
       const team = yield* withTeam(kit);
       const { runs, decide, join } = kit;
-      const { lead, idle, single, several, helper, reviewer } = team;
+      const { lead, idle, single, several, helper, reviewer, reviewHelper } = team;
       const named = (...ids: ReadonlyArray<string>) => ({ taskIds: ids.map(taskId) });
       const cases = [
         ["the coordinator", lead, named("dates", "import"), "agent", null, ["dates", "import"]],
@@ -354,6 +368,7 @@ it.effect("T3 adds the worker and its tasks to a decision, and to a pull request
         ["a worker's helper", helper, {}, "agent", single, ["dates"]],
         ["the reviewer", reviewer, named("export"), "reviewer", null, ["export"]],
         ["the reviewer, for all", reviewer, {}, "reviewer", null, null],
+        ["the reviewer's helper", reviewHelper, named("export"), "agent", null, null],
       ] as const;
       for (const [question, threadId, input, source, workerThreadId, taskIds] of cases) {
         const { outcome, decision } = yield* decide(threadId, { question, ...input });
@@ -409,8 +424,11 @@ it.effect("T3 adds the worker and its tasks to a decision, and to a pull request
         [5, several, null, ["export", "import"]],
         [6, lead, null, []],
       ]);
-      const [, , , , ofWorker] = yield* runs.decisions(team.runId);
-      expect(ofWorker?.taskIds?.toSorted()).toEqual(["dates", "sorting"]);
+      const decisions = yield* runs.decisions(team.runId);
+      const madeAs = (question: string) => decisions.find((made) => made.question === question)!;
+      expect(madeAs("a worker with a task").taskIds?.toSorted()).toEqual(["dates", "sorting"]);
+      const touched = pullRequestsTouched(madeAs("the reviewer's helper"), pullRequests);
+      expect(touched.map(({ number }) => number)).toEqual([7, 5, 6]);
 
       yield* kit.store.setPaused(lead, true);
       const ordinary = yield* kit.createThread("ordinary", projectId);
@@ -456,7 +474,11 @@ it.effect("a decision touches the pull requests of tasks that its worker got lat
       // A new worker reworks the old one's PR, which keeps the old thread and task.
       yield* team.create("rework", { worker: reworker });
       yield* decide(reworker, { question: "How to rework?" });
-      expect(yield* touched("How to rework?")).toEqual({ taskIds: ["rework"], touches: [] });
+      // The coordinator's own PR is nobody's, so every decision may be about it.
+      expect(yield* touched("How to rework?")).toEqual({
+        taskIds: ["rework"],
+        touches: ["acme/web#2"],
+      });
       const reworked = '{"host":"GitHub.com","repository":"Acme/Web","number":1}';
       const plan = { rework_pr_json: reworked, rework_round: 1 };
       yield* sql`INSERT INTO initiative_task_plans ${sql.insert(
@@ -478,15 +500,13 @@ it.effect("a decision touches the pull requests of tasks that its worker got lat
       yield* decide(team.lead, { question: "For none", taskIds: [] });
       expect(yield* touched("For none")).toEqual({ taskIds: [], touches: [] });
       yield* decide(team.lead, { question: "For all" });
-      expect(yield* touched("For all")).toEqual({
-        taskIds: null,
-        touches: ["acme/web#1", "acme/web#2", "acme/web#3", "acme/api#1"],
-      });
+      const all = ["acme/web#1", "acme/web#2", "acme/web#3", "acme/api#1"];
+      expect(yield* touched("For all")).toEqual({ taskIds: null, touches: all });
 
       // A worker decides before it gets the task, whose PR another thread made.
       const early = { question: "Which sort order?" };
       expect((yield* decide(team.idle, early)).decision.taskIds).toBeNull();
-      expect(yield* touched(early.question)).toEqual({ taskIds: null, touches: [] });
+      expect(yield* touched(early.question)).toEqual({ taskIds: null, touches: all });
       yield* team.update("dates", { worker: team.idle });
       expect(yield* touched(early.question)).toEqual({
         taskIds: ["dates"],
@@ -496,7 +516,173 @@ it.effect("a decision touches the pull requests of tasks that its worker got lat
       expect(again).toMatchObject({ outcome: "updated", decision: { taskIds: ["dates"] } });
       // What was only read is not saved: without the link, the decision is as it was recorded.
       yield* team.update("dates", { worker: null });
-      expect(yield* touched(early.question)).toEqual({ taskIds: null, touches: [] });
+      expect(yield* touched(early.question)).toEqual({ taskIds: null, touches: all });
+    }),
+  ),
+);
+
+it.effect("a pull request keeps every worker and task that ever joined it", () =>
+  withRuns((kit) =>
+    Effect.gen(function* () {
+      const { runs, decide, join, revision } = kit;
+      const team = yield* withTeam(kit);
+      const { lead, idle, single, several, helper, runId: id } = team;
+      const joined = Effect.fn("joined")(function* (threadId: ThreadId) {
+        const before = (yield* revision(id))!;
+        yield* join(threadId, 1);
+        const pr = (yield* runs.pullRequests(id)).find(({ number }) => number === 1);
+        expect([pr?.threadId, pr?.taskId]).toEqual([lead, null]);
+        return [pr?.workerIds, pr?.taskIds.toSorted(), (yield* revision(id))! - before];
+      });
+      const three = ["dates", "export", "import"];
+      yield* join(several, 3);
+      // The reviewer looks at every pull request, so it doesn't count as one of its workers.
+      const joiners = [lead, team.reviewer, several, helper, single, idle, lead];
+      expect(yield* Effect.forEach(joiners, joined)).toEqual([
+        [[], [], 1],
+        [[], [], 0],
+        [[several], ["export", "import"], 1],
+        [[several, single], three, 1],
+        [[several, single], three, 0],
+        [[several, single, idle], three, 1],
+        [[several, single, idle], three, 0],
+      ]);
+      // What a worker got after it joined counts at once, and is kept from its next join on.
+      yield* team.create("sorting", { worker: idle });
+      expect((yield* runs.pullRequests(id))[1]?.taskIds.toSorted()).toEqual([...three, "sorting"]);
+      const kept = [
+        [several, single, idle],
+        [...three, "sorting"],
+      ];
+      expect(yield* joined(idle)).toEqual([...kept, 1]);
+      for (const task of kept[1]!) yield* team.update(task, { worker: null });
+      expect(yield* joined(idle)).toEqual([...kept, 0]);
+      const [first] = yield* runs.pullRequests(id);
+      expect([first?.workerIds, first?.taskIds.toSorted()]).toEqual([
+        [several],
+        ["export", "import"],
+      ]);
+
+      yield* join(single, 2);
+      yield* decide(idle);
+      const [decision] = yield* runs.decisions(id);
+      const touched = pullRequestsTouched(decision!, yield* runs.pullRequests(id));
+      expect(touched.map(({ number }) => number)).toEqual([1]);
+    }),
+  ),
+);
+
+it.effect("the same question for other tasks is another decision", () =>
+  withRuns((kit) =>
+    Effect.gen(function* () {
+      const { runs, decide } = kit;
+      const team = yield* withTeam(kit);
+      const { lead, idle, single, reviewer, runId: id } = team;
+      const of = (question: string) =>
+        Effect.map(runs.decisions(id), (all) => all.filter((made) => made.question === question));
+      const keyOf = (tasks: ReadonlyArray<string> | null | undefined) =>
+        tasks == null ? "all" : tasks.toSorted().join("+") || "none";
+      const tasks = (names: ReadonlyArray<string> | null | undefined) =>
+        names == null ? {} : { taskIds: names.map(taskId) };
+      const sets = [null, [], ["dates"], ["dates", "export"]];
+      const cases = [lead, reviewer].flatMap((caller) =>
+        Array.from({ length: 2 ** sets.length }, (_, mask) =>
+          sets.filter((__, bit) => (mask & (1 << bit)) !== 0),
+        ).flatMap((saved) =>
+          [undefined, [], ["dates"], ["export", "dates"]].map(
+            (passed) => [caller, saved, passed] as const,
+          ),
+        ),
+      );
+      const outcomes: Array<unknown> = [];
+      const expected: Array<unknown> = [];
+      for (const [caller, saved, passed] of cases) {
+        const name = `${caller}: [${saved.map(keyOf).join(", ")}], ${passed && keyOf(passed)}`;
+        for (const names of saved) {
+          yield* decide(caller, { question: name, choice: "Old", ...tasks(names) });
+        }
+        const result = yield* decide(caller, {
+          question: name,
+          choice: "New",
+          ...tasks(passed),
+        }).pipe(
+          Effect.map(({ outcome, replaced }) => [outcome, replaced]),
+          Effect.catch(({ reason, message }) => Effect.succeed([reason, message])),
+        );
+        const rows = (yield* of(name)).map(({ taskIds, choice }) => `${keyOf(taskIds)}: ${choice}`);
+        outcomes.push([name, result, rows]);
+
+        const before = saved.map(keyOf);
+        const target = passed === undefined && before.length === 1 ? before[0]! : keyOf(passed);
+        const old = before.map((key) => `${key}: Old`);
+        const several = "You saved this question for different tasks. Pass the id or the tasks.";
+        expected.push(
+          passed === undefined && before.length > 1
+            ? [name, ["invalid", several], old]
+            : before.includes(target)
+              ? [
+                  name,
+                  ["updated", "Old"],
+                  before.map((key) => `${key}: ${key === target ? "New" : "Old"}`),
+                ]
+              : [name, ["added", null], [...old, `${target}: New`]],
+        );
+      }
+      expect(outcomes).toEqual(expected);
+
+      // What a worker names is ignored, so it can't make another decision of it.
+      for (const names of [undefined, [], ["export"], ["dates"]]) {
+        yield* decide(single, { question: "By a worker", ...tasks(names) });
+      }
+      expect(yield* of("By a worker")).toMatchObject([{ taskIds: ["dates"] }]);
+      // Neither is a question T3 caught the same as what the agent decided.
+      const question = "Caught?";
+      yield* runs.record({ threadId: lead, source: "question", request, question });
+      expect((yield* decide(lead, { question })).outcome).toBe("added");
+      // The reviewer's thread may have decided before it became the reviewer.
+      yield* decide(idle, { question: "Before the review" });
+      const values = { reviewThreadId: idle };
+      yield* runs.move({ runId: id, from: ["running"], to: "running", values });
+      expect((yield* decide(idle, { question: "Before the review" })).outcome).toBe("updated");
+    }),
+  ),
+);
+
+it.effect("a new decision never takes the place of one whose question or tasks were changed", () =>
+  withRuns((kit) =>
+    Effect.gen(function* () {
+      const { runs, decide } = kit;
+      const { lead, runId: id } = yield* withTeam(kit);
+      const named = (task: string) => ({ taskIds: [taskId(task)] });
+      const save = (choice: string) => decide(lead, { ...named("dates"), choice });
+      const change = (
+        { decision }: Effect.Success<ReturnType<typeof decide>>,
+        input: Partial<Parameters<typeof runs.record>[0]>,
+      ) => runs.record({ threadId: lead, source: "agent", id: decision.decisionId, ...input });
+      const first = yield* save("A");
+      yield* change(first, named("export"));
+      const second = yield* save("B");
+      yield* change(second, named("import"));
+      const third = yield* save("C");
+      yield* change(third, { question: "Which calendar?" });
+      const fourth = yield* save("D");
+      const again = yield* save("E");
+      expect([second, third, fourth, again].map(({ outcome }) => outcome)).toEqual([
+        "added",
+        "added",
+        "added",
+        "updated",
+      ]);
+      const ids = [first, second, third, fourth].map(({ decision }) => decision.decisionId);
+      expect(again.decision.decisionId).toBe(ids[3]);
+      expect(new Set(ids).size).toBe(4);
+      const { question } = complete;
+      expect(yield* runs.decisions(id)).toMatchObject([
+        { decisionId: ids[0], question, choice: "A", ...named("export") },
+        { decisionId: ids[1], question, choice: "B", ...named("import") },
+        { decisionId: ids[2], question: "Which calendar?", choice: "C", ...named("dates") },
+        { decisionId: ids[3], question, choice: "E", ...named("dates") },
+      ]);
     }),
   ),
 );
@@ -517,7 +703,7 @@ it.effect("saving a decision again changes what was passed, until the user answe
       const again = { question: " WHICH library\nparses dates? " };
       const same = yield* decide(team.single, { question: complete.question });
       expect([same, yield* revision(team.runId)]).toEqual([
-        { outcome: "updated", decision },
+        { outcome: "updated", decision, replaced: null },
         before,
       ]);
       yield* runs.move({
@@ -526,20 +712,22 @@ it.effect("saving a decision again changes what was passed, until the user answe
         to: "running",
         values: { round: 2 },
       });
+      // Only a change brings it into the round whose questions the user is asked.
+      expect((yield* decide(team.single)).decision.round).toBe(1);
       const byText = yield* runs.record({
         threadId: team.single,
         source: "agent",
         ...again,
         choice: "Luxon",
       });
-      expect(byText.outcome).toBe("updated");
+      expect(byText).toMatchObject({ outcome: "updated", replaced: "Temporal" });
       expect(byText.decision).toMatchObject({
         ...complete,
         question: byText.decision.question,
         choice: "Luxon",
         decisionId: decision.decisionId,
         evidence: "Ran it",
-        round: 1,
+        round: 2,
         createdAt: at(0),
         updatedAt: at(1),
       });
@@ -554,6 +742,7 @@ it.effect("saving a decision again changes what was passed, until the user answe
       expect(byId).toEqual({
         outcome: "updated",
         decision: { ...byText.decision, important: false },
+        replaced: null,
       });
       expect(yield* revision(team.runId)).toBe(before + 3);
 
@@ -562,6 +751,7 @@ it.effect("saving a decision again changes what was passed, until the user answe
       expect(answered).toEqual({
         outcome: "answered",
         decision: { ...byId.decision, answer: "change", answerText: "Day.js" },
+        replaced: null,
       });
       expect(yield* runs.decisions(team.runId)).toEqual([answered.decision]);
       expect(yield* revision(team.runId)).toBe(before + 3);
@@ -576,20 +766,174 @@ it.effect("saving a decision again changes what was passed, until the user answe
       expect(yield* refusal(decide(team.single, { id: invented }))).toEqual(unknownId);
       expect(yield* runs.decisions(other.runId)).toEqual([]);
 
-      // A retry key counts, not the text, which counts for another thread as another decision.
-      const retry = { clientRequestId: "1", question: "Which format?" };
-      const twice = yield* Effect.replicateEffect(decide(team.single, retry), 2, {
-        concurrency: "unbounded",
-      });
+      const retry = decide(team.single, { question: "Which format?" });
+      const twice = yield* Effect.replicateEffect(retry, 2, { concurrency: "unbounded" });
       expect(twice.map(({ outcome }) => outcome).toSorted()).toEqual(["added", "updated"]);
-      const renamed = yield* decide(team.single, { ...retry, question: "Which date format?" });
-      expect(renamed.decision).toMatchObject({
-        decisionId: twice[0]?.decision.decisionId,
-        question: "Which date format?",
-        round: 2,
-      });
       expect((yield* decide(team.several)).outcome).toBe("added");
       expect(yield* runs.decisions(team.runId)).toHaveLength(3);
+    }),
+  ),
+);
+
+it.effect("an unanswered item that changes belongs to the round it changed in", () =>
+  withRuns((kit) =>
+    Effect.gen(function* () {
+      const { runs } = kit;
+      const { initiativeId: threadId, runId: id } = yield* kit.openRun("cleanup");
+      const question = "Which?";
+      const sources = [
+        { ...complete, threadId, source: "agent" },
+        { threadId, source: "question", request, question },
+        { threadId: null, runId: id, source: "t3", kind: "problem", key: "bypassed", question },
+      ] as const;
+      for (const [index, source] of sources.entries()) {
+        const round = Effect.fn("round")(function* (evidence: string, now: number) {
+          const from = ["first-questions"] as const;
+          yield* runs.move({ runId: id, from, to: from[0], values: { round: now } });
+          return (yield* runs.record({ ...source, evidence })).decision;
+        });
+        const first = 3 * index + 1;
+        const { decisionId } = yield* round("Seen", first);
+        expect((yield* round("Seen", first + 1)).round).toBe(first);
+        expect((yield* round("Seen again", first + 2)).round).toBe(first + 2);
+        yield* kit.setDecision(decisionId, { answer: "keep" });
+        expect((yield* round("Once more", first + 3)).round).toBe(first + 2);
+      }
+    }),
+  ),
+);
+
+it.effect("a decision about one pull request keeps which, however it was written", () =>
+  withRuns((kit) =>
+    Effect.gen(function* () {
+      const { runs } = kit;
+      const team = yield* withTeam(kit);
+      const url = "https://git.acme.dev:8443/acme/web/pulls/7";
+      const cases = [
+        [{ host: " GitHub.com", repository: "Acme/Web" }, "github.com"],
+        [{ host: "git.acme.dev", repository: "acme/web", url }, "git.acme.dev:8443"],
+      ] as const;
+      yield* kit.join(team.single, 7);
+      yield* kit.join(team.several, 5);
+      for (const [key, host] of cases) {
+        const { decision } = yield* runs.record({
+          threadId: null,
+          runId: team.runId,
+          source: "t3",
+          kind: "problem",
+          key: host,
+          question: "Could not mark it ready",
+          pullRequestKey: { ...key, number: 7 },
+        });
+        expect(decision.prKey).toEqual({ host, repository: "acme/web", number: 7 });
+      }
+      const [first] = yield* runs.decisions(team.runId);
+      const touched = pullRequestsTouched(first!, yield* runs.pullRequests(team.runId));
+      expect(touched.map(({ number }) => number)).toEqual([7]);
+    }),
+  ),
+);
+
+it.effect("a pull request on a host with a port is found by its URL", () =>
+  withRuns((kit) =>
+    Effect.gen(function* () {
+      const { runs, join } = kit;
+      const { initiativeId, runId: id } = yield* kit.openRun("cleanup");
+      const url = "https://git.acme.dev:8443/acme/web/pulls/7";
+      const repository = { host: "git.acme.dev", repository: "acme/web" };
+      const ported = { ...repository, host: "git.acme.dev:8443" };
+      expect(yield* join(initiativeId, 7, { ...repository, url })).toMatchObject(ported);
+      const outcomes = yield* Effect.forEach([ported, { ...repository, url }, repository], (key) =>
+        Effect.all([
+          Effect.map(runs.held(key), (held) => held.map(({ number }) => number)),
+          Effect.map(
+            runs.updatePullRequest({ runId: id, number: 7, ...key }, { userReadied: true }),
+            (updated) => updated?.host ?? null,
+          ),
+        ]),
+      );
+      expect(outcomes).toEqual([
+        [[7], ported.host],
+        [[7], ported.host],
+        [[], null],
+      ]);
+    }),
+  ),
+);
+
+it.effect("an agent can turn what is left for the user into a decision, but not back", () =>
+  withRuns((kit) =>
+    Effect.gen(function* () {
+      const { runs } = kit;
+      const { initiativeId, runId: id } = yield* kit.openRun("cleanup");
+      const agent = { threadId: initiativeId, source: "agent" } as const;
+      const others = { reason: "New", confidence: "low", undoable: false } as const;
+      const { reason: _, ...noReason } = others;
+      const { confidence: __, ...noConfidence } = others;
+      const { undoable: ___, ...noUndoable } = others;
+      const known = { reason: "Old", confidence: "medium", undoable: true } as const;
+      const existing = [
+        { ...complete, kind: "decision" },
+        { kind: "left-for-you" },
+        { kind: "left-for-you", ...known },
+      ] as const;
+      const kinds = [{}, { kind: "decision" }, { kind: "left-for-you" }] as const;
+      const choices = [{}, { choice: " " }, { choice: "Luxon" }] as const;
+      const cases = existing.flatMap((saved) =>
+        kinds.flatMap((kind) =>
+          choices.flatMap((choice) =>
+            [others, {}, noReason, noConfidence, noUndoable].map(
+              (rest) => [saved, { ...kind, ...choice, ...rest }] as const,
+            ),
+          ),
+        ),
+      );
+      const fields = ["choice", "reason", "confidence", "undoable"] as const;
+      const nothing = { choice: null, reason: null, confidence: null, undoable: null };
+      for (const [index, [saved, input]] of cases.entries()) {
+        const { choice, ...rest } = { kind: undefined, choice: undefined, ...input };
+        // Whether a blank choice counts as passed makes no difference to a finished decision.
+        if (choice === " " && rest.kind === undefined && saved.kind === "left-for-you") continue;
+        const { decision } = yield* runs.record({
+          ...agent,
+          ...saved,
+          question: `Question ${index}`,
+        });
+        const before = yield* runs.decisions(id);
+        const result = yield* runs
+          .record({ ...agent, id: decision.decisionId, ...input })
+          .pipe(Effect.catch(({ reason, message }) => Effect.succeed({ reason, message })));
+        const after = (yield* runs.decisions(id)).at(-1)!;
+
+        const { kind: _kind, ...given } = rest;
+        const merged = {
+          ...nothing,
+          ...saved,
+          ...given,
+          ...(choice === "Luxon" ? { choice } : {}),
+        };
+        const missing = fields.filter((field) => merged[field] === null);
+        const decides = rest.kind === "decision" || (rest.kind === undefined && choice === "Luxon");
+        const name = JSON.stringify([saved, input]);
+        if (saved.kind === "decision" && rest.kind === "left-for-you") {
+          const message =
+            "A decision can't become something left for the user. Save that as a new item.";
+          expect([name, result]).toEqual([name, { reason: "invalid", message }]);
+          expect([name, after]).toEqual([name, before.at(-1)]);
+        } else if (saved.kind === "left-for-you" && decides && missing.length > 0) {
+          expect([name, result]).toMatchObject([name, { reason: "invalid" }]);
+          const { message } = result as { readonly message: string };
+          expect([name, fields.filter((field) => message.includes(field))]).toEqual([
+            name,
+            missing,
+          ]);
+          expect([name, after]).toEqual([name, before.at(-1)]);
+        } else {
+          const kind = decides ? "decision" : saved.kind;
+          const { question } = decision;
+          expect([name, after]).toMatchObject([name, { ...merged, question, kind }]);
+        }
+      }
     }),
   ),
 );
@@ -642,6 +986,7 @@ it.effect("an agent's incomplete, foreign or oversized decision is refused, T3's
       for (const [input, missing] of [
         [{}, required],
         [{ question: "Which?", choice: "A", undoable: false }, ["reason", "confidence"]],
+        [{ ...complete, choice: " \n", reason: "" }, ["choice", "reason"]],
         [{ kind: "left-for-you" as const }, ["question"]],
       ] as const) {
         const { reason, message } = yield* refusal(runs.record({ ...agent, ...input }));
@@ -669,12 +1014,6 @@ it.effect("an agent's incomplete, foreign or oversized decision is refused, T3's
         reason: cut("r", 2_000),
         evidence: cut("e", 2_000),
       };
-      const request = {
-        requestId: "request-1",
-        questionId: "question-1",
-        runId: RunId.make("turn-1"),
-        plainText: true,
-      };
       const caught = yield* runs.record({
         ...tooLong,
         threadId: initiativeId,
@@ -690,7 +1029,22 @@ it.effect("an agent's incomplete, foreign or oversized decision is refused, T3's
         kind: "problem",
         key: "bypassed",
       });
-      const askedOf = { source: "question", questionState: "saved", threadId: initiativeId };
+      const fundamental = yield* runs.record({
+        threadId: null,
+        runId: id,
+        source: "t3",
+        kind: "fundamental",
+        key: "stop",
+        question: "Stop?",
+      });
+      const askedOf = {
+        source: "question",
+        questionState: "saved",
+        threadId: initiativeId,
+        requestId: "request-1",
+        askedRunId: "turn-1",
+        plainText: true,
+      };
       expect(caught.decision).toMatchObject({ ...shortened, ...askedOf, important: true });
       expect(problem.decision).toMatchObject({ ...shortened, kind: "problem", threadId: null });
       const givenUp = yield* runs.record({
@@ -706,7 +1060,9 @@ it.effect("an agent's incomplete, foreign or oversized decision is refused, T3's
 
       const change = (decision: { readonly decisionId: InitiativeRunDecisionId }, input: object) =>
         runs.record({ ...agent, id: decision.decisionId, ...input });
-      expect((yield* refusal(change(problem.decision, { choice: "Fine" }))).reason).toBe("invalid");
+      for (const { decision } of [problem, fundamental]) {
+        expect((yield* refusal(change(decision, { choice: "Fine" }))).reason).toBe("invalid");
+      }
       // The agent can say more about a question T3 caught, but can't move it out of sight.
       const hidden = { choice: "Temporal", important: false, kind: "left-for-you" };
       expect((yield* change(caught.decision, hidden)).decision).toMatchObject({
@@ -714,7 +1070,7 @@ it.effect("an agent's incomplete, foreign or oversized decision is refused, T3's
         important: true,
         kind: "decision",
       });
-      expect(yield* runs.decisions(id)).toHaveLength(4);
+      expect(yield* runs.decisions(id)).toHaveLength(5);
     }),
   ),
 );
@@ -744,7 +1100,6 @@ it.effect("decisions are saved as long as the run is open and has fewer than 500
         const item = { threadId: null, runId: id, source: "t3", kind, key: kind } as const;
         expect((yield* runs.record({ ...item, question: "Stop?" })).outcome).toBe("added");
       }
-
       const halts = [
         ["paused", kit.store.setPaused],
         ["archived", kit.store.setArchiving],
@@ -758,11 +1113,49 @@ it.effect("decisions are saved as long as the run is open and has fewer than 500
         yield* runs.move({ runId: run.runId, from: ["closed"], to: "ended" });
         yield* runs.move({ runId: run.runId, from: ["ended"], to: "finished" });
         expect(yield* refusal(decide(run.initiativeId, { question: "Late?" }))).toEqual(NO_RUN);
+        const byT3 = { threadId: null, runId: run.runId, source: "t3", kind: "problem" } as const;
+        const late = runs.record({ ...byT3, key: "late", question: "Late?" });
+        expect(yield* refusal(late)).toEqual(NO_RUN);
         expect(yield* kit.join(run.initiativeId, 1)).toBeNull();
         expect(yield* runs.decisions(run.runId)).toHaveLength(1);
       }
     }),
   ),
+);
+
+it.effect(
+  "a question T3 caught is saved however many there are, and an agent can't reword it",
+  () =>
+    withRuns((kit) =>
+      Effect.gen(function* () {
+        const { runs, sql } = kit;
+        const { initiativeId, runId: id } = yield* kit.openRun("cleanup");
+        const options = [{ label: "Temporal", description: "Built in" }];
+        const asked = { question: "Which?", header: "Dates", options };
+        const question = { threadId: initiativeId, source: "question", request, ...asked } as const;
+        const { decision } = yield* runs.record(question);
+        const filler = Arr.makeBy(499, (n) =>
+          decisionRow({ runId: id, initiativeId, at: at(0) }, `filler-${n}`),
+        );
+        yield* sql`INSERT INTO initiative_run_decisions ${sql.insert(filler)}`;
+        for (const input of [
+          { question: "Never mind?", header: "Other", options: [], choice: "Temporal" },
+          { question: "q".repeat(1_001), options: Array.from({ length: 11 }, () => options[0]!) },
+        ]) {
+          const { decisionId } = decision;
+          const saved = yield* runs.record({
+            threadId: initiativeId,
+            source: "agent",
+            id: decisionId,
+            ...input,
+          });
+          expect(saved.decision).toEqual({ ...decision, choice: "Temporal" });
+        }
+        // An agent waits for the answer to it, all night if this were refused.
+        const next = yield* runs.record({ ...question, request: { ...request, requestId: "2" } });
+        expect(next.outcome).toBe("added");
+      }),
+    ),
 );
 
 it.effect("a pull request joins once, stays held until released, and knows what it stands on", () =>
@@ -793,10 +1186,16 @@ it.effect("a pull request joins once, stays held until released, and knows what 
         releasedAt: null,
       });
       const known = { headBranch: "one", baseBranch: "main", headSha: "abc" };
-      const again = { ...known, state: "before", notDraft: true } as const;
-      expect(yield* join(team.several, 1, again)).toMatchObject({ ...joined, ...known });
+      const kept = { threadId: team.single, taskId: "dates", state: "held", ...known };
+      const again = { ...known, state: "before", notDraft: true, userReadied: true } as const;
       const later = { headBranch: "other", baseBranch: "other", headSha: "def" };
-      expect(yield* join(team.several, 1, later)).toMatchObject({ ...joined, ...known });
+      for (const input of [again, later]) {
+        expect(yield* join(team.several, 1, input)).toMatchObject({
+          ...kept,
+          notDraft: false,
+          userReadied: false,
+        });
+      }
 
       const branches = (headBranch: string, baseBranch: string) => ({ headBranch, baseBranch });
       const below = Effect.map(runs.pullRequests(team.runId), (all) =>
@@ -817,7 +1216,11 @@ it.effect("a pull request joins once, stays held until released, and knows what 
       const stacked = { ...apart, "acme/web#3": null, "acme/web#5": null, "acme/web#6": null };
       expect(yield* below).toEqual({ ...stacked, "acme/web#2": 1, "acme/web#4": 6 });
       // The host moves a PR to `main` when the one below it is merged.
-      yield* runs.updatePullRequest(key(2), { baseBranch: "main" });
+      const typed = { ...key(2), host: " GitHub.com", repository: "Acme/Web" };
+      expect(yield* runs.updatePullRequest(typed, { baseBranch: "main" })).toMatchObject({
+        ...key(2),
+        baseBranch: "main",
+      });
       expect((yield* below)["acme/web#2"]).toBe(1);
       yield* runs.updatePullRequest(key(2), { baseBranch: "four" });
       expect((yield* below)["acme/web#2"]).toBe(4);
@@ -837,6 +1240,10 @@ it.effect("a pull request joins once, stays held until released, and knows what 
       });
       expect(yield* join(team.single, 1, { state: "held" })).toMatchObject({ state: "released" });
       expect(yield* release(99)).toBeNull();
+      expect(yield* join(team.lead, 9, { userReadied: false })).toMatchObject({
+        state: "before",
+        userReadied: true,
+      });
 
       const other = yield* kit.openRun("release");
       yield* join(other.initiativeId, 20);
@@ -866,6 +1273,7 @@ it.effect("the revision goes up once for each change that the interview shows", 
       const save = (values: NonNullable<Parameters<typeof runs.move>[0]["values"]>) =>
         runs.move({ runId: id, from: ["running"], to: "running", values });
       const start = runs.move({ runId: id, from: ["first-questions"], to: "running" });
+      const together = { question: "From there?" };
       const steps: ReadonlyArray<
         readonly [string, Effect.Effect<unknown, InitiativeRunError>, number]
       > = [
@@ -897,6 +1305,12 @@ it.effect("the revision goes up once for each change that the interview shows", 
         ["released again", update({ state: "released" }), 0],
         ["ready", update({ readyAt: at(1) }), 1],
         ["another run", decide(other.initiativeId), 0],
+        [
+          "saved together with another run's",
+          runs.transact(other.runId, decide(initiativeId, together)),
+          1,
+        ],
+        ["only another run's", runs.transact(other.runId, decide(initiativeId, together)), 0],
       ];
       for (const [name, step, rises] of steps) {
         const before = (yield* revision(id))!;
@@ -933,10 +1347,38 @@ it.effect("the revision goes up once for each change that the interview shows", 
       const [run, decisions, pullRequests] = yield* saved;
       expect([run?.revision, decisions.length, pullRequests.length, yield* waiting]).toEqual([
         before + 1,
-        2,
+        3,
         3,
         0,
       ]);
+    }),
+  ),
+);
+
+it.effect("a save that fails halfway leaves nothing behind", () =>
+  withRuns(({ runs, sql, openRun, decide, join }) =>
+    Effect.gen(function* () {
+      const { initiativeId, runId: id } = yield* openRun("cleanup");
+      yield* decide(initiativeId);
+      const saved = Effect.all([
+        runs.current(initiativeId),
+        runs.decisions(id),
+        runs.pullRequests(id),
+      ]);
+      const before = yield* saved;
+      // The revision is raised last.
+      yield* sql`
+        CREATE TRIGGER refuse_revision BEFORE UPDATE OF revision ON initiative_runs
+        BEGIN SELECT RAISE(ABORT, 'refused'); END
+      `;
+      const added = decide(initiativeId, { question: "Halfway?" });
+      const changed = decide(initiativeId, { choice: "Luxon" });
+      expect((yield* refusal(added)).reason).toBe("failed");
+      expect((yield* refusal(changed)).reason).toBe("failed");
+      expect((yield* refusal(join(initiativeId, 1))).reason).toBe("failed");
+      expect(yield* saved).toEqual(before);
+      yield* sql`DROP TRIGGER refuse_revision`;
+      expect((yield* added).outcome).toBe("added");
     }),
   ),
 );
@@ -974,7 +1416,7 @@ it.effect("a run opens together with what else is saved at its start, or not at 
   ),
 );
 
-it.effect("two servers on one database save a decision once, and a third has all of it", () =>
+it.effect("two servers on one database save and move once, and a third has all of it", () =>
   Effect.gen(function* () {
     const databaseLayer = yield* fileDatabase;
     const read = ({ runs }: InitiativeRunKit, initiativeId: ThreadId, id: InitiativeRunId) =>
@@ -985,8 +1427,26 @@ it.effect("two servers on one database save a decision once, and a third has all
           const team = yield* withTeam(kit);
           const outcomes = yield* withRuns(
             (second) =>
-              Effect.forEach([kit, second], ({ decide }) => decide(team.single), {
-                concurrency: "unbounded",
+              Effect.gen(function* () {
+                const both = [kit, second];
+                const values = { ended: { reason: "user" as const } };
+                // One race can come out right by chance.
+                for (const _ of Arr.range(1, 25)) {
+                  for (const [from, to] of [
+                    ["running", "ended"],
+                    ["ended", "running"],
+                  ] as const) {
+                    const won = yield* Effect.forEach(
+                      both,
+                      ({ runs }) => runs.move({ runId: team.runId, from: [from], to, values }),
+                      { concurrency: "unbounded" },
+                    );
+                    expect(won.toSorted()).toEqual([false, true]);
+                  }
+                }
+                return yield* Effect.forEach(both, ({ decide }) => decide(team.single), {
+                  concurrency: "unbounded",
+                });
               }),
             { databaseLayer },
           );
