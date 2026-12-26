@@ -1,4 +1,5 @@
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { INITIATIVE_WORKER_LIMIT_DEFAULT } from "@t3tools/contracts/initiativePlan";
 import {
   type InitiativeTask,
   type InitiativeTaskCreateInput,
@@ -17,6 +18,7 @@ import {
   INITIATIVE_TASK_TITLE_MAX_CHARS,
   INITIATIVE_TASKS_MAX,
 } from "@t3tools/contracts/initiativeTask";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   isProviderNativeSubagentThread,
   OrchestrationV2AppThread,
@@ -44,7 +46,17 @@ import {
   threadPullRequestsOf,
   visibleThreadPullRequests,
 } from "../sourceControl/threadPullRequests.ts";
-import { INITIATIVE_HALT_MESSAGES } from "./InitiativeStore.ts";
+import * as InitiativeStore from "./InitiativeStore.ts";
+import {
+  approvalOf,
+  fingerprintOf,
+  needsFingerprint,
+  type PlannedTask,
+  planTasks,
+  shownFingerprint,
+  type TaskFacts,
+  taskOutcome,
+} from "./taskPlans.ts";
 
 /** The events that can change what the list shows of a worker, or end the list. */
 const THREAD_CHANGES = [
@@ -63,6 +75,9 @@ const THREAD_CHANGES = [
   "run.updated",
 ] as const;
 
+/** The events that change the coordinator's model, which its tasks get unless told otherwise. */
+const MODEL_CHANGES = ["thread.model-selection-updated", "thread.provider-switched"] as const;
+
 /** Leaves out progress, which would re-read the list for every step a worker takes. */
 const changesList = (event: OrchestrationV2DomainEvent) => {
   switch (event.type) {
@@ -75,17 +90,25 @@ const changesList = (event: OrchestrationV2DomainEvent) => {
   }
 };
 
+interface ReadOptions {
+  /** Adds what was proposed and approved. Agents are not shown it. */
+  readonly plans?: boolean;
+}
+
 export class InitiativeTaskService extends Context.Service<
   InitiativeTaskService,
   {
     readonly subscribeList: (
       initiativeId: ThreadId,
+      options?: ReadOptions,
     ) => Stream.Stream<InitiativeTaskListResult, InitiativeTaskError>;
     readonly subscribeDetails: (
       input: InitiativeTaskDetailsInput,
+      options?: ReadOptions,
     ) => Stream.Stream<InitiativeTaskDetails, InitiativeTaskError>;
     readonly list: (
       initiativeId: ThreadId,
+      options?: ReadOptions,
     ) => Effect.Effect<InitiativeTaskListResult, InitiativeTaskError>;
     readonly details: (
       input: InitiativeTaskDetailsInput,
@@ -94,8 +117,10 @@ export class InitiativeTaskService extends Context.Service<
     readonly create: (
       input: InitiativeTaskCreateInput,
     ) => Effect.Effect<InitiativeTask, InitiativeTaskError>;
+    /** An approval survives the user's own edits, but not those of an agent, the default. */
     readonly update: (
       input: InitiativeTaskUpdateInput,
+      by?: "user" | "agent",
     ) => Effect.Effect<InitiativeTask, InitiativeTaskError>;
     /**
      * Saves a change that others make to tasks, or to what is shown with them: all or nothing,
@@ -126,8 +151,29 @@ interface StoredTask {
   readonly linearOutcome: InitiativeTaskOutcome | null;
 }
 
+interface StoredPlan {
+  readonly id: string;
+  readonly waitsFor: string;
+  readonly expectedFiles: string;
+  readonly modelSelection: string;
+  readonly proposedAt: string | null;
+  readonly approvedAt: string | null;
+  readonly approvedFingerprint: string | null;
+  readonly sentBackAt: string | null;
+  readonly sentBackNote: string | null;
+  readonly startCommandId: string | null;
+  readonly problem: string | null;
+  readonly retryAt: string | null;
+}
+
 /** Whether the last read found the issue in the linked project. */
 export type LinearPresence = "in-project" | "moved" | "not-visible";
+
+interface WorkerFacts {
+  readonly worker: InitiativeTaskWorker | null;
+  readonly lastTurnStatus: LastTurn["lastTurnStatus"];
+  readonly settledOverride: OrchestrationV2AppThread["settledOverride"];
+}
 
 interface LastTurn {
   readonly lastTurnStatus: OrchestrationV2Run["status"] | null;
@@ -152,6 +198,14 @@ const decodeIssue = Schema.decodeUnknownEffect(IssueJson);
 const encodeIssue = Schema.encodeEffect(IssueJson);
 
 const isInitiativeTaskError = Schema.is(InitiativeTaskError);
+
+const decodeWaitsFor = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Array(InitiativeTaskId)),
+);
+const decodeExpectedFiles = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Array(Schema.String)),
+);
+const decodeModelSelection = Schema.decodeUnknownEffect(Schema.fromJsonString(ModelSelection));
 
 /** Keeps a refusal as it is and gives any other failure `message`. */
 const failed = (message: string) => (error: unknown) =>
@@ -259,6 +313,7 @@ const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const { lastTurnRunId } = shellRunSql(sql);
   const eventSink = yield* EventSink.EventSinkV2;
+  const store = yield* InitiativeStore.InitiativeStore;
   // Subscribers re-read, so a slow one needs only the newest signal.
   const changes = yield* PubSub.sliding<void>(1);
   const notifyChanged = PubSub.publish(changes, undefined).pipe(Effect.asVoid);
@@ -269,14 +324,23 @@ const make = Effect.gen(function* () {
 
   // SQLite has one writer, so what the change checks cannot change before it is saved.
   const transact: InitiativeTaskService["Service"]["transact"] = (change) =>
-    sql.withTransaction(change).pipe(Effect.tap(notifyChanged), Effect.uninterruptible);
+    // Inside a larger transaction, the signal waits until that one is saved.
+    sql
+      .withTransaction(change)
+      .pipe(Effect.tap(sql.afterCommit(notifyChanged)), Effect.uninterruptible);
 
   const changing = <A, E>(change: Effect.Effect<A, E>) =>
     transact(change).pipe(Effect.mapError(saveFailed));
 
   const readInitiative = Effect.fnUntraced(function* (id: ThreadId) {
-    const [row] = yield* sql<{ readonly archived: number }>`
-      SELECT i.archive_started_at IS NOT NULL OR t.archived_at IS NOT NULL AS "archived"
+    const [row] = yield* sql<{
+      readonly archived: number;
+      readonly paused: number;
+      readonly modelSelection: string;
+    }>`
+      SELECT i.archive_started_at IS NOT NULL OR t.archived_at IS NOT NULL AS "archived",
+        i.paused_at IS NOT NULL AS "paused",
+        json_extract(t.payload_json, '$.modelSelection') AS "modelSelection"
       FROM initiatives i
       JOIN orchestration_v2_projection_threads t ON t.thread_id = i.coordinator_thread_id
       WHERE i.coordinator_thread_id = ${id} AND t.deleted_at IS NULL
@@ -286,7 +350,7 @@ const make = Effect.gen(function* () {
 
   const requireOpen = (initiative: { readonly archived: number }) =>
     initiative.archived
-      ? Effect.fail(refuse("wrong-status", INITIATIVE_HALT_MESSAGES.archived))
+      ? Effect.fail(refuse("wrong-status", InitiativeStore.INITIATIVE_HALT_MESSAGES.archived))
       : Effect.void;
 
   const readThreads = Effect.fnUntraced(function* (ids: ReadonlyArray<string>) {
@@ -322,7 +386,7 @@ const make = Effect.gen(function* () {
   });
 
   /** The initiative's tasks in order, or only task `id`. */
-  const readTasks = Effect.fnUntraced(function* (initiativeId: ThreadId, id?: InitiativeTaskId) {
+  const readFacts = Effect.fnUntraced(function* (initiativeId: ThreadId, id?: InitiativeTaskId) {
     const rows = yield* sql<StoredTask>`
       SELECT t.task_id AS "id", t.title, t.worker_thread_id AS "workerId", t.issue_json AS "issue",
         t.resolution, t.resolved_at AS "resolvedAt", t.created_at AS "createdAt",
@@ -342,56 +406,153 @@ const make = Effect.gen(function* () {
     const workerIds = new Set(rows.flatMap(({ workerId }) => workerId ?? []));
     const workers = new Map(
       (yield* readThreads([...workerIds])).map(
-        ({ id, archivedAt, deletedAt, thread, ...lastTurn }): [string, InitiativeTaskWorker] => [
+        ({ id, archivedAt, deletedAt, thread, ...lastTurn }): [string, WorkerFacts] => [
           id,
           {
-            threadId: ThreadId.make(id),
-            gone: deletedAt !== null ? "deleted" : archivedAt !== null ? "archived" : null,
-            resolved: thread.settledOverride === "settled",
-            unfinished: isUnfinished(lastTurn),
-            pullRequests: workerPullRequests(thread),
+            worker: {
+              threadId: ThreadId.make(id),
+              gone: deletedAt !== null ? "deleted" : archivedAt !== null ? "archived" : null,
+              resolved: thread.settledOverride === "settled",
+              unfinished: isUnfinished(lastTurn),
+              pullRequests: workerPullRequests(thread),
+            },
+            lastTurnStatus: lastTurn.lastTurnStatus,
+            settledOverride: thread.settledOverride,
           },
         ],
       ),
     );
-    const workerOf = (threadId: string): InitiativeTaskWorker =>
-      workers.get(threadId) ?? {
-        threadId: ThreadId.make(threadId),
-        gone: "deleted",
-        resolved: false,
-        unfinished: true,
-        pullRequests: [],
+    const workerOf = (threadId: string | null): WorkerFacts =>
+      (threadId === null ? undefined : workers.get(threadId)) ?? {
+        worker:
+          threadId === null
+            ? null
+            : {
+                threadId: ThreadId.make(threadId),
+                gone: "deleted",
+                resolved: false,
+                unfinished: true,
+                pullRequests: [],
+              },
+        lastTurnStatus: null,
+        settledOverride: null,
       };
     return yield* Effect.forEach(rows, (row) =>
       Effect.map(
         row.issue === null ? Effect.succeed(null) : decodeIssue(row.issue),
-        (issue): InitiativeTask => ({
-          id: InitiativeTaskId.make(row.id),
-          title: row.title,
-          worker: row.workerId === null ? null : workerOf(row.workerId),
-          issue,
-          resolution:
-            row.resolution === null || row.resolvedAt === null
-              ? null
-              : { outcome: row.resolution, at: row.resolvedAt },
-          ...(row.linearPresence === null
-            ? {}
-            : {
-                linear: {
-                  state: { name: row.linearStateName, type: row.linearStateType },
-                  mark: linearMark({
-                    presence: row.linearPresence,
-                    trashed: row.linearTrashed === 1,
-                    archivedAt: row.linearArchivedAt,
-                  }),
-                  outcome: row.linearOutcome,
-                },
-              }),
-          createdAt: row.createdAt,
-          updatedAt: row.updatedAt,
-        }),
+        (issue): TaskFacts => {
+          const workerFacts = workerOf(row.workerId);
+          const task: InitiativeTask = {
+            id: InitiativeTaskId.make(row.id),
+            title: row.title,
+            worker: workerFacts.worker,
+            issue,
+            resolution:
+              row.resolution === null || row.resolvedAt === null
+                ? null
+                : { outcome: row.resolution, at: row.resolvedAt },
+            ...(row.linearPresence === null
+              ? {}
+              : {
+                  linear: {
+                    state: { name: row.linearStateName, type: row.linearStateType },
+                    mark: linearMark({
+                      presence: row.linearPresence,
+                      trashed: row.linearTrashed === 1,
+                      archivedAt: row.linearArchivedAt,
+                    }),
+                    outcome: row.linearOutcome,
+                  },
+                }),
+            createdAt: row.createdAt,
+            updatedAt: row.updatedAt,
+          };
+          const { resolution, linearOutcome } = row;
+          return { task, outcome: taskOutcome({ ...workerFacts, resolution, linearOutcome }) };
+        },
       ),
     );
+  });
+
+  const readTasks = (initiativeId: ThreadId, id?: InitiativeTaskId) =>
+    Effect.map(readFacts(initiativeId, id), (facts) => facts.map(({ task }) => task));
+
+  /** The tasks, or only task `id`, with what was proposed and approved for each. */
+  const readPlanned = Effect.fnUntraced(function* (
+    initiativeId: ThreadId,
+    initiative: { readonly modelSelection: string },
+    id?: InitiativeTaskId,
+  ) {
+    const facts = yield* readFacts(initiativeId, id);
+    const coordinators = yield* decodeModelSelection(initiative.modelSelection);
+    const stored = yield* sql<StoredPlan>`
+      SELECT task_id AS "id", waits_for_json AS "waitsFor", expected_files_json AS "expectedFiles",
+        model_selection_json AS "modelSelection", proposed_at AS "proposedAt",
+        approved_at AS "approvedAt", approved_fingerprint AS "approvedFingerprint",
+        sent_back_at AS "sentBackAt", sent_back_note AS "sentBackNote",
+        start_command_id AS "startCommandId", problem, retry_at AS "retryAt"
+      FROM initiative_task_plans
+      WHERE coordinator_thread_id = ${initiativeId}
+        ${id === undefined ? sql`` : sql`AND task_id = ${id}`}
+    `;
+    const rows = new Map(
+      yield* Effect.forEach(stored, ({ id: taskId, ...row }) =>
+        Effect.all({
+          waitsFor: decodeWaitsFor(row.waitsFor),
+          expectedFiles: decodeExpectedFiles(row.expectedFiles),
+          modelSelection: decodeModelSelection(row.modelSelection),
+        }).pipe(Effect.map((decoded) => [taskId, { ...row, ...decoded }] as const)),
+      ),
+    );
+    const compared = facts.flatMap((fact) =>
+      needsFingerprint(fact, rows.get(fact.task.id)) ? [fact.task.id] : [],
+    );
+    const saved =
+      compared.length === 0
+        ? []
+        : yield* sql<{ readonly id: string; readonly description: string }>`
+            SELECT task_id AS "id", description FROM initiative_tasks
+            WHERE coordinator_thread_id = ${initiativeId} AND task_id IN ${sql.in(compared)}
+          `;
+    const descriptions = new Map(saved.map(({ id: taskId, description }) => [taskId, description]));
+    return facts.map(({ task, outcome }): PlannedTask => {
+      const row = rows.get(task.id);
+      const modelSelection = row?.modelSelection ?? coordinators;
+      const description = descriptions.get(task.id);
+      return {
+        task,
+        outcome,
+        row,
+        modelSelection,
+        fingerprint:
+          description === undefined
+            ? null
+            : fingerprintOf({
+                title: task.title,
+                description,
+                issue:
+                  task.issue === null
+                    ? null
+                    : [task.issue.tracker, task.issue.key.toLowerCase(), issueAddress(task.issue)],
+                waitsFor: row?.waitsFor ?? [],
+                modelSelection,
+              }),
+      };
+    });
+  });
+
+  const readQueue = Effect.fnUntraced(function* (initiativeId: ThreadId) {
+    const [row] = yield* sql<{
+      readonly limit: number;
+      readonly reason: string | null;
+      readonly at: string | null;
+    }>`
+      SELECT worker_limit AS "limit", stopped_reason AS "reason", stopped_at AS "at"
+      FROM initiative_queues WHERE coordinator_thread_id = ${initiativeId}
+    `;
+    if (row === undefined) return { limit: INITIATIVE_WORKER_LIMIT_DEFAULT, stopped: null };
+    const { limit, reason, at } = row;
+    return { limit, stopped: reason === null || at === null ? null : { reason, at } };
   });
 
   const readTask = Effect.fnUntraced(function* (initiativeId: ThreadId, id: InitiativeTaskId) {
@@ -509,11 +670,26 @@ const make = Effect.gen(function* () {
   });
 
   const list: InitiativeTaskService["Service"]["list"] = Effect.fn("InitiativeTaskService.list")(
-    function* (initiativeId) {
+    function* (initiativeId, options) {
       return yield* reading(
         Effect.gen(function* () {
-          yield* readInitiative(initiativeId);
-          return { tasks: yield* readTasks(initiativeId) };
+          const initiative = yield* readInitiative(initiativeId);
+          if (!options?.plans) return { tasks: yield* readTasks(initiativeId) };
+          const tasks = yield* readPlanned(initiativeId, initiative);
+          const queue = yield* readQueue(initiativeId);
+          const plans = planTasks({
+            tasks,
+            initiative: {
+              archived: initiative.archived === 1,
+              paused: initiative.paused === 1,
+              queueStopped: queue.stopped !== null,
+            },
+            now: DateTime.formatIso(yield* DateTime.now),
+          });
+          return {
+            tasks: tasks.map(({ task }) => ({ ...task, plan: plans.get(task.id)! })),
+            queue,
+          };
         }),
       );
     },
@@ -581,11 +757,12 @@ const make = Effect.gen(function* () {
 
   const update: InitiativeTaskService["Service"]["update"] = Effect.fn(
     "InitiativeTaskService.update",
-  )(function* (input) {
+  )(function* (input, by = "agent") {
     const { initiativeId, id, worker, issue, resolution, after } = input;
     return yield* changing(
       Effect.gen(function* () {
-        yield* requireOpen(yield* readInitiative(initiativeId));
+        const initiative = yield* readInitiative(initiativeId);
+        yield* requireOpen(initiative);
         const task = yield* readTask(initiativeId, id);
         const now = DateTime.formatIso(yield* DateTime.now);
         const values: Record<string, string | number | null> = {};
@@ -612,10 +789,43 @@ const make = Effect.gen(function* () {
         const reopened =
           resolution !== undefined && (yield* saveReopened(initiativeId, id, resolution, now));
         if (Object.keys(values).length === 0 && !reopened) return task;
+        const usesUpApproval = "worker_thread_id" in values || "resolution" in values || reopened;
+        const keepsApproval =
+          !usesUpApproval &&
+          by === "user" &&
+          ["title", "description", "issue_json"].some((name) => name in values) &&
+          (yield* readPlanned(initiativeId, initiative, id)).some(
+            (planned) => approvalOf(planned) === "approved",
+          );
         yield* sql`
           UPDATE initiative_tasks SET ${sql.update({ ...values, updated_at: now })}
           WHERE coordinator_thread_id = ${initiativeId} AND task_id = ${id}
         `;
+        if (usesUpApproval) {
+          // `start_attempt` stays, so a later start is never taken for an earlier one.
+          yield* sql`
+            UPDATE initiative_task_plans SET ${sql.update({
+              proposed_at: null,
+              approved_at: null,
+              approved_fingerprint: null,
+              sent_back_at: null,
+              sent_back_note: null,
+              start_command_id: null,
+              problem: null,
+              retry_at: null,
+              updated_at: now,
+            })}
+            WHERE coordinator_thread_id = ${initiativeId} AND task_id = ${id}
+          `;
+        }
+        if (keepsApproval) {
+          const [edited] = yield* readPlanned(initiativeId, initiative, id);
+          yield* sql`
+            UPDATE initiative_task_plans
+            SET approved_fingerprint = ${edited!.fingerprint}, updated_at = ${now}
+            WHERE coordinator_thread_id = ${initiativeId} AND task_id = ${id}
+          `;
+        }
         return yield* readTask(initiativeId, id);
       }),
     );
@@ -623,22 +833,37 @@ const make = Effect.gen(function* () {
 
   /**
    * Emits `read` now, after each saved change, and after each of the thread events `isShown`
-   * accepts, leaving out repeats.
+   * accepts, leaving out repeats. With `planned`, also after what else changes that initiative's
+   * plans.
    */
   const follow = <A>(
     subscribe: (afterSequence: number) => Stream.Stream<ThreadId, EventSink.EventSinkV2Error>,
     isShown: (threadId: ThreadId) => boolean,
     read: Effect.Effect<A, InitiativeTaskError>,
+    planned: ThreadId | null,
   ) =>
     Stream.unwrap(
       Effect.gen(function* () {
         // Both start before the first read, so a change between the two is not lost.
         const saved = Stream.fromSubscription(yield* PubSub.subscribe(changes));
+        const halts = planned === null ? Stream.empty : yield* store.subscribeChanges;
         const afterSequence = yield* eventSink.latestSequence().pipe(Effect.mapError(readFailed));
         const threads = subscribe(afterSequence).pipe(Stream.mapError(readFailed));
+        const models =
+          planned === null
+            ? Stream.empty
+            : Stream.mergeAll(
+                MODEL_CHANGES.map((eventType) =>
+                  eventSink.stream({ threadId: planned, afterSequence, eventType }),
+                ),
+                { concurrency: "unbounded" },
+              ).pipe(
+                Stream.map(() => undefined),
+                Stream.mapError(readFailed),
+              );
         return Stream.concat(
           Stream.fromEffect(read),
-          Stream.merge(saved, threads).pipe(
+          Stream.merge(Stream.merge(saved, halts), Stream.merge(threads, models)).pipe(
             // Asked here and not in a filter before it, which could run ahead of the read that
             // first shows a newly linked worker.
             Stream.mapEffect((threadId) =>
@@ -650,7 +875,10 @@ const make = Effect.gen(function* () {
       }),
     );
 
-  const subscribeList: InitiativeTaskService["Service"]["subscribeList"] = (initiativeId) =>
+  const subscribeList: InitiativeTaskService["Service"]["subscribeList"] = (
+    initiativeId,
+    options,
+  ) =>
     Stream.suspend(() => {
       let shown = new Set<ThreadId>();
       return follow(
@@ -663,23 +891,38 @@ const make = Effect.gen(function* () {
             Stream.map(({ event }) => event.threadId),
           ),
         (threadId) => threadId === initiativeId || shown.has(threadId),
-        Effect.tap(list(initiativeId), ({ tasks }) =>
+        Effect.tap(list(initiativeId, options), ({ tasks }) =>
           Effect.sync(() => {
             shown = new Set(tasks.flatMap(({ worker }) => worker?.threadId ?? []));
           }),
         ),
+        options?.plans ? initiativeId : null,
       );
     });
 
-  const subscribeDetails: InitiativeTaskService["Service"]["subscribeDetails"] = (input) =>
-    follow(
-      (afterSequence) =>
-        eventSink
-          .stream({ threadId: input.initiativeId, afterSequence, eventType: "thread.deleted" })
-          .pipe(Stream.map(({ event }) => event.threadId)),
-      () => true,
-      Effect.map(details(input), ({ id, description }) => ({ id, description })),
-    );
+  const subscribeDetails: InitiativeTaskService["Service"]["subscribeDetails"] = (input, options) =>
+    Stream.suspend(() => {
+      const { initiativeId, id } = input;
+      let workerId: ThreadId | undefined;
+      return follow(
+        (afterSequence) =>
+          eventSink
+            .stream({ afterSequence, eventType: "thread.deleted" })
+            .pipe(Stream.map(({ event }) => event.threadId)),
+        (threadId) => threadId === initiativeId || threadId === workerId,
+        reading(
+          Effect.gen(function* () {
+            const { worker, description } = yield* details(input);
+            workerId = worker?.threadId;
+            if (!options?.plans) return { id, description };
+            const initiative = yield* readInitiative(initiativeId);
+            const [planned] = yield* readPlanned(initiativeId, initiative, id);
+            return { id, description, fingerprint: shownFingerprint(planned!) };
+          }),
+        ),
+        options?.plans ? initiativeId : null,
+      );
+    });
 
   return InitiativeTaskService.of({
     subscribeList,
