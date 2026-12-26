@@ -5194,6 +5194,8 @@ it.effect("the count of running workers follows what each one is doing", () =>
         yield* count("nothing started", 0);
         yield* t3.requestWorker(coordinator, "Not set up", { type: "worktree", baseRef: "HEAD" });
         yield* count("setting up", 1);
+        yield* TestClock.adjust("1 hour");
+        yield* count("still setting up an hour later", 1);
         yield* t3.stop((yield* t3.workers(id))[0]!.childThreadId!);
         yield* count("stopped in its setup", 0);
         const { workerThreadId } = yield* t3.startWorker(id, "Fix time zones");
@@ -5216,6 +5218,8 @@ it.effect("the count of running workers follows what each one is doing", () =>
         yield* t3.finish(second);
         yield* t3.finish(first);
         yield* count("one on its helper, one on its awaited command", 2);
+        yield* TestClock.adjust("1 hour");
+        yield* count("both still are an hour later", 2);
         yield* change("thread.delete", second);
         yield* count("the one with the command deleted", 1);
         yield* t3.updateRequest(helper, "command", "pending");
@@ -5322,7 +5326,8 @@ it.effect.each([{ who: "worker" }, { who: "worker's helper" }])(
           yield* t3.effects.drain();
           yield* sweep;
           yield* count("waits for the reset");
-          yield* TestClock.adjust("1 minute");
+          yield* TestClock.adjust("1 hour");
+          yield* count("still waits an hour later");
           // The resume starts after the count's first look at the worker and before its second.
           const reached = yield* Deferred.make<void>();
           const isResumed = yield* Deferred.make<void>();
@@ -5361,6 +5366,7 @@ it.effect.each([{ who: "worker" }, { who: "worker's helper" }])(
           expect(counts).toEqual([
             ["just hit it", 1],
             ["waits for the reset", 1],
+            ["still waits an hour later", 1],
             ["resumes meanwhile", 1],
             ["resumed", 1],
             ["done", 0],
@@ -5376,10 +5382,12 @@ it.effect.each([
   { left: "its helper's result", end: "its turn ended", running: 1 },
   { left: "a message", end: "it was stopped", running: 0 },
   { left: "its helper's result", end: "it was stopped", running: 0 },
+  { left: "a message", end: "it was archived for a while", running: 0 },
 ])("a worker that didn't read $left before $end counts $running", ({ left, end, running }) =>
   scenario(
     Effect.gen(function* () {
       const isStopped = end === "it was stopped";
+      const isArchived = end === "it was archived for a while";
       const install = yield* makeInstall();
       yield* Effect.gen(function* () {
         const t3 = yield* useServer(install.turns);
@@ -5428,24 +5436,36 @@ it.effect.each([
           yield* t3.finish(worker);
         }
         yield* saving.reached;
+        const change = (type: "thread.archive" | "thread.unarchive") =>
+          t3.orchestrator.dispatch({ type, commandId: CommandId.make(type), threadId });
+        if (isArchived) yield* change("thread.archive");
         const counts = [yield* t3.countRunning(id)];
         yield* saving.release;
-        if (!isStopped) yield* t3.turnOf(threadId, 2);
+        if (end === "its turn ended") yield* t3.turnOf(threadId, 2);
         yield* t3.effects.drain();
+        yield* TestClock.adjust("1 hour");
+        yield* t3.effects.drain();
+        if (isArchived) {
+          yield* change("thread.unarchive");
+          yield* TestClock.adjust("1 hour");
+          yield* t3.effects.drain();
+        }
         counts.push(yield* t3.countRunning(id));
+        // In this order, so that a turn that did start isn't mistaken for a wrong count.
+        expect(t3.turnCounts(threadId)).toEqual([running === 1 ? 2 : 1]);
         expect(counts).toEqual([running, running]);
-        expect(t3.turnCounts(threadId)).toEqual([isStopped ? 1 : 2]);
       }).pipe(Effect.provide(install.server({ restarted: false })));
     }),
   ),
 );
 
 it.effect.each([
-  { resumes: false, running: 0 },
-  { resumes: true, running: 1 },
+  { when: "it won't resume", resumes: false, running: 0 },
+  { when: "it resumes", resumes: true, running: 1 },
+  { when: "the user then picks another provider", resumes: false, picks: codex, running: 0 },
 ])(
-  "a worker with a message queued behind its usage limit counts $running if resuming is $resumes",
-  ({ resumes, running }) =>
+  "a worker with a message queued behind its usage limit counts $running if $when",
+  ({ resumes, picks, running }) =>
     scenario(
       Effect.gen(function* () {
         const install = yield* makeInstall({ settings: { autoResumeLimitedThreads: resumes } });
@@ -5462,11 +5482,20 @@ it.effect.each([
           yield* t3.effects.drain();
           yield* sweep;
           const counts = [yield* t3.countRunning(id)];
+          if (picks !== undefined) {
+            yield* t3.orchestrator.dispatch({
+              type: "thread.model-selection.set",
+              commandId: CommandId.make("pick-another-provider"),
+              threadId: worker.turn.threadId,
+              modelSelection: modelOf(picks),
+            });
+          }
           yield* TestClock.adjust("1 day");
           yield* sweep;
           if (resumes) yield* t3.turnOf(worker.turn.threadId, 2);
           yield* t3.effects.drain();
           counts.push(yield* t3.countRunning(id));
+          expect(t3.turnCounts(worker.turn.threadId)).toEqual([running === 1 ? 2 : 1]);
           expect(counts).toEqual([running, running]);
         }).pipe(Effect.provide(install.server({ restarted: false })));
       }),
@@ -5567,7 +5596,9 @@ it.effect("a worker its helper is about to wake takes a slot", () =>
           yield* t3.orchestrator.dispatch({ type, commandId: CommandId.make(type), threadId });
           counts.push(yield* t3.countRunning(id));
         }
-        expect(counts).toEqual([1, 1, 1]);
+        yield* TestClock.adjust("1 hour");
+        counts.push(yield* t3.countRunning(id));
+        expect(counts).toEqual([1, 1, 1, 1]);
         expect(t3.turnCounts(worker.turn.threadId)).toEqual([1]);
       }).pipe(
         // Wakes are sent only once the server is up, which this one never is.
@@ -5578,10 +5609,10 @@ it.effect("a worker its helper is about to wake takes a slot", () =>
 );
 
 it.effect.each([
-  { continues: true, running: 3 },
+  { continues: true, running: 4 },
   { continues: false, running: 0 },
 ])(
-  "after a restart, $running of three cut workers take a slot when continuing is $continues",
+  "an hour after a restart, $running of four cut workers take a slot when continuing is $continues",
   ({ continues, running }) =>
     scenario(
       Effect.gen(function* () {
@@ -5604,7 +5635,24 @@ it.effect.each([
           yield* leaveCommandRunning(waiting, "npm run test:slow", true);
           yield* t3.finish(waiting);
           yield* t3.effects.drain();
-          expect(yield* t3.countRunning(threadId)).toBe(3);
+          // It is cut before it reads its helper's result, though its provider took that.
+          const { workerThreadId: unread } = yield* t3.startWorker(
+            threadId,
+            "Find the slow tests",
+            { target: { providerInstanceId: ProviderInstanceId.make(codex), model: "codex-test" } },
+          );
+          const reading = yield* t3.turnOf(unread, 1);
+          const helper = yield* t3.delegate(reading, "Time the tests");
+          install.unreadSteers.add(unread);
+          yield* t3.finish(helper, "Timed.");
+          yield* t3.recorded(
+            ({ type, payload }) =>
+              type === "subagent.updated" &&
+              payload.childThreadId === helper.turn.threadId &&
+              payload.completionDelivery?.state === "delivered",
+          );
+          yield* t3.effects.drain();
+          expect(yield* t3.countRunning(threadId)).toBe(4);
           const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
           yield* recovery.prepareForShutdown;
           return threadId;
@@ -5614,6 +5662,7 @@ it.effect.each([
           const t3 = yield* useServer(install.turns);
           const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
           yield* recovery.recover;
+          yield* TestClock.adjust("1 hour");
           const counted = Effect.match(t3.countRunning(id), {
             onSuccess: (count) => count,
             onFailure: (error) => error._tag,
