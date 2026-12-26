@@ -3,8 +3,6 @@ import {
   editTaskField,
   type InitiativeTaskRow,
   readTaskField,
-  savedTaskField,
-  unsavedTaskField,
 } from "@t3tools/client-runtime/initiative-task-list";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
@@ -14,7 +12,7 @@ import {
 } from "@t3tools/contracts/initiativeTask";
 import { T, useGT, useLocale } from "gt-react";
 import { ArrowLeftIcon } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 
 import { useOpenIssueLink } from "~/lib/openIssueLink";
 import { randomUUID } from "~/lib/utils";
@@ -235,36 +233,25 @@ export function InitiativeTaskPage({
   const clicks = useLandedClicks([`description:${details.error ?? ""}`]);
   const workerName = useTaskWorkerNames(environmentId, [row]);
   const openIssueLink = useOpenIssueLink(threadRef);
-  const savedDescription = details.data?.description ?? null;
-  const title = readTaskField(edit?.title, task.title);
-  const description =
-    savedDescription === null ? null : readTaskField(edit?.description, savedDescription);
+  const { updatedAt } = task;
+  const serverTitle = { text: task.title, updatedAt };
+  const serverDescription = details.data && { text: details.data.description, updatedAt };
+  const title = readTaskField(edit?.title, serverTitle);
+  const description = serverDescription && readTaskField(edit?.description, serverDescription);
 
-  const dropEdits = (fields: { readonly title: boolean; readonly description: boolean }) =>
+  const dropDrafts = (fields: { readonly title: boolean; readonly description: boolean }) =>
     changeEdit(id, (current) => ({
       ...current,
-      ...(fields.title ? { title: undefined } : {}),
-      ...(fields.description ? { description: undefined } : {}),
+      ...(fields.title ? { title: { ...current.title, draft: undefined } } : {}),
+      ...(fields.description ? { description: { ...current.description, draft: undefined } } : {}),
     }));
-  const titleFinished = title.finished;
-  const descriptionFinished = description?.finished === true;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- text that the server's list now shows is no longer a draft, or it would hide a later change back to the text before it
+  const titleSettled = edit?.title?.draft !== undefined && !title.dirty;
+  const descriptionSettled = edit?.description?.draft !== undefined && description?.dirty === false;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- text that the server's list now shows is no longer a draft, or a later change by someone else would bring it back as unsaved
   useEffect(() => {
-    if (titleFinished || descriptionFinished) {
-      dropEdits({ title: titleFinished, description: descriptionFinished });
+    if (titleSettled || descriptionSettled) {
+      dropDrafts({ title: titleSettled, description: descriptionSettled });
     }
-  });
-
-  const opened = useRef(false);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- once, as the page opens: text saved on an earlier visit would hide a change made since
-  useEffect(() => {
-    if (opened.current) return;
-    opened.current = true;
-    if (edit === undefined || saving) return;
-    changeEdit(id, ({ title, description }) => ({
-      title: unsavedTaskField(title),
-      description: unsavedTaskField(description),
-    }));
   });
 
   const save = async () => {
@@ -283,13 +270,15 @@ export function InitiativeTaskPage({
       void showInitiativeTaskFailure("save", "save-task", initiativeId, result);
       return;
     }
+    const saved = result.value;
     changeEdit(id, (current) => ({
-      title:
-        title.dirty && current.title ? savedTaskField(current.title, task.title) : current.title,
-      description:
-        description?.dirty && current.description && savedDescription !== null
-          ? savedTaskField(current.description, savedDescription)
-          : current.description,
+      ...current,
+      ...(title.dirty
+        ? { title: { saved: { text: saved.title, updatedAt: saved.updatedAt } } }
+        : {}),
+      ...(description?.dirty
+        ? { description: { saved: { text: description.text, updatedAt: saved.updatedAt } } }
+        : {}),
       saving: false,
     }));
   };
@@ -311,14 +300,14 @@ export function InitiativeTaskPage({
         onTitle={(text) =>
           changeEdit(id, (current) => ({
             ...current,
-            title: editTaskField(current.title, task.title, text),
+            title: editTaskField(current.title, serverTitle, text),
           }))
         }
         onDescription={(text) => {
-          if (savedDescription === null) return;
+          if (serverDescription === null) return;
           changeEdit(id, (current) => ({
             ...current,
-            description: editTaskField(current.description, savedDescription, text),
+            description: editTaskField(current.description, serverDescription, text),
           }));
         }}
         onSave={() => void save()}
@@ -403,7 +392,7 @@ export function InitiativeTaskPage({
                 size="sm"
                 variant="outline"
                 title={gt`Drops your edits and shows the new text.`}
-                onClick={() => dropEdits({ title: titleChanged, description: descriptionChanged })}
+                onClick={() => dropDrafts({ title: titleChanged, description: descriptionChanged })}
               >
                 <T context="show the newer text of a file">Reload</T>
               </Button>

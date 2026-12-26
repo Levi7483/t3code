@@ -1,4 +1,4 @@
-import type { TaskFieldDraft } from "@t3tools/client-runtime/initiative-task-list";
+import type { TaskFieldEdit } from "@t3tools/client-runtime/initiative-task-list";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
@@ -15,8 +15,8 @@ interface NewTaskDraft {
 }
 
 interface TaskEdit {
-  readonly title?: TaskFieldDraft | undefined;
-  readonly description?: TaskFieldDraft | undefined;
+  readonly title?: TaskFieldEdit | undefined;
+  readonly description?: TaskFieldEdit | undefined;
   readonly saving?: boolean;
 }
 

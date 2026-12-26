@@ -114,44 +114,46 @@ export function initiativeTaskDrop(input: {
   return after === (openIds[from - 1] ?? null) ? null : { after };
 }
 
-export interface TaskFieldDraft {
+/** A field's value on the server, with the task's `updatedAt` from the list. */
+export interface TaskFieldValue {
   readonly text: string;
-  /** The saved values the user started from or replaced, and what they saved, newest last. */
-  readonly seen: ReadonlyArray<string>;
+  readonly updatedAt: string;
 }
 
-/** What a field shows for the text being edited and the value saved now. */
-export function readTaskField(draft: TaskFieldDraft | undefined, current: string) {
-  if (draft === undefined) return { text: current, dirty: false, changed: false, finished: false };
-  const { text, seen } = draft;
-  const newest = seen.at(-1);
-  const isNews = !seen.includes(current);
-  // The list can lag behind a save, so an older value that matches the text settles nothing.
-  if (text === current ? isNews || current === newest : isNews && text === newest) {
-    return { text: current, dirty: false, changed: false, finished: true };
+export interface TaskFieldEdit {
+  /** What the user typed, and the value it was typed over. */
+  readonly draft?: { readonly text: string; readonly base: string } | undefined;
+  /** The last text saved here, and the task's `updatedAt` in the reply. */
+  readonly saved?: TaskFieldValue | undefined;
+}
+
+/**
+ * The text saved here until the list is later than that save. At the same time the save still
+ * counts, because a description can arrive after the list.
+ */
+const currentText = (edit: TaskFieldEdit | undefined, server: TaskFieldValue) =>
+  edit?.saved !== undefined && Date.parse(server.updatedAt) <= Date.parse(edit.saved.updatedAt)
+    ? edit.saved.text
+    : server.text;
+
+/** What a field shows, and whether its value changed under the text being edited. */
+export function readTaskField(edit: TaskFieldEdit | undefined, server: TaskFieldValue) {
+  const current = currentText(edit, server);
+  const draft = edit?.draft;
+  if (draft === undefined || draft.text === current || draft.text === draft.base) {
+    return { text: current, dirty: false, changed: false };
   }
-  const dirty = text !== newest;
-  return { text, dirty, changed: dirty && isNews, finished: false };
+  return { text: draft.text, dirty: true, changed: current !== draft.base };
 }
 
 export function editTaskField(
-  draft: TaskFieldDraft | undefined,
-  current: string,
+  edit: TaskFieldEdit | undefined,
+  server: TaskFieldValue,
   text: string,
-): TaskFieldDraft {
-  return draft === undefined || readTaskField(draft, current).finished
-    ? { text, seen: [current] }
-    : { ...draft, text };
+): TaskFieldEdit {
+  const base = readTaskField(edit, server).dirty ? edit?.draft?.base : undefined;
+  return { ...edit, draft: { text, base: base ?? currentText(edit, server) } };
 }
-
-/** The draft once its text was saved over `current`. It stays until the list shows that text. */
-export function savedTaskField({ text, seen }: TaskFieldDraft, current: string): TaskFieldDraft {
-  return { text, seen: [...seen, current, text] };
-}
-
-/** The draft if it has text that was never saved. */
-export const unsavedTaskField = (draft: TaskFieldDraft | undefined) =>
-  draft !== undefined && draft.text !== draft.seen.at(-1) ? draft : undefined;
 
 interface TaskText {
   readonly title: string;
