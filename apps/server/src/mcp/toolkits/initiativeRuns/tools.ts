@@ -4,10 +4,7 @@ import {
   InitiativeRunOption,
 } from "@t3tools/contracts/initiativeRun";
 import { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
-import {
-  OrchestratorMcpClientRequestId,
-  OrchestratorMcpFailure,
-} from "@t3tools/contracts/orchestratorMcp";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
@@ -32,7 +29,6 @@ const RunRecordTool = Tool.make("initiative_run_record", {
     "Save a decision you made for the user during this initiative's autonomous run, for the interview at its end. A new decision needs question, choice, reason, confidence and undoable. Saving the same question again updates it. Leave out what should stay.",
   parameters: Schema.Struct({
     id: described(InitiativeRunDecisionId, "A saved decision to change."),
-    clientRequestId: Schema.optionalKey(OrchestratorMcpClientRequestId),
     kind: described(
       Schema.Literals(["decision", "left-for-you"]),
       "left-for-you is something only the user can do; it needs only question. Defaults to decision.",

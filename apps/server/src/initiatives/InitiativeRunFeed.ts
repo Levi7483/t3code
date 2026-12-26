@@ -7,6 +7,7 @@ import {
 } from "@t3tools/contracts/initiativeRun";
 import { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -29,7 +30,40 @@ const WORK_CHANGES = [
   "runtime-request.updated",
   "thread.archived",
   "thread.unarchived",
+  "thread.deleted",
+  "turn-item.updated",
+  "provider-thread.updated",
 ] as const;
+
+/** Leaves out the progress of a turn, which would re-read the status for every step. */
+const makeChangesWork = () => {
+  // Of the provider thread that spoke last, which is the one a thread's pending work is read from.
+  const pending = new Map<ThreadId, string>();
+  return (event: OrchestrationV2DomainEvent) => {
+    switch (event.type) {
+      case "turn-item.updated":
+        return event.payload.type === "secret_request" || event.payload.type === "link_request";
+      case "provider-thread.updated": {
+        const { id, appThreadId, pendingBackgroundTasks = [] } = event.payload;
+        const threadId = appThreadId ?? event.threadId;
+        const now = JSON.stringify([
+          id,
+          ...pendingBackgroundTasks.map(({ taskId, kind, awaited, needsUserAction }) => [
+            taskId,
+            kind,
+            awaited,
+            needsUserAction,
+          ]),
+        ]);
+        if (pending.get(threadId) === now) return false;
+        pending.set(threadId, now);
+        return true;
+      }
+      default:
+        return true;
+    }
+  };
+};
 
 export class InitiativeRunFeed extends Context.Service<
   InitiativeRunFeed,
@@ -252,16 +286,21 @@ const make = Effect.gen(function* () {
             : Stream.mergeAll(
                 WORK_CHANGES.map((eventType) => eventSink.stream({ afterSequence, eventType })),
                 { concurrency: "unbounded" },
-              ).pipe(Stream.map(({ event }) => event.threadId));
+              ).pipe(
+                Stream.map(({ event }) => event),
+                Stream.filter(makeChangesWork()),
+              );
         // Asked here and not in a filter before it, which could run ahead of the read that first
         // shows an open run.
-        const readIfShown = Effect.fnUntraced(function* (threadId: ThreadId | void) {
-          if (threadId !== undefined) {
+        const readIfShown = Effect.fnUntraced(function* (event: OrchestrationV2DomainEvent | void) {
+          if (event !== undefined) {
             if (countsWorkers?.() !== true) return [];
             const membership = yield* store
-              .membershipOf(threadId)
+              .membershipOf(event.threadId)
               .pipe(Effect.mapError(readFailed));
-            if (membership?.initiativeId !== initiativeId) return [];
+            // A deleted worker may no longer be known as this initiative's.
+            const isUnknown = membership === null && event.type === "thread.deleted";
+            if (membership?.initiativeId !== initiativeId && !isUnknown) return [];
           }
           return [yield* read];
         });

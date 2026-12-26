@@ -37,12 +37,13 @@ import * as SqlError from "effect/sql/SqlError";
 import type * as Statement from "effect/sql/Statement";
 import * as Stream from "effect/Stream";
 
+import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import {
   normalizeThreadPullRequestKey,
   threadPullRequestKeysEqual,
 } from "../sourceControl/threadPullRequests.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
-import { decisionId } from "./runInterview.ts";
+import { decisionId, decisionsMeant, missingFields, sameTasks } from "./runInterview.ts";
 
 const Text = Schema.NullOr(Schema.String);
 
@@ -73,6 +74,12 @@ const StoredRun = Schema.Struct({
 });
 export type StoredRun = typeof StoredRun.Type;
 
+const PullRequestKey = Schema.Struct({
+  host: Schema.String,
+  repository: Schema.String,
+  number: Schema.Int,
+});
+
 const QuestionState = Schema.Literals(["saved", "answered", "not-answered"]);
 
 const StoredDecision = Schema.Struct({
@@ -98,7 +105,7 @@ const StoredDecision = Schema.Struct({
   askedRunId: Schema.NullOr(RunId),
   plainText: Schema.NullOr(Schema.BooleanFromBit),
   questionState: Schema.NullOr(QuestionState),
-  prKey: Text,
+  prKey: Schema.NullOr(Schema.fromJsonString(PullRequestKey)),
   answer: Schema.NullOr(InitiativeRunAnswer),
   answerText: Text,
   answeredAt: Text,
@@ -123,6 +130,9 @@ const StoredRunPullRequest = Schema.Struct({
   belowNumber: Schema.NullOr(Schema.Int),
   threadId: Schema.NullOr(ThreadId),
   taskId: Schema.NullOr(InitiativeTaskId),
+  /** The workers that ever joined it, and the tasks they had then. */
+  workerIds: Schema.fromJsonString(Schema.Array(ThreadId)),
+  taskIds: Schema.fromJsonString(Schema.Array(InitiativeTaskId)),
   state: InitiativeRunPullRequestState,
   notDraft: Schema.BooleanFromBit,
   userReadied: Schema.BooleanFromBit,
@@ -138,12 +148,12 @@ const StoredRunPullRequest = Schema.Struct({
 });
 export type StoredRunPullRequest = typeof StoredRunPullRequest.Type;
 
-interface RunPullRequestKey {
-  readonly runId: InitiativeRunId;
-  readonly host: string;
-  readonly repository: string;
-  readonly number: number;
-}
+type RunPullRequestKey = typeof PullRequestKey.Type & { readonly runId: InitiativeRunId };
+
+type PullRequestKeyInput = typeof PullRequestKey.Type & {
+  /** Adds the port of a host that has one. */
+  readonly url?: string | undefined;
+};
 
 interface OpenInput {
   readonly runId: InitiativeRunId;
@@ -192,7 +202,10 @@ interface RecordInput {
   readonly runId?: InitiativeRunId | undefined;
   readonly source: "agent" | "question" | "t3";
   readonly kind?: InitiativeRunDecisionKind | undefined;
-  /** What makes it the same decision again: the first of these, else its thread and question. */
+  /**
+   * What makes it the same decision again: the first of these, else its thread and question, and
+   * for an agent the tasks it names.
+   */
   readonly id?: InitiativeRunDecisionId | undefined;
   readonly request?:
     | {
@@ -203,7 +216,6 @@ interface RecordInput {
       }
     | undefined;
   readonly key?: string | undefined;
-  readonly clientRequestId?: string | undefined;
   readonly question?: string | undefined;
   readonly header?: string | undefined;
   readonly options?: ReadonlyArray<InitiativeRunOption> | undefined;
@@ -214,7 +226,7 @@ interface RecordInput {
   readonly undoable?: boolean | undefined;
   readonly important?: boolean | undefined;
   readonly taskIds?: ReadonlyArray<InitiativeTaskId> | undefined;
-  readonly pullRequestKey?: string | undefined;
+  readonly pullRequestKey?: PullRequestKeyInput | undefined;
   readonly questionState?: typeof QuestionState.Type | undefined;
 }
 
@@ -270,10 +282,7 @@ export class InitiativeRunStore extends Context.Service<
     /** In the order joined, each with every task it is for now, reworks included. */
     readonly pullRequests: (
       runId: InitiativeRunId,
-    ) => Effect.Effect<
-      ReadonlyArray<StoredRunPullRequest & { readonly taskIds: ReadonlyArray<InitiativeTaskId> }>,
-      InitiativeRunError
-    >;
+    ) => Effect.Effect<ReadonlyArray<StoredRunPullRequest>, InitiativeRunError>;
     /** Returns the run as it is now when its id is already used in this initiative. */
     readonly open: (input: OpenInput) => Effect.Effect<StoredRun, InitiativeRunError>;
     /** False when the run is in none of the states `from`, so of two moves at once one wins. */
@@ -283,6 +292,8 @@ export class InitiativeRunStore extends Context.Service<
       {
         readonly outcome: "added" | "updated" | "answered";
         readonly decision: StoredDecision;
+        /** The earlier choice, when this changed it. */
+        readonly replaced: string | null;
       },
       InitiativeRunError
     >;
@@ -292,13 +303,15 @@ export class InitiativeRunStore extends Context.Service<
     ) => Effect.Effect<StoredRunPullRequest | null, InitiativeRunError>;
     /** Null when the run doesn't have this pull request. */
     readonly updatePullRequest: (
-      key: RunPullRequestKey,
+      key: PullRequestKeyInput & { readonly runId: InitiativeRunId },
       values: UpdatePullRequestValues,
     ) => Effect.Effect<StoredRunPullRequest | null, InitiativeRunError>;
     /** What the runs of all initiatives hold, or only what they hold in one repository. */
     readonly held: (repository?: {
       readonly host: string;
       readonly repository: string;
+      /** Of any of its pull requests. */
+      readonly url?: string | undefined;
     }) => Effect.Effect<ReadonlyArray<StoredRunPullRequest>, InitiativeRunError>;
     /**
      * Saves all of `change` or nothing, also when the caller leaves halfway, and raises the run's
@@ -340,7 +353,7 @@ const RUN_BOOKKEEPING = [
 ];
 const PULL_REQUEST_BOOKKEEPING = ["headBranch", "baseBranch", "headSha", "seenDraft", "seenAt"];
 
-const JSON_FIELDS = ["taskIds", "options"];
+const JSON_FIELDS = ["taskIds", "workerIds", "options"];
 const columnOf = (field: string) =>
   field.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`) +
   (JSON_FIELDS.includes(field) ? "_json" : "");
@@ -359,11 +372,7 @@ const decodePullRequests = Schema.decodeUnknownEffect(Schema.Array(StoredRunPull
 const encodeRun = Schema.encodeEffect(StoredRun);
 const encodeDecision = Schema.encodeEffect(StoredDecision);
 const encodePullRequest = Schema.encodeEffect(StoredRunPullRequest);
-const decodeReworked = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(
-    Schema.Struct({ host: Schema.String, repository: Schema.String, number: Schema.Int }),
-  ),
-);
+const decodeReworked = Schema.decodeUnknownEffect(Schema.fromJsonString(PullRequestKey));
 
 const isInitiativeRunError = Schema.is(InitiativeRunError);
 
@@ -395,6 +404,8 @@ const given = <Values extends object>(values: Values) =>
   Object.fromEntries(Object.entries(values).filter(([, value]) => value !== undefined)) as {
     [Key in keyof Values]?: Exclude<Values[Key], undefined>;
   };
+
+const union = <Value>(...lists: ReadonlyArray<ReadonlyArray<Value>>) => [...new Set(lists.flat())];
 
 const unlessBlank = (text: string | undefined) => (text?.trim() === "" ? undefined : text);
 
@@ -446,16 +457,20 @@ const checkTexts = Effect.fnUntraced(function* ({ source, ...input }: RecordInpu
   };
 });
 
-/** The id of what `input` names, or null when it names nothing. */
+const keyOf = ({ url, ...key }: PullRequestKeyInput) =>
+  normalizeThreadPullRequestKey(url === undefined ? key : { ...key, url });
+
+/** The id of what `input` names, or null when that takes a look at the agent's decisions. */
 const namedDecision = (
   runId: InitiativeRunId,
-  { id, request, key, clientRequestId, threadId, question }: RecordInput,
+  { id, request, key, source, threadId, question }: RecordInput,
 ) => {
   if (id !== undefined) return id;
   if (request !== undefined) return decisionId(runId, request);
   if (key !== undefined) return decisionId(runId, { key });
-  if (clientRequestId !== undefined) return decisionId(runId, { threadId, clientRequestId });
-  return question === undefined ? null : decisionId(runId, { threadId, question });
+  return question === undefined || source === "agent"
+    ? null
+    : decisionId(runId, { threadId, question });
 };
 
 const make = Effect.gen(function* () {
@@ -581,15 +596,49 @@ const make = Effect.gen(function* () {
     const added = tasksOfWorker(tasks, decision.workerThreadId);
     return added.length === 0
       ? decision
-      : { ...decision, taskIds: [...new Set([...(decision.taskIds ?? []), ...added])] };
+      : { ...decision, taskIds: union(decision.taskIds ?? [], added) };
   };
 
-  const readDecisions = (runId: InitiativeRunId, id?: InitiativeRunDecisionId) =>
+  const readDecisions = (runId: InitiativeRunId, where = sql`TRUE`) =>
     sql`
       SELECT ${decisionColumns} FROM initiative_run_decisions
-      WHERE run_id = ${runId} ${id === undefined ? sql`` : sql`AND decision_id = ${id}`}
-      ORDER BY rowid
+      WHERE run_id = ${runId} AND ${where} ORDER BY rowid
     `.pipe(Effect.flatMap(decodeDecisions));
+
+  const readDecision = (runId: InitiativeRunId, id: InitiativeRunDecisionId) =>
+    Effect.map(readDecisions(runId, sql`decision_id = ${id}`), ([decision]) => decision);
+
+  /** The saved decision that `input` means, and the id it gets if there is none. */
+  const findDecision = Effect.fnUntraced(function* (
+    runId: InitiativeRunId,
+    input: RecordInput,
+    taskIds: ReadonlyArray<InitiativeTaskId> | undefined,
+  ) {
+    const { threadId, question } = input;
+    const named = namedDecision(runId, input);
+    if (named !== null) return { id: named, existing: yield* readDecision(runId, named) };
+    if (question === undefined) return { id: null, existing: undefined };
+    const own = yield* readDecisions(
+      runId,
+      sql`thread_id = ${threadId} AND source IN ('agent', 'reviewer')`,
+    );
+    const [existing, another] = decisionsMeant(own, question, taskIds);
+    if (another !== undefined) {
+      return yield* refuse(
+        "invalid",
+        "You saved this question for different tasks. Pass the id or the tasks.",
+      );
+    }
+    if (existing !== undefined) return { id: existing.decisionId, existing };
+    // A row whose question or tasks changed since keeps the id it got from the old ones.
+    let copy = 0;
+    let id = decisionId(runId, { threadId, question, taskIds });
+    while ((yield* readDecision(runId, id)) !== undefined) {
+      copy += 1;
+      id = decisionId(runId, { threadId, question, taskIds, copy });
+    }
+    return { id, existing };
+  });
 
   const readPullRequests = (where: Statement.Fragment) =>
     sql`
@@ -678,21 +727,20 @@ const make = Effect.gen(function* () {
         );
         return saved.map((pr) => ({
           ...pr,
-          taskIds: [
-            ...new Set([
-              ...(pr.taskId === null ? [] : [pr.taskId]),
-              ...tasksOfWorker(tasks, pr.threadId),
-              ...reworks.flatMap(({ id, reworked }) =>
-                threadPullRequestKeysEqual(reworked, {
-                  host: pr.host,
-                  repository: pr.repository,
-                  number: pr.number,
-                })
-                  ? id
-                  : [],
-              ),
-            ]),
-          ],
+          taskIds: union(
+            pr.taskIds,
+            pr.taskId === null ? [] : [pr.taskId],
+            [pr.threadId, ...pr.workerIds].flatMap((workerId) => tasksOfWorker(tasks, workerId)),
+            reworks.flatMap(({ id, reworked }) =>
+              threadPullRequestKeysEqual(reworked, {
+                host: pr.host,
+                repository: pr.repository,
+                number: pr.number,
+              })
+                ? id
+                : [],
+            ),
+          ),
         }));
       }),
     );
@@ -703,7 +751,13 @@ const make = Effect.gen(function* () {
       const key =
         repository === undefined
           ? undefined
-          : normalizeThreadPullRequestKey({ ...repository, number: 1 });
+          : keyOf({
+              ...repository,
+              // The URL only counts together with its own number.
+              number:
+                sourceControlDefinitions.parseChangeRequestUrl(repository.url ?? "")?.link.number ??
+                1,
+            });
       return yield* readPullRequests(
         key === undefined
           ? sql`state = 'held'`
@@ -849,22 +903,40 @@ const make = Effect.gen(function* () {
     function* (input) {
       return yield* changing(
         Effect.gen(function* () {
-          const { threadId, request } = input;
+          const { threadId, request, pullRequestKey } = input;
           const byAgent = input.source === "agent";
           const run = yield* readRecordingRun(input);
           const { runId, coordinatorThreadId: initiativeId } = run;
           const tasks = yield* readTasks(initiativeId);
-          const id = namedDecision(runId, input);
-          const [existing] = id === null ? [] : yield* readDecisions(runId, id);
+          const isReviewer = threadId !== null && threadId === run.reviewThreadId;
+          const namesTasks = threadId === null || threadId === initiativeId || isReviewer;
+          const taskIds = namesTasks && input.taskIds ? union(input.taskIds) : undefined;
+          const { id, existing } = yield* findDecision(runId, input, taskIds);
           if (existing === undefined && input.id !== undefined) {
             return yield* refuse("not-found", "There is no decision with this id in this run.");
           }
           if (existing !== undefined && existing.answer !== null) {
-            return { outcome: "answered" as const, decision: withWorkersTasks(existing, tasks) };
+            return {
+              outcome: "answered" as const,
+              decision: withWorkersTasks(existing, tasks),
+              replaced: null,
+            };
           }
+          // What the user was asked stays as it was asked.
+          const saying: RecordInput =
+            byAgent && existing?.source === "question"
+              ? {
+                  ...input,
+                  question: undefined,
+                  header: undefined,
+                  options: undefined,
+                  kind: undefined,
+                  important: undefined,
+                }
+              : input;
           if (
             byAgent &&
-            [input.kind, existing?.kind].some(
+            [saying.kind, existing?.kind].some(
               (kind) => kind === "problem" || kind === "fundamental",
             )
           ) {
@@ -873,11 +945,12 @@ const make = Effect.gen(function* () {
               "Only T3 Code can save or change a problem or a fundamental question.",
             );
           }
-
-          const isReviewer = threadId !== null && threadId === run.reviewThreadId;
-          const namesTasks = threadId === null || threadId === initiativeId || isReviewer;
-          const taskIds =
-            namesTasks && input.taskIds !== undefined ? [...new Set(input.taskIds)] : undefined;
+          if (byAgent && existing?.kind === "decision" && saying.kind === "left-for-you") {
+            return yield* refuse(
+              "invalid",
+              "A decision can't become something left for the user. Save that as a new item.",
+            );
+          }
           if (threadId !== null && taskIds !== undefined) {
             const unknown = taskIds.filter((taskId) => !tasks.some((task) => task.id === taskId));
             if (unknown.length > 0) {
@@ -887,50 +960,56 @@ const make = Effect.gen(function* () {
               );
             }
           }
-          const texts = yield* checkTexts(input);
-          const keepsPlace = byAgent && existing?.source === "question";
+          const texts = yield* checkTexts(saying);
+          const decides =
+            byAgent && existing?.kind === "left-for-you" && texts.choice !== undefined;
+          const kind = saying.kind ?? (decides ? "decision" : (existing?.kind ?? "decision"));
           const passed = given({
             ...texts,
-            header: input.header,
+            header: saying.header,
             confidence: input.confidence,
             undoable: input.undoable,
-            kind: keepsPlace ? undefined : input.kind,
-            important: keepsPlace ? undefined : input.important,
-            taskIds,
-            prKey: input.pullRequestKey,
+            important: saying.important,
+            // The same tasks in another order are no change.
+            taskIds: taskIds && sameTasks(existing?.taskIds ?? null, taskIds) ? undefined : taskIds,
+            prKey: pullRequestKey && keyOf(pullRequestKey),
             questionState: input.questionState,
             requestId: request?.requestId,
             askedRunId: request?.runId,
             plainText: request?.plainText,
           });
+          const { question = existing?.question } = passed;
+          const missing =
+            existing?.kind === kind
+              ? []
+              : missingFields(byAgent ? kind : "left-for-you", { ...existing, ...passed });
+          if (missing.length > 0 || id === null || question === undefined) {
+            return yield* refuse("invalid", `Missing: ${missing.join(", ")}.`);
+          }
 
           if (existing !== undefined) {
             yield* noteChange(
               runId,
               yield* saveRow(
+                // The user is asked again about what changed since the last interview.
                 (columns) => sql`
-                  UPDATE initiative_run_decisions SET ${columns}
+                  UPDATE initiative_run_decisions SET round = ${run.round}, ${columns}
                   WHERE run_id = ${runId} AND decision_id = ${existing.decisionId}
                 `,
                 yield* encodeDecision(existing),
-                yield* encodeDecision({ ...existing, ...passed }),
+                yield* encodeDecision({ ...existing, ...passed, kind }),
               ),
             );
-            const [updated] = yield* readDecisions(runId, existing.decisionId);
-            return { outcome: "updated" as const, decision: withWorkersTasks(updated!, tasks) };
+            const updated = yield* readDecision(runId, existing.decisionId);
+            return {
+              outcome: "updated" as const,
+              decision: withWorkersTasks(updated!, tasks),
+              replaced: updated!.choice === existing.choice ? null : existing.choice,
+            };
           }
 
-          const kind = input.kind ?? "decision";
-          const { question } = passed;
-          const required =
-            byAgent && kind === "decision"
-              ? (["question", "choice", "reason", "confidence", "undoable"] as const)
-              : (["question"] as const);
-          const missing = required.filter((field) => passed[field] === undefined);
-          if (missing.length > 0 || id === null || question === undefined) {
-            return yield* refuse("invalid", `Missing: ${missing.join(", ")}.`);
-          }
-          if (kind !== "problem" && kind !== "fundamental") {
+          // Refusing a caught question would leave its agent waiting for the user.
+          if (kind !== "problem" && kind !== "fundamental" && input.source !== "question") {
             const [saved] = yield* sql<{ readonly count: number }>`
               SELECT COUNT(*) AS "count" FROM initiative_run_decisions WHERE run_id = ${runId}
             `;
@@ -983,7 +1062,7 @@ const make = Effect.gen(function* () {
             ${sql.insert(toColumns(yield* encodeDecision(decision)))}
           `;
           yield* noteChange(runId, true);
-          return { outcome: "added" as const, decision };
+          return { outcome: "added" as const, decision, replaced: null };
         }),
       );
     },
@@ -1000,13 +1079,14 @@ const make = Effect.gen(function* () {
         const { host, repository, number } = input;
         const key = {
           runId,
-          ...normalizeThreadPullRequestKey({ host, repository, number, url }),
+          ...keyOf({ host, repository, number, url }),
         };
         const [existing] = yield* readPullRequests(isPullRequest(key));
+        const workerId = yield* directWorkerOf(initiativeId, threadId);
+        const workerIds = workerId === null ? [] : [workerId];
+        const taskIds = tasksOfWorker(yield* readTasks(initiativeId), workerId);
         let saved: boolean | null = true;
         if (existing === undefined) {
-          const ownerId = (yield* directWorkerOf(initiativeId, threadId)) ?? threadId;
-          const tasks = tasksOfWorker(yield* readTasks(initiativeId), ownerId);
           const at = yield* now;
           const pullRequest: StoredRunPullRequest = {
             ...key,
@@ -1017,8 +1097,10 @@ const make = Effect.gen(function* () {
             baseBranch: input.baseBranch ?? null,
             headSha: input.headSha ?? null,
             belowNumber: null,
-            threadId: ownerId,
-            taskId: tasks.length === 1 ? tasks[0]! : null,
+            threadId: workerId ?? threadId,
+            taskId: taskIds.length === 1 ? taskIds[0]! : null,
+            workerIds,
+            taskIds,
             state: input.state ?? "held",
             notDraft: input.notDraft ?? false,
             userReadied: input.userReadied ?? false,
@@ -1042,6 +1124,8 @@ const make = Effect.gen(function* () {
             headBranch: existing.headBranch ?? input.headBranch ?? null,
             baseBranch: existing.baseBranch ?? input.baseBranch ?? null,
             headSha: existing.headSha ?? input.headSha ?? null,
+            workerIds: union(existing.workerIds, workerIds),
+            taskIds: union(existing.taskIds, taskIds),
           });
         }
         yield* noteChange(runId, saved, yield* restack(key));
@@ -1053,8 +1137,8 @@ const make = Effect.gen(function* () {
 
   const updatePullRequest: InitiativeRunStore["Service"]["updatePullRequest"] = Effect.fn(
     "InitiativeRunStore.updatePullRequest",
-  )(function* ({ runId, host, repository, number }, { state, ...values }) {
-    const key = { runId, ...normalizeThreadPullRequestKey({ host, repository, number }) };
+  )(function* ({ runId, ...input }, { state, ...values }) {
+    const key = { runId, ...keyOf(input) };
     return yield* changing(
       Effect.gen(function* () {
         const [existing] = yield* readPullRequests(isPullRequest(key));

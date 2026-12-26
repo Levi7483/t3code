@@ -156,7 +156,10 @@ export const InitiativeRun = Schema.Struct({
   goal: Schema.String,
   state: ForwardCompatibleNullable(InitiativeRunState),
   round: Schema.Int,
-  /** Goes up with each change the interview shows. */
+  /**
+   * Goes up with each change to the run, its decisions and its pull requests. A task that moves to
+   * another worker doesn't raise it, though that can change which pull requests a decision has.
+   */
   revision: Schema.Int,
   startedAt: IsoDateTime,
   questionsUntil: Schema.NullOr(IsoDateTime),

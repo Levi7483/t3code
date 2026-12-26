@@ -98,6 +98,8 @@ export default Effect.gen(function* () {
       below_number INTEGER,
       thread_id TEXT,
       task_id TEXT,
+      worker_ids_json TEXT NOT NULL DEFAULT '[]',
+      task_ids_json TEXT NOT NULL DEFAULT '[]',
       state TEXT NOT NULL CHECK (state IN ('before', 'held', 'released')),
       not_draft INTEGER NOT NULL DEFAULT 0,
       user_readied INTEGER NOT NULL DEFAULT 0,

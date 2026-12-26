@@ -21,9 +21,9 @@ const orFailure = <A, R>(effect: Effect.Effect<A, InitiativeRunError, R>) =>
 
 export const layer = McpToolAccess.toLayer(InitiativeRunToolkit, {
   initiative_run_record: McpToolAccess.writes(
-    ({ none, clientRequestId, tasks, ...decision }) =>
+    ({ none, tasks, ...decision }) =>
       Effect.gen(function* () {
-        const { thread, requestNamespace } = yield* McpInvocationContext.McpInvocationContext;
+        const { thread } = yield* McpInvocationContext.McpInvocationContext;
         const runs = yield* InitiativeRunStore.InitiativeRunStore;
         if (thread === undefined) return yield* toFailure(InitiativeRunStore.noOpenRun());
         const { threadId } = thread;
@@ -40,19 +40,22 @@ export const layer = McpToolAccess.toLayer(InitiativeRunToolkit, {
           }
           return { id: null, note: "Nothing was saved." };
         }
-        const { outcome, decision: saved } = yield* orFailure(
-          runs.record({
-            threadId,
-            source: "agent",
-            ...decision,
-            taskIds: tasks,
-            // A later session may use the same key for another decision.
-            ...(clientRequestId === undefined
-              ? {}
-              : { clientRequestId: `${requestNamespace}\0${clientRequestId}` }),
-          }),
+        const {
+          outcome,
+          decision: saved,
+          replaced,
+        } = yield* orFailure(
+          runs.record({ threadId, source: "agent", ...decision, taskIds: tasks }),
         );
-        if (outcome !== "answered") return { id: saved.decisionId, note: "Saved." };
+        if (outcome !== "answered") {
+          return {
+            id: saved.decisionId,
+            note:
+              replaced === null
+                ? "Saved."
+                : `Saved. This replaced your earlier choice "${replaced}". If they are two decisions, save the earlier one again with a more specific question.`,
+          };
+        }
         const answer =
           saved.answer === "keep" ? "keep your choice." : (saved.answerText ?? "change it.");
         return { id: saved.decisionId, note: `The user has already answered this: ${answer}` };
