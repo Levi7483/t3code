@@ -111,6 +111,7 @@ const LIVE = {
   B2: version(2, "B"),
   C2: version(2, "C"),
   X2: version(2, "X"),
+  "A2~": version(2, "A", "posting"),
   "B2~": version(2, "B", "posting"),
   A3: version(3, "A"),
   B3: version(3, "B"),
@@ -131,19 +132,20 @@ const lostSave = async (row: Row) => {
 
 // "." can't happen: the window already has that revision with something else.
 const TABLE = `
-                            | -    A0   A1   B2      C2      X2      B2~     A3      B3      A3?     B3?     B4      gone    A3+     B3x
-untouched                   | ok   ok   ok   changed changed changed changed changed changed changed changed changed changed changed changed
-typed                       | due  due  due  changed kept    kept    changed kept    changed kept    changed changed kept    kept    changed
-saving                      | due  due  due  ok      due     due     ok      due     ok      due     ok      ok      due     due     ok
-saved                       | ok   ok   ok   ok      .       .       .       kept    changed kept    changed changed kept    kept    changed
-save failed                 | left left left ok      kept    kept    changed kept    changed kept    changed changed kept    kept    changed
-save answer lost            | left left left ok      kept    kept    changed kept    changed kept    changed changed kept    kept    changed
-two save answers lost       | left left left left    ok      kept    kept    kept    kept    kept    kept    kept    kept    kept    kept
-posting                     | due  due  due  ok      due     due     ok      due     ok      due     ok      ok      due     due     ok
-post failed                 | left left left ok      kept    kept    ok      kept    ok      kept    ok      changed kept    kept    changed
-post answer lost            | left left left ok      kept    kept    ok      kept    ok      kept    ok      changed kept    kept    changed
-untouched, post answer lost | ok   ok   ok   changed changed changed changed ok      changed ok      changed changed changed changed changed
-opened while posting        | ok   ok   ok   .       .       .       .       ok      changed ok      changed changed changed changed changed
+                                  | -    A0   A1   B2      C2      X2      A2~     B2~     A3      B3      A3?     B3?     B4      gone    A3+     B3x
+untouched                         | ok   ok   ok   changed changed changed changed changed changed changed changed changed changed changed changed changed
+typed                             | due  due  due  changed kept    kept    kept    changed kept    changed kept    changed changed kept    kept    changed
+saving                            | due  due  due  ok      due     due     due     ok      due     ok      due     ok      ok      due     due     ok
+saved                             | ok   ok   ok   ok      .       .       .       .       kept    changed kept    changed changed kept    kept    changed
+save failed                       | left left left ok      kept    kept    kept    changed kept    changed kept    changed changed kept    kept    changed
+save answer lost                  | left left left ok      kept    kept    kept    changed kept    changed kept    changed changed kept    kept    changed
+two save answers lost             | left left left left    ok      kept    kept    kept    kept    kept    kept    kept    kept    kept    kept    kept
+posting                           | due  due  due  ok      due     due     due     ok      due     ok      due     ok      ok      due     due     ok
+post failed                       | left left left ok      kept    kept    kept    ok      kept    ok      kept    ok      changed kept    kept    changed
+post answer lost                  | left left left ok      kept    kept    kept    ok      kept    ok      kept    ok      changed kept    kept    changed
+untouched, post answer lost       | ok   ok   ok   changed changed changed ok      changed ok      changed ok      changed changed changed changed changed
+typed after a lost post answer    | due  due  due  changed kept    kept    kept    changed due     changed kept    changed changed kept    kept    changed
+opened while posting              | ok   ok   ok   .       .       .       ok      .       ok      changed ok      changed changed changed changed changed
 `;
 
 const SITUATIONS: Record<
@@ -224,6 +226,14 @@ const SITUATIONS: Record<
       await row.act("post");
     },
   },
+  "typed after a lost post answer": {
+    shows: "B",
+    before: async (row) => {
+      row.answer = LOST;
+      await row.act("post");
+      row.type("B");
+    },
+  },
   "opened while posting": {
     opened: version(2, "A", "posting"),
     base: 2,
@@ -269,8 +279,10 @@ it.each(ROWS)("what a suggestion's row says and sends: %s", async (name, cells) 
 
       // The server refuses what isn't sent from its latest revision.
       const latest = Math.max(base, live?.revision ?? 0);
-      const isBlocked = seen === "changed" || seen === "kept";
+      const isChanged = seen === "changed" || seen === "kept";
       for (const action of ["post", "dismiss", "type"] as const) {
+        // Text that may be in Linear is locked, so nothing can be typed over it either.
+        const isBlocked = isChanged || (action === "type" && live?.status === "unsure");
         const next = await start(live, reopened);
         if (action !== "type") await next.act(action);
         else {
@@ -344,5 +356,31 @@ it("a picked health is the user's own like the text, until it is posted or dismi
     await row.act(action);
     expect(row.asked.at(-1)).toEqual({ revision: 2, body: "A" });
     expect(row.edit()).toBeUndefined();
+  }
+});
+
+it.each([
+  ["text", "B", null],
+  ["health", "A", "atRisk"],
+] as const)("%s typed after a post that may be in Linear isn't lost", async (_, body, health) => {
+  for (const status of ["unsure", "posting"] as const) {
+    const row = openRow(version(1, "A"));
+    row.answer = LOST;
+    await row.act("post");
+    if (health === null) row.type(body);
+    else row.pick(health);
+    row.live = version(status === "posting" ? 2 : 3, "A", status);
+    row.asked.length = 0;
+    // The server keeps the text it was posted with.
+    row.answer = savedAs(4);
+    await row.act("dismiss");
+    const { view, asked } = row;
+    expect({ status, asked, says: says(row), ...view() }).toMatchObject({
+      status,
+      asked: [],
+      says: "kept",
+      body,
+      health,
+    });
   }
 });

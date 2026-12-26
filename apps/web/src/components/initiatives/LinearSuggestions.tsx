@@ -199,12 +199,17 @@ function SuggestionRow({
   const view = known === undefined ? undefined : viewSuggestion(edit, { opened: known, saved });
   const own = view?.isKept ? view : undefined;
   const answer = check.data?.target ?? null;
-  // Linear knows best until the list brings something newer than its answer.
-  const [answered, setAnswered] = useState({ answer, item });
-  if (answered.answer !== answer) setAnswered({ answer, item });
+  // Linear knows best until the list brings something newer than its answer. An answer that says the
+  // same again is the same object, so only its time shows that it is new.
+  const answeredAt = check.dataUpdatedAt;
+  const [answered, setAnswered] = useState({ at: answeredAt, item, isOutdated: false });
+  if (answered.at !== answeredAt) setAnswered({ at: answeredAt, item, isOutdated: false });
+  else if (!answered.isOutdated && !isSamePlace(answered.item, item)) {
+    setAnswered({ ...answered, isOutdated: true });
+  }
   if (isGone && (saved === undefined || own === undefined)) return null;
 
-  const place = answer !== null && isSamePlace(answered.item, item) ? answer : item;
+  const place = answered.isOutdated ? item : (answer ?? item);
   const { stateName } = place;
   const { health } = own ?? item;
   const draft = saved ?? (own && edit?.base);

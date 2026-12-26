@@ -1229,7 +1229,7 @@ it.effect("nothing is sent or overwritten from a window whose draft changed else
   withSuggestions((kit) =>
     Effect.gen(function* () {
       const { linear } = kit;
-      const website = yield* linked(kit, [1, 2, 3, 4]);
+      const website = yield* linked(kit, [1, 2, 3, 4, 5]);
       type Draft = Effect.Success<ReturnType<typeof website.draft>>;
       type Failure = Effect.Error<ReturnType<typeof website.post>>;
       const changes: ReadonlyArray<(draft: Draft) => Effect.Effect<unknown, Failure>> = [
@@ -1250,6 +1250,33 @@ it.effect("nothing is sent or overwritten from a window whose draft changed else
         ]).toEqual(["changed", "changed", "changed"]);
         expect(yield* website.details(stale.id)).toEqual(current);
         expect(linear.mutations().length).toBe(sent);
+      }
+
+      // What may be in Linear keeps its text, so a dismissal can't take other text along.
+      const other = [
+        ["ENG-5", { body: "On screen", health: null }],
+        [null, { body: "Shipped", health: "offTrack" }],
+      ] as const;
+      const drafts = yield* Effect.forEach(other, ([issue, screen]) =>
+        Effect.gen(function* () {
+          const unsure = yield* website.unsure(issue, { arrived: true });
+          const outcome = yield* Effect.match(website.dismiss(unsure, screen), {
+            onSuccess: () => "dismissed",
+            onFailure: ({ reason }) => reason,
+          });
+          return { unsure, outcome, after: yield* website.details(unsure.id) };
+        }),
+      );
+      expect(drafts.map(({ outcome, after }) => [outcome, after.status, after.closedAt])).toEqual([
+        ["changed", "unsure", null],
+        ["changed", "unsure", null],
+      ]);
+      expect(drafts.map(({ after }) => after)).toEqual(drafts.map(({ unsure }) => unsure));
+      const [first, second] = drafts.map(({ unsure }) => unsure);
+      yield* website.dismiss(first!);
+      yield* website.dismiss(second!, { body: second!.body });
+      for (const { unsure } of drafts) {
+        expect((yield* website.details(unsure.id)).status).toBe("dismissed");
       }
     }),
   ),

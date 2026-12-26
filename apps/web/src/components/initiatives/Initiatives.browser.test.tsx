@@ -3107,6 +3107,14 @@ it("what changed since a Linear suggestion was opened is shown before anything i
     .element(button("Comment on WEB-3 Fix the login page"))
     .toHaveAccessibleDescription(/Done/);
   server.inLinear = {};
+  // The list moves on and back. What Linear answered before that stays old.
+  for (const stateName of ["In Progress", "In Review"]) {
+    server.change("renamed", { stateName, revision: 2 });
+    await expect
+      .element(button(/^Comment on WEB-3/))
+      .toHaveAccessibleDescription(new RegExp(stateName));
+  }
+  await expect.element(button("Comment on WEB-3 Fix login")).toBeVisible();
   expect(server.calls("post")).toHaveLength(2);
   await button(/^Post (to Linear|anyway)$/).click();
   await vi.waitFor(() => expect(server.calls("post")).toHaveLength(3));

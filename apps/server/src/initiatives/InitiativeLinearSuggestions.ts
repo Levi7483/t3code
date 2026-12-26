@@ -582,10 +582,10 @@ const make = Effect.gen(function* () {
         yield* checkRevision(draft, { revision: input.revision });
         yield* checkNotPosting(draft);
         if (draft.state !== "waiting") return yield* changed();
+        const { body = draft.body, health = draft.health } = input;
+        const isSaved = draft.body === body && draft.health === health;
         // What may be in Linear keeps the text it was sent with.
-        const locked = draft.postId !== null;
-        const body = locked ? draft.body : (input.body ?? draft.body);
-        const health = locked || input.health === undefined ? draft.health : input.health;
+        if (draft.postId !== null && !isSaved) return yield* changed();
         yield* checkLength(body);
         yield* checkHealth(draft.kind, health);
         yield* updateDraft(draft, {
@@ -593,7 +593,7 @@ const make = Effect.gen(function* () {
           closed_at: yield* nowIso,
           body,
           health,
-          edited: draft.body === body && draft.health === health ? draft.edited : 1,
+          edited: isSaved ? draft.edited : 1,
         });
         yield* pruneClosed(draft.id);
       }),

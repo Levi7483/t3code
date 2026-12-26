@@ -125,6 +125,9 @@ const isOwnVersion = ({ base, sent }: SuggestionEdit, live: LinearSuggestionDraf
 const isChangedElsewhere = (edit: SuggestionEdit, live: Live) => {
   if (isBusy(edit) || live === undefined) return false;
   if (live === null || live.status === "posted" || live.status === "dismissed") return true;
+  // A post locks the text it was sent with, so what was typed since has nowhere to go.
+  const isLocked = live.status !== "open" && live.revision >= edit.base.revision;
+  if (isLocked && edit.typed && !same(edit, live)) return true;
   return live.revision > edit.base.revision && !isOwnVersion(edit, live);
 };
 
@@ -148,7 +151,7 @@ export const viewSuggestion = (edit: SuggestionEdit | undefined, suggestion: Ope
   return {
     body: shown.body,
     health: shown.health,
-    /** Someone else changed, posted, dismissed or removed it, so nothing can be done with it. */
+    /** The server has something the user hasn't seen, or can't take their text any more. */
     isChanged,
     /** The user typed something that the server doesn't have. */
     isUnsaved,
@@ -159,14 +162,17 @@ export const viewSuggestion = (edit: SuggestionEdit | undefined, suggestion: Ope
   };
 };
 
-/** What the next change starts from: what is on screen, on the newest version that is its own. */
-const latest = (key: string, suggestion: OpenedSuggestion): SuggestionEdit => {
-  const shown = shownEdit(readSuggestionEdit(key), suggestion.opened);
-  const { saved } = suggestion;
+/** What the next request starts from: `change` put on screen, on the newest version that is its own. */
+const latest = (
+  key: string,
+  { opened, saved }: OpenedSuggestion,
+  change?: Partial<SuggestionEdit>,
+): SuggestionEdit => {
+  const shown = { ...shownEdit(readSuggestionEdit(key), opened), ...change };
   return saved &&
     !isBusy(shown) &&
     saved.revision > shown.base.revision &&
-    isOwnVersion(shown, saved)
+    !isChangedElsewhere(shown, saved)
     ? { ...shown, base: saved, sent: [] }
     : shown;
 };
@@ -220,11 +226,11 @@ export const changeSuggestion = (
   change: Partial<SuggestionText>,
   send: SaveSuggestion,
 ) => {
-  const edit = latest(key, suggestion);
+  const edit = latest(key, suggestion, { ...change, typed: true, actionFailure: null });
   if (edit.action !== null) return;
   // Nothing can be saved over someone else's change.
   const saveDue = !isChangedElsewhere(edit, suggestion.saved);
-  write(key, { ...edit, ...change, typed: true, saveDue, actionFailure: null });
+  write(key, { ...edit, saveDue });
   cancelTimer(key);
   if (!saveDue) return;
   timers.set(
