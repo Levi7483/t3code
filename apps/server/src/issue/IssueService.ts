@@ -1,6 +1,6 @@
 // A project bound to a standalone tracker (Linear) in settings lists it beside its git host's.
 // References outside the project's own repositories (upstream and fork) may be read on the host,
-// but every write must pass through requireWritable.
+// but every write must pass through requireWritable, which also asks whether the caller may write.
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -54,9 +54,13 @@ import {
   type TrackerIssueDetail,
   type TrackerIssueLink,
 } from "@t3tools/source-control-core/server/IssueTracker";
-import { asIssueTrackerAccount } from "@t3tools/source-control-core/server/IssueTrackerHost";
+import {
+  asIssueTrackerAccount,
+  IssueTrackerWriteGrant,
+} from "@t3tools/source-control-core/server/IssueTrackerHost";
 import { parseUrl } from "@t3tools/shared/url";
 
+import * as LinearWritePolicy from "../initiatives/LinearWritePolicy.ts";
 import * as IssueTrackerBindings from "../persistence/IssueTrackerBindings.ts";
 import {
   type ListSlice,
@@ -204,6 +208,13 @@ const readOnly = (operation: string) =>
 const unsupported = (operation: string, what: string) =>
   new IssueOperationError({ operation, detail: `This tracker does not support ${what}.` });
 
+/** Who asks for a write. The server's entry points set it; it never comes from a client or agent. */
+interface IssueWriter {
+  readonly caller: LinearWritePolicy.IssueWriteCaller;
+  /** The project the caller named beside an address, which can resolve to another project. */
+  readonly namedProjectId?: ProjectId | undefined;
+}
+
 export class IssueService extends Context.Service<
   IssueService,
   {
@@ -238,11 +249,13 @@ export class IssueService extends Context.Service<
     readonly candidates: (
       input: IssueCandidatesInput,
     ) => Effect.Effect<IssueCandidates, IssueError>;
-    readonly create: (input: IssueCreateInput) => Effect.Effect<IssueCreateResult, IssueError>;
-    readonly comment: (input: IssueCommentInput) => Effect.Effect<void, IssueError>;
-    readonly update: (input: IssueUpdateInput) => Effect.Effect<void, IssueError>;
-    readonly setState: (input: IssueSetStateInput) => Effect.Effect<void, IssueError>;
-    readonly react: (input: IssueReactionInput) => Effect.Effect<void, IssueError>;
+    readonly create: (
+      input: IssueCreateInput & IssueWriter,
+    ) => Effect.Effect<IssueCreateResult, IssueError>;
+    readonly comment: (input: IssueCommentInput & IssueWriter) => Effect.Effect<void, IssueError>;
+    readonly update: (input: IssueUpdateInput & IssueWriter) => Effect.Effect<void, IssueError>;
+    readonly setState: (input: IssueSetStateInput & IssueWriter) => Effect.Effect<void, IssueError>;
+    readonly react: (input: IssueReactionInput & IssueWriter) => Effect.Effect<void, IssueError>;
     /**
      * The tracker and container a project's own issues live in: the bound `scope` when named, else
      * the one `key`'s prefix names, else the project's default.
@@ -276,6 +289,7 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const repositoryIdentities = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
   const bindings = yield* IssueTrackerBindings.IssueTrackerBindingsRepository;
+  const linearWrites = yield* LinearWritePolicy.LinearWritePolicy;
   const details = yield* Cache.makeWith((read: DetailRead) => read.lookup, {
     capacity: DETAIL_CACHE_CAPACITY,
     timeToLive: (exit) => (Exit.isSuccess(exit) ? DETAIL_CACHE_TTL : Duration.zero),
@@ -482,13 +496,47 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  const requireWritable = (ref: IssueScopeRef, operation: string) =>
-    requireProject(ref).pipe(
-      Effect.filterOrFail(
-        (project) => project.writable,
-        () => readOnly(operation),
+  /** The project to write through. Each write runs under `granted`, which checks it once more. */
+  const requireWritable = Effect.fnUntraced(function* (
+    ref: IssueScopeRef & IssueWriter & { readonly key?: string },
+    operation: string,
+  ) {
+    const project = yield* requireProject(ref);
+    if (!project.writable) return yield* readOnly(operation);
+    const { key } = ref;
+    const authorize = linearWrites.authorize({
+      caller: ref.caller,
+      tracker: project.tracker,
+      projectId: ref.projectId,
+      namedProjectId: ref.namedProjectId,
+      ...(key === undefined
+        ? {}
+        : {
+            key,
+            issueUrl: yield* Effect.cached(
+              project.api
+                .getIssue({
+                  cwd: project.project.workspaceRoot,
+                  host: project.host,
+                  scope: project.scope,
+                  key,
+                  brief: true,
+                })
+                .pipe(
+                  Effect.map(({ url }) => url),
+                  Effect.mapError(toIssueError(operation)),
+                ),
+            ),
+          }),
+    });
+    yield* authorize.pipe(
+      Effect.mapError(
+        ({ message }) =>
+          new IssueOperationError({ operation, reason: "read-only", detail: message }),
       ),
     );
+    return { ...project, granted: Effect.provideService(IssueTrackerWriteGrant, authorize) };
+  });
 
   const list: IssueService["Service"]["list"] = Effect.fn("IssueService.list")(function* (input) {
     if (Object.values(input.cursors ?? {}).some((cursor) => parseResumePoint(cursor) === null)) {
@@ -826,7 +874,7 @@ const make = Effect.gen(function* () {
                 labels: input.labels,
                 assignees: input.assignees,
               })
-              .pipe(Effect.mapError(toIssueError("create"))),
+              .pipe(project.granted, Effect.mapError(toIssueError("create"))),
       ),
     );
 
@@ -853,6 +901,7 @@ const make = Effect.gen(function* () {
                 audience: input.audience,
               })
               .pipe(
+                project.granted,
                 Effect.mapError(toIssueError("comment")),
                 Effect.ensuring(invalidateDetail(project, input.key)),
               );
@@ -888,6 +937,7 @@ const make = Effect.gen(function* () {
             assignees: input.assignees,
           })
           .pipe(
+            project.granted,
             Effect.mapError(toIssueError("update")),
             Effect.ensuring(invalidateDetail(project, input.key)),
           );
@@ -908,6 +958,7 @@ const make = Effect.gen(function* () {
             state: input.state,
           })
           .pipe(
+            project.granted,
             Effect.mapError(toIssueError("setState")),
             Effect.ensuring(invalidateDetail(project, input.key)),
           );
@@ -930,6 +981,7 @@ const make = Effect.gen(function* () {
                 reacted: input.reacted,
               })
               .pipe(
+                project.granted,
                 Effect.mapError(toIssueError("react")),
                 Effect.ensuring(invalidateDetail(project, input.key)),
               ),

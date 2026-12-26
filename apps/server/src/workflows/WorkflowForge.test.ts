@@ -17,6 +17,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 
 import { makePullRequestServiceHarness } from "../../testkit/PullRequestServiceHarness.ts";
+import { makeLinearWritePolicyFake } from "../../testkit/LinearWritePolicyFake.ts";
 import * as IssueService from "../issue/IssueService.ts";
 import * as IssueTrackerRegistry from "../issue/IssueTrackerRegistry.ts";
 import * as IssueTrackerBindings from "../persistence/IssueTrackerBindings.ts";
@@ -128,6 +129,8 @@ const fakeGithubTracker: IssueTrackerApi = {
   listIssues: () => Effect.succeed({ items: [], nextCursor: null }),
   getIssue: (input) => Effect.succeed(issueDetail(input.key)),
   getComments: () => Effect.succeed({ comments: [], nextCursor: null }),
+  create: () =>
+    Effect.succeed({ key: "4", displayKey: "#4", url: "https://github.com/me/app/issues/4" }),
   comment: () => Effect.void,
   update: () => Effect.void,
   setState: () => Effect.void,
@@ -136,6 +139,7 @@ const fakeGithubTracker: IssueTrackerApi = {
 const makeForge = (
   workspaceRoot: string,
   listIssues?: IssueService.IssueService["Service"]["list"],
+  policy = makeLinearWritePolicyFake(),
 ) =>
   Layer.unwrap(
     Effect.gen(function* () {
@@ -161,6 +165,7 @@ const makeForge = (
               IssueTrackerRegistry.fromTrackers([fakeGithubTracker]),
             ),
             projectServiceLayer,
+            policy.layer,
             Layer.succeed(
               RepositoryIdentityResolver.RepositoryIdentityResolver,
               RepositoryIdentityResolver.RepositoryIdentityResolver.of({
@@ -241,6 +246,39 @@ it.effect("what a step does through the forge is kept against it, one key per th
         number: 7,
       });
     }).pipe(Effect.provide(makeForge(workspaceRoot)));
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a step writes to an issue as a workflow, and learns why it may not", () =>
+  Effect.gen(function* () {
+    const policy = makeLinearWritePolicyFake("Not from here.");
+    yield* Effect.gen(function* () {
+      const { issues } = yield* WorkflowForge.WorkflowForge;
+      const issue = {
+        projectId,
+        tracker: IssueTrackerKind.make("github"),
+        host: "github.com",
+        scope: "me/app",
+        key: "3",
+      };
+      const writes = [
+        issues.create({ project: projectId, title: "New" }),
+        issues.comment(issue, "Looking at it."),
+        issues.setState(issue, "closed"),
+      ];
+      for (const write of writes) {
+        const { cause } = yield* Effect.flip(write);
+        assert.include(cause, {
+          _tag: "IssueOperationError",
+          reason: "read-only",
+          detail: "Not from here.",
+        });
+      }
+      assert.deepStrictEqual(
+        policy.callers,
+        writes.map(() => ({ kind: "workflow" })),
+      );
+    }).pipe(Effect.provide(makeForge("/w/app", undefined, policy)));
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 

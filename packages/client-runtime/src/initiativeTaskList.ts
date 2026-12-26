@@ -14,7 +14,7 @@ export interface InitiativeTaskRow {
   readonly task: InitiativeTask;
   readonly stage: InitiativeTaskRowStage;
   readonly finished: boolean;
-  /** What made it done, when nobody marked it so. */
+  /** What its worker did to make it done, when nobody marked it so. */
   readonly doneBy: "settled" | "merged" | null;
   readonly canAnswer: boolean;
   /** Null while the worker's thread is not loaded. */
@@ -56,7 +56,12 @@ export function initiativeTaskRows(input: {
       task,
       stage,
       finished: stage === "done" || stage === "canceled",
-      doneBy: stage !== "done" || task.resolution !== null ? null : settled ? "settled" : "merged",
+      doneBy:
+        stage !== "done" || task.resolution !== null || task.worker === null
+          ? null
+          : settled
+            ? "settled"
+            : "merged",
       canAnswer: stage === "needs-you" && worker !== undefined && workerAsksHere(worker),
       workerTitle: worker === undefined ? null : formatSubagentDisplayTitle(worker.shell.title),
     };

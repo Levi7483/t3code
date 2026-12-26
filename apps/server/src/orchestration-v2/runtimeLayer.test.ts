@@ -640,6 +640,16 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
           title: `Task of ${name}`,
           worker: workerId,
         });
+        yield* sql`
+          INSERT INTO initiative_linear (coordinator_thread_id, agent_writes, created_at, updated_at)
+          VALUES (${id}, 1, ${name}, ${name})
+        `;
+        yield* sql`
+          INSERT INTO initiative_linear_issues (
+            coordinator_thread_id, issue_id, issue_json, presence
+          )
+          VALUES (${id}, 'issue-1', '{}', 'in-project')
+        `;
         // Reading a worker's text saves what it starts with.
         yield* store.contextFor(workerId);
         yield* tasks.upsert({
@@ -668,8 +678,13 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         const ids: ReadonlyArray<string> = [removed.id, kept.id];
         const titles = yield* sql<{ readonly title: string }>`
           SELECT title FROM initiative_tasks ORDER BY title`;
+        const linear = yield* sql<{ readonly id: string }>`
+          SELECT coordinator_thread_id AS id FROM initiative_linear
+          UNION ALL SELECT coordinator_thread_id FROM initiative_linear_issues
+          ORDER BY id`;
         return {
           initiativeTasks: titles.map(({ title }) => title),
+          linear: linear.map(({ id }) => id),
           coordinators: coordinators.map(({ id }) => id),
           workers: workers.map(({ id }) => id),
           folders: yield* Effect.filter([removed.id, kept.id], (id) =>
@@ -687,6 +702,7 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         folders: [removed.id, kept.id],
         tasks: [kept.id, removed.id],
         initiativeTasks: ["Task of kept", "Task of removed"],
+        linear: [kept.id, kept.id, removed.id, removed.id],
       });
 
       yield* orchestrator.dispatch({
@@ -711,6 +727,7 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         folders: [kept.id],
         tasks: [kept.id],
         initiativeTasks: ["Task of kept"],
+        linear: [kept.id, kept.id],
       });
       assert.isNotNull(
         (yield* orchestrator.getThreadProjection(removed.workerId)).thread.deletedAt,

@@ -78,6 +78,8 @@ export const LinearProjectIssue = Schema.Struct({
   description: Schema.NullOr(Schema.String),
   /** Issue URL. */
   url: Schema.String,
+  /** The time at which the entity was created. */
+  createdAt: Shared.DateTime,
   /**
    * The last time at which the entity was meaningfully updated. This is the same as the creation time if the entity hasn't
    *     been updated after creation.
@@ -222,7 +224,7 @@ export const T3ProjectIssues = GraphQL.query("T3ProjectIssues", {
       { name: "project", body: ["(id:$", "id", "){id trashed issues(first:$", "first", " after:$", "after", " includeArchived:true orderBy:createdAt){nodes{...LinearProjectIssue}pageInfo{...LinearPageInfo}}}"] }
     ],
     fragments: [
-      { name: "LinearProjectIssue", body: ["on Issue{id identifier title description url updatedAt canceledAt archivedAt trashed state{name type}parent{id}project{id}}"] },
+      { name: "LinearProjectIssue", body: ["on Issue{id identifier title description url createdAt updatedAt canceledAt archivedAt trashed state{name type}parent{id}project{id}}"] },
       { name: "LinearPageInfo", body: ["on PageInfo{hasNextPage endCursor}"] }
     ]
   },
@@ -253,7 +255,7 @@ export const T3IssuesById = GraphQL.query("T3IssuesById", {
       { name: "issues", body: ["(filter:{id:{in:$", "ids", "}}first:$", "first", " after:$", "after", " includeArchived:true orderBy:createdAt){nodes{...LinearProjectIssue}pageInfo{...LinearPageInfo}}"] }
     ],
     fragments: [
-      { name: "LinearProjectIssue", body: ["on Issue{id identifier title description url updatedAt canceledAt archivedAt trashed state{name type}parent{id}project{id}}"] },
+      { name: "LinearProjectIssue", body: ["on Issue{id identifier title description url createdAt updatedAt canceledAt archivedAt trashed state{name type}parent{id}project{id}}"] },
       { name: "LinearPageInfo", body: ["on PageInfo{hasNextPage endCursor}"] }
     ]
   },

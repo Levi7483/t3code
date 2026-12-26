@@ -315,6 +315,8 @@ export interface SourceControlDefinition {
   readonly changeRequest: ChangeRequestTerminology;
   readonly repositoryPathHint: string;
   readonly publicHost: string | null;
+  /** For a public service that `publicHost` can't name: whether this lower case host is its own. */
+  readonly isPublicHostname?: (hostname: string) => boolean;
   readonly publishDescription: string;
   readonly publishHost: (signedInHost: string | null) => string | null;
   readonly newRepositoryOwner: (account: string | null) => { readonly owner: string | null } | null;

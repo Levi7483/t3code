@@ -119,6 +119,20 @@ describe("RPC authorization scopes", () => {
     }
   });
 
+  it("lets only a session that writes to source control let agents change Linear", () => {
+    const scopes = [
+      [WS_METHODS.initiativeLinearSubscribe, AuthOrchestrationReadScope],
+      [WS_METHODS.initiativeLinearSetAgentWrites, AuthSourceControlWriteScope],
+      [WS_METHODS.initiativeLinearLink, AuthOrchestrationOperateScope],
+      [WS_METHODS.initiativeLinearUnlink, AuthOrchestrationOperateScope],
+      [WS_METHODS.initiativeLinearRefresh, AuthOrchestrationOperateScope],
+      [WS_METHODS.initiativeLinearUseText, AuthOrchestrationOperateScope],
+    ] as const;
+    expect(scopes.map(([method]) => requiredScopeForRpcMethod(method))).toEqual(
+      scopes.map(([, scope]) => scope),
+    );
+  });
+
   it("lets readers inspect workflow runs while keeping steering behind operate scope", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.workflowsGet)).toBe(AuthOrchestrationReadScope);
     for (const method of [

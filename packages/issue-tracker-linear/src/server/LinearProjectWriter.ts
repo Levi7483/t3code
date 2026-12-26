@@ -6,7 +6,6 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
-import type * as GraphQLClientError from "effect/graphql/GraphQLClientError";
 
 import type * as LinearApi from "./LinearApi.ts";
 import * as LinearProjectErrors from "./LinearProjectErrors.ts";
@@ -53,7 +52,7 @@ interface Posted {
 
 type Run<A> = (
   linear: linearProjectRequests.LinearClient,
-) => Effect.Effect<A, GraphQLClientError.GraphQLClientError, LinearApi.LinearToken>;
+) => Effect.Effect<A, LinearApi.LinearCallError, LinearApi.LinearToken>;
 
 const make = Effect.gen(function* () {
   const requests = yield* linearProjectRequests.make;
@@ -111,6 +110,7 @@ const make = Effect.gen(function* () {
 
     const first = created.failure;
     if (
+      first._tag === "LinearWriteNotAllowedError" ||
       first._tag === "LinearNotConnectedError" ||
       first._tag === "LinearKeyUnreadableError" ||
       first._tag === "LinearKeyRejectedError" ||

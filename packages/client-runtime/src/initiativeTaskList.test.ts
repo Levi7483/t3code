@@ -32,6 +32,9 @@ const task = (id: string, fields: Partial<InitiativeTask> = {}): InitiativeTask 
   ...fields,
 });
 const resolved = (outcome: "done" | "canceled") => ({ resolution: { outcome, at } });
+const closedInLinear = (outcome: "done" | "canceled") => ({
+  linear: { state: { name: "Closed", type: "completed" }, mark: null, outcome },
+});
 
 const pullRequest = (number: number): ThreadLinkedPullRequest => ({
   projectId: ProjectId.make("project"),
@@ -118,6 +121,8 @@ describe("initiativeTaskRows", () => {
   const cases: ReadonlyArray<readonly [string, Partial<InitiativeTask>, string]> = [
     ["no worker", {}, "todo"],
     ["marked done", resolved("done"), "done finished"],
+    ["completed in Linear", closedInLinear("done"), "done finished"],
+    ["canceled in Linear", closedInLinear("canceled"), "canceled finished"],
     ["running", loaded("run", running), "working"],
     ["not loaded", away, "?"],
     ["not loaded, settled", workedBy("away", kept), "?"],

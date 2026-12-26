@@ -20,6 +20,14 @@ const initiativesSupportedAtom = Atom.family((environmentId: EnvironmentId) =>
   ),
 );
 
+const initiativeLinearSupportedAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make(
+    (get) =>
+      get(environmentPresentations.serverConfigsAtom).get(environmentId)?.environment.capabilities
+        .initiativeLinear === true,
+  ),
+);
+
 // A string, so a config push that changes nothing here re-renders no reader.
 const initiativeEnvironmentsKeyAtom = Atom.make((get) =>
   environmentIdsKey(
@@ -55,6 +63,11 @@ const initiativeAtom = Atom.family((key: string) => {
 /** Whether a connected environment runs initiatives. */
 export function useInitiativesSupported(): boolean {
   return useAtomValue(initiativeEnvironmentsKeyAtom, (key) => key !== "");
+}
+
+/** Whether an environment can link its initiatives to Linear projects. */
+export function useInitiativeLinearSupported(environmentId: EnvironmentId): boolean {
+  return useAtomValue(initiativeLinearSupportedAtom(environmentId));
 }
 
 /**

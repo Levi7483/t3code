@@ -780,6 +780,8 @@ export function installFakeEnvironment(
     readonly initiatives?: boolean;
     /** The server also keeps a list of tasks for each initiative. */
     readonly initiativeTasks?: boolean;
+    /** Initiatives can follow a Linear project. */
+    readonly initiativeLinear?: boolean;
     /** The server can show issues, also when no thread has one. */
     readonly issues?: boolean;
   },
@@ -787,6 +789,7 @@ export function installFakeEnvironment(
   const capabilities: Readonly<Record<string, boolean>> = {
     ...(options?.initiatives ? { initiatives: true, scheduledTaskThreadModes: true } : {}),
     ...(options?.initiativeTasks ? { initiativeTasks: true } : {}),
+    ...(options?.initiativeLinear ? { initiativeLinear: true } : {}),
     ...(options?.issues ? { issues: true } : {}),
   };
   threads = fixtures;

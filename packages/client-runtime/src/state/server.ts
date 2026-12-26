@@ -1800,6 +1800,16 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.initiativeTasksSubscribeDetails,
       idleTtlMs: 0,
     }),
+    initiativeLinearLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:initiative-linear:live",
+      tag: WS_METHODS.initiativeLinearSubscribe,
+      idleTtlMs: 0,
+    }),
+    initiativeLinearProjects: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:initiative-linear:projects",
+      tag: WS_METHODS.initiativeLinearListProjects,
+      idleTtlMs: 0,
+    }),
     // A cold transcript scan is measured in seconds, so persist settled daily summaries
     // locally and keep results warm across window switches and revisits. Automatic reads
     // allow the server to reuse a recent superset scan; explicit Refresh forces a fresh scan.
@@ -2196,6 +2206,26 @@ export function createServerEnvironmentAtoms<R, E>(
     updateInitiativeTask: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:initiative-tasks:update",
       tag: WS_METHODS.initiativeTasksUpdate,
+    }),
+    setInitiativeLinearAgentWrites: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiative-linear:set-agent-writes",
+      tag: WS_METHODS.initiativeLinearSetAgentWrites,
+    }),
+    linkInitiativeLinearProject: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiative-linear:link",
+      tag: WS_METHODS.initiativeLinearLink,
+    }),
+    unlinkInitiativeLinearProject: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiative-linear:unlink",
+      tag: WS_METHODS.initiativeLinearUnlink,
+    }),
+    refreshInitiativeLinearProject: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiative-linear:refresh",
+      tag: WS_METHODS.initiativeLinearRefresh,
+    }),
+    restoreInitiativeLinearText: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiative-linear:use-text",
+      tag: WS_METHODS.initiativeLinearUseText,
     }),
     deleteScheduledTask: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:scheduled-task:delete",

@@ -25,7 +25,7 @@ export function InitiativeTaskMenu({
   readonly onDecide: (id: InitiativeTaskId, decision: InitiativeTaskDecision) => void;
 }) {
   const gt = useGT();
-  const { id, title, resolution } = task;
+  const { id, title, resolution, worker } = task;
   return (
     <Menu>
       <MenuTrigger
@@ -57,7 +57,7 @@ export function InitiativeTaskMenu({
               <T>Cancel task</T>
             </MenuItem>
           </>
-        ) : resolution !== null ? (
+        ) : resolution !== null || worker === null ? (
           <MenuItem onClick={() => onDecide(id, { resolution: null })}>
             <T>Reopen</T>
           </MenuItem>

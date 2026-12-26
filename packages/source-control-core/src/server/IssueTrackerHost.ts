@@ -6,6 +6,7 @@ import type { IssueTrackerAccountId, IssueTrackerKind } from "@t3tools/contracts
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import type * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 import type { IssueTrackerApi, IssueTrackerCredential, IssueTrackerError } from "./IssueTracker.ts";
 
@@ -29,6 +30,28 @@ export const IssueTrackerAccount = Context.Reference<IssueTrackerAccountId | nul
   "@t3tools/source-control-core/server/IssueTrackerHost/IssueTrackerAccount",
   { defaultValue: () => null },
 );
+
+/** A write that was stopped before anything was sent. The message is for whoever asked. */
+export class IssueTrackerWriteRefusedError extends Schema.TaggedError<IssueTrackerWriteRefusedError>()(
+  "IssueTrackerWriteRefusedError",
+  { message: Schema.String },
+) {}
+
+/**
+ * Run right before each change is sent to Linear, which it stops by failing. It refuses unless the
+ * server put a check around the call, so a new way to write can't be sent unchecked.
+ */
+export const IssueTrackerWriteGrant = Context.Reference<
+  Effect.Effect<void, IssueTrackerWriteRefusedError>
+>("@t3tools/source-control-core/server/IssueTrackerHost/IssueTrackerWriteGrant", {
+  defaultValue: () =>
+    Effect.fail(
+      new IssueTrackerWriteRefusedError({
+        message:
+          "T3 refused this change to Linear because nothing had approved it, so nothing was sent.",
+      }),
+    ),
+});
 
 /** The tracker with every call made as one account, so no call site can forget to name it. */
 export function asIssueTrackerAccount(

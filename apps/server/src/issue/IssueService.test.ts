@@ -22,6 +22,7 @@ import {
 } from "@t3tools/source-control-core/server/IssueTracker";
 import { IssueTrackerAccount } from "@t3tools/source-control-core/server/IssueTrackerHost";
 
+import { makeLinearWritePolicyFake } from "../../testkit/LinearWritePolicyFake.ts";
 import * as ServerConfig from "../config.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
@@ -43,6 +44,7 @@ import * as IssueTrackerRegistry from "./IssueTrackerRegistry.ts";
 
 const GITHUB = IssueTrackerKind.make("github");
 const LINEAR = IssueTrackerKind.make("linear");
+const USER = { kind: "user" } as const;
 
 /** A standalone tracker shaped like Linear: its own host, team keys for scopes, `ENG-1` keys. */
 function fakeStandaloneTracker(
@@ -282,6 +284,7 @@ function makeService(input: {
             IssueTrackerRegistry.fromTrackers(input.trackers),
           ),
           projectServiceLayer(input.projects),
+          makeLinearWritePolicyFake().layer,
           Layer.succeed(
             RepositoryIdentityResolver.RepositoryIdentityResolver,
             RepositoryIdentityResolver.RepositoryIdentityResolver.of({
@@ -319,8 +322,10 @@ describe("IssueService", () => {
       const detail = yield* service.detail(external);
       expect(detail).toMatchObject({ writable: false, scope: "other/backend", key: "7" });
 
-      yield* service.comment({ ...own, body: "ok" });
-      const refused = yield* service.comment({ ...external, body: "no" }).pipe(Effect.result);
+      yield* service.comment({ ...own, body: "ok", caller: USER });
+      const refused = yield* service
+        .comment({ ...external, body: "no", caller: USER })
+        .pipe(Effect.result);
       expect(refused).toMatchObject({
         _tag: "Failure",
         failure: { _tag: "IssueOperationError", reason: "read-only" },
@@ -409,6 +414,7 @@ describe("IssueService", () => {
         projectId: "fork" as ProjectId,
         scope: "me/web",
         body: "ok",
+        caller: USER,
       });
       expect(writes).toEqual(["acme/web#1", "me/web#1"]);
 
@@ -467,7 +473,7 @@ describe("IssueService", () => {
       yield* service.detail({ ...ref, key: "43" });
       expect(reads).toBe(2);
 
-      yield* service.comment({ ...ref, body: "Repro attached." });
+      yield* service.comment({ ...ref, body: "Repro attached.", caller: USER });
       yield* service.detail(ref);
       expect(reads).toBe(3);
 
@@ -500,10 +506,10 @@ describe("IssueService", () => {
       expect(reads).toEqual(["brief", "whole"]);
 
       // After a write both kinds of read must see it; the page's then serves the agent's.
-      yield* service.setState({ ...ref, state: "closed" });
+      yield* service.setState({ ...ref, state: "closed", caller: USER });
       yield* service.detail(ref);
       yield* service.detail(brief);
-      yield* service.setState({ ...ref, state: "open" });
+      yield* service.setState({ ...ref, state: "open", caller: USER });
       yield* service.detail(brief);
       expect(reads).toEqual(["brief", "whole", "whole", "brief"]);
     }).pipe(Effect.scoped),
@@ -875,8 +881,8 @@ describe("IssueService with a standalone tracker", () => {
         host: "linear.app",
         writable: true,
       });
-      yield* unbound.comment({ ...noProjectRef, body: "Follow-up" });
-      yield* unbound.setState({ ...noProjectRef, state: "Done" });
+      yield* unbound.comment({ ...noProjectRef, body: "Follow-up", caller: USER });
+      yield* unbound.setState({ ...noProjectRef, state: "Done", caller: USER });
       expect(
         yield* unbound.resolveUrl(
           "https://linear.app/acme/issue/ENG-1/issue-title",

@@ -7,6 +7,7 @@ import {
   InitiativeTaskError,
   InitiativeTaskId,
   InitiativeTaskIssue,
+  type InitiativeTaskLinearMark,
   type InitiativeTaskListResult,
   type InitiativeTaskOutcome,
   type InitiativeTaskPullRequest,
@@ -30,7 +31,9 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
 import * as Stream from "effect/Stream";
 
 import * as EventSink from "../orchestration-v2/EventSink.ts";
@@ -94,6 +97,15 @@ export class InitiativeTaskService extends Context.Service<
     readonly update: (
       input: InitiativeTaskUpdateInput,
     ) => Effect.Effect<InitiativeTask, InitiativeTaskError>;
+    /**
+     * Saves a change that others make to tasks, or to what is shown with them: all or nothing,
+     * also when the caller leaves halfway. Every subscriber then reads again.
+     */
+    readonly transact: <A, E>(
+      change: Effect.Effect<A, E>,
+    ) => Effect.Effect<A, E | SqlError.SqlError>;
+    /** Emits after each saved change from now on. */
+    readonly changes: Effect.Effect<Stream.Stream<void>, never, Scope.Scope>;
   }
 >()("t3/initiatives/InitiativeTaskService") {}
 
@@ -106,7 +118,16 @@ interface StoredTask {
   readonly resolvedAt: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
+  readonly linearPresence: LinearPresence | null;
+  readonly linearStateName: string;
+  readonly linearStateType: string;
+  readonly linearTrashed: number;
+  readonly linearArchivedAt: string | null;
+  readonly linearOutcome: InitiativeTaskOutcome | null;
 }
+
+/** Whether the last read found the issue in the linked project. */
+export type LinearPresence = "in-project" | "moved" | "not-visible";
 
 interface LastTurn {
   readonly lastTurnStatus: OrchestrationV2Run["status"] | null;
@@ -170,11 +191,21 @@ const issueAddress = ({ tracker, url }: InitiativeTaskIssue) => {
     : address;
 };
 
-const isSameIssue = (left: InitiativeTaskIssue, right: InitiativeTaskIssue) =>
+export const isSameIssue = (left: InitiativeTaskIssue, right: InitiativeTaskIssue) =>
   left.tracker === right.tracker &&
   ((left.externalId !== undefined && left.externalId === right.externalId) ||
     (left.key.toLowerCase() === right.key.toLowerCase() &&
       issueAddress(left) === issueAddress(right)));
+
+export const linearMark = (issue: {
+  readonly presence: LinearPresence;
+  readonly trashed: boolean;
+  readonly archivedAt: string | null;
+}): InitiativeTaskLinearMark | null => {
+  if (issue.presence !== "in-project") return issue.presence;
+  if (issue.trashed) return "deleted";
+  return issue.archivedAt === null ? null : "archived";
+};
 
 const workerPullRequests = (
   thread: typeof WorkerThread.Type,
@@ -195,6 +226,16 @@ const workerPullRequests = (
     ? shown
     : [...shown, { ...branch, state: null }];
 };
+
+/**
+ * Joins saved Linear issues `l` to the tasks `t` that show them. An issue kept after
+ * unlinking, or whose task now names another issue, joins none.
+ */
+export const isLinearIssueOf = (sql: SqlClient.SqlClient) => sql`
+  l.coordinator_thread_id = t.coordinator_thread_id
+    AND l.issue_id = json_extract(t.issue_json, '$.externalId')
+    AND l.task_id = t.task_id AND l.presence <> 'unlinked'
+`;
 
 /** Its last turn was cut short, or it has not run one. */
 const isUnfinished = ({ lastTurnStatus, stopEnded }: LastTurn) => {
@@ -226,14 +267,12 @@ const make = Effect.gen(function* () {
   const reading = <A, E>(read: Effect.Effect<A, E>) =>
     sql.withTransaction(read).pipe(NodeSqliteClient.readOnly, Effect.mapError(readFailed));
 
-  /**
-   * All or nothing, also when the client leaves halfway. SQLite has one writer, so what the
-   * change checks cannot change before it is saved.
-   */
+  // SQLite has one writer, so what the change checks cannot change before it is saved.
+  const transact: InitiativeTaskService["Service"]["transact"] = (change) =>
+    sql.withTransaction(change).pipe(Effect.tap(notifyChanged), Effect.uninterruptible);
+
   const changing = <A, E>(change: Effect.Effect<A, E>) =>
-    sql
-      .withTransaction(change)
-      .pipe(Effect.mapError(saveFailed), Effect.tap(notifyChanged), Effect.uninterruptible);
+    transact(change).pipe(Effect.mapError(saveFailed));
 
   const readInitiative = Effect.fnUntraced(function* (id: ThreadId) {
     const [row] = yield* sql<{ readonly archived: number }>`
@@ -285,13 +324,20 @@ const make = Effect.gen(function* () {
   /** The initiative's tasks in order, or only task `id`. */
   const readTasks = Effect.fnUntraced(function* (initiativeId: ThreadId, id?: InitiativeTaskId) {
     const rows = yield* sql<StoredTask>`
-      SELECT task_id AS "id", title, worker_thread_id AS "workerId", issue_json AS "issue",
-        resolution, resolved_at AS "resolvedAt", created_at AS "createdAt",
-        updated_at AS "updatedAt"
-      FROM initiative_tasks
-      WHERE coordinator_thread_id = ${initiativeId}
-        ${id === undefined ? sql`` : sql`AND task_id = ${id}`}
-      ORDER BY position, created_at, task_id
+      SELECT t.task_id AS "id", t.title, t.worker_thread_id AS "workerId", t.issue_json AS "issue",
+        t.resolution, t.resolved_at AS "resolvedAt", t.created_at AS "createdAt",
+        t.updated_at AS "updatedAt",
+        l.presence AS "linearPresence",
+        json_extract(l.issue_json, '$.state.name') AS "linearStateName",
+        json_extract(l.issue_json, '$.state.type') AS "linearStateType",
+        json_extract(l.issue_json, '$.trashed') AS "linearTrashed",
+        json_extract(l.issue_json, '$.archivedAt') AS "linearArchivedAt",
+        CASE WHEN l.reopened_at IS NULL THEN l.outcome END AS "linearOutcome"
+      FROM initiative_tasks t
+      LEFT JOIN initiative_linear_issues l ON ${isLinearIssueOf(sql)}
+      WHERE t.coordinator_thread_id = ${initiativeId}
+        ${id === undefined ? sql`` : sql`AND t.task_id = ${id}`}
+      ORDER BY t.position, t.created_at, t.task_id
     `;
     const workerIds = new Set(rows.flatMap(({ workerId }) => workerId ?? []));
     const workers = new Map(
@@ -328,6 +374,19 @@ const make = Effect.gen(function* () {
             row.resolution === null || row.resolvedAt === null
               ? null
               : { outcome: row.resolution, at: row.resolvedAt },
+          ...(row.linearPresence === null
+            ? {}
+            : {
+                linear: {
+                  state: { name: row.linearStateName, type: row.linearStateType },
+                  mark: linearMark({
+                    presence: row.linearPresence,
+                    trashed: row.linearTrashed === 1,
+                    archivedAt: row.linearArchivedAt,
+                  }),
+                  outcome: row.linearOutcome,
+                },
+              }),
           createdAt: row.createdAt,
           updatedAt: row.updatedAt,
         }),
@@ -394,6 +453,33 @@ const make = Effect.gen(function* () {
       }
     }
     return yield* encodeIssue(issue);
+  });
+
+  /**
+   * Saves whether the user reopened a task that its closed Linear issue would show as finished,
+   * and returns whether that changed.
+   */
+  const saveReopened = Effect.fnUntraced(function* (
+    initiativeId: ThreadId,
+    id: InitiativeTaskId,
+    resolution: InitiativeTaskOutcome | null,
+    now: string,
+  ) {
+    const changed =
+      resolution === null
+        ? yield* sql`
+            UPDATE initiative_linear_issues SET reopened_at = ${now}
+            WHERE coordinator_thread_id = ${initiativeId} AND task_id = ${id}
+              AND outcome IS NOT NULL AND reopened_at IS NULL
+            RETURNING issue_id
+          `
+        : yield* sql`
+            UPDATE initiative_linear_issues SET reopened_at = NULL
+            WHERE coordinator_thread_id = ${initiativeId} AND task_id = ${id}
+              AND reopened_at IS NOT NULL
+            RETURNING issue_id
+          `;
+    return changed.length > 0;
   });
 
   /** Makes room after task `after`, or at the top for null, and returns that position. */
@@ -523,7 +609,9 @@ const make = Effect.gen(function* () {
         if (after !== undefined && after !== id) {
           values.position = yield* openPosition(initiativeId, after);
         }
-        if (Object.keys(values).length === 0) return task;
+        const reopened =
+          resolution !== undefined && (yield* saveReopened(initiativeId, id, resolution, now));
+        if (Object.keys(values).length === 0 && !reopened) return task;
         yield* sql`
           UPDATE initiative_tasks SET ${sql.update({ ...values, updated_at: now })}
           WHERE coordinator_thread_id = ${initiativeId} AND task_id = ${id}
@@ -604,6 +692,8 @@ const make = Effect.gen(function* () {
     details,
     create,
     update,
+    transact,
+    changes: Effect.map(PubSub.subscribe(changes), Stream.fromSubscription),
   });
 });
 

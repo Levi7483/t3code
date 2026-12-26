@@ -17,7 +17,7 @@ export type InitiativeTaskStage =
 
 /** Where a task stands: the first that fits. Null while that is not known yet. */
 export function initiativeTaskStage(
-  task: Pick<InitiativeTask, "resolution" | "worker">,
+  task: Pick<InitiativeTask, "resolution" | "worker" | "linear">,
   /** The worker's thread, null while it is not loaded. Never pass a stand-in. */
   workerShell: OrchestrationV2ThreadShell | null,
   /** What a thread below the worker waits on you for. */
@@ -27,7 +27,7 @@ export function initiativeTaskStage(
 ): InitiativeTaskStage | null {
   const { resolution, worker } = task;
   if (resolution !== null) return resolution.outcome;
-  if (worker === null) return "todo";
+  if (worker === null) return task.linear?.outcome ?? "todo";
   if (worker.gone !== null) {
     const states = worker.pullRequests.map((pullRequest) =>
       pullRequest.state === "merged"

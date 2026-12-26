@@ -45,7 +45,7 @@ import { APP_VERSION } from "~/branding";
 import { useThreadActions } from "~/hooks/useThreadActions";
 import { cn } from "~/lib/utils";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
-import { useInitiative } from "~/state/initiatives";
+import { useInitiative, useInitiativeLinearSupported } from "~/state/initiatives";
 import { initiativeWorkerGroupsAtom, useInitiativeTasksSupported } from "~/state/initiativeTasks";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
@@ -80,6 +80,7 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { AnsweredElsewhere } from "./AnsweredElsewhere";
 import { InitiativeStatusBadge } from "./InitiativeStatusBadge";
+import { LinearTab } from "./LinearTab";
 import { useInitiativeDraft } from "./initiativeDrafts";
 import { InitiativeNotice } from "./InitiativeNotice";
 import { useInitiativeNotice } from "./initiativeNotices";
@@ -95,7 +96,7 @@ import { INITIATIVE_FAILURE_TITLES, useInitiativeActions } from "./useInitiative
 import { type AskingThread, ignoreHeldEnter, useOpenRequest } from "./useOpenRequest";
 import { type useAskingRequests, WorkerRequests } from "./WorkerRequests";
 
-const TABS = ["threads", "tasks", "memory", "instructions", "scheduled"] as const;
+const TABS = ["threads", "tasks", "memory", "instructions", "scheduled", "linear"] as const;
 type Tab = (typeof TABS)[number];
 
 const TAB_LABELS: Record<Tab, string | Msg> = {
@@ -104,6 +105,7 @@ const TAB_LABELS: Record<Tab, string | Msg> = {
   memory: msg({ context: "an initiative's shared notes" })`Memory`,
   instructions: msg("Instructions"),
   scheduled: msg("Scheduled tasks"),
+  linear: "Linear",
 };
 
 const GROUP_LABELS: Record<Exclude<InitiativeGroup, "resolved">, string | Msg> = {
@@ -145,7 +147,10 @@ function InitiativeOverview({
   const [pickedTab, setTab] = useState<Tab>("threads");
   const [asked, setAsked] = useState<AskingThread | null>(null);
   const tasksSupported = useInitiativeTasksSupported(threadRef.environmentId);
-  const tabs = TABS.filter((entry) => entry !== "tasks" || tasksSupported);
+  const linearSupported = useInitiativeLinearSupported(threadRef.environmentId);
+  const tabs = TABS.filter(
+    (entry) => (entry !== "tasks" || tasksSupported) && (entry !== "linear" || linearSupported),
+  );
   const tab = tabs.includes(pickedTab) ? pickedTab : "threads";
   // Kept between the two tabs that show workers, so going from one to the other never drops them.
   useOpenThreadFamily(tab === "threads" || tab === "tasks" ? threadRef : null, true);
@@ -272,6 +277,8 @@ function InitiativeOverview({
         />
       ) : tab === "scheduled" ? (
         <ScheduledTasksTab threadRef={threadRef} initiative={initiative} />
+      ) : tab === "linear" ? (
+        <LinearTab threadRef={threadRef} initiative={initiative} />
       ) : (
         <SharedTextTab threadRef={threadRef} tab={tab} />
       )}
