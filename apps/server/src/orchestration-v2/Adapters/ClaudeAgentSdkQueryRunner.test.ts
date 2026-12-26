@@ -561,9 +561,10 @@ const openFakeCli = (cli: string) =>
   });
 
 describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI process", () => {
-  // macOS ps -E hides the environment of /bin/sleep. Use a helper whose inherited
-  // CLI marker remains visible after its shell exits.
-  const detachedJob = 'node -e "setTimeout(() => {}, 600000)"';
+  // macOS hides the environment of system binaries such as sh and sleep, so a detached one keeps
+  // running there. Node opens the FIFO itself: once the test sees it open, the marker is readable.
+  const detachedJob = (fifo: string) =>
+    `"${process.execPath}" -e "fs.openSync(process.argv[1], 1); setTimeout(() => {}, 600000)" "${fifo}" > /dev/null`;
   const scopes = HostProcess.Platform.defaultValue() === "linux" ? [false, true] : [false];
   it.effect.each(scopes)("stops detached MCP helpers (scope missing: %s)", (missingScope) =>
     Effect.gen(function* () {
@@ -652,7 +653,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
       const args = [
         "-c",
         `read -r line
-        perl -e 'setpgrp(0,0); exec @ARGV' sh -c '${detachedJob} > alive & echo $! > pid'
+        perl -e 'setpgrp(0,0); exec @ARGV' sh -c '${detachedJob("alive")} & echo $! > pid'
         echo '{"id":1,"result":{"capabilities":{}}}'
         cat >/dev/null`,
       ];
@@ -819,7 +820,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
       const cli = fakeClaudeCli(
         [
           'dir=$(dirname "$0")',
-          `perl -e 'setpgrp(0, 0); exec @ARGV' sh -c '${detachedJob} > "$1/alive" & echo $! > "$1/leftover.pid"' sh "$dir"`,
+          `perl -e 'setpgrp(0, 0); exec @ARGV' sh -c '${detachedJob("$1/alive")} & echo $! > "$1/leftover.pid"' sh "$dir"`,
           "cat > /dev/null",
         ].join("\n"),
       );
