@@ -201,6 +201,20 @@ it.each<[string, ReadonlyArray<InitiativeTask>, Record<string, ReadonlyArray<str
     [changes("a", ["src"], ["x"]), changes("b", ["src"])],
     MARKED,
   ],
+  [
+    "it waits through one marked done",
+    [changes("a", ["src"], ["c"]), changes("c", ["docs"], ["b"], done), changes("b", ["src"])],
+    MARKED,
+  ],
+  [
+    "it waits through one whose pull requests are merged",
+    [
+      changes("a", ["src"], ["c"]),
+      changes("c", ["docs"], ["b"], worker(pullRequest("merged"))),
+      changes("b", ["src"]),
+    ],
+    MARKED,
+  ],
   ["one has no plan", [changes("a", ["src"]), task("b")], {}],
   [
     "one has a running worker",

@@ -17,13 +17,13 @@ export type InitiativeTaskStage =
   | "done"
   | "canceled";
 
-/** For a task that nothing works on. A deleted worker can have left something to review. */
-function stageWithoutWorker(
-  { linear, plan }: Pick<InitiativeTask, "linear" | "plan">,
-  unapproved: "todo" | "in-review",
-): InitiativeTaskStage {
+/** For a task that nothing works on. */
+function stageWithoutWorker({
+  linear,
+  plan,
+}: Pick<InitiativeTask, "linear" | "plan">): InitiativeTaskStage | null {
   if (linear?.outcome != null) return linear.outcome;
-  if (plan?.queued !== true) return unapproved;
+  if (plan?.queued !== true) return null;
   return plan.problem === undefined ? "queued" : "needs-you";
 }
 
@@ -39,7 +39,7 @@ export function initiativeTaskStage(
 ): InitiativeTaskStage | null {
   const { resolution, worker } = task;
   if (resolution !== null) return resolution.outcome;
-  if (worker === null) return stageWithoutWorker(task, "todo");
+  if (worker === null) return stageWithoutWorker(task) ?? "todo";
   if (worker.gone !== null) {
     const states = worker.pullRequests.map((pullRequest) =>
       pullRequest.state === "merged"
@@ -49,10 +49,9 @@ export function initiativeTaskStage(
     const allMerged = states.length > 0 && states.every((state) => state === "merged");
     if (worker.resolved || allMerged) return "done";
     if (worker.gone === "archived") return "in-review";
-    return stageWithoutWorker(
-      task,
-      states.some((state) => state !== "closed") ? "in-review" : "todo",
-    );
+    // Without plan approval, a deleted worker's task stays where that worker left it.
+    const planned = task.plan === undefined ? null : stageWithoutWorker(task);
+    return planned ?? (states.some((state) => state !== "closed") ? "in-review" : "todo");
   }
   if (workerShell === null) return null;
   switch (

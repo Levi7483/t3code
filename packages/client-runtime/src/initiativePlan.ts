@@ -80,7 +80,7 @@ export function overlappingTasks(
 
   const byId = new Map(tasks.map((task) => [task.id, task]));
   const waits = new Map<InitiativeTaskId, ReadonlySet<InitiativeTaskId>>();
-  /** All the tasks it waits for, also through others. */
+  /** All the tasks it waits for, also through others that are not finished yet. */
   const waitsFor = (id: InitiativeTaskId) => {
     const known = waits.get(id);
     if (known !== undefined) return known;
@@ -89,7 +89,8 @@ export function overlappingTasks(
     for (let other = next.pop(); other !== undefined; other = next.pop()) {
       if (found.has(other)) continue;
       found.add(other);
-      next.push(...(byId.get(other)?.plan?.waitsFor ?? []));
+      const task = byId.get(other);
+      if (task !== undefined && !isFinished(task)) next.push(...(task.plan?.waitsFor ?? []));
     }
     waits.set(id, found);
     return found;

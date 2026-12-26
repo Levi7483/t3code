@@ -28,8 +28,8 @@ export const workerAsksHere = ({ shell, reason, pendingSubagentRequest }: Initia
   (reason === "answer" && shell.pendingRuntimeRequest !== null);
 
 /** Its closed Linear issue finishes a task whose worker is deleted, whatever that worker left. */
-const closedByIssue = ({ worker, linear }: InitiativeTask) =>
-  worker?.gone === "deleted" && linear?.outcome === "done";
+const closedByIssue = ({ worker, linear, plan }: InitiativeTask) =>
+  plan !== undefined && worker?.gone === "deleted" && linear?.outcome === "done";
 
 /** The tasks in their saved order, each with what its worker shows right now. */
 export function initiativeTaskRows(input: {

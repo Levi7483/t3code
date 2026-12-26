@@ -1,6 +1,7 @@
 import { EnvironmentId, RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { type InitiativeTask, InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -70,6 +71,19 @@ describe("initiativeBoard", () => {
     row("checking-2", "loading"),
     row("working-2", "working"),
     row("todo-3", "todo"),
+    row("queued-1", "queued"),
+    row("not-started", "needs-you", {
+      plan: {
+        approval: "approved",
+        fingerprint: "fingerprint",
+        waitsFor: [],
+        expectedFiles: [],
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        queued: true,
+        starting: false,
+        problem: "Codex is signed out.",
+      },
+    }),
   ];
   const show = (held?: ReadonlyArray<string>) => {
     const { columns, canceled, unknown, checking } = initiativeBoard(rows, held?.map(taskId));
@@ -81,7 +95,7 @@ describe("initiativeBoard", () => {
     };
   };
   const board = {
-    todo: "todo-2 todo-1 todo-3",
+    todo: "todo-2 todo-1 todo-3 queued-1 not-started",
     working: "working-1 working-2",
     "needs-you": "needs-1",
     "in-review": "review-1",
@@ -98,7 +112,7 @@ describe("initiativeBoard", () => {
   it("keeps To do as it was at pick-up, also the tasks that left it or were removed", () => {
     expect(show(["todo-3", "working-1", "todo-2", "removed", "done-2", "todo-1"])).toEqual({
       ...board,
-      todo: "todo-3 working-1 todo-2 done-2 todo-1",
+      todo: "todo-3 working-1 todo-2 done-2 todo-1 queued-1 not-started",
       working: "working-2",
       done: "done-1",
     });

@@ -177,7 +177,8 @@ it.each<[string, InitiativeTask["linear"], Task, OrchestrationV2ThreadShell | nu
     "canceled",
   ],
   ["completed, with a worker", linearIssue("done"), task(), shell(running), "working"],
-  ["canceled, its worker deleted", linearIssue("canceled"), deleted(), null, "canceled"],
+  ["canceled, its worker deleted", linearIssue("canceled"), deleted(), null, "todo"],
+  ["completed, its worker deleted", linearIssue("done"), deleted("open"), null, "in-review"],
 ])("Linear issue: %s", (_name, linear, given, workerShell, stage) => {
   const followed = linear === undefined ? given : { ...given, linear };
   expect(initiativeTaskStage(followed, workerShell)).toBe(stage);
@@ -197,7 +198,10 @@ const approved = { approval: "approved", queued: true } as const;
 const noWorker: Task = { ...task(), worker: null };
 type Stage = ReturnType<typeof initiativeTaskStage>;
 
-/** Queued and problem are the same as unapproved where an approval changes nothing. */
+/**
+ * Queued and problem are the same as unapproved where an approval changes nothing. A task without a
+ * plan has the stage of an unapproved one unless given.
+ */
 it.each<
   [
     name: string,
@@ -206,6 +210,7 @@ it.each<
     unapproved: Stage,
     queued: Stage,
     problem: Stage,
+    withoutPlan?: Stage,
   ]
 >([
   ["no worker", noWorker, null, "todo", "queued", "needs-you"],
@@ -222,6 +227,16 @@ it.each<
     "done",
     "done",
     "done",
+    "in-review",
+  ],
+  [
+    "deleted, issue canceled",
+    { ...deleted(), linear: linearIssue("canceled") },
+    null,
+    "canceled",
+    "canceled",
+    "canceled",
+    "todo",
   ],
   ["marked done", { ...task({}, "done"), worker: null }, null, "done", "done", "done"],
   [
@@ -236,24 +251,27 @@ it.each<
   ["finished", task(), shell(), "in-review", "in-review", "in-review"],
   ["not loaded", task(), null, null, null, null],
   ["archived", archived(), null, "in-review", "in-review", "in-review"],
-])("approval: %s", (_name, given, workerShell, unapproved, queued, problem) => {
-  const stage = (fields: Partial<InitiativeTaskPlan>) =>
-    initiativeTaskStage({ ...given, plan: plan(fields) }, workerShell);
-  expect({
-    withoutPlan: initiativeTaskStage(given, workerShell),
-    none: stage({}),
-    proposed: stage({ approval: "proposed" }),
-    changed: stage({ approval: "changed" }),
-    queued: stage(approved),
-    starting: stage({ ...approved, starting: true }),
-    problem: stage({ ...approved, problem: "Codex is signed out." }),
-  }).toEqual({
-    withoutPlan: unapproved,
-    none: unapproved,
-    proposed: unapproved,
-    changed: unapproved,
-    queued,
-    starting: queued,
-    problem,
-  });
-});
+])(
+  "approval: %s",
+  (_name, given, workerShell, unapproved, queued, problem, withoutPlan = unapproved) => {
+    const stage = (fields: Partial<InitiativeTaskPlan>) =>
+      initiativeTaskStage({ ...given, plan: plan(fields) }, workerShell);
+    expect({
+      withoutPlan: initiativeTaskStage(given, workerShell),
+      none: stage({}),
+      proposed: stage({ approval: "proposed" }),
+      changed: stage({ approval: "changed" }),
+      queued: stage(approved),
+      starting: stage({ ...approved, starting: true }),
+      problem: stage({ ...approved, problem: "Codex is signed out." }),
+    }).toEqual({
+      withoutPlan,
+      none: unapproved,
+      proposed: unapproved,
+      changed: unapproved,
+      queued,
+      starting: queued,
+      problem,
+    });
+  },
+);
