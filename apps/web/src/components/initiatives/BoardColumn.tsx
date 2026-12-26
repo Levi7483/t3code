@@ -1,10 +1,10 @@
 import { useDroppable } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import type { InitiativeBoardColumn } from "@t3tools/client-runtime/initiative-board";
+import type { HeldTasks, InitiativeBoardColumn } from "@t3tools/client-runtime/initiative-board";
 import type { InitiativeTaskRow } from "@t3tools/client-runtime/initiative-task-list";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
+import type { InitiativeTask, InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import { useGT, useMessages } from "gt-react";
 import { GripVerticalIcon } from "lucide-react";
 import { type ComponentProps, type ReactNode, useRef, useState } from "react";
@@ -13,11 +13,14 @@ import { cn } from "~/lib/utils";
 import { LandedClickGuard, useLandedClicks } from "../chat/LandedClickGuard";
 import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
 import { BoardCard, type BoardCardActions } from "./BoardCard";
-import { columnDropId } from "./boardDrag";
+import { columnDropId, isSortedColumn, useQueueGap } from "./boardDrag";
 import { STAGE_LABELS, useTaskWorkerNames } from "./InitiativeTaskInfo";
 import { TASKS_PAGE_COUNT } from "./InitiativeTaskList";
+import { PlanWait } from "./PlanTaskInfo";
 import { ShowMoreButton } from "./ShowMoreButton";
 import { usePanelFocus } from "./usePanelFocus";
+import type { usePlanActions } from "./usePlanActions";
+import { usePlanHeights } from "./usePlanHeights";
 
 export const BOARD_CARD_CLASS =
   "rounded-md border border-border/60 bg-card px-2 py-1.5 shadow-xs/5";
@@ -28,6 +31,7 @@ export function BoardColumnFrame({
   count,
   selected,
   takesDrops,
+  outlinesDrop = false,
   guarded,
   hint = null,
   children,
@@ -38,6 +42,8 @@ export function BoardColumnFrame({
   /** Whether it is the one column of a narrow board. */
   readonly selected: boolean;
   readonly takesDrops: boolean;
+  /** A drop goes to the column, and no place in it can be chosen. */
+  readonly outlinesDrop?: boolean;
   /** Its cards moved a moment ago, so a click may have been meant for another one. */
   readonly guarded: boolean;
   readonly hint?: ReactNode;
@@ -46,7 +52,10 @@ export function BoardColumnFrame({
   const m = useMessages();
   const ref = useRef<HTMLElement>(null);
   const focus = usePanelFocus(ref);
-  const { setNodeRef } = useDroppable({ id: columnDropId(column), disabled: !takesDrops });
+  const { isOver, setNodeRef } = useDroppable({
+    id: columnDropId(column),
+    disabled: !takesDrops,
+  });
   const label = m(STAGE_LABELS[column]);
   return (
     <section
@@ -60,6 +69,7 @@ export function BoardColumnFrame({
       className={cn(
         "relative min-h-0 min-w-0 flex-1 flex-col rounded-lg bg-muted/40 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring @min-[40rem]:flex @min-[40rem]:min-w-64",
         selected ? "flex" : "hidden",
+        outlinesDrop && isOver && "ring-2 ring-inset ring-ring",
       )}
       {...focus}
       {...props}
@@ -78,6 +88,17 @@ export function BoardColumnFrame({
   );
 }
 
+/** What a column needs to show where its tasks stand in the plan. */
+export interface BoardPlan extends Pick<
+  ReturnType<typeof usePlanActions>,
+  "approvable" | "refused"
+> {
+  /** All of the initiative's, in order. */
+  readonly tasks: ReadonlyArray<InitiativeTask>;
+  /** The tasks dropped on Queued that the list does not show there yet. */
+  readonly approving: ReadonlyArray<InitiativeTaskId>;
+}
+
 interface TaskColumnProps extends BoardCardActions {
   readonly threadRef: ScopedThreadRef;
   readonly column: Exclude<InitiativeBoardColumn, "needs-you">;
@@ -88,7 +109,12 @@ interface TaskColumnProps extends BoardCardActions {
   readonly changing: ReadonlyArray<InitiativeTaskId>;
   readonly selected: boolean;
   readonly takesDrops: boolean;
+  readonly outlinesDrop: boolean;
   readonly isDragging: boolean;
+  /** Null where the user approves no tasks. */
+  readonly plan: BoardPlan | null;
+  /** Queued as a drag holds it, while a card of To do can be dropped between its cards. */
+  readonly gapsOf: HeldTasks["queued"] | null;
   readonly hint: ReactNode;
   /** Changes with what is above the columns, which moves them. */
   readonly layoutAbove: string;
@@ -107,7 +133,10 @@ export function TaskColumn({
   changing,
   selected,
   takesDrops,
+  outlinesDrop,
   isDragging,
+  plan,
+  gapsOf,
   hint,
   layoutAbove,
   returnedTo,
@@ -115,6 +144,8 @@ export function TaskColumn({
   onOpen,
   onDecide,
   onMove,
+  onApprove,
+  onWithdraw,
 }: TaskColumnProps) {
   const gt = useGT();
   const m = useMessages();
@@ -125,50 +156,101 @@ export function TaskColumn({
   const shownCanceled = canceledExpanded ? canceled.slice(0, canceledLimit) : [];
   const workerName = useTaskWorkerNames(threadRef.environmentId, [...shown, ...shownCanceled]);
   const shownIds = shown.map(({ task }) => task.id);
+  const listRef = useRef<HTMLUListElement>(null);
+  const heights = usePlanHeights(listRef, `${plan !== null}:${shownIds.join()}`);
   const clicks = useLandedClicks([
     `above:${layoutAbove}`,
     `cards:${shownIds.join()}`,
     `canceled:${canceled.length > 0}:${shownCanceled.map(({ task }) => task.id).join()}`,
+    ...(heights === null ? [] : [`heights:${heights}`]),
   ]);
   const [seenMoves, setSeenMoves] = useState(ownMoves);
   if (seenMoves !== ownMoves) {
     setSeenMoves(ownMoves);
     clicks.reset();
   }
-  const isTodo = column === "todo";
+  const isSorted = isSortedColumn(column);
+  const isQueued = column === "queued";
   const lastId = rows.at(-1)?.task.id;
-  const card = (row: InitiativeTaskRow, index: number) => (
-    <BoardCard
-      threadRef={threadRef}
-      row={row}
-      workerName={workerName(row)}
-      canChange={canChange}
-      isChanging={changing.includes(row.task.id)}
-      canMove={isTodo}
-      canMoveUp={isTodo && index > 0}
-      canMoveDown={isTodo && row.task.id !== lastId}
-      onOpen={onOpen}
-      onDecide={onDecide}
-      onMove={onMove}
-    />
-  );
-  // The one past the limit can't be sorted: its neighbors on screen are not those in the order.
-  const sortableIds = isTodo ? shownIds.slice(0, limit) : [];
-  const items = shown.map((row, index) =>
-    index < sortableIds.length ? (
-      <SortableCard
-        key={row.task.id}
+  const approvableOf = ({ task }: InitiativeTaskRow) =>
+    plan === null || task.plan === undefined ? null : plan.approvable(task);
+  const card = (row: InitiativeTaskRow, index: number) => {
+    const approvable = approvableOf(row);
+    return (
+      <BoardCard
+        threadRef={threadRef}
         row={row}
-        canMove={canChange && (isDragging || rows.length > 1)}
+        workerName={workerName(row)}
+        canChange={canChange}
+        isChanging={changing.includes(row.task.id)}
+        canMove={isSorted}
+        canMoveUp={isSorted && index > 0}
+        canMoveDown={isSorted && row.task.id !== lastId}
+        isQueued={isQueued}
+        isApproving={plan?.approving.includes(row.task.id) === true}
+        fingerprint={approvable?.version?.fingerprint ?? null}
+        unsaved={approvable?.unsaved ?? null}
+        refused={plan?.refused.get(row.task.id)}
+        onOpen={onOpen}
+        onDecide={onDecide}
+        onMove={onMove}
+        onApprove={onApprove}
+        onWithdraw={onWithdraw}
+      />
+    );
+  };
+  const wait = ({ task, stage }: InitiativeTaskRow) =>
+    !isQueued || plan === null || stage !== "queued" || plan.approving.includes(task.id) ? null : (
+      <p className="text-xs text-secondary-label wrap-anywhere">
+        <PlanWait task={task} tasks={plan.tasks} />
+      </p>
+    );
+  const canPickUp = (row: InitiativeTaskRow) => {
+    if (!canChange || changing.includes(row.task.id) || row.task.plan?.starting === true) {
+      return false;
+    }
+    if (isQueued || isDragging || rows.length > 1) return true;
+    const approvable = approvableOf(row);
+    return approvable !== null && (approvable.version !== null || approvable.unsaved !== null);
+  };
+  // The one past the limit can't be sorted: its neighbors on screen are not those in the order.
+  const sortableIds = isSorted ? shownIds.slice(0, limit) : [];
+  const items = shown.map((row, index) => {
+    const { id } = row.task;
+    const part = plan === null ? undefined : id;
+    return index < sortableIds.length ? (
+      <SortableCard
+        key={id}
+        row={row}
+        planPart={part}
+        canMove={canPickUp(row)}
+        line={
+          gapsOf === null
+            ? null
+            : {
+                above: gapsOf.indexOf(id),
+                isFirst: index === 0,
+                isLast: index === sortableIds.length - 1,
+              }
+        }
       >
-        {card(row, index)}
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          {card(row, index)}
+          {wait(row)}
+        </div>
       </SortableCard>
     ) : (
-      <li key={row.task.id} data-board-card className={BOARD_CARD_CLASS}>
+      <li
+        key={id}
+        data-board-card
+        data-plan-part={part}
+        className={cn(BOARD_CARD_CLASS, "flex flex-col gap-1")}
+      >
         {card(row, index)}
+        {wait(row)}
       </li>
-    ),
-  );
+    );
+  });
   const label = m(STAGE_LABELS[column]);
   return (
     <BoardColumnFrame
@@ -176,12 +258,13 @@ export function TaskColumn({
       count={rows.length}
       selected={selected}
       takesDrops={takesDrops}
+      outlinesDrop={outlinesDrop}
       guarded={clicks.moved}
       hint={hint}
     >
-      <ul aria-label={label} className="flex flex-col gap-2">
-        {isTodo ? (
-          <SortableContext items={sortableIds} strategy={verticalListSortingStrategy}>
+      <ul ref={listRef} aria-label={label} className="flex flex-col gap-2">
+        {isSorted ? (
+          <SortableContext id={column} items={sortableIds} strategy={verticalListSortingStrategy}>
             {items}
           </SortableContext>
         ) : (
@@ -238,11 +321,20 @@ export function TaskColumn({
 
 function SortableCard({
   row: { task },
+  planPart,
   canMove,
+  line,
   children,
 }: {
   readonly row: InitiativeTaskRow;
+  readonly planPart: InitiativeTaskId | undefined;
   readonly canMove: boolean;
+  /** Null unless a card can be dropped above or below this one. `above` is the gap over it. */
+  readonly line: {
+    readonly above: number;
+    readonly isFirst: boolean;
+    readonly isLast: boolean;
+  } | null;
   readonly children: ReactNode;
 }) {
   const gt = useGT();
@@ -256,15 +348,30 @@ function SortableCard({
     transition,
     isDragging,
   } = useSortable({ id, disabled: !canMove });
+  const gap = useQueueGap();
+  const edge =
+    line === null || gap === null
+      ? null
+      : gap === line.above
+        ? "above"
+        : line.isLast && gap === line.above + 1
+          ? "below"
+          : null;
   return (
     <li
       ref={setNodeRef}
       data-board-card
+      data-plan-part={planPart}
       style={{ transform: CSS.Translate.toString(transform), transition }}
       className={cn(
         BOARD_CARD_CLASS,
-        "flex items-start gap-1",
+        "relative flex items-start gap-1",
         isDragging ? "opacity-40" : undefined,
+        edge !== null &&
+          "before:pointer-events-none before:absolute before:inset-x-0 before:h-0.5 before:rounded-full before:bg-ring",
+        // Above the first card, the column would cut it off.
+        edge === "above" && (line?.isFirst === true ? "before:-top-px" : "before:-top-1.5"),
+        edge === "below" && "before:-bottom-1.5",
       )}
     >
       {canMove ? (

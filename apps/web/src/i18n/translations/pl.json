@@ -10789,6 +10789,8 @@
   "3fe4225146779aae": "Aby podnieść zadanie, naciśnij Spację lub Enter. Przesuwaj je strzałkami, upuść Spacją lub Enterem, a anuluj Escape.",
   "94b8dc518f914e24": [["count", "plural", { "few": [["count"], " wątki robocze bez zadania"], "many": [["count"], " wątków roboczych bez zadania"], "one": [["count"], " wątek roboczy bez zadania"], "other": [["count"], " wątku roboczego bez zadania"] }]],
   "5422802e214bb9a2": [["count", "plural", { "few": ["Sprawdzanie ", ["count"], " zadań…"], "many": ["Sprawdzanie ", ["count"], " zadań…"], "one": ["Sprawdzanie ", ["count"], " zadania…"], "other": ["Sprawdzanie ", ["count"], " zadania…"] }]],
+  "25762b5181ac71ad": "Rusza od razu",
+  "7a8ff1f9645624b7": "Ruszy, gdy tylko będzie to możliwe",
   "7c23b52c3aa88884": "Użyj opcji „Oznacz jako gotowe” w menu karty.",
   "9b6757613d3372b3": "Otwarte zadania",
   "c94fdda104d52fe0": "Zakończone zadania",
@@ -12276,6 +12278,10 @@
       }
     ]
   ],
+  "c6fdea5bb417d07e": "Kolejka zmieniła się podczas przeciągania, więc nic nie zostało zatwierdzone. Przeciągnij zadanie jeszcze raz.",
+  "7a94fc410f082ee3": "Wcześniejsza zmiana się nie powiodła, więc ta nie została wysłana. Nic nie zostało zatwierdzone. Spróbuj ponownie.",
+  "ab33483352a6e238": "W międzyczasie zatwierdzono je gdzie indziej, więc nic nie wysłano.",
+  "32537e7e1f50c7bf": "Już zatwierdzone",
   "b63ecd9a19cba8ad": "Konto Linear użyte do tego powiązania nie jest już zapisane. Wybierz „Odśwież”, a potem inne konto.",
   "d61d30edd74c071a": "Ten klucz Linear nie ma uprawnień do publikowania tutaj. Poproś o dostęp lub użyj innego klucza.",
   "00e739a5c95b9298": "Miejsce docelowe zostało usunięte w Linear albo ten klucz go nie widzi.",
@@ -14133,6 +14139,12 @@
   "7496bc6edc5be636": "Nie możesz zatwierdzić wszystkich, dopóki któreś zadanie ma niezapisane zmiany.",
   "f66dc3e891fa1d39": "Notatka dla koordynatora (opcjonalnie)",
   "86e76342d29fef7e": [["count", "plural", { "few": [["count"], " zadania czekają na twoje zatwierdzenie"], "many": [["count"], " zadań czeka na twoje zatwierdzenie"], "one": [["count"], " zadanie czeka na twoje zatwierdzenie"], "other": [["count"], " zadania czeka na twoje zatwierdzenie"] }]],
+  "40d37817285e2fd7": "Ukryj: Plan",
+  "98af397692432040": "Sprawdź: Plan",
+  "22d6833af755f416": "Nie udało się uruchomić",
+  "8efe165e7c00b505": "Plan",
+  "1f71e673545a9276": "Ukryj",
+  "aa6ec354f8005e51": "Sprawdź",
   "d4f6784c8ba88767": "Ukryj zadania do zatwierdzenia",
   "393e0370c7771718": "Pokaż zadania do zatwierdzenia",
   "b042c9a47852695d": "Ukryj",
@@ -14184,6 +14196,14 @@
   "b5465a7d28d79aff": "Brak opisu",
   "a402fad2410caecc": "Kolejka się zatrzymała",
   "7fd8888fa56324f6": "Nic nowego nie ruszy",
+  "b805f2d154d1342b": [["count"], " w toku · Nic nowego nie ruszy"],
+  "67ff51d732dce37d": ["Wątki robocze naraz: ", ["limit"]],
+  "a5caf5c5976c6dbb": [
+    ["count", "plural", { "one": ["Działa ", ["count"], " wątek roboczy, limit ", ["limit"]], "few": ["Działają ", ["count"], " wątki robocze, limit ", ["limit"]], "many": ["Działa ", ["count"], " wątków roboczych, limit ", ["limit"]], "other": ["Działa ", ["count"], " wątku roboczego, limit ", ["limit"]] }]
+  ],
+  "74500af84b314fb9": [
+    ["count", "plural", { "one": ["Działa ", ["running"], " z ", ["count"], " wątku roboczego"], "few": ["Działa ", ["running"], " z ", ["count"], " wątków roboczych"], "many": ["Działa ", ["running"], " z ", ["count"], " wątków roboczych"], "other": ["Działa ", ["running"], " z ", ["count"], " wątku roboczego"] }]
+  ],
   "e0381d87799cb0e1": "Mniej wątków roboczych naraz",
   "fd5cb421e5814da2": "Więcej wątków roboczych naraz",
   "46e6a5809bd0c66b": [["count"], " w toku"],

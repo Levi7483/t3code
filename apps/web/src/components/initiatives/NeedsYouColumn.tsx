@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  type HeldTasks,
   isNotHeld,
   type NeedsYouEntry,
   type NeedsYouReason,
@@ -12,13 +13,14 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import { useNavigate } from "@tanstack/react-router";
 import { msg, type Msg, T, useGT, useMessages } from "gt-react";
-import { memo, useState } from "react";
+import { memo, useRef, useState } from "react";
 
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { cn } from "~/lib/utils";
 import { initiativeNeedsYouAtom } from "~/state/initiativeBoard";
 import { textDirection } from "~/textDirection";
 import { buildThreadRouteParams } from "~/threadRoutes";
+import { useLandedClicks } from "../chat/LandedClickGuard";
 import { RelativeTime } from "../RelativeTime";
 import { Button, InlineButton } from "../ui/button";
 import { Spinner } from "../ui/spinner";
@@ -28,13 +30,19 @@ import { BOARD_CARD_CLASS, BoardColumnFrame } from "./BoardColumn";
 import { STAGE_LABELS, useTaskWorkerNames } from "./InitiativeTaskInfo";
 import { TASKS_PAGE_COUNT } from "./InitiativeTaskList";
 import { InitiativeTaskMenu } from "./InitiativeTaskMenu";
+import { NotStartedCard, PlanCard } from "./NeedsYouPlan";
 import { ShowMoreButton } from "./ShowMoreButton";
 import { useArrivalOrder } from "./useArrivalOrder";
 import type { InitiativeTaskDecision } from "./useInitiativeTaskChanges";
+import type { usePlanActions, PlanVersion } from "./usePlanActions";
+import { usePlanHeights } from "./usePlanHeights";
 import { ignoreHeldEnter, useOpenRequest } from "./useOpenRequest";
 import { WorkerRequests } from "./WorkerRequests";
 
-const REASON_LABELS: Record<NeedsYouReason, string | Msg> = {
+/** Why a thread waits. The plan and a task that could not start have cards of their own. */
+type ThreadReason = Exclude<NeedsYouReason, "not-started" | "plan">;
+
+const REASON_LABELS: Record<ThreadReason, string | Msg> = {
   approval: msg("Needs approval"),
   question: msg("Asks a question"),
   waits: msg("Waits for you"),
@@ -76,13 +84,16 @@ export function NeedsYouColumn({
   takesDrops,
   layoutAbove,
   returnedTo,
+  approvable,
   onOpen,
   onDecide,
+  onApprove,
+  onWithdraw,
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly familyRead: ThreadFamilyRead;
-  /** The tasks a drag keeps in To do. */
-  readonly held: ReadonlyArray<InitiativeTaskId> | undefined;
+  /** The tasks a drag keeps in their old column. */
+  readonly held: HeldTasks | undefined;
   /** Mount again when this changes, or closing the open request would look like an answer. */
   readonly canChange: boolean;
   readonly changing: ReadonlyArray<InitiativeTaskId>;
@@ -92,8 +103,11 @@ export function NeedsYouColumn({
   readonly layoutAbove: string;
   /** The task that was just open, which shows even past the limit. */
   readonly returnedTo: InitiativeTaskId | null;
+  readonly approvable: ReturnType<typeof usePlanActions>["approvable"];
   readonly onOpen: OpenTask;
   readonly onDecide: (id: InitiativeTaskId, decision: InitiativeTaskDecision) => void;
+  readonly onApprove: (versions: ReadonlyArray<PlanVersion>) => void;
+  readonly onWithdraw: (id: InitiativeTaskId) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -120,7 +134,9 @@ export function NeedsYouColumn({
     threadRef,
     asking: canChange
       ? ordered.flatMap((entry) =>
-          entry.canAnswer ? [{ id: entry.threadId, title: titleOf(entry) }] : [],
+          entry.canAnswer && entry.threadId !== null
+            ? [{ id: entry.threadId, title: titleOf(entry) }]
+            : [],
         )
       : [],
     asked: null,
@@ -131,6 +147,11 @@ export function NeedsYouColumn({
     ],
   });
   const shown = shownWith(request.openId);
+  const [planOpened, setPlanOpened] = useState(false);
+  if (planOpened && !ordered.some(({ key }) => key === "plan")) setPlanOpened(false);
+  const listRef = useRef<HTMLUListElement>(null);
+  const heights = usePlanHeights(listRef, shown.map(keyOf).join());
+  const planClicks = useLandedClicks(heights === null ? [] : [heights]);
   const workerName = useTaskWorkerNames(
     environmentId,
     shown.flatMap(({ row }) => row ?? []),
@@ -142,7 +163,10 @@ export function NeedsYouColumn({
         params: buildThreadRouteParams(scopeThreadRef(target, threadId)),
       }),
   );
-  const toggle = useStableCallback(request.toggle);
+  const toggle = useStableCallback<Parameters<typeof request.toggle>, void>((thread, opened) => {
+    if (opened) setPlanOpened(false);
+    request.toggle(thread, opened);
+  });
   return (
     <BoardColumnFrame
       column="needs-you"
@@ -153,14 +177,54 @@ export function NeedsYouColumn({
       onKeyDownCapture={ignoreHeldEnter}
     >
       <AnsweredElsewhere title={request.answeredElsewhere} onDismiss={request.dismiss} />
-      <ul aria-label={m(STAGE_LABELS["needs-you"])} className="flex flex-col gap-2">
+      <ul ref={listRef} aria-label={m(STAGE_LABELS["needs-you"])} className="flex flex-col gap-2">
         {shown.map((entry) => {
-          const { key, threadId, canAnswer, row } = entry;
+          const { key, threadId, canAnswer, row, reason } = entry;
+          if (reason === "plan") {
+            return (
+              <PlanCard
+                key={key}
+                threadRef={threadRef}
+                canChange={canChange}
+                guarded={planClicks.moved}
+                opened={planOpened}
+                onToggle={() => {
+                  if (!planOpened) request.close();
+                  setPlanOpened(!planOpened);
+                }}
+                onOpen={onOpen}
+              />
+            );
+          }
+          if (reason === "not-started") {
+            if (row === null) return null;
+            const { version, unsaved } = approvable(row.task);
+            return (
+              <NotStartedCard
+                key={key}
+                threadRef={threadRef}
+                row={row}
+                workerName={workerName(row)}
+                canChange={canChange}
+                isChanging={changing.includes(row.task.id)}
+                guarded={planClicks.moved}
+                fingerprint={version?.fingerprint ?? null}
+                unsaved={unsaved}
+                onOpen={onOpen}
+                onDecide={onDecide}
+                onApprove={onApprove}
+                onWithdraw={onWithdraw}
+              />
+            );
+          }
+          if (threadId === null) return null;
           return (
             <NeedsYouCard
               key={key}
               threadRef={threadRef}
               entry={entry}
+              threadId={threadId}
+              reason={reason}
               title={titleOf(entry)}
               workerName={row === null ? null : workerName(row)}
               canChange={canChange}
@@ -186,7 +250,9 @@ export function NeedsYouColumn({
 /** Memoized, so that a change to one worker redraws only its own card. */
 const NeedsYouCard = memo(function NeedsYouCard({
   threadRef,
-  entry: { key, threadId, row, reason, since, canAnswer },
+  entry: { key, row, since, canAnswer },
+  threadId,
+  reason,
   title,
   workerName,
   canChange,
@@ -199,6 +265,9 @@ const NeedsYouCard = memo(function NeedsYouCard({
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly entry: NeedsYouEntry;
+  readonly threadId: ThreadId;
+  /** Null while the worker is being read again. */
+  readonly reason: ThreadReason | null;
   readonly title: string;
   readonly workerName: string | null;
   readonly canChange: boolean;
@@ -217,7 +286,12 @@ const NeedsYouCard = memo(function NeedsYouCard({
   const m = useMessages();
   const opened = request !== null;
   return (
-    <li data-board-card data-worker-row className={cn(BOARD_CARD_CLASS, "flex flex-col gap-1")}>
+    <li
+      data-board-card
+      data-worker-row
+      data-plan-part={key}
+      className={cn(BOARD_CARD_CLASS, "flex flex-col gap-1")}
+    >
       <div className="flex min-h-6 min-w-0 items-start gap-1.5">
         {row !== null ? (
           <TaskTitleButton row={row} onOpen={onOpen} />

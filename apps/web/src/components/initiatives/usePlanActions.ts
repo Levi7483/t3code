@@ -6,7 +6,7 @@ import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { InitiativePlanApproveInput } from "@t3tools/contracts/initiativePlan";
 import type { InitiativeTask, InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
-import { getMessages } from "gt-react";
+import { getMessages, msg } from "gt-react";
 import { useEffect } from "react";
 import { create } from "zustand";
 
@@ -22,6 +22,7 @@ import { type UnsavedPlace, useUnsavedTasks } from "./initiativeTaskDrafts";
 import { showInitiativeFailure } from "./showInitiativeFailure";
 import {
   INITIATIVE_TASK_FAILURE_TITLES,
+  queueApproval,
   showInitiativeTaskFailure,
 } from "./useInitiativeTaskChanges";
 
@@ -93,6 +94,27 @@ async function decide<A>(
   return null;
 }
 
+/** Why a task dropped on the queue is not sent for approval. */
+export const NOT_SENT = {
+  reordered: msg(
+    "The queue changed while you were dragging, so nothing is approved. Drag the task again.",
+  ),
+  "earlier-failed": msg(
+    "An earlier change failed, so this one wasn't sent. Nothing was approved. Try again.",
+  ),
+  "already-approved": msg("It was approved somewhere else in the meantime, so nothing was sent."),
+};
+
+export async function showNotSent(why: keyof typeof NOT_SENT) {
+  const messages = await getMessages();
+  showInitiativeFailure(
+    messages(
+      why === "already-approved" ? msg("Already approved") : INITIATIVE_TASK_FAILURE_TITLES.approve,
+    ),
+    { kind: "known", message: messages(NOT_SENT[why]), workers: [], report: null },
+  );
+}
+
 /** Shows a refusal on the task's row where there is one, and otherwise as a message of its own. */
 async function showRefusals(
   key: string,
@@ -160,6 +182,20 @@ export function usePlanActions(threadRef: ScopedThreadRef) {
   const withdrawTask = useAtomCommand(serverEnvironment.withdrawInitiativePlan, options);
   const sendTasksBack = useAtomCommand(serverEnvironment.sendBackInitiativePlan, options);
 
+  /** Whether all of them were approved. Shows why where one was not. */
+  const sendApproval = async (tasks: InitiativePlanApproveInput["tasks"]): Promise<boolean> => {
+    const ids = tasks.map(({ id }) => id);
+    const reply = await decide(key, initiativeId, "approve", ids, () =>
+      approveTasks({ environmentId, input: { initiativeId, tasks } }),
+    );
+    if (reply === null) return false;
+    const refusals = reply.value.results.flatMap((result) =>
+      result.refused === null ? [] : [{ id: result.id, message: result.refused.message }],
+    );
+    if (refusals.length > 0) await showRefusals(key, refusals);
+    return refusals.length === 0;
+  };
+
   return {
     pending,
     refused,
@@ -184,14 +220,37 @@ export function usePlanActions(threadRef: ScopedThreadRef) {
       const busy = planState(key).pending;
       const free = tasks.filter(({ id }) => !busy.includes(id));
       if (free.length === 0) return;
-      const ids = free.map(({ id }) => id);
-      const reply = await decide(key, initiativeId, "approve", ids, () =>
-        approveTasks({ environmentId, input: { initiativeId, tasks: free } }),
+      await sendApproval(free);
+    },
+    /**
+     * Approves a task and places it behind `after` in the initiative's order, null for the top and
+     * undefined for where it is. Nothing else can send the task until this has an answer.
+     */
+    approveAt: (version: PlanVersion, after: InitiativeTaskId | null | undefined) => {
+      const { id } = version;
+      const { pending: busy, refused: earlier } = planState(key);
+      if (busy.includes(id)) return;
+      setPlanState(key, { pending: [...busy, id], refused: without(earlier, [id]) });
+      const release = () =>
+        setPlanState(key, { pending: planState(key).pending.filter((other) => other !== id) });
+      queueApproval(
+        key,
+        { id, after },
+        async () => {
+          const tasks = appAtomRegistry.get(initiativeTasksAtom(key));
+          // Approving it again would try to start it again.
+          if (tasks?.find((task) => task.id === id)?.plan?.queued === true) {
+            release();
+            void showNotSent("already-approved");
+            return false;
+          }
+          return sendApproval([{ ...version, ...(after === undefined ? {} : { after }) }]);
+        },
+        () => {
+          release();
+          void showNotSent("earlier-failed");
+        },
       );
-      const refusals = reply?.value.results.flatMap((result) =>
-        result.refused === null ? [] : [{ id: result.id, message: result.refused.message }],
-      );
-      if (refusals !== undefined && refusals.length > 0) await showRefusals(key, refusals);
     },
     withdraw: async (id: InitiativeTaskId) => {
       if (planState(key).pending.includes(id)) return;
@@ -246,10 +305,11 @@ export function useWorkerLimit(threadRef: ScopedThreadRef, saved: number) {
   );
   const read = useAtomValue(initiativeTaskReadAtom(key));
   const save = useAtomCommand(serverEnvironment.setInitiativeWorkerLimit, { reportFailure: false });
+  const accepted = acceptedLimit?.read === read ? (acceptedLimit?.value ?? null) : null;
   return {
-    limit:
-      savingLimit ??
-      (acceptedLimit !== null && acceptedLimit.read === read ? acceptedLimit.value : saved),
+    limit: savingLimit ?? accepted ?? saved,
+    /** Until the server has it and a list that was read after that has arrived. */
+    isSaving: savingLimit !== null || accepted !== null,
     setLimit: (value: number) => {
       const isSaving = planState(key).savingLimit !== null;
       setPlanState(key, { savingLimit: value });
