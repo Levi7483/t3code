@@ -6,5 +6,5 @@ import * as Context from "effect/Context";
  */
 export const InitiativePlanApproval = Context.Reference<boolean>(
   "t3/initiatives/InitiativePlanApproval",
-  { defaultValue: () => false },
+  { defaultValue: () => true },
 );

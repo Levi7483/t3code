@@ -13702,7 +13702,6 @@
   "46f83f7b23a8e6ec": "Startet, sobald du die Initiative fortsetzt",
   "5733bc52b837c742": "Nichts startet, bis du die Initiative aus dem Archiv holst",
   "b9957d6d057521c4": "Die Warteschlange wurde angehalten",
-  "f04b0dd88a42101f": "Wartet auf einen freien Worker",
   "cdd72d9570112ece": "Startet, nachdem der Koordinator mindestens einmal gelaufen ist",
   "02e0c03973ab31f9": "Wartet, bis kein anderer Worker den Projektordner verwendet",
   "26690e6582440adc": "Wartet auf den Start",
@@ -13754,5 +13753,13 @@
   "e0381d87799cb0e1": "Weniger Worker gleichzeitig",
   "fd5cb421e5814da2": "Mehr Worker gleichzeitig",
   "46e6a5809bd0c66b": [["count"], " aktiv"],
-  "196e067a23d9ae9d": "Worker gleichzeitig"
+  "196e067a23d9ae9d": "Worker gleichzeitig",
+  "4484966daa628b3c": [["count", "plural", { "one": ["Ohne ", ["count"], " Commit gestartet, der nicht gepusht ist"], "other": ["Ohne ", ["count"], " Commits gestartet, die nicht gepusht sind"] }]],
+  "68819f15063c630b": "In Linear geschlossen",
+  "8fb20542ac785669": "In Linear abgebrochen",
+  "090414f6ebec7b00": "Die Warteschlange konnte nicht fortgesetzt werden",
+  "23109ab09b2d98e2": "Solange das Worker-Limit 0 ist, startet nichts",
+  "da009839bc4ac5cb": "Wartet auf einen freien Worker",
+  "ecbb011b7ccacc50": "Erneuter Versuch fehlgeschlagen",
+  "110386612b04d852": "Fortsetzen"
 }

@@ -13408,7 +13408,6 @@
   "46f83f7b23a8e6ec": "Começa depois que você retomar a iniciativa",
   "5733bc52b837c742": "Nada começa até você desarquivar a iniciativa",
   "b9957d6d057521c4": "A fila parou",
-  "f04b0dd88a42101f": "Aguarda uma thread de trabalho livre",
   "cdd72d9570112ece": "Começa depois que o coordenador tiver sido executado pelo menos uma vez",
   "02e0c03973ab31f9": "Espera até que nenhuma outra thread de trabalho use a pasta do projeto",
   "26690e6582440adc": "Aguardando para começar",
@@ -13458,5 +13457,13 @@
   "e0381d87799cb0e1": "Menos threads de trabalho ao mesmo tempo",
   "fd5cb421e5814da2": "Mais threads de trabalho ao mesmo tempo",
   "46e6a5809bd0c66b": [["count"], " em execução"],
-  "196e067a23d9ae9d": "Threads de trabalho ao mesmo tempo"
+  "196e067a23d9ae9d": "Threads de trabalho ao mesmo tempo",
+  "4484966daa628b3c": [["count", "plural", { "one": ["Começou sem ", ["count"], " commit que não foi enviado"], "other": ["Começou sem ", ["count"], " commits que não foram enviados"] }]],
+  "68819f15063c630b": "Fechada no Linear",
+  "8fb20542ac785669": "Cancelada no Linear",
+  "090414f6ebec7b00": "Não foi possível continuar a fila",
+  "23109ab09b2d98e2": "Nada começa enquanto o limite de threads de trabalho for 0",
+  "da009839bc4ac5cb": "Aguarda uma thread de trabalho livre",
+  "ecbb011b7ccacc50": "Não foi possível tentar novamente",
+  "110386612b04d852": "Continuar"
 }

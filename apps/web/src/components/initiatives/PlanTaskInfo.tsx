@@ -17,12 +17,13 @@ import { type RefCallback, useEffect, useRef } from "react";
 
 import { useClientSettings } from "~/hooks/useSettings";
 import { useNowMinute } from "~/hooks/useNowMinute";
+import { initiativeQueueAtom } from "~/state/initiativeTasks";
 import { providersIgnoringCheckedAtAtom } from "~/state/server";
 import { textDirection } from "~/textDirection";
 import { formatDateTimeTimestamp } from "~/timestampFormat";
 import { getTriggerDisplayModelName } from "../chat/providerIconUtils";
 import type { UnsavedPlace } from "./initiativeTaskDrafts";
-import { addRefusalLine } from "./usePlanActions";
+import { addRefusalLine, useWorkerLimit } from "./usePlanActions";
 
 const FILES_SHOWN = 3;
 const NAMES_SHOWN = 2;
@@ -216,7 +217,6 @@ const PLAIN_WAITS = {
   paused: msg("Starts after you resume the initiative"),
   archived: msg("Nothing starts until you unarchive the initiative"),
   "queue-stopped": msg("The queue stopped"),
-  slot: msg("Waits for a free worker"),
   "never-ran": msg("Starts after the coordinator has run at least once"),
   "shared-folder": msg("Waits until no other worker uses the project folder"),
   unknown: msg("Waiting to start"),
@@ -238,11 +238,23 @@ function RetryWait({ at, message }: { readonly at: string; readonly message: str
   );
 }
 
+function SlotWait({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
+  const queue = useAtomValue(initiativeQueueAtom(threadKey(threadRef)));
+  const { limit } = useWorkerLimit(threadRef, queue?.limit ?? 0);
+  return queue !== null && limit === 0 ? (
+    <T>Nothing starts while the worker limit is 0</T>
+  ) : (
+    <T>Waits for a free worker</T>
+  );
+}
+
 /** Why a queued task has not started, or that it is starting. */
 export function PlanWait({
+  threadRef,
   task,
   tasks,
 }: {
+  readonly threadRef: ScopedThreadRef;
   readonly task: InitiativeTask;
   readonly tasks: ReadonlyArray<InitiativeTask>;
 }) {
@@ -296,6 +308,8 @@ export function PlanWait({
       return m(ISSUE_WAITS[wait.mark]);
     case "retry":
       return <RetryWait at={wait.at} message={wait.message} />;
+    case "slot":
+      return <SlotWait threadRef={threadRef} />;
     default:
       return m(PLAIN_WAITS[wait.kind]);
   }

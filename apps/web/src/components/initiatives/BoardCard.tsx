@@ -14,6 +14,7 @@ import { useOpenBoardIssueLink } from "./boardIssueLinks";
 import type { UnsavedPlace } from "./initiativeTaskDrafts";
 import { TaskWorker } from "./InitiativeTaskInfo";
 import { InitiativeTaskMenu, type InitiativeTaskMenuMove } from "./InitiativeTaskMenu";
+import { LinearLabels } from "./LinearLabels";
 import { PlanRefusal, UnsavedLine } from "./PlanTaskInfo";
 import type { InitiativeTaskDecision } from "./useInitiativeTaskChanges";
 import type { PlanVersion } from "./usePlanActions";
@@ -68,19 +69,22 @@ export function BoardCardDetails({
   return (
     <div className="flex flex-col items-start gap-0.5 text-xs">
       {issue === null ? null : (
-        <InlineButton
-          tone="muted"
-          render={
-            <a
-              href={issue.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={(event) => openIssueLink(event, issue.url)}
-            />
-          }
-        >
-          {issue.key}
-        </InlineButton>
+        <div className="flex flex-wrap items-center gap-x-2">
+          <InlineButton
+            tone="muted"
+            render={
+              <a
+                href={issue.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(event) => openIssueLink(event, issue.url)}
+              />
+            }
+          >
+            {issue.key}
+          </InlineButton>
+          <LinearLabels task={row.task} />
+        </div>
       )}
       <TaskWorker threadRef={threadRef} row={row} name={workerName} hasPanel={false} />
     </div>

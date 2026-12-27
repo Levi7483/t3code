@@ -5,9 +5,10 @@ import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { InitiativeError } from "@t3tools/contracts/initiative";
 import type { InitiativeTaskError, InitiativeTaskPlan } from "@t3tools/contracts/initiativeTask";
+import { ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { expect, it, vi } from "vite-plus/test";
@@ -817,6 +818,38 @@ it.each([
     await vi.waitFor(() => expect(server.calls).toEqual([approval(["csv", "csv-2"])]));
   },
 );
+
+it("a worker whose workspace could not be set up says why, in the list and on the page", async () => {
+  const id = "failed-setup-reason";
+  const reason = "Could not create the branch t3/export: it already exists.";
+  const csv = {
+    ...threadWithHistory(`${id}-csv`, 1),
+    title: "Export worker",
+    workerOf: ThreadId.make(id),
+  };
+  await using opened = await openPlan(id, "Tasks", {
+    tasks: [plannedTask("csv", CSV, {}, workedBy(csv.id))],
+    threads: () => [
+      {
+        ...csv,
+        shell: {
+          status: "failed",
+          lastError: reason,
+          lastErrorCode: ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+          latestRunId: RunId.make("setup-run"),
+        },
+      },
+    ],
+  });
+  const { panel } = opened;
+  const retry = panel.getByRole("button", { name: `Try again: ${CSV}`, exact: true });
+  await expect.element(panel.getByText(reason)).toBeVisible();
+  await expect.element(retry).toBeVisible();
+  await panel.getByRole("button", { name: CSV, exact: true }).click();
+  await expect.element(panel.getByRole("button", { name: "Back to tasks" })).toBeVisible();
+  await expect.element(panel.getByText(reason)).toBeVisible();
+  await expect.element(retry).toBeVisible();
+});
 
 it("Withdraw and Try again ignore clicks for a moment once their rows moved", async () => {
   await using opened = await openPlan("moved-queue", "Tasks", {
@@ -1943,6 +1976,56 @@ it("a changed task waits for approval again, and one that could not start can be
   await approveOf(panel, CSV).click();
   await expect.element(heading(panel, "Queued", 2)).toBeVisible();
   expect(server.calls).toEqual([approval(["speed", "speed-1"]), approval(["csv", "csv-2"])]);
+});
+
+it("a task says that its worker started without commits that aren't pushed", async () => {
+  const root = ThreadId.make("left-out");
+  const worker = looseWorker(root, "csv", "Export worker");
+  await using opened = await openPlan(root, "Tasks", {
+    tasks: [plannedTask("csv", CSV, { commitsLeftOut: 2 }, workedBy(worker.id))],
+    threads: () => [worker],
+  });
+  await expect
+    .element(rowOf(opened.panel, CSV))
+    .toMatchTextContent("Started without 2 commits that aren't pushed");
+});
+
+it("a queue that stopped again shows the new reason before it is continued", async () => {
+  const [first, second] = ["2026-03-17T19:12:28.000Z", "2026-03-17T19:20:00.000Z"] as const;
+  const message = "The queue stopped again since you last looked.";
+  const newer = Promise.withResolvers<() => void>();
+  await using opened = await openPlan("stopped-again", "Tasks", {
+    tasks: [plannedTask("csv", CSV, queued)],
+    queue: { stopped: { reason: "Two workers in a row failed.", at: first } },
+    reply: (save, index) =>
+      index > 0
+        ? save
+        : Effect.promise(() => newer.promise).pipe(
+            Effect.tap((stop) => Effect.sync(stop)),
+            Effect.andThen(refusedChange(message)),
+          ),
+  });
+  const { panel, server } = opened;
+  const goOn = panel.getByRole("button", { name: "Continue", exact: true });
+  await goOn.click();
+  await expect.element(goOn).toBeDisabled();
+  newer.resolve(() => server.setQueue({ stopped: { reason: "Codex is signed out.", at: second } }));
+  await vi.waitFor(() => {
+    expect(panel.getByText("Codex is signed out.").elements()).toHaveLength(1);
+    expect(takesClicks(goOn)).toBe(false);
+    clickNow(goOn);
+  });
+  await expect
+    .element(failurePopUp("Could not continue the queue").getByText(message))
+    .toBeVisible();
+  await goOn.click();
+  await expect.element(goOn).not.toBeInTheDocument();
+  expect(server.calls).toEqual(
+    [first, second].map((stoppedAt) => ({
+      method: "initiativePlan.continue",
+      input: { stoppedAt },
+    })),
+  );
 });
 
 it("approvals can be given while paused, and only read while archived or without permission", async () => {

@@ -116,7 +116,7 @@ export function PlanQueue({
               </div>
               <div className="flex flex-col gap-0.5 px-1 pb-0.5 text-xs text-secondary-label">
                 <p className="wrap-anywhere">
-                  <PlanWait task={task} tasks={tasks} />
+                  <PlanWait threadRef={threadRef} task={task} tasks={tasks} />
                 </p>
                 {overlap(task)}
               </div>

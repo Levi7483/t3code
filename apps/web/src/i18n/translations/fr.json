@@ -13507,7 +13507,6 @@
   "46f83f7b23a8e6ec": "Démarre une fois que vous reprenez l’initiative",
   "5733bc52b837c742": "Rien ne démarre tant que vous n’avez pas désarchivé l’initiative",
   "b9957d6d057521c4": "La file d’attente s’est arrêtée",
-  "f04b0dd88a42101f": "Attend un fil de travail libre",
   "cdd72d9570112ece": "Démarre une fois que le coordinateur s’est exécuté au moins une fois",
   "02e0c03973ab31f9": "Attend qu’aucun autre fil de travail n’utilise le dossier du projet",
   "26690e6582440adc": "En attente de démarrage",
@@ -13559,5 +13558,13 @@
   "e0381d87799cb0e1": "Moins de fils de travail simultanés",
   "fd5cb421e5814da2": "Plus de fils de travail simultanés",
   "46e6a5809bd0c66b": [["count"], " en cours"],
-  "196e067a23d9ae9d": "Fils de travail simultanés"
+  "196e067a23d9ae9d": "Fils de travail simultanés",
+  "4484966daa628b3c": [["count", "plural", { "one": ["Démarré sans ", ["count"], " commit qui n’a pas été poussé"], "other": ["Démarré sans ", ["count"], " commits qui n’ont pas été poussés"] }]],
+  "68819f15063c630b": "Fermé dans Linear",
+  "8fb20542ac785669": "Annulé dans Linear",
+  "090414f6ebec7b00": "Impossible de reprendre la file d’attente",
+  "23109ab09b2d98e2": "Rien ne démarre tant que la limite de fils de travail est à 0",
+  "da009839bc4ac5cb": "Attend un fil de travail libre",
+  "ecbb011b7ccacc50": "Impossible de réessayer",
+  "110386612b04d852": "Continuer"
 }

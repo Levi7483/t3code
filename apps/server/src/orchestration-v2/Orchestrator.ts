@@ -139,7 +139,11 @@ import {
 } from "./DelegatedWork.ts";
 import { SaveWithCommand } from "./SaveWithCommand.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
-import { NEEDS_APPROVAL_MESSAGE } from "../initiatives/coordinatorStartGate.ts";
+import {
+  COORDINATOR_DRIVERS,
+  COORDINATOR_PROVIDER_MESSAGE,
+  NEEDS_APPROVAL_MESSAGE,
+} from "../initiatives/coordinatorStartGate.ts";
 import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { ServerActivation, withoutParentSpan } from "../serverActivation.ts";
@@ -2169,6 +2173,31 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       Effect.map((membership) => membership?.role === "coordinator"),
       Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })),
     );
+  /** Only for a server where the user approves new work. */
+  const refuseCoordinatorProvider = Effect.fn("Orchestrator.refuseCoordinatorProvider")(function* (
+    command: Extract<
+      DispatchCommand,
+      {
+        readonly type:
+          | "message.dispatch"
+          | "queued-run.edit"
+          | "runtime-request.respond"
+          | "thread.model-selection.set"
+          | "provider.switch";
+      }
+    >,
+    instanceId: ProviderInstanceId,
+  ) {
+    if (!(yield* coordinatesInitiative(command.threadId))) return;
+    // The command itself fails for an instance that no longer exists.
+    const adapter = yield* providerAdapters.get(instanceId).pipe(Effect.option);
+    if (Option.isNone(adapter) || COORDINATOR_DRIVERS.has(adapter.value.driver)) return;
+    return yield* new OrchestratorCommandRejectedError({
+      commandId: command.commandId,
+      commandType: command.type,
+      cause: COORDINATOR_PROVIDER_MESSAGE,
+    });
+  });
   const refuseWhileInitiativeHalted = Effect.fn("Orchestrator.refuseWhileInitiativeHalted")(
     function* (command: { readonly commandId: CommandId; readonly threadId: ThreadId }) {
       const { commandId, threadId } = command;
@@ -20398,6 +20427,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           threadId: command.parentThreadId,
         });
       }
+    }
+
+    if (
+      initiatives.planApproval &&
+      (command.type === "message.dispatch" ||
+        command.type === "queued-run.edit" ||
+        command.type === "runtime-request.respond" ||
+        command.type === "thread.model-selection.set" ||
+        command.type === "provider.switch") &&
+      command.modelSelection !== undefined
+    ) {
+      yield* refuseCoordinatorProvider(command, command.modelSelection.instanceId);
     }
 
     const condition = yield* DispatchCondition;

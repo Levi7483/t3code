@@ -1,3 +1,4 @@
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   type InitiativeQueue,
   type InitiativeTask,
@@ -6,6 +7,13 @@ import {
   type InitiativeTaskWait,
   ownPullRequests,
 } from "@t3tools/contracts/initiativeTask";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { isProviderAvailable, type ServerProvider } from "@t3tools/contracts/server";
+import {
+  resolveProjectProviderInstanceEnabled,
+  type ServerSettings,
+} from "@t3tools/contracts/settings";
+import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 
 import type { InitiativeTaskRow } from "./initiativeTaskList.ts";
 import { initiativeTaskStage } from "./initiativeTaskStage.ts";
@@ -202,6 +210,56 @@ export function planWait(
   }
 }
 
+/** Whether the provider lists the model and each option, so that the server won't refuse them. */
+function offersSelection({ models }: ServerProvider, { model, options = [] }: ModelSelection) {
+  if (new Set(options.map(({ id }) => id)).size < options.length) return false;
+  const offered = models.find(({ slug }) => slug === model);
+  if (offered === undefined) return models.length === 0;
+  const descriptors = offered.capabilities?.optionDescriptors;
+  return (
+    descriptors === undefined ||
+    options.every(({ id, value }) => {
+      const descriptor = descriptors.find((candidate) => candidate.id === id);
+      // Whether a worker may have an agent's own mode depends on its coordinator's access.
+      if (descriptor === undefined || descriptor.role === "mode") return false;
+      return descriptor.type === "boolean"
+        ? typeof value === "boolean"
+        : descriptor.options.some((choice) => choice.id === value);
+    })
+  );
+}
+
+/** Whether nothing known about the task's provider would hold its worker back or refuse it. */
+export function canStartOn({
+  selection,
+  providers,
+  settings,
+  projectId,
+  now,
+}: {
+  readonly selection: ModelSelection;
+  readonly providers: ReadonlyArray<ServerProvider>;
+  readonly settings: ServerSettings | null;
+  readonly projectId: ProjectId;
+  readonly now: number;
+}): boolean {
+  const { instanceId, model } = selection;
+  const provider = providers.find((candidate) => candidate.instanceId === instanceId);
+  return (
+    provider !== undefined &&
+    settings !== null &&
+    isProviderAvailable(provider) &&
+    provider.enabled &&
+    provider.installed &&
+    provider.status !== "error" &&
+    provider.status !== "disabled" &&
+    provider.auth.status !== "unauthenticated" &&
+    offersSelection(provider, selection) &&
+    resolveProjectProviderInstanceEnabled(settings, projectId, instanceId) &&
+    exhaustedUsageWindow(provider, now, model) === undefined
+  );
+}
+
 /** Whether a task that others wait for is done, by what the server goes by. */
 function countsAsDone(
   { task, stage }: InitiativeTaskRow,
@@ -228,8 +286,13 @@ export function waitOnceApproved(input: {
   /** Whether the list and the initiative are as the server has them. */
   readonly isUpToDate: boolean;
   readonly workersRead: boolean;
-  /** Whether workers may have no folder of their own, and then run one at a time. */
+  /**
+   * Whether workers may have no folder of their own. Then one at a time runs in the project, and
+   * this initiative can't tell whether another one's does.
+   */
   readonly mayShareFolder: boolean;
+  /** See `canStartOn`. */
+  readonly canStartOnModel: boolean;
 }): InitiativeTaskWait | "now" | "unsure" {
   const { row, rows, above, queue } = input;
   const mark = row.task.linear?.mark ?? null;
@@ -262,12 +325,21 @@ export function waitOnceApproved(input: {
     ({ plan }) =>
       plan?.starting !== true &&
       plan?.problem === undefined &&
-      (plan?.waiting === undefined || plan.waiting.kind === "slot"),
+      (plan?.waiting === undefined ||
+        plan.waiting.kind === "slot" ||
+        plan.waiting.kind === "retry"),
   ).length;
   const hasFreeWorker = startFirst < limit - running;
-  const hasFolder = !input.mayShareFolder || (running === 0 && startFirst === 0);
+  // Linear can have lost the whole project, which only the server knows.
+  const isIssueSure = row.task.linear === undefined;
   // The queue starts workers from the coordinator's last turn, so it needs to have had one.
   const coordinatorWorked =
     running > 0 || rows.some(({ task }) => task.plan?.approval === "proposed");
-  return hasFreeWorker && hasFolder && coordinatorWorked ? "now" : "unsure";
+  return hasFreeWorker &&
+    !input.mayShareFolder &&
+    input.canStartOnModel &&
+    isIssueSure &&
+    coordinatorWorked
+    ? "now"
+    : "unsure";
 }

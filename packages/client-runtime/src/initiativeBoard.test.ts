@@ -60,6 +60,7 @@ const row = (
   finished: stage === "done" || stage === "canceled",
   doneBy: null,
   canAnswer: false,
+  failedSetup: null,
   workerTitle: null,
 });
 const ids = (rows: ReadonlyArray<InitiativeTaskRow>) => rows.map(({ task }) => task.id).join(" ");
@@ -317,6 +318,7 @@ describe("initiativeNeedsYou", () => {
         row: isTask ? rows.find((entry) => entry.task.id === id) : null,
         reason,
         canAnswer: answer === "answer",
+        failedSetup: null,
         since: iso(at),
       };
     });
@@ -346,6 +348,7 @@ describe("initiativeNeedsYou", () => {
         row: kept,
         reason: null,
         canAnswer: false,
+        failedSetup: null,
         since: iso(0),
       },
       {
@@ -355,6 +358,7 @@ describe("initiativeNeedsYou", () => {
         row: notRestarted,
         reason: "not-started",
         canAnswer: false,
+        failedSetup: null,
         since: iso(0),
       },
     ]);
@@ -371,6 +375,7 @@ describe("initiativeNeedsYou", () => {
       row: null,
       reason: "plan",
       canAnswer: false,
+      failedSetup: null,
       since: iso(since),
     });
     const { entries, rows, workersWithoutTask } = needsYou({
@@ -431,6 +436,7 @@ describe("initiativeNeedsYou", () => {
         row: null,
         reason: shows.reason,
         canAnswer: true,
+        failedSetup: null,
         since: iso(shows.at),
       },
     ]);

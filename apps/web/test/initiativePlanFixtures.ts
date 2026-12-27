@@ -9,6 +9,7 @@ import type {
 } from "@t3tools/contracts/initiativeLinearSuggestion";
 import type {
   InitiativePlanApproveInput,
+  InitiativePlanContinueInput,
   InitiativePlanSendBackInput,
   InitiativePlanSetWorkerLimitInput,
   InitiativePlanWithdrawInput,
@@ -347,6 +348,10 @@ export function servePlan(id: string, options: ServePlanOptions) {
       return {};
     },
   );
+  answer(WS_METHODS.initiativePlanContinue, (_input: InitiativePlanContinueInput) => {
+    list.update((current) => ({ ...current, queue: { ...current.queue, stopped: null } }));
+    return {};
+  });
   // Only the order and whether it is finished, as nothing else is changed in these tests.
   answer(
     WS_METHODS.initiativeTasksUpdate,

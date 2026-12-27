@@ -68,12 +68,20 @@ export function InitiativeTasksTab(props: TasksTabProps) {
 }
 
 /** Everything about a row that decides where it and its controls are. */
-export const layoutOf = ({ task, stage, finished, doneBy, canAnswer }: InitiativeTaskRow) =>
+export const layoutOf = ({
+  task,
+  stage,
+  finished,
+  doneBy,
+  canAnswer,
+  failedSetup,
+}: InitiativeTaskRow) =>
   JSON.stringify([
     task.id,
     finished,
     doneBy,
     canAnswer,
+    failedSetup,
     task.resolution === null,
     task.plan && [
       task.plan.approval,
@@ -81,6 +89,7 @@ export const layoutOf = ({ task, stage, finished, doneBy, canAnswer }: Initiativ
       task.plan.starting,
       task.plan.problem,
       task.plan.waiting,
+      task.plan.commitsLeftOut,
     ],
     task.worker && [task.worker.pullRequests.length, task.worker.gone, stage === "in-review"],
   ]);
@@ -193,7 +202,7 @@ function LoadedTasks({
   const topClicks = useLandedClicks([...above, `moved by scrolling:${scrollJumps}`]);
   const clicks = useLandedClicks([
     ...above,
-    `plan:${queue?.stopped?.reason ?? ""}:${plannedShown.map(layoutOf).join()}`,
+    `plan:${queue?.stopped?.at ?? ""}:${plannedShown.map(layoutOf).join()}`,
     `lines:${JSON.stringify(lines)}`,
     ...(planHeights === null ? [] : [`plan heights:${planHeights}`]),
     `rows:${finished.length > 0}:${open.length > shownOpen.length}:${shown.map(layoutOf).join()}`,
@@ -310,7 +319,9 @@ function LoadedTasks({
             <>
               {queue?.stopped == null && planned.length === 0 ? null : (
                 <div data-plan-part="plan" className="flex flex-col gap-3">
-                  {queue === null ? null : <QueueStopped queue={queue} />}
+                  {queue === null ? null : (
+                    <QueueStopped threadRef={threadRef} queue={queue} canChange={canChange} />
+                  )}
                   <PlanApproval {...planSection} />
                   <PlanQueue {...planSection} />
                 </div>

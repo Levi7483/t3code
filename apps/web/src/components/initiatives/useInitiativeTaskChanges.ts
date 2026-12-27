@@ -47,6 +47,7 @@ export const INITIATIVE_TASK_FAILURE_TITLES = {
   withdraw: msg("Could not take it out of the queue"),
   sendBack: msg("Could not send back"),
   limit: msg("Could not save the limit"),
+  continue: msg("Could not continue the queue"),
   seen: msg("Could not mark the board as seen"),
 };
 

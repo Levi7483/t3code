@@ -14304,7 +14304,6 @@
   "46f83f7b23a8e6ec": "Ruszy, gdy wznowisz inicjatywę",
   "5733bc52b837c742": "Nic nie ruszy, dopóki nie przywrócisz inicjatywy z archiwum",
   "b9957d6d057521c4": "Kolejka się zatrzymała",
-  "f04b0dd88a42101f": "Czeka na wolny wątek roboczy",
   "cdd72d9570112ece": "Ruszy, gdy koordynator uruchomi się co najmniej raz",
   "02e0c03973ab31f9": "Czeka, aż żaden inny wątek roboczy nie będzie używać folderu projektu",
   "26690e6582440adc": "Czeka na uruchomienie",
@@ -14406,5 +14405,24 @@
   "e0381d87799cb0e1": "Mniej wątków roboczych naraz",
   "fd5cb421e5814da2": "Więcej wątków roboczych naraz",
   "46e6a5809bd0c66b": [["count"], " w toku"],
-  "196e067a23d9ae9d": "Wątki robocze naraz"
+  "196e067a23d9ae9d": "Wątki robocze naraz",
+  "4484966daa628b3c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Rozpoczęto bez ", ["count"], " commita, który nie został wypchnięty"],
+        "few": ["Rozpoczęto bez ", ["count"], " commitów, które nie zostały wypchnięte"],
+        "many": ["Rozpoczęto bez ", ["count"], " commitów, które nie zostały wypchnięte"],
+        "other": ["Rozpoczęto bez ", ["count"], " commita, które nie zostały wypchnięte"]
+      }
+    ]
+  ],
+  "68819f15063c630b": "Zamknięte w Linear",
+  "8fb20542ac785669": "Anulowane w Linear",
+  "090414f6ebec7b00": "Nie udało się wznowić kolejki",
+  "23109ab09b2d98e2": "Nic nie ruszy, dopóki limit wątków roboczych wynosi 0",
+  "da009839bc4ac5cb": "Czeka na wolny wątek roboczy",
+  "ecbb011b7ccacc50": "Nie udało się spróbować ponownie",
+  "110386612b04d852": "Kontynuuj"
 }

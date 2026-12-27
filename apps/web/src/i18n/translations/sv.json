@@ -13188,7 +13188,6 @@
   "46f83f7b23a8e6ec": "Startar när du återupptar initiativet",
   "5733bc52b837c742": "Inget startar förrän du avarkiverar initiativet",
   "b9957d6d057521c4": "Kön har stoppats",
-  "f04b0dd88a42101f": "Väntar på en ledig arbetstråd",
   "cdd72d9570112ece": "Startar när koordinatorn har körts minst en gång",
   "02e0c03973ab31f9": "Väntar tills ingen annan arbetstråd använder projektmappen",
   "26690e6582440adc": "Väntar på att starta",
@@ -13238,5 +13237,13 @@
   "e0381d87799cb0e1": "Färre arbetstrådar samtidigt",
   "fd5cb421e5814da2": "Fler arbetstrådar samtidigt",
   "46e6a5809bd0c66b": [["count"], " körs"],
-  "196e067a23d9ae9d": "Arbetstrådar samtidigt"
+  "196e067a23d9ae9d": "Arbetstrådar samtidigt",
+  "4484966daa628b3c": [["count", "plural", { "one": ["Startade utan ", ["count"], " commit som inte har pushats"], "other": ["Startade utan ", ["count"], " commits som inte har pushats"] }]],
+  "68819f15063c630b": "Stängt i Linear",
+  "8fb20542ac785669": "Avbrutet i Linear",
+  "090414f6ebec7b00": "Kunde inte fortsätta kön",
+  "23109ab09b2d98e2": "Inget startar så länge gränsen för arbetstrådar är 0",
+  "da009839bc4ac5cb": "Väntar på en ledig arbetstråd",
+  "ecbb011b7ccacc50": "Kunde inte försöka igen",
+  "110386612b04d852": "Fortsätt"
 }

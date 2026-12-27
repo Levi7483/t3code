@@ -13448,7 +13448,6 @@
   "46f83f7b23a8e6ec": "Empieza cuando reanudes la iniciativa",
   "5733bc52b837c742": "No empieza nada hasta que desarchives la iniciativa",
   "b9957d6d057521c4": "La cola se detuvo",
-  "f04b0dd88a42101f": "Espera un hilo de trabajo libre",
   "cdd72d9570112ece": "Empieza cuando el coordinador se haya ejecutado al menos una vez",
   "02e0c03973ab31f9": "Espera hasta que ningún otro hilo de trabajo use la carpeta del proyecto",
   "26690e6582440adc": "Esperando para empezar",
@@ -13498,5 +13497,13 @@
   "e0381d87799cb0e1": "Menos hilos de trabajo a la vez",
   "fd5cb421e5814da2": "Más hilos de trabajo a la vez",
   "46e6a5809bd0c66b": [["count"], " en curso"],
-  "196e067a23d9ae9d": "Hilos de trabajo a la vez"
+  "196e067a23d9ae9d": "Hilos de trabajo a la vez",
+  "4484966daa628b3c": [["count", "plural", { "one": ["Empezó sin ", ["count"], " commit que no se ha subido"], "other": ["Empezó sin ", ["count"], " commits que no se han subido"] }]],
+  "68819f15063c630b": "Cerrada en Linear",
+  "8fb20542ac785669": "Cancelada en Linear",
+  "090414f6ebec7b00": "No se pudo reanudar la cola",
+  "23109ab09b2d98e2": "No empieza nada mientras el límite de hilos de trabajo sea 0",
+  "da009839bc4ac5cb": "Espera un hilo de trabajo libre",
+  "ecbb011b7ccacc50": "No se pudo volver a intentar",
+  "110386612b04d852": "Continuar"
 }
