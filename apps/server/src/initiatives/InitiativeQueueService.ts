@@ -190,11 +190,13 @@ const make = Effect.gen(function* () {
     // A question found in a reply comes after the worker's turn, with its changes half finished.
     const asking = yield* sql`
       SELECT 1 FROM initiatives i
+      JOIN orchestration_v2_projection_threads c ON c.thread_id = i.coordinator_thread_id
       JOIN orchestration_v2_projection_subagents task ON task.thread_id = i.coordinator_thread_id
       JOIN orchestration_v2_projection_threads t ON t.thread_id = task.child_thread_id
       JOIN orchestration_v2_projection_runtime_requests request ON request.thread_id = t.thread_id
       WHERE t.project_id = ${projectId} AND task.origin = 'app_owned'
-        AND t.archived_at IS NULL AND t.deleted_at IS NULL
+        -- Nobody can answer in an archived initiative.
+        AND c.archived_at IS NULL AND t.archived_at IS NULL AND t.deleted_at IS NULL
         AND request.status = 'pending' AND request.kind = 'user_input'
       LIMIT 1
     `;
