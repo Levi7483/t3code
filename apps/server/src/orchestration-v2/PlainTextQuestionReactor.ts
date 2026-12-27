@@ -1,4 +1,4 @@
-import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import { subagentResultForRun } from "@t3tools/provider-core/server/subagentProjection";
@@ -100,7 +100,7 @@ const reasonOf = (cause: Cause.Cause<unknown>) => {
   const lines = message
     .split(/[\r\n]+/)
     .map((line) => line.trim())
-    .filter((line) => line !== "");
+    .filter((line) => /[\p{L}\p{N}]/u.test(line));
   const ends = lines.length > 1 ? [lines[0]!, lines.at(-1)!] : lines;
   return ends.map(tidyLine).join(" … ") || "Unknown error";
 };
@@ -217,6 +217,61 @@ const make = Effect.gen(function* () {
     return new Set(rows.map((row) => row.id));
   });
 
+  /** The threads below this one in its initiative, and the questions its family has open. */
+  const readFamily = Effect.fn("PlainTextQuestionReactor.readFamily")(function* (
+    threadId: ThreadId,
+  ) {
+    const relatives = yield* sql<{ readonly id: ThreadId; readonly isBelow: 0 | 1 }>`
+      WITH RECURSIVE below(id) AS (
+        SELECT ${threadId}
+        UNION
+        SELECT task.child_thread_id FROM below
+        JOIN orchestration_v2_projection_subagents task ON task.thread_id = below.id
+        WHERE task.origin = 'app_owned' AND task.child_thread_id IS NOT NULL
+      ), above(id) AS (
+        SELECT ${threadId}
+        UNION
+        SELECT json_extract(t.payload_json, '$.lineage.parentThreadId') FROM above
+        JOIN orchestration_v2_projection_threads t ON t.thread_id = above.id
+        WHERE json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+      )
+      SELECT id AS "id", 1 AS "isBelow" FROM below WHERE id <> ${threadId}
+      UNION ALL
+      SELECT id, 0 FROM above WHERE id <> ${threadId}
+    `;
+    const requests = yield* sql<{ readonly id: RuntimeRequestId; readonly threadId: ThreadId }>`
+      SELECT runtime_request_id AS "id", request.thread_id AS "threadId"
+      FROM orchestration_v2_projection_runtime_requests request
+      JOIN orchestration_v2_projection_threads t ON t.thread_id = request.thread_id
+      WHERE ${sql.in(
+        "request.thread_id",
+        relatives.map(({ id }) => id),
+      )}
+        AND request.status = 'pending' AND request.kind = 'user_input' AND t.deleted_at IS NULL
+      ORDER BY request.created_at DESC
+    `;
+    const openQuestions = yield* Effect.forEach(requests, (request) =>
+      Effect.map(
+        projections.getThreadRecords(request.threadId, ["turnItems"], {
+          turnItemRequestIds: [request.id],
+          turnItemTypes: ["user_input_request"],
+        }),
+        ({ turnItems }) => ({
+          requestId: request.id,
+          texts: turnItems.flatMap((item) =>
+            item.type === "user_input_request"
+              ? item.questions.map(({ question }) => question)
+              : [],
+          ),
+        }),
+      ),
+    );
+    return {
+      below: relatives.flatMap(({ id, isBelow }) => (isBelow === 1 ? [id] : [])),
+      openQuestions: openQuestions.filter(({ texts }) => texts.length > 0),
+    };
+  });
+
   /** The unread replies of a thread that has stopped, or null when it isn't to be checked now. */
   const readStopped = Effect.fn("PlainTextQuestionReactor.readStopped")(function* (
     threadId: ThreadId,
@@ -322,6 +377,7 @@ const make = Effect.gen(function* () {
       projectId: shell.projectId,
       worktreePath: shell.worktreePath,
       replies: repliesToRead({ runs, messages, replies, checked }),
+      ...(yield* readFamily(threadId)),
     };
   });
 
@@ -412,27 +468,62 @@ const make = Effect.gen(function* () {
       // The thread can have moved on while this waited for its place.
       const current = yield* readForCheck(threadId);
       if (current?.runId !== runId) return null;
-      if (current.replies === null) return [];
+      const { projectId, below, openQuestions } = current;
+      if (current.replies === null) return { questions: [], openQuestions };
+      const busy = new Set(yield* threadLock.activeKeys);
+      if (below.some((id) => busy.has(id))) return "wait";
       asked = true;
-      const { projectId } = current;
       const { questions } = yield* textGeneration
-        .findWaitingQuestions({ cwd, ...current.replies, modelSelection, projectId })
+        .findWaitingQuestions({
+          cwd,
+          ...current.replies,
+          openQuestions: openQuestions.flatMap(({ texts }) => texts),
+          modelSelection,
+          projectId,
+        })
         .pipe(
           timeoutResponse({ operation: "findWaitingQuestions", responseTimeout: CHECK_TIMEOUT }),
         );
-      return questions;
+      return { questions, openQuestions };
     });
-    yield* Effect.gen(function* () {
-      const questions = yield* checks.withPermits(1)(askModel);
-      const still = questions === null ? null : yield* readForCheck(threadId);
-      if (questions === null || still?.runId !== runId) {
+    // The user is asked once, so the threads below go first: what they ask is then known to be open.
+    // This only waits downwards and without one of the places, so two checks can't block each other.
+    const askAfterThreadsBelow = Effect.gen(function* () {
+      let below = stopped.below;
+      while (true) {
+        yield* Effect.forEach(below, (id) => threadLock.withLock(id, Effect.void), {
+          concurrency: "unbounded",
+          discard: true,
+        });
+        const answer = yield* checks.withPermits(1)(askModel);
+        if (answer !== "wait") return answer;
+        below = (yield* readFamily(threadId)).below;
+      }
+    });
+    const checkOnce = Effect.fnUntraced(function* (mayRepeat: boolean) {
+      const answer = yield* askAfterThreadsBelow;
+      const still = answer === null ? null : yield* readForCheck(threadId);
+      if (answer === null || still?.runId !== runId) {
         yield* Effect.logDebug("The thread moved on while it was checked for a question", {
           threadId,
           runId,
         });
-        return;
+        return true;
       }
-      yield* record(threadId, still, still.replies === null ? [] : questions);
+      const questions = still.replies === null ? [] : answer.questions;
+      const known = new Set(answer.openQuestions.map(({ requestId }) => requestId));
+      if (
+        mayRepeat &&
+        questions.length > 0 &&
+        still.openQuestions.some(({ requestId }) => !known.has(requestId))
+      ) {
+        return false;
+      }
+      yield* record(threadId, still, questions);
+      return true;
+    });
+    yield* Effect.gen(function* () {
+      if (!(yield* checkOnce(true))) yield* checkOnce(false);
     }).pipe(
       catchFailure(
         Effect.fnUntraced(function* (cause) {

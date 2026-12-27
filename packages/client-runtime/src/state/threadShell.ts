@@ -230,7 +230,10 @@ function sideChatRequest(thread: OrchestrationV2ThreadShell): PendingSubagentReq
   return requestOf(thread) ?? (waitsOnUser(thread) ? "user_input" : null);
 }
 
-/** An initiative's worker leaves its question to the user, so one it did not wait for stays open. */
+/**
+ * An initiative's worker leaves its question to the user, so one it did not wait for stays open. A
+ * question found in a reply does at any depth.
+ */
 const stoppedWorkerRequest = (
   thread: OrchestrationV2ThreadShell,
   coordinatesInitiative: CoordinatesInitiative,
@@ -240,7 +243,9 @@ const stoppedWorkerRequest = (
   thread.lineage.parentThreadId !== null &&
   thread.archivedAt === null &&
   !isProviderNativeSubagentThread(thread) &&
-  coordinatesInitiative(thread.lineage.parentThreadId)
+  ((thread.pendingRuntimeRequest !== null &&
+    isPlainTextQuestionId(thread.pendingRuntimeRequest.id)) ||
+    coordinatesInitiative(thread.lineage.parentThreadId))
     ? "user_input"
     : null;
 

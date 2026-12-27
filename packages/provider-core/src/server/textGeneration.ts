@@ -124,6 +124,8 @@ export interface WaitingQuestionsInput {
   finalReply: string;
   /** Replies nobody has responded to since, oldest first. */
   earlierReplies: ReadonlyArray<string>;
+  /** Questions that other agents of the same work already have open. They are left out. */
+  openQuestions: ReadonlyArray<string>;
   modelSelection: ModelSelection;
   projectId?: ProjectId | null | undefined;
 }
