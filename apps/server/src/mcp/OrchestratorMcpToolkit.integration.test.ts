@@ -7,12 +7,18 @@ import {
   EnvironmentId,
   MessageId,
   ProjectId,
+  ProviderTurnId,
+  ScheduledTaskId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import { isProviderNativeSubagentThread } from "@t3tools/contracts/orchestrationV2";
+import {
+  isProviderNativeSubagentThread,
+  type OrchestrationV2DomainEvent,
+} from "@t3tools/contracts/orchestrationV2";
 import {
   OrchestratorMcpDelegateTaskResult,
+  OrchestratorMcpFailure,
   OrchestratorMcpThreadInterruptResult,
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadReadResult,
@@ -31,7 +37,10 @@ import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 import * as McpSchema from "effect/ai/McpSchema";
@@ -42,17 +51,24 @@ import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { InitiativePlanApproval } from "../initiatives/InitiativePlanApproval.ts";
 import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
 import { CodexOrchestratorReplayHarness } from "../orchestration-v2/Adapters/CodexAdapter.testkit.ts";
+import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as DocumentText from "../provider/DocumentText.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
+import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
@@ -773,5 +789,527 @@ describe("orchestrator MCP toolkit", () => {
         expect(afterSelfArchive.thread.archivedAt).toBeNull();
       }).pipe(Effect.provide(layerTest));
     }),
+  );
+});
+
+const decodeRefusal = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Struct({ code: Schema.String, message: Schema.String })),
+);
+const linkedId = EnvironmentId.make("environment:linked");
+const coordinatorId = ThreadId.make("thread:coordinator");
+const ordinaryId = ThreadId.make("thread:ordinary");
+const sourceId = ThreadId.make("thread:source");
+const forkId = ThreadId.make("thread:source-fork");
+
+/** One data folder with a coordinator, its worker and an ordinary thread, each in a turn. */
+const makeInitiativeInstall = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const cwd = yield* checkpointWorkspace("coordinator-starts");
+  const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-coordinator-starts-" });
+  const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
+  const forwarded: Array<string> = [];
+  const reachedLinked = new OrchestratorMcpFailure({
+    code: "orchestration_error",
+    message: "The linked computer got the call.",
+  });
+  const databaseLayer = SqlitePersistence.layerFromPath(path.join(baseDir, "state.sqlite")).pipe(
+    Layer.provide(NodeServices.layer),
+  );
+  yield* Effect.provide(Effect.void, databaseLayer);
+  const server = (planApproval: boolean) =>
+    Layer.mergeAll(
+      McpHttpServer.layerOrchestratorToolkit,
+      McpHttpServer.layerThreadToolkit,
+      McpHttpServer.layerProjectRegistration,
+    ).pipe(
+      Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+      Layer.provide(DocumentText.layer),
+      Layer.provide(
+        Layer.effect(
+          PeerForwarding.PeerForwarding,
+          Effect.map(PeerForwarding.PeerForwarding, (forwarding) => ({
+            ...forwarding,
+            call: (_scope, tool) =>
+              Effect.suspend(() => {
+                forwarded.push(tool.name);
+                return Effect.fail(reachedLinked);
+              }),
+          })),
+        ),
+      ),
+      Layer.provideMerge(
+        McpToolkitSupport.makeMcpTestBaseLayer({
+          name: "coordinator-starts",
+          databaseLayer,
+          serverConfig: ServerConfig.layerTest(cwd, baseDir).pipe(
+            Layer.provide(NodeServices.layer),
+            Layer.orDie,
+          ),
+          runEffectWorker: true,
+          adapterRegistry: ProviderAdapterRegistry.layerFromAdapters([
+            McpToolkitSupport.makeScriptedProviderAdapter({
+              instanceId: codexInstanceId,
+              driver: codexProviderSnapshot.driver,
+              model: codexModel,
+              cwd,
+              // No native forks, which the scripted provider has none of.
+              capabilities: {
+                ...CodexProviderCapabilities,
+                threads: { ...CodexProviderCapabilities.threads, canForkThread: false },
+              },
+              turns,
+            }),
+          ]),
+          providerRegistry: ProviderRegistryMock.layer([codexProviderSnapshot]),
+          settings: {
+            providerInstances: {
+              [codexInstanceId]: { driver: codexProviderSnapshot.driver, enabled: true },
+            },
+          },
+        }),
+      ),
+      Layer.provide(planApproval ? Layer.succeed(InitiativePlanApproval, true) : Layer.empty),
+      Layer.fresh,
+    );
+  return { cwd, turns, forwarded, server };
+});
+
+const useInitiative = Effect.fn("useInitiative")(function* (
+  install: Effect.Success<typeof makeInitiativeInstall>,
+) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const server = yield* McpServer.McpServer;
+  const scheduler = yield* ScheduledTaskService.ScheduledTaskService;
+  const store = yield* InitiativeStore.InitiativeStore;
+  const sql = yield* SqlClient.SqlClient;
+  const recorded = (
+    threadId: ThreadId,
+    predicate: (event: OrchestrationV2DomainEvent) => boolean,
+  ) =>
+    orchestrator.streamStoredEventsFrom({ threadId, afterSequence: 0 }).pipe(
+      Stream.filter((stored) => predicate(stored.event)),
+      Stream.take(1),
+      Stream.runDrain,
+    );
+  const running = Effect.fn("running")(function* (threadId: ThreadId) {
+    yield* recorded(
+      threadId,
+      (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+    );
+    return install.turns.find(({ turn }) => turn.threadId === threadId)!;
+  });
+  const call = (threadId: ThreadId, name: string, input: object) =>
+    server.callTool({ name, arguments: { ...input } }).pipe(
+      Effect.provideService(McpInvocationContext.McpInvocationContext, {
+        environmentId: EnvironmentId.make("env-local"),
+        requestNamespace: `session:${threadId}`,
+        thread: {
+          threadId,
+          providerSessionId: `session:${threadId}`,
+          providerInstanceId: codexInstanceId,
+        },
+        client: undefined,
+        capabilities: new Set(["orchestration", "pull-requests"] as const),
+        issuedAt: 1,
+      }),
+      Effect.provideService(McpSchema.McpServerClient, client),
+    );
+  /** "done", or the refusal the agent reads. */
+  const outcome = (threadId: ThreadId, name: string, input: object) =>
+    Effect.map(call(threadId, name, input), ({ isError, content }) =>
+      isError === true
+        ? decodeRefusal((content[0] as { readonly text: string }).text)
+        : ("done" as const),
+    );
+  const createThread = (threadId: ThreadId) =>
+    orchestrator.dispatch({
+      type: "thread.create",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: CommandId.make(`create:${threadId}`),
+      threadId,
+      projectId,
+      title: threadId,
+      modelSelection: codexSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+    });
+  const send = (threadId: ThreadId) =>
+    orchestrator.dispatch({
+      type: "message.dispatch",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: CommandId.make(`send:${threadId}`),
+      threadId,
+      messageId: MessageId.make(`message:${threadId}`),
+      text: "Go",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+    });
+  const finish = Effect.fn("finish")(function* (threadId: ThreadId) {
+    const { turn, events } = yield* running(threadId);
+    yield* Queue.offer(events, {
+      type: "turn.terminal",
+      driver: codexProviderSnapshot.driver,
+      providerThreadId: turn.providerThread.id,
+      providerTurnId: ProviderTurnId.make(`provider-turn:${turn.attemptId}`),
+      runOrdinal: turn.runOrdinal,
+      status: "completed",
+      failure: null,
+      threadDisposition: "reusable",
+    });
+    yield* recorded(
+      threadId,
+      (event) =>
+        event.type === "run.updated" &&
+        event.payload.id === turn.runId &&
+        event.payload.status === "completed",
+    );
+  });
+  /** What the user saved in the app: a schedule that opens a thread each time, and a paused one. */
+  const schedule = (id: string, enabled: boolean, threadId: ThreadId | null = null) =>
+    scheduler.upsert({
+      id: ScheduledTaskId.make(id),
+      title: id,
+      prompt: "Check the build",
+      enabled,
+      schedule: { type: "interval", everyMs: 3_600_000 },
+      projectId,
+      threadId,
+      workspaceStrategy: { type: "root" },
+      modelSelection: codexSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+    });
+  const threadIds = sql<{ readonly id: string }>`
+    SELECT thread_id AS "id" FROM orchestration_v2_projection_threads ORDER BY thread_id
+  `.pipe(Effect.map((rows) => rows.map(({ id }) => id)));
+  return {
+    outcome,
+    call,
+    finish,
+    running,
+    store,
+    threadIds,
+    /** Everything a start would have changed. */
+    traces: Effect.all({
+      threads: threadIds,
+      schedules: Effect.map(scheduler.list(), ({ tasks }) => tasks),
+      forwarded: Effect.sync(() => [...install.forwarded]),
+    }),
+    /** Makes every read of who runs an initiative fail while `effect` runs. */
+    withoutInitiatives: <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      sql`ALTER TABLE initiatives RENAME TO initiatives_unreadable`.pipe(
+        Effect.andThen(effect),
+        Effect.ensuring(
+          sql`ALTER TABLE initiatives_unreadable RENAME TO initiatives`.pipe(Effect.orDie),
+        ),
+      ),
+    seed: Effect.gen(function* () {
+      const projects = yield* ProjectService.ProjectService;
+      yield* projects.create({
+        commandId: CommandId.make("create-project"),
+        projectId,
+        title: "todo-cli",
+        workspaceRoot: install.cwd,
+      });
+      for (const threadId of [coordinatorId, ordinaryId, sourceId]) {
+        yield* createThread(threadId);
+        yield* send(threadId);
+        yield* running(threadId);
+      }
+      yield* finish(sourceId);
+      yield* orchestrator.dispatch({
+        type: "thread.fork",
+        commandId: CommandId.make("fork"),
+        sourceThreadId: sourceId,
+        targetThreadId: forkId,
+        sourcePoint: { type: "latest_stable" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* send(forkId);
+      yield* finish(forkId);
+      yield* store.insert({ id: coordinatorId, goal: "Ship the todo app" });
+      const { structuredContent } = yield* call(coordinatorId, "delegate_task", {
+        task: "Review the parser",
+        role: "review",
+      });
+      const delegated = yield* decodeDelegateTaskResult(structuredContent);
+      const workerId = localChild(delegated.childThreadId);
+      yield* running(workerId);
+      yield* schedule("opens-threads", true);
+      yield* schedule("paused", false);
+      for (const threadId of [coordinatorId, workerId, ordinaryId]) {
+        yield* schedule(`bound:${threadId}`, true, threadId);
+      }
+      return { workerId };
+    }),
+  };
+});
+
+const needsApproval = {
+  code: "capability_denied",
+  message:
+    "Nothing was started. In an initiative, new work needs the user's approval in the app. Propose it with initiative_task_propose, then end your turn: T3 starts each task once the user approves it. A go-ahead in chat, memory or instructions doesn't count. Only a review of existing work may start directly, with role \"review\". To continue with an existing worker, use t3_thread_send.",
+};
+const couldNotCheck = {
+  code: "orchestration_error",
+  message:
+    "T3 couldn't check whether this thread runs an initiative, so nothing was started. Try again.",
+};
+const reached = { code: "orchestration_error", message: "The linked computer got the call." };
+
+const pr = "https://github.com/example/todo-cli/pull/1";
+const every = { type: "interval", everyMs: 3_600_000 };
+const onLinked = { environmentId: linkedId };
+const task = "Build the parser";
+const schedule = "schedule_task";
+const launch = "t3_thread_launch";
+
+/** Every call that starts new work, with how it ends for a thread that may start it. */
+const starts = (caller: ThreadId) =>
+  [
+    ["delegate_task", { task }, "done"],
+    ["delegate_task", { task, role: "research", mode: "async" }, "done"],
+    ["create_threads", { threads: [{ prompt: task }] }, "done"],
+    [launch, { title: "Parser", message: task }, "done"],
+    [launch, { title: "Later" }, "done"],
+    [launch, { title: "Parser", message: task, scratch: true }, "done"],
+    [launch, { title: "Parser", message: task, ...onLinked }, reached],
+    ["t3_thread_transfer", { action: "fork", threadId: sourceId }, "done"],
+    ["t3_thread_transfer", { action: "fork", threadId: sourceId, ...onLinked }, reached],
+    [schedule, { prompt: task, schedule: every, bindToCurrentThread: false }, "done"],
+    [
+      schedule,
+      { prompt: task, schedule: every, bindToCurrentThread: false, enabled: false },
+      "done",
+    ],
+    [
+      schedule,
+      { prompt: task, schedule: every, bindToCurrentThread: false, freshSession: true },
+      "done",
+    ],
+    [schedule, { scheduledTaskId: `bound:${caller}`, bindToCurrentThread: false }, "done"],
+    [schedule, { scheduledTaskId: "paused", enabled: true }, "done"],
+    [schedule, { scheduledTaskId: "opens-threads", prompt: task }, "done"],
+    [schedule, { prompt: task, schedule: every, ...onLinked }, reached],
+    [schedule, { scheduledTaskId: "there", prompt: task, ...onLinked }, reached],
+    [schedule, { scheduledTaskId: "there", enabled: true, ...onLinked }, reached],
+    [
+      schedule,
+      { scheduledTaskId: "there", enabled: false, bindToCurrentThread: false, ...onLinked },
+      reached,
+    ],
+    [schedule, { scheduledTaskId: "there", enabled: false, prompt: task, ...onLinked }, reached],
+    ["run_scheduled_task_now", { taskId: "opens-threads" }, "done"],
+    ["run_scheduled_task_now", { taskId: "there", ...onLinked }, reached],
+  ] as const;
+
+/** Starts that would wait, go out to the network or fail for another reason if let through. */
+const otherStarts = [
+  ["delegate_task", { task, mode: "wait" }],
+  ["delegate_task", { task, target: { ...onLinked, projectId: "there" } }],
+  ["delegate_task", { task, target: { providerInstanceId: "codex", model: "unknown" } }],
+  ["delegate_task", { task, target: { projectId: "project:other" } }],
+  [launch, { title: "Review", message: task, reviewPullRequest: pr }],
+] as const;
+
+type Call = readonly [name: string, input: object, ...ReadonlyArray<unknown>];
+const named = ([name, input]: Call) => `${name} ${JSON.stringify(input)}`;
+
+const withInitiative = <A, E, R>(
+  planApproval: boolean,
+  use: (
+    t3: Effect.Success<ReturnType<typeof useInitiative>>,
+    threads: { readonly workerId: ThreadId },
+  ) => Effect.Effect<A, E, R>,
+) =>
+  Effect.gen(function* () {
+    const install = yield* makeInitiativeInstall;
+    return yield* Effect.gen(function* () {
+      const t3 = yield* useInitiative(install);
+      return yield* use(t3, yield* t3.seed);
+    }).pipe(Effect.provide(install.server(planApproval)));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+
+describe("coordinator needs approval", () => {
+  it.effect("for every way to start new work, and a paused or unreadable initiative says so", () =>
+    withInitiative(true, (t3) =>
+      Effect.gen(function* () {
+        const before = yield* t3.traces;
+        const refusals = (threadId: ThreadId, attempts: ReadonlyArray<Call>) =>
+          Effect.forEach(attempts, (attempt) =>
+            Effect.map(
+              t3.outcome(threadId, attempt[0], attempt[1]),
+              (outcome) => [named(attempt), outcome] as const,
+            ),
+          );
+        const all = (attempts: ReadonlyArray<Call>, outcome: unknown) =>
+          attempts.map((attempt) => [named(attempt), outcome]);
+
+        const own = starts(coordinatorId);
+        expect(yield* refusals(coordinatorId, own)).toEqual(all(own, needsApproval));
+        expect(yield* refusals(coordinatorId, otherStarts)).toEqual(
+          all(otherStarts, needsApproval),
+        );
+        const calls = [...own, ...otherStarts];
+        expect(yield* t3.withoutInitiatives(refusals(coordinatorId, calls))).toEqual(
+          all(calls, couldNotCheck),
+        );
+        // T3 can't tell that an ordinary thread is one, either.
+        const ordinary = starts(ordinaryId);
+        expect(yield* t3.withoutInitiatives(refusals(ordinaryId, ordinary))).toEqual(
+          all(ordinary, couldNotCheck),
+        );
+
+        const messagesOf = (outcomes: Effect.Success<ReturnType<typeof refusals>>) =>
+          outcomes.map(([name, outcome]) => [name, outcome === "done" ? outcome : outcome.message]);
+        yield* t3.store.setPaused(coordinatorId, true);
+        expect(messagesOf(yield* refusals(coordinatorId, calls))).toEqual(
+          all(calls, "This initiative is paused. Resume it to continue."),
+        );
+        yield* t3.store.setArchiving(coordinatorId, true);
+        expect(messagesOf(yield* refusals(coordinatorId, calls))).toEqual(
+          all(calls, "This initiative is archived. Unarchive it to continue."),
+        );
+
+        expect(yield* t3.traces).toEqual(before);
+      }),
+    ),
+  );
+
+  it.effect(
+    "but its workers, ordinary threads, and any thread while the switch is off do not",
+    () =>
+      Effect.forEach(["worker", "ordinary thread", "coordinator, off"], (caller) =>
+        withInitiative(caller !== "coordinator, off", (t3, { workerId }) =>
+          Effect.gen(function* () {
+            const threadId =
+              caller === "worker"
+                ? workerId
+                : caller === "ordinary thread"
+                  ? ordinaryId
+                  : coordinatorId;
+            const calls = starts(threadId);
+            const outcomes = yield* Effect.forEach(calls, ([name, input]) =>
+              t3.outcome(threadId, name, input),
+            );
+            expect(
+              outcomes.map((outcome, index) => [caller, named(calls[index]!), outcome]),
+            ).toEqual(calls.map((call) => [caller, named(call), call[2]]));
+          }),
+        ),
+      ),
+  );
+
+  it.effect("and the same request starts one worker once it is sent as a review", () =>
+    withInitiative(true, (t3) =>
+      Effect.gen(function* () {
+        const before = yield* t3.threadIds;
+        const build = { task, clientRequestId: "refused-first" };
+        expect(yield* t3.outcome(coordinatorId, "delegate_task", build)).toEqual(needsApproval);
+        const unread = { task, role: "review", clientRequestId: "unread-first" };
+        expect(
+          yield* t3.withoutInitiatives(t3.outcome(coordinatorId, "delegate_task", unread)),
+        ).not.toBe("done");
+        expect(yield* t3.threadIds).toEqual(before);
+
+        const childOf = (input: object) =>
+          t3.call(coordinatorId, "delegate_task", input).pipe(
+            Effect.flatMap(({ structuredContent }) => decodeDelegateTaskResult(structuredContent)),
+            Effect.map(({ childThreadId }) => childThreadId),
+          );
+        const review = yield* childOf({ ...build, role: "review" });
+        const readable = yield* childOf(unread);
+        const started = [...before, review, readable].toSorted();
+        expect(yield* t3.threadIds).toEqual(started);
+
+        // An answer that got lost: the retry finds the worker, whatever role it names.
+        expect(yield* childOf({ ...build, role: "review" })).toBe(review);
+        expect(yield* childOf(build)).toBe(review);
+        yield* t3.store.setPaused(coordinatorId, true);
+        expect(yield* childOf(build)).toBe(review);
+        expect(yield* t3.threadIds).toEqual(started);
+      }),
+    ),
+  );
+
+  it.effect("but not to get back a worker it started before the rule was switched on", () =>
+    Effect.gen(function* () {
+      const install = yield* makeInitiativeInstall;
+      const build = { task, clientRequestId: "before-the-rule" };
+      const start = (t3: Effect.Success<ReturnType<typeof useInitiative>>) =>
+        t3
+          .call(coordinatorId, "delegate_task", build)
+          .pipe(
+            Effect.flatMap(({ structuredContent }) => decodeDelegateTaskResult(structuredContent)),
+          );
+      const first = yield* Effect.gen(function* () {
+        const t3 = yield* useInitiative(install);
+        yield* t3.seed;
+        const { childThreadId } = yield* start(t3);
+        yield* t3.running(localChild(childThreadId));
+        return { childThreadId, threads: yield* t3.threadIds };
+      }).pipe(Effect.provide(install.server(false)));
+      yield* Effect.gen(function* () {
+        const t3 = yield* useInitiative(install);
+        expect((yield* start(t3)).childThreadId).toBe(first.childThreadId);
+        expect(yield* t3.outcome(coordinatorId, "delegate_task", { task })).toEqual(needsApproval);
+        expect(yield* t3.threadIds).toEqual(first.threads);
+      }).pipe(Effect.provide(install.server(true)));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("but not to review, to message a thread, or for schedules that open none", () =>
+    withInitiative(true, (t3, { workerId }) =>
+      Effect.gen(function* () {
+        const allowed = [
+          [
+            "t3_thread_transfer",
+            { action: "merge_back", threadId: forkId, targetThreadId: sourceId },
+            "done",
+          ],
+          ["delegate_task", { task: "Review the diff", role: "review" }, "done"],
+          ["t3_thread_send", { threadId: workerId, message: "Go on", mode: "queue" }, "done"],
+          ["t3_thread_send", { threadId: ordinaryId, message: "Go on", mode: "queue" }, "done"],
+          ["t3_thread_send", { threadId: sourceId, message: "Go on" }, "done"],
+          [schedule, { prompt: task, schedule: every }, "done"],
+          [schedule, { prompt: task, schedule: every, freshSession: true }, "done"],
+          [schedule, { scheduledTaskId: `bound:${coordinatorId}`, prompt: task }, "done"],
+          [schedule, { scheduledTaskId: "opens-threads", enabled: false }, "done"],
+          [schedule, { scheduledTaskId: "opens-threads", prompt: task }, "done"],
+          [schedule, { scheduledTaskId: "paused", bindToCurrentThread: true }, "done"],
+          ["run_scheduled_task_now", { taskId: `bound:${coordinatorId}` }, "done"],
+          ["delete_scheduled_task", { scheduledTaskId: "opens-threads" }, "done"],
+          ["t3_thread_transfer", { action: "status", threadId: sourceId }, "done"],
+          [schedule, { scheduledTaskId: "there", enabled: false, ...onLinked }, reached],
+          ["delete_scheduled_task", { scheduledTaskId: "there", ...onLinked }, reached],
+        ] as const;
+        const outcomes = yield* Effect.forEach(allowed, ([name, input]) =>
+          t3.outcome(coordinatorId, name, input),
+        );
+        expect(outcomes.map((outcome, index) => [named(allowed[index]!), outcome])).toEqual(
+          allowed.map((call) => [named(call), call[2]]),
+        );
+        expect(
+          yield* t3.outcome(coordinatorId, "run_scheduled_task_now", { taskId: "gone" }),
+        ).toEqual({ code: "invalid_request", message: "The scheduled task was not found." });
+        const remoteReview = { task, role: "review", target: { ...onLinked, projectId: "there" } };
+        expect(yield* t3.outcome(coordinatorId, "delegate_task", remoteReview)).toEqual({
+          code: "invalid_request",
+          message:
+            "Workers of an initiative run in this environment. Remove the environment and try again.",
+        });
+        // A schedule bound to a chat opens no thread, so nothing needs checking.
+        const bound = { scheduledTaskId: `bound:${coordinatorId}`, prompt: "Check the tests" };
+        expect(yield* t3.withoutInitiatives(t3.outcome(coordinatorId, schedule, bound))).toBe(
+          "done",
+        );
+      }),
+    ),
   );
 });

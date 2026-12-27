@@ -38,6 +38,8 @@ function dispatchWasNotAccepted(
     case "OrchestratorRuntimeModeAboveCeilingError":
     case "OrchestratorSteerBlockedByQuestionError":
     case "OrchestratorInitiativeHaltedError":
+    case "OrchestratorNeedsApprovalError":
+    case "OrchestratorDispatchConditionError":
     case "ThreadManagementProviderInstanceDisabledError":
     case "ThreadManagementWorktreeRestoreError":
       return true;

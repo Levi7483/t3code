@@ -43,11 +43,14 @@ import * as Tracer from "effect/Tracer";
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as McpToolServer from "../../testkit/McpToolServer.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
+import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as InitiativeTaskHandlers from "../mcp/toolkits/initiativeTasks/handlers.ts";
 import { InitiativeTaskToolkit } from "../mcp/toolkits/initiativeTasks/tools.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as InitiativeLastSeenService from "./InitiativeLastSeenService.ts";
+import { InitiativePlanApproval } from "./InitiativePlanApproval.ts";
+import * as InitiativePlanService from "./InitiativePlanService.ts";
 import * as InitiativeService from "./InitiativeService.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
@@ -1263,4 +1266,283 @@ it.effect(
       expect(yield* attempt(ordinary.id)).toMatchObject([outside, outside, outside]);
       expect([yield* cleanup.list, yield* release.list]).toEqual([page.tasks, [foreign]]);
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
+/** The initiative's coordinator and one worker, on a server where the user approves new work. */
+const withPlanApproval = <A, E, R>(
+  use: (
+    kit: Effect.Success<typeof useTasks> & {
+      readonly website: Effect.Success<
+        ReturnType<Effect.Success<typeof useTasks>["createInitiative"]>
+      >;
+      readonly worker: OrchestrationV2AppThread;
+      readonly lead: Agent;
+      readonly helper: Agent;
+      readonly threads: Effect.Effect<number>;
+    },
+  ) => Effect.Effect<A, E, R>,
+) =>
+  Effect.gen(function* () {
+    const kit = yield* useTasks;
+    const sql = yield* SqlClient.SqlClient;
+    const website = yield* kit.createInitiative("website");
+    const worker = yield* kit.createThread("worker", website.initiativeId);
+    yield* kit.startRun(website.initiativeId);
+    yield* kit.startRun(worker.id);
+    const agentOf = yield* McpToolServer.serve(McpHttpServer.layerInitiativeTaskToolkit);
+    return yield* use({
+      ...kit,
+      website,
+      worker,
+      lead: yield* agentOf(website.initiativeId),
+      helper: yield* agentOf(worker.id),
+      threads: sql`SELECT thread_id FROM orchestration_v2_projection_threads`.pipe(
+        Effect.map((rows) => rows.length),
+        Effect.orDie,
+      ),
+    });
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      InitiativePlanService.layer.pipe(
+        Layer.provideMerge(server()),
+        Layer.provide(Layer.succeed(InitiativePlanApproval, true)),
+        Layer.provideMerge(NodeHttpServer.layerTest),
+        Layer.fresh,
+      ),
+    ),
+  );
+const proposeTool = "initiative_task_propose";
+const PROPOSED_NOTE =
+  "Saved, and waiting for the user's approval in the app. Nothing has started. Tell the user what waits for them, then end your turn.";
+/** The plans the tasks have, without what no agent is shown. */
+const savedPlans = (tasks: ReadonlyArray<InitiativeTask>) =>
+  tasks.map(({ id, title, plan }) => [
+    id,
+    title,
+    plan?.approval,
+    plan?.waitsFor,
+    plan?.expectedFiles,
+    plan?.modelSelection,
+  ]);
+
+it.effect("a coordinator proposes several tasks in one call, which starts none of them", () =>
+  withPlanApproval(({ tasks, website, threads, lead }) =>
+    Effect.gen(function* () {
+      const saved = Effect.map(
+        tasks.list(website.initiativeId, { plans: true }),
+        (list) => list.tasks,
+      );
+      const before = yield* threads;
+      const own = { instanceId: "claudeAgent", model: "claude-haiku-4-5" };
+      const row = (id: string, title: string, waitsFor: ReadonlyArray<string> = []) => ({
+        id,
+        title,
+        approval: "proposed",
+        waitsFor,
+      });
+      const files = ["src/parser.ts", "docs"];
+      const parser = { id: "A", title: "Parser", description: "Parse dates", expectedFiles: files };
+      expect(
+        yield* lead.call(proposeTool, {
+          tasks: [
+            parser,
+            { id: "B", title: "Export", description: "Add --json", modelSelection: own },
+            { id: "C", title: "Release", description: "Tag it", waitsFor: ["A"] },
+          ],
+        }),
+      ).toEqual({
+        tasks: [row("A", "Parser"), row("B", "Export"), row("C", "Release", ["A"])],
+        note: PROPOSED_NOTE,
+      });
+      const { modelSelection: coordinators } = liveThreadShell(website.initiativeId);
+      expect(savedPlans(yield* saved)).toEqual([
+        ["A", "Parser", "proposed", [], files, coordinators],
+        ["B", "Export", "proposed", [], [], own],
+        ["C", "Release", "proposed", ["A"], [], coordinators],
+      ]);
+      expect((yield* website.details("A")).description).toBe("Parse dates");
+
+      // The same ids change the proposals; what a call leaves out stays.
+      const changes = [
+        { id: "C", title: "Release v2", waitsFor: ["B", "A"] },
+        { id: "A", description: "Parse times too" },
+      ];
+      expect(yield* lead.call(proposeTool, { tasks: changes })).toEqual({
+        tasks: [row("C", "Release v2", ["B", "A"]), row("A", "Parser")],
+        note: PROPOSED_NOTE,
+      });
+      expect(savedPlans(yield* saved)).toEqual([
+        ["A", "Parser", "proposed", [], files, coordinators],
+        ["B", "Export", "proposed", [], [], own],
+        ["C", "Release v2", "proposed", ["B", "A"], [], coordinators],
+      ]);
+      expect((yield* website.details("A")).description).toBe("Parse times too");
+
+      // Proposing an approved task again unchanged leaves it approved, and the answer says so.
+      const plans = yield* InitiativePlanService.InitiativePlanService;
+      yield* plans.approve({
+        initiativeId: website.initiativeId,
+        tasks: (yield* saved).flatMap(({ id, plan }) =>
+          id === "B" ? [] : [{ id, fingerprint: plan!.fingerprint! }],
+        ),
+      });
+      const docs = { id: "D", title: "Docs", description: "Explain --json" };
+      const mixed = yield* lead.call(proposeTool, {
+        tasks: [changes[0], docs, { id: "A" }, { id: "B" }],
+      });
+      const approved = yield* lead.call(proposeTool, { tasks: [changes[0], { id: "A" }] });
+      const release = { ...row("C", "Release v2", ["B", "A"]), approval: "approved" };
+      const parse = { ...row("A", "Parser"), approval: "approved" };
+      expect([mixed, approved]).toEqual([
+        {
+          tasks: [release, row("D", "Docs"), parse, row("B", "Export")],
+          note: "Saved. Waiting for the user's approval in the app: D, B. Already approved, so don't ask again: C, A. Tell the user what waits for them, then end your turn.",
+        },
+        {
+          tasks: [release, parse],
+          note: "Saved. The user has already approved these, so don't ask again. T3 starts each one when its turn comes. End your turn.",
+        },
+      ]);
+      expect(yield* threads).toBe(before);
+    }),
+  ),
+);
+
+it.effect("a coordinator that proposes something invalid hears why, and nothing is saved", () =>
+  withPlanApproval(({ tasks, website, worker, lead, helper }) =>
+    Effect.gen(function* () {
+      yield* website.create("Busy", { worker: worker.id });
+      yield* website.create("Finished");
+      yield* website.update("Finished", { resolution: "done" });
+      yield* website.create("Open");
+      const before = yield* tasks.list(website.initiativeId, { plans: true });
+      const task = (id: string, ...waitsFor: ReadonlyArray<string>) => ({
+        id,
+        title: id,
+        description: id,
+        waitsFor,
+      });
+      const invalid = [
+        [[task("A", "A")], `"A" can't wait for itself.`],
+        [
+          [task("A", "C"), task("B", "A"), task("C", "B")],
+          `These tasks wait for each other in a loop: "A", "C", "B".`,
+        ],
+        [
+          [task("A", "Elsewhere")],
+          `"A" waits for "Elsewhere", which isn't a task of this initiative.`,
+        ],
+        [[task("Busy")], `"Busy" already has a worker.`],
+        [[task("Finished")], `"Finished" is already finished.`],
+        [[task("A"), task("A")], `Task "A" is in the proposal more than once.`],
+        [[{ id: "New", description: "Parse dates" }], `Task "New": Enter a title for the task.`],
+        [
+          [{ id: "New", title: "Parser" }],
+          `"Parser" needs a description: it is the worker's whole brief.`,
+        ],
+        [
+          [{ id: "New", title: "Parser", description: " \n" }],
+          `"Parser" needs a description: it is the worker's whole brief.`,
+        ],
+        [[{ id: "New" }], `"New" needs a description: it is the worker's whole brief.`],
+        [
+          [{ id: "Open", description: " " }],
+          `"Open" needs a description: it is the worker's whole brief.`,
+        ],
+      ] as const;
+      const refused = yield* Effect.forEach(invalid, ([proposed]) =>
+        lead.call(proposeTool, { tasks: [task("Valid"), ...proposed] }),
+      );
+      expect(refused).toEqual(invalid.map(([, message]) => ({ code: "invalid_request", message })));
+      // One call takes 1 to 20 tasks.
+      const many = Array.from({ length: 21 }, (_, index) => task(`Task ${index}`));
+      for (const proposed of [[], many]) {
+        expect(yield* lead.call(proposeTool, { tasks: proposed })).not.toHaveProperty("note");
+      }
+      expect(yield* helper.call(proposeTool, { tasks: [task("Valid")] })).toBe(
+        `Tool '${proposeTool}' not found`,
+      );
+      expect(yield* tasks.list(website.initiativeId, { plans: true })).toEqual(before);
+    }),
+  ),
+);
+
+it.effect("a coordinator sees where each of its proposals stands, and no tool decides one", () =>
+  withPlanApproval(({ tasks, website, lead, helper }) =>
+    Effect.gen(function* () {
+      const plans = yield* InitiativePlanService.InitiativePlanService;
+      const sql = yield* SqlClient.SqlClient;
+      const { initiativeId } = website;
+      const waitsFor = [taskId("Proposed")];
+      const ids = ["Proposed", "Waiting", "Changed", "Stuck", "Sent back"].map(taskId);
+      yield* plans.propose({
+        initiativeId,
+        tasks: ids.map((id) => ({
+          id,
+          title: id,
+          ...(id === "Waiting" ? { waitsFor, expectedFiles: ["src"] } : {}),
+        })),
+      });
+      const shown = (yield* tasks.list(initiativeId, { plans: true })).tasks;
+      const approved = ["Waiting", "Changed", "Stuck"];
+      yield* plans.approve({
+        initiativeId,
+        tasks: shown.flatMap(({ id, plan }) =>
+          approved.includes(id) ? [{ id, fingerprint: plan!.fingerprint! }] : [],
+        ),
+      });
+      yield* website.update("Changed", { title: "Something else" });
+      yield* sql`UPDATE initiative_task_plans SET problem = 'No such model.' WHERE task_id = 'Stuck'`;
+      yield* TestClock.setTime(1_000);
+      yield* plans.sendBack({ initiativeId, ids: [taskId("Sent back")], note: "Split it" });
+      yield* website.create("Later");
+
+      const nothing = { waitsFor: [], queued: false };
+      const expected = {
+        Proposed: { ...nothing, approval: "proposed" },
+        Waiting: {
+          approval: "approved",
+          waitsFor,
+          expectedFiles: ["src"],
+          queued: true,
+          waiting: { kind: "tasks", taskIds: waitsFor },
+        },
+        Changed: { ...nothing, approval: "changed" },
+        Stuck: { ...nothing, approval: "approved", queued: true, problem: "No such model." },
+        "Sent back": {
+          ...nothing,
+          approval: "none",
+          sentBack: { at: "1970-01-01T00:00:01.000Z", note: "Split it" },
+        },
+        Later: { ...nothing, approval: "none" },
+      };
+      const listed = (agent: Agent) =>
+        Effect.map(agent.call("initiative_task_list", {}), (list) =>
+          Object.fromEntries(
+            (list as { readonly tasks: ReadonlyArray<InitiativeTask> }).tasks.map(
+              ({ id, plan }) => [id, plan],
+            ),
+          ),
+        );
+      expect(yield* listed(lead)).toEqual(expected);
+      expect(yield* listed(helper)).toEqual(expected);
+      expect(yield* lead.outputs).not.toMatch(/"(fingerprint|limit|stopped)"/);
+
+      const reads = ["initiative_task_list", "initiative_task_read"];
+      expect(yield* lead.tools).toEqual(
+        ["initiative_task_create", ...reads, proposeTool, "initiative_task_update"].toSorted(),
+      );
+      expect(yield* helper.tools).toEqual(reads);
+      const { fingerprint } = shown.find(({ id }) => id === "Proposed")!.plan!;
+      const decision = { id: "Proposed", approval: "approved", approved: true, fingerprint };
+      yield* lead.call(proposeTool, { tasks: [decision] });
+      yield* lead.call("initiative_task_update", decision);
+      yield* lead.call("initiative_task_create", { ...decision, title: "New" });
+      const after = (yield* tasks.list(initiativeId, { plans: true })).tasks;
+      expect(after.filter(({ plan }) => plan?.approval === "approved").map(({ id }) => id)).toEqual(
+        ["Waiting", "Stuck"],
+      );
+    }),
+  ),
 );

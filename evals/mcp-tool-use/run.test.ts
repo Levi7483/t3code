@@ -408,6 +408,40 @@ it.effect("tasks created in one sample can be told apart, so each can get its ow
       ids.push(JSON.parse(String((yield* answerToolCall(sample, config, call)).content)).id);
     }
     assert.deepEqual(ids, ["task-1", undefined, "task-2", "docs", "task-1"]);
+
+    // With --plan-approval on, a coordinator proposes and only a review starts at once.
+    const nativeTools = [{ name: "Agent" }, { name: "Bash" }];
+    const base = buildBase(
+      { ...template, tools: nativeTools },
+      {
+        model: "claude-sonnet-5-5",
+        keepUserInstructions: false,
+        initiative: { role: "coordinator", planApproval: true, memory: "" },
+      },
+    );
+    assert.notInclude(JSON.stringify(base.nativeTools), '"Agent"');
+    const planned = makeSample(childCase, base);
+    const answers: Array<string> = [];
+    for (const [tool, input] of [
+      ["delegate_task", { task: "Add --json" }],
+      ["delegate_task", { task: "Review it", role: "review" }],
+      ["initiative_task_propose", { tasks: [{ id: "json", title: "Add --json" }] }],
+      [
+        "initiative_task_propose",
+        { tasks: [{ id: "json", title: "Add --json", description: "Print the todos as JSON" }] },
+      ],
+      ["initiative_task_list", {}],
+    ] as const) {
+      const name = `mcp__t3-code__${tool}`;
+      planned.tools.push({ name });
+      const call = { type: "tool_use" as const, id: tool, name, input };
+      answers.push(String((yield* answerToolCall(planned, config, call)).content));
+    }
+    assert.match(answers[0]!, /^Nothing was started\. .*initiative_task_propose/);
+    assert.include(answers[1]!, "childThreadId");
+    assert.match(answers[2]!, /^"Add --json" needs a description/);
+    assert.include(answers[3]!, '"approval":"proposed"');
+    assert.include(answers[4]!, '"title":"Add --json"');
   }).pipe(Effect.provide(FetchHttpClient.layer)),
 );
 

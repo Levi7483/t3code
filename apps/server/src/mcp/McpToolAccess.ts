@@ -23,6 +23,8 @@ import {
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import { refuseUnapprovedStart } from "../initiatives/coordinatorStartGate.ts";
+import type * as InitiativeStore from "../initiatives/InitiativeStore.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as ToolFailures from "./ToolFailures.ts";
 import {
@@ -66,7 +68,11 @@ let declare: <P, A, E, R>(
  */
 type RemoteCheck<P> = (
   params: P,
-) => Effect.Effect<unknown, OrchestratorMcpFailure, Effect.Services<typeof writingCaller>>;
+) => Effect.Effect<
+  unknown,
+  OrchestratorMcpFailure,
+  Effect.Services<typeof writingCaller> | InitiativeStore.InitiativeStore
+>;
 let remoteCheckOf: <Handler>(declaration: Declaration<Handler>) => RemoteCheck<never> | undefined;
 
 /** What a call answered in a linked environment does here before it returns. */
@@ -379,6 +385,30 @@ export const afterForwarding = <P, A, E, R, E2, R2>(
     remoteCheckOf(declaration) as RemoteCheck<P> | undefined,
     forwarded,
   );
+
+const unapprovedStart = McpInvocationContext.McpInvocationContext.pipe(
+  Effect.flatMap(({ thread }) => refuseUnapprovedStart(thread?.threadId)),
+  // A caller that may not write at all hears that instead.
+  Effect.tapError(() => writingCaller),
+);
+
+/**
+ * `declaration`, which an initiative's coordinator may not use to start new work here or in a
+ * linked environment. The user approves that work first.
+ */
+export const needsApproval = <P, A, E, R>(
+  startsNewWork: (params: P, remote: boolean) => boolean,
+  declaration: Declaration<(params: P) => Effect.Effect<A, E, R>>,
+) => {
+  const gate = (params: P, remote: boolean) =>
+    startsNewWork(params, remote) ? unapprovedStart : Effect.void;
+  const remoteCheck = remoteCheckOf(declaration) as RemoteCheck<P> | undefined;
+  return declare(
+    (params: P) => gate(params, false).pipe(Effect.andThen(checkedHandler(declaration)(params))),
+    remoteCheck && ((params) => gate(params, true).pipe(Effect.andThen(remoteCheck(params)))),
+    forwardedOf(declaration) as Forwarded<P, A, E, R> | undefined,
+  );
+};
 
 const fullAccessRequired =
   "Changing projects or environment settings needs a live full-access/default calling thread or a full-access client.";

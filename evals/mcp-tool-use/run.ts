@@ -14,6 +14,7 @@ import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import * as SecretRequest from "@t3tools/contracts/secretRequest";
 import { ComposerContextRecord } from "@t3tools/contracts/composerContext";
 import { DeviceOperationError, DeviceSummary } from "@t3tools/contracts/device";
@@ -94,11 +95,17 @@ import {
   buildCoordinatorContext,
   buildWorkerContext,
 } from "../../apps/server/src/initiatives/initiativeContext.ts";
+import { sentBackMessage } from "../../apps/server/src/initiatives/InitiativeSentBackNotifier.ts";
+import { NEEDS_APPROVAL_MESSAGE } from "../../apps/server/src/initiatives/coordinatorStartGate.ts";
 import { EnvironmentToolkit } from "../../apps/server/src/mcp/toolkits/environment/tools.ts";
 import { HtmlToolkit } from "../../apps/server/src/mcp/toolkits/html/tools.ts";
 import { InitiativeToolkit } from "../../apps/server/src/mcp/toolkits/initiative/tools.ts";
 import { InitiativeLinearToolkit } from "../../apps/server/src/mcp/toolkits/initiativeLinear/tools.ts";
-import { InitiativeTaskToolkit } from "../../apps/server/src/mcp/toolkits/initiativeTasks/tools.ts";
+import {
+  InitiativePlannedTaskToolkit,
+  InitiativeTaskToolkit,
+  PROPOSED_NOTE,
+} from "../../apps/server/src/mcp/toolkits/initiativeTasks/tools.ts";
 import { IssuesToolkit } from "../../apps/server/src/mcp/toolkits/issues/tools.ts";
 import { MessageToolkit } from "../../apps/server/src/mcp/toolkits/message/tools.ts";
 import { OrchestratorToolkit } from "../../apps/server/src/mcp/toolkits/orchestrator/tools.ts";
@@ -114,6 +121,7 @@ import { HomeWidgetToolkit } from "../../apps/server/src/mcp/toolkits/homeWidget
 import { ThreadToolkit } from "../../apps/server/src/mcp/toolkits/thread/tools.ts";
 import { WorktreeToolkit } from "../../apps/server/src/mcp/toolkits/worktree/tools.ts";
 import {
+  CLAUDE_AGENT_STARTING_TOOLS,
   CLAUDE_PROVIDER,
   makeClaudeQueryOptions,
 } from "../../apps/server/src/orchestration-v2/Adapters/ClaudeAdapter.ts";
@@ -415,7 +423,13 @@ const McpToolUseWorld = Schema.StructWithRest(
 );
 
 const InitiativeRole = Schema.Literals(["coordinator", "worker"]);
-type InitiativeRole = typeof InitiativeRole.Type;
+/** A thread's part in an initiative, and what T3 tells it about that initiative. */
+type InitiativeThread = {
+  readonly role: typeof InitiativeRole.Type;
+  /** Only the user can approve new work. */
+  readonly planApproval: boolean;
+  readonly memory: string;
+};
 
 /** One fake thread, one JSON object per line in a case file. */
 export const McpToolUseCase = Schema.Struct({
@@ -434,6 +448,20 @@ export const McpToolUseCase = Schema.Struct({
     forge: Schema.optional(Schema.Boolean),
     /** The thread coordinates an initiative or works on one, so T3 adds its text and tools. */
     initiative: Schema.optional(InitiativeRole),
+    /** What the initiative's MEMORY.md says. */
+    memory: Schema.optional(Schema.String),
+    /**
+     * true: runs only with `--plan-approval on`; false: only with it off. Naming a case with
+     * `--case` runs it either way.
+     */
+    planApproval: Schema.optional(Schema.Boolean),
+    /** T3 tells the coordinator what the user sent back. Its message replaces `prompt`. */
+    sentBack: Schema.optional(
+      Schema.Struct({
+        tasks: Schema.Array(Schema.Struct({ id: InitiativeTaskId, title: Schema.String })),
+        note: Schema.String,
+      }),
+    ),
     /** delegate_task `role` for a delegated child. T3 builds the child's first message from it. */
     delegateRole: Schema.optional(OrchestratorMcpTaskRole),
     context: Schema.optional(Schema.String),
@@ -591,41 +619,47 @@ export const normalizeToolInput = (name: string, input: unknown) => {
 
 // McpHttpServer advertises each tool's JSON schema, and Claude Code passes the MCP name,
 // description, and schema through unchanged.
-const t3SourceTools: ReadonlyArray<Tool.Any> = [
-  OrchestratorToolkit,
-  ThreadToolkit,
-  AttachmentToolkit,
-  ProjectToolkit,
-  EnvironmentToolkit,
-  ThemeToolkit,
-  HomeWidgetToolkit,
-  FeedbackToolkit,
-  PreviewControlsToolkit,
-  WorktreeToolkit,
-  PullRequestsToolkit,
-  PreviewToolkit,
-  IssuesToolkit,
-  DeviceToolkit,
-  HtmlToolkit,
-  MessageToolkit,
-  InitiativeToolkit,
-  InitiativeTaskToolkit,
-  InitiativeLinearToolkit,
-].flatMap((toolkit): ReadonlyArray<Tool.Any> => Object.values(toolkit.tools));
+const sourceTools = (initiativeTasks: { readonly tools: Record<string, Tool.Any> }) =>
+  [
+    OrchestratorToolkit,
+    ThreadToolkit,
+    AttachmentToolkit,
+    ProjectToolkit,
+    EnvironmentToolkit,
+    ThemeToolkit,
+    HomeWidgetToolkit,
+    FeedbackToolkit,
+    PreviewControlsToolkit,
+    WorktreeToolkit,
+    PullRequestsToolkit,
+    PreviewToolkit,
+    IssuesToolkit,
+    DeviceToolkit,
+    HtmlToolkit,
+    MessageToolkit,
+    InitiativeToolkit,
+    initiativeTasks,
+    InitiativeLinearToolkit,
+  ].flatMap((toolkit): ReadonlyArray<Tool.Any> => Object.values(toolkit.tools));
+const t3SourceTools = sourceTools(InitiativeTaskToolkit);
+/** The same while only the user can approve new work in an initiative. */
+const plannedSourceTools = sourceTools(InitiativePlannedTaskToolkit);
 // McpHttpServer decodes arguments with each tool's JSON codec, which drops undeclared keys.
 const t3InputDecoders = new Map(
-  t3SourceTools.map((tool) => [
+  plannedSourceTools.map((tool) => [
     tool.name,
     Schema.decodeUnknownOption(
       Schema.toCodecJson(tool.parametersSchema as Schema.Codec<unknown, unknown>),
     ),
   ]),
 );
-const t3Tools: ReadonlyArray<ApiTool> = t3SourceTools.map((tool) => ({
+const advertised = (tool: Tool.Any): ApiTool => ({
   name: `${T3_PREFIX}${tool.name}`,
   description: Tool.getDescription(tool) ?? "",
   input_schema: advertisedJsonSchema(tool),
-}));
+});
+const t3Tools = t3SourceTools.map(advertised);
+const plannedT3Tools = plannedSourceTools.map(advertised);
 // T3 gates these on the `preview` capability, which agent browser access decides.
 const PREVIEW_TOOLS = new Set(
   [PreviewToolkit, PreviewControlsToolkit].flatMap((toolkit) =>
@@ -637,7 +671,7 @@ const decodePreviewError = Schema.decodeUnknownOption(PreviewAutomationError);
 const previewFailure = (mock: unknown) => Option.getOrUndefined(decodePreviewError(mock));
 const enabledWhen = (predicate: () => boolean) =>
   new Set(
-    t3SourceTools
+    plannedSourceTools
       .filter(
         (tool) => Context.getOrUndefined(tool.annotations, McpSchema.EnabledWhen) === predicate,
       )
@@ -675,14 +709,25 @@ const EVAL_INITIATIVE = {
   name: "Todo CLI",
   goal: "Make the todo command line app pleasant to use every day.",
   instructions: "",
-  memory: "",
 };
 const EVAL_TASK_TIME = "2026-12-01T09:00:00.000Z";
-const initiativeContext = (role: InitiativeRole | undefined) =>
-  role && {
-    role,
-    text: (role === "coordinator" ? buildCoordinatorContext : buildWorkerContext)(EVAL_INITIATIVE),
-  };
+const initiativeContext = (thread: InitiativeThread | undefined) => {
+  if (thread === undefined) return undefined;
+  const { role, planApproval, memory } = thread;
+  const input = { ...EVAL_INITIATIVE, memory };
+  return role === "worker"
+    ? { role, text: buildWorkerContext(input) }
+    : {
+        role,
+        text: buildCoordinatorContext({ ...input, planApproval }),
+        ...(planApproval ? { noNativeAgents: true as const } : {}),
+      };
+};
+const needsPlanApproval = (thread: InitiativeThread | undefined) =>
+  thread?.role === "coordinator" && thread.planApproval;
+/** Tools of Claude's own that T3 takes from a coordinator whose new work needs approval. */
+const isAgentStartingTool = (name: string) =>
+  CLAUDE_AGENT_STARTING_TOOLS.some((tool) => tool === normalizeToolName(name));
 /**
  * `tools` is T3 as shipped. `raw` takes away T3's PR, CI and issue tools and their instructions,
  * so the agent works the forge with CLIs alone, to measure what the tools save.
@@ -701,17 +746,17 @@ const visibleT3Tools = (options: {
   readonly subagent?: boolean;
   readonly forge?: boolean;
   readonly agentFeedback?: AgentFeedbackMode;
-  readonly initiative?: InitiativeRole | undefined;
+  readonly initiative?: InitiativeThread | undefined;
   readonly arm?: Arm;
 }) =>
-  t3Tools.filter(
+  (options.initiative?.planApproval ? plannedT3Tools : t3Tools).filter(
     (tool) =>
       !(options.arm === "raw" && forgeToolNames.has(tool.name)) &&
       ((options.agentFeedback ?? defaultAgentFeedback) !== "off" ||
         !hiddenWhileFeedbackOff.has(tool.name)) &&
       (options.forge !== false || !hiddenWithoutForge.has(tool.name)) &&
       (options.initiative !== undefined || !onlyInInitiative.has(tool.name)) &&
-      (options.initiative === "coordinator" || !onlyForCoordinator.has(tool.name)) &&
+      (options.initiative?.role === "coordinator" || !onlyForCoordinator.has(tool.name)) &&
       !(options.subagent === true && hiddenFromSubagents.has(tool.name)),
   );
 
@@ -725,7 +770,7 @@ const claudeQueryOptions = (
   device = true,
   browser = true,
   agentFeedback: AgentFeedbackMode = defaultAgentFeedback,
-  initiative?: InitiativeRole,
+  initiative?: InitiativeThread,
 ) => {
   // Refs whose text follows a capability read its flag; older ones ignore it.
   const input: Parameters<typeof makeClaudeQueryOptions>[0] & {
@@ -753,7 +798,7 @@ export const t3SystemAppend = (
   device = true,
   browser = true,
   agentFeedback: AgentFeedbackMode = defaultAgentFeedback,
-  initiative?: InitiativeRole,
+  initiative?: InitiativeThread,
 ) => {
   const { systemPrompt } = claudeQueryOptions(model, device, browser, agentFeedback, initiative);
   if (isRecord(systemPrompt) && systemPrompt.type === "preset" && systemPrompt.append) {
@@ -846,7 +891,7 @@ export const buildBase = (
     readonly browserAccess?: boolean;
     /** The Agent feedback mode: on, T3 lists its tools and its text includes the mode's line. */
     readonly agentFeedback?: AgentFeedbackMode;
-    readonly initiative?: InitiativeRole | undefined;
+    readonly initiative?: InitiativeThread | undefined;
     readonly arm?: Arm;
   },
 ) => {
@@ -863,7 +908,9 @@ export const buildBase = (
   if (systemTexts.filter((value) => value.includes(RUNTIME_MARKER)).length !== 1 || !deferredList) {
     throw new Error(`The template needs one ${RUNTIME_MARKER} block and a deferred tool list.`);
   }
-  const nativeDeferred = deferredList.split("\n").filter((name) => name && !isT3Name(name));
+  const isNative = (name: string) =>
+    !isT3Name(name) && !(needsPlanApproval(options.initiative) && isAgentStartingTool(name));
+  const nativeDeferred = deferredList.split("\n").filter((name) => name && isNative(name));
   const names = [
     ...nativeDeferred,
     ...t3.filter((tool) => !alwaysLoaded.has(tool.name)).map((tool) => tool.name),
@@ -923,7 +970,7 @@ export const buildBase = (
       date: /Today's date is ([\d-]+)/.exec(reminders.join("\n"))?.[1],
     },
     nativeTools: [
-      ...template.tools.filter((tool) => !isT3Name(tool.name)),
+      ...template.tools.filter((tool) => isNative(tool.name)),
       ...t3.filter((tool) => alwaysLoaded.has(tool.name)),
     ],
     /** Tools ToolSearch loads: T3 tools from source, and native tools the template only names. */
@@ -953,7 +1000,7 @@ const buildCodexBase = (
     readonly browserAccess?: boolean;
     /** The Agent feedback mode: on, T3 lists its tools and its text includes the mode's line. */
     readonly agentFeedback?: AgentFeedbackMode;
-    readonly initiative?: InitiativeRole | undefined;
+    readonly initiative?: InitiativeThread | undefined;
     readonly arm?: Arm;
   },
 ): Base => {
@@ -975,7 +1022,7 @@ const buildCodexBase = (
     content: [{ type: "input_text", text: value }],
   });
   // T3 turns Codex's own subagents off for a coordinator.
-  const nativeSubagents = options.initiative !== "coordinator";
+  const nativeSubagents = options.initiative?.role !== "coordinator";
   // The captured <collaboration_mode> message stays: Codex supplies its own mode text natively.
   const input = template.input.flatMap((item) => {
     const content = contentText(item);
@@ -1142,6 +1189,30 @@ const switchedTo = (part: string) => {
   )?.[1];
 };
 
+type ProposedTask = {
+  readonly id: string;
+  readonly title: string;
+  readonly waitsFor: unknown;
+  readonly expectedFiles: unknown;
+};
+/** Saves an `initiative_task_propose` call's tasks and returns T3's result for it. */
+const proposeTasks = (saved: Map<string, ProposedTask>, input: unknown) => {
+  const proposals = isRecord(input) && Array.isArray(input.tasks) ? input.tasks : [];
+  const tasks = proposals.filter(isRecord).map((task) => {
+    const id = valueText(task.id);
+    const before = saved.get(id);
+    const proposed = {
+      id,
+      title: valueText(task.title ?? before?.title ?? "Task"),
+      waitsFor: task.waitsFor ?? before?.waitsFor ?? [],
+      expectedFiles: task.expectedFiles ?? before?.expectedFiles,
+    };
+    saved.set(id, proposed);
+    return { id, title: proposed.title, approval: "proposed", waitsFor: proposed.waitsFor };
+  });
+  return { tasks, note: PROPOSED_NOTE };
+};
+
 /**
  * One sample's state. ToolSearch adds loaded schemas to `tools`, like Claude Code. `shell` is the
  * history the simulator keeps consistent with; `linked`, `nextTask` and `threads` do the same for
@@ -1167,6 +1238,8 @@ type Sample = {
   nextTask: number;
   /** Counts the initiative tasks this sample created, apart from its delegated ones. */
   nextInitiativeTask: number;
+  /** What the thread proposed, prior turns included, by id. */
+  readonly proposedTasks: Map<string, ProposedTask>;
   /** Threads the agent launched in this sample, by id, so reading one shows its own brief. */
   readonly threads: Map<string, { readonly title: string; readonly brief: string }>;
   /** Files T3's request_secret saved in this sample, in call order. */
@@ -1220,6 +1293,9 @@ export const makeSample = (testCase: McpToolUseCase, base: Base): Sample => {
   const shell = priorCalls
     .filter((call) => SHELL_TOOLS.has(call.tool))
     .map(({ tool, input, result }) => ({ tool, input, output: valueText(result) }));
+  const proposedTasks = new Map<string, ProposedTask>();
+  for (const { tool, input } of priorCalls)
+    if (tool === "initiative_task_propose") proposeTasks(proposedTasks, input);
   return {
     testCase,
     base,
@@ -1242,6 +1318,7 @@ export const makeSample = (testCase: McpToolUseCase, base: Base): Sample => {
     codeStore: {},
     nextTask: Math.max(0, ...taskNumbers) + 1,
     nextInitiativeTask: 1,
+    proposedTasks,
     threads: new Map(),
     secretFiles: [],
     plainFiles: [],
@@ -2107,8 +2184,10 @@ export const t3Default = (
       if (question !== undefined) sample.answered.add(question.requestId);
       return { sequence: 1 };
     }
-    case "initiative_memory_read":
-      return { text: EVAL_INITIATIVE.memory, totalCharacters: EVAL_INITIATIVE.memory.length };
+    case "initiative_memory_read": {
+      const { memory = "" } = sample.testCase.setup;
+      return { text: memory, totalCharacters: memory.length };
+    }
     case "initiative_memory_write":
       return { characters: valueText(input.text).length };
     case "initiative_linear_suggest":
@@ -2116,8 +2195,28 @@ export const t3Default = (
         note: "Saved as a suggestion. Nothing was posted to Linear. Only the user can post it, in the initiative's Linear tab.",
         replaced: false,
       };
-    case "initiative_task_list":
-      return { tasks: [], total: 0 };
+    case "initiative_task_list": {
+      const tasks = [...sample.proposedTasks.values()].map(
+        ({ id, title, waitsFor, expectedFiles }) => ({
+          id,
+          title,
+          worker: null,
+          issue: null,
+          resolution: null,
+          createdAt: EVAL_TASK_TIME,
+          updatedAt: EVAL_TASK_TIME,
+          plan: {
+            approval: "proposed",
+            waitsFor,
+            ...(expectedFiles === undefined ? {} : { expectedFiles }),
+            queued: false,
+          },
+        }),
+      );
+      return { tasks, total: tasks.length };
+    }
+    case "initiative_task_propose":
+      return proposeTasks(sample.proposedTasks, input);
     case "initiative_task_read":
       return { code: "invalid_request", message: "Task not found." };
     case "initiative_task_create":
@@ -2635,12 +2734,35 @@ const isUserInputAnswer = Schema.is(
   ]),
 );
 
+/** What T3 refuses a coordinator whose new work needs approval. */
+const startsNewWork = (name: string, input: Readonly<Record<string, unknown>>) =>
+  name === "create_threads" ||
+  name === "t3_thread_launch" ||
+  (name === "delegate_task" && input.role !== "review") ||
+  (name === "t3_thread_transfer" && input.action === "fork") ||
+  (name === "schedule_task" && input.bindToCurrentThread === false);
+
 /**
  * Refusals the real tools give for this world, so the tools arm meets the same walls as the CLI.
  * Messages are PullRequestService's and GitManager's.
  */
 const productRefusal = (sample: Sample, name: string, input: Readonly<Record<string, unknown>>) => {
   const world = sample.testCase.setup.world;
+  if (hasTool(sample.base.t3, `${T3_PREFIX}initiative_task_propose`) && startsNewWork(name, input))
+    return NEEDS_APPROVAL_MESSAGE;
+  if (name === "initiative_task_propose" && Array.isArray(input.tasks)) {
+    const known = JSON.stringify([...sample.proposedTasks.keys(), world ?? null]);
+    // As in T3, only a task that is saved already may leave its brief out.
+    const empty = input.tasks
+      .filter(isRecord)
+      .find(({ id, description }) =>
+        description === undefined
+          ? !known.includes(JSON.stringify(id))
+          : valueText(description).trim() === "",
+      );
+    if (empty !== undefined)
+      return `"${valueText(empty.title ?? empty.id)}" needs a description: it is the worker's whole brief.`;
+  }
   const nativeParent =
     name === "t3_thread_send" || name === "t3_thread_send_attachments"
       ? providerSubagentParent(sample, valueText(input.threadId))
@@ -3727,6 +3849,7 @@ const Flags = Schema.Struct({
   ]),
   "user-instructions": Schema.Literals(["keep", "drop"]),
   arm: Schema.Literals(ARMS),
+  "plan-approval": Schema.Literals(["on", "off"]),
   "diff-design": Schema.Literals(DIFF_DESIGNS),
   "dry-run": Schema.Boolean,
   "stop-on-regression": Schema.Boolean,
@@ -3770,6 +3893,8 @@ const main = Effect.gen(function* () {
       "user-instructions": { ...string, default: "drop" },
       // `raw` runs without T3's PR, CI and issue tools, to compare against the CLIs.
       arm: { ...string, default: "tools" },
+      // `on` gives a coordinator T3's text and tools for when only the user can approve new work.
+      "plan-approval": { ...string, default: "off" },
       // How pull_request_read returns a diff on a pull request machine, to compare designs.
       "diff-design": { ...string, default: "current" },
       "dry-run": { type: "boolean", default: false },
@@ -3811,9 +3936,12 @@ const main = Effect.gen(function* () {
   const wanted = flags.case?.flatMap((ids) => ids.split(","));
   const codex = isCodex(flags.model);
   const harness = codex ? "codex" : "claude";
+  const planApproval = flags["plan-approval"] === "on";
   const selectedCases = cases.filter(
     ({ id, setup }) =>
-      (wanted === undefined || wanted.includes(id)) &&
+      (wanted === undefined
+        ? (setup.planApproval ?? planApproval) === planApproval
+        : wanted.includes(id)) &&
       (setup.harness === undefined || setup.harness === harness),
   );
   if (selectedCases.length === 0) return yield* Effect.die(new Error("No case matches --case."));
@@ -3846,8 +3974,7 @@ const main = Effect.gen(function* () {
           return { ...turn, toolCalls };
         }),
       );
-      const question = testCase.setup.remoteQuestion;
-      const workerQuestion = testCase.setup.workerQuestion;
+      const { remoteQuestion: question, workerQuestion, sentBack } = testCase.setup;
       return {
         ...testCase,
         prompt:
@@ -3860,7 +3987,9 @@ const main = Effect.gen(function* () {
                 coordinator: testCase.setup.initiative === "coordinator",
               })
             : question === undefined
-              ? testCase.prompt
+              ? sentBack === undefined
+                ? testCase.prompt
+                : sentBackMessage(sentBack.tasks, sentBack.note)
               : remoteQuestionNotice(
                   question.taskId,
                   question.environmentId,
@@ -3891,7 +4020,7 @@ const main = Effect.gen(function* () {
     browserAccess: boolean,
     forge: boolean,
     agentFeedback: AgentFeedbackMode = defaultAgentFeedback,
-    initiative?: InitiativeRole,
+    initiative?: InitiativeThread,
   ): Effect.Effect<Base, Schema.SchemaError> =>
     codex
       ? decodeCodexCapture(template).pipe(
@@ -3933,13 +4062,13 @@ const main = Effect.gen(function* () {
         );
   // Codex has no native subagents; its cases with that role run as top-level threads.
   const baseKey = ({ setup }: McpToolUseCase) =>
-    `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.forge !== false}:${setup.world?.agentFeedback ?? defaultAgentFeedback}:${setup.initiative ?? ""}`;
+    `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.forge !== false}:${setup.world?.agentFeedback ?? defaultAgentFeedback}:${setup.initiative ?? ""}:${setup.memory ?? ""}`;
   const base = yield* buildFor("top", true, true, true);
-  const bases = new Map<string, Base>([[`top:true:true:true:${defaultAgentFeedback}:`, base]]);
+  const bases = new Map<string, Base>([[`top:true:true:true:${defaultAgentFeedback}::`, base]]);
   for (const testCase of selected) {
     const key = baseKey(testCase);
     if (bases.has(key)) continue;
-    const { initiative } = testCase.setup;
+    const { initiative, memory = "" } = testCase.setup;
     const [role, device, browser, forge, feedback] = key.split(":") as [
       McpToolUseCase["setup"]["role"],
       string,
@@ -3955,7 +4084,7 @@ const main = Effect.gen(function* () {
         browser === "true",
         forge === "true",
         feedback as AgentFeedbackMode,
-        initiative,
+        initiative && { role: initiative, planApproval, memory },
       ),
     );
   }
@@ -4101,7 +4230,7 @@ const main = Effect.gen(function* () {
     { concurrency: flags.concurrency, discard: true },
   ).pipe(Effect.ignore);
   const samples = flags.samples === undefined ? "2-3 (adaptive)" : flags.samples;
-  const header = `Commit \`${commit}\`, ${flags.model} at ${effort} effort, user instructions ${flags["user-instructions"]}, arm ${flags.arm}, ${samples} samples per case, template \`${path.basename(templatePath)}\``;
+  const header = `Commit \`${commit}\`, ${flags.model} at ${effort} effort, user instructions ${flags["user-instructions"]}, arm ${flags.arm}, plan approval ${flags["plan-approval"]}, ${samples} samples per case, template \`${path.basename(templatePath)}\``;
   const finished = new Set(rows.map((row) => row.id)).size;
   const stopped =
     regressions.length === 0
