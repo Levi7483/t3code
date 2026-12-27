@@ -30,7 +30,8 @@ import {
   setQuestionAttachmentsAside,
   trackPendingUserInputRequest,
   usePendingUserInputAnswers,
-  usePendingUserInputQuestionIndex,
+  pendingUserInputQuestionIndex,
+  usePendingUserInputQuestionPosition,
   useQuestionAttachmentPreparation,
 } from "./questionAttachments";
 
@@ -43,7 +44,7 @@ beforeEach(() => {
   useComposerDraftStore.setState({ draftsByThreadKey: {}, draftThreadsByThreadKey: {} });
   useQuestionAttachmentPreparation.setState({ counts: {} });
   usePendingUserInputAnswers.setState({}, true);
-  usePendingUserInputQuestionIndex.setState({}, true);
+  usePendingUserInputQuestionPosition.setState({}, true);
   release.mockClear();
 });
 it("keeps question files separate from the normal draft and other questions", () => {
@@ -290,7 +291,14 @@ it("persists question voice drafts while pending and stops writing once resolved
   });
 
   draft.open();
-  expect(usePendingUserInputQuestionIndex.getState()[requestKey]).toBe(1);
+  expect(usePendingUserInputQuestionPosition.getState()[requestKey]).toEqual({
+    questionIndex: 1,
+    questionId: "q2",
+  });
+  const position = usePendingUserInputQuestionPosition.getState()[requestKey];
+  expect(pendingUserInputQuestionIndex([{ id: "q1" }, question], position)).toBe(1);
+  expect(pendingUserInputQuestionIndex([question, { id: "q3" }], position)).toBe(0);
+  expect(pendingUserInputQuestionIndex([{ id: "q1" }, { id: "q3" }], position)).toBe(1);
   expect(onOpen).toHaveBeenCalledOnce();
 
   makeThreadRequestsResolvedAnnouncer(

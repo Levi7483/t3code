@@ -350,6 +350,7 @@ const waitOf = (row: InitiativeTaskRow, given: Partial<Approval> = {}) =>
     mayShareFolder: false,
     canStartOnModel: true,
     othersUnanswered: false,
+    runState: null,
     ...given,
     rows: [row, ...(given.rows ?? [])],
   });
@@ -440,6 +441,30 @@ it("a live worker counts as settled only once the workers were read", () => {
   const row = rowOf("a", { plan: plan({ waitsFor: [InitiativeTaskId.make("b")] }) });
   const rows = [rowOf("b", worker({ resolved: true }), "done")];
   expect(waitOf(row, { rows, workersRead: false })).toBe("unsure");
+});
+
+it("doesn't say what a task waits for when it could build on unfinished work", () => {
+  const open = rowOf("open");
+  const row = rowOf("a", { plan: plan({ waitsFor: [InitiativeTaskId.make("open")] }) });
+  const waits = { kind: "tasks", taskIds: ["open"] };
+  const says = (given: Partial<Approval>, of = row) => waitOf(of, { rows: [open], ...given });
+  expect([
+    says({ runState: "running" }),
+    says({ runState: "running", queue: stopped }),
+    says({ runState: "running", paused: true }),
+    says({ runState: "first-questions" }),
+    says({ runState: "ended" }),
+    says({ runState: "running" }, open),
+    says({ runState: "first-questions" }, open),
+  ]).toEqual([
+    "unsure",
+    { kind: "queue-stopped" },
+    waits,
+    waits,
+    waits,
+    "now",
+    { kind: "first-questions" },
+  ]);
 });
 
 const queueOf = (running: number | undefined, limit = 3) => ({

@@ -195,14 +195,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
         yield* capabilitiesWith(Layer.succeed(InitiativePlanApproval, false)),
       ).not.toHaveProperty("initiativePlanApproval");
       // Runs need plan approval, so their own switch isn't enough.
-      const layerRuns = Layer.succeed(InitiativeRuns.InitiativeRuns, true);
+      const layerNoRuns = Layer.succeed(InitiativeRuns.InitiativeRuns, false);
       const layerNoApproval = Layer.succeed(InitiativePlanApproval, false);
       const offered = yield* Effect.forEach(
-        [Layer.empty, layerNoApproval, Layer.merge(layerRuns, layerNoApproval), layerRuns],
+        [Layer.empty, layerNoApproval, layerNoRuns],
         (switched) =>
           Effect.map(capabilitiesWith(switched), ({ initiativeRuns }) => initiativeRuns),
       );
-      expect(offered).toEqual([undefined, undefined, undefined, true]);
+      expect(offered).toEqual([true, undefined, undefined]);
     }),
   );
   it.effect.each([

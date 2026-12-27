@@ -123,6 +123,8 @@ export const InitiativeTaskWait = Schema.Union([
       "archived",
       "paused",
       "queue-stopped",
+      /** The coordinator may still ask what the autonomous run rests on. */
+      "first-questions",
       "slot",
       /** The coordinator has never run. */
       "never-ran",
@@ -152,6 +154,23 @@ export const InitiativeTaskPlan = Schema.Struct({
   /** Why a queued task without a problem can't start yet. */
   waiting: ForwardCompatibleOptional(InitiativeTaskWait),
   sentBack: Schema.optionalKey(Schema.Struct({ at: IsoDateTime, note: Schema.String })),
+  /** What an autonomous run made of the proposal. Absent when none had to do with it. */
+  run: Schema.optionalKey(
+    Schema.Struct({
+      /** T3 approved it for the user, now or before its worker started. */
+      approved: Schema.Boolean,
+      /** The coordinator's own view of whether the task belongs to the run's goal, and why. */
+      fit: ForwardCompatibleNullable(Schema.Literals(["inside", "outside"])),
+      reason: Schema.NullOr(Schema.String),
+      /** The second model's view, when the user asked for one. */
+      check: ForwardCompatibleNullable(Schema.Literals(["agreed", "outside", "failed"])),
+      checkNote: Schema.NullOr(Schema.String),
+      /** The user kept the decision, by withdrawing, sending back or leaving out the task. */
+      userDecides: Schema.Boolean,
+      /** It carries out an answer that the user changed. */
+      reworks: Schema.Boolean,
+    }),
+  ),
   /** Local commits its worker doesn't have. Absent when there are none, or it isn't known. */
   commitsLeftOut: Schema.optionalKey(Schema.Int),
 });

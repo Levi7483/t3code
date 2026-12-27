@@ -22,6 +22,7 @@ import {
 } from "./sdk.ts";
 import { museModelCapabilities, resolveMuseReasoningEffort } from "./modelCatalog.ts";
 import { isMuseUsageLimitFailure } from "./usageLimits.ts";
+import { buildGoalFitPrompt, usableGoalFit } from "@t3tools/provider-core/server/goalFit";
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
 import {
   generatedThreadTitle,
@@ -411,6 +412,16 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
     });
     return yield* usableWaitingQuestions(generated);
   });
+  const judgeGoalFit: ProviderTextGeneration["judgeGoalFit"] = Effect.fn(
+    "MuseTextGeneration.judgeGoalFit",
+  )(function* (input) {
+    const generated = yield* runMuseJson({
+      operation: "judgeGoalFit",
+      ...buildGoalFitPrompt(input),
+      modelSelection: input.modelSelection,
+    });
+    return usableGoalFit(generated);
+  });
   return {
     generateCommitMessage,
     generatePrContent,
@@ -419,5 +430,6 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
     generateReviewGuide,
     generateTranscriptionPostProcessing,
     findWaitingQuestions,
+    judgeGoalFit,
   } satisfies ProviderTextGeneration;
 });

@@ -38,6 +38,8 @@ export interface TaskPlanRow {
   /** The pull request it updates, as saved. */
   readonly reworkPullRequest: string | null;
   readonly reworkRound: number | null;
+  /** What the task's autonomous run made of it, or undefined when none had to do with it. */
+  readonly run?: InitiativeTaskPlan["run"];
 }
 
 export interface TaskFacts {
@@ -185,6 +187,8 @@ export const planTasks = ({
     readonly archived: boolean;
     readonly paused: boolean;
     readonly queueStopped: boolean;
+    /** Its autonomous run is still at the coordinator's first questions. */
+    readonly firstQuestions: boolean;
     /** Linear no longer has the linked project, or hides it. */
     readonly linearProjectGone: boolean;
   };
@@ -222,6 +226,7 @@ export const planTasks = ({
     if (initiative.archived) return { kind: "archived" };
     if (initiative.paused) return { kind: "paused" };
     if (initiative.queueStopped) return { kind: "queue-stopped" };
+    if (initiative.firstQuestions) return { kind: "first-questions" };
     if (looking !== null) {
       return looking.waitsFor.length === 0
         ? { kind: "slot" }
@@ -254,6 +259,7 @@ export const planTasks = ({
           ? {}
           : { sentBack: { at: row.sentBackAt, note: row.sentBackNote ?? "" } }),
         ...(commitsLeftOut > 0 ? { commitsLeftOut } : {}),
+        ...(row?.run === undefined ? {} : { run: row.run }),
       };
       return [task.id, plan];
     }),

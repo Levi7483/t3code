@@ -29,6 +29,7 @@ import { isWindowsPlatform } from "../lib/utils";
 import { selectActiveRightPanelSurface, useRightPanelStore } from "../rightPanelStore";
 import { environmentSummaries } from "../state/presentation";
 import { environmentShell } from "../state/shell";
+import { decidesOnItsOwn, readRunEnd } from "../state/initiativeRuns";
 import { initiativeIdsAtom } from "../state/initiatives";
 import { environmentThreadShells } from "../state/threads";
 import {
@@ -51,6 +52,7 @@ import {
   type ThreadNotificationObservation,
 } from "./ThreadNotificationCoordinator.logic";
 import { isThreadPoppedOut, isThreadPopoutFocused, revealThreadPopout } from "../threadPopoutStore";
+import { RUN_END_REASONS } from "./initiatives/runEndReasons";
 import { toastManager } from "./ui/toast";
 import { selectProjectGroupingSettings } from "@t3tools/client-runtime/state/project-grouping";
 import {
@@ -68,6 +70,10 @@ interface NotificationState extends ThreadNotificationObservation {
   readonly status: ThreadListStatus;
   /** A worker's question, which stays on screen when its coordinator's next run ends. */
   readonly workerQuestion?: boolean;
+  /** Its workers' questions that are open now. */
+  readonly questionIds?: ReadonlyArray<string>;
+  /** Its autonomous run ended by itself. The turn that shows this is only what came after. */
+  readonly runEnd?: Awaited<ReturnType<typeof readRunEnd>>;
 }
 
 /** A thread's own notifications replace each other, and never one of a worker's question. */
@@ -75,6 +81,9 @@ const notificationTags = (environmentId: EnvironmentId, threadId: ThreadId) => {
   const own = threadNotificationTag(environmentId, threadId);
   return { own, workerQuestion: `${own}-question` };
 };
+
+/** How long an initiative that runs on its own gets to answer a question before the user hears of it. */
+const RUN_ANSWER_GRACE_MS = 4_000;
 
 type ToastId = ReturnType<typeof toastManager.add>;
 
@@ -97,6 +106,8 @@ interface WatchedEnvironment {
   reconnecting: boolean;
   /** Workers' questions already alerted, or open when the environment's threads were first seen. */
   seenQuestions: Set<string> | null;
+  /** The ends of autonomous runs already alerted. */
+  readonly seenRunEnds: Set<string>;
   readonly gate: ReturnType<typeof createThreadNotificationGate<ThreadId>>;
 }
 
@@ -263,7 +274,7 @@ export function startThreadNotifications(
     kind: ThreadNotificationKind,
     m: MessageResolver,
   ) => {
-    const { thread, status } = state;
+    const { thread, status, runEnd = null } = state;
     if (
       !inProjectScope(environmentId, thread) ||
       registry
@@ -276,21 +287,26 @@ export function startThreadNotifications(
     // Only when needed quiets sounds and system notifications for finished turns; toasts are their own setting.
     const mode =
       kind === "completion" &&
+      runEnd === null &&
       !resolveThreadAlertKinds(notificationsOnlyWhenNeeded).notifyOnCompletion
         ? "off"
         : notificationMode;
+    const body =
+      runEnd === null ? thread.title : `${thread.title}: ${m(RUN_END_REASONS[runEnd.reason])}`;
     const title =
-      kind === "completion"
-        ? m(msg("Thread completed"))
-        : status === "approval"
-          ? m(msg("Approval needed"))
-          : status === "limited"
-            ? m(msg("Usage limit reached"))
-            : status === "failed"
-              ? m(msg("Thread failed"))
-              : status === "request"
-                ? m(msg("Guest request"))
-                : m(msg("Input needed"));
+      runEnd !== null
+        ? m(msg("Autonomous run ended"))
+        : kind === "completion"
+          ? m(msg("Thread completed"))
+          : status === "approval"
+            ? m(msg("Approval needed"))
+            : status === "limited"
+              ? m(msg("Usage limit reached"))
+              : status === "failed"
+                ? m(msg("Thread failed"))
+                : status === "request"
+                  ? m(msg("Guest request"))
+                  : m(msg("Input needed"));
     if (hasNotificationSound(mode)) {
       void playNotificationSound(kind, () =>
         hasNotificationSound(getClientSettings().notificationMode),
@@ -316,7 +332,7 @@ export function startThreadNotifications(
         onRemove: (): void => forgetToast(toastKey, toastId),
         type: kind === "completion" ? "success" : status === "failed" ? "error" : "warning",
         title,
-        description: thread.title,
+        description: body,
         data: {
           hideCopyButton: true,
           leadingIcon:
@@ -356,7 +372,7 @@ export function startThreadNotifications(
     const tag = state.workerQuestion ? tags.workerQuestion : tags.own;
     try {
       const notification = new Notification(title, {
-        body: thread.title,
+        body,
         // Closing the previous banner must not withdraw its replacement with the same native ID.
         tag: windows || macDesktop ? `${tag}-${(notificationSequence += 1)}` : tag,
         silent: true,
@@ -377,17 +393,53 @@ export function startThreadNotifications(
     }
   };
 
+  /** False for a question that the initiative answered itself in the meantime. */
+  const leftForUser = async (
+    environmentId: EnvironmentId,
+    entry: WatchedEnvironment,
+    state: NotificationState,
+  ) => {
+    const threadId = state.thread.id;
+    const isQuestion = state.status === "input";
+    if (!isQuestion || !registry.get(initiativeIdsAtom(environmentId)).has(threadId)) return true;
+    if (!(await decidesOnItsOwn(registry, { environmentId, threadId }))) return true;
+    await new Promise((resolve) => setTimeout(resolve, RUN_ANSWER_GRACE_MS));
+    const current = entry.previous.get(threadId);
+    return state.workerQuestion
+      ? state.questionIds?.some((id) => current?.questionIds?.includes(id)) === true
+      : current?.attention === state.attention;
+  };
+
+  const unseenRunEnd = async (
+    environmentId: EnvironmentId,
+    entry: WatchedEnvironment,
+    { thread }: NotificationState,
+  ) => {
+    const ref = { environmentId, threadId: thread.id };
+    const runEnd = await readRunEnd(registry, ref, visitedAtMs(thread));
+    const key = `${thread.id} ${runEnd?.at}`;
+    if (runEnd === null || entry.seenRunEnds.has(key)) return null;
+    entry.seenRunEnds.add(key);
+    return runEnd;
+  };
+
   const announce = (
     environmentId: EnvironmentId,
     entry: WatchedEnvironment,
     state: NotificationState,
     kind: ThreadNotificationKind,
   ) =>
-    void getMessages().then((m) => {
-      if (watched.get(environmentId) !== entry) return;
+    void leftForUser(environmentId, entry, state).then(async (isLeft) => {
+      const m = await getMessages();
+      const isInitiative = registry.get(initiativeIdsAtom(environmentId)).has(state.thread.id);
+      const runEnd =
+        isInitiative && (kind === "completion" || ["limited", "failed"].includes(state.status))
+          ? await unseenRunEnd(environmentId, entry, state)
+          : null;
+      if (!isLeft || watched.get(environmentId) !== entry) return;
       const current = entry.previous.get(state.thread.id);
       if (current && visitedAtMs(current.thread) <= visitedAtMs(state.thread)) {
-        present(environmentId, state, kind, m);
+        present(environmentId, { ...state, runEnd }, kind, m);
       }
     });
 
@@ -485,13 +537,14 @@ export function startThreadNotifications(
         settled,
         completedAt: settled ? completedAt : null,
         backgroundWake: rawThread.latestRunBackgroundWake === true,
+        questionIds,
       };
       next.set(thread.id, state);
       changed.push([prior, state]);
       const unseen = questionIds.filter((id) => !seenQuestions.has(id));
       for (const id of unseen) seenQuestions.add(id);
       if (unseen.length > 0 && prior !== undefined && thread.archivedAt === null) {
-        asked.push({ ...state, status: "input", workerQuestion: true });
+        asked.push({ ...state, status: "input", workerQuestion: true, questionIds: unseen });
       }
       closeVisitedPending(environmentId, thread);
     }
@@ -517,6 +570,7 @@ export function startThreadNotifications(
       previous: new Map(),
       reconnecting: false,
       seenQuestions: null,
+      seenRunEnds: new Set(),
       unsubscribe: () => {},
       gate: createThreadNotificationGate<ThreadId>((threadId, kind) => {
         const state = entry.previous.get(threadId);

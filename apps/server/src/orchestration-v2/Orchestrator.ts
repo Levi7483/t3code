@@ -94,6 +94,7 @@ import {
   type PullRequestWatchUntil,
   ThreadLinkedPullRequest,
 } from "@t3tools/contracts/threadPullRequest";
+import { waitsForRequest } from "@t3tools/shared/plainTextQuestion";
 import {
   latestExecutedRun,
   latestRootProviderFailure,
@@ -125,7 +126,7 @@ import {
   turnItemsSinceContextBoundary,
 } from "./contextBoundary.ts";
 import { isPlaceholderThreadTitle } from "./placeholderThreadTitle.ts";
-import { leavesNoReceipt, plainTextQuestionIds } from "./plainTextQuestion.ts";
+import { CLOSED_BY_T3, leavesNoReceipt, plainTextQuestionIds } from "./plainTextQuestion.ts";
 import {
   combinePullRequestWatchWakes,
   extendQueuedApproval,
@@ -145,6 +146,7 @@ import {
   NEEDS_APPROVAL_MESSAGE,
 } from "../initiatives/coordinatorStartGate.ts";
 import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
+import { REWORK_NEEDS_APPROVAL_MESSAGE, RunReworkGate } from "../initiatives/RunReworkGate.ts";
 import { isUnreadRunAnswer } from "../initiatives/runQuestions.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { ServerActivation, withoutParentSpan } from "../serverActivation.ts";
@@ -509,10 +511,15 @@ export class OrchestratorInitiativeHaltedError extends Schema.TaggedError<Orches
 /** Not recorded as a rejection, so the same command can be sent again as a review. */
 export class OrchestratorNeedsApprovalError extends Schema.TaggedError<OrchestratorNeedsApprovalError>()(
   "OrchestratorNeedsApprovalError",
-  { commandId: CommandId, threadId: ThreadId },
+  {
+    commandId: CommandId,
+    threadId: ThreadId,
+    /** The message would start rework of an autonomous run instead of new work. */
+    isRework: Schema.optionalKey(Schema.Boolean),
+  },
 ) {
   override get message(): string {
-    return NEEDS_APPROVAL_MESSAGE;
+    return this.isRework === true ? REWORK_NEEDS_APPROVAL_MESSAGE : NEEDS_APPROVAL_MESSAGE;
   }
 }
 
@@ -2164,6 +2171,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const providerSwitchService = yield* ProviderSwitchServiceV2;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const initiatives = yield* InitiativeStore.InitiativeStore;
+  const reworkGate = yield* RunReworkGate;
   const initiativeHalt = (threadId: ThreadId) =>
     initiatives.membershipOf(threadId).pipe(
       Effect.map((membership) => membership?.halt ?? null),
@@ -6289,7 +6297,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         thread.archivedAt !== null ||
         run?.id !== command.limitRecovery.runId ||
         resetAt !== command.limitRecovery.resetAt ||
-        projection.runtimeRequests.some((request) => request.status === "pending")
+        waitsForRequest(projection.runtimeRequests)
       ) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
@@ -9057,7 +9065,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         latestExecutedRun(projection.runs)?.id !== source.id ||
         projection.thread.archivedAt !== null ||
         projection.thread.deletedAt !== null ||
-        projection.runtimeRequests.some((request) => request.status === "pending")
+        waitsForRequest(projection.runtimeRequests)
       ) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
@@ -9083,7 +9091,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projection.thread.deletedAt !== null ||
         projection.thread.settledOverride === "settled" ||
         projection.thread.providerInstanceId !== run.providerInstanceId ||
-        projection.runtimeRequests.some((request) => request.status === "pending") ||
+        waitsForRequest(projection.runtimeRequests) ||
         (projection.thread.snoozedUntil != null &&
           DateTime.toEpochMillis(projection.thread.snoozedUntil) > DateTime.toEpochMillis(now))
       ) {
@@ -9101,7 +9109,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             recovery.runId === command.usageLimitContinuationOfRunId &&
             (projection.thread.archivedAt !== null ||
               projection.thread.providerInstanceId !== run?.providerInstanceId ||
-              projection.runtimeRequests.some((request) => request.status === "pending") ||
+              waitsForRequest(projection.runtimeRequests) ||
               (projection.thread.snoozedUntil != null &&
                 DateTime.toEpochMillis(projection.thread.snoozedUntil) >
                   DateTime.toEpochMillis(now)))
@@ -13844,6 +13852,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       { readonly type: "plain_text_question.record" }
     >,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
   ) {
     const { threadId, runId, questions } = command;
     yield* refuseWhileInitiativeHalted(command);
@@ -13869,14 +13878,58 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       rootNodeId === null ||
       runs.toSorted((a, b) => b.ordinal - a.ordinal)[0]?.id !== command.expectedLatestRunId ||
       runs.some((candidate) => candidate.status === "queued" || isActiveRun(candidate)) ||
-      runtimeRequests.some((request) => request.kind !== "auth_refresh") ||
-      subagents.some((task) => task.origin === "app_owned")
+      runtimeRequests.some(
+        (request) =>
+          request.kind !== "auth_refresh" && !command.openRequestIds.includes(request.id),
+      ) ||
+      !command.openRequestIds.every((id) => runtimeRequests.some((request) => request.id === id)) ||
+      (!command.whileWorkersRun && subagents.some((task) => task.origin === "app_owned"))
     ) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
         cause: `Thread ${threadId} moved on after run ${runId} was read.`,
       });
+    }
+    if (command.keptQuestionIds !== undefined) {
+      const kept = new Set(command.keptQuestionIds);
+      const occurredAt = yield* DateTime.now;
+      for (const requestId of command.openRequestIds) {
+        const { item } = yield* projectionStore
+          .getRuntimeResponseContext(threadId, requestId)
+          .pipe(mapDispatchError(command));
+        if (item?.type !== "user_input_request") continue;
+        yield* emit(
+          events,
+          command,
+        )({
+          type: "turn-item.updated",
+          threadId,
+          ...(item.runId === null ? {} : { runId: item.runId }),
+          ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+          occurredAt,
+          payload: {
+            ...item,
+            questions: item.questions.filter(({ id }) => kept.has(id)),
+            updatedAt: occurredAt,
+          },
+        });
+      }
+    }
+    if (command.closesOpenRequests) {
+      yield* Effect.forEach(command.openRequestIds, (requestId) =>
+        dispatchRuntimeRequestRespond(
+          {
+            type: "runtime-request.respond",
+            commandId: command.commandId,
+            threadId,
+            requestId,
+            decision: CLOSED_BY_T3,
+          },
+          events,
+          effects,
+        ),
+      );
     }
     if (questions.length === 0) return;
 
@@ -20273,7 +20326,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* dispatchLinkRequestRecord(command, events, effects);
         break;
       case "plain_text_question.record":
-        yield* dispatchPlainTextQuestionRecord(command, events);
+        yield* dispatchPlainTextQuestionRecord(command, events, effects);
         break;
       default:
         return yield* dispatchUnsupported(command);
@@ -20431,6 +20484,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandId: command.commandId,
           threadId: command.parentThreadId,
         });
+      }
+    }
+
+    if (
+      (command.type === "message.dispatch" || command.type === "thread.merge_back") &&
+      command.createdBy === "agent" &&
+      command.creationSource === "mcp"
+    ) {
+      const { commandId } = command;
+      const threadId = commandThreadId(command);
+      const mayMessage = yield* reworkGate
+        .mayMessage(threadId)
+        .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+      if (!mayMessage) {
+        return yield* new OrchestratorNeedsApprovalError({ commandId, threadId, isRework: true });
       }
     }
 
@@ -22212,6 +22280,7 @@ export const layer: Layer.Layer<
   | EventSinkV2
   | IdAllocator.IdAllocatorV2
   | InitiativeStore.InitiativeStore
+  | RunReworkGate
   | ProjectStore.ProjectStoreV2
   | ProviderAdapterRegistryV2
   | ProviderSessionManagerV2

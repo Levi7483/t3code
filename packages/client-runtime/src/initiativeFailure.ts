@@ -33,6 +33,8 @@ export type InitiativeAction =
   | "set-worker-limit"
   /** Answer, finish, close, reopen or mark ready. */
   | "interview"
+  /** Start or stop autonomous mode, or skip its first questions. */
+  | "run"
   | "mark-seen";
 
 export interface InitiativeFailure {
@@ -146,6 +148,12 @@ function lostReplyMessage(action: InitiativeAction, m: M): string {
       return m(
         msg(
           "The connection was lost before T3 Code knew the result. After reconnecting, check the interview.",
+        ),
+      );
+    case "run":
+      return m(
+        msg(
+          "The connection was lost before T3 Code knew the result. After reconnecting, check whether autonomous mode is on.",
         ),
       );
     case "set-worker-limit":

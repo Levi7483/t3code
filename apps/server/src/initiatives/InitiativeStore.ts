@@ -221,6 +221,13 @@ const make = Effect.gen(function* () {
     };
   });
 
+  /** The goal of the autonomous run that is on, null without one. */
+  const readRunGoal = (id: ThreadId) =>
+    sql<{ readonly goal: string }>`
+      SELECT goal FROM initiative_runs
+      WHERE coordinator_thread_id = ${id} AND state IN ('first-questions', 'running')
+    `.pipe(Effect.mapBoth({ onFailure: readFailed, onSuccess: ([run]) => run?.goal ?? null }));
+
   const contextFor: InitiativeStore["Service"]["contextFor"] = Effect.fn(
     "InitiativeStore.contextFor",
   )(function* (threadId) {
@@ -230,8 +237,9 @@ const make = Effect.gen(function* () {
     const input = Effect.all([readRow(initiativeId), readMemory(initiativeId)]).pipe(
       Effect.map(([row, memory]) => ({ ...row, memory })),
     );
+    const runGoal = yield* readRunGoal(initiativeId);
     if (role === "coordinator") {
-      const text = buildCoordinatorContext({ ...(yield* input), planApproval });
+      const text = buildCoordinatorContext({ ...(yield* input), planApproval, runGoal });
       return planApproval ? { role, text, noNativeAgents: true } : { role, text };
     }
     const saved = sql<{ readonly context: string }>`
@@ -241,7 +249,7 @@ const make = Effect.gen(function* () {
     if (existing !== undefined) return { role, text: existing.context };
     yield* sql`
       INSERT OR IGNORE INTO initiative_workers (thread_id, coordinator_thread_id, context, created_at)
-      VALUES (${threadId}, ${initiativeId}, ${buildWorkerContext(yield* input)}, ${yield* now})
+      VALUES (${threadId}, ${initiativeId}, ${buildWorkerContext({ ...(yield* input), runGoal })}, ${yield* now})
     `.pipe(Effect.mapError(saveFailed));
     const [stored] = yield* saved;
     return stored === undefined ? yield* notFound() : { role, text: stored.context };

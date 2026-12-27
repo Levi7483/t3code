@@ -30,6 +30,7 @@ import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { mergesItself } from "./heldPullRequests.ts";
+import { REWORK_RULES } from "./initiativeRunRules.ts";
 import * as InitiativeRunFeed from "./InitiativeRunFeed.ts";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import * as InitiativeRunWatch from "./InitiativeRunWatch.ts";
@@ -127,8 +128,22 @@ const keptKey = ({
 }: Pick<InitiativeRunStore.StoredDecision, "decisionId" | "round" | "reworkState">) =>
   reworkState === "kept" ? `kept:${round}:${decisionId}` : null;
 
-const answersText = (changed: ReadonlyArray<InitiativeRunStore.StoredDecision>) =>
+/** What the coordinator is told about the answers that the user changed. */
+export const answersText = (
+  changed: ReadonlyArray<
+    Pick<
+      InitiativeRunStore.StoredDecision,
+      "decisionId" | "question" | "choice" | "changedTo" | "reworkState"
+    > & {
+      /** The open ones that rest on it, lowest first. */
+      readonly pullRequests?: ReadonlyArray<Pick<Row, "number">>;
+    }
+  >,
+  isRunOn = false,
+) =>
   [
+    // The user can have turned it on again before this was sent.
+    ...(isRunOn ? [] : ["The autonomous run has ended, so the usual rules apply again."]),
     changed.length === 1
       ? "The user went through the decisions of your autonomous run and changed one:"
       : `The user went through the decisions of your autonomous run and changed ${changed.length}:`,
@@ -139,14 +154,14 @@ const answersText = (changed: ReadonlyArray<InitiativeRunStore.StoredDecision>) 
         `  The user wants: ${decision.changedTo}`,
         ...(decision.reworkState === "done"
           ? ["  No open pull request rests on this. Go by it from now on."]
-          : []),
+          : decision.pullRequests !== undefined && decision.pullRequests.length > 0
+            ? [
+                `  Pull requests that rest on it: ${decision.pullRequests.map(({ number }) => `#${number}`).join(", ")}`,
+              ]
+            : []),
       ].join("\n"),
     ),
-    ...(changed.some(({ reworkState }) => reworkState === "waiting")
-      ? [
-          "The pull requests that rest on these stay drafts until they are reworked. Propose the rework to the user as tasks. Don't start it or tell a worker to do it before the user approves.",
-        ]
-      : []),
+    ...(changed.some(({ reworkState }) => reworkState === "waiting") ? [REWORK_RULES] : []),
   ].join("\n");
 
 const make = Effect.gen(function* () {
@@ -290,11 +305,27 @@ const make = Effect.gen(function* () {
       for (const [round, decisions] of changed) {
         const key = `answers:${round}`;
         if (told.has(`${runId} ${key}`)) continue;
+        const threadId = decisions[0]!.coordinatorThreadId;
+        const current = yield* runs.current(threadId);
+        const facts =
+          current?.runId === runId ? (yield* readInterviewFacts(sql, runs, current)).decisions : [];
         const outcome = yield* messages.tell({
           runId,
           key,
-          threadId: decisions[0]!.coordinatorThreadId,
-          text: answersText(decisions),
+          threadId,
+          text: answersText(
+            decisions.map((decision) => ({
+              ...decision,
+              pullRequests: lowestFirst(
+                facts.find(({ decisionId }) => decisionId === decision.decisionId)?.pullRequests ??
+                  [],
+              ).filter(
+                ({ state, seenState }) =>
+                  state !== "before" && seenState !== "merged" && seenState !== "closed",
+              ),
+            })),
+            current?.state === "first-questions" || current?.state === "running",
+          ),
           summary:
             decisions.length === 1
               ? "You changed 1 decision of the autonomous run"

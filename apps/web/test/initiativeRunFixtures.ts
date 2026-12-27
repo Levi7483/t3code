@@ -9,6 +9,7 @@ import type {
   InitiativeRunKeepAfterAllInput,
   InitiativeRunPullRequest,
   InitiativeRunRetryReadyInput,
+  InitiativeRunStartInput,
 } from "@t3tools/contracts/initiativeRun";
 import {
   InitiativeRunDecisionId,
@@ -92,6 +93,8 @@ export interface ServeInterviewOptions extends Partial<
 > {
   readonly run?: Partial<InitiativeInterview["run"]>;
   readonly workersWorking?: number;
+  /** Nothing has run yet, until the user starts it. */
+  readonly neverRan?: boolean;
   readonly plan?: Partial<ServePlanOptions>;
   /** Answers the nth change. `save` does what the server does with it. */
   readonly reply?: (
@@ -183,6 +186,16 @@ export function serveInterview(id: string, options: ServeInterviewOptions) {
   );
   answer(WS_METHODS.initiativeRunClose, () => setRun({ state: "closed" }));
   answer(WS_METHODS.initiativeRunReopen, () => setRun({ state: "ended" }));
+  let hasRun = options.neverRan !== true;
+  answer(WS_METHODS.initiativeRunStart, (sent: InitiativeRunStartInput) => {
+    hasRun = true;
+    const { runId: runningId, goal, endsAt } = sent;
+    return setRun({ id: runningId, goal, endsAt, state: "first-questions", ended: null });
+  });
+  answer(WS_METHODS.initiativeRunSkipQuestions, () => setRun({ state: "running" }));
+  answer(WS_METHODS.initiativeRunStop, () =>
+    setRun({ state: "ended", ended: { at: AT, reason: "user", detail: null } }),
+  );
   stack.use(
     answerRpc(
       WS_METHODS.initiativeRunSubscribeInterview,
@@ -194,9 +207,11 @@ export function serveInterview(id: string, options: ServeInterviewOptions) {
       Stream.map(interview.subscribe(), (current) => {
         const { run, decisions, pullRequests } = current;
         return {
-          run,
+          run: hasRun ? run : null,
           interviewReady:
-            run.state === "ended" || (run.state === "rework" && !finishPreview(current).onlyWaits),
+            hasRun &&
+            (run.state === "ended" ||
+              (run.state === "rework" && !finishPreview(current).onlyWaits)),
           heldPullRequests: pullRequests.filter((pr) => pr.state === "held" && !isReadyAlready(pr))
             .length,
           notReadied: pullRequests.filter(({ readyError }) => readyError !== null).length,
@@ -215,6 +230,7 @@ export function serveInterview(id: string, options: ServeInterviewOptions) {
     initiative: server.initiative,
     calls,
     planCalls: server.calls,
+    changeTask: server.change,
     setRun,
     setDecision,
     setPullRequest,

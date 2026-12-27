@@ -49,6 +49,7 @@ import { cn } from "~/lib/utils";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useProject } from "~/state/entities";
 import { initiativeNeedsYouAtom } from "~/state/initiativeBoard";
+import { useInitiativeRunStatus } from "~/state/initiativeRuns";
 import { initiativeQueueAtom, useInitiativePlanSupported } from "~/state/initiativeTasks";
 import { useManagedPolicy } from "~/state/managedPolicy";
 import { type EnvironmentQueryView, useEnvironmentQuery } from "~/state/query";
@@ -155,6 +156,7 @@ export function InitiativeBoard({
   const queue = useAtomValue(initiativeQueueAtom(threadKey(threadRef)));
   const plan = usePlanActions(threadRef);
   useForgetDecided(threadRef);
+  const runStatus = useInitiativeRunStatus(threadRef);
   const workerLimit = useWorkerLimit(threadRef, queue?.limit ?? 0);
   const repository = useProject({
     environmentId,
@@ -300,6 +302,7 @@ export function InitiativeBoard({
       isUpToDate: disconnected === null && query.error === null && initiativeQuery.error === null,
       workersRead: familyRead === "settled",
       mayShareFolder: repository == null,
+      runState: runStatus?.run?.state ?? null,
       // Whether a worker fits under an administrator's limit is for the server to say.
       canStartOnModel:
         managedPolicy?.limits?.maxRuntimeMode === undefined &&

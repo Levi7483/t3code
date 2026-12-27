@@ -2,20 +2,26 @@ import type { InitiativeRunError } from "@t3tools/contracts/initiativeRun";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 
+import * as InitiativeRunService from "../../../initiatives/InitiativeRunService.ts";
 import * as InitiativeRunStore from "../../../initiatives/InitiativeRunStore.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { toFailure } from "../initiative/handlers.ts";
-import { InitiativeRunToolkit } from "./tools.ts";
+import { InitiativeRunReportToolkit, InitiativeRunToolkit } from "./tools.ts";
+
+const linkedCallers = { refused: "change this environment's initiatives" } as const;
 
 /** The agent gets only the message, so the cause of a failure is logged here. */
-const orFailure = <A, R>(effect: Effect.Effect<A, InitiativeRunError, R>) =>
+const orFailure = <A, R>(
+  effect: Effect.Effect<A, InitiativeRunError, R>,
+  failed = "Not saved. Try again.",
+) =>
   effect.pipe(
     Effect.tapError(({ reason, message, cause }) =>
       reason === "failed" ? Effect.logWarning(message, { cause }) : Effect.void,
     ),
     Effect.mapError(({ reason, message }) =>
-      toFailure({ reason, message: reason === "failed" ? "Not saved. Try again." : message }),
+      toFailure({ reason, message: reason === "failed" ? failed : message }),
     ),
   );
 
@@ -60,6 +66,38 @@ export const layer = McpToolAccess.toLayer(InitiativeRunToolkit, {
           saved.answer === "keep" ? "keep your choice." : (saved.answerText ?? "change it.");
         return { id: saved.decisionId, note: `The user has already answered this: ${answer}` };
       }),
-    { linkedCallers: { refused: "change this environment's initiatives" } },
+    { linkedCallers },
+  ),
+});
+
+const incomplete = (message: string) =>
+  new OrchestratorMcpFailure({ code: "invalid_request", message });
+
+export const layerReport = McpToolAccess.toLayer(InitiativeRunReportToolkit, {
+  initiative_run_report: McpToolAccess.writes(
+    ({ report, decision, question, options = [], reason, tasks }) =>
+      Effect.gen(function* () {
+        const { thread } = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* InitiativeRunService.InitiativeRunService;
+        if (thread === undefined) return yield* toFailure(InitiativeRunStore.noOpenRun());
+        const send = (input: InitiativeRunService.InitiativeRunReport) =>
+          orFailure(
+            service.report(thread.threadId, input),
+            "T3 Code couldn't save this. Nothing changed. Try again.",
+          ).pipe(Effect.map((note) => ({ note })));
+        if (report === "rework-reviewed") {
+          return decision === undefined
+            ? yield* incomplete("Pass decision: the id of the decision whose rework is reviewed.")
+            : yield* send({ report, decision });
+        }
+        if (report !== "fundamental-problem") return yield* send({ report });
+        if (!question?.trim() || !reason?.trim() || tasks === undefined) {
+          return yield* incomplete(
+            "A fundamental problem needs question, reason and tasks. Pass tasks as [] when no task depends on it.",
+          );
+        }
+        return yield* send({ report, question, options, reason, tasks });
+      }),
+    { linkedCallers },
   ),
 });

@@ -8,10 +8,9 @@ import type {
   InitiativeInterview,
   InitiativeRunDecision,
   InitiativeRunDecisionId,
-  InitiativeRunEndReason,
 } from "@t3tools/contracts/initiativeRun";
 import { Link } from "@tanstack/react-router";
-import { msg, part, plural, T, useGT, useMessages } from "gt-react";
+import { part, plural, T, useGT, useMessages } from "gt-react";
 import { MessagesSquareIcon } from "lucide-react";
 import { type ReactNode, useId, useRef, useState } from "react";
 
@@ -34,6 +33,7 @@ import {
 } from "../../WorkspaceBreadcrumb";
 import { WorkspacePageHeader } from "../../WorkspacePageHeader";
 import { NotLoaded, UpdatesStopped } from "../PanelMessage";
+import { RUN_END_REASONS } from "../runEndReasons";
 import { useDisconnected } from "../useDisconnected";
 import { decisionAround, DecisionCard, Fact, focusDecision, UserText } from "./DecisionCard";
 import { FinishDialog } from "./FinishDialog";
@@ -256,19 +256,6 @@ function Section({ title, children }: { readonly title: ReactNode; readonly chil
   );
 }
 
-const END_REASONS: Record<InitiativeRunEndReason, string> = {
-  "goal-reached": msg("The run ended because the goal was reached."),
-  "nothing-left": msg("The run ended because the agents could do nothing more."),
-  "end-time": msg("The run ended at the time you set."),
-  user: msg("You stopped the run."),
-  archived: msg("The run ended because its chat was archived."),
-  "workers-failed": msg("The run ended because workers kept failing."),
-  bypassed: msg(
-    "The run ended because a pull request was marked ready or merged before the interview.",
-  ),
-  fundamental: msg("The run ended because it couldn't go on without your answer."),
-};
-
 /** What is going on with the run, and what the user should know before answering. */
 function Standing({
   threadRef,
@@ -281,7 +268,8 @@ function Standing({
 }) {
   const gt = useGT();
   const m = useMessages();
-  const { run, answersUnsent } = interview;
+  const { run, pullRequests, answersUnsent } = interview;
+  const hasPullRequests = pullRequests.some(({ state }) => state !== "before");
   const { onlyWaits, canAnswer } = finishPreview(interview);
   const working = useInitiativeRunStatus(threadRef)?.workersWorking ?? 0;
   const [isBusy, setIsBusy] = useState(false);
@@ -296,7 +284,7 @@ function Standing({
     <div className="flex flex-col items-start gap-2 text-muted-foreground">
       {run.ended === null ? null : (
         <>
-          {run.ended.reason === null ? null : <p>{m(END_REASONS[run.ended.reason])}</p>}
+          {run.ended.reason === null ? null : <p>{m(RUN_END_REASONS[run.ended.reason])}</p>}
           {run.ended.detail === null || run.ended.detail === "" ? null : (
             <UserText>{run.ended.detail}</UserText>
           )}
@@ -339,7 +327,7 @@ function Standing({
               finish. Changing an answer starts no work.
             </T>
           </p>
-          {review === "failed" || review === "skipped" ? (
+          {hasPullRequests && (review === "failed" || review === "skipped") ? (
             <p className="text-warning-foreground">
               <T>No independent check of the pull requests was done.</T>
             </p>

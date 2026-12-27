@@ -390,9 +390,31 @@ it.effect("the user is asked after ten answers without a word from anybody else"
   ),
 );
 
-it.effect("a third plain text question in a row waits for the user", () =>
-  withRun(({ isLeftOpen }) =>
+it.effect("a third plain text question in a row waits for the user, also through later turns", () =>
+  withRun(({ isLeftOpen, ask, requestOf, reactor, orchestrator, initiativeId }, kit) =>
     Effect.gen(function* () {
+      const { thread } = yield* orchestrator.getThreadProjection(initiativeId);
+      yield* isLeftOpen({ plainText: true }, thread);
+      yield* isLeftOpen({ plainText: true }, thread);
+      const third = yield* ask(thread, { plainText: true });
+      yield* reactor.sweep;
+      yield* kit.createRun(thread, "completed", { id: RunId.make("run:report"), ordinal: 4 });
+      yield* reactor.sweep;
+      expect((yield* requestOf(third)).status).toBe("pending");
+      yield* orchestrator.dispatch({
+        type: "runtime-request.respond",
+        commandId: CommandId.make("joined"),
+        threadId: thread.id,
+        requestId: third.requestId,
+        decision: "decline",
+      });
+      const other = { ...QUESTION, id: "other", question: "Which port?" };
+      expect(yield* isLeftOpen({ plainText: true, questions: [QUESTION, other] }, thread)).toBe(
+        true,
+      );
+      yield* TestClock.adjust("1 second");
+      expect(yield* isLeftOpen({ plainText: true }, thread), "asked again later").toBe(false);
+
       const asks = [{ plainText: true }, { plainText: true }, { plainText: true }, {}] as const;
       expect(yield* Effect.forEach(asks, (input) => isLeftOpen(input))).toEqual([
         false,
@@ -400,6 +422,38 @@ it.effect("a third plain text question in a row waits for the user", () =>
         true,
         false,
       ]);
+    }),
+  ),
+);
+
+it.effect("a plain text question doesn't wait for one that was only open beside it", () =>
+  withRun(({ isLeftOpen, ask, requestOf, reactor, orchestrator, initiativeId }) =>
+    Effect.gen(function* () {
+      const { thread } = yield* orchestrator.getThreadProjection(initiativeId);
+      yield* isLeftOpen({ plainText: true }, thread);
+      yield* isLeftOpen({ plainText: true }, thread);
+      const port = { ...QUESTION, id: "port", question: "Which port?" };
+      const color = { ...QUESTION, id: "color", question: "Which color?" };
+      const open: Array<boolean> = [];
+      for (const questions of [
+        [QUESTION, port],
+        [port, color],
+        [color, QUESTION],
+      ]) {
+        const asked = yield* ask(thread, { plainText: true, questions });
+        yield* reactor.sweep;
+        open.push((yield* requestOf(asked)).status === "pending");
+        yield* TestClock.adjust("1 second");
+        if (!open.at(-1)) break;
+        yield* orchestrator.dispatch({
+          type: "runtime-request.respond",
+          commandId: CommandId.make(`joined:${asked.requestId}`),
+          threadId: thread.id,
+          requestId: asked.requestId,
+          decision: "decline",
+        });
+      }
+      expect(open).toEqual([true, true, false]);
     }),
   ),
 );

@@ -167,7 +167,7 @@ export function DecisionCard({
               {otherOptions.map(({ label, description }) => (
                 <li key={label} dir={textDirection(label)}>
                   {label}
-                  {description === "" ? null : (
+                  {description === "" || description === label ? null : (
                     <span className="block text-muted-foreground">{description}</span>
                   )}
                 </li>
@@ -444,7 +444,7 @@ function Answer({
                     />
                     <span className="min-w-0 wrap-anywhere" dir={textDirection(label)}>
                       {label}
-                      {description === "" ? null : (
+                      {description === "" || description === label ? null : (
                         <span
                           id={`${formId}-option-${index}`}
                           className="block text-muted-foreground"

@@ -5,7 +5,6 @@ import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 
@@ -34,8 +33,8 @@ const makeRunKit = Effect.fn("makeRunKit")(function* (
 
   /** A thread that `parent` delegated to, with the parent's record of it. */
   const worker = Effect.fn("worker")(function* (name: string, parent: ThreadId) {
-    const thread = yield* kit.createThread(name, projectId, parent);
     const now = yield* DateTime.now;
+    const thread = yield* kit.createThread(name, projectId, parent, { createdAt: now });
     yield* kit.eventSink.write({
       events: [
         {
@@ -119,14 +118,7 @@ export const withRuns = <A, E, R>(
   body: (kit: InitiativeRunKit) => Effect.Effect<A, E, R>,
   options?: Parameters<typeof InitiativeLinearHarness.withServer>[1],
 ) =>
-  InitiativeLinearHarness.withServer(
-    (kit) =>
-      makeRunKit(kit).pipe(
-        Effect.flatMap(body),
-        Effect.provide(Layer.fresh(InitiativeRunStore.layer)),
-      ),
-    options,
-  );
+  InitiativeLinearHarness.withServer((kit) => makeRunKit(kit).pipe(Effect.flatMap(body)), options);
 
 export const refusal = <A, R>(change: Effect.Effect<A, InitiativeRunError, R>) =>
   Effect.map(Effect.flip(change), ({ reason, message }) => ({ reason, message }));

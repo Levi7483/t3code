@@ -1,4 +1,5 @@
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { InitiativeRunState } from "@t3tools/contracts/initiativeRun";
 import {
   type InitiativeQueue,
   type InitiativeTask,
@@ -174,6 +175,7 @@ type InitiativePlanWait =
         | "archived"
         | "paused"
         | "queue-stopped"
+        | "first-questions"
         | "slot"
         | "never-ran"
         | "shared-folder"
@@ -293,6 +295,8 @@ export function waitOnceApproved(input: {
   readonly mayShareFolder: boolean;
   /** See `canStartOn`. */
   readonly canStartOnModel: boolean;
+  /** Of the initiative's autonomous run, if it has one. */
+  readonly runState: InitiativeRunState | null;
 }): InitiativeTaskWait | "now" | "unsure" {
   const { row, rows, above, queue } = input;
   const mark = row.task.linear?.mark ?? null;
@@ -309,12 +313,20 @@ export function waitOnceApproved(input: {
   });
   const canceled = waitsFor.find(({ isCanceled }) => isCanceled);
   if (canceled !== undefined) return { kind: "canceled-task", taskId: canceled.id };
-  const taskIds = waitsFor.flatMap(({ id, outcome }) => (outcome === "not-done" ? [id] : []));
-  if (taskIds.length > 0) return { kind: "tasks", taskIds };
-  if (waitsFor.some(({ outcome }) => outcome === "unsure")) return "unsure";
+  // Then it can start on a branch that isn't merged yet, which only the server finds.
+  const mayStack =
+    row.task.plan?.run?.reworks === true ||
+    (input.runState === "running" && !input.paused && waitsFor.length > 0);
+  if (!mayStack) {
+    const taskIds = waitsFor.flatMap(({ id, outcome }) => (outcome === "not-done" ? [id] : []));
+    if (taskIds.length > 0) return { kind: "tasks", taskIds };
+    if (waitsFor.some(({ outcome }) => outcome === "unsure")) return "unsure";
+  }
 
   if (input.paused) return { kind: "paused" };
   if (queue.stopped !== null) return { kind: "queue-stopped" };
+  if (input.runState === "first-questions") return { kind: "first-questions" };
+  if (mayStack) return "unsure";
   if (input.isSavingLimit) return "unsure";
   const { limit, running } = queue;
   if (limit === 0 || (running !== undefined && running >= limit)) return { kind: "slot" };

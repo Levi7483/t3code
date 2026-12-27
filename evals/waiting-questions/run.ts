@@ -69,16 +69,24 @@ const command = Command.make(
             finalReply: test.finalReply,
             earlierReplies: test.earlierReplies ?? [],
             openQuestions: test.openQuestions ?? [],
+            shownQuestions: test.shownQuestions ?? [],
             approvesTasksInApp: test.approvesTasksInApp ?? false,
             modelSelection: { instanceId: ProviderInstanceId.make(driver), model },
           })
           .pipe(
             Effect.match({
-              onSuccess: ({ questions }) => ({
+              onSuccess: ({ questions, settled }) => ({
                 questions,
-                problems: problemsWith(test.expected, questions),
+                settled,
+                problems: [
+                  ...problemsWith(test.expected, questions),
+                  ...(test.shownQuestions === undefined ||
+                  settled.toSorted().join() === (test.settled ?? []).join()
+                    ? []
+                    : ["wrong shown questions settled"]),
+                ],
               }),
-              onFailure: ({ message }) => ({ questions: [], problems: [message] }),
+              onFailure: ({ message }) => ({ questions: [], settled: [], problems: [message] }),
             }),
             Effect.timed,
           );

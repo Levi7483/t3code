@@ -10,6 +10,7 @@ import {
   type ScheduledTaskId,
   type TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
+import { waitsForRequest } from "@t3tools/shared/plainTextQuestion";
 import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import {
   type ChatAttachment,
@@ -1195,7 +1196,7 @@ const make = Effect.gen(function* () {
     if (
       turns?.supportsActiveSteering !== true ||
       turns.activeSteeringInterruptsTools === true ||
-      target.runtimeRequests.some((request) => request.status === "pending") ||
+      waitsForRequest(target.runtimeRequests) ||
       !(yield* isProviderInstanceEnabledForProject({
         projectId: target.thread.projectId,
         instanceId: steerableRun.providerInstanceId,

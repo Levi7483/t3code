@@ -12,12 +12,18 @@ import type * as Tool from "effect/ai/Tool";
 
 import * as InitiativePlanService from "../../../initiatives/InitiativePlanService.ts";
 import * as InitiativeQueueService from "../../../initiatives/InitiativeQueueService.ts";
+import * as InitiativeRunStore from "../../../initiatives/InitiativeRunStore.ts";
 import * as InitiativeTaskService from "../../../initiatives/InitiativeTaskService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { unavailable } from "../../threadAccess.ts";
 import { callingInitiative, toFailure } from "../initiative/handlers.ts";
-import { InitiativePlannedTaskToolkit, InitiativeTaskToolkit, PROPOSED_NOTE } from "./tools.ts";
+import {
+  InitiativePlannedTaskToolkit,
+  InitiativeTaskToolkit,
+  PROPOSED_NOTE,
+  runNote,
+} from "./tools.ts";
 
 const PAGE_TASKS = 100;
 
@@ -124,6 +130,7 @@ const agentPlan = (plan: InitiativeTaskPlan) => ({
   ...(plan.waiting === undefined ? {} : { waiting: plan.waiting }),
   ...(plan.problem === undefined ? {} : { problem: plan.problem }),
   ...(plan.sentBack === undefined ? {} : { sentBack: plan.sentBack }),
+  ...(plan.run === undefined ? {} : { run: plan.run }),
 });
 
 /** A task proposed again without a change keeps the user's approval. */
@@ -172,15 +179,28 @@ export const layerPlanned = McpToolAccess.toLayer(InitiativePlannedTaskToolkit, 
             message: `"${empty.title?.trim() || empty.id}" needs a description: it is the worker's whole brief.`,
           });
         }
-        const proposed = (yield* orFailure(plans.propose({ initiativeId, tasks: proposals }))).map(
-          ({ id, title, plan }) => ({
-            id,
-            title,
-            approval: plan?.approval ?? ("none" as const),
-            waitsFor: plan?.waitsFor ?? [],
-          }),
-        );
-        return { tasks: proposed, note: proposedNote(proposed) };
+        const saved = yield* orFailure(plans.propose({ initiativeId, tasks: proposals }));
+        const proposed = saved.map(({ id, title, plan }) => ({
+          id,
+          title,
+          approval: plan?.approval ?? ("none" as const),
+          waitsFor: plan?.waitsFor ?? [],
+        }));
+        const run = yield* (yield* InitiativeRunStore.InitiativeRunStore)
+          .current(initiativeId)
+          .pipe(Effect.orElseSucceed(() => null));
+        const note =
+          run?.state === "first-questions" || run?.state === "running"
+            ? runNote(
+                saved.map(({ id, plan }) => ({
+                  id,
+                  approval: plan?.approval ?? "none",
+                  isJudged:
+                    plan?.run?.fit === "inside" && !plan.run.userDecides && !plan.run.reworks,
+                })),
+              )
+            : proposedNote(proposed);
+        return { tasks: proposed, note };
       }),
     { linkedCallers },
   ),

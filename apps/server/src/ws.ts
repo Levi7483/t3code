@@ -189,6 +189,7 @@ import * as InitiativePlanService from "./initiatives/InitiativePlanService.ts";
 import * as InitiativeQueueService from "./initiatives/InitiativeQueueService.ts";
 import * as InitiativeInterviewService from "./initiatives/InitiativeInterviewService.ts";
 import * as InitiativeRunFeed from "./initiatives/InitiativeRunFeed.ts";
+import * as InitiativeRunService from "./initiatives/InitiativeRunService.ts";
 import * as RunPullRequestPolicy from "./initiatives/RunPullRequestPolicy.ts";
 import * as InitiativeTaskService from "./initiatives/InitiativeTaskService.ts";
 import * as Keybindings from "./keybindings.ts";
@@ -3504,6 +3505,7 @@ const layerWsRpc = (
         const initiatives = yield* InitiativeService.InitiativeService;
         const initiativeLastSeen = yield* InitiativeLastSeenService.InitiativeLastSeenService;
         const initiativeRuns = yield* InitiativeRunFeed.InitiativeRunFeed;
+        const runControl = yield* InitiativeRunService.InitiativeRunService;
         const interviews = yield* InitiativeInterviewService.InitiativeInterviewService;
         const initiativeTasks = yield* InitiativeTaskService.InitiativeTaskService;
         const initiativePlans = yield* InitiativePlanService.InitiativePlanService;
@@ -4184,6 +4186,21 @@ const layerWsRpc = (
           [WS_METHODS.initiativeRunReopen]: (input) =>
             Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
               Effect.andThen(interviews.reopen(input)),
+              Effect.as({}),
+            ),
+          [WS_METHODS.initiativeRunStart]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(runControl.start(input)),
+              Effect.as({}),
+            ),
+          [WS_METHODS.initiativeRunStop]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(runControl.stop(input)),
+              Effect.as({}),
+            ),
+          [WS_METHODS.initiativeRunSkipQuestions]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(runControl.skipQuestions(input)),
               Effect.as({}),
             ),
           [WS_METHODS.initiativeTasksSubscribe]: (input) =>

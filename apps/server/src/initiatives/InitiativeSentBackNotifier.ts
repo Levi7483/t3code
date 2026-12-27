@@ -45,7 +45,7 @@ export const sentBackMessage = (
     "",
     ...(note === ""
       ? [
-          "They left no note. Ask the user what should change before proposing again. Skip any task you have already proposed again.",
+          "They left no note. Ask the user what should change before proposing again; during an autonomous run, leave these to them and go on. Skip any task you have already proposed again.",
         ]
       : [
           "Their note:",

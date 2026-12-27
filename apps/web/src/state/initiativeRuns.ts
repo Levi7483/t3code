@@ -4,6 +4,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { InitiativeInterview } from "@t3tools/contracts/initiativeRun";
 import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentPresentations } from "./presentation";
@@ -52,6 +53,44 @@ export const useInitiativeRunStatus = (threadRef: ScopedThreadRef) =>
   useAtomValue(initiativeRunStatusAtom(threadKey(threadRef)));
 
 const READ_TIMEOUT_MS = 3_000;
+
+/** The last run, loaded if need be. Null without one, or when it can't be told in time. */
+async function readRun(registry: AtomRegistry.AtomRegistry, threadRef: ScopedThreadRef) {
+  if (!registry.get(initiativeRunsSupportedAtom(threadRef.environmentId))) return null;
+  const status = initiativeRunStatusAtom(threadKey(threadRef));
+  const release = registry.mount(status);
+  try {
+    await waitForAtomValue({
+      registry,
+      atom: status,
+      predicate: (value) => value !== null,
+      timeoutMs: READ_TIMEOUT_MS,
+    });
+    return registry.get(status)?.run ?? null;
+  } finally {
+    release();
+  }
+}
+
+/** Whether the initiative answers its questions itself now. False when it can't be told in time. */
+export const decidesOnItsOwn = async (
+  registry: AtomRegistry.AtomRegistry,
+  threadRef: ScopedThreadRef,
+) => (await readRun(registry, threadRef))?.state === "running";
+
+/** How the initiative's run ended by itself after `sinceMs`, or null. */
+export async function readRunEnd(
+  registry: AtomRegistry.AtomRegistry,
+  threadRef: ScopedThreadRef,
+  sinceMs: number,
+) {
+  const run = await readRun(registry, threadRef);
+  if (run?.state !== "ended" && run?.state !== "rework") return null;
+  const { at, reason } = run.ended ?? {};
+  return at === undefined || reason == null || reason === "user" || Date.parse(at) <= sinceMs
+    ? null
+    : { at, reason };
+}
 
 /** The interview, loaded if need be. Null without one, undefined when it can't be told in time. */
 export async function readInitiativeInterview(

@@ -54,7 +54,9 @@ import {
   questionAttachmentDraftId,
   setQuestionAttachmentsAside,
   usePendingUserInputAnswers,
-  usePendingUserInputQuestionIndex,
+  pendingUserInputQuestionIndex,
+  type PendingUserInputQuestionPosition,
+  usePendingUserInputQuestionPosition,
   useQuestionAttachmentPreparation,
 } from "../../questionAttachments";
 import {
@@ -142,7 +144,7 @@ const selectQuestionPreparations =
 function deriveActivePendingDraft(
   scope: PendingUserInputDraftScope,
   storedPendingAnswerDrafts: Record<string, PendingUserInputDraftAnswer>,
-  activePendingQuestionIndex: number,
+  activePendingQuestionPosition: PendingUserInputQuestionPosition | undefined,
   questionComposerDrafts: Record<string, ComposerThreadDraftState | undefined>,
   questionUploadsBlocked: Record<string, boolean>,
   questionPreparations: Record<string, number>,
@@ -180,6 +182,10 @@ function deriveActivePendingDraft(
             ];
           }),
         );
+  const activePendingQuestionIndex = pendingUserInputQuestionIndex(
+    activePendingUserInput?.questions ?? [],
+    activePendingQuestionPosition,
+  );
   const activePendingProgress = activePendingUserInput
     ? derivePendingUserInputProgress(
         activePendingUserInput.questions,
@@ -207,8 +213,8 @@ export function usePendingUserInputDraft(scope: PendingUserInputDraftScope) {
   const storedPendingAnswerDrafts = usePendingUserInputAnswers(
     (state) => state[requestKey] ?? EMPTY_PENDING_USER_INPUT_ANSWERS,
   );
-  const activePendingQuestionIndex = usePendingUserInputQuestionIndex(
-    (state) => state[requestKey] ?? 0,
+  const activePendingQuestionPosition = usePendingUserInputQuestionPosition(
+    (state) => state[requestKey],
   );
   const questionComposerDrafts = useComposerDraftStore(
     useShallow(selectQuestionComposerDrafts(keys)),
@@ -222,7 +228,7 @@ export function usePendingUserInputDraft(scope: PendingUserInputDraftScope) {
   return deriveActivePendingDraft(
     scope,
     storedPendingAnswerDrafts,
-    activePendingQuestionIndex,
+    activePendingQuestionPosition,
     questionComposerDrafts,
     questionUploadsBlocked,
     questionPreparations,
@@ -238,7 +244,7 @@ function readPendingUserInputDraft(scope: PendingUserInputDraftScope) {
   return deriveActivePendingDraft(
     scope,
     usePendingUserInputAnswers.getState()[requestKey] ?? EMPTY_PENDING_USER_INPUT_ANSWERS,
-    usePendingUserInputQuestionIndex.getState()[requestKey] ?? 0,
+    usePendingUserInputQuestionPosition.getState()[requestKey],
     questionComposerDrafts,
     selectQuestionUploadsBlocked(
       keys,
@@ -348,7 +354,8 @@ export function usePendingThreadRequests(input: {
       ? composerDraftTarget
       : `${composerDraftTarget.environmentId}:${composerDraftTarget.threadId}`;
   const setPendingUserInputAnswersByRequestId = usePendingUserInputAnswers.setState;
-  const setPendingUserInputQuestionIndexByRequestId = usePendingUserInputQuestionIndex.setState;
+  const setPendingUserInputQuestionPositionByRequestId =
+    usePendingUserInputQuestionPosition.setState;
   const pendingRequests =
     serverProjection !== null &&
     serverProjection.thread.id === activeThreadId &&
@@ -568,9 +575,12 @@ export function usePendingThreadRequests(input: {
     if (!activePendingUserInput) {
       return;
     }
-    setPendingUserInputQuestionIndexByRequestId((existing) => ({
+    setPendingUserInputQuestionPositionByRequestId((existing) => ({
       ...existing,
-      [activePendingRequestKey]: nextQuestionIndex,
+      [activePendingRequestKey]: {
+        questionIndex: nextQuestionIndex,
+        questionId: activePendingUserInput.questions[nextQuestionIndex]?.id,
+      },
     }));
   };
 

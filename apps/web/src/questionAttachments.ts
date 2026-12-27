@@ -40,7 +40,23 @@ import { hasActiveVoiceInputMatching } from "./speech/voiceInputSession";
 export const usePendingUserInputAnswers = create<
   Record<string, Record<string, PendingUserInputDraftAnswer>>
 >(() => ({}));
-export const usePendingUserInputQuestionIndex = create<Record<string, number>>(() => ({}));
+/** The id finds the question again when others leave its request; the index is used when it left. */
+export interface PendingUserInputQuestionPosition {
+  readonly questionIndex: number;
+  readonly questionId: string | undefined;
+}
+export const usePendingUserInputQuestionPosition = create<
+  Record<string, PendingUserInputQuestionPosition>
+>(() => ({}));
+
+export function pendingUserInputQuestionIndex(
+  questions: ReadonlyArray<{ readonly id: string }>,
+  position: PendingUserInputQuestionPosition | undefined,
+): number {
+  if (position === undefined) return 0;
+  const index = questions.findIndex(({ id }) => id === position.questionId);
+  return index === -1 ? position.questionIndex : index;
+}
 
 // Tracks pending question requests observed open so off-screen voice commits ignore requests
 // that resolved after the user switched threads.
@@ -159,9 +175,9 @@ export function createPendingUserInputVoicePersistentDraft(input: {
       writeStoredPendingUserInputCustomAnswer(environmentId, threadId, requestId, question, text);
     },
     open: () => {
-      usePendingUserInputQuestionIndex.setState((existing) => ({
+      usePendingUserInputQuestionPosition.setState((existing) => ({
         ...existing,
-        [requestKey]: questionIndex,
+        [requestKey]: { questionIndex, questionId: question.id },
       }));
       onOpen();
     },
@@ -461,7 +477,7 @@ onThreadRequestsResolved(({ environmentId, threadId, pendingRequestIds, unanswer
       pruneResolvedUserInputDrafts(existing, environmentId, threadId, pendingRequestIds),
     true,
   );
-  usePendingUserInputQuestionIndex.setState(
+  usePendingUserInputQuestionPosition.setState(
     (existing) =>
       pruneResolvedUserInputDrafts(existing, environmentId, threadId, pendingRequestIds),
     true,

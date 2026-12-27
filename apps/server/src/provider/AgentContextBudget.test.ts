@@ -40,6 +40,10 @@ import * as GitManager from "../git/GitManager.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import { InitiativePlanApproval } from "../initiatives/InitiativePlanApproval.ts";
 import * as InitiativePlanService from "../initiatives/InitiativePlanService.ts";
+import * as InitiativeRunService from "../initiatives/InitiativeRunService.ts";
+import * as InitiativeRunWatch from "../initiatives/InitiativeRunWatch.ts";
+import * as RunMessages from "../initiatives/runMessages.ts";
+import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
 import * as InitiativeRuns from "../initiatives/InitiativeRuns.ts";
 import * as IssueService from "../issue/IssueService.ts";
@@ -323,7 +327,13 @@ const layerPeersAndHandoff = Layer.mergeAll(
   ThreadIssueService.layer,
 ).pipe(Layer.provideMerge(layerPeerForwarding));
 
+const layerRunService = InitiativeRunService.layer.pipe(
+  Layer.provide(Layer.merge(InitiativeRunWatch.layer, RunMessages.layer)),
+  Layer.provide(Scheduler.layer),
+);
+
 const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
+  Layer.provide(layerRunService),
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
   Layer.provide(PullRequestSyncReactor.layer),
   Layer.provide(layerPeersAndHandoff),
@@ -402,18 +412,16 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
     }),
   );
 
-  it.effect("agents can save an autonomous run's decisions only while runs are switched on", () =>
+  it.effect("agents get the tools of autonomous runs unless runs are switched off", () =>
     Effect.gen(function* () {
-      const recorders = Effect.map(McpServer.McpServer, ({ tools }) =>
+      const runTools = Effect.map(McpServer.McpServer, ({ tools }) =>
         tools.map(({ tool }) => tool.name).filter((name) => name.startsWith("initiative_run")),
       );
-      expect(yield* recorders).toEqual([]);
-      const layerSwitchedOn = Layer.fresh(layerAdvertisedTools).pipe(
-        Layer.provide(Layer.succeed(InitiativeRuns.InitiativeRuns, true)),
+      expect(yield* runTools).toEqual(["initiative_run_record", "initiative_run_report"]);
+      const layerSwitchedOff = Layer.fresh(layerAdvertisedTools).pipe(
+        Layer.provide(Layer.succeed(InitiativeRuns.InitiativeRuns, false)),
       );
-      expect(yield* recorders.pipe(Effect.provide(layerSwitchedOn))).toEqual([
-        "initiative_run_record",
-      ]);
+      expect(yield* runTools.pipe(Effect.provide(layerSwitchedOff))).toEqual([]);
     }),
   );
 

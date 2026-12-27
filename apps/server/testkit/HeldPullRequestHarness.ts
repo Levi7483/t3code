@@ -155,7 +155,7 @@ const hostedPullRequest = (kind: FakeHostKind, number: number): ProviderChangeRe
 });
 
 /** A host that remembers its pull requests and every write it received. */
-const makeFakeHost = (kind: FakeHostKind = "github") => {
+export const makeFakeHost = (kind: FakeHostKind = "github") => {
   const provider = SourceControlProviderKind.make(kind);
   const failed = (operation: string) =>
     new PullRequestProviderError({ provider, operation, reason: "failed", detail: "HTTP 504" });
