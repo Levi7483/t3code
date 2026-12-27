@@ -7,6 +7,7 @@ import {
   InitiativeTaskPlan,
   InitiativeTaskWait,
 } from "@t3tools/contracts/initiativeTask";
+import { InitiativeRunDecisionId } from "@t3tools/contracts/initiativeRun";
 import { InitiativeTaskProposal } from "@t3tools/contracts/initiativePlan";
 import {
   OrchestratorMcpClientRequestId,
@@ -22,6 +23,7 @@ import * as Toolkit from "effect/ai/Toolkit";
 
 import * as InitiativePlanService from "../../../initiatives/InitiativePlanService.ts";
 import * as InitiativeQueueService from "../../../initiatives/InitiativeQueueService.ts";
+import * as InitiativeRunStore from "../../../initiatives/InitiativeRunStore.ts";
 import * as InitiativeStore from "../../../initiatives/InitiativeStore.ts";
 import * as InitiativeTaskService from "../../../initiatives/InitiativeTaskService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -67,6 +69,7 @@ const PlannedAgentTask = Schema.Struct({
       waiting: Schema.optionalKey(InitiativeTaskWait),
       problem: InitiativeTaskPlan.fields.problem,
       sentBack: InitiativeTaskPlan.fields.sentBack,
+      run: InitiativeTaskPlan.fields.run,
     }),
   ),
 });
@@ -191,6 +194,26 @@ const TaskProposeTool = Tool.make("initiative_task_propose", {
             description: "Leave out to use your own model.",
           }),
         ),
+        insideGoal: Schema.optionalKey(
+          Schema.Boolean.annotate({
+            description:
+              "Only in an autonomous run, for every task: whether the run's goal covers it. T3 approves those inside. When unsure, false.",
+          }),
+        ),
+        goalReason: Schema.optionalKey(
+          Schema.String.annotate({ description: "Why, in one or two sentences." }),
+        ),
+        reworks: Schema.optionalKey(
+          InitiativeRunDecisionId.annotate({
+            description:
+              "Only for rework: the decision whose answer the user changed. The user approves it.",
+          }),
+        ),
+        reworksPullRequest: Schema.optionalKey(
+          InitiativeTaskProposal.fields.reworksPullRequest.schema.annotate({
+            description: "The run's pull request this rework updates. Leave out to open a new one.",
+          }),
+        ),
       }),
     ).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
   }),
@@ -205,7 +228,11 @@ const TaskProposeTool = Tool.make("initiative_task_propose", {
     ),
     note: Schema.String,
   }),
-  dependencies: [...shared.dependencies, InitiativePlanService.InitiativePlanService],
+  dependencies: [
+    ...shared.dependencies,
+    InitiativePlanService.InitiativePlanService,
+    InitiativeRunStore.InitiativeRunStore,
+  ],
 })
   .annotate(Tool.Title, "Propose initiative tasks")
   .annotate(Tool.Destructive, false)

@@ -10,6 +10,7 @@ import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 import * as Schema from "effect/Schema";
 
+import * as InitiativeRunService from "../../../initiatives/InitiativeRunService.ts";
 import * as InitiativeRunStore from "../../../initiatives/InitiativeRunStore.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -54,3 +55,43 @@ const RunRecordTool = Tool.make("initiative_run_record", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.onlyInInitiative);
 
 export const InitiativeRunToolkit = Toolkit.make(RunRecordTool);
+
+const RunReportTool = Tool.make("initiative_run_report", {
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    InitiativeRunService.InitiativeRunService,
+  ],
+  description:
+    "Tell T3 where this initiative's autonomous run stands. no-questions: you have no first questions, so the run goes on now. goal-reached: ends the run. rework-reviewed: the rework for one changed answer is built and reviewed. fundamental-problem: ends the run with one question for the user. That is a rare last resort: only when a wrong choice would make most of the remaining work useless, and the goal, earlier answers, the code and a quick test can't settle it. Being unsure isn't enough: then decide yourself and save it with initiative_run_record.",
+  parameters: Schema.Struct({
+    report: Schema.Literals([
+      "no-questions",
+      "goal-reached",
+      "rework-reviewed",
+      "fundamental-problem",
+    ]),
+    decision: described(
+      InitiativeRunDecisionId,
+      "rework-reviewed: the decision whose answer changed.",
+    ),
+    question: described(Schema.String, "fundamental-problem: what the user has to answer."),
+    options: described(
+      Schema.Array(InitiativeRunOption),
+      "fundamental-problem: the ways to go on.",
+    ),
+    reason: described(Schema.String, "fundamental-problem: why the run can't go on without it."),
+    tasks: described(
+      Schema.Array(InitiativeTaskId),
+      "fundamental-problem: ids of all tasks that depend on the answer, [] for none. T3 stops their workers.",
+    ),
+  }),
+  success: Schema.Struct({ note: Schema.String }),
+})
+  .annotate(Tool.Title, "Report on the autonomous run")
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.onlyForCoordinator);
+
+export const InitiativeRunReportToolkit = Toolkit.make(RunReportTool);

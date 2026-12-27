@@ -12,6 +12,7 @@ import type * as Tool from "effect/ai/Tool";
 
 import * as InitiativePlanService from "../../../initiatives/InitiativePlanService.ts";
 import * as InitiativeQueueService from "../../../initiatives/InitiativeQueueService.ts";
+import * as InitiativeRunStore from "../../../initiatives/InitiativeRunStore.ts";
 import * as InitiativeTaskService from "../../../initiatives/InitiativeTaskService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -124,6 +125,7 @@ const agentPlan = (plan: InitiativeTaskPlan) => ({
   ...(plan.waiting === undefined ? {} : { waiting: plan.waiting }),
   ...(plan.problem === undefined ? {} : { problem: plan.problem }),
   ...(plan.sentBack === undefined ? {} : { sentBack: plan.sentBack }),
+  ...(plan.run === undefined ? {} : { run: plan.run }),
 });
 
 /** A task proposed again without a change keeps the user's approval. */
@@ -136,6 +138,29 @@ const proposedNote = (tasks: ReadonlyArray<{ readonly id: string; readonly appro
   return waiting.length === 0
     ? "Saved. The user has already approved these, so don't ask again. T3 starts each one when its turn comes. End your turn."
     : `Saved. Waiting for the user's approval in the app: ${waiting.join(", ")}. Already approved, so don't ask again: ${approved.join(", ")}. Tell the user what waits for them, then end your turn.`;
+};
+
+/** What T3 and the user each decide while an autonomous run goes on without the user. */
+const runNote = (
+  tasks: ReadonlyArray<{
+    readonly id: string;
+    readonly approval: string;
+    readonly isJudged: boolean;
+  }>,
+) => {
+  const list = (some: typeof tasks) => some.map(({ id }) => id).join(", ");
+  const judged = tasks.filter(({ approval, isJudged }) => approval === "approved" || isJudged);
+  const waiting = tasks.filter((task) => !judged.includes(task));
+  return [
+    "Saved.",
+    ...(judged.length === 0
+      ? []
+      : [
+          `T3 approves these itself, unless a second model finds them outside the goal, and starts each one when its turn comes: ${list(judged)}.`,
+        ]),
+    ...(waiting.length === 0 ? [] : [`These wait until the user is back: ${list(waiting)}.`]),
+    "Don't wait for the user. Go on with what else the goal needs, or end your turn.",
+  ].join(" ");
 };
 
 export const layerPlanned = McpToolAccess.toLayer(InitiativePlannedTaskToolkit, {
@@ -172,15 +197,28 @@ export const layerPlanned = McpToolAccess.toLayer(InitiativePlannedTaskToolkit, 
             message: `"${empty.title?.trim() || empty.id}" needs a description: it is the worker's whole brief.`,
           });
         }
-        const proposed = (yield* orFailure(plans.propose({ initiativeId, tasks: proposals }))).map(
-          ({ id, title, plan }) => ({
-            id,
-            title,
-            approval: plan?.approval ?? ("none" as const),
-            waitsFor: plan?.waitsFor ?? [],
-          }),
-        );
-        return { tasks: proposed, note: proposedNote(proposed) };
+        const saved = yield* orFailure(plans.propose({ initiativeId, tasks: proposals }));
+        const proposed = saved.map(({ id, title, plan }) => ({
+          id,
+          title,
+          approval: plan?.approval ?? ("none" as const),
+          waitsFor: plan?.waitsFor ?? [],
+        }));
+        const run = yield* (yield* InitiativeRunStore.InitiativeRunStore)
+          .current(initiativeId)
+          .pipe(Effect.orElseSucceed(() => null));
+        const note =
+          run?.state === "first-questions" || run?.state === "running"
+            ? runNote(
+                saved.map(({ id, plan }) => ({
+                  id,
+                  approval: plan?.approval ?? "none",
+                  isJudged:
+                    plan?.run?.fit === "inside" && !plan.run.userDecides && !plan.run.reworks,
+                })),
+              )
+            : proposedNote(proposed);
+        return { tasks: proposed, note };
       }),
     { linkedCallers },
   ),

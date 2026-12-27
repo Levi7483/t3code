@@ -32,7 +32,10 @@ import {
 } from "../../testkit/HeldPullRequestHarness.ts";
 import { taskId } from "../../testkit/InitiativeLinearHarness.ts";
 import { refusal, runId } from "../../testkit/InitiativeRunHarness.ts";
+import * as McpToolServer from "../../testkit/McpToolServer.ts";
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+import * as InitiativeRunHandlers from "../mcp/toolkits/initiativeRuns/handlers.ts";
+import { InitiativeRunReportToolkit } from "../mcp/toolkits/initiativeRuns/tools.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import { initiativeWorkerThreadId } from "../orchestration-v2/InitiativeWorkerStartDispatch.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -858,6 +861,22 @@ it.effect("rework is never approved by T3, and is only reported once all of it i
       const refused = Effect.map(refusal(report), ({ message }) => message);
       expect(yield* refused).toContain("No rework was proposed");
 
+      // Writing to the old worker doesn't start it either, but the user and T3 still can.
+      const write = (by: "agent" | "user") =>
+        kit.orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`write:${by}`),
+          threadId: run.worker,
+          messageId: MessageId.make(`write:${by}`),
+          text: "Use Luxon now.",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: by,
+          creationSource: by === "agent" ? "mcp" : "web",
+        });
+      const isRefused = { _tag: "OrchestratorNeedsApprovalError", isRework: true };
+      expect(yield* Effect.flip(write("agent"))).toMatchObject(isRefused);
+
       yield* run.start({ goal: "Clean up" });
       yield* run.propose([
         proposal("Use Luxon", { ...inside, reworks: decisionId }),
@@ -881,10 +900,46 @@ it.effect("rework is never approved by T3, and is only reported once all of it i
         SET rework_pr_json = '{"host":"github.com","repository":"acme/web","number":1}'
         WHERE task_id = 'Use Luxon'
       `;
+      // The same request goes through now, since its refusal wasn't kept.
+      yield* write("agent");
+      yield* write("user");
       yield* report;
       expect(yield* kit.runs.decisions(run.ref.runId)).toMatchObject([
         { reworkState: "ready", answer: null },
       ]);
+    }),
+  ),
+);
+
+it.effect("the coordinator's tool says what is missing, and passes on what T3 answers", () =>
+  withRunService((kit) =>
+    Effect.gen(function* () {
+      const server = yield* kit.serve;
+      const run = yield* kit.create(server);
+      yield* run.start();
+      yield* TICK;
+      const call = (threadId: ThreadId, input: object) =>
+        McpToolServer.handleAs(
+          InitiativeRunReportToolkit,
+          InitiativeRunHandlers.layerReport,
+          McpToolServer.threadCaller(threadId),
+          "initiative_run_report",
+          input,
+        ).pipe(Effect.provideService(InitiativeRunService.InitiativeRunService, server));
+      const invalid = { code: "invalid_request" };
+      const problem = { report: "fundamental-problem", question: "Which customers?" };
+      expect(yield* call(run.initiativeId, { report: "rework-reviewed" })).toMatchObject(invalid);
+      expect(yield* call(run.initiativeId, problem)).toMatchObject(invalid);
+      expect(yield* call(run.initiativeId, { report: "no-questions" })).toEqual({
+        note: expect.stringContaining("goes on without the user"),
+      });
+      expect(yield* run.state).toBe("running");
+      const worker = yield* run.busy("Built");
+      expect(yield* call(worker, { report: "goal-reached" })).toMatchObject(invalid);
+      expect(yield* call(run.initiativeId, { report: "goal-reached" })).toEqual({
+        note: expect.stringContaining("has ended"),
+      });
+      expect(yield* run.ended).toMatchObject({ reason: "goal-reached" });
     }),
   ),
 );

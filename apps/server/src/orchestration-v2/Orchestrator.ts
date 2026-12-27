@@ -141,6 +141,7 @@ import { SaveWithCommand } from "./SaveWithCommand.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import { NEEDS_APPROVAL_MESSAGE } from "../initiatives/coordinatorStartGate.ts";
 import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
+import { REWORK_NEEDS_APPROVAL_MESSAGE, RunReworkGate } from "../initiatives/RunReworkGate.ts";
 import { isUnreadRunAnswer } from "../initiatives/runQuestions.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { ServerActivation, withoutParentSpan } from "../serverActivation.ts";
@@ -505,10 +506,15 @@ export class OrchestratorInitiativeHaltedError extends Schema.TaggedError<Orches
 /** Not recorded as a rejection, so the same command can be sent again as a review. */
 export class OrchestratorNeedsApprovalError extends Schema.TaggedError<OrchestratorNeedsApprovalError>()(
   "OrchestratorNeedsApprovalError",
-  { commandId: CommandId, threadId: ThreadId },
+  {
+    commandId: CommandId,
+    threadId: ThreadId,
+    /** The message would start rework of an autonomous run instead of new work. */
+    isRework: Schema.optionalKey(Schema.Boolean),
+  },
 ) {
   override get message(): string {
-    return NEEDS_APPROVAL_MESSAGE;
+    return this.isRework === true ? REWORK_NEEDS_APPROVAL_MESSAGE : NEEDS_APPROVAL_MESSAGE;
   }
 }
 
@@ -2160,6 +2166,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const providerSwitchService = yield* ProviderSwitchServiceV2;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const initiatives = yield* InitiativeStore.InitiativeStore;
+  const reworkGate = yield* RunReworkGate;
   const initiativeHalt = (threadId: ThreadId) =>
     initiatives.membershipOf(threadId).pipe(
       Effect.map((membership) => membership?.halt ?? null),
@@ -20405,6 +20412,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     }
 
+    if (
+      (command.type === "message.dispatch" || command.type === "thread.merge_back") &&
+      command.createdBy === "agent" &&
+      command.creationSource === "mcp"
+    ) {
+      const { commandId } = command;
+      const threadId = commandThreadId(command);
+      const mayMessage = yield* reworkGate
+        .mayMessage(threadId)
+        .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+      if (!mayMessage) {
+        return yield* new OrchestratorNeedsApprovalError({ commandId, threadId, isRework: true });
+      }
+    }
+
     const condition = yield* DispatchCondition;
     if (condition?.commandId === command.commandId && !(yield* condition.holds)) {
       return yield* new OrchestratorDispatchConditionError({
@@ -22171,6 +22193,7 @@ export const layer: Layer.Layer<
   | EventSinkV2
   | IdAllocator.IdAllocatorV2
   | InitiativeStore.InitiativeStore
+  | RunReworkGate
   | ProjectStore.ProjectStoreV2
   | ProviderAdapterRegistryV2
   | ProviderSessionManagerV2
