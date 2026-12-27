@@ -974,6 +974,18 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
           },
         });
       });
+      const startTurn = (threadId: ThreadId, name = "first") =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`start:${threadId}:${name}`),
+          threadId,
+          messageId: MessageId.make(`message:${threadId}:${name}`),
+          text: "Go.",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+        });
       const addThread = Effect.fn("test.addThread")(function* (
         name: string,
         runtimeMode: OrchestrationV2AppThread["runtimeMode"],
@@ -1002,17 +1014,7 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
             },
           });
         }
-        yield* orchestrator.dispatch({
-          type: "message.dispatch",
-          createdBy: "user",
-          creationSource: "web",
-          commandId: CommandId.make(`start:${threadId}`),
-          threadId,
-          messageId: MessageId.make(`message:${threadId}`),
-          text: "Go.",
-          attachments: [],
-          dispatchMode: { type: "start_immediately" },
-        });
+        yield* startTurn(threadId);
         yield* takeTurn(threadId, runtimeMode);
       });
       const supervised = "approval-required";
@@ -1125,10 +1127,7 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
         modelSelection: thread.modelSelection,
         runtimePolicy: { runtimeMode: supervised, interactionMode: "default", cwd: process.cwd() },
       });
-      yield* addThread("idle chat", supervised);
-      yield* addThread("its idle side chat", supervised, ["idle chat", "side chat"]);
-      {
-        const threadId = id("idle chat");
+      const endTurn = Effect.fn("test.endTurn")(function* (threadId: ThreadId) {
         const { runs, providerTurns } = yield* projections.getThreadProjection(threadId);
         const [run, turn] = [runs[0]!, providerTurns[0]!];
         const ended = { status: "completed", completedAt: run.requestedAt } as const;
@@ -1145,6 +1144,38 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
           type: "run.updated",
           payload: { ...run, ...ended },
         });
+      });
+      yield* addThread("idle chat", supervised);
+      yield* addThread("its idle side chat", supervised, ["idle chat", "side chat"]);
+      yield* endTurn(id("idle chat"));
+      yield* addThread("answered chat", supervised);
+      yield* endTurn(id("answered chat"));
+      const firstRun = Effect.fn("test.firstRun")(function* (name: string) {
+        const { runs } = yield* projections.getThreadProjection(id(name));
+        return { type: "run", runId: runs[0]!.id } as const;
+      });
+      // Merging back needs a real fork, with a finished run to merge and a live one to call from.
+      for (const [name, source, sideChat] of [
+        ["mergeable side chat", "idle chat", true],
+        ["mergeable fork", "idle chat", false],
+        ["answered side chat", "answered chat", true],
+      ] as const) {
+        const threadId = ThreadId.make(`thread:${name}`);
+        ids.set(name, threadId);
+        yield* orchestrator.dispatch({
+          type: "thread.fork",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`fork:${threadId}`),
+          sourceThreadId: id(source),
+          targetThreadId: threadId,
+          sourcePoint: yield* firstRun(source),
+          ...(sideChat ? { sideChat } : {}),
+        });
+        yield* startTurn(threadId);
+        yield* takeTurn(threadId, supervised);
+        yield* endTurn(threadId);
+        yield* startTurn(threadId, "again");
       }
       const kept = { ...refused, started: false } as const;
       const sent = { code: undefined, status: "pending", started: false } as const;
@@ -1171,7 +1202,13 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
         readonly [
           caller: string,
           target: string,
-          mode: keyof typeof modes | "attachments" | "promote_to_steer" | "edit" | "cancel",
+          mode:
+            | keyof typeof modes
+            | "attachments"
+            | "promote_to_steer"
+            | "edit"
+            | "cancel"
+            | "merge_back",
           expected: typeof kept | typeof sent | typeof restarted | typeof unasked | typeof steered,
         ]
       > = [
@@ -1184,6 +1221,9 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
           ] as const
         ).flatMap((mode) => above.map(([caller, target]) => [caller, target, mode, kept] as const)),
         ["its idle side chat", "idle chat", "queue", kept],
+        ["mergeable side chat", "idle chat", "merge_back", kept],
+        ["mergeable fork", "idle chat", "merge_back", sent],
+        ["answered side chat", "answered chat", "merge_back", steered],
         ["worker's side chat", "worker", "cancel", sent],
         ["its side chat", "quiet chat", "queue", steered],
         ["its side chat", "quiet chat", "restart in a fresh context", steered],
@@ -1256,7 +1296,13 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
             ? queueAction(mode)
             : mode === "attachments"
               ? sendAttachments
-              : send(mode);
+              : mode === "merge_back"
+                ? use(caller, target, requestId, "t3_thread_transfer", {
+                    action: mode,
+                    sourcePoint: yield* firstRun(caller),
+                    targetThreadId: threadId,
+                  })
+                : send(mode);
           const { code, status } = result;
           if (code === "capability_denied") {
             for (const phrase of [/user answers|answered/i, /still open/i])
@@ -1277,6 +1323,17 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
         sends.map((send) => [...send]),
       );
       assert.deepEqual(unsaid, []);
+      for (const [target, source] of [
+        ["idle chat", "mergeable fork"],
+        ["answered chat", "answered side chat"],
+      ] as const) {
+        const { contextTransfers } = yield* projections.getThreadProjection(id(target));
+        const merges = contextTransfers.filter(({ type }) => type === "merge_back");
+        assert.deepEqual(
+          merges.map(({ sourceThreadId }) => sourceThreadId),
+          [id(source)],
+        );
+      }
     }),
   );
 });

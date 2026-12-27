@@ -145,7 +145,7 @@ function explanationMessage(
     "",
     ...(multiSelect
       ? [
-          `The user can choose several options. Judge each one on its own, then end with **Best combination:** and say which options go together and why.${minSelections === undefined ? "" : ` At least ${minSelections} must be chosen.`}`,
+          `The user can choose several options. Judge each one on its own, then end with **Best combination:** and say which options go together and why.${minSelections === undefined ? "" : ` Whoever picks options must pick at least ${minSelections}.`}`,
           "",
         ]
       : []),

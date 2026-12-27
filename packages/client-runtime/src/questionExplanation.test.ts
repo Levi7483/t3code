@@ -194,7 +194,7 @@ describe("questionExplanationMessage", () => {
       asksFor: [...format, "Best combination"],
       question: [...question, ...options],
     });
-    expect(several).toContain("At least 2 must be chosen.");
+    expect(several).toContain("Whoever picks options must pick at least 2.");
 
     const open = questionExplanationMessage({
       question: { ...storage, options: [] },
