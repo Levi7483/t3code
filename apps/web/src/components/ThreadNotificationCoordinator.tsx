@@ -65,7 +65,15 @@ interface NotificationState extends ThreadNotificationObservation {
   readonly subagentRequest: PendingSubagentRequest | null;
   readonly thread: EnvironmentThreadShell;
   readonly status: ThreadListStatus;
+  /** A worker's question, which stays on screen when its coordinator's next run ends. */
+  readonly workerQuestion?: boolean;
 }
+
+/** A thread's own notifications replace each other, and never one of a worker's question. */
+const notificationTags = (environmentId: EnvironmentId, threadId: ThreadId) => {
+  const own = threadNotificationTag(environmentId, threadId);
+  return { own, workerQuestion: `${own}-question` };
+};
 
 type ToastId = ReturnType<typeof toastManager.add>;
 
@@ -145,9 +153,9 @@ export function startThreadNotifications(
   const trackNotification = (
     environmentId: EnvironmentId,
     thread: EnvironmentThreadShell,
+    tag: string,
     notification: Notification,
   ) => {
-    const tag = threadNotificationTag(environmentId, thread.id);
     pending.get(tag)?.notification.close();
     pending.set(tag, {
       environmentId,
@@ -162,19 +170,20 @@ export function startThreadNotifications(
     }
   };
   const closeVisitedPending = (environmentId: EnvironmentId, thread: EnvironmentThreadShell) => {
-    const tag = threadNotificationTag(environmentId, thread.id);
-    const entry = pending.get(tag);
-    if (entry === undefined || !(visitedAtMs(thread) > entry.visitedAtMs)) return;
-    // Refocusing the already-open thread also marks it visited.
-    if (macDesktop) {
-      if (
-        (document.hasFocus() && isOnScreen(environmentId, thread)) ||
-        isThreadPopoutFocused(entry)
-      )
-        return;
+    for (const tag of Object.values(notificationTags(environmentId, thread.id))) {
+      const entry = pending.get(tag);
+      if (entry === undefined || !(visitedAtMs(thread) > entry.visitedAtMs)) continue;
+      // Refocusing the already-open thread also marks it visited.
+      if (macDesktop) {
+        if (
+          (document.hasFocus() && isOnScreen(environmentId, thread)) ||
+          isThreadPopoutFocused(entry)
+        )
+          continue;
+      }
+      entry.notification.close();
+      forgetNotification(tag, entry.notification);
     }
-    entry.notification.close();
-    forgetNotification(tag, entry.notification);
   };
   // Toast ids by thread key, so hiding or opening a thread, or removing its environment, closes them.
   const openToasts = new Map<string, Array<ToastId>>();
@@ -207,11 +216,12 @@ export function startThreadNotifications(
     const opened = threadKey({ environmentId, threadId });
     closeToasts((key) => key === opened);
     if (macDesktop) {
-      const tag = threadNotificationTag(environmentId, threadId);
-      const entry = pending.get(tag);
-      if (entry && !badged.has(tag)) {
-        entry.notification.close();
-        forgetNotification(tag, entry.notification);
+      for (const tag of Object.values(notificationTags(environmentId, threadId))) {
+        const entry = pending.get(tag);
+        if (entry && !badged.has(tag)) {
+          entry.notification.close();
+          forgetNotification(tag, entry.notification);
+        }
       }
     }
   };
@@ -341,7 +351,8 @@ export function startThreadNotifications(
     )
       return;
     const windows = isWindowsPlatform(navigator.platform);
-    const tag = threadNotificationTag(environmentId, thread.id);
+    const tags = notificationTags(environmentId, thread.id);
+    const tag = state.workerQuestion ? tags.workerQuestion : tags.own;
     try {
       const notification = new Notification(title, {
         body: thread.title,
@@ -351,7 +362,7 @@ export function startThreadNotifications(
         // Windows drops clicks after a toast moves into Notification Center.
         requireInteraction: kind === "completion" && windows,
       });
-      trackNotification(environmentId, thread, notification);
+      trackNotification(environmentId, thread, tag, notification);
       notification.addEventListener("click", () => {
         notification.close();
         forgetNotification(tag, notification);
@@ -478,7 +489,7 @@ export function startThreadNotifications(
       const unseen = questionIds.filter((id) => !seenQuestions.has(id));
       for (const id of unseen) seenQuestions.add(id);
       if (unseen.length > 0 && prior !== undefined && thread.archivedAt === null) {
-        asked.push({ ...state, status: "input" });
+        asked.push({ ...state, status: "input", workerQuestion: true });
       }
       closeVisitedPending(environmentId, thread);
     }

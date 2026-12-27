@@ -27,10 +27,13 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { serverEnvironment } from "~/state/server";
 import { useRequestResponses } from "~/components/chat/requestResponses";
 import {
   answerRpc,
   dispatchedCommands,
+  ENVIRONMENT_ID,
   type FakeThread,
   installFakeEnvironment,
   liveValue,
@@ -233,6 +236,12 @@ export function serveInitiative(
         ? { issues: true, withoutProjects: true, extraProjects: [WEBSITE_PROJECT] }
         : {}),
     }),
+  );
+  // A closed page's cached query can keep this server's list open into the next test.
+  stack.defer(() =>
+    appAtomRegistry.refresh(
+      serverEnvironment.initiativesLive({ environmentId: ENVIRONMENT_ID, input: {} }),
+    ),
   );
   const initiatives = liveValue<InitiativeListResult>({ initiatives: [initiative] });
   const list = liveValue({ tasks: options.tasks ?? [] });
