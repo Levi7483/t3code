@@ -1,5 +1,5 @@
 import { WS_METHODS } from "@t3tools/contracts/rpc";
-import type { InitiativeRunDecision } from "@t3tools/contracts/initiativeRun";
+import { type InitiativeRunDecision, InitiativeRunError } from "@t3tools/contracts/initiativeRun";
 import { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -528,6 +528,29 @@ it("offers to try a pull request again that couldn't be marked ready", async () 
   expect(opened.server.calls).toMatchObject([
     { method: WS_METHODS.initiativeRunRetryReady, input: { number: 11, headSha: "b".repeat(40) } },
   ]);
+});
+
+it("shows that new commits came instead of what an earlier click ran into", async () => {
+  await using opened = await openInterview("interview-retry-newer", {
+    run: { state: "finished" },
+    pullRequests: [
+      heldPullRequest(11, {
+        state: "released",
+        readyError: "GitHub refused it.",
+        headSha: "b".repeat(40),
+      }),
+    ],
+    reply: () =>
+      Effect.fail(new InitiativeRunError({ reason: "failed", message: "Could not save this." })),
+  });
+  await page.getByRole("button", { name: "Mark #11 ready again" }).click();
+  await expect.element(page.getByText("Could not save this.")).toBeVisible();
+  opened.server.setPullRequest(11, {
+    readyError: "It got new commits after the interview.",
+    headSha: "c".repeat(40),
+  });
+  await expect.element(page.getByText("It got new commits after the interview.")).toBeVisible();
+  await expect.element(page.getByText("Could not save this.")).not.toBeInTheDocument();
 });
 
 it("can be closed from the board and reopened", async () => {

@@ -216,7 +216,7 @@ export const releaseOf = <PullRequest extends HeldPullRequest>(
   round: number,
 ): ReadonlyArray<{
   readonly pullRequest: PullRequest;
-  /** False when there is nothing left to mark ready. */
+  /** False when there is nothing left to mark ready, nor to check. */
   readonly marksReady: boolean;
 }> => {
   const blocked = decisions
@@ -226,7 +226,7 @@ export const releaseOf = <PullRequest extends HeldPullRequest>(
     .filter((pr) => pr.state === "held" && !blocked.some((key) => isSame(key, pr)))
     .map((pullRequest) => ({
       pullRequest,
-      marksReady: !isClosed(pullRequest) && !pullRequest.notDraft && !pullRequest.userReadied,
+      marksReady: !isClosed(pullRequest) && !pullRequest.userReadied,
     }));
 };
 

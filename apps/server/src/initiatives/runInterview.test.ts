@@ -291,7 +291,7 @@ describe("what a decision holds back", () => {
     );
     expect(released.map((it) => [it.pullRequest.number, it.marksReady])).toEqual([
       [1, true],
-      [4, false],
+      [4, true],
       [5, false],
       [6, false],
       [2, true],
