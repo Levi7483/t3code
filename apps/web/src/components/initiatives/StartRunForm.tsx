@@ -217,7 +217,7 @@ export function StartRunForm({
               </p>
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor={`${id}-end`}>
+              <Label htmlFor={`${id}-end`} className="w-full">
                 <T>End time (optional)</T>
               </Label>
               <Input
