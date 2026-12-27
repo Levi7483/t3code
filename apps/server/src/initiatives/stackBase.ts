@@ -134,7 +134,12 @@ const standingOf = (task: AwaitedTask, contains: Contains): Standing => {
   if (local === null) return { kind: "base", reason: "unread" };
   if (local.isDirty) return { kind: "base", reason: "not-pushed" };
   // A squash gave the commits of a merged one new names, so they are looked for in its own head too.
-  const pushed = [top, ...task.pullRequests.flatMap((own) => (own.into && own.head) ?? [])];
+  const pushed = [
+    top,
+    ...task.pullRequests.flatMap(
+      (own) => (own.into && !wentIntoClosed(own) ? own.head : null) ?? [],
+    ),
+  ];
   const answers = local.commits.map((commit) =>
     topOf(contains, pushed, [{ commit, isMerged: false }]),
   );

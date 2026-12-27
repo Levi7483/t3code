@@ -180,6 +180,11 @@ it.each<[string, Case, StackBase]>([
     on("new", 3),
   ],
   [
+    "merged into a closed one, and not in the one opened since",
+    one([mergedInto(closed("a")), open("new", 3)], { ...done, ...local("b") }),
+    needs("not-pushed", "A"),
+  ],
+  [
     "merged into a closed one, then on the default branch",
     one([mergedInto(closed("a")), merged("new", 3)], done),
     onDefault,
