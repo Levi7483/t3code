@@ -1,11 +1,13 @@
 import { expect, it } from "@effect/vitest";
 import {
+  EventId,
   NodeId,
   ProviderThreadId,
   RunId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -162,68 +164,109 @@ it.effect("a client follows the run's status, and its working workers only while
   ),
 );
 
-it.effect.each(["asks for a secret", "ends its background work", "is deleted"] as const)(
-  "a worker that %s no longer counts as working",
-  (change) =>
-    withFeed((kit, feed) =>
-      Effect.gen(function* () {
-        const { initiativeId } = yield* kit.openRun("cleanup");
-        const { initiativeId: elsewhere } = yield* kit.openRun("release");
-        const worker = yield* kit.worker("worker", initiativeId);
-        yield* kit.startTurn(yield* kit.worker("other", elsewhere));
-        const now = yield* DateTime.now;
-        let events = 0;
-        const background = (...taskIds: ReadonlyArray<string>) =>
-          kit.eventSink.write({
-            events: [
-              providerThreadUpdatedEvent(
-                `background:${(events += 1)}`,
-                makeProviderThread(worker.id, ProviderThreadId.make("worker-session"), now, {
-                  pendingBackgroundTasks: taskIds.map((taskId) => ({
-                    taskId,
-                    kind: "background_task",
-                  })),
-                }),
-              ),
-            ],
-          });
-        const secret = (status: "waiting" | "completed") =>
-          kit.eventSink.write({
-            events: [
-              turnItemUpdatedEvent(
-                `secret:${status}`,
-                makeTurnItem(worker.id, TurnItemId.make("secret"), now, {
-                  type: "secret_request",
-                  runId: RunId.make(`run:${worker.id}`),
-                  nodeId: NodeId.make("secret"),
-                  status,
-                  label: "Test credential",
-                  reason: "To sign in",
-                  secretStatus: status === "waiting" ? "pending" : "saved",
-                }),
-              ),
-            ],
-          });
-        // Each stops the worker, and starts it again if that is possible.
-        const steps = {
-          "asks for a secret": [secret("waiting"), secret("completed")],
-          "ends its background work": [background(), background("build")],
-          "is deleted": [kit.saveThread("thread.deleted", { ...worker, deletedAt: now })],
-        }[change];
-        if (change === "ends its background work") {
-          yield* background("build");
-          yield* kit.createRun(worker, "completed");
-        } else {
-          yield* kit.startTurn(worker);
-        }
-        const client = yield* follow(feed.subscribe(initiativeId));
-        expect(yield* client.next).toMatchObject({ workersWorking: 1 });
-        for (const [index, step] of steps.entries()) {
-          yield* step;
-          expect(yield* client.next).toMatchObject({ workersWorking: index });
-        }
-      }),
-    ),
+it.effect.each([
+  "asks for a secret",
+  "ends its background work",
+  "has only a helper that failed",
+  "is deleted",
+] as const)("a worker that %s no longer counts as working", (change) =>
+  withFeed((kit, feed) =>
+    Effect.gen(function* () {
+      const { initiativeId } = yield* kit.openRun("cleanup");
+      const { initiativeId: elsewhere } = yield* kit.openRun("release");
+      const worker = yield* kit.worker("worker", initiativeId);
+      yield* kit.startTurn(yield* kit.worker("other", elsewhere));
+      const now = yield* DateTime.now;
+      let events = 0;
+      const background = (...taskIds: ReadonlyArray<string>) =>
+        kit.eventSink.write({
+          events: [
+            providerThreadUpdatedEvent(
+              `background:${(events += 1)}`,
+              makeProviderThread(worker.id, ProviderThreadId.make("worker-session"), now, {
+                pendingBackgroundTasks: taskIds.map((taskId) => ({
+                  taskId,
+                  kind: "background_task",
+                })),
+              }),
+            ),
+          ],
+        });
+      const helperFailed = Effect.gen(function* () {
+        const helper = yield* kit.worker("helper", worker.id);
+        return kit.eventSink.write({
+          events: [
+            {
+              id: EventId.make("helper-failed"),
+              type: "subagent.updated",
+              threadId: worker.id,
+              occurredAt: now,
+              payload: {
+                id: NodeId.make("task:helper"),
+                threadId: worker.id,
+                runId: null,
+                parentNodeId: NodeId.make(`node:${worker.id}`),
+                origin: "app_owned",
+                createdBy: "agent",
+                driver: ProviderDriverKind.make("codex"),
+                providerInstanceId: helper.providerInstanceId,
+                providerThreadId: null,
+                childThreadId: helper.id,
+                nativeTaskRef: null,
+                prompt: "Help",
+                title: "Helper",
+                model: null,
+                status: "failed",
+                result: null,
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+              },
+            },
+          ],
+        });
+      });
+      const secret = (status: "waiting" | "completed") =>
+        kit.eventSink.write({
+          events: [
+            turnItemUpdatedEvent(
+              `secret:${status}`,
+              makeTurnItem(worker.id, TurnItemId.make("secret"), now, {
+                type: "secret_request",
+                runId: RunId.make(`run:${worker.id}`),
+                nodeId: NodeId.make("secret"),
+                status,
+                label: "Test credential",
+                reason: "To sign in",
+                secretStatus: status === "waiting" ? "pending" : "saved",
+              }),
+            ),
+          ],
+        });
+      // Each stops the worker, and starts it again if that is possible.
+      const steps = {
+        "asks for a secret": [secret("waiting"), secret("completed")],
+        "ends its background work": [background(), background("build")],
+        "has only a helper that failed": change.includes("helper") ? [yield* helperFailed] : [],
+        "is deleted": [kit.saveThread("thread.deleted", { ...worker, deletedAt: now })],
+      }[change];
+      if (change === "ends its background work") {
+        yield* background("build");
+        yield* kit.createRun(worker, "completed");
+      } else if (change === "has only a helper that failed") {
+        yield* background("task:helper");
+        yield* kit.createRun(worker, "completed");
+      } else {
+        yield* kit.startTurn(worker);
+      }
+      const client = yield* follow(feed.subscribe(initiativeId));
+      expect(yield* client.next).toMatchObject({ workersWorking: 1 });
+      for (const [index, step] of steps.entries()) {
+        yield* step;
+        expect(yield* client.next).toMatchObject({ workersWorking: index });
+      }
+    }),
+  ),
 );
 
 it.effect("the interview has the run's decisions with their pull requests and rework", () =>

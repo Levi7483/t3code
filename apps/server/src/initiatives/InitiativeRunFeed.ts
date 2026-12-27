@@ -6,7 +6,10 @@ import {
   type InitiativeRunStatus,
 } from "@t3tools/contracts/initiativeRun";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
+import {
+  isOrchestrationV2WorkActive,
+  type OrchestrationV2DomainEvent,
+} from "@t3tools/contracts/orchestrationV2";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -27,6 +30,11 @@ import { interviewFingerprint, isInterviewReady, wasMergedInto } from "./runInte
 const WORK_CHANGES = [
   "run.created",
   "run.updated",
+  "run.background-work-cancelled",
+  "subagent.updated",
+  "thread.metadata-updated",
+  "thread.settled",
+  "thread.unsettled",
   "runtime-request.updated",
   "thread.archived",
   "thread.unarchived",
@@ -41,8 +49,12 @@ const makeChangesWork = () => {
   const pending = new Map<ThreadId, string>();
   return (event: OrchestrationV2DomainEvent) => {
     switch (event.type) {
+      case "subagent.updated":
+        return !isOrchestrationV2WorkActive(event.payload.status);
       case "turn-item.updated":
-        return event.payload.type === "secret_request" || event.payload.type === "link_request";
+        return ["secret_request", "link_request", "run_interrupt_request"].includes(
+          event.payload.type,
+        );
       case "provider-thread.updated": {
         const { id, appThreadId, pendingBackgroundTasks = [] } = event.payload;
         const threadId = appThreadId ?? event.threadId;

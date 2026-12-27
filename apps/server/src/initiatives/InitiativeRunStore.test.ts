@@ -1578,6 +1578,23 @@ it.effect("a save that fails halfway leaves nothing behind", () =>
   ),
 );
 
+it.effect("a disk that fills up during a larger save is an ordinary failure", () =>
+  withRuns(({ runs, sql, openRun, decide }) =>
+    Effect.gen(function* () {
+      const { initiativeId, runId: id } = yield* openRun("cleanup");
+      yield* sql`
+        CREATE TRIGGER disk_full BEFORE INSERT ON initiative_run_decisions
+        BEGIN SELECT RAISE(ROLLBACK, 'disk full'); END
+      `;
+      const save = runs.transact(id, decide(initiativeId));
+      expect((yield* refusal(save)).reason).toBe("failed");
+      yield* sql`DROP TRIGGER disk_full`;
+      expect(yield* runs.decisions(id)).toEqual([]);
+      expect((yield* save).outcome).toBe("added");
+    }),
+  ),
+);
+
 it.effect("deleting an initiative removes its run with all that belongs to it, or nothing", () =>
   withRuns(({ runs, sql, store, openRun, decide, join }) =>
     Effect.gen(function* () {

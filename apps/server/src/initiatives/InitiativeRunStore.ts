@@ -1284,6 +1284,10 @@ const make = Effect.gen(function* () {
         }),
       )
       .pipe(
+        // SQLite ends the whole transaction itself on a full disk, and with it any savepoint.
+        Effect.catchDefect((defect) =>
+          SqlError.isSqlError(defect) ? Effect.fail(defect) : Effect.die(defect),
+        ),
         Effect.catchIf(SqlError.isSqlError, (error) => Effect.fail(saveFailed(error))),
         Effect.uninterruptible,
       );
