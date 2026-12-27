@@ -253,6 +253,42 @@ it.each(PLACES)(
   },
 );
 
+it.each(PLACES)(
+  "$place approves again what was refused at once, and what was accepted only from a newer list",
+  async ({ tab }) => {
+    const newerList = Deferred.makeUnsafe<void>();
+    let isHeldBack = false;
+    const accepted = { id: "csv", refused: null };
+    const refused = { id: "speed", refused: { reason: "failed", message: SIGNED_OUT } };
+    await using opened = await openPlan(`again-${tab}`, tab, {
+      tasks: [plannedTask("csv", CSV, proposed), plannedTask("speed", SPEED, proposed)],
+      reply: (save, index) =>
+        index === 0 ? Effect.succeed({ results: [accepted, refused] }) : save,
+      readTasks: (live) =>
+        isHeldBack ? Stream.unwrap(Deferred.await(newerList).pipe(Effect.as(live))) : live,
+    });
+    const { panel, server } = opened;
+    const scope = scopeOf(tab, panel);
+    await expect.element(waitingFor(scope, 2)).toBeVisible();
+    isHeldBack = true;
+    await approveAll(scope).click();
+    // Shown once the reply is in.
+    await expect.element(rowOf(scope, SPEED).getByRole("alert")).toMatchTextContent(SIGNED_OUT);
+    await vi.waitFor(() => expect(takesClicks(approveOf(scope, SPEED))).toBe(true));
+    clickNow(approveOf(scope, CSV));
+    clickNow(approveOf(scope, SPEED));
+    const sent = [approval(["csv", "csv-1"], ["speed", "speed-1"]), approval(["speed", "speed-1"])];
+    await vi.waitFor(() => expect(server.calls.slice(1)).not.toEqual([]));
+    expect(server.calls).toEqual(sent);
+
+    server.change("csv", { fingerprint: "csv-2" });
+    Deferred.doneUnsafe(newerList, Effect.void);
+    await expect.element(waitingFor(scope, 1)).toBeVisible();
+    await approveOf(scope, CSV).click();
+    await vi.waitFor(() => expect(server.calls).toEqual([...sent, approval(["csv", "csv-2"])]));
+  },
+);
+
 it.each(PLACES)("$place approves a task with any id, and shows its refusal", async ({ tab }) => {
   const message = "Its Linear issue could not be read.";
   const refused = { reason: "failed", message };
