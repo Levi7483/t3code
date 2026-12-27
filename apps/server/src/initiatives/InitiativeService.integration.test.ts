@@ -6064,6 +6064,59 @@ it.effect("a task says how many local commits its worker doesn't have, also afte
   ),
 );
 
+it.effect("a provider switched off while a queued start fetches gives no worker", () =>
+  scenario(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const install = yield* makeInstall({ planApproval: true });
+      const origin = yield* fs.makeTempDirectoryScoped({ prefix: "t3-initiative-origin-" });
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { threadId: id } = (yield* t3.createIdle("Todo cleanup")).turn;
+        yield* t3.git(origin, "clone", install.checkout, ".");
+        yield* t3.git(install.checkout, "remote", "add", "origin", origin);
+        const at = install.providers.findIndex(({ driver }) => driver === codex);
+        const setCodex = (enabled: boolean) =>
+          install.providers.splice(at, 1, {
+            ...serverProvider(codex),
+            displayName: "Codex (work)",
+            enabled,
+          });
+        const gitDriver = yield* GitVcsDriver.GitVcsDriver;
+        const { fetchWorktreeBaseCommit } = gitDriver;
+        using fetch = vi
+          .spyOn(gitDriver, "fetchWorktreeBaseCommit")
+          .mockImplementationOnce((input) =>
+            Effect.tap(fetchWorktreeBaseCommit(input), () => Effect.sync(() => setCodex(false))),
+          );
+        const queue = yield* startQueue;
+        const plan = yield* usePlan(t3, queue, id);
+        const task = { id: "A", title: "A", modelSelection: modelOf(codex) };
+        yield* plan.approve(task);
+        yield* queue.pass;
+        const list = yield* plan.until((shown) => {
+          const { queued, problem } = plan.planOf(shown, "A");
+          return !queued || problem !== undefined;
+        });
+        expect(plan.planOf(list, "A")).toMatchObject({
+          queued: true,
+          problem:
+            "Codex (work) is turned off, so no worker was started. Turn it on in Settings, or choose another provider.",
+        });
+        expect(fetch).toHaveBeenCalledOnce();
+        expect(yield* t3.workers(id)).toEqual([]);
+
+        setCodex(true);
+        yield* plan.approve(task);
+        yield* queue.pass;
+        yield* plan.turnFor("A");
+        expect(yield* t3.workers(id)).toHaveLength(1);
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
 it.effect("a failed worker leaves the others alone, and a second one stops the queue", () =>
   scenario(
     Effect.gen(function* () {

@@ -1,7 +1,8 @@
 import { expect, it } from "@effect/vitest";
-import { CommandId, NodeId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, NodeId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
 import type { InitiativeTaskProposal } from "@t3tools/contracts/initiativePlan";
 import type {
+  InitiativeTaskListResult,
   InitiativeTaskPlan,
   InitiativeTaskPullRequest,
   InitiativeTaskWait,
@@ -15,6 +16,7 @@ import type {
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { PullRequestState } from "@t3tools/contracts/pullRequest";
 import type { ServerProvider } from "@t3tools/contracts/server";
+import { ServerSettingsError } from "@t3tools/contracts/settings";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -27,6 +29,7 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import { vi } from "vite-plus/test";
 
 import {
   BILLING,
@@ -38,11 +41,16 @@ import {
   WEBSITE,
   withServer,
 } from "../../testkit/InitiativeLinearHarness.ts";
+import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 
+import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import { initiativeWorkerThreadId } from "../orchestration-v2/InitiativeWorkerStartDispatch.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as InitiativeQueueService from "./InitiativeQueueService.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
 import * as InitiativeWorkerStart from "./InitiativeWorkerStart.ts";
@@ -95,6 +103,7 @@ const proposal = (
 /** The real queue and database, around workers that are only started on paper. */
 const makeT3 = Effect.fn("makeT3")(function* (kit: InitiativeLinearKit) {
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+  const settings = yield* ServerSettings.ServerSettingsService;
   const providers = [
     provider("codex", "Codex (work)", "gpt-5"),
     provider("claudeAgent", "Claude (work)", "opus"),
@@ -107,10 +116,15 @@ const makeT3 = Effect.fn("makeT3")(function* (kit: InitiativeLinearKit) {
     foundShared: undefined as boolean | undefined,
     /** Coordinators whose workers can't be counted. */
     uncounted: new Set<ThreadId>(),
+    /** Coordinators with a worker that waits for its limit while its provider is off. */
+    limitedAndOff: new Set<ThreadId>(),
     /** What the starts of a title fail with. */
     failures: new Map<string, InitiativeWorkerStart.InitiativeWorkerStartError>(),
     /** What the host says of a pull request, by its address. */
     pullRequests: new Map<string, PullRequestState>(),
+    settingsUnreadable: false,
+    /** Happens once a server's queue is built, before its first pass. */
+    beforeFirstPass: Effect.void,
   };
   const starts: Array<{
     readonly coordinatorThreadId: ThreadId;
@@ -126,6 +140,8 @@ const makeT3 = Effect.fn("makeT3")(function* (kit: InitiativeLinearKit) {
     string,
     { thread: OrchestrationV2AppThread; run: OrchestrationV2Run; task: OrchestrationV2Subagent }
   >();
+  /** When the usage limit that a worker hit ends. */
+  const resetAt = "1970-01-02T00:00:00.000Z";
   const holds = new Map<
     string,
     { readonly reached: Deferred.Deferred<void>; readonly release: Deferred.Deferred<void> }
@@ -250,7 +266,7 @@ const makeT3 = Effect.fn("makeT3")(function* (kit: InitiativeLinearKit) {
           sharesFolder: outside.foundShared ?? outside.sharesFolder,
         };
       }),
-    countRunning: Effect.fnUntraced(function* (coordinatorThreadId) {
+    countRunning: Effect.fnUntraced(function* (coordinatorThreadId, options) {
       reads += 1;
       if (outside.uncounted.has(coordinatorThreadId)) {
         return yield* new InitiativeWorkerStart.InitiativeWorkerCountError({
@@ -263,7 +279,8 @@ const makeT3 = Effect.fn("makeT3")(function* (kit: InitiativeLinearKit) {
         WHERE json_extract(t.payload_json, '$.lineage.parentThreadId') = ${coordinatorThreadId}
           AND t.archived_at IS NULL AND t.deleted_at IS NULL AND r.status = 'running'
       `.pipe(Effect.orDie);
-      return row!.count;
+      const isLimited = outside.limitedAndOff.has(coordinatorThreadId);
+      return row!.count + (options?.countSwitchedOff && isLimited ? 1 : 0);
     }),
   };
 
@@ -272,8 +289,21 @@ const makeT3 = Effect.fn("makeT3")(function* (kit: InitiativeLinearKit) {
     const scope = yield* Scope.fork(yield* Effect.scope);
     const context = yield* InitiativeQueueService.layer.pipe(
       Layer.provide(
-        Layer.merge(
+        Layer.mergeAll(
           Layer.succeed(InitiativeWorkerStart.InitiativeWorkerStart, workerStart),
+          Layer.succeed(ServerSettings.ServerSettingsService, {
+            ...settings,
+            getSettings: Effect.suspend(() =>
+              outside.settingsUnreadable
+                ? Effect.fail(
+                    new ServerSettingsError({
+                      operation: "read-file",
+                      settingsPath: "settings.json",
+                    }),
+                  )
+                : settings.getSettings,
+            ),
+          }),
           ProviderRegistryMock.layer(providers),
         ),
       ),
@@ -281,6 +311,7 @@ const makeT3 = Effect.fn("makeT3")(function* (kit: InitiativeLinearKit) {
       Layer.buildWithScope(scope),
     );
     const queue = Context.get(context, InitiativeQueueService.InitiativeQueueService);
+    yield* outside.beforeFirstPass;
     yield* queue
       .start({
         readPullRequestState: ({ url }: InitiativeTaskPullRequest) =>
@@ -295,6 +326,15 @@ const makeT3 = Effect.fn("makeT3")(function* (kit: InitiativeLinearKit) {
       Effect.map(Stream.runHead(queue.subscribeList(initiativeId)), Option.getOrThrow);
     return {
       list,
+      /** Opens the list and leaves it open. Returns what it was sent last. */
+      open: Effect.fnUntraced(function* ({ initiativeId }: Pick<LinkedInitiative, "initiativeId">) {
+        const sent: Array<InitiativeTaskListResult> = [];
+        yield* queue.subscribeList(initiativeId).pipe(
+          Stream.runForEach((shown) => Effect.sync(() => sent.push(shown))),
+          Effect.forkIn(scope),
+        );
+        return () => sent.at(-1)!;
+      }),
       crash: Scope.close(scope, Exit.void),
       /** What the app shows of the queue, and of each task that isn't finished. */
       shows: (initiative: Pick<LinkedInitiative, "initiativeId">) =>
@@ -382,6 +422,46 @@ const makeT3 = Effect.fn("makeT3")(function* (kit: InitiativeLinearKit) {
         payload: { ...task, status, completedAt, updatedAt: completedAt },
       });
     }),
+    /** Its turn fails on a usage limit. */
+    hitLimit: Effect.fn("hitLimit")(function* (title: string) {
+      const { run } = workers.get(title)!;
+      const now = yield* DateTime.now;
+      yield* kit.record({
+        type: "turn-item.updated",
+        threadId: run.threadId,
+        payload: {
+          id: TurnItemId.make(`limit:${run.id}`),
+          threadId: run.threadId,
+          runId: run.id,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "failed",
+          title: null,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          type: "error",
+          failure: {
+            class: "usage_limit",
+            message: "Usage limit reached.",
+            code: null,
+            retryable: null,
+            resetAt,
+          },
+        },
+      });
+    }),
+    /** The user switches off that this worker goes on when its limit ends. */
+    dontResume: (title: string) =>
+      Effect.suspend(() => {
+        const { thread, run } = workers.get(title)!;
+        const limitRecovery = { runId: run.id, resetAt, autoResume: false };
+        return kit.saveThread("thread.metadata-updated", { ...thread, limitRecovery });
+      }),
     changeWorker: (
       title: string,
       type: "thread.metadata-updated" | "thread.archived" | "thread.deleted",
@@ -537,6 +617,20 @@ it.effect("the limit holds back new starts only, also when it is lowered just be
       yield* website.setWorkerLimit(10);
       yield* pass;
       expect(t3.started()).toEqual(["A", "B", "C", "D", "E"]);
+
+      // A worker that is still being started takes a slot too.
+      yield* website.setWorkerLimit(3);
+      const fetching = yield* t3.holdAt("fetch: F");
+      yield* t3.plan(website, ["F"]);
+      yield* pass;
+      yield* fetching.reached;
+      yield* t3.plan(website, ["G"]);
+      yield* pass;
+      expect(t3.started().slice(5)).toEqual(["F"]);
+      expect(yield* server.shows(website)).toMatchObject({
+        queue: { running: 3 },
+        tasks: { F: "starting", G: { kind: "slot" } },
+      });
     }),
   ),
 );
@@ -937,6 +1031,12 @@ it.effect(
               inLinear({ project: { id: `project-${number}` } })(initiative, id, number),
           },
           {
+            when: "issue archived",
+            change: inLinear({ archivedAt: "2026-02-01T00:00:00.000Z" }),
+            shows: { kind: "issue", mark: "archived" },
+            lift: inLinear({ archivedAt: null }),
+          },
+          {
             when: "issue closed",
             change: inLinear({ state: { name: "Done", type: "completed" } }),
             shows: "approved",
@@ -1331,6 +1431,190 @@ it.effect("two workers that fail in a row stop the queue until it is continued",
   ),
 );
 
+it.effect("a Stop that only Continue finds is shown, and the next Continue lifts it", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const website = yield* t3.create();
+      const server = yield* t3.serve;
+      const shown = yield* server.open(website);
+      yield* t3.plan(website, ["A"]);
+      yield* t3.stop(website);
+      yield* pass;
+      const first = shown().queue!.stopped!;
+      expect(first.reason).toContain("Stop was pressed");
+      yield* website.withdraw("A");
+      yield* pass;
+
+      // Between two ticks, and without an event.
+      yield* TestClock.adjust("1 second");
+      yield* t3.receive(website.initiativeId, "thread.stop", "command:mcp:1");
+      const second = {
+        reason:
+          "Another agent stopped the coordinator. Queued tasks start again once you continue the queue.",
+        at: DateTime.formatIso(yield* DateTime.now),
+      };
+      expect(shown().queue!.stopped).toEqual(first);
+      expect(yield* Effect.flip(website.continueQueue(first.at))).toMatchObject({
+        reason: "wrong-status",
+        message:
+          "The queue stopped again since you last looked. Check the new reason, then continue.",
+      });
+      yield* TestClock.adjust("1 second");
+      expect(shown().queue!.stopped).toEqual(second);
+      yield* website.continueQueue(second.at);
+      yield* TestClock.adjust("1 second");
+      expect(shown().queue!.stopped).toBeNull();
+    }),
+  ),
+);
+
+it.effect("while the settings can't be read nothing starts, and the open list stays", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const website = yield* t3.create();
+      const server = yield* t3.serve;
+      const shown = yield* server.open(website);
+      yield* TestClock.adjust("1 second");
+      t3.outside.settingsUnreadable = true;
+      yield* t3.plan(website, ["A"]);
+      yield* pass;
+      expect(t3.started()).toEqual([]);
+      expect(shown().queue).toEqual({ limit: 3, stopped: null });
+      t3.outside.settingsUnreadable = false;
+      yield* TestClock.adjust("40 seconds");
+      expect(t3.started()).toEqual([]);
+      yield* TestClock.adjust("30 seconds");
+      expect(t3.started()).toEqual(["A"]);
+      expect(shown().queue).toEqual({ limit: 3, running: 1, stopped: null });
+    }),
+  ),
+);
+
+it.effect("a failed worker whose thread is gone neither blocks the queue nor counts", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const website = yield* t3.create();
+      yield* website.setWorkerLimit(1);
+      yield* t3.plan(website, ["A", "B", "C"]);
+      const server = yield* t3.serve;
+      yield* pass;
+      yield* t3.end("A", "failed");
+      yield* t3.sql`DELETE FROM orchestration_v2_projection_threads WHERE title = 'A'`;
+      yield* pass;
+      expect(t3.started()).toEqual(["A", "B"]);
+      yield* t3.end("B", "failed");
+      yield* pass;
+      expect(t3.started()).toEqual(["A", "B", "C"]);
+      expect((yield* server.shows(website)).queue!.stopped).toBeNull();
+    }),
+  ),
+);
+
+it.effect("a usage limit that turns into a failure counts, unless Continue came before that", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettings.ServerSettingsService;
+      yield* settings.updateSettings({ autoResumeLimitedThreads: true });
+      const website = yield* t3.create();
+      yield* website.setWorkerLimit(10);
+      const server = yield* t3.serve;
+      const stopped = Effect.map(server.shows(website), ({ queue }) => queue!.stopped);
+      yield* t3.plan(website, ["Limited 1", "Limited 2", "Failed 1"]);
+      yield* pass;
+      for (const title of ["Limited 1", "Limited 2"]) {
+        yield* t3.hitLimit(title);
+        yield* t3.end(title, "failed");
+      }
+      yield* t3.end("Failed 1", "failed");
+      yield* pass;
+      expect(yield* stopped).toBeNull();
+      yield* t3.dontResume("Limited 1");
+      yield* pass;
+      const stop = (yield* stopped)!;
+      expect(stop.reason).toContain('"Limited 1"');
+      expect(stop.reason).toContain('"Failed 1"');
+
+      yield* website.continueQueue(stop.at);
+      yield* t3.plan(website, ["Failed 2"]);
+      yield* pass;
+      yield* t3.dontResume("Limited 2");
+      yield* t3.end("Failed 2", "failed");
+      yield* pass;
+      expect(yield* stopped).toBeNull();
+    }),
+  ),
+);
+
+const coordinators = McpToolkitSupport.makeScriptedProviderAdapter({
+  instanceId: ProviderInstanceId.make("codex"),
+  driver: ProviderDriverKind.make("codex"),
+  model: "gpt-5",
+  cwd: "/w/website",
+  capabilities: CodexProviderCapabilities,
+  turns: [],
+});
+it.effect("a Stop beside the second failure wins, and the coordinator isn't woken", () =>
+  withQueue(
+    (t3) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const { dispatch } = orchestrator;
+        const notices: Array<string> = [];
+        let beforeNotice: Effect.Effect<void, Error> = Effect.void;
+        using _dispatch = vi.spyOn(orchestrator, "dispatch").mockImplementation((command) => {
+          if (!command.commandId.startsWith("initiative-queue-stopped:")) return dispatch(command);
+          notices.push(command.commandId);
+          return Effect.andThen(Effect.orDie(beforeNotice), dispatch(command));
+        });
+        const messages = ({ initiativeId }: LinkedInitiative) =>
+          Effect.map(orchestrator.getThreadProjection(initiativeId), (projection) =>
+            projection.messages.map(({ text }) => text),
+          );
+        const server = yield* t3.serve;
+        const reason = (initiative: LinkedInitiative) =>
+          Effect.map(server.shows(initiative), ({ queue }) => queue!.stopped?.reason);
+        const failTwo = Effect.fn("failTwo")(function* (name: string) {
+          const initiative = yield* t3.create(name);
+          yield* t3.plan(initiative, [`${name} 1`, `${name} 2`, `${name} 3`]);
+          yield* initiative.setWorkerLimit(2);
+          yield* pass;
+          yield* t3.end(`${name} 1`, "failed");
+          // Workers that end at the same time come in no fixed order.
+          yield* TestClock.adjust("1 millis");
+          yield* t3.end(`${name} 2`, "failed");
+          return initiative;
+        });
+
+        const together = yield* failTwo("together");
+        yield* t3.stop(together);
+        yield* pass;
+        expect(yield* reason(together)).toContain("Stop was pressed");
+        expect(notices).toEqual([]);
+
+        const between = yield* failTwo("between");
+        beforeNotice = Effect.suspend(() => {
+          beforeNotice = Effect.void;
+          return t3.stop(between);
+        });
+        yield* pass;
+        expect(notices).toHaveLength(1);
+        yield* pass;
+        expect(yield* reason(between)).toContain("Stop was pressed");
+        yield* TestClock.adjust("2 minutes");
+        expect(yield* messages(between)).toEqual([]);
+
+        // Nothing is wrong with these messages: without a Stop, one arrives.
+        const alone = yield* failTwo("alone");
+        yield* TestClock.adjust("2 minutes");
+        expect(yield* messages(alone)).toEqual([
+          expect.stringContaining('first turn ("alone 1" and "alone 2")'),
+        ]);
+      }),
+    // The coordinator can be sent a message.
+    { adapterRegistry: ProviderAdapterRegistry.layerFromAdapters([coordinators]) },
+  ),
+);
+
 it.effect("without Git, one queued task at a time runs in a project's folder", () =>
   withQueue((t3) =>
     Effect.gen(function* () {
@@ -1370,7 +1654,18 @@ it.effect("without Git, one queued task at a time runs in a project's folder", (
       yield* pass;
       const saved = (yield* t3.workersOf(website)).filter((title) => /^[EF]$/.test(title));
       expect(saved).toHaveLength(1);
-      expect((yield* server.shows(website)).tasks[saved[0] === "E" ? "F" : "E"]).toEqual(inUse);
+      const last = saved[0] === "E" ? "F" : "E";
+      expect((yield* server.shows(website)).tasks[last]).toEqual(inUse);
+
+      // It takes no slot, but has left half-finished changes in the folder.
+      t3.outside.limitedAndOff.add(other.initiativeId);
+      yield* t3.end(saved[0]!, "completed");
+      yield* TestClock.adjust("90 seconds");
+      expect(yield* t3.workersOf(website)).not.toContain(last);
+      expect((yield* server.shows(website)).tasks[last]).toEqual(inUse);
+      t3.outside.limitedAndOff.clear();
+      yield* TestClock.adjust("90 seconds");
+      expect(yield* t3.workersOf(website)).toContain(last);
     }),
   ),
 );
@@ -1403,12 +1698,14 @@ it.effect("nothing starts or stops until plan approval is switched on", () =>
   Effect.gen(function* () {
     const database = yield* Layer.build(SqlitePersistence.layerMemory);
     const databaseLayer = Layer.succeedContext(database);
-    const thread = yield* withQueue(
+    const [thread, stoppedThread] = yield* withQueue(
       (t3) =>
         Effect.gen(function* () {
           const tasks = yield* InitiativeTaskService.InitiativeTaskService;
           const website = yield* t3.create();
           yield* t3.plan(website, ["A", "B"]);
+          const later = yield* t3.create("later");
+          yield* t3.plan(later, ["C"]);
           const before = yield* t3.saved;
           const server = yield* t3.serve;
           yield* t3.stop(website);
@@ -1423,17 +1720,23 @@ it.effect("nothing starts or stops until plan approval is switched on", () =>
             tasks: { A: "free to start", B: "free to start" },
           });
           yield* server.crash;
-          return website.thread;
+          return [website.thread, later.thread] as const;
         }),
       { planApproval: false, databaseLayer },
     );
     yield* withQueue(
       (t3) =>
         Effect.gen(function* () {
-          yield* t3.serve;
+          // This one is stopped after the switch, but before anything has looked at the queue.
+          const later = t3.initiativeOf(stoppedThread);
+          t3.outside.beforeFirstPass = t3
+            .receive(later.initiativeId, "thread.stop", "after the switch")
+            .pipe(Effect.orDie);
+          const server = yield* t3.serve;
           yield* pass;
           expect(t3.started()).toEqual(["A", "B"]);
           expect(yield* t3.workersOf(t3.initiativeOf(thread))).toEqual(["A", "B"]);
+          expect((yield* server.shows(later)).tasks).toEqual({ C: { kind: "queue-stopped" } });
         }),
       { databaseLayer },
     );
