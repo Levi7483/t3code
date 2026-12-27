@@ -1,7 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import { planWait } from "@t3tools/client-runtime/initiative-plan";
 import { chosenTraitsLabel } from "@t3tools/client-runtime/model-traits";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   InitiativeTask,
   InitiativeTaskId,
@@ -11,7 +13,7 @@ import type {
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { msg, part, plural, T, useGT, useMessages } from "gt-react";
-import type { RefCallback } from "react";
+import { type RefCallback, useEffect, useRef } from "react";
 
 import { useClientSettings } from "~/hooks/useSettings";
 import { useNowMinute } from "~/hooks/useNowMinute";
@@ -20,6 +22,7 @@ import { textDirection } from "~/textDirection";
 import { formatDateTimeTimestamp } from "~/timestampFormat";
 import { getTriggerDisplayModelName } from "../chat/providerIconUtils";
 import type { UnsavedPlace } from "./initiativeTaskDrafts";
+import { addRefusalLine } from "./usePlanActions";
 
 const FILES_SHOWN = 3;
 const NAMES_SHOWN = 2;
@@ -266,4 +269,28 @@ export function PlanWait({
     default:
       return m(PLAIN_WAITS[wait.kind]);
   }
+}
+
+/** Why a task was refused last. */
+export function PlanRefusal({
+  threadRef,
+  id,
+  reason,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly id: InitiativeTaskId;
+  readonly reason: string;
+}) {
+  const ref = useRef<HTMLParagraphElement>(null);
+  const key = threadKey(threadRef);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- only the DOM knows whether a hidden column or page keeps the user from reading it
+  useEffect(
+    () => (ref.current === null ? undefined : addRefusalLine(key, id, ref.current)),
+    [key, id],
+  );
+  return (
+    <p ref={ref} role="alert" className="text-destructive wrap-anywhere">
+      {reason}
+    </p>
+  );
 }
