@@ -104,6 +104,32 @@ function carrierOf(pr: InitiativeRunPullRequest, all: PullRequests): InitiativeR
   return now;
 }
 
+/** Whether the user still has to say of a pull request if a changed answer holds it. */
+export const isPickOpen = ({ pick }: InitiativeRunDecision) =>
+  pick !== null && pick.undecided.length > 0;
+
+/** Those the user picks from, in the order of the run. */
+export function pickable({ pick }: InitiativeRunDecision, pullRequests: PullRequests) {
+  if (pick === null) return [];
+  const keys = new Set([...pick.hold, ...pick.letGo, ...pick.undecided].map(pullRequestKey));
+  return pullRequests.filter((pr) => keys.has(pullRequestKey(pr)));
+}
+
+/** The keys of `picked` and of all that stands on them, which can't go ahead without them. */
+export function withStacked(picked: ReadonlySet<string>, pullRequests: PullRequests) {
+  const held = new Set(picked);
+  // A set also visits what is added while it is read, so this climbs the whole stack.
+  for (const key of held) {
+    for (const pr of pullRequests) {
+      const { host, repository, belowNumber: number } = pr;
+      if (number !== null && pullRequestKey({ host, repository, number }) === key) {
+        held.add(pullRequestKey(pr));
+      }
+    }
+  }
+  return held;
+}
+
 /** What asking for something else would do to the pull requests of a decision. */
 export function changeEffect(decision: InitiativeRunDecision, pullRequests: PullRequests) {
   const keys = new Set(decision.pullRequests.map(pullRequestKey));
@@ -111,6 +137,7 @@ export function changeEffect(decision: InitiativeRunDecision, pullRequests: Pull
   const touched = pullRequests.filter(
     (pr) => pr.state !== "before" && keys.has(pullRequestKey(pr)),
   );
+  const { pick } = decision;
   const reworked = touched.filter((pr) => isHeld(carrierOf(pr, pullRequests)));
   const out = touched.filter(
     (pr) => !reworked.includes(pr) && (pr.seenState === "merged" || pr.state === "released"),
@@ -120,8 +147,10 @@ export function changeEffect(decision: InitiativeRunDecision, pullRequests: Pull
     reworked,
     /** Merged, or released by an earlier interview: the rework can only follow as a new change. */
     out,
-    /** Nothing is known to rest on it, so what does would go on as it is. */
-    holdsNothing: reworked.length + out.length === 0 && !isOpenQuestion(decision),
+    /** T3 found none that rests on it, so the user has to say which do. */
+    needsPick: isPickOpen(decision),
+    /** The user said that none does. */
+    pickedNone: pick !== null && !isPickOpen(decision) && reworked.length === 0,
     needsConfirmation:
       reworked.length + out.length > 1 || (decision.undoable !== true && !isOpenQuestion(decision)),
   };
@@ -136,7 +165,8 @@ export function finishPreview(interview: InitiativeInterview) {
   const required = current.filter(isRequired);
   const blocking = new Set(
     [...changed, ...decisions.filter(({ reworkState }) => reworkState === "waiting")].flatMap(
-      (decision) => decision.pullRequests.map(pullRequestKey),
+      ({ pullRequests: touched, pick }) =>
+        [...touched, ...(pick?.undecided ?? [])].map(pullRequestKey),
     ),
   );
   const held = pullRequests.filter(isHeld);
@@ -153,21 +183,24 @@ export function finishPreview(interview: InitiativeInterview) {
     changed,
     required: required.length,
     unanswered: required.filter(({ answer }) => answer === null),
+    /** Changed, and the user hasn't said yet which pull requests that holds. */
+    unpicked: changed.filter(isPickOpen),
     released,
     kept: held.filter((pr) => blocking.has(pullRequestKey(pr))),
     canAnswer: run.state === "ended" || run.state === "rework",
   };
 }
 
-/** The first after `last` in the order of the page that needs an answer, or else from the top. */
+/** The first after `last` in the order of the page that needs the user, or else from the top. */
 export function nextUnanswered(
   interview: InitiativeInterview,
   last: InitiativeRunDecision["id"] | null,
 ): InitiativeRunDecision | null {
-  const { toAnswer, unanswered } = finishPreview(interview);
+  const { toAnswer, unanswered, unpicked } = finishPreview(interview);
   const from = toAnswer.findIndex(({ id }) => id === last) + 1;
-  const isNext = (decision: InitiativeRunDecision) => unanswered.includes(decision);
-  return toAnswer.slice(from).find(isNext) ?? unanswered[0] ?? null;
+  const isNext = (decision: InitiativeRunDecision) =>
+    unanswered.includes(decision) || unpicked.includes(decision);
+  return toAnswer.slice(from).find(isNext) ?? toAnswer.find(isNext) ?? null;
 }
 
 /** The one thing to say about where a pull request stands. */

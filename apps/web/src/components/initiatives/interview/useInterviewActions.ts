@@ -6,6 +6,7 @@ import type {
   InitiativeRunAnswer,
   InitiativeRunDecision,
   InitiativeRunId,
+  InitiativeRunPick,
   InitiativeRunPullRequest,
 } from "@t3tools/contracts/initiativeRun";
 import { getMessages, msg } from "gt-react";
@@ -65,6 +66,7 @@ export function useInterviewActions(threadRef: ScopedThreadRef, runId: Initiativ
       { id: decisionId, choice }: InitiativeRunDecision,
       value: InitiativeRunAnswer | null,
       text?: string,
+      pick?: InitiativeRunPick,
     ) =>
       outcomeOf(
         answer({
@@ -75,6 +77,7 @@ export function useInterviewActions(threadRef: ScopedThreadRef, runId: Initiativ
             choice,
             answer: value,
             ...(text === undefined ? {} : { text }),
+            ...(pick === undefined ? {} : { pick }),
           },
         }),
       ),
