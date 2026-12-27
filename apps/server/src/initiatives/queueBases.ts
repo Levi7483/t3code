@@ -151,10 +151,13 @@ export const makeQueueBases = Effect.gen(function* () {
   const look = Effect.fn("queueBases.look")(function* (
     initiativeId: ThreadId,
     {
+      nowMs,
       readPullRequest,
       scope,
       onFound,
     }: {
+      /** When the caller began, as its own reads can take a while. */
+      readonly nowMs: number;
       readonly readPullRequest: InitiativeStackBase.ReadPullRequest;
       readonly scope: Scope.Scope;
       readonly onFound: Effect.Effect<void>;
@@ -171,7 +174,6 @@ export const makeQueueBases = Effect.gen(function* () {
     const bases: TaskBases = new Map([...decided.keys()].map((id) => [id, "ready"]));
     const shown = yield* tasks.list(initiativeId, { plans: true, bases });
     const free = { hasRun: true, folderInUse: false, room: 1, limitOf: () => null };
-    const nowMs = yield* Clock.currentTimeMillis;
     let next = Infinity;
     for (const task of shown.tasks) {
       const { id, plan } = task;

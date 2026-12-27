@@ -696,9 +696,15 @@ const make = Effect.gen(function* () {
 
     /** Returns when the initiative needs a pass again without anything telling of it. */
     const pass = Effect.fn("InitiativeQueueService.pass")(function* (initiativeId: ThreadId) {
+      const startedAt = yield* Clock.currentTimeMillis;
       yield* tasks.transact(catchUp(initiativeId));
       const sendAt = yield* sendNotice(initiativeId);
-      const lookAt = yield* bases.look(initiativeId, { readPullRequest, scope, onFound: want });
+      const lookAt = yield* bases.look(initiativeId, {
+        nowMs: startedAt,
+        readPullRequest,
+        scope,
+        onFound: want,
+      });
       const list = yield* bases.list(initiativeId);
       const lookUpAt = yield* lookUpAwaited(list);
       const nowMs = yield* Clock.currentTimeMillis;
