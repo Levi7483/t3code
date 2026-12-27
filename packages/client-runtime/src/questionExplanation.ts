@@ -124,7 +124,7 @@ function explanationMessage(
 ): string {
   const [context] = texts.context;
   return [
-    "Explain this question from the main thread to the user, so they can decide. Only advise: don't answer it for them, don't message any thread, and don't change files or run commands that change anything. The question stays open in the main thread, and the user answers it there.",
+    "Explain this question from the main thread to the user, so they can decide. Only advise: don't answer it for them, don't message any thread, and don't change files or run commands that change anything. The question stays open in the main thread, and only the user can answer it, in that thread: T3 refuses any answer or message you send there, even if the user asks you to.",
     "",
     "First read the main thread (t3_thread_read) and any files you need, so that the reasons come from this work and not from general knowledge. Read files with your own file-reading tools if you have them, not with shell commands, which would stop and wait for the user's approval. If you couldn't check something important, say so.",
     "",
