@@ -38,6 +38,7 @@ import { usePreparePullRequestThreadAction } from "~/state/sourceControlActions"
 import { trackPendingDraftCheckout } from "~/lib/draftWorkspaceDefaults";
 import type { ReviewCommentContext } from "~/reviewCommentContext";
 import { pullRequestEnvironment } from "~/state/pullRequests";
+import { useHeldPullRequestQuestion } from "./useHeldPullRequestQuestion";
 
 import type { MessageResolver } from "~/i18n/messages";
 
@@ -230,6 +231,7 @@ const actionFailureHints = (
   ),
 });
 
+/** Render `confirmation`: it asks before an action touches what waits for an interview. */
 export function usePullRequestActionRunner({
   environmentId,
   reference,
@@ -253,6 +255,10 @@ export function usePullRequestActionRunner({
   const runAction = useAtomCommand(pullRequestEnvironment.runAction, {
     reportFailure: false,
   });
+  const { ask, question: confirmation } = useHeldPullRequestQuestion({
+    environmentId,
+    terminology,
+  });
   const pendingRef = useRef(new Map<string, PullRequestAction>());
   const [pendingActions, setPendingActions] = useState<ReadonlyMap<string, PullRequestAction>>(
     () => new Map(),
@@ -274,11 +280,18 @@ export function usePullRequestActionRunner({
     if (actionKey === null || reference === null || pendingRef.current.has(actionKey)) return;
     pendingRef.current.set(actionKey, action);
     setPendingActions(new Map(pendingRef.current));
+    const confirmed = await ask(reference, action);
+    if (confirmed === null) {
+      pendingRef.current.delete(actionKey);
+      setPendingActions(new Map(pendingRef.current));
+      return;
+    }
     const result = await runAction({
       environmentId,
       input: {
         ...reference,
         action,
+        ...confirmed,
         ...mergeHeadPin(action, headSha),
         ...(method ? { mergeMethod: method } : resolveMergeMethod ? { resolveMergeMethod } : {}),
       },
@@ -304,7 +317,7 @@ export function usePullRequestActionRunner({
     onSuccess?.(action, result.value);
   };
 
-  return { actionPending, pendingAction, perform };
+  return { actionPending, pendingAction, perform, confirmation };
 }
 
 export function usePullRequestCloseBatch(

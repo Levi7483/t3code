@@ -29,6 +29,7 @@ import { PullRequestStackHeader } from "./PullRequestStackHeader";
 import { PullRequestStackLayerContent } from "./PullRequestStackLayerContent";
 import { PullRequestGlyph } from "./pullRequestIcons";
 import { mergeHeadPin, readableFailure } from "./pullRequestDetail.logic";
+import { useHeldPullRequestQuestion } from "./useHeldPullRequestQuestion";
 
 import { changeRequestTermKind } from "./changeRequestTerm";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -84,6 +85,7 @@ export function PullRequestStackMenu({
   >(null);
   const [pending, setPending] = useState(false);
   const runAction = useAtomCommand(pullRequestEnvironment.runAction, { reportFailure: false });
+  const { ask, question } = useHeldPullRequestQuestion({ environmentId, terminology });
   const top = stack.layers.at(-1);
   const unmerged = stack.layers.filter((layer) => layer.state !== "merged");
   const hasClosed = unmerged.some((layer) => layer.state !== "open");
@@ -125,6 +127,15 @@ export function PullRequestStackMenu({
     );
     setPending(true);
     setConfirmation(null);
+    const confirmed = await ask(
+      { ...reference, number: target.number },
+      action,
+      actionHeads.map(({ number }) => number),
+    );
+    if (confirmed === null) {
+      setPending(false);
+      return;
+    }
     const toastId = toastManager.add({
       type: "loading",
       title:
@@ -143,6 +154,7 @@ export function PullRequestStackMenu({
         expectedStackHeads: actionHeads,
         ...mergeHeadPin(action, shownHeadSha),
         action,
+        ...confirmed,
         ...(merging ? { mergeMethod } : { updateMethod: "rebase" }),
       },
     });
@@ -472,6 +484,7 @@ export function PullRequestStackMenu({
           </DialogFooter>
         </DialogPopup>
       </Dialog>
+      {question}
     </>
   );
 }

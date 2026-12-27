@@ -71,6 +71,7 @@ import {
   usePullRequestDefaultMergeMethodResolver,
   writeHandoffToComposer,
 } from "./usePullRequestActions";
+import { useHeldPullRequestQuestion } from "./useHeldPullRequestQuestion";
 import { offHeadPullRequestCheckoutToast } from "./pullRequestCheckoutToast";
 import { usePreparePullRequestThreadAction } from "~/state/sourceControlActions";
 import { cn } from "~/lib/utils";
@@ -980,6 +981,10 @@ export function PullRequestDetailPanel({
   const postComment = useAtomCommand(pullRequestEnvironment.comment, {
     reportFailure: false,
   });
+  const { ask, question: heldQuestion } = useHeldPullRequestQuestion({
+    environmentId,
+    terminology,
+  });
   const [pendingAction, setPendingAction] = useState<PullRequestAction | null>(null);
   const actionPending = pendingAction !== null;
   const newThread = useNewThreadHandler();
@@ -1017,6 +1022,7 @@ export function PullRequestDetailPanel({
     action: PullRequestAction,
     method?: PullRequestMergeMethod,
     updateMethod?: PullRequestUpdateMethod,
+    confirmed: { readonly confirmHeld?: true } = {},
   ) => {
     onActed?.(action, "sent");
     const result = await runAction({
@@ -1024,6 +1030,7 @@ export function PullRequestDetailPanel({
       input: {
         ...reference,
         action,
+        ...confirmed,
         ...mergeHeadPin(action, shownHeadSha),
         ...(method ? { mergeMethod: method } : {}),
         ...(updateMethod ? { updateMethod } : {}),
@@ -1083,7 +1090,12 @@ export function PullRequestDetailPanel({
   ) => {
     if (!canWriteSourceControl || pendingAction !== null) return false;
     setPendingAction(action);
-    return finishAction(action, method, updateMethod);
+    const confirmed = await ask(reference, action);
+    if (confirmed === null) {
+      setPendingAction(null);
+      return false;
+    }
+    return finishAction(action, method, updateMethod, confirmed);
   };
 
   const performCommentAction = async (body: string, action: "close" | "reopen") => {
@@ -1793,6 +1805,7 @@ export function PullRequestDetailPanel({
 
   return (
     <div className="relative flex h-full min-h-0 w-full flex-col bg-background">
+      {heldQuestion}
       {threadPickerOpen && detail ? (
         <PullRequestThreadLinks
           key={`${environmentId}:${detail.url}`}

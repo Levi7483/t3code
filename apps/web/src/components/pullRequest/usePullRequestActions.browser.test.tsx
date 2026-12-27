@@ -2,8 +2,10 @@ import { scopedProjectKey } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { PullRequestRef } from "@t3tools/contracts/pullRequest";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
+import * as Cause from "effect/Cause";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { act, render } from "../../../test/render";
@@ -16,6 +18,8 @@ import { usePullRequestActionRunner, usePullRequestHandoffs } from "./usePullReq
 
 const state = vi.hoisted(() => ({
   runAction: vi.fn(),
+  /** The question what a click would land. */
+  heldPullRequest: vi.fn(),
   newThread: vi.fn(),
   prepareThread: vi.fn(),
 }));
@@ -32,8 +36,26 @@ vi.mock(import("~/state/pullRequests"), async (original) => {
   };
 });
 vi.mock(import("~/state/use-atom-command"), () => ({
-  useAtomCommand: (() => state.runAction) as never,
+  useAtomCommand: ((command: { readonly label: string }) =>
+    command.label.endsWith(":run-action") ? state.runAction : state.heldPullRequest) as never,
 }));
+vi.mock(import("~/state/use-atom-query-runner"), () => ({
+  useAtomQueryRunner: (() => state.heldPullRequest) as never,
+}));
+vi.mock(import("~/state/presentation"), async (original) => {
+  const actual = await original();
+  const { Atom } = await import("effect/reactivity");
+  const configs = new Map([
+    ["with-runs", { environment: { capabilities: { initiativeRuns: true } } }],
+  ]);
+  return {
+    ...actual,
+    environmentPresentations: {
+      ...actual.environmentPresentations,
+      serverConfigsAtom: Atom.make(configs) as never,
+    },
+  };
+});
 vi.mock(import("~/hooks/useHandleNewThread"), () => ({
   useNewThreadHandler: (() => state.newThread) as never,
 }));
@@ -49,22 +71,32 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-function MergeButton({ reference }: { reference: PullRequestRef }) {
-  const { actionPending, pendingAction, perform } = usePullRequestActionRunner({
-    environmentId: EnvironmentId.make("environment"),
+function MergeButton({
+  reference,
+  environment = "environment",
+}: {
+  reference: PullRequestRef;
+  environment?: string;
+}) {
+  const { actionPending, confirmation, pendingAction, perform } = usePullRequestActionRunner({
+    environmentId: EnvironmentId.make(environment),
     reference,
     headSha: `head-${reference.number}`,
     terminology: sourceControlClients.get(undefined).changeRequest,
   });
   return (
-    <button type="button" disabled={actionPending} onClick={() => void perform("merge")}>
-      {pendingAction === "merge" ? "Merging..." : "Merge"}
-    </button>
+    <>
+      <button type="button" disabled={actionPending} onClick={() => void perform("merge")}>
+        {pendingAction === "merge" ? "Merging..." : "Merge"}
+      </button>
+      {confirmation}
+    </>
   );
 }
 
 function setup() {
   state.runAction.mockReset();
+  state.heldPullRequest.mockReset();
   state.newThread.mockReset();
   state.prepareThread.mockReset();
 }
@@ -137,6 +169,8 @@ it("keeps pending merges with their pull request when navigating between threads
   await expect.element(button).toBeEnabled();
   await userEvent.click(button);
   expect(state.runAction).toHaveBeenCalledTimes(2);
+  // This environment doesn't know autonomous runs.
+  expect(state.heldPullRequest).not.toHaveBeenCalled();
   // Each merge is pinned to the head its own row showed.
   expect(state.runAction.mock.calls.map(([call]) => call.input.expectedHeadSha)).toEqual([
     "head-1",
@@ -366,4 +400,94 @@ it("reports a failed checkout so the prompt link can offer it again", async () =
 
   await userEvent.click(screen.getByRole("button", { name: "Check out" }));
   await expect.poll(() => onResult.mock.calls).toEqual([["failed"]]);
+});
+
+it("asks before it merges what waits for an interview", async () => {
+  setup();
+  const reference: PullRequestRef = {
+    projectId: ProjectId.make("project"),
+    repository: "owner/repo",
+    number: 3,
+  };
+  const unanswered = Array.from({ length: 7 }, (_, index) => `Question ${index + 1}?`);
+  state.heldPullRequest.mockResolvedValue({
+    _tag: "Success",
+    value: {
+      initiatives: [
+        { initiativeId: ThreadId.make("cleanup"), name: "Clean up dates", unanswered },
+        { initiativeId: ThreadId.make("release"), name: "Release notes", unanswered: [] },
+      ],
+      lands: [
+        { repository: "owner/repo", number: 1 },
+        { repository: "owner/repo", number: 2 },
+      ],
+      into: [],
+      unchecked: false,
+    },
+  });
+  state.runAction.mockResolvedValue({ _tag: "Success", value: undefined });
+  await using screen = await render(
+    <ToastProvider>
+      <MergeButton reference={reference} environment="with-runs" />
+    </ToastProvider>,
+  );
+  const merge = screen.getByRole("button", { name: "Merge", exact: true });
+  const dialog = page.getByRole("alertdialog", {
+    name: "This pull request waits for an interview",
+  });
+
+  await userEvent.click(merge);
+  await expect.element(dialog).toBeVisible();
+  for (const text of ["Clean up dates", "Release notes", "#1", "#2", "Question 5?", "2 more"]) {
+    await expect.element(dialog).toHaveTextContent(text);
+  }
+  await expect.element(dialog).not.toHaveTextContent("Question 6?");
+  await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+  await expect.element(dialog).not.toBeInTheDocument();
+  await expect.element(merge).toBeEnabled();
+  expect(state.runAction).not.toHaveBeenCalled();
+
+  await userEvent.click(merge);
+  await userEvent.click(dialog.getByRole("button", { name: "Merge anyway" }));
+  await expect.element(dialog).not.toBeInTheDocument();
+  await expect.element(merge).toBeEnabled();
+  expect(state.runAction.mock.calls.map(([call]) => call.input)).toEqual([
+    { ...reference, action: "merge", expectedHeadSha: "head-3", confirmHeld: true },
+  ]);
+  expect(state.heldPullRequest.mock.calls.map(([call]) => call.input)).toEqual([
+    { ...reference, action: "merge" },
+    { ...reference, action: "merge" },
+  ]);
+});
+
+it("merges at once what nothing waits for, and sends nothing if it couldn't ask", async () => {
+  setup();
+  const reference: PullRequestRef = {
+    projectId: ProjectId.make("project"),
+    repository: "owner/repo",
+    number: 4,
+  };
+  state.heldPullRequest
+    .mockResolvedValueOnce(AsyncResult.failure(Cause.fail(new Error("Not connected"))))
+    .mockResolvedValue({ _tag: "Success", value: null });
+  state.runAction.mockResolvedValue({ _tag: "Success", value: undefined });
+  await using screen = await render(
+    <ToastProvider>
+      <MergeButton reference={reference} environment="with-runs" />
+    </ToastProvider>,
+  );
+  const merge = screen.getByRole("button", { name: "Merge", exact: true });
+
+  await userEvent.click(merge);
+  await expect.element(page.getByText("Not connected")).toBeInTheDocument();
+  await expect.element(merge).toBeEnabled();
+  expect(state.runAction).not.toHaveBeenCalled();
+
+  await userEvent.click(merge);
+  await expect.poll(() => state.runAction.mock.calls.length).toBe(1);
+  expect(state.runAction.mock.calls[0]![0].input).toEqual({
+    ...reference,
+    action: "merge",
+    expectedHeadSha: "head-4",
+  });
 });
