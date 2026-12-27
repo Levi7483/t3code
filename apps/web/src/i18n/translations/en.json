@@ -12290,7 +12290,7 @@
   "2a2a4be314d73d1b": "Change which ones to hold",
   "de29e20bdfea4aac": "Which pull requests should this change hold?",
   "862c4fbba6a0d068": "Pick those that rest on it. They stay drafts until the rework is done, with everything stacked on them.",
-  "efc1747b5f31c2e1": "Stacked on one you hold",
+  "d2feb590f28b42f9": "Goes with one you hold",
   "62b6f2763cf65fd7": "Hold none of them",
   "2315df76d7ad9bc8": "Hold the selected ones",
   "e2e9f489ddd1c628": "The run ended because the goal was reached.",

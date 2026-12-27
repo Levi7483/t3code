@@ -244,12 +244,36 @@ export const pullRequestsOf = <PullRequest extends TouchablePullRequest>(
           prs,
         )),
   ]);
-  const isFound = pullRequestsTouched(own, prs, { withUnclear: false }).some(
-    (pr) => pr.state === "released" || (pr.state === "held" && pr.seenState !== "closed"),
-  );
+  const holdsWork = (pr: PullRequest) => withStacks([pr], prs).some(isOpenHeld);
+  // Its worker's other work says nothing about who built on this task.
+  const isFoundFor = (id: InitiativeTaskId) => {
+    const waiting = withWaiting([id], tasks, prs);
+    return prs.some(
+      (pr) =>
+        holdsWork(pr) &&
+        (pr.taskId === null
+          ? pr.taskIds.length > 0 && pr.taskIds.every((other) => waiting.includes(other))
+          : waiting.includes(pr.taskId)),
+    );
+  };
+  const isFound =
+    decision.prKey == null && taskIds !== null && taskIds.length > 0
+      ? taskIds.every(isFoundFor)
+      : pullRequestsTouched(own, prs, { withUnclear: false }).some(holdsWork);
   const isOpenQuestion =
     decision.kind === "fundamental" && decision.choice === null && decision.reworkState !== "ready";
-  const others = prs.filter((pr) => isOpenHeld(pr) && !linked.has(pr));
+  // One that was merged into another is still in what that one brings.
+  const carriesOn = (pr: PullRequest, passed: ReadonlyArray<PullRequest> = []): boolean =>
+    prs.some(
+      (lower) =>
+        wasMergedInto(pr, lower) &&
+        !linked.has(lower) &&
+        !passed.includes(lower) &&
+        (isOpenHeld(lower) || carriesOn(lower, [...passed, pr])),
+    );
+  const others = prs.filter(
+    (pr) => pr.state === "held" && !linked.has(pr) && (isOpenHeld(pr) || carriesOn(pr)),
+  );
   if (
     !isAnswerable(decision) ||
     isOpenQuestion ||

@@ -331,11 +331,35 @@ describe("pullRequestsOf", () => {
     expect(touch(prs, chain)).toEqual({ on: [], hold: [], letGo: [], undecided: [1] });
     // One that nobody can place is held in any case, but says nothing about who waited.
     expect(touch([...prs, unknown], chain)).toMatchObject({ on: [5], undecided: [1] });
-    // What came out already is an answer: the rework follows it as a new change.
-    expect(touch([pr(1, "build", { state: "released" }), other], chain)).toEqual({ on: [1] });
-    expect(touch([pr(1, "build", { seenState: "closed" }), other], chain)).toMatchObject({
+    // What came out already or was given up holds nothing back.
+    for (const gone of [
+      { state: "released" as const },
+      { state: "released" as const, seenState: "closed" as const },
+      { seenState: "closed" as const },
+      { seenState: "merged" as const },
+    ]) {
+      expect(touch([pr(1, "build", gone), other], chain)).toMatchObject({ undecided: [9] });
+    }
+    const into = pr(1, "build", { seenState: "merged", baseBranch: "branch-9" });
+    expect(touch([into, other], chain)).toEqual({ on: [1, 9] });
+  });
+
+  it("asks although the worker of the research made something else", () => {
+    // Saved for one task, though its worker has both by now.
+    const own = pr(1, "research", {
+      taskId: task("header"),
+      taskIds: [task("header"), task("research")],
+    });
+    const links = { ...chain, header: [] };
+    expect(touch([own, other], links)).toMatchObject({ on: [1], undecided: [9] });
+    expect(touch([{ ...own, taskId: null }, other], links)).toMatchObject({
+      on: [1],
       undecided: [9],
     });
+    const both = { taskIds: [task("header"), task("research")] };
+    expect(touch([own, other], links, both)).toMatchObject({ on: [1], undecided: [9] });
+    // It was given its only task after it had opened this.
+    expect(touch([pr(1, "research", { taskId: null }), other], links)).toEqual({ on: [1] });
   });
 
   it("asks nothing about an open question or an item without an answer", () => {
@@ -361,6 +385,12 @@ describe("pullRequestsOf", () => {
       letGo: [3],
     });
     const merged = pr(1, "a", { seenState: "merged", baseBranch: "branch-3" });
+    // Its work would come out with the one it went into, though that was let go.
+    const late = [merged, pr(3, "c")];
+    expect(touch(late, chain, pick([], [3]))).toMatchObject({ on: [], undecided: [1, 3] });
+    expect(touch(late, chain, pick([], [1, 3]))).toMatchObject({ letGo: [1, 3], undecided: [] });
+    const landed = [{ ...merged, baseBranch: "main" }, pr(3, "c")];
+    expect(touch(landed, chain, pick([], [3]))).toMatchObject({ letGo: [3], undecided: [] });
     expect(touch([merged, pr(3, "c")], chain, pick([1], [3]))).toMatchObject({ on: [1, 3] });
   });
 });

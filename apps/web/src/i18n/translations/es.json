@@ -12820,7 +12820,7 @@
   "2a2a4be314d73d1b": "Cambiar cuáles retener",
   "de29e20bdfea4aac": "¿Qué pull requests debe retener este cambio?",
   "862c4fbba6a0d068": "Elige los que dependen de él. Siguen como borradores hasta que termine la corrección, junto con todo lo apilado sobre ellos.",
-  "efc1747b5f31c2e1": "Apilado sobre uno que retienes",
+  "d2feb590f28b42f9": "Va con uno que retienes",
   "62b6f2763cf65fd7": "No retener ninguno",
   "2315df76d7ad9bc8": "Retener los seleccionados",
   "e2e9f489ddd1c628": "La ejecución terminó porque se alcanzó el objetivo.",

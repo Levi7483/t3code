@@ -50,8 +50,9 @@ export const reworkTasks = <Task extends ReworkFacts>(
 export const isReworkApproved = ({ task, isQueued, outcome }: ReworkFacts) =>
   isQueued || hasLiveWorker(task) || outcome === "done";
 
+/** Whether rework can still change it. What came out already is followed by a new pull request. */
 const isOpen = ({ state, seenState }: StoredRunPullRequest) =>
-  state !== "before" && seenState !== "merged" && seenState !== "closed";
+  state === "held" && seenState !== "merged" && seenState !== "closed";
 
 const isNamedBy =
   ({ host, repository, number }: StoredRunPullRequest) =>

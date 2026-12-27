@@ -993,6 +993,33 @@ it.effect("rework is never approved by T3, and is only reported once all of it i
   ),
 );
 
+it.effect("a changed answer can be settled although its pull request came out before", () =>
+  withRunService((kit) =>
+    Effect.gen(function* () {
+      const server = yield* kit.serve;
+      const run = yield* endedRun(kit, server);
+      const { decisionId } = run.decision;
+      yield* kit.endTurn(run.worker);
+      yield* kit.runs.move({ runId: run.ref.runId, from: ["ended"], to: "rework" });
+      yield* kit.runs.updateDecision(run.ref.runId, decisionId, {
+        answer: "change",
+        answerText: "Luxon",
+        reworkState: "waiting",
+      });
+      const [released] = yield* kit.runs.pullRequests(run.ref.runId);
+      yield* kit.runs.updatePullRequest(released!, { state: "released" });
+      yield* run.start({ goal: "Clean up" });
+      yield* run.propose([proposal("Use Luxon", { ...inside, reworks: decisionId })]);
+      yield* server.stop(run.ref);
+      const reworker = yield* kit.startWorker("reworker", run.initiativeId);
+      yield* run.update("Use Luxon", { worker: reworker });
+      yield* kit.endTurn(reworker);
+      yield* server.report(run.initiativeId, { report: "rework-reviewed", decision: decisionId });
+      expect(yield* kit.runs.decisions(run.ref.runId)).toMatchObject([{ reworkState: "ready" }]);
+    }),
+  ),
+);
+
 it.effect("the coordinator's tool says what is missing, and passes on what T3 answers", () =>
   withRunService((kit) =>
     Effect.gen(function* () {

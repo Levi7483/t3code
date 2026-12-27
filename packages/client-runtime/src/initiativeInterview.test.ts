@@ -217,17 +217,28 @@ it("counts what a change without a pick holds, and leads to it", () => {
   expect(ids(preview.unpicked)).toEqual(["unpicked"]);
   expect(numbers(preview.kept)).toEqual([1, 3]);
   expect(nextUnanswered(page, null)?.id).toBe("unpicked");
-  const none = decision("none", { pick: { hold: [], letGo: [key(1)], undecided: [] } });
+  const none = decision("none", {
+    answer: "change",
+    pick: { hold: [], letGo: [key(1)], undecided: [] },
+  });
   expect(changeEffect(none, prs)).toMatchObject({ needsPick: false, pickedNone: true });
+  // Changing it once more asks again.
+  expect(changeEffect({ ...none, answer: null }, prs)).toMatchObject({
+    needsPick: true,
+    pickedNone: false,
+  });
 });
 
 it("holds what is stacked on a picked pull request", () => {
   const prs = [pullRequest(3, { belowNumber: 2 }), pullRequest(2, { belowNumber: 1 })].concat(
     pullRequest(1),
     pullRequest(4),
+    pullRequest(5, { seenState: "merged", mergedIntoNumber: 1 }),
   );
   const held = withStacked(new Set([pullRequestKey(key(1))]), prs);
   expect(numbers(prs.filter((pr) => held.has(pullRequestKey(pr))))).toEqual([3, 2, 1]);
+  const merged = withStacked(new Set([pullRequestKey(key(5))]), prs);
+  expect(merged.size).toBe(4);
 });
 
 it("goes from one missing answer to the next, and back to the first", () => {

@@ -150,7 +150,7 @@ export function HoldPicker({
                 )}
                 {isStacked ? (
                   <span className="text-muted-foreground">
-                    <T>Stacked on one you hold</T>
+                    <T>Goes with one you hold</T>
                   </span>
                 ) : null}
               </div>

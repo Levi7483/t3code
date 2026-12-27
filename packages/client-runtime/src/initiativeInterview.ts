@@ -115,16 +115,19 @@ export function pickable({ pick }: InitiativeRunDecision, pullRequests: PullRequ
   return pullRequests.filter((pr) => keys.has(pullRequestKey(pr)));
 }
 
-/** The keys of `picked` and of all that stands on them, which can't go ahead without them. */
+/** The keys of `picked`, of what they were merged into, and of all that stands on those. */
 export function withStacked(picked: ReadonlySet<string>, pullRequests: PullRequests) {
   const held = new Set(picked);
   // A set also visits what is added while it is read, so this climbs the whole stack.
   for (const key of held) {
     for (const pr of pullRequests) {
-      const { host, repository, belowNumber: number } = pr;
-      if (number !== null && pullRequestKey({ host, repository, number }) === key) {
-        held.add(pullRequestKey(pr));
+      const { host, repository, belowNumber: below, mergedIntoNumber: into } = pr;
+      const own = pullRequestKey(pr);
+      if (below !== null && pullRequestKey({ host, repository, number: below }) === key) {
+        held.add(own);
       }
+      if (into !== null && own === key)
+        held.add(pullRequestKey({ host, repository, number: into }));
     }
   }
   return held;
@@ -137,7 +140,10 @@ export function changeEffect(decision: InitiativeRunDecision, pullRequests: Pull
   const touched = pullRequests.filter(
     (pr) => pr.state !== "before" && keys.has(pullRequestKey(pr)),
   );
-  const { pick } = decision;
+  const { pick, answer } = decision;
+  // Asking for something else anew takes back what was let go for the last answer.
+  const needsPick =
+    isPickOpen(decision) || (answer !== "change" && pick !== null && pick.letGo.length > 0);
   const reworked = touched.filter((pr) => isHeld(carrierOf(pr, pullRequests)));
   const out = touched.filter(
     (pr) => !reworked.includes(pr) && (pr.seenState === "merged" || pr.state === "released"),
@@ -148,9 +154,9 @@ export function changeEffect(decision: InitiativeRunDecision, pullRequests: Pull
     /** Merged, or released by an earlier interview: the rework can only follow as a new change. */
     out,
     /** T3 found none that rests on it, so the user has to say which do. */
-    needsPick: isPickOpen(decision),
+    needsPick,
     /** The user said that none does. */
-    pickedNone: pick !== null && !isPickOpen(decision) && reworked.length === 0,
+    pickedNone: pick !== null && !needsPick && reworked.length === 0,
     needsConfirmation:
       reworked.length + out.length > 1 || (decision.undoable !== true && !isOpenQuestion(decision)),
   };
