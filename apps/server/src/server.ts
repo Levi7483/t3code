@@ -75,6 +75,7 @@ import * as SpeechSynthesisStreams from "./speech/synthesisStreams.ts";
 import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderRegistry.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as InitiativeLinearService from "./initiatives/InitiativeLinearService.ts";
+import * as InitiativeQueueService from "./initiatives/InitiativeQueueService.ts";
 import * as InitiativeStore from "./initiatives/InitiativeStore.ts";
 import * as LinearWritePolicy from "./initiatives/LinearWritePolicy.ts";
 import * as RepositoryOrigin from "./initiatives/RepositoryOrigin.ts";
@@ -752,6 +753,29 @@ const layerInitiativeLinearWorker = Layer.effectDiscard(
   ),
 );
 
+const layerInitiativeQueueWorker = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const queue = yield* InitiativeQueueService.InitiativeQueueService;
+    const pullRequests = yield* PullRequestService.PullRequestService;
+    yield* queue.start({
+      readPullRequestState: ({ projectId, repository, number, url }) =>
+        pullRequests
+          .summary(
+            { projectId, host: new URL(url).host, repository, number },
+            { recoverTransientFailure: false },
+          )
+          .pipe(
+            Effect.map(({ state }) => state),
+            Effect.catchCause((cause) =>
+              Effect.logDebug("Could not read an awaited pull request", { cause }).pipe(
+                Effect.as(null),
+              ),
+            ),
+          ),
+    });
+  }),
+).pipe(Layer.provide(layerPullRequestService));
+
 const layerIdleCompactionWorker = Layer.effectDiscard(
   IdleCompactionService.make.pipe(Effect.flatMap((service) => service.start())),
 ).pipe(Layer.provide(ProjectionStoreV2.layer));
@@ -821,6 +845,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   layerThreadSettlementWorker,
   layerIdleCompactionWorker,
   layerInitiativeLinearWorker,
+  layerInitiativeQueueWorker,
   StorageCleanup.layer.pipe(
     Layer.provide(Layer.merge(ProjectionStoreV2.layer, ThreadCommandExecutor.layer)),
   ),

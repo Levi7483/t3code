@@ -380,7 +380,7 @@ describe("runMigrations", () => {
       ]);
       const savedLinear = yield* linear;
 
-      yield* runMigrations();
+      yield* runMigrations({ toMigrationInclusive: 188 });
 
       assert.deepStrictEqual([yield* threads, yield* tasks], before);
       assert.deepStrictEqual(yield* initiatives, savedInitiatives);
@@ -414,6 +414,18 @@ describe("runMigrations", () => {
           },
         ],
       );
+      const plans = sql`SELECT * FROM initiative_task_plans`;
+      const queues = sql`SELECT * FROM initiative_queues`;
+      const [savedPlans, savedQueues] = [yield* plans, yield* queues];
+
+      yield* runMigrations();
+
+      assert.deepStrictEqual(yield* plans, savedPlans);
+      assert.deepStrictEqual(
+        yield* queues,
+        savedQueues.map((queue) => ({ ...queue, stops_seen: null, stop_notice: null })),
+      );
+      assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_worker_starts`, []);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 });

@@ -158,7 +158,16 @@ type InitiativePlanWait =
   | { readonly kind: "canceled-task"; readonly title: string }
   | { readonly kind: "issue"; readonly mark: InitiativeTaskLinearMark }
   | { readonly kind: "retry"; readonly at: string; readonly message: string }
-  | { readonly kind: "archived" | "paused" | "queue-stopped" | "slot" | "unknown" };
+  | {
+      readonly kind:
+        | "archived"
+        | "paused"
+        | "queue-stopped"
+        | "slot"
+        | "never-ran"
+        | "shared-folder"
+        | "unknown";
+    };
 
 export function planWait(
   task: InitiativeTask,

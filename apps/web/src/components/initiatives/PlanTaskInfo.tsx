@@ -217,6 +217,8 @@ const PLAIN_WAITS = {
   archived: msg("Nothing starts until you unarchive the initiative"),
   "queue-stopped": msg("The queue stopped"),
   slot: msg("Waits for a free worker"),
+  "never-ran": msg("Starts after the coordinator has run at least once"),
+  "shared-folder": msg("Waits until no other worker uses the project folder"),
   unknown: msg("Waiting to start"),
 };
 

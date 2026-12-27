@@ -29,6 +29,7 @@ import * as InitiativeLinearService from "../initiatives/InitiativeLinearService
 import * as InitiativeLinearSuggestionPoster from "../initiatives/InitiativeLinearSuggestionPoster.ts";
 import * as InitiativeLinearSuggestions from "../initiatives/InitiativeLinearSuggestions.ts";
 import * as InitiativePlanService from "../initiatives/InitiativePlanService.ts";
+import * as InitiativeQueueService from "../initiatives/InitiativeQueueService.ts";
 import * as InitiativeTaskService from "../initiatives/InitiativeTaskService.ts";
 import * as RepositoryOrigin from "../initiatives/RepositoryOrigin.ts";
 import * as InitiativeWorkerStart from "../initiatives/InitiativeWorkerStart.ts";
@@ -361,7 +362,7 @@ const layerInitiativeTaskServiceProvided = InitiativeTaskService.layer.pipe(
   Layer.provide(InitiativeStore.layer),
 );
 const layerInitiativePlanServiceProvided = InitiativePlanService.layer.pipe(
-  Layer.provide(layerInitiativeTaskServiceProvided),
+  Layer.provide(Layer.merge(layerInitiativeTaskServiceProvided, InitiativeStore.layer)),
 );
 const layerInitiativeLinearServiceProvided = InitiativeLinearService.layer.pipe(
   Layer.provide(
@@ -408,6 +409,16 @@ const layerInitiativeSentBackNotifierProvided = InitiativeSentBackNotifier.layer
       layerOrchestratorProvided,
       layerCommandReceiptStoreProvided,
       layerEventSink,
+    ).pipe(Layer.provideMerge(ProjectionStore.layer)),
+  ),
+);
+const layerInitiativeQueueServiceProvided = InitiativeQueueService.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      InitiativeStore.layer,
+      layerInitiativeTaskServiceProvided,
+      layerInitiativeWorkerStartProvided,
+      layerOrchestratorProvided,
     ).pipe(Layer.provideMerge(ProjectionStore.layer)),
   ),
 );
@@ -549,6 +560,7 @@ export const layerProduction = Layer.mergeAll(
   layerInitiativePlanServiceProvided,
   layerInitiativeWorkerStartProvided,
   layerInitiativeSentBackNotifierProvided,
+  layerInitiativeQueueServiceProvided,
   layerWorkflowsProvided,
   layerThreadWorkspaceServiceProvided,
   layerSecretRequestsProvided,

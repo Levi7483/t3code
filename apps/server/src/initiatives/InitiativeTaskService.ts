@@ -36,6 +36,7 @@ import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
+import type * as Statement from "effect/sql/Statement";
 import * as Stream from "effect/Stream";
 
 import * as EventSink from "../orchestration-v2/EventSink.ts";
@@ -47,6 +48,7 @@ import {
   visibleThreadPullRequests,
 } from "../sourceControl/threadPullRequests.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
+import { saveDueStops, trackStops } from "./queueStop.ts";
 import {
   approvalOf,
   fingerprintOf,
@@ -125,7 +127,8 @@ export class InitiativeTaskService extends Context.Service<
     ) => Effect.Effect<InitiativeTask, InitiativeTaskError>;
     /**
      * Saves a change that others make to tasks, or to what is shown with them: all or nothing,
-     * also when the caller leaves halfway. Every subscriber then reads again.
+     * also when the caller leaves halfway. Every subscriber then reads again if a row changed.
+     * With plan approval, this is also where a Stop on a coordinator is found.
      */
     readonly transact: <A, E>(
       change: Effect.Effect<A, E>,
@@ -137,6 +140,18 @@ export class InitiativeTaskService extends Context.Service<
     readonly endApprovalsHeldByLinear: (
       initiativeId: ThreadId,
     ) => Effect.Effect<void, InitiativeTaskError>;
+    /**
+     * Gives the task the worker that is being started for it, which uses up the approval. Call it
+     * in the transaction that saves the worker, before the worker's own rows exist.
+     */
+    readonly linkStarted: (input: {
+      readonly initiativeId: ThreadId;
+      readonly id: InitiativeTaskId;
+      readonly workerThreadId: ThreadId;
+      readonly commitsLeftOut: number;
+    }) => Effect.Effect<void, InitiativeTaskError>;
+    /** The host said that this pull request is merged. Remembered until the server stops. */
+    readonly noteMerged: (pullRequest: InitiativeTaskPullRequest) => Effect.Effect<void>;
     /** Emits after each saved change from now on. */
     readonly changes: Effect.Effect<Stream.Stream<void>, never, Scope.Scope>;
   }
@@ -173,6 +188,7 @@ interface StoredPlan {
   readonly startCommandId: string | null;
   readonly problem: string | null;
   readonly retryAt: string | null;
+  readonly commitsLeftOut: number | null;
 }
 
 /** Whether the last read found the issue in the linked project. */
@@ -300,6 +316,14 @@ export const linearMark = (issue: {
 const holdsBack = (linear: InitiativeTask["linear"]) =>
   linear !== undefined && (linear.outcome !== null || linear.mark !== null);
 
+/** Names a pull request across hosts, whichever task it belongs to. */
+export const pullRequestKey = ({
+  url,
+  repository,
+  number,
+}: Pick<InitiativeTaskPullRequest, "url" | "repository" | "number">) =>
+  `${URL.parse(url)?.host ?? ""}/${repository}#${number}`.toLowerCase();
+
 const workerPullRequests = (
   thread: typeof WorkerThread.Type,
 ): ReadonlyArray<InitiativeTaskPullRequest> => {
@@ -341,6 +365,25 @@ export const endDecision = (sql: SqlClient.SqlClient) => sql`
   END
 `;
 
+/**
+ * What the stops after a run found left to end. The stop can be recorded on another run. A later
+ * one finds less to end, so 'waiting' wins, which max() picks over 'leftover'.
+ */
+export const stopEnded = (
+  sql: SqlClient.SqlClient,
+  threadId: Statement.Fragment,
+  runId: Statement.Fragment,
+) => sql`
+  (
+    SELECT max(json_extract(stop_request.payload_json, '$.afterTurn.ended'))
+    FROM orchestration_v2_projection_turn_items stop_request
+      INDEXED BY orchestration_v2_projection_turn_items_stop_request_idx
+    WHERE stop_request.thread_id = ${threadId}
+      AND stop_request.type = 'run_interrupt_request' AND stop_request.status <> 'cancelled'
+      AND json_extract(stop_request.payload_json, '$.afterTurn.runId') = ${runId}
+  )
+`;
+
 /** Its last turn was cut short, or it has not run one. */
 const isUnfinished = ({ lastTurnStatus, stopEnded }: LastTurn) => {
   switch (lastTurnStatus) {
@@ -367,6 +410,7 @@ const make = Effect.gen(function* () {
   // Subscribers re-read, so a slow one needs only the newest signal.
   const changes = yield* PubSub.sliding<void>(1);
   const notifyChanged = PubSub.publish(changes, undefined).pipe(Effect.asVoid);
+  const mergedPullRequests = new Set<string>();
 
   /** One view of the database for all of a read's statements. */
   const reading = <A, E>(read: Effect.Effect<A, E>) =>
@@ -452,12 +496,30 @@ const make = Effect.gen(function* () {
     }
   });
 
+  const countChanges = Effect.map(
+    sql<{ readonly count: number }>`SELECT total_changes() AS "count"`,
+    ([row]) => row!.count,
+  );
+
   // SQLite has one writer, so what the change checks cannot change before it is saved.
   const transact: InitiativeTaskService["Service"]["transact"] = (change) =>
-    // Inside a larger transaction, the signal waits until that one is saved.
     sql
-      .withTransaction(Effect.tap(change, () => voidChanged))
-      .pipe(Effect.tap(sql.afterCommit(notifyChanged)), Effect.uninterruptible);
+      .withTransaction(
+        Effect.gen(function* () {
+          const before = yield* countChanges;
+          if (store.planApproval) yield* saveDueStops(sql);
+          const result = yield* change;
+          yield* voidChanged;
+          if (store.planApproval) yield* trackStops(sql);
+          return { result, isChanged: (yield* countChanges) !== before };
+        }),
+      )
+      .pipe(
+        // Inside a larger transaction, the signal waits until that one is saved.
+        Effect.tap(({ isChanged }) => (isChanged ? sql.afterCommit(notifyChanged) : Effect.void)),
+        Effect.map(({ result }) => result),
+        Effect.uninterruptible,
+      );
 
   const changing = <A, E>(change: Effect.Effect<A, E>) =>
     transact(change).pipe(Effect.mapError(saveFailed));
@@ -466,10 +528,15 @@ const make = Effect.gen(function* () {
     const [row] = yield* sql<{
       readonly archived: number;
       readonly paused: number;
+      readonly linearProjectGone: number;
       readonly modelSelection: string;
     }>`
       SELECT i.archive_started_at IS NOT NULL OR t.archived_at IS NOT NULL AS "archived",
         i.paused_at IS NOT NULL AS "paused",
+        EXISTS (
+          SELECT 1 FROM initiative_linear link
+          WHERE link.coordinator_thread_id = ${id} AND link.project_gone_at IS NOT NULL
+        ) AS "linearProjectGone",
         json_extract(t.payload_json, '$.modelSelection') AS "modelSelection"
       FROM initiatives i
       JOIN orchestration_v2_projection_threads t ON t.thread_id = i.coordinator_thread_id
@@ -496,16 +563,7 @@ const make = Effect.gen(function* () {
       SELECT t.thread_id AS "id", t.archived_at AS "archivedAt", t.deleted_at AS "deletedAt",
         t.payload_json AS "payload",
         last_turn.status AS "lastTurnStatus",
-        -- The stop can be recorded on another run. A later one finds less to end, so 'waiting'
-        -- wins, which max() picks over 'leftover'.
-        (
-          SELECT max(json_extract(stop_request.payload_json, '$.afterTurn.ended'))
-          FROM orchestration_v2_projection_turn_items stop_request
-            INDEXED BY orchestration_v2_projection_turn_items_stop_request_idx
-          WHERE stop_request.thread_id = t.thread_id
-            AND stop_request.type = 'run_interrupt_request' AND stop_request.status <> 'cancelled'
-            AND json_extract(stop_request.payload_json, '$.afterTurn.runId') = last_turn.run_id
-        ) AS "stopEnded"
+        ${stopEnded(sql, sql.literal("t.thread_id"), sql.literal("last_turn.run_id"))} AS "stopEnded"
       FROM orchestration_v2_projection_threads t
       LEFT JOIN orchestration_v2_projection_runs last_turn ON last_turn.run_id = ${lastTurnRunId(sql.literal("t.thread_id"))}
       WHERE t.thread_id IN ${sql.in(ids)}
@@ -544,7 +602,11 @@ const make = Effect.gen(function* () {
               gone: deletedAt !== null ? "deleted" : archivedAt !== null ? "archived" : null,
               resolved: thread.settledOverride === "settled",
               unfinished: isUnfinished(lastTurn),
-              pullRequests: workerPullRequests(thread),
+              pullRequests: workerPullRequests(thread).map((pullRequest) =>
+                mergedPullRequests.has(pullRequestKey(pullRequest))
+                  ? { ...pullRequest, state: "merged" }
+                  : pullRequest,
+              ),
             },
             lastTurnStatus: lastTurn.lastTurnStatus,
             settledOverride: thread.settledOverride,
@@ -620,8 +682,13 @@ const make = Effect.gen(function* () {
         model_selection_json AS "modelSelection", proposed_at AS "proposedAt",
         approved_at AS "approvedAt", approved_fingerprint AS "approvedFingerprint", decision,
         sent_back_at AS "sentBackAt", sent_back_note AS "sentBackNote",
-        start_command_id AS "startCommandId", problem, retry_at AS "retryAt"
-      FROM initiative_task_plans
+        start_command_id AS "startCommandId", problem, retry_at AS "retryAt",
+        (
+          SELECT started.commits_left_out FROM initiative_tasks t
+          JOIN initiative_worker_starts started ON started.worker_thread_id = t.worker_thread_id
+          WHERE t.coordinator_thread_id = p.coordinator_thread_id AND t.task_id = p.task_id
+        ) AS "commitsLeftOut"
+      FROM initiative_task_plans p
       WHERE coordinator_thread_id = ${initiativeId}
         ${id === undefined ? sql`` : sql`AND task_id = ${id}`}
     `;
@@ -807,6 +874,7 @@ const make = Effect.gen(function* () {
               archived: initiative.archived === 1,
               paused: initiative.paused === 1,
               queueStopped: queue.stopped !== null,
+              linearProjectGone: initiative.linearProjectGone === 1,
             },
             now: DateTime.formatIso(yield* DateTime.now),
           });
@@ -961,6 +1029,29 @@ const make = Effect.gen(function* () {
       }
     }, Effect.mapError(saveFailed));
 
+  const linkStarted: InitiativeTaskService["Service"]["linkStarted"] = Effect.fn(
+    "InitiativeTaskService.linkStarted",
+  )(function* ({ initiativeId, id, workerThreadId, commitsLeftOut }) {
+    const now = DateTime.formatIso(yield* DateTime.now);
+    yield* sql`
+      UPDATE initiative_tasks SET worker_thread_id = ${workerThreadId}, updated_at = ${now}
+      WHERE coordinator_thread_id = ${initiativeId} AND task_id = ${id}
+    `;
+    yield* useUpApproval(initiativeId, id, { sent_back_at: null, sent_back_note: null });
+    yield* sql`INSERT INTO initiative_worker_starts ${sql.insert({
+      worker_thread_id: workerThreadId,
+      coordinator_thread_id: initiativeId,
+      commits_left_out: commitsLeftOut,
+      created_at: now,
+    })}`;
+  }, Effect.mapError(saveFailed));
+
+  const noteMerged: InitiativeTaskService["Service"]["noteMerged"] = (pullRequest) =>
+    Effect.suspend(() => {
+      mergedPullRequests.add(pullRequestKey(pullRequest));
+      return notifyChanged;
+    });
+
   /**
    * Emits `read` now, after each saved change, and after each of the thread events `isShown`
    * accepts, leaving out repeats. With `planned`, also after what else changes that initiative's
@@ -1063,6 +1154,8 @@ const make = Effect.gen(function* () {
     update,
     transact,
     endApprovalsHeldByLinear,
+    linkStarted,
+    noteMerged,
     changes: Effect.map(PubSub.subscribe(changes), Stream.fromSubscription),
   });
 });

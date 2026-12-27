@@ -11,6 +11,7 @@ import {
   awaitsApproval,
   initiativePlanGroups,
   overlappingTasks,
+  planWait,
   waitOnceApproved,
 } from "./initiativePlan.ts";
 import type { InitiativeTaskRow } from "./initiativeTaskList.ts";
@@ -139,6 +140,14 @@ it("each group keeps the saved order", () => {
   expect(ids(groups.awaiting)).toEqual(["changed", "proposed"]);
   expect(ids(groups.problems)).toEqual(["problem-z", "problem-a"]);
   expect(ids(groups.queued)).toEqual(["queued-z", "starting", "queued-a"]);
+});
+
+it("why a queued task has not started reaches the app as the server says it", () => {
+  for (const kind of ["never-ran", "shared-folder", "slot"] as const) {
+    expect(planWait(task("a", { plan: plan({ ...approved, waiting: { kind } }) }), [])).toEqual({
+      kind,
+    });
+  }
 });
 
 const overlaps = (tasks: ReadonlyArray<InitiativeTask>) =>

@@ -136,6 +136,7 @@ import {
   hasRunningDelegatedTasks,
   threadIdsBelow,
 } from "./DelegatedWork.ts";
+import { SaveWithCommand } from "./SaveWithCommand.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import { NEEDS_APPROVAL_MESSAGE } from "../initiatives/coordinatorStartGate.ts";
 import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
@@ -16970,7 +16971,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       run?.providerThreadId === null
         ? undefined
         : projection.providerThreads.find((candidate) => candidate.id === run?.providerThreadId);
+    const hasEnded = run !== undefined && !isActiveRun(run) && run.status !== "queued";
     if (run === undefined || rootNode === undefined || providerThread === undefined) {
+      // Imported history has runs that never had a provider, so nothing is left to stop.
+      if (command.allowAlreadySettled === true && hasEnded) return;
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
@@ -17312,15 +17316,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
 
     if (providerTurn === undefined) {
-      // Force stop picked this run before it settled; one that ended meanwhile has nothing to stop.
-      if (
-        command.allowAlreadySettled === true &&
-        !hasBackgroundWork &&
-        !isActiveRun(run) &&
-        run.status !== "queued"
-      ) {
-        return;
-      }
+      // A run that Force stop acts on may have ended already, which leaves nothing to stop.
+      if (command.allowAlreadySettled === true && !hasBackgroundWork && hasEnded) return;
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
@@ -20462,6 +20459,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       } satisfies OrchestratorV2DispatchResult;
     }
     const acceptedAt = plan.events.at(-1)?.occurredAt ?? (yield* DateTime.now);
+    const saveWithCommand = yield* SaveWithCommand;
     const committed = yield* eventSink
       .commitCommand({
         commandId: command.commandId,
@@ -20488,6 +20486,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(plan.updateDelegatedCompletionOnlyRunId === undefined
           ? {}
           : { updateDelegatedCompletionOnlyRunId: plan.updateDelegatedCompletionOnlyRunId }),
+        ...(saveWithCommand?.commandId === command.commandId
+          ? // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- What is saved may fail with anything.
+            { alongside: saveWithCommand.save }
+          : {}),
       })
       .pipe(
         Effect.mapError(

@@ -2085,25 +2085,36 @@ const make = Effect.gen(function* () {
         const commandId = CommandId.make(
           `server:force-stop:${run.id}:${yield* Clock.currentTimeMillis}`,
         );
-        yield* providerTurn === undefined && !active
-          ? Effect.void
-          : providerTurn === undefined
-            ? orchestrator.dispatch({
-                type: "run.interrupt",
-                commandId,
-                threadId: input.threadId,
-                runId: run.id,
-                reason: FORCE_STOP_REASON,
-                allowAlreadySettled: true,
-              })
-            : orchestrator.dispatch({
-                type: "thread.background-work.settle",
-                commandId,
-                threadId: input.threadId,
-                providerThreadId: providerTurn.providerThreadId,
-                providerTurnId: providerTurn.id,
-                reason: FORCE_STOP_REASON,
-              });
+        if (providerTurn !== undefined) {
+          yield* orchestrator.dispatch({
+            type: "thread.background-work.settle",
+            commandId,
+            threadId: input.threadId,
+            providerThreadId: providerTurn.providerThreadId,
+            providerTurnId: providerTurn.id,
+            reason: FORCE_STOP_REASON,
+          });
+        } else {
+          // Also for a run that ended: an initiative's queue holds because of this command.
+          const interrupt = orchestrator.dispatch({
+            type: "run.interrupt",
+            commandId,
+            threadId: input.threadId,
+            runId: run.id,
+            reason: FORCE_STOP_REASON,
+            allowAlreadySettled: true,
+          });
+          yield* active
+            ? interrupt
+            : interrupt.pipe(
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("orchestration-v2.force-stop-interrupt-failed", {
+                    threadId: input.threadId,
+                    cause,
+                  }),
+                ),
+              );
+        }
       }
       const ownProviderThreadIds = providerThreads.flatMap((providerThread) =>
         providerThread.appThreadId === input.threadId ? [providerThread.id] : [],

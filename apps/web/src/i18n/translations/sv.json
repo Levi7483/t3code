@@ -13071,6 +13071,8 @@
   "5733bc52b837c742": "Inget startar förrän du avarkiverar initiativet",
   "b9957d6d057521c4": "Kön har stoppats",
   "f04b0dd88a42101f": "Väntar på en ledig arbetstråd",
+  "cdd72d9570112ece": "Startar när koordinatorn har körts minst en gång",
+  "02e0c03973ab31f9": "Väntar tills ingen annan arbetstråd använder projektmappen",
   "26690e6582440adc": "Väntar på att starta",
   "7a4209bcb9b4c0ee": [["count", "plural", { "=0": [["files"]], "one": [["files"], " och ", ["count"], " till"], "other": [["files"], " och ", ["count"], " till"] }]],
   "164fc17b6ee5aab8": [["count", "plural", { "=0": ["Efter ", ["tasks"]], "one": ["Efter ", ["tasks"], " och ", ["count"], " till"], "other": ["Efter ", ["tasks"], " och ", ["count"], " till"] }]],

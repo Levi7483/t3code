@@ -122,6 +122,7 @@ describe("RPC authorization scopes", () => {
       WS_METHODS.initiativePlanWithdraw,
       WS_METHODS.initiativePlanSendBack,
       WS_METHODS.initiativePlanSetWorkerLimit,
+      WS_METHODS.initiativePlanContinue,
       WS_METHODS.initiativeLastSeenMark,
     ]) {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);

@@ -12797,6 +12797,8 @@
   "5733bc52b837c742": "Nothing starts until you unarchive the initiative",
   "b9957d6d057521c4": "The queue stopped",
   "f04b0dd88a42101f": "Waits for a free worker",
+  "cdd72d9570112ece": "Starts after the coordinator has run at least once",
+  "02e0c03973ab31f9": "Waits until no other worker uses the project folder",
   "26690e6582440adc": "Waiting to start",
   "7a4209bcb9b4c0ee": [["count", "plural", { "=0": [["files"]], "one": [["files"], " and ", ["count"], " more"], "other": [["files"], " and ", ["count"], " more"] }]],
   "164fc17b6ee5aab8": [["count", "plural", { "=0": ["After ", ["tasks"]], "one": ["After ", ["tasks"], " and ", ["count"], " more"], "other": ["After ", ["tasks"], " and ", ["count"], " more"] }]],
