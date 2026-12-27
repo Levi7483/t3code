@@ -401,6 +401,17 @@ it.effect("a third plain text question in a row waits for the user, also through
       yield* kit.createRun(thread, "completed", { id: RunId.make("run:report"), ordinal: 4 });
       yield* reactor.sweep;
       expect((yield* requestOf(third)).status).toBe("pending");
+      yield* orchestrator.dispatch({
+        type: "runtime-request.respond",
+        commandId: CommandId.make("joined"),
+        threadId: thread.id,
+        requestId: third.requestId,
+        decision: "decline",
+      });
+      const other = { ...QUESTION, id: "other", question: "Which port?" };
+      expect(yield* isLeftOpen({ plainText: true, questions: [QUESTION, other] }, thread)).toBe(
+        true,
+      );
 
       const asks = [{ plainText: true }, { plainText: true }, { plainText: true }, {}] as const;
       expect(yield* Effect.forEach(asks, (input) => isLeftOpen(input))).toEqual([

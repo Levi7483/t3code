@@ -3848,7 +3848,7 @@ it.effect(
             { finalReply: "I opened the PR myself.", earlierReplies: [] },
           ]);
           expect(questions.shown).toEqual([[], [question], [question]]);
-          expect(yield* requestStatuses(t3, id)).toEqual([[requestId, "cancel"]]);
+          expect(yield* requestStatuses(t3, id)).toEqual([[requestId, "decline"]]);
         }).pipe(Effect.provide(install.server({ restarted: false })));
       }),
     ),
@@ -3872,6 +3872,7 @@ it.effect.each([
         const { id } = yield* t3.create("Todo cleanup");
         yield* t3.send(id, "Go");
         const first = yield* t3.turnOf(id, 1);
+        yield* TestClock.adjust("1 second");
         yield* t3.finish(first, CHOICES);
         yield* t3.checkpointSaved(first);
         const version = { header: "Version", question: "Is it 2.0 or 1.9?", options: [] };
@@ -3923,11 +3924,11 @@ it.effect.each([
           {
             stays: [[requestOf(first), "pending"]],
             "is joined": [
-              [requestOf(first), "cancel"],
+              [requestOf(first), "decline"],
               [requestOf(second), "pending"],
             ],
             "is left alone": [
-              [requestOf(first), "cancel"],
+              [requestOf(first), "decline"],
               [requestOf(second), "pending"],
             ],
             "is left out": [
@@ -3937,6 +3938,11 @@ it.effect.each([
             goes: [[requestOf(first), "cancel"]],
           }[expected],
         );
+        if (expected === "is left out") {
+          expect(questions.shown.at(-1), "dismissed, so not to be found again").toEqual([
+            FORMAT_QUESTION.question,
+          ]);
+        }
         const { turnItems } = yield* t3.orchestrator.getThreadProjection(id);
         const latest = turnItems.findLast((item) => item.type === "user_input_request");
         expect(latest?.questions.map(({ id, question }) => [id, question])).toEqual(
@@ -3948,6 +3954,49 @@ it.effect.each([
           ).map(({ question }, index) => [`question-${index + 1}`, question]),
         );
       }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("a message sent into a running turn closes the coordinator's open question at once", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { id } = yield* t3.create("Todo cleanup");
+        yield* t3.send(id, "Go");
+        const first = yield* t3.turnOf(id, 1);
+        yield* t3.finish(first, CHOICES);
+        yield* t3.checkpointSaved(first);
+        const questions = yield* lookForQuestions(FORMAT_FOUND);
+        yield* questions.sweep;
+        yield* t3.send(id, "Run the nightly check", "schedule");
+        const second = yield* t3.turnOf(id, 2);
+        yield* t3.effects.drain();
+        yield* questions.start();
+        yield* questions.react(id);
+        const { requestId } = plainTextQuestionIds(first.turn.runId);
+        expect(yield* requestStatuses(t3, id)).toEqual([[requestId, "pending"]]);
+        yield* t3.orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("steer"),
+          threadId: id,
+          messageId: MessageId.make("steer"),
+          text: "B, please",
+          attachments: [],
+          dispatchMode: { type: "steer_active", targetRunId: second.turn.runId },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* t3.recorded(
+          ({ type, payload }) =>
+            type === "runtime-request.updated" &&
+            payload.id === requestId &&
+            payload.status === "resolved",
+        );
+      }).pipe(Effect.scoped, Effect.provide(install.server({ restarted: false })));
     }),
   ),
 );
@@ -4393,7 +4442,11 @@ it.effect("a refused or failed check can be repeated", () =>
             WHERE command_type IN ('plain_text_question.record', 'thread.user-input.dismiss')
             ORDER BY rowid`;
         }).pipe(Effect.provide(install.databaseLayer));
-        const record = (expectedLatestRunId: RunId, { threadId, runId } = checked) =>
+        const record = (
+          expectedLatestRunId: RunId,
+          { threadId, runId } = checked,
+          openRequestIds: ReadonlyArray<RuntimeRequestId> = [],
+        ) =>
           t3.orchestrator.dispatch({
             type: "plain_text_question.record",
             commandId: plainTextQuestionIds(runId).commandId,
@@ -4401,6 +4454,8 @@ it.effect("a refused or failed check can be repeated", () =>
             runId,
             expectedLatestRunId,
             whileWorkersRun: false,
+            openRequestIds,
+            closesOpenRequests: false,
             questions: [{ id: "question-1", ...FORMAT_QUESTION, allowCustomAnswer: true }],
           });
         const clearId = plainTextQuestionClearId(requestId);
@@ -4412,6 +4467,7 @@ it.effect("a refused or failed check can be repeated", () =>
         });
 
         yield* Effect.flip(record(RunId.make("run:newer")));
+        yield* Effect.flip(record(runId, checked, [RuntimeRequestId.make("dismissed")]));
         yield* Effect.flip(clear);
         const asking = yield* team.start("Asks with the question tool");
         yield* t3.updateRequest(asking, "user_input", "pending", false);
@@ -7937,9 +7993,15 @@ it.effect("a coordinator can ask while the queue works, and knows of the buttons
         yield* queue.pass;
         yield* plan.turnFor("A");
         const questions = yield* lookForQuestions(FORMAT_FOUND);
-        const ask = Effect.fnUntraced(function* (ordinal: number) {
+        const ask = Effect.fnUntraced(function* (
+          ordinal: number,
+          during: ReturnType<typeof plan.approve> = Effect.void,
+        ) {
           yield* t3.send(id, `Go on ${ordinal}`);
           const asking = yield* t3.turnOf(id, ordinal);
+          yield* TestClock.adjust("1 second");
+          yield* during;
+          yield* TestClock.adjust("1 second");
           yield* t3.finish(asking, CHOICES);
           yield* t3.checkpointSaved(asking);
           return plainTextQuestionIds(asking.turn.runId).requestId;
@@ -7953,11 +8015,9 @@ it.effect("a coordinator can ask while the queue works, and knows of the buttons
         yield* plans.propose({ initiativeId: id, tasks: [{ id: taskId("B"), title: "B" }] });
         yield* ask(3);
         yield* questions.sweep;
-        yield* ask(4);
-        yield* TestClock.adjust("1 second");
-        yield* plan.approve("B");
+        yield* ask(4, plan.approve("B"));
         yield* questions.sweep;
-        expect(questions.approvesTasksInApp, "none, proposed, approved since").toEqual([
+        expect(questions.approvesTasksInApp, "none, proposed, approved in the turn").toEqual([
           false,
           true,
           true,
@@ -9298,6 +9358,7 @@ it.effect.each([
   { asked: "a paused initiative's worker asked", isHeld: false },
   { asked: "a worker asked with the question tool and was answered in the chat", isHeld: false },
   { asked: "a worker's helper asks", isHeld: true },
+  { asked: "a worker asked with the question tool and its helper reported", isHeld: true },
 ] as const)("without Git, the folder is held: $isHeld, after $asked", ({ asked, isHeld }) =>
   scenario(
     Effect.gen(function* () {
@@ -9334,6 +9395,14 @@ it.effect.each([
           yield* end(helper, CHOICES);
           yield* questions.react(asking);
           yield* end(yield* t3.turnOf(threadId, 2), "The helper is waiting.");
+        } else if (asked === "a worker asked with the question tool and its helper reported") {
+          yield* t3.requestWorker(worker, "Helps");
+          const [task] = yield* t3.workers(threadId);
+          const helper = yield* t3.turnOf(task!.childThreadId!, 1);
+          yield* t3.updateRequest(worker, "user_input", "pending", false);
+          yield* end(worker, "Which one?");
+          yield* end(helper, "Found the dates.");
+          yield* end(yield* t3.turnOf(threadId, 2), "Noted.");
         } else if (asked === "a paused initiative's worker asked") {
           yield* end(worker, CHOICES);
           yield* questions.react(threadId);

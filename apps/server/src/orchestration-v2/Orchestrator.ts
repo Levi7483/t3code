@@ -94,7 +94,6 @@ import {
   type PullRequestWatchUntil,
   ThreadLinkedPullRequest,
 } from "@t3tools/contracts/threadPullRequest";
-import { isPlainTextQuestionId } from "@t3tools/shared/plainTextQuestion";
 import {
   latestExecutedRun,
   latestRootProviderFailure,
@@ -126,7 +125,12 @@ import {
   turnItemsSinceContextBoundary,
 } from "./contextBoundary.ts";
 import { isPlaceholderThreadTitle } from "./placeholderThreadTitle.ts";
-import { leavesNoReceipt, plainTextQuestionIds, waitsForRequest } from "./plainTextQuestion.ts";
+import {
+  CLOSED_BY_T3,
+  leavesNoReceipt,
+  plainTextQuestionIds,
+  waitsForRequest,
+} from "./plainTextQuestion.ts";
 import {
   combinePullRequestWatchWakes,
   extendQueuedApproval,
@@ -13852,6 +13856,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       { readonly type: "plain_text_question.record" }
     >,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
   ) {
     const { threadId, runId, questions } = command;
     yield* refuseWhileInitiativeHalted(command);
@@ -13879,9 +13884,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       runs.some((candidate) => candidate.status === "queued" || isActiveRun(candidate)) ||
       runtimeRequests.some(
         (request) =>
-          // An earlier found question can still wait, or is closed right after this.
-          request.kind !== "auth_refresh" && !isPlainTextQuestionId(request.id),
+          request.kind !== "auth_refresh" && !command.openRequestIds.includes(request.id),
       ) ||
+      !command.openRequestIds.every((id) => runtimeRequests.some((request) => request.id === id)) ||
       (!command.whileWorkersRun && subagents.some((task) => task.origin === "app_owned"))
     ) {
       return yield* new OrchestratorDispatchError({
@@ -13889,6 +13894,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandType: command.type,
         cause: `Thread ${threadId} moved on after run ${runId} was read.`,
       });
+    }
+    if (command.closesOpenRequests) {
+      yield* Effect.forEach(command.openRequestIds, (requestId) =>
+        dispatchRuntimeRequestRespond(
+          {
+            type: "runtime-request.respond",
+            commandId: command.commandId,
+            threadId,
+            requestId,
+            decision: CLOSED_BY_T3,
+          },
+          events,
+          effects,
+        ),
+      );
     }
     if (questions.length === 0) return;
 
@@ -20285,7 +20305,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* dispatchLinkRequestRecord(command, events, effects);
         break;
       case "plain_text_question.record":
-        yield* dispatchPlainTextQuestionRecord(command, events);
+        yield* dispatchPlainTextQuestionRecord(command, events, effects);
         break;
       default:
         return yield* dispatchUnsupported(command);

@@ -4544,6 +4544,10 @@ const OrchestrationV2InternalCommand = Schema.Union([
     expectedLatestRunId: RunId,
     /** A coordinator's question shows although its workers still run. */
     whileWorkersRun: Schema.Boolean,
+    /** The found questions that were open when it was read. The save is refused if that changed. */
+    openRequestIds: Schema.Array(RuntimeRequestId),
+    /** Closes those, because `questions` holds the ones that still wait. */
+    closesOpenRequests: Schema.Boolean,
     questions: Schema.Array(OrchestrationV2UserInputQuestion),
   }),
 ]);

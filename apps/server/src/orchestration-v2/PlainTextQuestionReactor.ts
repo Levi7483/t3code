@@ -47,6 +47,7 @@ import { hasThreadStopped } from "./DelegatedWork.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import {
   isOvertaken,
+  lastWrittenAt,
   latestRealRun,
   mayContainQuestion,
   PLAIN_TEXT_QUESTION_COMMAND_PREFIX,
@@ -301,13 +302,13 @@ const make = Effect.gen(function* () {
       resolveProjectProviderInstanceEnabled(settings, projectId, instanceId),
     );
 
-  /** Whether the app shows an Approve or Continue button, or did when this turn ended. */
-  const hasButton = Effect.fnUntraced(function* (threadId: ThreadId, endedAt: DateTime.Utc) {
+  /** Whether the app shows an Approve or Continue button, or did at some time since this turn began. */
+  const hasButton = Effect.fnUntraced(function* (threadId: ThreadId, beganAt: DateTime.Utc) {
     const rows = yield* sql`
       SELECT 1 FROM initiative_task_plans
       WHERE coordinator_thread_id = ${threadId} AND (
         (proposed_at IS NOT NULL AND approved_at IS NULL)
-        OR approved_at > ${DateTime.formatIso(endedAt)}
+        OR approved_at > ${DateTime.formatIso(beganAt)}
       )
       UNION ALL
       SELECT 1 FROM initiative_queues
@@ -332,6 +333,23 @@ const make = Effect.gen(function* () {
         ? [{ requestId: item.requestId, questions: item.questions }]
         : [],
     );
+  });
+
+  /** The questions of this coordinator the user has dismissed since they last wrote to it. */
+  const readDismissed = Effect.fnUntraced(function* (threadId: ThreadId, lastWritten: number) {
+    const requests = yield* sql<{ readonly id: RuntimeRequestId; readonly createdAt: string }>`
+      SELECT runtime_request_id AS "id", created_at AS "createdAt"
+      FROM orchestration_v2_projection_runtime_requests
+      WHERE thread_id = ${threadId} AND status = 'resolved'
+        AND runtime_request_id GLOB ${`${PLAIN_TEXT_QUESTION_REQUEST_PREFIX}*`}
+        AND json_extract(payload_json, '$.decision') = 'cancel'
+      ORDER BY created_at DESC
+    `;
+    const shown = yield* readShown(
+      threadId,
+      requests.flatMap(({ id, createdAt }) => (Date.parse(createdAt) > lastWritten ? [id] : [])),
+    );
+    return shown.flatMap(({ questions }) => questions.map(({ question }) => question));
   });
 
   /** The unread replies of a thread that has stopped, or null when it isn't to be checked now. */
@@ -454,10 +472,14 @@ const make = Effect.gen(function* () {
         threadId,
         runtimeRequests.flatMap(({ id }) => (isPlainTextQuestionId(id) ? [id] : [])),
       ),
+      dismissed:
+        role === "coordinator"
+          ? yield* readDismissed(threadId, lastWrittenAt(runs, messages, role))
+          : [],
       approvesTasksInApp:
         initiatives.planApproval &&
         role === "coordinator" &&
-        (yield* hasButton(threadId, run.completedAt)),
+        (yield* hasButton(threadId, run.startedAt ?? run.requestedAt)),
       worktreePath: shell.worktreePath,
       replies: repliesToRead({ runs, messages, replies, checked, role }),
       ...(yield* readFamily(threadId)),
@@ -484,8 +506,9 @@ const make = Effect.gen(function* () {
 
   const record = (
     threadId: ThreadId,
-    { runId, latestRunId, role }: Stopped,
+    { runId, latestRunId, role, shown }: Stopped,
     questions: FoundQuestions,
+    closesOpenRequests = false,
   ) =>
     orchestrator
       .dispatch({
@@ -495,6 +518,8 @@ const make = Effect.gen(function* () {
         runId,
         expectedLatestRunId: latestRunId,
         whileWorkersRun: role === "coordinator",
+        openRequestIds: shown.map(({ requestId }) => requestId),
+        closesOpenRequests,
         questions: questions.map(({ header, question, options }, index) => ({
           id: `question-${index + 1}`,
           header,
@@ -565,7 +590,7 @@ const make = Effect.gen(function* () {
       // The thread can have moved on while this waited for its place.
       const current = yield* readForCheck(threadId);
       if (current?.runId !== runId) return null;
-      const { projectId, openQuestions, approvesTasksInApp, shown } = current;
+      const { projectId, openQuestions, approvesTasksInApp, shown, dismissed } = current;
       below = current.below;
       if (current.replies === null) return { questions: [], settled: [], openQuestions, shown };
       const busy = new Set(yield* threadLock.activeKeys);
@@ -576,9 +601,11 @@ const make = Effect.gen(function* () {
           cwd,
           ...current.replies,
           openQuestions: openQuestions.flatMap(({ texts }) => texts),
-          shownQuestions: shown.flatMap(({ questions }) =>
-            questions.map(({ question }) => question),
-          ),
+          // A dismissed one must not come back either when a later reply repeats it.
+          shownQuestions: [
+            ...shown.flatMap(({ questions }) => questions.map(({ question }) => question)),
+            ...dismissed,
+          ],
           approvesTasksInApp,
           modelSelection,
           projectId,
@@ -632,9 +659,7 @@ const make = Effect.gen(function* () {
         yield* record(threadId, still, []);
         return true;
       }
-      // Saved first, because the save is refused when the thread moves on.
-      yield* record(threadId, still, [...waiting, ...questions]);
-      yield* Effect.forEach(still.shown, ({ requestId }) => clear(threadId, requestId));
+      yield* record(threadId, still, [...waiting, ...questions], true);
       return true;
     });
     yield* Effect.gen(function* () {
@@ -770,8 +795,11 @@ const make = Effect.gen(function* () {
   )(function* () {
     const running = yield* FiberSet.make<void>();
     yield* forkParked(
-      Stream.runForEach(orchestrator.streamReactorEvents("lifecycle"), (event) =>
-        event.type === "run.created" || event.type === "run.updated"
+      Stream.runForEach(orchestrator.streamReactorEvents("withTurnItems"), (event) =>
+        event.type === "run.created" ||
+        event.type === "run.updated" ||
+        // A message sent into a running turn changes no run.
+        (event.type === "turn-item.updated" && event.payload.type === "user_message")
           ? Effect.asVoid(FiberSet.run(running, react(event.threadId)))
           : Effect.void,
       ).pipe(

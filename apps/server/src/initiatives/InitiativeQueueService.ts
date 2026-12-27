@@ -201,6 +201,8 @@ const make = Effect.gen(function* () {
     return row?.projectId ?? null;
   });
 
+  const { isIdleCompactionMessage } = ProjectionStore.shellRunSql(sql);
+
   /** Whether a worker of any initiative in the project uses the folder, or is about to. */
   const isFolderInUse = Effect.fnUntraced(function* (projectId: ProjectId | null) {
     const coordinators = yield* sql<{ readonly id: string; readonly claims: number }>`
@@ -238,8 +240,14 @@ const make = Effect.gen(function* () {
           SELECT 1 FROM orchestration_v2_projection_nodes node
           JOIN orchestration_v2_projection_runs asked ON asked.run_id = node.run_id
           JOIN orchestration_v2_projection_runs later ON later.thread_id = asked.thread_id
+          JOIN orchestration_v2_projection_messages message
+            ON message.message_id = json_extract(later.payload_json, '$.userMessageId')
           WHERE node.node_id = request.node_id AND later.ordinal > asked.ordinal
             AND later.status = 'completed'
+            AND json_extract(message.payload_json, '$.notification') IS NULL
+            AND json_extract(message.payload_json, '$.delegatedCompletion') IS NULL
+            AND json_extract(message.payload_json, '$.scheduledTaskId') IS NULL
+            AND NOT ${isIdleCompactionMessage("message")}
         )
       LIMIT 1
     `;

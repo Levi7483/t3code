@@ -11,13 +11,17 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { isPlainTextQuestionId } from "@t3tools/shared/plainTextQuestion";
+import {
+  isPlainTextQuestionId,
+  PLAIN_TEXT_QUESTION_REQUEST_PREFIX,
+} from "@t3tools/shared/plainTextQuestion";
 import { getQuestionAnswerText } from "@t3tools/shared/questionAnswers";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FiberSet from "effect/FiberSet";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -26,6 +30,7 @@ import * as Stream from "effect/Stream";
 
 import { DispatchCondition } from "../orchestration-v2/DispatchCondition.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import { CLOSED_BY_T3 } from "../orchestration-v2/plainTextQuestion.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
@@ -155,6 +160,27 @@ const make = Effect.gen(function* () {
     return row!.count === 2;
   });
 
+  /** The turns that first asked what this question still holds, when a later one joined it. */
+  const askedEarlier = Effect.fnUntraced(function* (item: QuestionItem) {
+    const rows = yield* sql<{ readonly runId: RunId }>`
+      SELECT DISTINCT earlier.run_id AS "runId"
+      FROM orchestration_v2_projection_runtime_requests request
+      JOIN orchestration_v2_projection_turn_items earlier
+        ON earlier.thread_id = request.thread_id AND earlier.type = 'user_input_request'
+        AND json_extract(earlier.payload_json, '$.requestId') = request.runtime_request_id
+      WHERE request.thread_id = ${item.threadId}
+        AND request.runtime_request_id GLOB ${`${PLAIN_TEXT_QUESTION_REQUEST_PREFIX}*`}
+        AND json_extract(request.payload_json, '$.decision') = ${CLOSED_BY_T3}
+        AND EXISTS (
+          SELECT 1 FROM json_each(earlier.payload_json, '$.questions') asked
+          WHERE json_extract(asked.value, '$.question') IN ${sql.in(
+            item.questions.map(({ question }) => question),
+          )}
+        )
+    `;
+    return rows.map(({ runId }) => runId);
+  });
+
   const requestOf = (item: QuestionItem, questionId: string) => ({
     requestId: item.requestId,
     questionId,
@@ -270,7 +296,12 @@ const make = Effect.gen(function* () {
         questions: item.questions,
         answeredSinceMessage: yield* countAnswered(runId, threadId),
         repeatsInText:
-          isPlainTextQuestionId(requestId) && (yield* repeatsInText(runId, threadId, askedRunId)),
+          isPlainTextQuestionId(requestId) &&
+          Option.isSome(
+            yield* Effect.findFirst([askedRunId, ...(yield* askedEarlier(item))], (asked) =>
+              repeatsInText(runId, threadId, asked),
+            ),
+          ),
       });
       if (reason !== null) {
         yield* Effect.logInfo("A question waits for the user during an autonomous run", {

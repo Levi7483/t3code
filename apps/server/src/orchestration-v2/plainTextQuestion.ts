@@ -32,6 +32,9 @@ export const plainTextQuestionIds = (runId: RunId) => ({
 export const plainTextQuestionClearId = (requestId: RuntimeRequestId) =>
   CommandId.make(`server:plain-text-question-clear:${requestId}`);
 
+/** How a found question ends that is settled or asked again in a new request. The user dismisses with "cancel". */
+export const CLOSED_BY_T3 = "decline";
+
 /** T3 Code repeats these under the same id, so a refusal must not be the answer for good. */
 export const leavesNoReceipt = (command: OrchestrationV2ServerCommand) =>
   command.type === "plain_text_question.record" ||
@@ -117,6 +120,22 @@ const someoneWrote = (
   );
 };
 
+/** When someone last wrote to the thread, in milliseconds, as far as these runs go back. */
+export const lastWrittenAt = (runs: Runs, messages: Messages, role: Role) => {
+  const runsById = new Map(runs.map((run) => [run.id, run]));
+  return Math.max(
+    ...messages
+      .filter((message) =>
+        someoneWrote(
+          message,
+          message.runId === null ? undefined : runsById.get(message.runId),
+          role,
+        ),
+      )
+      .map((message) => DateTime.toEpochMillis(message.createdAt)),
+  );
+};
+
 /** What the agent said since someone last wrote and since a question was last looked for. */
 export const repliesToRead = ({
   runs,
@@ -132,18 +151,7 @@ export const repliesToRead = ({
   readonly checked: ReadonlyMap<RunId, "no" | "cleared" | "done">;
   readonly role: Role;
 }) => {
-  const runsById = new Map(runs.map((run) => [run.id, run]));
-  const lastWritten = Math.max(
-    ...messages
-      .filter((message) =>
-        someoneWrote(
-          message,
-          message.runId === null ? undefined : runsById.get(message.runId),
-          role,
-        ),
-      )
-      .map((message) => DateTime.toEpochMillis(message.createdAt)),
-  );
+  const lastWritten = lastWrittenAt(runs, messages, role);
   const collected: Array<string> = [];
   for (const run of runsToRead(runs, messages)) {
     if (run.completedAt !== null && DateTime.toEpochMillis(run.completedAt) < lastWritten) break;
