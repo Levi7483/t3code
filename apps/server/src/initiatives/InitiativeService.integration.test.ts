@@ -6467,6 +6467,84 @@ it.effect("each way to stop the coordinator holds the queue until the user conti
   ),
 );
 
+it.effect("a retry right after two failed workers doesn't let the queue go on", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall({ planApproval: true });
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { threadId: id } = (yield* t3.createIdle("Todo cleanup")).turn;
+        const queue = yield* startQueue;
+        const plan = yield* usePlan(t3, queue, id);
+        yield* plan.setLimit(2);
+        yield* plan.approve("A", "B", "C");
+        yield* queue.pass;
+        const first = yield* plan.turnFor("A");
+        for (const worker of [first, yield* plan.turnFor("B")]) {
+          yield* hitUsageLimit(worker, "provider_error");
+          yield* t3.runEnds(worker, "failed");
+        }
+        yield* t3.send(first.turn.threadId, "Try again");
+        yield* t3.turnOf(first.turn.threadId, 2);
+        yield* queue.pass;
+        const list = yield* plan.until(
+          ({ queue, tasks }) => queue!.stopped !== null || tasks[2]!.worker !== null,
+        );
+        expect(list.tasks.map(({ worker }) => worker !== null)).toEqual([true, true, false]);
+        expect(list.queue!.stopped?.reason).toContain("Two workers in a row failed");
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("a Force stop holds the queue also when the last turn never reached the provider", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall({ planApproval: true });
+      const ordinary = ThreadId.make("thread:ordinary");
+      const id = yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        yield* t3.createOrdinaryThread(ordinary);
+        return (yield* t3.createIdle("Todo cleanup")).turn.threadId;
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        const queue = yield* startQueue;
+        const plan = yield* usePlan(t3, queue, id);
+        yield* plan.approve("A");
+        for (const threadId of [id, ordinary]) {
+          install.closedSessions.add(threadId);
+          yield* t3.send(threadId, "Next");
+          yield* t3.recorded(
+            (event) =>
+              event.type === "run.updated" &&
+              event.threadId === threadId &&
+              event.payload.status === "failed",
+          );
+          install.closedSessions.delete(threadId);
+        }
+        yield* t3.effects.drain();
+        const before = yield* t3.orchestrator.getThreadProjection(ordinary);
+        expect(yield* t3.threads.forceStopThread({ threadId: ordinary })).toMatchObject({
+          outcome: "released",
+        });
+        expect(yield* t3.orchestrator.getThreadProjection(ordinary)).toEqual(before);
+
+        yield* t3.threads.forceStopThread({ threadId: id });
+        yield* queue.pass;
+        const list = yield* plan.until(
+          ({ queue, tasks }) => queue!.stopped !== null || tasks[0]!.worker !== null,
+        );
+        expect(list.queue!.stopped?.reason).toBe(STOPPED);
+        expect(yield* t3.workers(id)).toEqual([]);
+      }).pipe(Effect.provide(install.server({ restarted: true })));
+    }),
+  ),
+);
+
 it.effect("an archive that is refused holds the queue until the user continues it", () =>
   scenario(
     Effect.gen(function* () {
