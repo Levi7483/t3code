@@ -26,6 +26,7 @@ import {
   type OrchestrationV2Run,
 } from "@t3tools/contracts/orchestrationV2";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { isOnlyInStack } from "@t3tools/shared/threadPullRequests";
 import { isWebUrl } from "@t3tools/shared/url";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -172,6 +173,8 @@ interface StoredTask {
   readonly linearTrashed: number;
   readonly linearArchivedAt: string | null;
   readonly linearOutcome: InitiativeTaskOutcome | null;
+  readonly isRework: number;
+  readonly reworkState: string | null;
 }
 
 interface StoredPlan {
@@ -189,6 +192,8 @@ interface StoredPlan {
   readonly problem: string | null;
   readonly retryAt: string | null;
   readonly commitsLeftOut: number | null;
+  readonly reworkDecisionId: string | null;
+  readonly reworkPullRequest: string | null;
 }
 
 /** Whether the last read found the issue in the linked project. */
@@ -215,6 +220,7 @@ const WorkerThread = Schema.Struct({
   pullRequests: fields.pullRequests,
   branchPullRequest: fields.branchPullRequest,
   settledOverride: fields.settledOverride,
+  branch: fields.branch,
 });
 const decodeWorkerThread = Schema.decodeUnknownEffect(Schema.fromJsonString(WorkerThread));
 
@@ -277,7 +283,9 @@ const fingerprintOfTask = (
     description,
     issue,
   }: Pick<InitiativeTask, "createdAt" | "title" | "issue"> & { readonly description: string },
-  row: Pick<TaskPlanRow, "waitsFor" | "decision"> | undefined,
+  row:
+    | Pick<TaskPlanRow, "waitsFor" | "decision" | "reworkDecisionId" | "reworkPullRequest">
+    | undefined,
   modelSelection: ModelSelection,
 ) =>
   fingerprintOf({
@@ -288,6 +296,8 @@ const fingerprintOfTask = (
     waitsFor: row?.waitsFor ?? [],
     modelSelection,
     decision: row?.decision ?? 0,
+    reworkDecisionId: row?.reworkDecisionId ?? null,
+    reworkPullRequest: row?.reworkPullRequest ?? null,
   });
 
 export const isSameIssue = (left: InitiativeTaskIssue, right: InitiativeTaskIssue) =>
@@ -328,20 +338,20 @@ const workerPullRequests = (
   thread: typeof WorkerThread.Type,
 ): ReadonlyArray<InitiativeTaskPullRequest> => {
   const links = threadPullRequestsOf(thread);
-  const shown = visibleThreadPullRequests(links).map(({ repository, number, url, snapshot }) => ({
-    projectId: thread.projectId,
-    repository,
-    number,
-    url,
-    state: snapshot?.state ?? null,
-  }));
   const branch = thread.branchPullRequest;
-  if (branch == null) return shown;
+  const key = branch == null ? null : legacyThreadPullRequestKey(branch);
+  const isOnBranch = (link: (typeof links)[number]) =>
+    key !== null && threadPullRequestKeysEqual(link, key);
+  const shown = visibleThreadPullRequests(links).map((link) => ({
+    projectId: thread.projectId,
+    repository: link.repository,
+    number: link.number,
+    url: link.url,
+    state: link.snapshot?.state ?? null,
+    ...(isOnlyInStack(link, thread.branch) && !isOnBranch(link) ? { stacked: true } : {}),
+  }));
   // Compared with hidden links too, so a pull request the user unlinked stays out.
-  const key = legacyThreadPullRequestKey(branch);
-  return links.some((link) => threadPullRequestKeysEqual(link, key))
-    ? shown
-    : [...shown, { ...branch, state: null }];
+  return branch == null || links.some(isOnBranch) ? shown : [...shown, { ...branch, state: null }];
 };
 
 /**
@@ -469,12 +479,15 @@ const make = Effect.gen(function* () {
       readonly modelSelection: string | null;
       readonly fingerprint: string;
       readonly decision: number;
+      readonly reworkDecisionId: string | null;
+      readonly reworkPullRequest: string | null;
     }>`
       SELECT t.coordinator_thread_id AS "initiativeId", t.task_id AS "id",
         t.created_at AS "createdAt", t.title, t.description, t.issue_json AS "issue",
         p.waits_for_json AS "waitsFor",
         p.model_selection_json AS "modelSelection", p.approved_fingerprint AS "fingerprint",
-        p.decision
+        p.decision, p.rework_decision_id AS "reworkDecisionId",
+        p.rework_pr_json AS "reworkPullRequest"
       FROM initiative_task_plans p
       JOIN initiative_tasks t
         ON t.coordinator_thread_id = p.coordinator_thread_id AND t.task_id = p.task_id
@@ -584,8 +597,17 @@ const make = Effect.gen(function* () {
         json_extract(l.issue_json, '$.state.type') AS "linearStateType",
         json_extract(l.issue_json, '$.trashed') AS "linearTrashed",
         json_extract(l.issue_json, '$.archivedAt') AS "linearArchivedAt",
-        CASE WHEN l.reopened_at IS NULL THEN l.outcome END AS "linearOutcome"
+        CASE WHEN l.reopened_at IS NULL THEN l.outcome END AS "linearOutcome",
+        p.rework_decision_id IS NOT NULL AS "isRework",
+        (
+          SELECT d.rework_state FROM initiative_run_decisions d
+          WHERE d.coordinator_thread_id = t.coordinator_thread_id
+            AND d.decision_id = p.rework_decision_id
+          ORDER BY d.created_at DESC LIMIT 1
+        ) AS "reworkState"
       FROM initiative_tasks t
+      LEFT JOIN initiative_task_plans p
+        ON p.coordinator_thread_id = t.coordinator_thread_id AND p.task_id = t.task_id
       LEFT JOIN initiative_linear_issues l ON ${isLinearIssueOf(sql)}
       WHERE t.coordinator_thread_id = ${initiativeId}
         ${id === undefined ? sql`` : sql`AND t.task_id = ${id}`}
@@ -660,7 +682,11 @@ const make = Effect.gen(function* () {
             updatedAt: row.updatedAt,
           };
           const { resolution, linearOutcome } = row;
-          return { task, outcome: taskOutcome({ ...workerFacts, resolution, linearOutcome }) };
+          const reworkState = row.isRework === 1 ? row.reworkState : undefined;
+          return {
+            task,
+            outcome: taskOutcome({ ...workerFacts, resolution, linearOutcome, reworkState }),
+          };
         },
       ),
     );
@@ -683,6 +709,7 @@ const make = Effect.gen(function* () {
         approved_at AS "approvedAt", approved_fingerprint AS "approvedFingerprint", decision,
         sent_back_at AS "sentBackAt", sent_back_note AS "sentBackNote",
         start_command_id AS "startCommandId", problem, retry_at AS "retryAt",
+        rework_decision_id AS "reworkDecisionId", rework_pr_json AS "reworkPullRequest",
         (
           SELECT started.commits_left_out FROM initiative_tasks t
           JOIN initiative_worker_starts started ON started.worker_thread_id = t.worker_thread_id
