@@ -401,7 +401,6 @@ export function InitiativeTaskPage({
                   row={row}
                   page={planPage}
                   version={version}
-                  disabled={isChanging}
                 />
               </LandedClickGuard>
               <Button
