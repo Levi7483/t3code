@@ -560,6 +560,7 @@ const makeT3 = Effect.fn("makeT3")(function* (kit: InitiativeLinearKit) {
       Effect.flatMap(kit.createProject(name, `github.com/acme/${name}`), (projectId) =>
         kit.createInitiative(name, projectId),
       ),
+    runs,
     /** An autonomous run of the initiative that is going. */
     run: Effect.fn("run")(function* ({ initiativeId }: LinkedInitiative) {
       const runId = InitiativeRunId.make(`run:${initiativeId}`);
@@ -1876,6 +1877,77 @@ it.effect("a run that ends while a worker is fetched gives no worker on unmerged
       yield* fetching.release;
       yield* TestClock.adjust("1 second");
       expect(yield* t3.workersOf(website)).toEqual([]);
+    }),
+  ),
+);
+
+it.effect("an approval from before a run ended is used up when its start gives no worker", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const website = yield* t3.create();
+      yield* t3.run(website);
+      yield* t3.plan(website, ["Failed", "Abandoned"]);
+      const failing = yield* t3.holdAt("fetch: Failed");
+      const abandoned = yield* t3.holdAt("fetch: Abandoned");
+      t3.outside.failures.set("Failed", startError("fetch-failed", "No network."));
+      const first = yield* t3.serve;
+      yield* twoPasses;
+      yield* failing.reached;
+      yield* abandoned.reached;
+      const { runId } = (yield* t3.runs.current(website.initiativeId))!;
+      yield* t3.runs.move({
+        runId,
+        from: ["running"],
+        to: "ended",
+        values: { ended: { reason: "user" } },
+      });
+      yield* TestClock.adjust("1 second");
+      yield* failing.release;
+      yield* TestClock.adjust("1 second");
+      yield* first.crash;
+      t3.outside.failures.clear();
+      const second = yield* t3.serve;
+      yield* TestClock.adjust("5 minutes");
+      expect(t3.started().toSorted()).toEqual(["Abandoned", "Failed"]);
+      expect((yield* second.shows(website)).tasks).toEqual({
+        Failed: "proposed",
+        Abandoned: "proposed",
+      });
+      // What the user approves after the run is theirs.
+      yield* t3.approve(website, ["Failed"]);
+      yield* twoPasses;
+      expect(yield* t3.workersOf(website)).toEqual(["Failed"]);
+    }),
+  ),
+);
+
+it.effect("nothing starts once a run is due to end, also before it was ended", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const [late, bypassed] = [yield* t3.create("late"), yield* t3.create("bypassed")];
+      yield* t3.run(late);
+      const { runId } = (yield* t3.runs.current(late.initiativeId))!;
+      yield* t3.runs.move({
+        runId,
+        from: ["running"],
+        to: "running",
+        values: { endsAt: "1970-01-01T00:00:01.000Z" },
+      });
+      yield* t3.run(bypassed);
+      yield* TestClock.adjust("2 seconds");
+      yield* t3.runs.record({
+        threadId: bypassed.initiativeId,
+        source: "t3",
+        kind: "problem",
+        important: true,
+        key: "merged:1",
+        question: "#1 was merged",
+      });
+      yield* t3.plan(late, ["Late"]);
+      yield* t3.plan(bypassed, ["Bypassed"]);
+      yield* t3.serve;
+      yield* TestClock.adjust("2 minutes");
+      expect(t3.started()).toEqual([]);
     }),
   ),
 );

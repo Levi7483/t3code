@@ -1,5 +1,5 @@
 import type { ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
-import type { InitiativeRunError, InitiativeRunId } from "@t3tools/contracts/initiativeRun";
+import { InitiativeRunError, type InitiativeRunId } from "@t3tools/contracts/initiativeRun";
 import {
   isOrchestrationV2WorkActive,
   type OrchestrationV2DomainEvent,
@@ -61,12 +61,22 @@ export class InitiativeRunWatch extends Context.Service<
     /** Looks at everything of the run now, and returns once that is saved. */
     readonly check: (runId: InitiativeRunId) => Effect.Effect<void>;
     /**
-     * Saves the pull requests that the run's threads already have as from before it, so that it
-     * holds none of them. Part of the transaction that opens the run.
+     * Reads from the host which pull requests a run's threads already have, before it is opened.
+     * Fails when one can't be read, since the run would otherwise hold it later.
+     */
+    readonly readExisting: (
+      run: OpeningRun,
+    ) => Effect.Effect<ExistingPullRequests, InitiativeRunError | SqlError.SqlError>;
+    /**
+     * Saves those as from before the run, so that it holds none of them. Part of the transaction
+     * that opens it, and refused when there are others by then.
      */
     readonly joinExisting: (
-      runId: InitiativeRunId,
+      run: OpeningRun,
+      existing: ExistingPullRequests,
     ) => Effect.Effect<void, InitiativeRunError | SqlError.SqlError>;
+    /** The head that the host names now, or null when that can't be read. */
+    readonly readHead: (row: Row) => Effect.Effect<string | null>;
   }
 >()("t3/initiatives/InitiativeRunWatch") {}
 
@@ -77,6 +87,16 @@ interface OpenedPullRequest {
   readonly number: number;
   readonly url: string;
   readonly created: boolean;
+}
+
+type OpeningRun = NonNullable<Parameters<typeof RunPullRequestPolicy.readRunThreads>[1]>;
+
+/** Those found, and which of them are open now. */
+interface ExistingPullRequests {
+  readonly found: ReadonlyArray<string>;
+  readonly open: ReadonlyArray<
+    OpenedPullRequest & { readonly headBranch: string | undefined; readonly baseBranch: string }
+  >;
 }
 
 interface HeardCommand {
@@ -370,7 +390,10 @@ const make = Effect.gen(function* () {
     yield* policy.unlessChanged(before, read.observedAt, save);
   });
 
-  const readOpened = Effect.fnUntraced(function* (threads: ReadonlyArray<RunThread>) {
+  const readOpened = Effect.fnUntraced(function* (
+    threads: ReadonlyArray<RunThread>,
+    { cached }: { readonly cached: boolean } = { cached: true },
+  ) {
     const rows = yield* sql<{
       readonly threadId: ThreadId;
       readonly links: string | null;
@@ -393,7 +416,10 @@ const make = Effect.gen(function* () {
           const created = source === "created";
           const isOther =
             snapshot !== null &&
-            (snapshot.state !== "open" || (!created && snapshot.headBranch !== thread.branch));
+            // A merged one stays merged. The rest of what T3 last saw may be old.
+            (cached
+              ? snapshot.state !== "open" || (!created && snapshot.headBranch !== thread.branch)
+              : snapshot.state === "merged");
           return isOther ? [] : { thread, host, repository, number, url, created };
         }),
         ...(ofBranch === null
@@ -701,21 +727,98 @@ const make = Effect.gen(function* () {
       Effect.ignoreCause({ log: true }),
     );
 
+  /** By their threads as they are saved, one for each pull request. */
+  const listExisting = Effect.fnUntraced(function* (run: OpeningRun) {
+    const opened = yield* readOpened(yield* RunPullRequestPolicy.readRunThreads(sql, run), {
+      cached: false,
+    });
+    const own = opened
+      .filter(({ created, thread }) => created || thread.ownsBranch)
+      .toSorted((left, right) => Number(right.created) - Number(left.created));
+    return own.filter(
+      (link, index) =>
+        own.findIndex((other) => RunPullRequestPolicy.isSamePullRequest(other, link)) === index,
+    );
+  });
+  const namesOf = (links: ReadonlyArray<OpenedPullRequest>) =>
+    links
+      .map(
+        ({ host, repository, number, thread }) =>
+          `${thread.threadId} ${host}/${repository}#${number}`,
+      )
+      .toSorted();
+
+  const readExisting: InitiativeRunWatch["Service"]["readExisting"] = Effect.fn(
+    "InitiativeRunWatch.readExisting",
+  )(function* (run) {
+    const links = yield* listExisting(run);
+    const open = yield* Effect.forEach(
+      links,
+      Effect.fnUntraced(function* (link) {
+        const { thread, host, repository, number, created } = link;
+        const seen = yield* pullRequests
+          .detail({ projectId: thread.projectId, host, repository, number, allowStale: false })
+          .pipe(
+            // T3 can't act on one of a repository it doesn't have, so no run can hold it either.
+            Effect.catchTags({
+              PullRequestUnavailableError: (error) =>
+                error.reason === "repository-without-project"
+                  ? Effect.succeed(null)
+                  : Effect.fail(error),
+            }),
+            Effect.mapError(
+              (cause) =>
+                new InitiativeRunError({
+                  reason: "failed",
+                  message: `T3 Code couldn't read pull request #${number} of ${repository}, which "${thread.title}" already has, so nothing was started. Try again, or unlink it from that thread.`,
+                  cause,
+                }),
+            ),
+          );
+        if (seen === null) return [];
+        const isFork = RunPullRequestPolicy.isFromFork(seen, repository);
+        const isOwn = created || (!isFork && seen.headBranch === thread.branch);
+        return seen.state === "open" && isOwn
+          ? [
+              {
+                ...link,
+                headBranch: isFork ? undefined : seen.headBranch,
+                baseBranch: seen.baseBranch,
+              },
+            ]
+          : [];
+      }),
+      { concurrency: 4 },
+    );
+    return { found: namesOf(links), open: open.flat() };
+  });
+
   const joinExisting: InitiativeRunWatch["Service"]["joinExisting"] = Effect.fn(
     "InitiativeRunWatch.joinExisting",
-  )(function* (runId) {
-    for (const { thread, created, ...ref } of yield* readOpened(yield* threadsOf(runId))) {
-      if (!created && !thread.ownsBranch) continue;
-      const headBranch = thread.ownsBranch ? (thread.branch ?? undefined) : undefined;
+  )(function* (run, { found, open }) {
+    const now = namesOf(yield* listExisting(run));
+    if (now.length !== found.length || now.some((name, index) => name !== found[index])) {
+      return yield* new InitiativeRunError({
+        reason: "changed",
+        message:
+          "The initiative's pull requests changed just now, so nothing was started. Try again.",
+      });
+    }
+    for (const { thread, created: _, ...ref } of open) {
       yield* runs.joinPullRequest({
         ...ref,
-        headBranch,
         threadId: thread.threadId,
         projectId: thread.projectId,
         state: "before",
       });
     }
   });
+
+  const readHead: InitiativeRunWatch["Service"]["readHead"] = (row) =>
+    pullRequests.detail({ ...refOf(row), allowStale: false }).pipe(
+      Effect.map(({ headSha }) => headSha ?? null),
+      Effect.orElseSucceed(() => null),
+    );
 
   const checkAll = Effect.gen(function* () {
     const byRun = Map.groupBy(yield* readThreads, ({ runId }) => runId);
@@ -815,7 +918,7 @@ const make = Effect.gen(function* () {
     },
   );
 
-  return InitiativeRunWatch.of({ start, check, joinExisting });
+  return InitiativeRunWatch.of({ start, check, readExisting, joinExisting, readHead });
 });
 
 export const layer = Layer.effect(InitiativeRunWatch, make);

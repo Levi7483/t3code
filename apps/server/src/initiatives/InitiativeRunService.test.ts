@@ -7,6 +7,7 @@ import {
   RunId,
   RuntimeRequestId,
   type ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import type { InitiativeTaskProposal } from "@t3tools/contracts/initiativePlan";
 import type { InitiativeRunStartInput } from "@t3tools/contracts/initiativeRun";
@@ -35,6 +36,7 @@ import { taskId } from "../../testkit/InitiativeLinearHarness.ts";
 import { refusal, runId } from "../../testkit/InitiativeRunHarness.ts";
 import * as McpToolServer from "../../testkit/McpToolServer.ts";
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+import { makeTurnItem, turnItemUpdatedEvent } from "../../testkit/PersistenceFixtures.ts";
 import * as InitiativeRunHandlers from "../mcp/toolkits/initiativeRuns/handlers.ts";
 import { InitiativeRunReportToolkit } from "../mcp/toolkits/initiativeRuns/tools.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
@@ -108,6 +110,7 @@ const makeServiceKit = Effect.fn("makeServiceKit")(function* (kit: HeldPullReque
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   yield* kit.createProject("web", null);
+  yield* kit.harness.seedProject(kit.project);
   const git = yield* GitVcsDriver.GitVcsDriver;
   const textGeneration = yield* TextGeneration.TextGeneration;
   const outside = {
@@ -152,6 +155,10 @@ const makeServiceKit = Effect.fn("makeServiceKit")(function* (kit: HeldPullReque
         ...git,
         resolveDefaultBranchName: () => Effect.succeed("main"),
         resolveCommit: () => Effect.succeed({ commitSha: "a".repeat(40) } as never),
+        execute: (input) =>
+          input.operation === "InitiativeRunService.checkStacked"
+            ? Effect.succeed({ exitCode: 0 } as never)
+            : git.execute(input),
       }),
       Layer.succeed(TextGeneration.TextGeneration, {
         ...textGeneration,
@@ -232,16 +239,21 @@ const makeServiceKit = Effect.fn("makeServiceKit")(function* (kit: HeldPullReque
     const initiative = yield* kit.createInitiative(name);
     const { initiativeId } = initiative;
     const start = (change: Partial<InitiativeRunStartInput> = {}) =>
-      server.start({
-        initiativeId,
-        runId: runId("first"),
-        goal: "Clean up",
-        endsAt: null,
-        goalCheck: { enabled: false, modelSelection: null },
-        approve: [],
-        leave: [],
-        ...change,
-      });
+      Effect.flatMap(runs.current(initiativeId), (known) =>
+        server.start({
+          initiativeId,
+          runId: runId("first"),
+          ...(known?.endedAt == null || known.state === "finished"
+            ? {}
+            : { continues: known.endedAt }),
+          goal: "Clean up",
+          endsAt: null,
+          goalCheck: { enabled: false, modelSelection: null },
+          approve: [],
+          leave: [],
+          ...change,
+        }),
+      );
     const run = Effect.map(runs.current(initiativeId), (now) => now!);
     /** What T3 wrote to a thread, by the short line that the user sees. */
     const told = (threadId: ThreadId = initiativeId) =>
@@ -446,6 +458,19 @@ it.effect("a worker that waits for the user doesn't keep the run open", () =>
         type: "live",
         providerSessionId: ProviderSessionId.make("session"),
       });
+      // The coordinator's own record of it, which stays open as long as the worker waits.
+      const item = makeTurnItem(run.initiativeId, TurnItemId.make("worker"), yield* DateTime.now, {
+        type: "subagent",
+        subagentId: NodeId.make("task:Blocked-worker"),
+        origin: "app_owned",
+        driver: codex.driver,
+        providerInstanceId: codex.instanceId,
+        childThreadId: worker,
+        prompt: "Blocked",
+        result: null,
+        status: "running",
+      });
+      yield* kit.eventSink.write({ events: [turnItemUpdatedEvent("worker-item", item)] });
       yield* TestClock.adjust("2 minutes");
       expect(yield* run.told()).toEqual([ON, IDLE]);
       yield* kit.endTurn(run.initiativeId);
@@ -672,6 +697,13 @@ it.effect("a run starts with all that the user chose, or not at all", () =>
         url: kit.host.pullRequests.get(7)!.url,
         source: "created",
       });
+      kit.host.down = true;
+      expect(yield* refusal(run.start())).toMatchObject({
+        reason: "failed",
+        message: expect.stringContaining("#7"),
+      });
+      expect(yield* kit.runs.current(run.initiativeId)).toBeNull();
+      kit.host.down = false;
       yield* run.start();
       // The answer to the first click was lost.
       yield* run.start({ goal: "Another" });
@@ -680,6 +712,27 @@ it.effect("a run starts with all that the user chose, or not at all", () =>
       expect(yield* refusal(run.start({ runId: runId("second") }))).toMatchObject({
         reason: "changed",
       });
+      const firstClick = {
+        initiativeId: run.initiativeId,
+        runId: run.ref.runId,
+        goal: "Clean up",
+        endsAt: null,
+        goalCheck: { enabled: false, modelSelection: null },
+        approve: [],
+        leave: [],
+      };
+      // The first click arrives once more, after the user has stopped the run.
+      yield* server.stop(run.ref);
+      const { endedAt } = yield* run.run;
+      for (const again of [
+        server.start(firstClick),
+        run.start({ continues: "1969-12-31T00:00:00.000Z" }),
+      ]) {
+        expect(yield* refusal(again)).toMatchObject({ reason: "changed" });
+      }
+      expect(yield* run.run).toMatchObject({ state: "ended", endedAt });
+      yield* run.start();
+      expect(yield* run.state).toBe("running");
     }),
   ),
 );
@@ -805,7 +858,20 @@ it.effect("a fundamental question ends the run and stops only the workers it nam
       // T3 stopped before it stopped the worker.
       yield* first.crash;
       expect(yield* stops).toEqual([]);
-      yield* kit.serve;
+      const second = yield* kit.serve;
+      // The user goes on before T3 got to it.
+      const { endedAt } = yield* run.run;
+      yield* second.start({
+        initiativeId: run.initiativeId,
+        runId: run.ref.runId,
+        continues: endedAt!,
+        goal: "Clean up",
+        endsAt: null,
+        goalCheck: { enabled: false, modelSelection: null },
+        approve: [],
+        leave: [],
+      });
+      expect(yield* stops).toEqual([named]);
       yield* TestClock.adjust("2 minutes");
       expect(yield* stops).toEqual([named]);
       expect(other).not.toBe(named);
@@ -814,6 +880,62 @@ it.effect("a fundamental question ends the run and stops only the workers it nam
       ]);
     }),
   ),
+);
+
+it.effect("a worker that the user starts after a fundamental question isn't stopped", () =>
+  withRunService((kit) =>
+    Effect.gen(function* () {
+      const server = yield* kit.serve;
+      const run = yield* kit.create(server);
+      yield* run.running();
+      yield* run.create("Named");
+      yield* server.report(run.initiativeId, {
+        report: "fundamental-problem",
+        question: "Which customers?",
+        options: [],
+        reason: "The work differs.",
+        tasks: [taskId("Named")],
+      });
+      yield* TestClock.adjust("1 minute");
+      const worker = yield* kit.startWorker("later", run.initiativeId);
+      yield* run.update("Named", { worker }, "user");
+      yield* TestClock.adjust("2 minutes");
+      const stops = yield* kit.sql`
+        SELECT 1 FROM orchestration_command_receipts WHERE command_id LIKE 'initiative-run-stop:%'
+      `;
+      expect(stops).toEqual([]);
+    }),
+  ),
+);
+
+it.effect(
+  "what the goal no longer covers goes back to the user, and a report approves nothing",
+  () =>
+    withRunService((kit) =>
+      Effect.gen(function* () {
+        const server = yield* kit.serve;
+        const run = yield* kit.create(server);
+        yield* run.setWorkerLimit(0);
+        yield* run.running();
+        const outside = { insideGoal: false, goalReason: "" };
+        yield* run.propose([proposal("Ours", inside), proposal("Theirs", outside)]);
+        yield* TICK;
+        const theirs = (yield* run.planned).tasks.find(({ id }) => id === "Theirs")!.plan!;
+        yield* run.approve([{ id: taskId("Theirs"), fingerprint: theirs.fingerprint! }]);
+        expect(yield* run.approvals).toEqual({ Ours: "approved", Theirs: "approved" });
+        yield* run.propose([proposal("Ours", outside), proposal("Theirs", outside)]);
+        expect(yield* run.approvals).toEqual({ Ours: "proposed", Theirs: "approved" });
+
+        yield* run.propose([proposal("Last", inside)]);
+        const versions = Effect.map(run.planned, ({ tasks }) =>
+          tasks.flatMap(({ id, plan }) => (id === "Last" ? [plan!.fingerprint] : [])),
+        );
+        const before = yield* versions;
+        yield* server.report(run.initiativeId, { report: "goal-reached" });
+        // An approval that ended would have made it another version.
+        expect(yield* versions).toEqual(before);
+      }),
+    ),
 );
 
 it.effect("a worker that saved no decision is asked for them once", () =>
@@ -905,7 +1027,7 @@ it.effect("the check is given up after three tries", () =>
       const run = yield* endedRun(kit, server);
       kit.outside.reviewerFails = true;
       yield* kit.endTurn(run.worker);
-      yield* TestClock.adjust("90 seconds");
+      yield* TestClock.adjust("2 minutes");
       expect(kit.reviews).toHaveLength(2);
       kit.outside.reviewerFails = false;
       yield* TestClock.adjust("3 minutes");
@@ -968,7 +1090,11 @@ it.effect("rework is never approved by T3, and is only reported once all of it i
       expect(yield* refused).toContain("hasn't started");
 
       const reworker = yield* kit.startWorker("reworker", run.initiativeId);
-      yield* run.update("Use Luxon", { worker: reworker });
+      for (const change of [{ worker: reworker }, { resolution: "done" as const }]) {
+        const byAgent = yield* Effect.flip(run.update("Use Luxon", change));
+        expect(byAgent).toMatchObject({ reason: "wrong-status" });
+      }
+      yield* run.update("Use Luxon", { worker: reworker }, "user");
       expect(yield* refused).toContain("isn't finished");
       yield* kit.endTurn(reworker);
       expect(yield* refused).toContain("No rework task covers #1");
@@ -983,6 +1109,18 @@ it.effect("rework is never approved by T3, and is only reported once all of it i
       // Autonomous mode can be on again by now.
       yield* run.start();
       expect(yield* run.state).toBe("running");
+      // What the rework opened itself needs no other rework.
+      yield* kit.hosted(2);
+      yield* kit.join(reworker, 2);
+      // One on top of another counts only with what the host says of both now.
+      const top = "4".repeat(40);
+      yield* kit.hosted(4, { baseBranch: "feature-1", headSha: top });
+      yield* kit.join(reworker, 4, { headSha: top });
+      kit.host.set(1, { headSha: "5".repeat(40) });
+      expect(yield* refused).toContain("couldn't check whether #4");
+      kit.host.set(1, { headSha: "1".repeat(40) });
+      const lower = (yield* kit.row(run.ref.runId, 1))!;
+      yield* kit.runs.updatePullRequest(lower, { headSha: "1".repeat(40) });
       yield* report;
       yield* server.stop(run.ref);
       expect(yield* run.state).toBe("rework");

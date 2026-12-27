@@ -156,14 +156,24 @@ export interface RunThread {
   readonly ownsBranch: boolean;
 }
 
-/** The threads of every open run, coordinators included. */
-export const readRunThreads = Effect.fnUntraced(function* (sql: SqlClient.SqlClient) {
+/** The threads of every open run, coordinators included, or those of the one that is to open. */
+export const readRunThreads = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  opening?: Pick<RunThread, "runId" | "initiativeId" | "defaultBranch">,
+) {
+  const runs =
+    opening === undefined
+      ? sql`
+          SELECT run_id, coordinator_thread_id, default_branch FROM initiative_runs
+          WHERE state <> 'finished'
+        `
+      : sql`
+          SELECT ${opening.runId} AS run_id, ${opening.initiativeId} AS coordinator_thread_id,
+            ${opening.defaultBranch} AS default_branch
+        `;
   const rows = yield* sql<Omit<RunThread, "ownsBranch">>`
     WITH RECURSIVE
-      runs AS MATERIALIZED (
-        SELECT run_id, coordinator_thread_id, default_branch FROM initiative_runs
-        WHERE state <> 'finished'
-      ),
+      runs AS MATERIALIZED (${runs}),
       children AS MATERIALIZED (
         SELECT thread_id, json_extract(payload_json, '$.lineage.parentThreadId') AS parent_id
         FROM orchestration_v2_projection_threads
@@ -209,6 +219,9 @@ export const isFromFork = (
 const GO_ON = " Don't try another way, such as gh or git push. Go on with other work.";
 const RUN_UNREAD =
   "T3 couldn't check whether this belongs to an autonomous run, so nothing was changed. Try again.";
+
+const LEFT_DRAFT =
+  "Nothing was changed. An autonomous run let go of this PR, but T3 couldn't mark it ready yet, as when it got commits that the interview didn't cover. The user marks it ready with Try again in the interview.";
 
 const listOf = (items: ReadonlyArray<string>) =>
   items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
@@ -674,19 +687,46 @@ const make = Effect.gen(function* () {
   const initiativesOf = (rows: ReadonlyArray<Row>) =>
     distinct(rows.map(({ coordinatorThreadId }) => coordinatorThreadId));
 
+  /** Whether its run let go of it, but T3 couldn't yet mark ready what the interview covered. */
+  const isLeftDraft = ({ host, repository, number, url }: PullRequestAccess) =>
+    sql<{ readonly host: string; readonly repository: string; readonly url: string }>`
+      SELECT host, repository, url FROM initiative_run_pull_requests
+      WHERE state = 'released' AND ready_at IS NULL AND number = ${number}
+    `.pipe(
+      NodeSqliteClient.readOnly,
+      Effect.map((rows) =>
+        rows.some((row) =>
+          isSamePullRequest({ ...row, number }, { host, repository, number, url }),
+        ),
+      ),
+      Effect.catch((error) =>
+        Effect.as(
+          Effect.logWarning("could not check whether a run's pull request is still a draft", {
+            error,
+          }),
+          true,
+        ),
+      ),
+    );
+
   /** Why the action is refused, or null when it may go through. */
   const refusalOf = Effect.fnUntraced(function* (
     {
+      access,
       action,
       caller,
       confirmHeld,
     }: {
+      readonly access: PullRequestAccess;
       readonly action: HeldAction;
       readonly caller: PullRequestCaller;
       readonly confirmHeld: boolean;
     },
     landing: Landing,
   ) {
+    if (action === "ready" && (caller.kind === "thread" || caller.kind === "workflow")) {
+      if (yield* isLeftDraft(access)) return LEFT_DRAFT;
+    }
     const held = heldBy(landing);
     const decision = decide({
       action,
@@ -848,7 +888,7 @@ const make = Effect.gen(function* () {
         stackNumbers,
         stopEarly: caller.kind !== "user" || !confirmHeld,
       });
-      const detail = yield* refusalOf({ action, caller, confirmHeld }, landing);
+      const detail = yield* refusalOf({ access, action, caller, confirmHeld }, landing);
       if (detail !== null) return yield* new PullRequestOperationError({ operation, detail });
       const marks: Marks =
         action === "ready"
@@ -879,7 +919,7 @@ const make = Effect.gen(function* () {
     const action = heldAction(input.action);
     if (action === null) return;
     const landing = yield* landingOf(access, { action, stopEarly: true });
-    const detail = yield* refusalOf({ action, caller, confirmHeld: false }, landing);
+    const detail = yield* refusalOf({ access, action, caller, confirmHeld: false }, landing);
     if (detail !== null) return yield* new PullRequestOperationError({ operation, detail });
   });
 
@@ -934,7 +974,7 @@ const make = Effect.gen(function* () {
       ] as const) {
         if (found === undefined || landing === null) continue;
         const detail = yield* refusalOf(
-          { action: found.action, caller, confirmHeld: false },
+          { access, action: found.action, caller, confirmHeld: false },
           landing,
         );
         if (detail === null) continue;
@@ -948,7 +988,10 @@ const make = Effect.gen(function* () {
         }
         if (readied.self.length === 0) {
           if (readied.unreadable) return yield* refuse(RUN_UNREAD);
-          const detail = yield* refusalOf({ action: "ready", caller, confirmHeld: false }, readied);
+          const detail = yield* refusalOf(
+            { access, action: "ready", caller, confirmHeld: false },
+            readied,
+          );
           if (detail !== null) {
             const now = yield* access.read.pipe(Effect.orElseSucceed(() => null));
             if (now?.isDraft !== false) return yield* refuse(detail);

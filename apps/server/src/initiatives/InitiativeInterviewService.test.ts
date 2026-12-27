@@ -585,6 +585,24 @@ it.effect("marks only the commits ready that the interview was about", () =>
   ),
 );
 
+it.effect("an agent can't mark ready what T3 itself couldn't yet", () =>
+  withReleased(({ run, push, pullRequests, ref, writes, again }) =>
+    Effect.gen(function* () {
+      push("2");
+      const ready = (caller: Parameters<typeof pullRequests.runAction>[1]) =>
+        pullRequests.runAction({ ...ref(1), action: "ready" }, caller);
+      const refused = yield* Effect.flip(ready({ kind: "thread", threadId: run.worker("a") }));
+      expect(refused).toMatchObject({ detail: expect.stringContaining("Try again") });
+      expect(writes()).toEqual([]);
+      yield* again("1");
+      yield* again("2");
+      expect(writes()).toEqual(["ready #1"]);
+      yield* ready({ kind: "thread", threadId: run.worker("a") });
+      expect(writes()).toEqual(["ready #1"]);
+    }),
+  ),
+);
+
 it.effect("a restart doesn't approve commits that were just found", () =>
   withReleased(({ run, push, again, runs, serve, writes }) =>
     Effect.gen(function* () {
@@ -846,7 +864,7 @@ it.effect("canceled rework doesn't let go of the draft that it made", () =>
       yield* run.propose("rework", decisionId, 2);
       const { id: worker } = yield* kit.worker("reworker", run.initiativeId);
       const { initiativeId } = run;
-      yield* tasks.update({ initiativeId, id: taskId("rework"), worker });
+      yield* tasks.update({ initiativeId, id: taskId("rework"), worker }, "user");
       yield* hosted(2);
       yield* join(worker, 2);
       yield* tasks.update({ initiativeId, id: taskId("rework"), resolution: "canceled" }, "user");
@@ -1012,7 +1030,7 @@ it.effect("Keep after all cancels proposed rework, and is refused once that has 
           ({ tasks: list }) => list.find(({ id }) => id === "rework")?.resolution?.outcome,
         );
         const assign = (worker: ThreadId | null) =>
-          tasks.update({ initiativeId, id: taskId("rework"), worker });
+          tasks.update({ initiativeId, id: taskId("rework"), worker }, "user");
         yield* assign(run.worker("b"));
         expect(yield* refusal(keep)).toEqual({
           reason: "wrong-status",

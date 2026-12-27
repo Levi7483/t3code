@@ -8331,6 +8331,8 @@ it.effect("reworks of stacked pull requests start from the bottom, also without 
         yield* run.openPullRequest(1, id, "lower");
         yield* run.openPullRequest(2, id, "upper", "lower");
         yield* run.end;
+        // The user approves the rework later than that.
+        yield* TestClock.adjust("1 second");
         const sql = yield* SqlClient.SqlClient;
         const owner = { runId: run.runId, initiativeId: id, at: "1970-01-01T00:00:00.000Z" };
         const decision = {

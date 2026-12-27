@@ -61,14 +61,19 @@ const isNamedBy =
     return named.host === host && named.repository === repository && named.number === number;
   };
 
-/** The open pull requests of a changed answer that no rework task of this round updates. */
+/** Whether the task updates this pull request, or its own worker made it. */
+const isCoveredBy =
+  (pr: StoredRunPullRequest) => (rework: Pick<ReworkFacts, "task" | "reworkPullRequest">) =>
+    pr.taskIds.includes(rework.task.id) || isNamedBy(pr)(rework);
+
+/** The open pull requests of a changed answer that no rework task of this round covers. */
 export const reworkGaps = (
   decision: ReworkedDecision,
   tasks: ReadonlyArray<ReworkFacts>,
   round: number,
 ) => {
   const reworks = reworkTasks(decision.decisionId, tasks, round).filter(isReworkApproved);
-  return decision.pullRequests.filter((pr) => isOpen(pr) && !reworks.some(isNamedBy(pr)));
+  return decision.pullRequests.filter((pr) => isOpen(pr) && !reworks.some(isCoveredBy(pr)));
 };
 
 /** Whether an agent may tell the worker of this pull request to go on with it. */
@@ -84,7 +89,7 @@ export const mayReworkPullRequest = (
       !pullRequests.includes(pr) ||
       reworkTasks(decisionId, tasks, round)
         .filter(isReworkApproved)
-        .some((task) => (isOpen(pr) ? isNamedBy(pr)(task) : task.reworkPullRequest === null)),
+        .some((task) => (isOpen(pr) ? isCoveredBy(pr)(task) : task.reworkPullRequest === null)),
   );
 
 /** What a changed answer keeps T3 from approving by itself: everything, or the tasks named. */

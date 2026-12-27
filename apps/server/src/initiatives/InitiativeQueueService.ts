@@ -51,6 +51,7 @@ import * as InitiativeTaskService from "./InitiativeTaskService.ts";
 import * as InitiativeWorkerStart from "./InitiativeWorkerStart.ts";
 import { makeQueueBases } from "./queueBases.ts";
 import { stopTime, trackStops } from "./queueStop.ts";
+import { isRunWorking, readDueEnd } from "./runEnd.ts";
 import type { StackHead } from "./stackBase.ts";
 import {
   type QueueFacts,
@@ -531,6 +532,17 @@ const make = Effect.gen(function* () {
     return yield* tasks.transact(
       Effect.gen(function* () {
         yield* catchUp(initiativeId);
+        const run = yield* runs.current(initiativeId);
+        if (run !== null && isRunWorking(run)) {
+          if ((yield* readDueEnd(runs, run)) !== null) return { claims: [], judged: [] };
+        } else if (run !== null && run.endedAt !== null) {
+          // Of a start that was under way when the run ended, and gave no worker.
+          yield* InitiativeTaskService.endUnstarted(sql, {
+            initiativeId,
+            until: run.endedAt,
+            now: yield* nowIso,
+          });
+        }
         const list = yield* bases.list(initiativeId);
         const facts = yield* readFacts(initiativeId, list, inspection);
         const judged = judge(list, facts, inspection.sharesFolder);
