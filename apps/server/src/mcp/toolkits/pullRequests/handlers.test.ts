@@ -49,6 +49,7 @@ import {
   withHeldPullRequests,
   withoutGit,
 } from "../../../../testkit/HeldPullRequestHarness.ts";
+import { taskPlanRow } from "../../../../testkit/InitiativeRunRows.ts";
 import { layerRunPullRequestPolicy } from "../../../../testkit/PullRequestServiceHarness.ts";
 import * as GitManager from "../../../git/GitManager.ts";
 import * as RunPullRequestPolicy from "../../../initiatives/RunPullRequestPolicy.ts";
@@ -2319,7 +2320,9 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
               const number = Number(headBranch.replace("feature-", ""));
               const known = opened(headBranch);
               const isDraft = input.draft === true && notDrafted === undefined;
-              const { url, title, baseBranch } = known ?? (yield* hosted(number, { isDraft }));
+              const { url, title, baseBranch } =
+                known ??
+                (yield* hosted(number, { isDraft, baseBranch: input.baseBranch ?? "main" }));
               return {
                 status: known === undefined ? ("created" as const) : ("opened_existing" as const),
                 url,
@@ -2337,7 +2340,11 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
         drafts,
         create: (
           number: number,
-          input: { readonly body?: string; readonly draft?: boolean } = {},
+          input: {
+            readonly body?: string;
+            readonly draft?: boolean;
+            readonly base?: string;
+          } = {},
         ) =>
           tools.call("pull_request_create", {
             title: "Parse dates",
@@ -2392,6 +2399,112 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
               prKey: { host: "github.com", repository: "acme/web", number: 16 },
             },
           ]);
+        }),
+      ),
+    );
+
+    /** The run's worker with a task whose plan has these values. */
+    const withTask = Effect.fn("withTask")(function* (
+      kit: HeldPullRequestKit,
+      plan: { readonly base?: number; readonly reworks?: number },
+    ) {
+      const initiative = yield* kit.running("cleanup", "feature-13");
+      const { initiativeId, worker } = initiative;
+      yield* initiative.create("Export", { worker: worker.id });
+      const key = (number: number | undefined) =>
+        number === undefined
+          ? null
+          : JSON.stringify({ host: "github.com", repository: "acme/web", number });
+      const row = taskPlanRow({ initiativeId, at: "2026-01-01T00:00:00.000Z" }, "Export", {
+        base_branch: plan.base === undefined ? null : `feature-${plan.base}`,
+        base_commit: plan.base === undefined ? null : "a".repeat(40),
+        base_pr_json: key(plan.base),
+        rework_pr_json: key(plan.reworks),
+      });
+      yield* kit.sql`INSERT INTO initiative_task_plans ${kit.sql.insert(row)}`;
+      return initiative;
+    });
+
+    it.effect("work on another branch is opened against it, or against where that was merged", () =>
+      withoutGit((kit) =>
+        Effect.gen(function* () {
+          const { host, hosted, join } = kit;
+          const { initiativeId, worker } = yield* withTask(kit, { base: 12 });
+          const other = yield* kit.worker("other", initiativeId);
+          yield* hosted(11, { baseBranch: "release" });
+          yield* hosted(12, { baseBranch: "feature-11" });
+          for (const number of [11, 12]) yield* join(other.id, number);
+          const tools = yield* makeRunTools(kit, worker.id);
+          const targetOf = (number: number) => host.pullRequests.get(number)!.baseBranch;
+          expect((yield* tools.create(13, { base: "main" })).note).toContain(
+            "It targets feature-12, the branch this work was started from.",
+          );
+          yield* tools.create(14);
+          expect([13, 14].map(targetOf)).toEqual(["feature-12", "feature-12"]);
+          // One of its own can stand on another of its own, but not on somebody else's.
+          expect((yield* tools.create(15, { base: "feature-13" })).note).not.toContain("targets");
+          yield* tools.create(16, { base: "feature-11" });
+          expect([15, 16].map(targetOf)).toEqual(["feature-13", "feature-12"]);
+          // Only the worker itself was started there.
+          const helper = yield* kit.worker("helper", worker.id);
+          yield* (yield* makeRunTools(kit, helper.id)).create(17, { base: "main" });
+          expect(targetOf(17)).toBe("main");
+
+          host.set(12, { state: "merged" });
+          yield* tools.create(18, { base: "main" });
+          host.set(11, { state: "merged" });
+          yield* tools.create(19, { base: "main" });
+          expect([18, 19].map(targetOf)).toEqual(["feature-11", "release"]);
+        }),
+      ),
+    );
+
+    it.effect("opens nothing while where the work belongs is closed or can't be read", () =>
+      withoutGit((kit) =>
+        Effect.gen(function* () {
+          const { host, hosted, join } = kit;
+          const { initiativeId, worker } = yield* withTask(kit, { base: 12 });
+          yield* hosted(12);
+          yield* join(initiativeId, 12);
+          const tools = yield* makeRunTools(kit, worker.id);
+          const refused = Effect.map(
+            Effect.flip(tools.create(13, { base: "main" })),
+            ({ message }) => message,
+          );
+          host.down = true;
+          expect(yield* refused).toContain(
+            "T3 couldn't read pull request #12, which this work builds on, so nothing was opened. Try again.",
+          );
+          host.down = false;
+          host.set(12, { state: "closed" });
+          expect(yield* refused).toContain(
+            "Pull request #12, which this work builds on, was closed without merging, so there is no branch to open this one against. Tell the coordinator.",
+          );
+          yield* kit.sql`ALTER TABLE initiative_task_plans RENAME TO away`;
+          expect(yield* refused).toMatch(/try again/i);
+          expect(tools.drafts).toEqual([]);
+          yield* kit.sql`ALTER TABLE away RENAME TO initiative_task_plans`;
+          host.set(12, { state: "open" });
+          yield* tools.create(13, { base: "main" });
+          expect(host.pullRequests.get(13)!.baseBranch).toBe("feature-12");
+        }),
+      ),
+    );
+
+    it.effect("a rework opens no second pull request, nor does a helper of its worker", () =>
+      withoutGit((kit) =>
+        Effect.gen(function* () {
+          const { worker, initiativeId } = yield* withTask(kit, { reworks: 12 });
+          yield* kit.hosted(12, { headBranch: "dates" });
+          yield* kit.join(initiativeId, 12);
+          const helper = yield* kit.worker("helper", worker.id);
+          for (const id of [worker.id, helper.id]) {
+            const tools = yield* makeRunTools(kit, id);
+            expect((yield* Effect.flip(tools.create(13))).message).toContain(
+              "This task updates pull request #12. Commit here and push with `git push origin HEAD:dates`. Don't open another one.",
+            );
+            expect(tools.drafts).toEqual([]);
+          }
         }),
       ),
     );
