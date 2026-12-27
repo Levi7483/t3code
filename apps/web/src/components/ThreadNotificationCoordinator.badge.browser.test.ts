@@ -152,6 +152,7 @@ const thread = {
   id: "thread",
   title: "Test thread",
   archivedAt: null as string | null,
+  lastVisitedAt: null as string | null,
   hasPendingApprovals: false,
   hasPendingUserInput: false,
   pendingRequestId: "request-1",
@@ -212,7 +213,7 @@ function toV2ThreadShell(input: typeof thread) {
     archivedAt: input.archivedAt ? DateTime.makeUnsafe(input.archivedAt) : null,
     settledOverride: null,
     settledAt: null,
-    lastVisitedAt: null,
+    lastVisitedAt: input.lastVisitedAt ? DateTime.makeUnsafe(input.lastVisitedAt) : null,
     deletedAt: null,
   };
 }
@@ -365,6 +366,22 @@ it.each([
     );
     await vi.waitFor(() => expect(TestNotification.sent.at(-1)?.title).toBe("Input needed"));
     expect(TestNotification.sent).toHaveLength(notified + 4);
+
+    // Its notification outlasts the coordinator's next run, and a visit closes both.
+    const [asked] = TestNotification.sent.slice(-1);
+    const done = {
+      latestTurn: { turnId: "turn-4", state: "completed", completedAt: "2026-09-13T09:00:00.000Z" },
+    };
+    state.shells.set("one", threads("turn-4", done));
+    await vi.waitFor(() => expect(TestNotification.sent.at(-1)?.title).toBe("Thread completed"));
+    expect(asked?.close).not.toHaveBeenCalled();
+    expect(asked?.tag).not.toBe(TestNotification.sent.at(-1)?.tag);
+    state.shells.set(
+      "one",
+      threads("turn-4", { ...done, lastVisitedAt: "2026-09-13T10:00:00.000Z" }),
+    );
+    expect(asked?.close).toHaveBeenCalled();
+    expect(TestNotification.sent.at(-1)?.close).toHaveBeenCalled();
   },
 );
 
