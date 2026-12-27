@@ -183,3 +183,59 @@ it.effect("finds what a held branch had before it was amended, or without its br
     }),
   ),
 );
+
+it.effect("finds held commits in every version of a branch, and as copies", () =>
+  withRepository((repository) =>
+    Effect.gen(function* () {
+      const { checkout, git } = repository;
+      const inFolder = (...args: ReadonlyArray<string>) => git(checkout, ...args);
+      const commit = (...args: ReadonlyArray<string>) =>
+        inFolder("commit", "--quiet", "--allow-empty", ...args);
+      const lands = (name: string, rows: ReadonlyArray<Held>) =>
+        Effect.gen(function* () {
+          yield* inFolder("push", "--quiet", "--force", "origin", "--all");
+          return numbers(yield* landing(repository, name, rows));
+        });
+      yield* inFolder("checkout", "--quiet", "-b", "held");
+      yield* repository.addFile(checkout, "First");
+      const first = yield* inFolder("rev-parse", "HEAD");
+      yield* inFolder("branch", "above");
+      // Every commit gets a new name, and the one that `above` has gets other contents too.
+      yield* inFolder("checkout", "--quiet", "main");
+      yield* commit("-m", "Main");
+      yield* inFolder("checkout", "--quiet", "held");
+      yield* inFolder("rebase", "--quiet", "main");
+      yield* commit("--amend", "-m", "First, amended");
+      yield* inFolder("checkout", "--quiet", "-b", "apart", "main");
+      yield* commit("-m", "Apart");
+      yield* inFolder("checkout", "--quiet", "-b", "copy", "main");
+      yield* inFolder("cherry-pick", first);
+      const rows = [held(12, "held")];
+      expect(yield* lands("above", rows)).toEqual([12]);
+      expect(yield* lands("copy", rows)).toEqual([12]);
+      expect(yield* lands("apart", rows)).toEqual([]);
+
+      // The branch below got a part of it, and isn't held itself.
+      yield* inFolder("checkout", "--quiet", "-b", "lower", "main");
+      yield* commit("-m", "Lower");
+      yield* inFolder("checkout", "--quiet", "-b", "upper");
+      yield* commit("-m", "Upper, first");
+      yield* inFolder("branch", "--force", "lower", "upper");
+      yield* commit("-m", "Upper, second");
+      expect(yield* lands("lower", [held(14, "upper", { baseBranch: "lower" })])).toEqual([14]);
+    }),
+  ),
+);
+
+it.effect("held commits that only this computer's default branch has are still held", () =>
+  withRepository((repository) =>
+    Effect.gen(function* () {
+      const { checkout, git } = repository;
+      yield* repository.branch("held");
+      yield* repository.branch("upper", "held");
+      yield* git(checkout, "fetch", "--quiet", "origin", "held");
+      yield* git(checkout, "merge", "--quiet", "--ff-only", "FETCH_HEAD");
+      expect(numbers(yield* landing(repository, "upper", [held(12, "held")]))).toEqual([12]);
+    }),
+  ),
+);

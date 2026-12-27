@@ -5,6 +5,7 @@ import * as DateTime from "effect/DateTime";
 import * as Equal from "effect/Equal";
 
 import { type groupInitiativeWorkers, workerAskedAtMs } from "./initiativeOverview.ts";
+import { awaitsApproval } from "./initiativePlan.ts";
 import {
   initiativeTaskDrop,
   type InitiativeTaskRow,
@@ -16,6 +17,7 @@ import { formatSubagentDisplayTitle } from "./state/subagentDisplay.ts";
 
 export const INITIATIVE_BOARD_COLUMNS = [
   "todo",
+  "queued",
   "working",
   "needs-you",
   "in-review",
@@ -23,12 +25,24 @@ export const INITIATIVE_BOARD_COLUMNS = [
 ] as const;
 export type InitiativeBoardColumn = (typeof INITIATIVE_BOARD_COLUMNS)[number];
 
+/** Only where the user approves tasks does any wait in a queue. */
+export const initiativeBoardColumns = (hasPlan: boolean): ReadonlyArray<InitiativeBoardColumn> =>
+  INITIATIVE_BOARD_COLUMNS.filter((column) => hasPlan || column !== "queued");
+
 type Rows = ReadonlyArray<InitiativeTaskRow>;
+
+/** What the columns with an order of their own showed when a card was picked up. */
+export interface HeldTasks {
+  readonly todo: ReadonlyArray<InitiativeTaskId>;
+  readonly queued: ReadonlyArray<InitiativeTaskId>;
+}
+
+const NOTHING_HELD: HeldTasks = { todo: [], queued: [] };
 type WorkerGroups = ReturnType<typeof groupInitiativeWorkers>;
 type Worker = WorkerGroups[number]["workers"][number];
 
 /** Whether a thread works on the task. A deleted one is gone, and no list has it. */
-const hasWorker = ({ worker }: InitiativeTaskRow["task"]) =>
+export const hasWorker = ({ worker }: InitiativeTaskRow["task"]) =>
   worker !== null && worker.gone !== "deleted";
 
 const PLACES: Record<
@@ -36,7 +50,7 @@ const PLACES: Record<
   InitiativeBoardColumn | "canceled" | "unknown" | "checking"
 > = {
   todo: "todo",
-  queued: "todo",
+  queued: "queued",
   working: "working",
   "needs-you": "needs-you",
   "in-review": "in-review",
@@ -47,21 +61,30 @@ const PLACES: Record<
 };
 
 /**
- * Where each task is on the board, in the saved order. During a drag, `held` has the tasks To do
- * showed at pick-up: they stay there in that order, and are left out of where they went meanwhile.
+ * Where each task is on the board, in the saved order. During a drag, the tasks in `held` stay in
+ * their column in that order, and are left out of where they went meanwhile.
  */
-export function initiativeBoard(rows: Rows, held: ReadonlyArray<InitiativeTaskId> = []) {
+export function initiativeBoard(
+  rows: Rows,
+  {
+    held = NOTHING_HELD,
+    approving = [],
+  }: {
+    readonly held?: HeldTasks | undefined;
+    /** The tasks dropped on Queued whose approval the list does not show yet. */
+    readonly approving?: ReadonlyArray<InitiativeTaskId>;
+  } = {},
+) {
   const byId = new Map(rows.map((row) => [row.task.id, row]));
-  const heldIds = new Set(held);
+  const heldIds = new Set([...held.todo, ...held.queued]);
+  const approvingIds = new Set(approving);
   const rest = rows.filter(({ task }) => !heldIds.has(task.id));
-  // Needs you lists workers, so a task that could not start has no entry there.
   const placeOf = ({ stage, task }: InitiativeTaskRow) =>
-    !hasWorker(task) && task.plan?.problem !== undefined && stage === "needs-you"
-      ? "todo"
-      : PLACES[stage];
+    stage === "todo" && approvingIds.has(task.id) ? "queued" : PLACES[stage];
   const at = (place: ReturnType<typeof placeOf>) => rest.filter((row) => placeOf(row) === place);
   const columns: Record<InitiativeBoardColumn, Rows> = {
-    todo: [...held.flatMap((id) => byId.get(id) ?? []), ...at("todo")],
+    todo: [...held.todo.flatMap((id) => byId.get(id) ?? []), ...at("todo")],
+    queued: [...held.queued.flatMap((id) => byId.get(id) ?? []), ...at("queued")],
     working: at("working"),
     "needs-you": at("needs-you"),
     "in-review": at("in-review"),
@@ -82,18 +105,29 @@ export type NeedsYouReason =
   | "waits"
   | "failed"
   | "limited"
-  | "unfinished";
+  | "unfinished"
+  /** Its worker could not be started. */
+  | "not-started"
+  /** Tasks wait for approval. */
+  | "plan";
 
-/** Something that waits for the user: a task, a worker without an open one, or the coordinator. */
+/**
+ * Something that waits for the user: a task, a worker without an open one, the coordinator, or the
+ * plan.
+ */
 export interface NeedsYouEntry {
   readonly key: string;
-  readonly threadId: ThreadId;
+  /** Null for a task that could not start and for the plan, which no worker asks about. */
+  readonly threadId: ThreadId | null;
   readonly title: string;
   readonly row: InitiativeTaskRow | null;
   /** Null while the worker is being read again. */
   readonly reason: NeedsYouReason | null;
   readonly canAnswer: boolean;
-  /** Since when it waits, as an ISO time. */
+  /**
+   * Since when it waits, as an ISO time. Without a thread that isn't known, and this is when its
+   * task last changed.
+   */
   readonly since: string;
 }
 
@@ -131,7 +165,20 @@ export function initiativeNeedsYou(input: {
   const entries: Array<NeedsYouEntry> = [];
   for (const row of rows) {
     const { task, stage } = row;
-    if (stage !== "needs-you" || task.worker === null || !hasWorker(task)) continue;
+    if (stage !== "needs-you") continue;
+    if (task.worker === null || !hasWorker(task)) {
+      entries.push({
+        // Not `task:`, so a request of its next worker is another entry.
+        key: `start:${task.id}`,
+        threadId: null,
+        title: task.title,
+        row,
+        reason: "not-started",
+        canAnswer: false,
+        since: task.updatedAt,
+      });
+      continue;
+    }
     const { threadId } = task.worker;
     const worker = byId.get(threadId);
     entries.push({
@@ -175,6 +222,20 @@ export function initiativeNeedsYou(input: {
       since: isoTime(Math.min(...askedAt)),
     });
   }
+  const proposedAt = rows.flatMap(({ task }) =>
+    awaitsApproval(task) ? [Date.parse(task.updatedAt)] : [],
+  );
+  if (proposedAt.length > 0) {
+    entries.push({
+      key: "plan",
+      threadId: null,
+      title: "",
+      row: null,
+      reason: "plan",
+      canAnswer: false,
+      since: isoTime(Math.min(...proposedAt)),
+    });
+  }
   return {
     entries: entries.sort((left, right) => Date.parse(left.since) - Date.parse(right.since)),
     workersWithoutTask: listed.filter(({ shell }) => !linked.has(shell.id)).length,
@@ -195,15 +256,16 @@ export function unreadNeedsYou(input: {
     input.workers.flatMap(({ workers }) => workers.map(({ shell }) => shell.id)),
   );
   return input.previous.filter(
-    ({ key, threadId }) => key !== "coordinator" && !shown.has(key) && !read.has(threadId),
+    ({ key, threadId }) =>
+      threadId !== null && key !== "coordinator" && !shown.has(key) && !read.has(threadId),
   );
 }
 
-/** Whether a drag does not keep the entry's task in To do. See `initiativeBoard`. */
+/** Whether a drag does not keep the entry's task in its old column. See `initiativeBoard`. */
 export const isNotHeld =
-  (held: ReadonlyArray<InitiativeTaskId> = []) =>
+  ({ todo, queued }: HeldTasks = NOTHING_HELD) =>
   ({ row }: NeedsYouEntry) =>
-    row === null || !held.includes(row.task.id);
+    row === null || !(todo.includes(row.task.id) || queued.includes(row.task.id));
 
 /** `next` with the objects of `previous` for the entries that are the same. */
 export function keepNeedsYouEntries(
@@ -217,24 +279,99 @@ export function keepNeedsYouEntries(
   });
 }
 
-/** Where to save a To do task dropped on another, or null as in `initiativeTaskDrop`. */
+/** What comes before the first of `columnIds` in the whole order. Null for nothing. */
+function beforeColumn(
+  order: ReadonlyArray<InitiativeTaskId>,
+  columnIds: ReadonlyArray<InitiativeTaskId>,
+  id: InitiativeTaskId,
+): InitiativeTaskId | null {
+  // The top of a column can be far down the whole list, among the tasks of other columns.
+  const others = order.filter((other) => other !== id);
+  const first = others.findIndex((other) => columnIds.includes(other));
+  return others[first - 1] ?? null;
+}
+
+/** Where to save a task dropped on another of its column, or null as in `initiativeTaskDrop`. */
 export function initiativeBoardDrop(input: {
   /** All tasks. */
   readonly order: ReadonlyArray<InitiativeTaskId>;
-  /** The tasks in To do now. */
-  readonly todoIds: ReadonlyArray<InitiativeTaskId>;
-  /** The order on screen, which can be older than `todoIds`. */
+  /** The tasks in the column now. */
+  readonly columnIds: ReadonlyArray<InitiativeTaskId>;
+  /** The order on screen, which can be older than `columnIds`. */
   readonly shownIds: ReadonlyArray<InitiativeTaskId>;
   readonly id: InitiativeTaskId;
   readonly overId: InitiativeTaskId;
 }): { readonly after: InitiativeTaskId | null } | null {
-  const { order, todoIds, shownIds, id, overId } = input;
-  const drop = initiativeTaskDrop({ shownIds, openIds: todoIds, id, overId });
+  const { order, columnIds, shownIds, id, overId } = input;
+  const drop = initiativeTaskDrop({ shownIds, openIds: columnIds, id, overId });
   if (drop === null || drop.after !== null) return drop;
-  // The top of To do can be far down the whole list, among the tasks of other columns.
-  const others = order.filter((other) => other !== id);
-  const first = others.findIndex((other) => todoIds.includes(other));
-  return { after: others[first - 1] ?? null };
+  return { after: beforeColumn(order, columnIds, id) };
+}
+
+/**
+ * Where to save a task of another column that was dropped in this one's gap. Null once any task
+ * came to the column during the drag or its order changed: no place is then surely the one the user
+ * saw. Without `after`, the task keeps its place.
+ */
+export function initiativeBoardPlace(input: {
+  /** All tasks. */
+  readonly order: ReadonlyArray<InitiativeTaskId>;
+  /** The tasks in the column now. */
+  readonly columnIds: ReadonlyArray<InitiativeTaskId>;
+  /** Those it showed at pick-up. */
+  readonly heldIds: ReadonlyArray<InitiativeTaskId>;
+  readonly id: InitiativeTaskId;
+  /** How many of `heldIds` are above the drop. */
+  readonly gap: number;
+}): { readonly after?: InitiativeTaskId | null } | null {
+  const { order, heldIds, id, gap } = input;
+  const now = input.columnIds.filter((other) => other !== id);
+  const stayed = heldIds.filter((other) => now.includes(other));
+  if (stayed.length !== now.length || stayed.some((other, index) => other !== now[index])) {
+    return null;
+  }
+  if (now.length === 0) return {};
+  const above = heldIds.slice(0, gap).findLast((other) => now.includes(other));
+  return { after: above ?? beforeColumn(order, now, id) };
+}
+
+/**
+ * What approving a task of To do in a gap of Queued does now. Approving one again would try to start
+ * it again. One that the server refuses for its own state is sent whatever the queue did, so that
+ * the user reads that reason. `after` is as in `initiativeBoardPlace`.
+ */
+export function initiativeBoardApproval(input: {
+  /** All tasks in the order shown, with the user's own earlier moves. */
+  readonly rows: Rows;
+  /** The user's other approvals that count as queued, though their rows don't say so yet. */
+  readonly approving: ReadonlyArray<InitiativeTaskId>;
+  readonly id: InitiativeTaskId;
+  /** Of the version to approve. */
+  readonly fingerprint: string;
+  /** What Queued showed at pick-up, without the task. */
+  readonly heldIds: ReadonlyArray<InitiativeTaskId>;
+  /** How many of `heldIds` are above the drop. */
+  readonly gap: number;
+}):
+  | { readonly kind: "already-approved" | "reordered" }
+  | { readonly kind: "send"; readonly after: InitiativeTaskId | null | undefined } {
+  const { rows, approving, id, fingerprint, heldIds, gap } = input;
+  const task = rows.find((row) => row.task.id === id)?.task;
+  if (task?.plan?.queued === true) return { kind: "already-approved" };
+  const place = initiativeBoardPlace({
+    order: rows.map((row) => row.task.id),
+    columnIds: initiativeBoard(rows, { approving }).columns.queued.map((row) => row.task.id),
+    heldIds,
+    id,
+    gap,
+  });
+  if (place !== null) return { kind: "send", after: place.after };
+  const isRefused =
+    task === undefined ||
+    hasWorker(task) ||
+    task.plan?.starting === true ||
+    task.plan?.fingerprint !== fingerprint;
+  return isRefused ? { kind: "send", after: undefined } : { kind: "reordered" };
 }
 
 /**

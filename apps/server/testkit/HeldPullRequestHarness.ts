@@ -54,13 +54,17 @@ export const makeRepository = Effect.fn("makeRepository")(function* (
   }
 
   let files = 0;
+  /** Commits a new file in one of the folders. */
+  const addFile = Effect.fn("addFile")(function* (folder: string, message?: string) {
+    const name = `file-${(files += 1)}.txt`;
+    yield* fs.writeFileString(`${folder}/${name}`, `${name}\n`);
+    yield* git(folder, "add", name);
+    yield* git(folder, "commit", "--quiet", "-m", message ?? `Add ${name}`);
+  });
   /** Commits a new file to the branch and pushes it. */
   const commit = Effect.fn("commit")(function* (branch: string) {
     yield* inClone("checkout", "--quiet", branch);
-    const name = `file-${(files += 1)}.txt`;
-    yield* fs.writeFileString(`${clone}/${name}`, `${name}\n`);
-    yield* inClone("add", name);
-    yield* inClone("commit", "--quiet", "-m", `Add ${name}`);
+    yield* addFile(clone);
     yield* inClone("push", "--quiet", "origin", branch);
     return yield* inClone("rev-parse", "HEAD");
   });
@@ -77,6 +81,7 @@ export const makeRepository = Effect.fn("makeRepository")(function* (
     git,
     inClone,
     inRemote,
+    addFile,
     commit,
     /** A new branch from `from`, with a commit of its own. */
     branch: (name: string, from = "main") =>

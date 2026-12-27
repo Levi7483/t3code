@@ -252,6 +252,7 @@ import { withCommandMetrics } from "../observability/Metrics.ts";
 import type { OrchestrationEffectRequestV2, PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import { DispatchCondition } from "./DispatchCondition.ts";
 import {
   DispatchModeLimit,
   exceededDispatchModeLimit,
@@ -510,6 +511,16 @@ export class OrchestratorNeedsApprovalError extends Schema.TaggedError<Orchestra
   }
 }
 
+/** Its `DispatchCondition` no longer held. Not recorded as a rejection. */
+export class OrchestratorDispatchConditionError extends Schema.TaggedError<OrchestratorDispatchConditionError>()(
+  "OrchestratorDispatchConditionError",
+  { commandId: CommandId, threadId: ThreadId },
+) {
+  override get message(): string {
+    return `Thread ${this.threadId} changed before command ${this.commandId} was sent.`;
+  }
+}
+
 /**
  * Its modes or model changed, or it was deleted, while its worker was starting. Not recorded as a
  * rejection, so the worker can be worked out again and sent with the same command.
@@ -567,6 +578,7 @@ export const OrchestratorV2Error = Schema.Union([
   OrchestratorSteerBlockedByQuestionError,
   OrchestratorInitiativeHaltedError,
   OrchestratorNeedsApprovalError,
+  OrchestratorDispatchConditionError,
   OrchestratorCoordinatorChangedError,
 ]);
 export type OrchestratorV2Error = typeof OrchestratorV2Error.Type;
@@ -17088,7 +17100,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       run?.providerThreadId === null
         ? undefined
         : projection.providerThreads.find((candidate) => candidate.id === run?.providerThreadId);
+    const hasEnded = run !== undefined && !isActiveRun(run) && run.status !== "queued";
     if (run === undefined || rootNode === undefined || providerThread === undefined) {
+      // Imported history has runs that never had a provider, so nothing is left to stop.
+      if (command.allowAlreadySettled === true && hasEnded) return;
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
@@ -17430,15 +17445,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
 
     if (providerTurn === undefined) {
-      // Force stop picked this run before it settled; one that ended meanwhile has nothing to stop.
-      if (
-        command.allowAlreadySettled === true &&
-        !hasBackgroundWork &&
-        !isActiveRun(run) &&
-        run.status !== "queued"
-      ) {
-        return;
-      }
+      // A run that Force stop acts on may have ended already, which leaves nothing to stop.
+      if (command.allowAlreadySettled === true && !hasBackgroundWork && hasEnded) return;
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
@@ -20390,6 +20398,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           threadId: command.parentThreadId,
         });
       }
+    }
+
+    const condition = yield* DispatchCondition;
+    if (condition?.commandId === command.commandId && !(yield* condition.holds)) {
+      return yield* new OrchestratorDispatchConditionError({
+        commandId: command.commandId,
+        threadId: commandThreadId(command),
+      });
     }
 
     // Recheck under the lock; the user may have raised modes since sender preflight.

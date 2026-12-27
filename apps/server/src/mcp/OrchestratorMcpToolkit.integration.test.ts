@@ -1104,6 +1104,7 @@ const starts = (caller: ThreadId) =>
       { scheduledTaskId: "there", enabled: false, bindToCurrentThread: false, ...onLinked },
       reached,
     ],
+    [schedule, { scheduledTaskId: "there", enabled: false, prompt: task, ...onLinked }, reached],
     ["run_scheduled_task_now", { taskId: "opens-threads" }, "done"],
     ["run_scheduled_task_now", { taskId: "there", ...onLinked }, reached],
   ] as const;

@@ -7,7 +7,7 @@ import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
-import { readCaller } from "../../threadAccess.ts";
+import { readCaller, refuseSideChatSend } from "../../threadAccess.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ToolFailures from "../../ToolFailures.ts";
@@ -109,10 +109,13 @@ const handlers = {
     }),
   ),
   schedule_task: McpToolAccess.needsApproval(
-    // The scheduler decides here. What a task there is bound to can't be known, so only a pause goes.
-    ({ scheduledTaskId, enabled, bindToCurrentThread }, remote) =>
+    // The scheduler decides here. What a task there is bound to can't be known, so only a pause
+    // goes, and nothing with it: the user may turn that task on again at the same moment.
+    ({ scheduledTaskId, enabled, environmentId: _, clientRequestId: __, ...changes }, remote) =>
       remote &&
-      (scheduledTaskId === undefined || enabled !== false || bindToCurrentThread === false),
+      (scheduledTaskId === undefined ||
+        enabled !== false ||
+        Object.values(changes).some((change) => change !== undefined)),
     McpToolAccess.either(
       (input) => input.scheduledTaskId === undefined,
       McpToolAccess.startsThreads(
@@ -240,6 +243,7 @@ const handlers = {
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
           return yield* service.sendToThread(scope, input);
         }),
+      (caller, { threadId }) => refuseSideChatSend(caller, threadId),
     ),
     // There the thread's parent is here, so only this side can make a follow-up a task.
     (input, environmentId, sent) =>

@@ -1,5 +1,12 @@
 import { expect, it } from "@effect/vitest";
-import { CommandId, NodeId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  MessageId,
+  NodeId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
 import type { InitiativeTaskProposal } from "@t3tools/contracts/initiativePlan";
 import { InitiativeRunId } from "@t3tools/contracts/initiativeRun";
 import type {
@@ -9,10 +16,11 @@ import type {
   InitiativeTaskWait,
 } from "@t3tools/contracts/initiativeTask";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type {
-  OrchestrationV2AppThread,
-  OrchestrationV2Run,
-  OrchestrationV2Subagent,
+import {
+  ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+  type OrchestrationV2AppThread,
+  type OrchestrationV2Run,
+  type OrchestrationV2Subagent,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { PullRequestState } from "@t3tools/contracts/pullRequest";
@@ -24,6 +32,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -79,6 +88,9 @@ const provider = (driver: string, displayName: string, model: string): ServerPro
   models: [{ slug: model, name: model, isCustom: false, capabilities: null }],
   slashCommands: [],
   skills: [],
+});
+const diskError = new SqlError.SqlError({
+  reason: new SqlError.UnknownError({ cause: "disk I/O error" }),
 });
 const isStartError = Schema.is(InitiativeWorkerStart.InitiativeWorkerStartError);
 const startError = (
@@ -1644,12 +1656,7 @@ it.effect("while the database can't read a failed worker nothing starts, and it 
         .spyOn(projections, "getThreadRecords")
         .mockImplementation((threadId, ...rest) =>
           threadId === workerId
-            ? new ProjectionStore.ProjectionStoreReadError({
-                threadId,
-                cause: new SqlError.SqlError({
-                  reason: new SqlError.UnknownError({ cause: "disk I/O error" }),
-                }),
-              })
+            ? new ProjectionStore.ProjectionStoreReadError({ threadId, cause: diskError })
             : getThreadRecords(threadId, ...rest),
         );
       yield* t3.end("A", "failed");
@@ -1956,6 +1963,164 @@ it.effect("the coordinator hears once of work that isn't in one line, unless tha
   ),
 );
 
+it.effect("a worker's first turn is decided by its runs in order, not by what came later", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const website = yield* t3.create();
+      type Status = OrchestrationV2Run["status"];
+      type Mark = "usageLimitContinuationOfRunId" | "restartContinuationOfRunId";
+      // How the first run ended, the next one, who started that, and which of them decides.
+      const rows: ReadonlyArray<
+        readonly [
+          "failed" | "interrupted" | "limited",
+          Status,
+          Mark | "the user",
+          readonly ["succeeded" | "failed", 0 | 1] | null,
+        ]
+      > = [
+        ["failed", "running", "the user", ["failed", 0]],
+        ["failed", "completed", "the user", ["failed", 0]],
+        ["failed", "failed", "the user", ["failed", 0]],
+        ["failed", "interrupted", "the user", ["failed", 0]],
+        ["interrupted", "failed", "the user", ["failed", 1]],
+        ["limited", "completed", "the user", ["failed", 0]],
+        ["limited", "completed", "usageLimitContinuationOfRunId", ["succeeded", 1]],
+        ["limited", "failed", "usageLimitContinuationOfRunId", ["failed", 1]],
+        ["limited", "running", "usageLimitContinuationOfRunId", null],
+        ["failed", "completed", "restartContinuationOfRunId", ["succeeded", 1]],
+        ["failed", "failed", "restartContinuationOfRunId", ["failed", 1]],
+        ["failed", "running", "restartContinuationOfRunId", null],
+      ];
+      const expected: Record<string, unknown> = {};
+      for (const [first, second, by, decides] of rows) {
+        const id = `${first}, then ${second} by ${by}`;
+        const { thread, run } = yield* t3.saveWorker(website.initiativeId, ThreadId.make(id), id);
+        const ends = [yield* DateTime.now];
+        if (first === "limited") yield* t3.hitLimit(id);
+        yield* t3.end(id, first === "limited" ? "failed" : first);
+        yield* TestClock.adjust("1 second");
+        ends.push(yield* DateTime.now);
+        yield* t3.createRun(thread, second, {
+          id: RunId.make(`second:${id}`),
+          ordinal: 2,
+          userMessageId: MessageId.make(`second:${id}`),
+          completedAt: second === "running" ? null : ends[1]!,
+          ...(by === "the user" ? {} : { [by]: run.id }),
+        });
+        yield* t3.sql`INSERT INTO initiative_worker_starts ${t3.sql.insert({
+          worker_thread_id: id,
+          coordinator_thread_id: website.initiativeId,
+          commits_left_out: 0,
+          created_at: DateTime.formatIso(ends[0]!),
+        })}`;
+        expected[id] =
+          decides === null ? [null, null] : [decides[0], DateTime.formatIso(ends[decides[1]]!)];
+      }
+      // Its setup failed and was retried, and then all of it was rolled back.
+      const again = ThreadId.make("rolled back, then completed");
+      const { thread, run } = yield* t3.saveWorker(website.initiativeId, again, again);
+      const setupAt = yield* DateTime.now;
+      yield* t3.record({
+        type: "turn-item.updated",
+        threadId: again,
+        payload: {
+          id: TurnItemId.make("setup failure"),
+          threadId: again,
+          runId: run.id,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "cancelled",
+          title: null,
+          startedAt: setupAt,
+          completedAt: setupAt,
+          updatedAt: setupAt,
+          type: "error",
+          failure: {
+            class: "unknown",
+            message: "No worktree",
+            code: ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+            retryable: null,
+          },
+        },
+      });
+      yield* t3.record({
+        type: "run.updated",
+        threadId: again,
+        runId: run.id,
+        payload: { ...run, status: "rolled_back", completedAt: setupAt },
+      });
+      yield* TestClock.adjust("1 second");
+      const redoneAt = yield* DateTime.now;
+      yield* t3.createRun(thread, "completed", {
+        id: RunId.make("redone"),
+        ordinal: 2,
+        userMessageId: MessageId.make("redone"),
+        completedAt: redoneAt,
+      });
+      yield* t3.sql`INSERT INTO initiative_worker_starts ${t3.sql.insert({
+        worker_thread_id: again,
+        coordinator_thread_id: website.initiativeId,
+        commits_left_out: 0,
+        created_at: DateTime.formatIso(setupAt),
+      })}`;
+      expected[again] = ["succeeded", DateTime.formatIso(redoneAt)];
+      // By now nobody expects T3 Code to try a failed continuation again.
+      yield* TestClock.adjust("1 hour");
+      yield* t3.serve;
+      yield* pass;
+      const saved = yield* t3.sql<Record<"id" | "outcome" | "at", string>>`
+        SELECT worker_thread_id AS "id", first_turn AS "outcome", first_turn_at AS "at"
+        FROM initiative_worker_starts
+      `;
+      expect(Object.fromEntries(saved.map(({ id, outcome, at }) => [id, [outcome, at]]))).toEqual(
+        expected,
+      );
+    }),
+  ),
+);
+
+it.effect("nothing starts on a server that can't count the Stops, unless that passes", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const website = yield* t3.create();
+      yield* t3.plan(website, ["A"]);
+      const later = yield* t3.create("later");
+      yield* t3.plan(later, ["B"]);
+      // As if both had been approved before the feature was switched on.
+      yield* t3.sql`UPDATE initiative_queues SET stops_seen = NULL`;
+      const serve = Effect.gen(function* () {
+        const serving = yield* Effect.forkScoped(t3.serve);
+        yield* TestClock.adjust("5 minutes");
+        return yield* Fiber.join(serving);
+      });
+      const { withTransaction } = t3.sql;
+      let failures = Infinity;
+      vi.spyOn(t3.sql, "withTransaction").mockImplementation(
+        <A, E, R>(save: Effect.Effect<A, E, R>) =>
+          Effect.suspend(() => (failures-- > 0 ? Effect.fail(diskError) : withTransaction(save))),
+      );
+      t3.outside.beforeFirstPass = Effect.sync(() => {
+        failures = 0;
+      });
+      const first = yield* serve;
+      yield* TestClock.adjust("11 minutes");
+      expect(t3.started()).toEqual([]);
+      yield* first.crash;
+
+      failures = 1;
+      t3.outside.beforeFirstPass = Effect.orDie(t3.stop(later));
+      const second = yield* serve;
+      yield* pass;
+      expect(t3.started()).toEqual(["A"]);
+      expect((yield* second.shows(later)).tasks).toEqual({ B: { kind: "queue-stopped" } });
+    }),
+  ),
+);
+
 it.effect("a Stop beside the second failure wins, and the coordinator isn't woken", () =>
   withQueue(
     (t3) =>
@@ -1976,9 +2141,13 @@ it.effect("a Stop beside the second failure wins, and the coordinator isn't woke
         const server = yield* t3.serve;
         const reason = (initiative: LinkedInitiative) =>
           Effect.map(server.shows(initiative), ({ queue }) => queue!.stopped?.reason);
-        const failTwo = Effect.fn("failTwo")(function* (name: string) {
+        const failTwo = Effect.fn("failTwo")(function* (name: string, hasThird = true) {
           const initiative = yield* t3.create(name);
-          yield* t3.plan(initiative, [`${name} 1`, `${name} 2`, `${name} 3`]);
+          yield* t3.plan(initiative, [
+            `${name} 1`,
+            `${name} 2`,
+            ...(hasThird ? [`${name} 3`] : []),
+          ]);
           yield* initiative.setWorkerLimit(2);
           yield* pass;
           yield* t3.end(`${name} 1`, "failed");
@@ -2006,8 +2175,18 @@ it.effect("a Stop beside the second failure wins, and the coordinator isn't woke
         yield* TestClock.adjust("2 minutes");
         expect(yield* messages(between)).toEqual([]);
 
+        // With nothing left to hold, the Stop only ends what the failures would have done.
+        const last = yield* failTwo("last", false);
+        yield* t3.stop(last);
+        yield* TestClock.adjust("2 minutes");
+        expect(yield* messages(last)).toEqual([]);
+        expect(yield* reason(last)).toBeUndefined();
+        yield* t3.plan(last, ["Approved after the Stop"]);
+        yield* pass;
+        expect(t3.started()).toContain("Approved after the Stop");
+
         // Nothing is wrong with these messages: without a Stop, one arrives.
-        const alone = yield* failTwo("alone");
+        const alone = yield* failTwo("alone", false);
         yield* TestClock.adjust("2 minutes");
         expect(yield* messages(alone)).toEqual([
           expect.stringContaining('first turn ("alone 1" and "alone 2")'),

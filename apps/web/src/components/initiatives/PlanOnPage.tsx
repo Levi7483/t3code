@@ -106,7 +106,7 @@ export function PlanPageActions({
   readonly version: PlanVersion | null;
   readonly disabled: boolean;
 }) {
-  const { pending, approve, withdraw } = usePlanActions(threadRef);
+  const { busy, approve, withdraw } = usePlanActions(threadRef);
   const { id, plan } = row.task;
   // Keyed, so that focus on one of them never passes to the other.
   return (
@@ -130,7 +130,7 @@ export function PlanPageActions({
           key="withdraw"
           size="sm"
           variant="outline"
-          disabled={disabled || pending.includes(id)}
+          disabled={disabled || busy.includes(id)}
           onClick={() => void withdraw(id)}
         >
           <T context="verb, takes a task out of the queue">Withdraw</T>

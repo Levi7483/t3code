@@ -61,7 +61,6 @@ function LiveCard({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
     serverEnvironment.initiativeTasksLive({ environmentId, input: { initiativeId: threadId } }),
   );
   const list = useAtomValue(initiativeTasksAtom(key));
-  useForgetDecided(threadRef, list);
   const tasks = list ?? [];
   const hidden = useHiddenProposals((byThread) => byThread[key]);
   const canChange = useCanDecidePlan(threadRef);
@@ -75,6 +74,7 @@ function LiveCard({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
   const proposals = waiting.map(({ id, plan }) => JSON.stringify([id, plan?.fingerprint]));
   const open = proposals.some((proposal) => hidden?.includes(proposal) !== true);
   const count = waiting.length;
+  useForgetDecided(threadRef, open);
   return (
     // Stays when it is empty, so focus has somewhere to go once the last task is approved.
     <div ref={cardRef} tabIndex={-1} className="outline-none" {...focus}>

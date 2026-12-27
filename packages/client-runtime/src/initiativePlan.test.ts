@@ -12,7 +12,9 @@ import {
   initiativePlanGroups,
   overlappingTasks,
   planWait,
+  waitOnceApproved,
 } from "./initiativePlan.ts";
+import type { InitiativeTaskRow } from "./initiativeTaskList.ts";
 
 const at = "2026-06-20T00:00:00.000Z";
 const plan = (fields: Partial<InitiativeTaskPlan> = {}): InitiativeTaskPlan => ({
@@ -125,6 +127,12 @@ it.each<[string, Partial<InitiativeTask>]>([
     expect(awaitsApproval(entry)).toBe(false);
     expect(groupOf(entry)).toEqual([]);
   }
+});
+
+it("a task edited while its worker is being started is queued, not waiting for approval", () => {
+  const entry = task("a", { plan: plan({ approval: "changed", starting: true }) });
+  expect(awaitsApproval(entry)).toBe(false);
+  expect(groupOf(entry)).toEqual(["queued"]);
 });
 
 it("each group keeps the saved order", () => {
@@ -309,4 +317,185 @@ it.each<[string, ReadonlyArray<InitiativeTask>, Record<string, ReadonlyArray<str
   ],
 ])("overlap between tasks: %s", (_name, tasks, marked) => {
   expect(overlaps(tasks)).toEqual(marked);
+});
+
+/** A task as the board has it. */
+const rowOf = (
+  id: string,
+  fields: Partial<InitiativeTask> = {},
+  stage: InitiativeTaskRow["stage"] = "todo",
+): InitiativeTaskRow => ({
+  task: task(id, { plan: plan(), ...fields }),
+  stage,
+  finished: stage === "done" || stage === "canceled",
+  doneBy: null,
+  canAnswer: false,
+  workerTitle: null,
+});
+type Approval = Parameters<typeof waitOnceApproved>[0];
+/** What the column says of `row`. Unless told otherwise, one of three workers is busy. */
+const waitOf = (row: InitiativeTaskRow, given: Partial<Approval> = {}) =>
+  waitOnceApproved({
+    row,
+    above: [],
+    queue: { limit: 3, running: 1, stopped: null },
+    paused: false,
+    isSavingLimit: false,
+    isUpToDate: true,
+    workersRead: true,
+    mayShareFolder: false,
+    othersUnanswered: false,
+    ...given,
+    rows: [row, ...(given.rows ?? [])],
+  });
+const stopped = { limit: 0, running: 1, stopped: { reason: "Three failed.", at } } as const;
+const inQueue = (id: string, fields: Partial<InitiativeTaskPlan> = {}) =>
+  task(id, { plan: plan({ ...approved, ...fields }) });
+
+it("says the first reason that a task would have to wait once approved", () => {
+  const open = rowOf("open");
+  const canceled = rowOf("canceled", { resolution: { outcome: "canceled", at } }, "canceled");
+  const unsure = rowOf("unsure", worker({ resolved: true }), "working");
+  const waitsFor = (...ids: ReadonlyArray<string>) => ({
+    plan: plan({ waitsFor: ids.map((id) => InitiativeTaskId.make(id)) }),
+  });
+  const linearIssue = (mark: "moved" | null) => ({
+    linear: { state: { name: "State", type: "type" }, mark, outcome: null },
+  });
+  const everything = {
+    rows: [open, canceled, unsure],
+    paused: true,
+    queue: stopped,
+    isSavingLimit: true,
+  } satisfies Partial<Approval>;
+  const all = ["unsure", "open", "canceled"];
+  const says = (given: Partial<Approval>, ...ids: ReadonlyArray<string>) =>
+    waitOf(rowOf("a", waitsFor(...ids)), { ...everything, ...given });
+  // Each has all the reasons below it as well.
+  expect([
+    waitOf(rowOf("a", { ...waitsFor(...all), ...linearIssue("moved") }), everything),
+    waitOf(rowOf("a", { ...waitsFor(...all), ...linearIssue(null) }), everything),
+    says({}, "unsure", "open", "removed"),
+    says({}, "unsure"),
+    says({}),
+    says({ paused: false }),
+    says({ paused: false, queue: { ...stopped, stopped: null } }),
+    says({ paused: false, queue: { ...stopped, stopped: null }, isSavingLimit: false }),
+  ]).toEqual([
+    { kind: "issue", mark: "moved" },
+    { kind: "canceled-task", taskId: "canceled" },
+    { kind: "tasks", taskIds: ["open", "removed"] },
+    "unsure",
+    { kind: "paused" },
+    { kind: "queue-stopped" },
+    "unsure",
+    { kind: "slot" },
+  ]);
+});
+
+it.each<
+  [string, "done" | "not done" | "unsure", InitiativeTaskRow["stage"], Partial<InitiativeTask>]
+>([
+  ["marked done, its worker running", "done", "done", { ...done, ...worker() }],
+  ["no worker", "not done", "todo", {}],
+  ["no worker, Linear issue open", "not done", "todo", linear(null)],
+  ["no worker, Linear issue done", "done", "done", linear("done")],
+  ["deleted worker", "not done", "todo", worker(deleted)],
+  ["deleted worker, Linear issue done", "done", "done", { ...worker(deleted), ...linear("done") }],
+  ["deleted worker, settled", "done", "done", worker({ ...deleted, resolved: true })],
+  ["deleted worker, all merged", "done", "done", worker({ ...deleted, ...pullRequest("merged") })],
+  ["archived worker", "not done", "in-review", worker({ gone: "archived" })],
+  ["archived worker, settled", "done", "done", worker({ gone: "archived", resolved: true })],
+  [
+    "archived worker, all merged",
+    "done",
+    "done",
+    worker({ gone: "archived", ...pullRequest("merged") }),
+  ],
+  ["live worker, nothing merged", "not done", "in-review", worker(pullRequest("open"))],
+  // Shown as done by what this app loaded, which the server has not saved yet.
+  ["live worker, not settled by the server", "not done", "done", worker()],
+  ["live worker, Linear issue done", "not done", "in-review", { ...worker(), ...linear("done") }],
+  ["live worker, settled", "done", "done", worker({ resolved: true })],
+  ["live worker, all merged", "done", "done", worker(pullRequest("merged"))],
+  ["settled, runs again", "unsure", "working", worker({ resolved: true })],
+  ["settled, asks", "unsure", "needs-you", worker({ resolved: true })],
+  ["settled, not loaded", "unsure", "loading", worker({ resolved: true })],
+  ["settled, unknown", "unsure", "unknown", worker({ resolved: true })],
+  ["all merged, reopened", "unsure", "in-review", worker(pullRequest("merged"))],
+])("a task it waits for counts as it does on the server: %s", (_name, counts, stage, fields) => {
+  const row = rowOf("a", { plan: plan({ waitsFor: [InitiativeTaskId.make("b")] }) });
+  const waits = { kind: "tasks", taskIds: ["b"] };
+  expect(waitOf(row, { rows: [rowOf("b", fields, stage)] })).toEqual(
+    counts === "done" ? "now" : counts === "unsure" ? "unsure" : waits,
+  );
+});
+
+it("a live worker counts as settled only once the workers were read", () => {
+  const row = rowOf("a", { plan: plan({ waitsFor: [InitiativeTaskId.make("b")] }) });
+  const rows = [rowOf("b", worker({ resolved: true }), "done")];
+  expect(waitOf(row, { rows, workersRead: false })).toBe("unsure");
+});
+
+const queueOf = (running: number | undefined, limit = 3) => ({
+  limit,
+  stopped: null,
+  ...(running === undefined ? {} : { running }),
+});
+const suggested = rowOf("b", { plan: plan({ approval: "proposed" }) });
+it.each<[string, ReturnType<typeof waitOnceApproved>, Partial<Approval>]>([
+  ["a worker is free", "now", {}],
+  ["no worker is free", { kind: "slot" }, { queue: queueOf(3) }],
+  ["more run than the limit", { kind: "slot" }, { queue: queueOf(4) }],
+  ["the limit is 0", { kind: "slot" }, { queue: queueOf(0, 0) }],
+  ["the limit is 0, nobody knows how many run", { kind: "slot" }, { queue: queueOf(undefined, 0) }],
+  ["nobody knows how many run", "unsure", { queue: queueOf(undefined) }],
+  ["another approval is on its way", "unsure", { othersUnanswered: true }],
+  [
+    "another approval is on its way, and no worker is free",
+    { kind: "slot" },
+    { othersUnanswered: true, queue: queueOf(3) },
+  ],
+  [
+    "another approval is on its way, and the initiative is paused",
+    { kind: "paused" },
+    { othersUnanswered: true, paused: true },
+  ],
+  ["the list is out of date", "unsure", { isUpToDate: false }],
+  ["one starts first, and another worker is free", "now", { above: [inQueue("c")] }],
+  [
+    "two start first, on the two free workers",
+    "unsure",
+    { above: [inQueue("c"), inQueue("d", { waiting: { kind: "slot" } })] },
+  ],
+  [
+    "those above can't start, or already count as running",
+    "now",
+    {
+      above: [
+        inQueue("c", { waiting: { kind: "tasks", taskIds: [InitiativeTaskId.make("b")] } }),
+        inQueue("d", { problem: "Codex is signed out." }),
+        inQueue("e", { starting: true }),
+      ],
+    },
+  ],
+  ["one runs in what may be the same folder", "unsure", { mayShareFolder: true }],
+  [
+    "one starts first in what may be the same folder",
+    "unsure",
+    { mayShareFolder: true, queue: queueOf(0), rows: [suggested], above: [inQueue("c")] },
+  ],
+  [
+    "it has what may be the only folder to itself",
+    "now",
+    { mayShareFolder: true, queue: queueOf(0), rows: [suggested] },
+  ],
+  ["nothing shows that the coordinator ever worked", "unsure", { queue: queueOf(0) }],
+  [
+    "nothing runs, but the coordinator suggested a task",
+    "now",
+    { queue: queueOf(0), rows: [suggested] },
+  ],
+])("says that a task starts at once only when that is certain: %s", (_name, says, given) => {
+  expect(waitOf(rowOf("a"), given)).toEqual(says);
 });
