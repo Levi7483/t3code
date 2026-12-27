@@ -307,7 +307,8 @@ export interface DefaultBranchLook {
 /**
  * The rule: a watched branch landed if a commit of its own, or an identical copy, is on the default
  * branch, here or on the remote, and was on neither at the last look. Its own are those Git recorded
- * as written on it; for a branch from elsewhere, also what it had then. In doubt it says nothing.
+ * as written on it; for one from elsewhere, also what it had then and hadn't merged in. In doubt it
+ * says nothing.
  */
 export const landedCommits = Effect.fn("landedCommits")(function* (input: {
   readonly cwd: string;
@@ -397,6 +398,7 @@ export const landedCommits = Effect.fn("landedCommits")(function* (input: {
     readonly key: string;
     readonly head: string;
     readonly isOwn: (commit: string) => boolean;
+    readonly walk: ReadonlyArray<string>;
     /** Excludes what was known before. */
     readonly before: ReadonlyArray<string>;
   }
@@ -413,6 +415,7 @@ export const landedCommits = Effect.fn("landedCommits")(function* (input: {
         key,
         head,
         isOwn: (commit: string) => isOwn.has(commit),
+        walk: [],
         before: known,
       }));
       if (own?.isCopy === false) return recorded;
@@ -425,6 +428,8 @@ export const landedCommits = Effect.fn("landedCommits")(function* (input: {
           head,
           // It may have started from a branch on which the user goes on working.
           isOwn: (commit) => !others.has(commit),
+          // What it merged in was written on another branch.
+          walk: ["--first-parent"],
           before: [
             ...known,
             ...without(
@@ -440,12 +445,16 @@ export const landedCommits = Effect.fn("landedCommits")(function* (input: {
   const landed: Array<Source & { readonly commits: ReadonlySet<string> }> = [];
   for (const source of sources.flat()) {
     const { head, isOwn } = source;
-    const own = (yield* commitsOf("--no-merges", "--timestamp", head, ...source.before)).flatMap(
-      (line) => {
-        const [time, commit] = line.split(" ");
-        return isOwn(commit!) && Number(time) >= startedAt ? commit! : [];
-      },
-    );
+    const own = (yield* commitsOf(
+      "--no-merges",
+      "--timestamp",
+      ...source.walk,
+      head,
+      ...source.before,
+    )).flatMap((line) => {
+      const [time, commit] = line.split(" ");
+      return isOwn(commit!) && Number(time) >= startedAt ? commit! : [];
+    });
     if (own.length === 0) continue;
     const missing = new Set(yield* commitsOf(head, ...without(...mainlines)));
     const copied = new Set((yield* Effect.forEach(mainlines, (to) => copiedTo(to, head))).flat());

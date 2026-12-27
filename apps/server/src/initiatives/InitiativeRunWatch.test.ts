@@ -721,6 +721,51 @@ it.effect("a held commit still can't be merged after a force-push replaced it", 
   ),
 );
 
+it.effect("a held version that can't be read any more stops everyone but the user", () =>
+  withWatch((kit) =>
+    Effect.gen(function* () {
+      const { host, hosted, pass, pullRequests, ref, repository, sql } = kit;
+      const { runId } = yield* withOpened(kit);
+      yield* repository.branch("other");
+      yield* hosted(13, { headBranch: "other" });
+      yield* pass(runId);
+      const gone = JSON.stringify(["1".repeat(40)]);
+      yield* sql`UPDATE initiative_run_pull_requests SET earlier_heads_json = ${gone}`;
+      const merge = { ...ref(13), action: "merge" } as const;
+      const refusal = yield* Effect.flip(pullRequests.runAction(merge, { kind: "workflow" }));
+      expect(refusal.message).toContain(
+        "T3 couldn't read an earlier version of #12 from origin. An autonomous run may hold it, so T3 can't tell what this would land. The user can still do it in T3.",
+      );
+      expect(host.writes).toEqual([]);
+      yield* pullRequests.runAction({ ...merge, confirmHeld: true }, { kind: "user" });
+      expect(host.writes).toEqual(["merge #13"]);
+    }),
+  ),
+);
+
+it.effect("what a branch from elsewhere has merged in isn't its own", () =>
+  withWatch((kit) =>
+    Effect.gen(function* () {
+      const { pass, questions, repository } = kit;
+      const { runId } = yield* withOpened(kit);
+      for (const name of ["colleague", "another"]) yield* repository.branch(name);
+      yield* repository.merge("feature-12", "colleague");
+      yield* repository.commit("feature-12");
+      yield* repository.merge("feature-12", "another");
+      yield* pass(runId);
+      yield* land(repository, "colleague");
+      yield* pass(runId);
+      yield* land(repository, "another");
+      yield* (yield* makeWatchKit(kit)).pass(runId);
+      expect(yield* questions(runId)).toEqual([]);
+
+      yield* land(repository, "feature-12");
+      yield* pass(runId);
+      expect(yield* questions(runId)).toEqual([landed(12)]);
+    }),
+  ),
+);
+
 it.effect("after a restart only the run's own commits count, whoever moved main here", () =>
   withWatch((kit) =>
     Effect.gen(function* () {
