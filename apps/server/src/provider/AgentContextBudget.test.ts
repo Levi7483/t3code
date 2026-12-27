@@ -412,19 +412,16 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
     }),
   );
 
-  it.effect("agents get the tools of autonomous runs only while runs are switched on", () =>
+  it.effect("agents get the tools of autonomous runs unless runs are switched off", () =>
     Effect.gen(function* () {
       const runTools = Effect.map(McpServer.McpServer, ({ tools }) =>
         tools.map(({ tool }) => tool.name).filter((name) => name.startsWith("initiative_run")),
       );
-      expect(yield* runTools).toEqual([]);
-      const layerSwitchedOn = Layer.fresh(layerAdvertisedTools).pipe(
-        Layer.provide(Layer.succeed(InitiativeRuns.InitiativeRuns, true)),
+      expect(yield* runTools).toEqual(["initiative_run_record", "initiative_run_report"]);
+      const layerSwitchedOff = Layer.fresh(layerAdvertisedTools).pipe(
+        Layer.provide(Layer.succeed(InitiativeRuns.InitiativeRuns, false)),
       );
-      expect(yield* runTools.pipe(Effect.provide(layerSwitchedOn))).toEqual([
-        "initiative_run_record",
-        "initiative_run_report",
-      ]);
+      expect(yield* runTools.pipe(Effect.provide(layerSwitchedOff))).toEqual([]);
     }),
   );
 
