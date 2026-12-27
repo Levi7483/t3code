@@ -12,7 +12,7 @@ import { InlineButton } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import { ApproveButton } from "./ApproveButton";
 import { NotLoaded, UpdatesStopped } from "./PanelMessage";
-import { PlanFacts, PlanTaskTitle, UnsavedLine } from "./PlanTaskInfo";
+import { PlanFacts, PlanRefusal, PlanTaskTitle, UnsavedLine } from "./PlanTaskInfo";
 import type { PlanApprovable, PlanVersion } from "./usePlanActions";
 
 function PlanDescription({
@@ -130,9 +130,7 @@ export function PlanTaskRow({
           <UnsavedLine place={approve.unsaved} />
         )}
         {refused === undefined ? null : (
-          <p role="alert" className="text-destructive wrap-anywhere">
-            {refused}
-          </p>
+          <PlanRefusal threadRef={threadRef} id={id} reason={refused} />
         )}
         <div>
           <InlineButton

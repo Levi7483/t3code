@@ -1,11 +1,12 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect's Crypto digest is effectful; a sync hash keeps these rules pure.
 import * as NodeCrypto from "node:crypto";
-import type {
-  InitiativeTask,
-  InitiativeTaskId,
-  InitiativeTaskOutcome,
-  InitiativeTaskPlan,
-  InitiativeTaskWait,
+import {
+  type InitiativeTask,
+  type InitiativeTaskId,
+  type InitiativeTaskOutcome,
+  type InitiativeTaskPlan,
+  type InitiativeTaskWait,
+  ownPullRequests,
 } from "@t3tools/contracts/initiativeTask";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
@@ -32,11 +33,18 @@ export interface TaskPlanRow {
   readonly retryAt: string | null;
   /** Of the worker the queue started for the task. */
   readonly commitsLeftOut: number | null;
+  /** The decision whose changed answer this task carries out. */
+  readonly reworkDecisionId: string | null;
+  /** The pull request it updates, as saved. */
+  readonly reworkPullRequest: string | null;
+  readonly reworkRound: number | null;
 }
 
 export interface TaskFacts {
   readonly task: InitiativeTask;
   readonly outcome: InitiativeTaskOutcome | null;
+  /** The worker's. Null without one, or before it ran. */
+  readonly lastTurn: Pick<OrchestrationV2Run, "id" | "status"> | null;
 }
 
 export interface PlannedTask extends TaskFacts {
@@ -57,18 +65,21 @@ export const taskOutcome = ({
   lastTurnStatus,
   settledOverride,
   linearOutcome,
+  reworkState,
 }: {
   readonly resolution: InitiativeTaskOutcome | null;
   readonly worker: InitiativeTask["worker"];
   readonly lastTurnStatus: OrchestrationV2Run["status"] | null;
   readonly settledOverride: OrchestrationV2AppThread["settledOverride"];
   readonly linearOutcome: InitiativeTaskOutcome | null;
+  /** Undefined unless the task carries out a changed answer. */
+  readonly reworkState: string | null | undefined;
 }): InitiativeTaskOutcome | null => {
   if (resolution !== null) return resolution;
+  if (reworkState !== undefined) return reworkState === "done" ? "done" : null;
   if (worker !== null) {
-    const merged =
-      worker.pullRequests.length > 0 &&
-      worker.pullRequests.every(({ state }) => state === "merged");
+    const own = ownPullRequests(worker.pullRequests);
+    const merged = own.length > 0 && own.every(({ state }) => state === "merged");
     if (worker.gone !== null) {
       if (worker.resolved || merged) return "done";
     } else {
@@ -96,6 +107,8 @@ export const fingerprintOf = ({
   waitsFor,
   modelSelection: { instanceId, model, options = [] },
   decision,
+  reworkDecisionId,
+  reworkPullRequest,
 }: {
   /** Tells the task from one that had its id before and was removed. */
   readonly createdAt: string;
@@ -106,6 +119,8 @@ export const fingerprintOf = ({
   readonly waitsFor: ReadonlyArray<InitiativeTaskId>;
   readonly modelSelection: ModelSelection;
   readonly decision: number;
+  readonly reworkDecisionId: string | null;
+  readonly reworkPullRequest: string | null;
 }) =>
   NodeCrypto.createHash("sha256")
     .update(
@@ -121,12 +136,18 @@ export const fingerprintOf = ({
           .map(({ id, value }) => [id, value] as const)
           .toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)),
         decision,
+        // Approvals from before there was rework have none of this in their fingerprint.
+        ...(reworkDecisionId === null && reworkPullRequest === null
+          ? []
+          : [reworkDecisionId, reworkPullRequest]),
       ]),
     )
     .digest("hex");
 
-export const needsFingerprint = ({ task, outcome }: TaskFacts, row: TaskPlanRow | undefined) =>
-  !hasLiveWorker(task) && (outcome === null || (row?.approvedAt ?? null) !== null);
+export const needsFingerprint = (
+  { task, outcome }: Pick<TaskFacts, "task" | "outcome">,
+  row: TaskPlanRow | undefined,
+) => !hasLiveWorker(task) && (outcome === null || (row?.approvedAt ?? null) !== null);
 
 export const approvalOf = ({
   task,
@@ -144,9 +165,18 @@ export const approvalOf = ({
 export const shownFingerprint = ({ task, outcome, fingerprint }: PlannedTask) =>
   hasLiveWorker(task) || outcome !== null ? null : fingerprint;
 
+export type TaskBase =
+  | "ready"
+  | InitiativeTaskWait
+  /** Where it starts isn't known yet, so it doesn't start, even if all it waits for is done. */
+  | { readonly kind: "looking"; readonly waitsFor: ReadonlyArray<InitiativeTaskId> };
+
+export type TaskBases = ReadonlyMap<InitiativeTaskId, TaskBase>;
+
 export const planTasks = ({
   tasks,
   initiative,
+  bases,
   now,
 }: {
   /** All of the initiative's tasks. */
@@ -158,6 +188,8 @@ export const planTasks = ({
     /** Linear no longer has the linked project, or hides it. */
     readonly linearProjectGone: boolean;
   };
+  /** What work that isn't merged yet means for a task. Those left out wait until all is done. */
+  readonly bases?: TaskBases | undefined;
   readonly now: string;
 }): ReadonlyMap<InitiativeTaskId, InitiativeTaskPlan> => {
   const outcomes = new Map(tasks.map(({ task, outcome }) => [task.id, outcome]));
@@ -172,8 +204,14 @@ export const planTasks = ({
     if (canceled !== undefined) {
       return { kind: "canceled-task", taskId: canceled };
     }
-    const taskIds = row.waitsFor.filter((id) => outcomes.get(id) !== "done");
-    if (taskIds.length > 0) return { kind: "tasks", taskIds };
+    const base = bases?.get(task.id);
+    const looking = typeof base === "object" && base.kind === "looking" ? base : null;
+    if (base === undefined || looking !== null) {
+      const taskIds = row.waitsFor.filter((id) => outcomes.get(id) !== "done");
+      if (taskIds.length > 0) return { kind: "tasks", taskIds };
+    } else if (base !== "ready" && base.kind !== "looking") {
+      return base;
+    }
     if (row.retryAt !== null && row.retryAt > now) {
       return {
         kind: "retry",
@@ -184,6 +222,11 @@ export const planTasks = ({
     if (initiative.archived) return { kind: "archived" };
     if (initiative.paused) return { kind: "paused" };
     if (initiative.queueStopped) return { kind: "queue-stopped" };
+    if (looking !== null) {
+      return looking.waitsFor.length === 0
+        ? { kind: "slot" }
+        : { kind: "tasks", taskIds: looking.waitsFor };
+    }
     return null;
   };
 

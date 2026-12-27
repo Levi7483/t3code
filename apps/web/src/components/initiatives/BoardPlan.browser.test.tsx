@@ -142,6 +142,16 @@ const takesClicksAgain = () =>
     expect(arrived).toBe(true);
   });
 
+/** The board goes by where sliding cards end up, so a place is only read once they are there. */
+const cardsStopped = () =>
+  eventually(() =>
+    expect(
+      [...document.querySelectorAll("[data-board-card]")]
+        .flatMap((element) => element.getAnimations())
+        .filter((animation) => animation instanceof CSSTransition),
+    ).toEqual([]),
+  );
+
 /** Drags a card with the pointer. It is let go at the end of the block at the latest. */
 async function hold(title: string) {
   await userEvent.hover(button(`Reorder ${title}`));
@@ -157,6 +167,7 @@ async function hold(title: string) {
     /** Forced, since the dragged card is under the pointer. The first move only starts the drag. */
     over: async (place: Locator, edge?: "top" | "bottom") => {
       await userEvent.hover(column("Working"), { force: true });
+      await cardsStopped();
       const { height } = place.element().getBoundingClientRect();
       await userEvent.hover(place, {
         force: true,
@@ -919,6 +930,77 @@ it("the user's own moves in Queued, before and after a drop that waits, do not r
   expect(reasons().messages).toBe(0);
 });
 
+it.each([
+  {
+    when: "the task above both was removed",
+    before: remove("speed"),
+    after: "csv",
+    queue: [CSV, NOTES, CONFIG],
+    sent: [approve("config", "notes")],
+    messages: [],
+  },
+  {
+    when: "the queue was reordered after the first was sent",
+    meanwhile: (server: Server) =>
+      server.setTasks((tasks) => {
+        const csv = tasks.filter(({ id }) => id === "csv");
+        return [...tasks.filter(({ id }) => id !== "csv"), ...csv];
+      }),
+    after: "speed",
+    queue: [CSV, SPEED, NOTES, CONFIG],
+    sent: [],
+    messages: [[NOT_APPROVED, QUEUE_CHANGED] as const],
+  },
+])("a drop behind another one that waits, when $when", async (given) => {
+  const moved = Deferred.makeUnsafe<void>();
+  const approved = Deferred.makeUnsafe<void>();
+  const lists = holdLists();
+  await using opened = await openBoard(`behind-a-drop-${given.after}`, {
+    tasks: [
+      plannedTask("notes", NOTES, proposed),
+      plannedTask("csv", CSV, queued),
+      plannedTask("speed", SPEED, queued),
+      plannedTask("config", CONFIG, proposed),
+      plannedTask("docs", DOCS),
+    ],
+    reply: (save, index) => {
+      const answered = [moved, approved][index];
+      return answered === undefined ? save : Effect.andThen(Deferred.await(answered), save);
+    },
+    readTasks: lists.readTasks,
+  });
+  const { server } = opened;
+  await shows({ "To do": [NOTES, CONFIG, DOCS], Queued: QUEUED });
+  await act(DOCS, "Move to top");
+  await shows({ "To do": [DOCS, NOTES, CONFIG] });
+  await drag(NOTES, card("Queued", SPEED), "bottom");
+  await shows({ Queued: [...QUEUED, NOTES] });
+  await drag(CONFIG, card("Queued", NOTES), "bottom");
+  await shows({ Queued: [...QUEUED, NOTES, CONFIG] });
+  given.before?.(server);
+  server.change("docs", {}, { title: "Write all the docs" });
+  await expect.element(card("To do", "Write all the docs")).toBeVisible();
+  const whileWaiting = titles("Queued");
+
+  Deferred.doneUnsafe(moved, Effect.void);
+  const calls = [move("docs", null), approve("notes", given.after)];
+  await eventually(() => expect(server.calls).toEqual(calls));
+  given.meanwhile?.(server);
+  server.change("docs", {}, { title: DOCS });
+  await expect.element(card("To do", DOCS)).toBeVisible();
+  lists.hold();
+  Deferred.doneUnsafe(approved, Effect.void);
+  await pauseBriefly(server);
+  await eventually(() => expect(server.calls).toEqual([...calls, ...given.sent]));
+  await showsOnly(given.messages);
+  if (given.sent.length > 0) await shows({ Queued: given.queue });
+  lists.release();
+  await expect.element(button(`Reorder ${NOTES}`)).toBeVisible();
+  if (given.sent.length > 0) await shows({ Queued: given.queue });
+  await showsOnly(given.messages);
+  expect(whileWaiting).toEqual(given.queue);
+});
+
 it.each(
   [
     {
@@ -1055,11 +1137,176 @@ it.each([
     .filter((element) => !element.matches(":disabled"));
   expect(usable).toEqual([]);
   expect(lists.count.read - before).toBe(1);
+  await card(given.on, title).getByRole("button", { name: title, exact: true }).click();
+  const task = main().getByRole("region", { name: "Task", exact: true });
+  const decisions = () =>
+    task
+      .getByRole("button", { name: /^(Mark done|Cancel task)$/ })
+      .elements()
+      .map((element) => [element.textContent, element.matches(":disabled") ? "off" : "on"]);
+  const all = (state: "on" | "off") => [
+    ["Mark done", state],
+    ["Cancel task", state],
+  ];
+  await eventually(() => expect(decisions()).toEqual(all("off")));
   lists.release();
+  await eventually(() => expect(decisions()).toEqual(all("on")));
   await expect
     .element(card(given.endsIn, title).getByRole("button", { name: `Actions for ${title}` }))
     .toBeVisible();
   expect(server.calls).toHaveLength(1);
+});
+
+/** What a click could do to the task now, on the page or behind an open menu. */
+const usable = (title: string) =>
+  [...document.querySelectorAll("main button:not(:disabled)")]
+    .map((element) => element.getAttribute("aria-label") ?? "")
+    .filter((name) => /^(Reorder|Actions for|Approve|Withdraw|Send back|Try again)\b/.test(name))
+    .filter((name) => name.endsWith(title));
+
+it.each<{
+  readonly action: "Mark done" | "Cancel task" | "Reopen";
+  readonly title: string;
+  readonly ends: string;
+  readonly announced?: false;
+}>([
+  { action: "Cancel task", title: NOTES, ends: "the reply, then the list" },
+  { action: "Cancel task", title: NOTES, ends: "the list, then the reply" },
+  { action: "Mark done", title: NOTES, ends: "a refusal" },
+  { action: "Mark done", title: CSV, ends: "the reply, then the list" },
+  { action: "Cancel task", title: CSV, ends: "the reply, then a new connection" },
+  { action: "Reopen", title: NODE, ends: "the reply, then the list" },
+  {
+    action: "Mark done",
+    title: NOTES,
+    ends: "the reply, then the list, without approval",
+    announced: false,
+  },
+])("$action locks $title from the click until $ends", async (given) => {
+  const { action, title, ends, announced = true } = given;
+  const approvesOther = announced && title === NOTES;
+  const first = [
+    move("config", announced ? "speed" : "node"),
+    ...(approvesOther ? [approve("config")] : []),
+  ];
+  const moved = Deferred.makeUnsafe<void>();
+  const answered = Deferred.makeUnsafe<void>();
+  const lists = holdLists();
+  const id = `deciding-${[action, title, ends, announced].join("-").replaceAll(/\W+/g, "-")}`;
+  await using opened = await openBoard(id, {
+    announced,
+    tasks: [...planTasks(), plannedTask("config", CONFIG, proposed)],
+    reply: (save, index) => {
+      if (index === 0) return Deferred.await(moved).pipe(Effect.andThen(save));
+      if (index < first.length) return save;
+      const reply = ends === "a refusal" ? refusedChange(FULL_DISK) : save;
+      return ends.startsWith("the list")
+        ? Effect.tap(reply, () => Deferred.await(answered))
+        : reply;
+    },
+    readTasks: lists.readTasks,
+  });
+  const { server } = opened;
+  await expect.element(button(`Actions for ${title}`)).toBeVisible();
+  if (announced) await button("Review: Plan").click();
+  const before = usable(title);
+  await act(CONFIG, "Move to top");
+  await act(title, action);
+  await eventually(() => expect(usable(title)).toEqual([]));
+
+  if (approvesOther) {
+    // The move of the other one is still under way, which doesn't keep it from being approved.
+    const all = button("Approve all");
+    await eventually(() => expect(all.element()).toHaveProperty("disabled", false));
+    await all.click();
+  }
+  await eventually(() => expect(server.calls).toEqual(first));
+
+  if (ends.startsWith("the reply")) lists.hold();
+  Deferred.doneUnsafe(moved, Effect.void);
+  await eventually(() => expect(server.calls).toHaveLength(first.length + 1));
+  if (ends === "a refusal") {
+    await showsOnly([["Could not update the task", FULL_DISK]]);
+    await eventually(() => expect(usable(title)).toEqual(before));
+    return;
+  }
+  if (ends.startsWith("the list")) {
+    await eventually(() => expect(titles("To do")).not.toContain(title));
+    lists.hold();
+    Deferred.doneUnsafe(answered, Effect.void);
+  } else {
+    await pauseBriefly(server);
+    expect(usable(title)).toEqual([]);
+    if (ends.endsWith("connection")) {
+      const { read } = lists.count;
+      await dropConnection().reconnect();
+      await eventually(() => expect(lists.count.read).toBeGreaterThan(read));
+      await pauseBriefly(server);
+      expect(usable(title)).toEqual([]);
+    }
+    lists.release();
+  }
+  if (action === "Cancel task") await button(/^Canceled/).click();
+  const free = `Actions for ${title}`;
+  await eventually(() => expect(usable(title)).toContain(free));
+  if (action !== "Reopen") expect(usable(title)).toEqual([free]);
+  expect(server.calls).toHaveLength(first.length + 1);
+});
+
+const openInPlan = (title: string) => () =>
+  column("Needs you").getByRole("button", { name: title, exact: true }).click();
+const pick = (name: string) => async () => {
+  await main().getByRole("combobox", { name: "Column", exact: true }).click();
+  await page.getByRole("option", { name: new RegExp(`^${name}`) }).click();
+};
+const backToTasks = () => button("Back to tasks").click();
+it.each(
+  [
+    { shown: "another task", leaves: openInPlan(DOCS), returns: backToTasks },
+    { shown: "another column", leaves: pick("Done"), returns: pick("To do") },
+  ].flatMap((view) => [
+    { ...view, next: "the board closes", messages: 1 },
+    { ...view, next: "the task leaves", messages: 1 },
+    { ...view, next: "the user goes back to it", messages: 0 },
+  ]),
+)("a refusal behind $shown on a narrow board, when $next", async (given) => {
+  const answered = Deferred.makeUnsafe<void>();
+  const lists = holdLists();
+  const id = `narrow-${given.shown}-${given.next}`.replaceAll(" ", "-");
+  await using opened = await openBoard(id, {
+    tasks: [plannedTask("notes", NOTES, proposed), plannedTask("docs", DOCS, proposed)],
+    reply: () => {
+      const refused = { reason: "failed", message: SIGNED_OUT };
+      return Effect.as(Deferred.await(answered), { results: [{ id: "notes", refused }] });
+    },
+    readTasks: lists.readTasks,
+  });
+  const { server, close } = opened;
+  await page.viewport(500, 900);
+  await button("Review: Plan").click();
+  await button(`Approve: ${NOTES}`).click();
+  await eventually(() => expect(server.calls).toEqual([approve("notes")]));
+  await given.leaves();
+  await eventually(() => expect(button(`Approve: ${DOCS}`).elements()).toEqual([]));
+  const { read } = lists.count;
+  Deferred.doneUnsafe(answered, Effect.void);
+  // Read again, so the list after the refusal is in.
+  await eventually(() => expect(lists.count.read).toBe(read + 1));
+  await pauseBriefly(server);
+  expect(reasons()).toEqual({ messages: 0, onCards: 0 });
+
+  if (given.messages === 0) {
+    await given.returns();
+    await expect.element(main().getByRole("alert").first()).toMatchTextContent(SIGNED_OUT);
+  }
+  if (given.next === "the board closes") await close();
+  else {
+    server.change("notes", queued);
+    await pauseBriefly(server);
+  }
+  await showsOnly(given.messages === 0 ? [] : [[NOT_APPROVED, SIGNED_OUT]]);
+  if (given.messages === 0) await close();
+  await showsOnly(given.messages === 0 ? [] : [[NOT_APPROVED, SIGNED_OUT]]);
 });
 
 it("without a connection, a dropped card goes back and the board says so", async () => {

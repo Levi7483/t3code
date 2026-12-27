@@ -17,6 +17,7 @@ import * as Stream from "effect/Stream";
 
 import { reportLabel } from "@t3tools/provider-core/server/notification";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import { isPlainTextQuestionId } from "@t3tools/shared/plainTextQuestion";
 
 import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
 import { forkParked } from "../serverActivation.ts";
@@ -206,6 +207,8 @@ const make = Effect.gen(function* () {
         yield* cancelQueuedWakes(parentThreadId, [event.payload.id]);
         return;
       }
+      // The worker has stopped, so its result already tells the parent what it said.
+      if (isPlainTextQuestionId(event.payload.id)) return;
       const {
         runs: [askingRun],
       } = yield* projections.getThreadRecords(child.id, ["runs"], {

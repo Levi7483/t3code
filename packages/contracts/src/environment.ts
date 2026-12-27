@@ -267,6 +267,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   initiativeLinear: Schema.optionalKey(Schema.Boolean),
   /** Server keeps suggested Linear posts; older servers answer the calls with a defect. */
   initiativeLinearSuggestions: Schema.optionalKey(Schema.Boolean),
+  /** Server keeps autonomous runs; older servers answer their calls with a defect. */
+  initiativeRuns: Schema.optionalKey(Schema.Boolean),
   /** Server can transcribe 16 kHz mono PCM audio on the environment machine. */
   voiceTranscription: Schema.optionalKey(Schema.Boolean),
   cloudVoiceTranscription: Schema.optionalKey(Schema.Boolean),

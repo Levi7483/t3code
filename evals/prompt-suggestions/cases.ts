@@ -26,10 +26,6 @@ const watch = [
   ],
 ] as const;
 
-export function hasPassingMajority(result: { passed: number; samples: number }) {
-  return result.passed * 2 > result.samples;
-}
-
 export const cases = [
   {
     id: "watching",

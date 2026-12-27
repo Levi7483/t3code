@@ -9,6 +9,7 @@ import * as StorageCleanup from "./storageCleanup.ts";
 import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReactor.ts";
 import * as PullRequestWatchReactor from "./orchestration-v2/PullRequestWatchReactor.ts";
 import * as DelegatedTaskQuestionReactor from "./orchestration-v2/DelegatedTaskQuestionReactor.ts";
+import * as PlainTextQuestionReactor from "./orchestration-v2/PlainTextQuestionReactor.ts";
 import * as MilestoneHub from "./milestones/MilestoneHub.ts";
 import * as OrchestrationMilestones from "./milestones/OrchestrationMilestones.ts";
 // Effect wraps this raw Node HTTP server after its startup and write-error guards attach.
@@ -75,8 +76,11 @@ import * as SpeechSynthesisStreams from "./speech/synthesisStreams.ts";
 import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderRegistry.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as InitiativeLinearService from "./initiatives/InitiativeLinearService.ts";
+import * as InitiativeInterviewService from "./initiatives/InitiativeInterviewService.ts";
+import * as InitiativeRunWatch from "./initiatives/InitiativeRunWatch.ts";
 import * as InitiativeQueueService from "./initiatives/InitiativeQueueService.ts";
 import * as InitiativeStore from "./initiatives/InitiativeStore.ts";
+import * as RunPullRequestPolicy from "./initiatives/RunPullRequestPolicy.ts";
 import * as LinearWritePolicy from "./initiatives/LinearWritePolicy.ts";
 import * as RepositoryOrigin from "./initiatives/RepositoryOrigin.ts";
 import * as IssueService from "./issue/IssueService.ts";
@@ -522,6 +526,11 @@ const layerPullRequestService = PullRequestService.layer.pipe(
   Layer.provide(PullRequestReadCache.layer),
   Layer.provide(layerSourceControlProviderRegistry),
   Layer.provide(SourceControlRateLimit.layer),
+  Layer.provideMerge(
+    RunPullRequestPolicy.layer.pipe(
+      Layer.provide(Layer.merge(RuntimeLayer.layerInitiativeRunStoreProvided, GitVcsDriver.layer)),
+    ),
+  ),
 );
 
 // Both read the one registry, so a standalone tracker connected in Settings is the same
@@ -753,6 +762,24 @@ const layerInitiativeLinearWorker = Layer.effectDiscard(
   ),
 );
 
+/** One instance, so that the interview and the watch don't look at a run at the same time. */
+const layerInitiativeRunWatch = InitiativeRunWatch.layer.pipe(
+  Layer.provide(layerPullRequestService),
+  Layer.provide(RuntimeLayer.layerInitiativeRunStoreProvided),
+);
+const layerInitiativeRunWatchWorker = Layer.effectDiscard(
+  InitiativeRunWatch.InitiativeRunWatch.pipe(Effect.flatMap((watch) => watch.start())),
+).pipe(Layer.provide(layerInitiativeRunWatch));
+const layerInitiativeInterviewWorker = Layer.effectDiscard(
+  InitiativeInterviewService.InitiativeInterviewService.pipe(
+    Effect.flatMap((interview) => interview.start()),
+  ),
+).pipe(
+  Layer.provideMerge(InitiativeInterviewService.layer),
+  Layer.provide(layerInitiativeRunWatch),
+  Layer.provide(layerPullRequestService),
+  Layer.provide(ProjectionStoreV2.layer),
+);
 const layerInitiativeQueueWorker = Layer.effectDiscard(
   Effect.gen(function* () {
     const queue = yield* InitiativeQueueService.InitiativeQueueService;
@@ -768,6 +795,16 @@ const layerInitiativeQueueWorker = Layer.effectDiscard(
             Effect.map(({ state }) => state),
             Effect.catchCause((cause) =>
               Effect.logDebug("Could not read an awaited pull request", { cause }).pipe(
+                Effect.as(null),
+              ),
+            ),
+          ),
+      readPullRequest: (pullRequest) =>
+        pullRequests
+          .summary(pullRequest, { bypassCache: true })
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logDebug("Could not read a pull request that work builds on", { cause }).pipe(
                 Effect.as(null),
               ),
             ),
@@ -845,6 +882,8 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   layerThreadSettlementWorker,
   layerIdleCompactionWorker,
   layerInitiativeLinearWorker,
+  layerInitiativeRunWatchWorker,
+  layerInitiativeInterviewWorker,
   layerInitiativeQueueWorker,
   StorageCleanup.layer.pipe(
     Layer.provide(Layer.merge(ProjectionStoreV2.layer, ThreadCommandExecutor.layer)),
@@ -882,6 +921,14 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       yield* service.start();
     }),
   ).pipe(Layer.provide(DelegatedTaskQuestionReactor.layer), Layer.provide(ProjectionStoreV2.layer)),
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      yield* (yield* PlainTextQuestionReactor.PlainTextQuestionReactor).start();
+    }),
+  ).pipe(
+    Layer.provide(PlainTextQuestionReactor.layer),
+    Layer.provide(Layer.merge(InitiativeStore.layer, ProjectionStoreV2.layer)),
+  ),
   Layer.effectDiscard(
     Effect.gen(function* () {
       yield* (yield* OrchestrationMilestones.OrchestrationMilestones).start();

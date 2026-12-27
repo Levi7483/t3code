@@ -58,6 +58,7 @@ import { Route as ChatDraftDraftIdRouteImport } from './routes/_chat.draft.$draf
 import { Route as ChatEnvironmentIdThreadIdRouteImport } from './routes/_chat.$environmentId.$threadId'
 import { Route as ChatInitiativesEnvironmentIdInitiativeIdRouteImport } from './routes/_chat.initiatives_.$environmentId.$initiativeId'
 import { Route as ChatLinkedViaEnvironmentIdLinkedEnvironmentIdLinkedThreadIdRouteImport } from './routes/_chat.linked.$viaEnvironmentId.$linkedEnvironmentId.$linkedThreadId'
+import { Route as ChatInitiativesEnvironmentIdInitiativeIdInterviewRouteImport } from './routes/_chat.initiatives_.$environmentId.$initiativeId_.interview'
 
 const WelcomeRoute = WelcomeRouteImport.update({
   id: '/welcome',
@@ -313,6 +314,12 @@ const ChatLinkedViaEnvironmentIdLinkedEnvironmentIdLinkedThreadIdRoute =
       getParentRoute: () => ChatRoute,
     } as any,
   )
+const ChatInitiativesEnvironmentIdInitiativeIdInterviewRoute =
+  ChatInitiativesEnvironmentIdInitiativeIdInterviewRouteImport.update({
+    id: '/initiatives_/$environmentId/$initiativeId_/interview',
+    path: '/initiatives/$environmentId/$initiativeId/interview',
+    getParentRoute: () => ChatRoute,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof ChatIndexRoute
@@ -362,6 +369,7 @@ export interface FileRoutesByFullPath {
   '/settings/worktrees': typeof ChatSettingsWorktreesRoute
   '/threads/$environmentId/$threadId': typeof ThreadsEnvironmentIdThreadIdRoute
   '/initiatives/$environmentId/$initiativeId': typeof ChatInitiativesEnvironmentIdInitiativeIdRoute
+  '/initiatives/$environmentId/$initiativeId/interview': typeof ChatInitiativesEnvironmentIdInitiativeIdInterviewRoute
   '/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId': typeof ChatLinkedViaEnvironmentIdLinkedEnvironmentIdLinkedThreadIdRoute
 }
 export interface FileRoutesByTo {
@@ -412,6 +420,7 @@ export interface FileRoutesByTo {
   '/settings/worktrees': typeof ChatSettingsWorktreesRoute
   '/threads/$environmentId/$threadId': typeof ThreadsEnvironmentIdThreadIdRoute
   '/initiatives/$environmentId/$initiativeId': typeof ChatInitiativesEnvironmentIdInitiativeIdRoute
+  '/initiatives/$environmentId/$initiativeId/interview': typeof ChatInitiativesEnvironmentIdInitiativeIdInterviewRoute
   '/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId': typeof ChatLinkedViaEnvironmentIdLinkedEnvironmentIdLinkedThreadIdRoute
 }
 export interface FileRoutesById {
@@ -464,6 +473,7 @@ export interface FileRoutesById {
   '/_chat/settings/worktrees': typeof ChatSettingsWorktreesRoute
   '/threads/$environmentId/$threadId': typeof ThreadsEnvironmentIdThreadIdRoute
   '/_chat/initiatives_/$environmentId/$initiativeId': typeof ChatInitiativesEnvironmentIdInitiativeIdRoute
+  '/_chat/initiatives_/$environmentId/$initiativeId_/interview': typeof ChatInitiativesEnvironmentIdInitiativeIdInterviewRoute
   '/_chat/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId': typeof ChatLinkedViaEnvironmentIdLinkedEnvironmentIdLinkedThreadIdRoute
 }
 export interface FileRouteTypes {
@@ -516,6 +526,7 @@ export interface FileRouteTypes {
     | '/settings/worktrees'
     | '/threads/$environmentId/$threadId'
     | '/initiatives/$environmentId/$initiativeId'
+    | '/initiatives/$environmentId/$initiativeId/interview'
     | '/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -566,6 +577,7 @@ export interface FileRouteTypes {
     | '/settings/worktrees'
     | '/threads/$environmentId/$threadId'
     | '/initiatives/$environmentId/$initiativeId'
+    | '/initiatives/$environmentId/$initiativeId/interview'
     | '/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId'
   id:
     | '__root__'
@@ -617,6 +629,7 @@ export interface FileRouteTypes {
     | '/_chat/settings/worktrees'
     | '/threads/$environmentId/$threadId'
     | '/_chat/initiatives_/$environmentId/$initiativeId'
+    | '/_chat/initiatives_/$environmentId/$initiativeId_/interview'
     | '/_chat/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId'
   fileRoutesById: FileRoutesById
 }
@@ -977,6 +990,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ChatLinkedViaEnvironmentIdLinkedEnvironmentIdLinkedThreadIdRouteImport
       parentRoute: typeof ChatRoute
     }
+    '/_chat/initiatives_/$environmentId/$initiativeId_/interview': {
+      id: '/_chat/initiatives_/$environmentId/$initiativeId_/interview'
+      path: '/initiatives/$environmentId/$initiativeId/interview'
+      fullPath: '/initiatives/$environmentId/$initiativeId/interview'
+      preLoaderRoute: typeof ChatInitiativesEnvironmentIdInitiativeIdInterviewRouteImport
+      parentRoute: typeof ChatRoute
+    }
   }
 }
 
@@ -1058,6 +1078,7 @@ interface ChatRouteChildren {
   ChatEnvironmentIdThreadIdRoute: typeof ChatEnvironmentIdThreadIdRoute
   ChatDraftDraftIdRoute: typeof ChatDraftDraftIdRoute
   ChatInitiativesEnvironmentIdInitiativeIdRoute: typeof ChatInitiativesEnvironmentIdInitiativeIdRoute
+  ChatInitiativesEnvironmentIdInitiativeIdInterviewRoute: typeof ChatInitiativesEnvironmentIdInitiativeIdInterviewRoute
   ChatLinkedViaEnvironmentIdLinkedEnvironmentIdLinkedThreadIdRoute: typeof ChatLinkedViaEnvironmentIdLinkedEnvironmentIdLinkedThreadIdRoute
 }
 
@@ -1074,6 +1095,8 @@ const ChatRouteChildren: ChatRouteChildren = {
   ChatDraftDraftIdRoute: ChatDraftDraftIdRoute,
   ChatInitiativesEnvironmentIdInitiativeIdRoute:
     ChatInitiativesEnvironmentIdInitiativeIdRoute,
+  ChatInitiativesEnvironmentIdInitiativeIdInterviewRoute:
+    ChatInitiativesEnvironmentIdInitiativeIdInterviewRoute,
   ChatLinkedViaEnvironmentIdLinkedEnvironmentIdLinkedThreadIdRoute:
     ChatLinkedViaEnvironmentIdLinkedEnvironmentIdLinkedThreadIdRoute,
 }

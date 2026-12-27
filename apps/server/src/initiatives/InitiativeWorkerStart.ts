@@ -63,6 +63,8 @@ export class InitiativeWorkerStartError extends Schema.TaggedError<InitiativeWor
       "paused",
       "archived",
       "fetch-failed",
+      /** The branch of `base` is gone, or has another commit now. */
+      "base-changed",
       "provider-unavailable",
       "model-unavailable",
       "invalid-options",
@@ -96,6 +98,8 @@ interface InitiativeWorkerStartInput {
     readonly model?: string;
     readonly options?: ReadonlyArray<ProviderOptionSelection>;
   };
+  /** The branch on origin to start from, and the commit it must still have. */
+  readonly base?: { readonly branch: string; readonly commit: string } | undefined;
   /**
    * Runs in the transaction that saves the worker, whose thread is
    * `initiativeWorkerThreadId(commandId)`: what it saves is saved with the worker or not at all,
@@ -135,11 +139,12 @@ export class InitiativeWorkerStart extends Context.Service<
     /**
      * The coordinator's direct workers that take a slot. On failure, start nothing. One that
      * waits for its usage limit to reset frees its slot while its provider is switched off,
-     * though its half-finished changes stay; `countSwitchedOff` counts it anyway.
+     * though its half-finished changes stay; `countSwitchedOff` counts it anyway. `except` isn't
+     * counted.
      */
     readonly countRunning: (
       coordinatorThreadId: ThreadId,
-      options?: { readonly countSwitchedOff?: boolean },
+      options?: { readonly countSwitchedOff?: boolean; readonly except?: ThreadId | null },
     ) => Effect.Effect<number, InitiativeWorkerCountError>;
   }
 >()("t3/initiatives/InitiativeWorkerStart") {}
@@ -170,6 +175,15 @@ const notWanted = refuse("not-wanted", "This start is no longer wanted, so no wo
 const gitFailed = refuse(
   "failed",
   "Git could not compare the project's branch with origin, so no worker was started. Try again.",
+);
+
+const fetchFailed = refuse(
+  "fetch-failed",
+  "Git could not fetch origin, so no worker was started. Check your connection and that you are signed in to the Git host, then try again.",
+);
+const baseChanged = refuse(
+  "base-changed",
+  "The branch this work builds on changed while the worker was starting, so no worker was started yet.",
 );
 
 const notCoordinator = refuse(
@@ -335,14 +349,7 @@ const make = Effect.gen(function* () {
     const remote = { remoteName, branchName: branch };
     const fetched = yield* git
       .fetchWorktreeBaseCommit({ cwd, refName: branch, remote })
-      .pipe(
-        Effect.mapError(
-          refuse(
-            "fetch-failed",
-            "Git could not fetch origin, so no worker was started. Check your connection and that you are signed in to the Git host, then try again.",
-          ),
-        ),
-      );
+      .pipe(Effect.mapError(fetchFailed));
     if (fetched === null) return local;
     const { stdout } = yield* git
       .execute({
@@ -361,6 +368,22 @@ const make = Effect.gen(function* () {
           baseRef: pinnedBase(`refs/remotes/${fetched.remoteRefName}`, fetched.commitSha),
           commitsLeftOut: localOnly,
         };
+  });
+
+  /** The branch of another worker's pull request, whose commit was chosen before the fetch. */
+  const stackedBase = Effect.fn("InitiativeWorkerStart.stackedBase")(function* (
+    cwd: string,
+    { branch, commit }: NonNullable<InitiativeWorkerStartInput["base"]>,
+  ) {
+    const remote = { remoteName: "origin", branchName: branch };
+    const fetched = yield* git
+      .fetchWorktreeBaseCommit({ cwd, refName: branch, remote })
+      .pipe(Effect.mapError(fetchFailed));
+    if (fetched?.commitSha !== commit) return yield* baseChanged();
+    return {
+      baseRef: pinnedBase(`refs/remotes/${fetched.remoteRefName}`, commit),
+      commitsLeftOut: 0,
+    };
   });
 
   /** The project's folder, and whether its workers get a worktree or share it. */
@@ -391,6 +414,7 @@ const make = Effect.gen(function* () {
 
   const planWorkspace = Effect.fn("InitiativeWorkerStart.planWorkspace")(function* (
     thread: OrchestrationV2ThreadProjection["thread"],
+    base: InitiativeWorkerStartInput["base"],
   ): Effect.fn.Return<
     {
       readonly workspaceStrategy?: OrchestrationV2ThreadLaunchWorkspaceStrategy;
@@ -413,7 +437,9 @@ const make = Effect.gen(function* () {
       };
     }
     const repositories = yield* projectRepositories(projectId);
-    const { baseRef, commitsLeftOut } = yield* newestBase(cwd);
+    const { baseRef, commitsLeftOut } = yield* base === undefined
+      ? newestBase(cwd)
+      : stackedBase(cwd, base);
     return {
       workspaceStrategy: { type: "worktree", baseRef, startFromOrigin: false, ...repositories },
       commitsLeftOut,
@@ -520,7 +546,7 @@ const make = Effect.gen(function* () {
       if (started !== null) return { workerThreadId: started, commitsLeftOut: null };
 
       const { thread: coordinator } = yield* resolveWorker(input, commandId);
-      const { workspaceStrategy, commitsLeftOut } = yield* planWorkspace(coordinator);
+      const { workspaceStrategy, commitsLeftOut } = yield* planWorkspace(coordinator, input.base);
       // The fetch can take minutes, in which a provider can be switched off or signed out.
       const resolved = yield* resolveWorker(input, commandId);
 
@@ -680,6 +706,7 @@ const make = Effect.gen(function* () {
                     ),
             },
             coordinatorThreadId,
+            options?.except,
           ),
         )
         .pipe(NodeSqliteClient.readOnly);

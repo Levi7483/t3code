@@ -3,8 +3,10 @@ import {
   isProviderNativeSubagentThread,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
+import { ownPullRequests } from "@t3tools/contracts/initiativeTask";
 import type { PullRequestState } from "@t3tools/contracts/pullRequest";
 import type { ThreadLinkedPullRequest } from "@t3tools/contracts/threadPullRequest";
+import { isOnlyInStack } from "@t3tools/shared/threadPullRequests";
 import * as DateTime from "effect/DateTime";
 
 import {
@@ -112,17 +114,26 @@ export function initiativeWorkerPlacement(
   if (shell.settledOverride === "settled") return { group: "resolved", reason: null };
   const linked = visibleThreadPullRequests(thread.pullRequests);
   // One found a moment ago, or that could not be read, has no state; it is almost always open.
-  const pullRequests = linked.map(({ number, snapshot }) => ({
-    number,
-    state: snapshot?.state ?? "open",
-  }));
   const branch = thread.branchPullRequest;
-  if (branch && !pullRequests.some(({ state }) => state === "open")) {
-    const key = legacyThreadPullRequestKey(branch);
-    if (!linked.some((link) => threadPullRequestKeysEqual(link, key))) {
-      pullRequests.push({ number: branch.number, state: branchPullRequestState(branch) ?? "open" });
-    }
+  const branchKey = branch ? legacyThreadPullRequestKey(branch) : null;
+  const isOnBranch = (link: (typeof linked)[number]) =>
+    branchKey !== null && threadPullRequestKeysEqual(link, branchKey);
+  const all: Array<{ number: number; state: PullRequestState; stacked: boolean }> = linked.map(
+    (link) => ({
+      number: link.number,
+      state: link.snapshot?.state ?? "open",
+      stacked: isOnlyInStack(link, thread.branch) && !isOnBranch(link),
+    }),
+  );
+  if (
+    branch &&
+    !all.some(({ state, stacked }) => state === "open" && !stacked) &&
+    !linked.some(isOnBranch)
+  ) {
+    const state = branchPullRequestState(branch) ?? "open";
+    all.push({ number: branch.number, state, stacked: false });
   }
+  const pullRequests = ownPullRequests(all);
   const open = pullRequests.find(({ state }) => state === "open");
   if (open !== undefined) return { group: "ready", reason: { pullRequest: open.number } };
   const allMerged =

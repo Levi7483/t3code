@@ -23,7 +23,10 @@ import {
 } from "@t3tools/client-runtime/initiative-board";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { canStartOn, waitOnceApproved } from "@t3tools/client-runtime/initiative-plan";
-import type { InitiativeTaskRow } from "@t3tools/client-runtime/initiative-task-list";
+import type {
+  InitiativeQueueDrop,
+  InitiativeTaskRow,
+} from "@t3tools/client-runtime/initiative-task-list";
 import { mayContainStandaloneIssueLink } from "@t3tools/client-runtime/issue-links";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
@@ -82,7 +85,6 @@ import { useMovesBy } from "./useMovesBy";
 import {
   NOT_SENT,
   type PlanVersion,
-  type QueueGap,
   showNotSent,
   useForgetDecided,
   usePlanActions,
@@ -114,9 +116,8 @@ type Drop =
   | { readonly kind: "move"; readonly after: InitiativeTaskId | null }
   | {
       readonly kind: "approve";
-      readonly version: PlanVersion;
       readonly after: InitiativeTaskId | null | undefined;
-      readonly held: QueueGap;
+      readonly drop: InitiativeQueueDrop;
     };
 
 export function InitiativeBoard({
@@ -149,10 +150,7 @@ export function InitiativeBoard({
   const workersError = familyRead === "failed" ? familyError : null;
   const needsYou = useNeedsYou(threadRef);
   const portalContainer = usePortalContainer();
-  const changes = useInitiativeTaskChanges(
-    threadRef,
-    rows.map(({ task }) => task),
-  );
+  const changes = useInitiativeTaskChanges(threadRef, rows);
   const hasPlan = useInitiativePlanSupported(environmentId);
   const queue = useAtomValue(initiativeQueueAtom(threadKey(threadRef)));
   const plan = usePlanActions(threadRef);
@@ -179,14 +177,14 @@ export function InitiativeBoard({
   const [firstColumn, setFirstColumn] = useState<InitiativeBoardColumn | null>(null);
 
   const byId = new Map(rows.map((row) => [row.task.id, row]));
-  const ordered = changes.tasks.flatMap(({ id }) => byId.get(id) ?? []);
+  const ordered = changes.rows;
+  const orderedTasks = ordered.map(({ task }) => task);
   // Once its stage has moved on, a task is where that says.
   const approving = changes.approving.filter((id) => {
     const stage = byId.get(id)?.stage;
     return stage === "todo" || stage === "queued";
   });
   const { columns, canceled, unknown, checking } = initiativeBoard(ordered, { held, approving });
-  const changing = [...changes.changing, ...plan.busy];
   const boardColumns = initiativeBoardColumns(hasPlan);
 
   const summary = useBoardSummary(threadRef, ordered, { canChange });
@@ -223,7 +221,7 @@ export function InitiativeBoard({
     over: { readonly id: UniqueIdentifier } | null,
     collisions: ReadonlyArray<Collision> | null,
   ): Drop => {
-    if (drag === null || over === null || changing.includes(drag.id)) return { kind: "nothing" };
+    if (drag === null || over === null || plan.busy.includes(drag.id)) return { kind: "nothing" };
     const { id, home, version } = drag;
     const task = byId.get(id)?.task;
     const isHome = idsNow[home].includes(id);
@@ -250,10 +248,9 @@ export function InitiativeBoard({
     if (version === null) {
       return { kind: task?.plan?.queued === true ? "already-approved" : "nothing" };
     }
-    const held = { heldIds, gap };
-    const { fingerprint } = version;
-    const drop = initiativeBoardApproval({ rows: ordered, approving, id, fingerprint, ...held });
-    return drop.kind === "send" ? { kind: "approve", version, after: drop.after, held } : drop;
+    const drop = { fingerprint: version.fingerprint, heldIds, gap };
+    const now = initiativeBoardApproval({ rows: ordered, approving, id, ...drop });
+    return now.kind === "send" ? { kind: "approve", after: now.after, drop } : now;
   };
   const endDrag = () => {
     setDrag(null);
@@ -321,7 +318,7 @@ export function InitiativeBoard({
       ...task,
       plan: { ...planned, approval: "approved", queued: true, waiting: wait },
     };
-    return <PlanWait threadRef={threadRef} task={approved} tasks={changes.tasks} />;
+    return <PlanWait threadRef={threadRef} task={approved} tasks={orderedTasks} />;
   };
   const approve = useStableCallback(
     (versions: ReadonlyArray<PlanVersion>) => void plan.approve(versions),
@@ -367,7 +364,7 @@ export function InitiativeBoard({
   const layoutAbove = `${isOpen}:${aboveTask}`;
   const takesDrops = drag?.byPointer === true;
   const boardPlan = hasPlan
-    ? { tasks: changes.tasks, approving, approvable: plan.approvable, refused: plan.refused }
+    ? { tasks: orderedTasks, approving, approvable: plan.approvable, refused: plan.refused }
     : null;
   const countOf = (column: InitiativeBoardColumn) =>
     column === "needs-you" ? needsYouCount : columns[column].length;
@@ -483,7 +480,7 @@ export function InitiativeBoard({
               move(id, drop.after);
             } else if (drop.kind === "approve") {
               setOwnMoves(ownMoves + 1);
-              void plan.approveAt(drop.version, drop.after, drop.held);
+              void plan.approveAt(id, drop.after, drop.drop);
             } else if (drop.kind === "withdraw") {
               withdraw(id);
             } else if (drop.kind !== "nothing") {
@@ -505,7 +502,7 @@ export function InitiativeBoard({
                   familyRead={familyRead}
                   held={held}
                   canChange={canChange}
-                  changing={changing}
+                  changing={plan.busy}
                   selected={isEmpty || selected === column}
                   takesDrops={takesDrops}
                   layoutAbove={layoutAbove}
@@ -524,7 +521,7 @@ export function InitiativeBoard({
                   rows={columns[column]}
                   canceled={column === "done" ? canceled : NO_ROWS}
                   canChange={canChange}
-                  changing={changing}
+                  changing={plan.busy}
                   selected={selected === column}
                   takesDrops={takesDrops}
                   outlinesDrop={column === "todo" && drag?.home === "queued" && canChange}
@@ -586,7 +583,7 @@ export function InitiativeBoard({
           tasks={tasks}
           row={tasks.open?.kind === "task" ? byId.get(tasks.open.id) : undefined}
           canChange={canChange}
-          changing={changing}
+          changing={plan.busy}
           layoutAbove={aboveTask}
           onDecide={decide}
         />

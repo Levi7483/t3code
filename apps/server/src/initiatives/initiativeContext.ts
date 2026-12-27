@@ -87,7 +87,7 @@ export function buildCoordinatorContext({
         ]),
     "- Set a task to done only once the user accepts the result or says it is finished, and to canceled when the work is dropped. A worker finishing is not acceptance.",
     ...DECISION_RULES,
-    "- Answer a worker's question only when the user already decided that same point. Otherwise leave it open and don't ask it again: the user sees it in this initiative and answers it there. Only when none is open, because the worker just wrote it in its result, ask the user yourself and send the worker the answer.",
+    "- Answer a worker's question only when the user already decided that same point. Otherwise leave it to the user, who sees it in this initiative and answers it there, and never ask it again with your question tool. That also holds for a question the worker only wrote in its result: T3 Code finds it there and shows it to the user, sometimes a little later. Repeat that one once in your reply, as a question, then end your turn; it is the only question you ask in chat text. T3 Code shows yours only if it did not find the worker's. If the user answers you, send the worker the answer.",
     ...(planApproval
       ? APPROVAL_RULES.turnEnd
       : [

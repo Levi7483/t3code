@@ -156,6 +156,8 @@ export interface ServePlanOptions {
   readonly announced?: boolean;
   /** Whether the server suggests Linear updates. None wait until `setWaitingSuggestions`. */
   readonly suggestions?: boolean;
+  /** Whether initiatives can run on their own. */
+  readonly runs?: boolean;
   /** What the user last saw. Left out, the server is too old to keep it. */
   readonly lastSeen?: InitiativeLastSeen;
   /** The project is a checkout of a known repository, so each worker can have its own. */
@@ -221,6 +223,7 @@ export function servePlan(id: string, options: ServePlanOptions) {
         initiativePlanApproval: options.announced ?? true,
         initiativeLinear: options.suggestions ?? false,
         initiativeLinearSuggestions: options.suggestions ?? false,
+        initiativeRuns: options.runs ?? false,
         initiativeLastSeen: options.lastSeen !== undefined,
         acceptCommands: true,
         ...(options.knowsRepository
@@ -298,12 +301,12 @@ export function servePlan(id: string, options: ServePlanOptions) {
         }),
       ),
     );
+  const savedNow = () => new Date(Date.parse(AT) + calls.length * 1_000).toISOString();
   /** Puts the task behind another one, or on top. */
   const place = (task: string, after: string | null | undefined) => {
-    const updatedAt = new Date(Date.parse(AT) + calls.length * 1_000).toISOString();
     const moved = {
       ...list.update((same) => same).tasks.find((entry) => entry.id === task)!,
-      updatedAt,
+      updatedAt: savedNow(),
     };
     setTasks((tasks) => {
       const others = tasks.filter((entry) => entry.id !== task);
@@ -349,9 +352,19 @@ export function servePlan(id: string, options: ServePlanOptions) {
     list.update((current) => ({ ...current, queue: { ...current.queue, stopped: null } }));
     return {};
   });
-  // Only the order, as nothing else about a task is changed in these tests.
-  answer(WS_METHODS.initiativeTasksUpdate, ({ id: task, after }: InitiativeTaskUpdateInput) =>
-    place(task, after),
+  // Only the order and whether it is finished, as nothing else is changed in these tests.
+  answer(
+    WS_METHODS.initiativeTasksUpdate,
+    ({ id: task, after, resolution: outcome }: InitiativeTaskUpdateInput) => {
+      if (outcome === undefined) return place(task, after);
+      decided(task, { approval: "none", queued: false });
+      const resolution = outcome && { outcome, at: AT };
+      change(task, outcome === null ? {} : { fingerprint: null }, {
+        resolution,
+        updatedAt: savedNow(),
+      });
+      return list.update((same) => same).tasks.find((entry) => entry.id === task);
+    },
   );
   stack.use(
     answerRpc(

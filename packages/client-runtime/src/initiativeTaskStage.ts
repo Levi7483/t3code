@@ -1,4 +1,4 @@
-import type { InitiativeTask } from "@t3tools/contracts/initiativeTask";
+import { ownPullRequests, type InitiativeTask } from "@t3tools/contracts/initiativeTask";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 
 import {
@@ -41,7 +41,7 @@ export function initiativeTaskStage(
   if (resolution !== null) return resolution.outcome;
   if (worker === null) return stageWithoutWorker(task) ?? "todo";
   if (worker.gone !== null) {
-    const states = worker.pullRequests.map((pullRequest) =>
+    const states = ownPullRequests(worker.pullRequests).map((pullRequest) =>
       pullRequest.state === "merged"
         ? "merged"
         : (readPullRequestState(pullRequest) ?? pullRequest.state ?? "open"),

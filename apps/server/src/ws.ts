@@ -187,6 +187,9 @@ import * as InitiativeLinearSuggestionPoster from "./initiatives/InitiativeLinea
 import * as InitiativeLinearSuggestions from "./initiatives/InitiativeLinearSuggestions.ts";
 import * as InitiativePlanService from "./initiatives/InitiativePlanService.ts";
 import * as InitiativeQueueService from "./initiatives/InitiativeQueueService.ts";
+import * as InitiativeInterviewService from "./initiatives/InitiativeInterviewService.ts";
+import * as InitiativeRunFeed from "./initiatives/InitiativeRunFeed.ts";
+import * as RunPullRequestPolicy from "./initiatives/RunPullRequestPolicy.ts";
 import * as InitiativeTaskService from "./initiatives/InitiativeTaskService.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
@@ -3500,6 +3503,8 @@ const layerWsRpc = (
         const homeWidgets = yield* HomeWidgets.HomeWidgetService;
         const initiatives = yield* InitiativeService.InitiativeService;
         const initiativeLastSeen = yield* InitiativeLastSeenService.InitiativeLastSeenService;
+        const initiativeRuns = yield* InitiativeRunFeed.InitiativeRunFeed;
+        const interviews = yield* InitiativeInterviewService.InitiativeInterviewService;
         const initiativeTasks = yield* InitiativeTaskService.InitiativeTaskService;
         const initiativePlans = yield* InitiativePlanService.InitiativePlanService;
         const initiativeQueue = yield* InitiativeQueueService.InitiativeQueueService;
@@ -3517,6 +3522,7 @@ const layerWsRpc = (
         const feedbackStore = yield* FeedbackStore.FeedbackStore;
         const guestShares = yield* GuestShareService.GuestShareService;
         const pullRequests = yield* PullRequestService.PullRequestService;
+        const runPullRequestPolicy = yield* RunPullRequestPolicy.RunPullRequestPolicy;
         const issues = yield* IssueService.IssueService;
         const threadIssues = yield* ThreadIssueService.ThreadIssueService;
         const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
@@ -4144,6 +4150,42 @@ const layerWsRpc = (
             Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
               Effect.andThen(initiativeLastSeen.mark(input)),
             ),
+          [WS_METHODS.initiativeRunHeldPullRequest]: (input) =>
+            withPullRequestViewer(input, pullRequests.heldPullRequest(input)),
+          [WS_METHODS.initiativeRunSubscribe]: (input) =>
+            initiativeRuns.subscribe(input.initiativeId),
+          [WS_METHODS.initiativeRunSubscribeInterview]: (input) =>
+            interviews.subscribe(input.initiativeId),
+          [WS_METHODS.initiativeRunAnswer]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(interviews.answer(input)),
+              Effect.as({}),
+            ),
+          [WS_METHODS.initiativeRunFinish]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(interviews.finish(input)),
+              Effect.as({}),
+            ),
+          [WS_METHODS.initiativeRunKeepAfterAll]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(interviews.keepAfterAll(input)),
+              Effect.as({}),
+            ),
+          [WS_METHODS.initiativeRunRetryReady]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(interviews.retryReady(input)),
+              Effect.as({}),
+            ),
+          [WS_METHODS.initiativeRunClose]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(interviews.close(input)),
+              Effect.as({}),
+            ),
+          [WS_METHODS.initiativeRunReopen]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(interviews.reopen(input)),
+              Effect.as({}),
+            ),
           [WS_METHODS.initiativeTasksSubscribe]: (input) =>
             initiativeQueue.subscribeList(input.initiativeId),
           [WS_METHODS.initiativeTasksSubscribeDetails]: (input) =>
@@ -4726,7 +4768,7 @@ const layerWsRpc = (
           [WS_METHODS.pullRequestsSetFilesViewed]: (input) =>
             withPullRequestViewer(input, pullRequests.setFilesViewed(input)),
           [WS_METHODS.pullRequestsRunAction]: (input) =>
-            withPullRequestViewer(input, pullRequests.runAction(input)).pipe(
+            withPullRequestViewer(input, pullRequests.runAction(input, { kind: "user" })).pipe(
               Effect.tap(() =>
                 resolvePullRequestSyncKey(input).pipe(
                   Effect.flatMap((key) =>
@@ -4736,15 +4778,15 @@ const layerWsRpc = (
               ),
             ),
           [WS_METHODS.pullRequestsUpdate]: (input) =>
-            withPullRequestViewer(input, pullRequests.update(input)),
+            withPullRequestViewer(input, pullRequests.update(input, { kind: "user" })),
           [WS_METHODS.pullRequestsComment]: (input) =>
-            withPullRequestViewer(input, pullRequests.comment(input)),
+            withPullRequestViewer(input, pullRequests.comment(input, { kind: "user" })),
           [WS_METHODS.pullRequestsUpdateComment]: (input) =>
-            withPullRequestViewer(input, pullRequests.updateComment(input)),
+            withPullRequestViewer(input, pullRequests.updateComment(input, { kind: "user" })),
           [WS_METHODS.pullRequestsSubmitReview]: (input) =>
-            withPullRequestViewer(input, pullRequests.submitReview(input)),
+            withPullRequestViewer(input, pullRequests.submitReview(input, { kind: "user" })),
           [WS_METHODS.pullRequestsReplyToThread]: (input) =>
-            withPullRequestViewer(input, pullRequests.replyToThread(input)),
+            withPullRequestViewer(input, pullRequests.replyToThread(input, { kind: "user" })),
           [WS_METHODS.pullRequestsSetThreadResolution]: (input) =>
             withPullRequestViewer(input, pullRequests.setThreadResolution(input)),
           [WS_METHODS.pullRequestsSetReaction]: (input) =>
@@ -5120,6 +5162,14 @@ const layerWsRpc = (
                               RepositoryIdentityResolver.RepositoryIdentityResolver,
                               repositoryIdentityResolver,
                             ),
+                            Effect.provideService(
+                              PullRequestService.PullRequestService,
+                              pullRequests,
+                            ),
+                            Effect.provideService(
+                              RunPullRequestPolicy.RunPullRequestPolicy,
+                              runPullRequestPolicy,
+                            ),
                           )
                       ).pipe(
                         Effect.andThen(
@@ -5446,6 +5496,7 @@ export const layer = Layer.unwrap(
     const providerMaintenanceRunner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
     const npmRelease = yield* NpmRelease.NpmRelease;
     const pullRequests = yield* PullRequestService.PullRequestService;
+    const runPullRequestPolicy = yield* RunPullRequestPolicy.RunPullRequestPolicy;
     const issues = yield* IssueService.IssueService;
     const threadIssues = yield* ThreadIssueService.ThreadIssueService;
     const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
@@ -5488,6 +5539,9 @@ export const layer = Layer.unwrap(
               Layer.provide(Layer.succeed(ServerSelfUpdate.ServerSelfUpdate, serverSelfUpdate)),
               // Share server-lifetime PR caches so WS mutations invalidate every client's HTTP diffs.
               Layer.provide(Layer.succeed(PullRequestService.PullRequestService, pullRequests)),
+              Layer.provide(
+                Layer.succeed(RunPullRequestPolicy.RunPullRequestPolicy, runPullRequestPolicy),
+              ),
               Layer.provide(Layer.succeed(IssueService.IssueService, issues)),
               Layer.provide(Layer.succeed(ThreadIssueService.ThreadIssueService, threadIssues)),
               Layer.provide(

@@ -1,10 +1,11 @@
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
-import type {
-  InitiativeQueue,
-  InitiativeTask,
-  InitiativeTaskId,
-  InitiativeTaskLinearMark,
-  InitiativeTaskWait,
+import {
+  type InitiativeQueue,
+  type InitiativeTask,
+  type InitiativeTaskId,
+  type InitiativeTaskLinearMark,
+  type InitiativeTaskWait,
+  ownPullRequests,
 } from "@t3tools/contracts/initiativeTask";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { isProviderAvailable, type ServerProvider } from "@t3tools/contracts/server";
@@ -28,12 +29,9 @@ function isFinished(task: InitiativeTask): boolean {
   if (stage !== null) return isOver(stage);
   // The thread of a live worker is not loaded here, so this goes by what the server says about it.
   const { worker } = task;
-  return (
-    worker !== null &&
-    (worker.resolved ||
-      (worker.pullRequests.length > 0 &&
-        worker.pullRequests.every(({ state }) => state === "merged")))
-  );
+  if (worker === null) return false;
+  const own = ownPullRequests(worker.pullRequests);
+  return worker.resolved || (own.length > 0 && own.every(({ state }) => state === "merged"));
 }
 
 /**
@@ -161,6 +159,11 @@ export function overlappingTasks(
 /** Why a queued task has not started, with the titles of the tasks it names. */
 type InitiativePlanWait =
   | { readonly kind: "tasks"; readonly titles: ReadonlyArray<string> }
+  | {
+      readonly kind: "base";
+      readonly reason: Extract<InitiativeTaskWait, { readonly kind: "base" }>["reason"];
+      readonly titles: ReadonlyArray<string>;
+    }
   /** What it waits for is no longer in the initiative. */
   | { readonly kind: "missing-task" }
   | { readonly kind: "canceled-task"; readonly title: string }
@@ -188,6 +191,12 @@ export function planWait(
     case "tasks": {
       const titles = waiting.taskIds.flatMap((id) => titleOf(id) ?? []);
       return titles.length === 0 ? { kind: "missing-task" } : { kind: "tasks", titles };
+    }
+    case "base": {
+      const titles = waiting.taskIds.flatMap((id) => titleOf(id) ?? []);
+      return titles.length === 0
+        ? { kind: "missing-task" }
+        : { kind: "base", reason: waiting.reason, titles };
     }
     case "canceled-task": {
       const title = titleOf(waiting.taskId);

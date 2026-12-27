@@ -1,6 +1,7 @@
 import { EnvironmentAuthorizationError } from "@t3tools/contracts/auth";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { type InitiativeBlockingWorker, InitiativeError } from "@t3tools/contracts/initiative";
+import { InitiativeRunError } from "@t3tools/contracts/initiativeRun";
 import { InitiativeTaskError } from "@t3tools/contracts/initiativeTask";
 import * as Cause from "effect/Cause";
 import * as Predicate from "effect/Predicate";
@@ -30,6 +31,8 @@ export type InitiativeAction =
   /** Approve, withdraw or send back. */
   | "change-plan"
   | "set-worker-limit"
+  /** Answer, finish, close, reopen or mark ready. */
+  | "interview"
   | "mark-seen";
 
 export interface InitiativeFailure {
@@ -52,6 +55,7 @@ interface FailedInitiativeCommand {
 
 const isInitiativeError = Schema.is(InitiativeError);
 const isInitiativeTaskError = Schema.is(InitiativeTaskError);
+const isInitiativeRunError = Schema.is(InitiativeRunError);
 const isUnavailable = Schema.is(EnvironmentRpcUnavailableError);
 const isAuthorizationError = Schema.is(EnvironmentAuthorizationError);
 
@@ -62,7 +66,9 @@ function describeError(error: unknown): string {
     return "Unknown error";
   }
   // By name, because an error's cause arrives from the server as a plain `Error`.
-  return error.name === "InitiativeError" || error.name === "InitiativeTaskError"
+  return error.name === "InitiativeError" ||
+    error.name === "InitiativeTaskError" ||
+    error.name === "InitiativeRunError"
     ? `${error.name}: ${error.message}`
     : error.name;
 }
@@ -101,7 +107,9 @@ export function isLostReply(cause: Cause.Cause<unknown>): boolean {
 export function mayHaveTakenEffect(cause: Cause.Cause<unknown>): boolean {
   if (isLostReply(cause)) return true;
   const error = Cause.squash(cause);
-  if (isInitiativeError(error) || isInitiativeTaskError(error)) return error.reason === "failed";
+  if (isInitiativeError(error) || isInitiativeTaskError(error) || isInitiativeRunError(error)) {
+    return error.reason === "failed";
+  }
   return !isUnavailable(error) && !isAuthorizationError(error);
 }
 
@@ -132,6 +140,12 @@ function lostReplyMessage(action: InitiativeAction, m: M): string {
       return m(
         msg(
           "The connection was lost before T3 Code knew the result. After reconnecting, check the task list.",
+        ),
+      );
+    case "interview":
+      return m(
+        msg(
+          "The connection was lost before T3 Code knew the result. After reconnecting, check the interview.",
         ),
       );
     case "set-worker-limit":
@@ -171,7 +185,7 @@ export function describeInitiativeFailure(
       report: null,
     };
   }
-  if (isInitiativeError(error) || isInitiativeTaskError(error)) {
+  if (isInitiativeError(error) || isInitiativeTaskError(error) || isInitiativeRunError(error)) {
     const unexpected = error.reason === "failed" && error.cause !== undefined;
     return {
       kind: unexpected ? "unexpected" : "known",

@@ -39,8 +39,18 @@ export const InitiativeTaskPullRequest = Schema.Struct({
   ...ThreadLinkedPullRequest.fields,
   /** Null while unknown, which counts as open. */
   state: ForwardCompatibleNullable(PullRequestState),
+  /** T3 linked it only because it is in the same stack; its merge says nothing about this worker. */
+  stacked: Schema.optionalKey(Schema.Boolean),
 });
 export type InitiativeTaskPullRequest = typeof InitiativeTaskPullRequest.Type;
+
+/** Those that say whether a worker's work is merged: its own, or all when it has none. */
+export const ownPullRequests = <PullRequest extends { readonly stacked?: boolean }>(
+  pullRequests: ReadonlyArray<PullRequest>,
+): ReadonlyArray<PullRequest> => {
+  const own = pullRequests.filter(({ stacked }) => stacked !== true);
+  return own.length === 0 ? pullRequests : own;
+};
 
 /** Read from the worker's own thread each time; nothing of it but the id is saved on the task. */
 export const InitiativeTaskWorker = Schema.Struct({
@@ -89,6 +99,24 @@ export const InitiativeTaskWait = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("canceled-task"), taskId: InitiativeTaskId }),
   /** Not done yet, or no longer in the initiative. */
   Schema.Struct({ kind: Schema.Literal("tasks"), taskIds: Schema.Array(InitiativeTaskId) }),
+  /** What they did so far can't be built on: no one branch to start from has all of it. */
+  Schema.Struct({
+    kind: Schema.Literal("base"),
+    taskIds: Schema.Array(InitiativeTaskId),
+    reason: Schema.Literals([
+      /** Its pull requests don't build on each other. */
+      "several",
+      "no-pull-request",
+      "not-pushed",
+      "closed",
+      /** The pull request's branch isn't in this repository. */
+      "no-branch",
+      /** No branch contains the work of all of them. */
+      "not-in-line",
+      /** The host, Git or the worktree can't be read. */
+      "unread",
+    ]),
+  }),
   Schema.Struct({ kind: Schema.Literal("retry"), at: IsoDateTime, message: Schema.String }),
   Schema.Struct({
     kind: Schema.Literals([

@@ -20,6 +20,7 @@ import {
 } from "../cloud/config.ts";
 import * as ServerConfig from "../config.ts";
 import { InitiativePlanApproval } from "../initiatives/InitiativePlanApproval.ts";
+import * as InitiativeRuns from "../initiatives/InitiativeRuns.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ServerEnvironment from "./ServerEnvironment.ts";
 
@@ -193,6 +194,15 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
       expect(
         yield* capabilitiesWith(Layer.succeed(InitiativePlanApproval, false)),
       ).not.toHaveProperty("initiativePlanApproval");
+      // Runs need plan approval, so their own switch isn't enough.
+      const layerRuns = Layer.succeed(InitiativeRuns.InitiativeRuns, true);
+      const layerNoApproval = Layer.succeed(InitiativePlanApproval, false);
+      const offered = yield* Effect.forEach(
+        [Layer.empty, layerNoApproval, Layer.merge(layerRuns, layerNoApproval), layerRuns],
+        (switched) =>
+          Effect.map(capabilitiesWith(switched), ({ initiativeRuns }) => initiativeRuns),
+      );
+      expect(offered).toEqual([undefined, undefined, undefined, true]);
     }),
   );
   it.effect.each([

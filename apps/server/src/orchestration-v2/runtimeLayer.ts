@@ -30,8 +30,12 @@ import * as InitiativeLinearSuggestionPoster from "../initiatives/InitiativeLine
 import * as InitiativeLinearSuggestions from "../initiatives/InitiativeLinearSuggestions.ts";
 import * as InitiativePlanService from "../initiatives/InitiativePlanService.ts";
 import * as InitiativeQueueService from "../initiatives/InitiativeQueueService.ts";
+import * as InitiativeRunFeed from "../initiatives/InitiativeRunFeed.ts";
+import * as InitiativeRunStore from "../initiatives/InitiativeRunStore.ts";
+import * as InitiativeStackBase from "../initiatives/InitiativeStackBase.ts";
 import * as InitiativeTaskService from "../initiatives/InitiativeTaskService.ts";
 import * as RepositoryOrigin from "../initiatives/RepositoryOrigin.ts";
+import * as RunMessages from "../initiatives/runMessages.ts";
 import * as InitiativeWorkerStart from "../initiatives/InitiativeWorkerStart.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
@@ -400,6 +404,21 @@ const layerInitiativeWorkerStartProvided = InitiativeWorkerStart.layer.pipe(
     ).pipe(Layer.provideMerge(Layer.merge(layerProjectService, ProjectionStore.layer))),
   ),
 );
+/** One instance, so that the interview hears what any other part saves. */
+export const layerInitiativeRunStoreProvided = InitiativeRunStore.layer.pipe(
+  Layer.provide(InitiativeStore.layer),
+);
+const layerInitiativeRunFeedProvided = InitiativeRunFeed.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      InitiativeStore.layer,
+      layerInitiativeRunStoreProvided,
+      layerInitiativeTaskServiceProvided,
+      layerInitiativeWorkerStartProvided,
+      layerEventSink,
+    ),
+  ),
+);
 const layerInitiativeSentBackNotifierProvided = InitiativeSentBackNotifier.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -412,9 +431,32 @@ const layerInitiativeSentBackNotifierProvided = InitiativeSentBackNotifier.layer
     ).pipe(Layer.provideMerge(ProjectionStore.layer)),
   ),
 );
+const layerRunMessagesProvided = RunMessages.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      InitiativeStore.layer,
+      layerThreadManagementProvided,
+      layerOrchestratorProvided,
+      layerCommandReceiptStoreProvided,
+    ).pipe(Layer.provideMerge(ProjectionStore.layer)),
+  ),
+);
+const layerInitiativeStackBaseProvided = InitiativeStackBase.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      layerInitiativeRunStoreProvided,
+      layerInitiativeTaskServiceProvided,
+      layerOrchestratorProvided,
+      layerThreadLaunchProvided,
+    ).pipe(Layer.provideMerge(Layer.merge(layerProjectService, ProjectionStore.layer))),
+  ),
+);
 const layerInitiativeQueueServiceProvided = InitiativeQueueService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
+      layerInitiativeStackBaseProvided,
+      layerInitiativeRunStoreProvided,
+      layerRunMessagesProvided,
       InitiativeStore.layer,
       layerInitiativeTaskServiceProvided,
       layerInitiativeWorkerStartProvided,
@@ -559,8 +601,11 @@ export const layerProduction = Layer.mergeAll(
   layerInitiativeLinearSuggestionPosterProvided,
   layerInitiativePlanServiceProvided,
   layerInitiativeWorkerStartProvided,
+  layerInitiativeRunStoreProvided,
+  layerInitiativeRunFeedProvided,
   layerInitiativeSentBackNotifierProvided,
   layerInitiativeQueueServiceProvided,
+  layerRunMessagesProvided,
   layerWorkflowsProvided,
   layerThreadWorkspaceServiceProvided,
   layerSecretRequestsProvided,

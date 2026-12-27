@@ -63,6 +63,16 @@ const pullRequest = (state: "open" | "merged"): Pick<Worker, "pullRequests"> => 
     },
   ],
 });
+/** An own pull request with one above it that T3 linked because of the stack. */
+const inStack = (
+  own: "open" | "merged",
+  above: "open" | "merged",
+): Pick<Worker, "pullRequests"> => ({
+  pullRequests: [
+    ...pullRequest(own).pullRequests,
+    ...pullRequest(above).pullRequests.map((entry) => ({ ...entry, number: 2, stacked: true })),
+  ],
+});
 const done = { resolution: { outcome: "done", at } } as const;
 const linear = (outcome: "done" | "canceled" | null): Pick<InitiativeTask, "linear"> => ({
   linear: { state: { name: "State", type: "type" }, mark: null, outcome },
@@ -153,6 +163,30 @@ it("why a queued task has not started reaches the app as the server says it", ()
   }
 });
 
+it("a task that waits for a branch names the tasks whose work is missing", () => {
+  const [a, b] = [task("a"), task("b")];
+  const wait = (taskIds: ReadonlyArray<string>) =>
+    planWait(
+      task("c", {
+        plan: plan({
+          ...approved,
+          waiting: {
+            kind: "base",
+            reason: "not-in-line",
+            taskIds: taskIds.map((id) => InitiativeTaskId.make(id)),
+          },
+        }),
+      }),
+      [a, b],
+    );
+  expect(wait(["b", "gone", "a"])).toEqual({
+    kind: "base",
+    reason: "not-in-line",
+    titles: ["Task b", "Task a"],
+  });
+  expect(wait(["gone"])).toEqual({ kind: "missing-task" });
+});
+
 const overlaps = (tasks: ReadonlyArray<InitiativeTask>) =>
   Object.fromEntries(
     [...overlappingTasks(tasks)].flatMap(([id, others]) => {
@@ -238,6 +272,24 @@ it.each<[string, ReadonlyArray<InitiativeTask>, Record<string, ReadonlyArray<str
       changes("b", ["src"]),
     ],
     MARKED,
+  ],
+  [
+    "it waits through one that is merged below an open one",
+    [
+      changes("a", ["src"], ["c"]),
+      changes("c", ["docs"], ["b"], worker(inStack("merged", "open"))),
+      changes("b", ["src"]),
+    ],
+    MARKED,
+  ],
+  [
+    "it waits through an open one below a merged one",
+    [
+      changes("a", ["src"], ["c"]),
+      changes("c", ["docs"], ["b"], worker(inStack("open", "merged"))),
+      changes("b", ["src"]),
+    ],
+    {},
   ],
   ["one has no plan", [changes("a", ["src"]), task("b")], {}],
   [

@@ -1,0 +1,494 @@
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { InitiativeRunDecisionId, InitiativeRunId } from "@t3tools/contracts/initiativeRun";
+import { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
+import { describe, expect, it } from "@effect/vitest";
+
+import {
+  decisionId,
+  finishBlocker,
+  interviewFingerprint,
+  isBlocking,
+  isInterviewReady,
+  isReviewNeeded,
+  pullRequestsTouched,
+  releaseKept,
+  releaseOf,
+  reviewCovers,
+  settleAnswer,
+} from "./runInterview.ts";
+
+const thread = (id: string) => ThreadId.make(id);
+
+describe("decisionId", () => {
+  const run = InitiativeRunId.make("run-1");
+  const asked = { threadId: thread("a"), question: "Which library parses dates?" };
+
+  it("is the same for the same source, however the question is spaced or capitalized", () => {
+    const id = decisionId(run, asked);
+    expect(id).toMatch(/^[0-9a-f]{32}$/);
+    for (const question of [asked.question, "  which LIBRARY\n\tparses   dates? "]) {
+      expect(decisionId(run, { ...asked, question })).toBe(id);
+    }
+  });
+
+  it("differs for every other run, kind of source and value", () => {
+    const ids = [
+      decisionId(run, asked),
+      decisionId(InitiativeRunId.make("run-2"), asked),
+      decisionId(run, { ...asked, threadId: thread("b") }),
+      decisionId(run, { ...asked, threadId: null }),
+      decisionId(run, { ...asked, question: "Which library parses date s?" }),
+      // The same two values, as each kind of source, and split elsewhere.
+      decisionId(run, { threadId: thread("a"), question: "bc" }),
+      decisionId(run, { requestId: "a", questionId: "bc" }),
+      decisionId(run, { requestId: "ab", questionId: "c" }),
+      decisionId(run, { key: "abc" }),
+      // Only a question's text is made alike.
+      decisionId(run, { requestId: "a", questionId: "BC" }),
+      decisionId(run, { key: "ABC" }),
+    ];
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+});
+
+describe("pullRequestsTouched", () => {
+  const tasks = (ids: ReadonlyArray<string>) => ids.map((id) => InitiativeTaskId.make(id));
+  const pr = (
+    name: string,
+    from: {
+      readonly thread?: string;
+      readonly workers?: ReadonlyArray<string>;
+      readonly state?: "before" | "held" | "released";
+      readonly tasks?: ReadonlyArray<string>;
+      readonly below?: number;
+      /** The number of the pull request it was merged into. */
+      readonly into?: number;
+    } = {},
+  ) => {
+    const [host, repository, number] = name.split(/:|#/) as [string, string, string];
+    const first = from.thread ?? `of ${name}`;
+    return {
+      host,
+      repository,
+      number: Number(number),
+      threadId: thread(first),
+      workerIds: (from.workers ?? [first]).map(thread),
+      taskIds: tasks(from.tasks ?? [name]),
+      belowNumbers: from.below === undefined ? [] : [from.below],
+      state: from.state ?? ("held" as const),
+      headBranch: `branch-${number}`,
+      baseBranch: (from.into === undefined ? "main" : `branch-${from.into}`) as string | null,
+      seenState: from.into === undefined ? null : ("merged" as const),
+    };
+  };
+  const prs = [
+    pr("github.com:acme/web#12", { thread: "top", below: 11 }),
+    pr("github.com:acme/web#10", { thread: "dates", tasks: ["dates", "sorting"], below: 9 }),
+    pr("github.com:acme/web#9", { tasks: ["base"] }),
+    pr("github.com:acme/web#11", { below: 10 }),
+    pr("github.com:acme/web#13", { below: 12 }),
+    pr("github.com:acme/api#10", { tasks: ["api"] }),
+    pr("github.com:acme/api#14", { below: 10 }),
+    pr("gitlab.com:acme/web#15", { below: 10 }),
+    pr("github.com:acme/web#30", { tasks: ["loop"], below: 31 }),
+    pr("github.com:acme/web#31", { below: 30 }),
+    pr("github.com:acme/web#40", { thread: "no-task-yet" }),
+  ];
+  const web = (...numbers: ReadonlyArray<number>) =>
+    numbers.map((number) => `github.com:acme/web#${number}`);
+
+  const all = prs.map(({ host, repository, number }) => `${host}:${repository}#${number}`);
+
+  it.each<
+    readonly [
+      decision: string,
+      worker: string | null,
+      tasks: ReadonlyArray<string> | null,
+      touched: ReadonlyArray<string>,
+    ]
+  >([
+    ["of a task, with the whole stack above it", null, ["dates"], web(12, 10, 11, 13)],
+    ["in the middle of a stack, not what is below", "top", null, web(12, 13)],
+    [
+      "of a repository with the same numbers",
+      null,
+      ["api"],
+      ["github.com:acme/api#10", "github.com:acme/api#14"],
+    ],
+    ["in a loop", null, ["loop"], web(30, 31)],
+    ["of a task without a PR", null, ["planned"], []],
+    ["of two tasks, one without a PR", null, ["planned", "loop"], web(30, 31)],
+    ["of a worker without a task", "no-task-yet", null, web(40)],
+    ["of a worker whose PR has no task", "no-task-yet", ["loop"], web(30, 31, 40)],
+    ["of a worker without a PR", "idle", null, all],
+    ["of the run as a whole", null, null, all],
+  ])("a decision %s", (_, worker, named, touched) => {
+    const decision = {
+      workerThreadId: worker === null ? null : thread(worker),
+      taskIds: named === null ? null : tasks(named),
+      prKey: null,
+    };
+    expect(
+      pullRequestsTouched(decision, prs).map(
+        ({ host, repository, number }) => `${host}:${repository}#${number}`,
+      ),
+    ).toEqual(touched);
+  });
+
+  const linked = [
+    pr("github.com:acme/web#1", { tasks: ["dates"] }),
+    pr("github.com:acme/web#2", { below: 1 }),
+    pr("github.com:acme/web#3", { thread: "other", workers: ["other", "later"], tasks: [] }),
+    pr("github.com:acme/web#4", { thread: "maker" }),
+    pr("github.com:acme/web#5", { state: "before", tasks: [], thread: "lead", workers: [] }),
+    pr("github.com:acme/web#6", { below: 5 }),
+  ];
+  // The coordinator joined these first, so nobody knows whose work is in them, whatever came later.
+  const unknown = [
+    pr("github.com:acme/web#7", { thread: "lead", workers: [], tasks: [] }),
+    pr("github.com:acme/web#8", { below: 7 }),
+    pr("github.com:acme/web#9", { thread: "lead", workers: [], tasks: [], state: "released" }),
+    pr("github.com:acme/web#10", { thread: "lead", workers: [], tasks: ["rework"] }),
+    pr("github.com:acme/web#11", { thread: "lead", workers: ["fixer"], tasks: ["rework"] }),
+  ];
+  const touch = (
+    worker: string | null,
+    named: ReadonlyArray<string> | null,
+    prKey: { readonly host: string; readonly repository: string; readonly number: number } | null,
+    from: typeof linked,
+  ) =>
+    pullRequestsTouched(
+      {
+        workerThreadId: worker === null ? null : thread(worker),
+        taskIds: named === null ? null : tasks(named),
+        prKey,
+      },
+      from,
+    ).map(({ number }) => number);
+  const every = [1, 2, 3, 4, 5, 6];
+
+  it.each<
+    readonly [
+      worker: string | null,
+      tasks: ReadonlyArray<string> | null,
+      known: ReadonlyArray<number>,
+      unknown: ReadonlyArray<number>,
+    ]
+  >([
+    [null, null, every, [7, 8, 9, 10, 11]],
+    [null, [], [], []],
+    [null, ["dates"], [1, 2], [7, 8, 9, 10, 11]],
+    [null, ["planned"], [], [7, 8, 9, 10, 11]],
+    ["later", null, [3], [7, 8, 9, 10, 11]],
+    ["later", [], [3], [7, 8, 9, 10, 11]],
+    ["later", ["dates"], [1, 2, 3], [7, 8, 9, 10, 11]],
+    ["later", ["planned"], [3], [7, 8, 9, 10, 11]],
+    ["maker", null, [4], [7, 8, 9, 10, 11]],
+    ["maker", [], [4], [7, 8, 9, 10, 11]],
+    ["maker", ["dates"], [1, 2, 4], [7, 8, 9, 10, 11]],
+    ["maker", ["planned"], [4], [7, 8, 9, 10, 11]],
+    ["idle", null, every, [7, 8, 9, 10, 11]],
+    ["idle", [], every, [7, 8, 9, 10, 11]],
+    ["idle", ["dates"], [1, 2], [7, 8, 9, 10, 11]],
+    ["idle", ["planned"], [], [7, 8, 9, 10, 11]],
+  ])("a decision of worker %s and tasks %j", (worker, named, known, unclear) => {
+    expect(touch(worker, named, null, linked)).toEqual(known);
+    expect(touch(worker, named, null, [...linked, ...unknown])).toEqual([...known, ...unclear]);
+    // The pull request that a problem names says more than who caused it.
+    const prKey = { host: "github.com", repository: "acme/web", number: 1 };
+    expect(touch(worker, named, prKey, linked)).toEqual(named?.length === 0 ? known : [1, 2]);
+  });
+
+  it.each([
+    ["with one on top", { number: 1 }, [1, 2]],
+    ["from before the run", { number: 5 }, [5, 6]],
+    ["that never joined", { number: 99 }, every],
+    ["of another repository", { repository: "acme/api", number: 1 }, every],
+    ["of another host", { host: "gitlab.com", number: 1 }, every],
+  ])("a decision about one pull request %s", (_, key, touched) => {
+    const prKey = { host: "github.com", repository: "acme/web", ...key };
+    expect(touch(null, null, prKey, linked)).toEqual(touched);
+  });
+
+  it("names the pull request that a merged one went into, and what is stacked on that", () => {
+    const merged = [
+      pr("github.com:acme/web#1", {}),
+      pr("github.com:acme/web#2", { tasks: ["dates"], below: 1, into: 1 }),
+      pr("github.com:acme/web#3", { below: 1 }),
+      pr("github.com:acme/web#4", {}),
+    ];
+    expect(touch(null, ["dates"], null, merged)).toEqual([1, 2, 3]);
+    // Merged into the main branch, it is in none of the others.
+    const landed = merged.map((one) => ({ ...one, baseBranch: "main" }));
+    expect(touch(null, ["dates"], null, landed)).toEqual([2]);
+    // Without its branches, everything it stood on counts.
+    const unnamed = merged.map((one) => ({ ...one, baseBranch: null }));
+    expect(touch(null, ["dates"], null, unnamed)).toEqual([1, 2, 3]);
+  });
+});
+
+const key = (number: number) => ({ host: "github.com", repository: "acme/web", number });
+
+const held = (
+  number: number,
+  more: Partial<Parameters<typeof releaseOf>[0][number]> = {},
+): Parameters<typeof releaseOf>[0][number] & { readonly headSha: string } => ({
+  ...key(number),
+  belowNumber: null,
+  state: "held",
+  notDraft: false,
+  userReadied: false,
+  seenState: "open",
+  headSha: `sha-${number}`,
+  ...more,
+});
+
+type Answered = Parameters<typeof settleAnswer>[0];
+
+const decided = (more: Partial<Answered> = {}): Answered => ({
+  kind: "decision",
+  round: 1,
+  important: true,
+  answer: null,
+  answerText: null,
+  reworkState: null,
+  pullRequests: [key(1)],
+  ...more,
+});
+
+describe("what a decision holds back", () => {
+  it.each<readonly [string, Partial<Answered>, holds: boolean]>([
+    ["of this round", {}, true],
+    ["of this round, already kept", { answer: "keep" }, true],
+    ["of this round, a small one", { important: false }, true],
+    ["of a finished round", { round: 0 }, false],
+    ["being reworked", { round: 0, reworkState: "waiting" }, true],
+    ["reworked, not yet looked at", { round: 0, reworkState: "ready" }, true],
+    ["reworked and kept", { round: 0, reworkState: "done" }, false],
+    ["kept after all", { round: 0, reworkState: "kept" }, false],
+    ["that is only a problem", { kind: "problem" }, false],
+  ])("a decision %s", (_, more, holds) => {
+    expect(isBlocking(decided(more), 1)).toBe(holds);
+    expect(
+      releaseOf([held(1), held(2)], [decided(more)], 1).map((it) => it.pullRequest.number),
+    ).toEqual(holds ? [2] : [1, 2]);
+  });
+
+  it("releases the lowest first and knows which have nothing to mark ready", () => {
+    const released = releaseOf(
+      [
+        held(3, { belowNumber: 2 }),
+        held(2, { belowNumber: 1 }),
+        held(1),
+        held(4, { notDraft: true }),
+        held(5, { userReadied: true }),
+        held(6, { seenState: "merged" }),
+        held(7, { state: "released" }),
+        held(8, { state: "before" }),
+      ],
+      [],
+      1,
+    );
+    expect(released.map((it) => [it.pullRequest.number, it.marksReady])).toEqual([
+      [1, true],
+      [4, false],
+      [5, false],
+      [6, false],
+      [2, true],
+      [3, true],
+    ]);
+  });
+});
+
+it("releases a stack from the bottom when its middle was released before", () => {
+  const stack = [
+    held(3, { belowNumber: 2 }),
+    held(2, { belowNumber: 1, state: "released" }),
+    held(1),
+  ];
+  expect(releaseOf(stack, [], 1).map((it) => it.pullRequest.number)).toEqual([1, 3]);
+});
+
+describe("what keeping after all releases", () => {
+  const at = (minute: number) => `2026-01-01T00:0${minute}:00.000Z`;
+  const early = { createdAt: at(1) };
+  const kept = { ...decided({ round: 0, reworkState: "waiting" }), updatedAt: at(2) };
+  const onSecond = { ...kept, pullRequests: [key(2)] };
+  const numbers = (...args: Parameters<typeof releaseKept>) =>
+    releaseKept(...args).map(({ pullRequest }) => pullRequest.number);
+  const stack = [
+    { ...held(3, { belowNumber: 2 }), ...early },
+    { ...held(2, { belowNumber: 1 }), ...early },
+    { ...held(1), ...early },
+  ];
+
+  it("takes along what its own stand on, and nothing above or beside", () => {
+    const beside = { ...held(4), ...early };
+    expect(numbers([...stack, beside], [onSecond], onSecond, 1)).toEqual([1, 2]);
+  });
+
+  it("leaves what another answer still holds back", () => {
+    const other = decided({ round: 0, reworkState: "waiting", pullRequests: [key(1), key(2)] });
+    expect(numbers(stack, [onSecond, other], onSecond, 1)).toEqual([]);
+  });
+
+  it("leaves what came after the interview, and what stands on that", () => {
+    const [top, middle, bottom] = stack;
+    const late = { ...middle!, createdAt: at(3) };
+    const all = { ...kept, pullRequests: [key(1), key(2), key(3)] };
+    expect(numbers([top!, late, bottom!], [all], all, 1)).toEqual([1]);
+    // One that is closed can't be marked ready any more, so nothing waits for it.
+    expect(numbers([top!, { ...late, seenState: "closed" }, bottom!], [all], all, 1)).toEqual([
+      1, 3,
+    ]);
+  });
+});
+
+describe("what Finish needs", () => {
+  const covers = "now";
+  const finish = (
+    from: {
+      readonly state?: "running" | "ended" | "rework" | "finished" | "closed";
+      readonly review?: "running" | "done" | "failed" | "skipped" | null;
+      readonly covers?: string | null;
+      readonly decisions?: ReadonlyArray<Partial<Answered>>;
+      readonly workers?: ReadonlyArray<string>;
+    } = {},
+  ) =>
+    finishBlocker({
+      run: {
+        state: from.state ?? "ended",
+        round: 1,
+        reviewState: from.review === undefined ? "done" : from.review,
+        reviewCovers: from.covers === undefined ? covers : from.covers,
+      },
+      decisions: (from.decisions ?? []).map(decided),
+      pullRequests: [held(1)],
+      covers,
+      unfinishedWorkers: from.workers ?? [],
+    });
+  const waiting = { round: 0, reworkState: "waiting" } as const;
+
+  it.each<readonly [string, Parameters<typeof finish>[0], refusal: string | null]>([
+    ["nothing to answer", {}, null],
+    ["every answer", { decisions: [{ answer: "keep" }, { answer: "change" }] }, null],
+    ["a small choice left alone", { decisions: [{ important: false }] }, null],
+    ["a problem, which has no answer", { decisions: [{ kind: "problem" }] }, null],
+    ["one missing answer", { decisions: [{}] }, "1 decision still needs your answer."],
+    [
+      "two missing answers",
+      { decisions: [{}, { kind: "fundamental" }] },
+      "2 decisions still need your answer.",
+    ],
+    [
+      "a small choice that was reworked",
+      { decisions: [{ important: false, reworkState: "ready" }] },
+      "1 decision still needs your answer.",
+    ],
+    ["an answer still being reworked", { state: "rework", decisions: [waiting] }, null],
+    ["a failed check, which the interview shows", { review: "failed" }, null],
+    ["a check that was skipped", { review: "skipped" }, null],
+    ["no check yet", { review: null }, "haven't been checked as they are now"],
+    ["a check that runs", { review: "running" }, "is still running"],
+    ["a check of older work", { covers: "before" }, "haven't been checked as they are now"],
+    ["one worker", { workers: ["Dates"] }, '"Dates" isn\'t done yet.'],
+    ["two workers", { workers: ["Dates", "Sorting"] }, 'aren\'t done yet: "Dates", "Sorting".'],
+    ["a run that works", { state: "running" }, "isn't waiting for an interview"],
+    ["a closed interview", { state: "closed" }, "isn't waiting for an interview"],
+  ])("with %s", (_, from, refusal) => {
+    if (refusal === null) expect(finish(from)).toBeNull();
+    else expect(finish(from)).toContain(refusal);
+  });
+
+  it("needs another check after rework or a new pull request, not for one still waiting", () => {
+    const reworking = [decided(waiting)];
+    expect(isReviewNeeded("ended", [], [])).toBe(true);
+    expect(isReviewNeeded("rework", reworking, [held(1)])).toBe(false);
+    expect(isReviewNeeded("rework", reworking, [held(1), held(2)])).toBe(true);
+    expect(isReviewNeeded("rework", reworking, [held(2, { seenState: "closed" })])).toBe(false);
+    expect(isReviewNeeded("rework", [decided({ reworkState: "ready" })], [])).toBe(true);
+  });
+
+  it.each<readonly [string, ReadonlyArray<Partial<Answered>>, prs: number[], ready: boolean]>([
+    ["only rework to wait for", [waiting], [1], false],
+    ["nothing to wait for any more", [], [], true],
+    ["an answer to give", [waiting, {}], [1], true],
+    ["an answer that was given but not finished", [waiting, { answer: "keep" }], [1], true],
+    ["a pull request that nothing holds", [waiting], [1, 2], true],
+  ])("while rework goes on, an interview with %s", (_, decisions, prs, ready) => {
+    const facts = [decisions.map(decided), prs.map((number) => held(number))] as const;
+    expect(isInterviewReady({ state: "rework", round: 1 }, ...facts)).toBe(ready);
+    expect(isInterviewReady({ state: "ended", round: 1 }, ...facts)).toBe(true);
+    expect(isInterviewReady({ state: "running", round: 1 }, ...facts)).toBe(false);
+  });
+
+  it("asks for another check when the work or its decisions changed, and not otherwise", () => {
+    const decision = (id: string, source: "agent" | "reviewer" = "agent") => ({
+      decisionId: InitiativeRunDecisionId.make(id),
+      kind: "decision" as const,
+      source,
+      question: "Dates?",
+      options: [],
+      choice: "Temporal",
+      reason: null,
+      evidence: null,
+      confidence: null,
+      undoable: null,
+    });
+    const now = reviewCovers([held(1), held(2)], [decision("a"), decision("b")]);
+    // Its agent changed it after the check.
+    const amended = { ...decision("b"), choice: "Luxon" };
+    expect(reviewCovers([held(1), held(2)], [decision("a"), amended])).not.toBe(now);
+    // What the check itself found is no reason for another one.
+    const found = [decision("b"), decision("c", "reviewer"), decision("a")];
+    expect(reviewCovers([held(2, { seenState: "merged" }), held(1)], found)).toBe(now);
+    const pushed = [held(1), { ...held(2), headSha: "new" }];
+    expect(reviewCovers(pushed, [decision("a"), decision("b")])).not.toBe(now);
+    expect(reviewCovers([held(1), held(2)], [decision("a")])).not.toBe(now);
+  });
+});
+
+it.each<
+  readonly [string, Partial<Answered>, Parameters<typeof held>[1], ReturnType<typeof settleAnswer>]
+>([
+  ["keeps nothing for a kept answer", { answer: "keep" }, {}, null],
+  [
+    "ends a rework that is kept",
+    { answer: "keep", reworkState: "ready" },
+    {},
+    { reworkState: "done" },
+  ],
+  [
+    "starts a rework",
+    { answer: "change", answerText: "Use ISO" },
+    {},
+    { reworkState: "waiting", changedTo: "Use ISO" },
+  ],
+  [
+    "answers an open question that no open work rests on",
+    { kind: "fundamental", answer: "change", answerText: "Yes" },
+    { seenState: "merged" },
+    { reworkState: "done", changedTo: "Yes" },
+  ],
+  [
+    "answers an open question that open work rests on",
+    { kind: "fundamental", answer: "change", answerText: "Yes" },
+    {},
+    { reworkState: "waiting", changedTo: "Yes" },
+  ],
+  ["leaves an older answer", { answer: "change", round: 0 }, {}, null],
+  ["leaves a running rework", { answer: "change", reworkState: "waiting" }, {}, null],
+])("finishing %s", (_, more, pullRequest, settled) => {
+  expect(settleAnswer(decided(more), 1, [held(1, pullRequest)])).toEqual(settled);
+});
+
+it("tells apart what a user saw, also when only a decision's pull requests changed", () => {
+  const decision = (numbers: ReadonlyArray<number>) => ({
+    decisionId: InitiativeRunDecisionId.make("a"),
+    pullRequests: numbers.map(key),
+  });
+  const seen = interviewFingerprint(4, [decision([1])]);
+  expect(interviewFingerprint(4, [decision([1])])).toBe(seen);
+  expect(interviewFingerprint(4, [decision([1, 2])])).not.toBe(seen);
+  expect(interviewFingerprint(5, [decision([1])])).not.toBe(seen);
+});

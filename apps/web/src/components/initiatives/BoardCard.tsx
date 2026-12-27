@@ -15,7 +15,7 @@ import type { UnsavedPlace } from "./initiativeTaskDrafts";
 import { TaskWorker } from "./InitiativeTaskInfo";
 import { InitiativeTaskMenu, type InitiativeTaskMenuMove } from "./InitiativeTaskMenu";
 import { LinearLabels } from "./LinearLabels";
-import { UnsavedLine } from "./PlanTaskInfo";
+import { PlanRefusal, UnsavedLine } from "./PlanTaskInfo";
 import type { InitiativeTaskDecision } from "./useInitiativeTaskChanges";
 import type { PlanVersion } from "./usePlanActions";
 
@@ -93,6 +93,7 @@ export function BoardCardDetails({
 
 /** That a task waits for the user's approval, and why it can't be approved now. */
 function CardApproval({
+  threadRef,
   row: { task },
   version,
   unsaved,
@@ -100,6 +101,7 @@ function CardApproval({
   canChange,
   onApprove,
 }: {
+  readonly threadRef: ScopedThreadRef;
   readonly row: InitiativeTaskRow;
   readonly version: PlanVersion | null;
   readonly unsaved: UnsavedPlace | null;
@@ -135,9 +137,7 @@ function CardApproval({
         </>
       ) : null}
       {refused === undefined ? null : (
-        <p role="alert" className="text-destructive wrap-anywhere">
-          {refused}
-        </p>
+        <PlanRefusal threadRef={threadRef} id={task.id} reason={refused} />
       )}
     </div>
   );
@@ -209,6 +209,7 @@ export const BoardCard = memo(function BoardCard({
       <BoardCardDetails threadRef={threadRef} row={row} workerName={workerName} />
       {isApproving ? null : awaitsApproval(row.task) ? (
         <CardApproval
+          threadRef={threadRef}
           row={row}
           version={version}
           unsaved={unsaved}

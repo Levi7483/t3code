@@ -1797,6 +1797,16 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.initiativeLastSeenSubscribe,
       idleTtlMs: 0,
     }),
+    initiativeRunLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:initiative-run:live",
+      tag: WS_METHODS.initiativeRunSubscribe,
+      idleTtlMs: 0,
+    }),
+    initiativeInterviewLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:initiative-run:interview",
+      tag: WS_METHODS.initiativeRunSubscribeInterview,
+      idleTtlMs: 0,
+    }),
     initiativeTasksLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:initiative-tasks:live",
       tag: WS_METHODS.initiativeTasksSubscribe,
@@ -2231,6 +2241,30 @@ export function createServerEnvironmentAtoms<R, E>(
     markInitiativeSeen: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:initiative-last-seen:mark",
       tag: WS_METHODS.initiativeLastSeenMark,
+    }),
+    answerInitiativeRun: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiative-run:answer",
+      tag: WS_METHODS.initiativeRunAnswer,
+    }),
+    finishInitiativeInterview: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiative-run:finish",
+      tag: WS_METHODS.initiativeRunFinish,
+    }),
+    keepInitiativeAnswer: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiative-run:keep-after-all",
+      tag: WS_METHODS.initiativeRunKeepAfterAll,
+    }),
+    retryInitiativePullRequest: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiative-run:retry-ready",
+      tag: WS_METHODS.initiativeRunRetryReady,
+    }),
+    closeInitiativeInterview: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiative-run:close",
+      tag: WS_METHODS.initiativeRunClose,
+    }),
+    reopenInitiativeInterview: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiative-run:reopen",
+      tag: WS_METHODS.initiativeRunReopen,
     }),
     createInitiativeTask: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:initiative-tasks:create",

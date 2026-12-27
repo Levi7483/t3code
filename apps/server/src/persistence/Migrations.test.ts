@@ -15,6 +15,7 @@ import {
   databaseMigrationProgress,
   DATABASE_MIGRATION_PROGRESS_MESSAGE,
 } from "@t3tools/shared/databaseMigrationLog";
+import { pullRequestRow, runRow } from "../../testkit/InitiativeRunRows.ts";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 
 import { BUILD_MIGRATION_HEAD, migrationManifest, runMigrations } from "./Migrations.ts";
@@ -414,18 +415,97 @@ describe("runMigrations", () => {
           },
         ],
       );
-      const plans = sql`SELECT * FROM initiative_task_plans`;
-      const queues = sql`SELECT * FROM initiative_queues`;
-      const [savedPlans, savedQueues] = [yield* plans, yield* queues];
+      yield* sql`UPDATE initiatives SET ${sql.update({
+        instructions: "Write tests",
+        paused_at: "2026-12-05T00:00:00.000Z",
+      })}`;
+      yield* sql`UPDATE initiative_task_plans SET ${sql.update({
+        waits_for_json: '["task-0"]',
+        expected_files_json: '["src/dates.ts"]',
+        proposed_at: "2026-12-05T00:00:00.000Z",
+        approved_at: "2026-12-06T00:00:00.000Z",
+        approved_fingerprint: "fingerprint",
+        decision: 1,
+        sent_back_at: "2026-12-05T01:00:00.000Z",
+        sent_back_note: "Smaller",
+        start_attempt: 2,
+        start_command_id: "command-1",
+        problem: "No provider",
+        retry_at: "2026-12-07T00:00:00.000Z",
+      })}`;
+      const [savedInitiative] = yield* sql`SELECT * FROM initiatives`;
+      const [savedPlan] = yield* sql`SELECT * FROM initiative_task_plans`;
+      const savedQueues = yield* sql`SELECT * FROM initiative_queues`;
 
       yield* runMigrations();
 
-      assert.deepStrictEqual(yield* plans, savedPlans);
+      assert.deepStrictEqual([yield* threads, yield* tasks], before);
+      assert.deepStrictEqual(yield* initiativeTasks, savedTasks);
+      assert.deepStrictEqual(yield* linear, savedLinear);
       assert.deepStrictEqual(
-        yield* queues,
+        yield* sql`SELECT * FROM initiative_queues`,
         savedQueues.map((queue) => ({ ...queue, stops_seen: null, stop_notice: null })),
       );
       assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_worker_starts`, []);
+      assert.deepStrictEqual(yield* sql`SELECT * FROM initiatives`, [
+        { ...savedInitiative, goal_check: 0, goal_check_model_json: null },
+      ]);
+      assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_task_plans`, [
+        {
+          ...savedPlan,
+          approved_by_run: null,
+          goal_fit: null,
+          goal_reason: null,
+          goal_fingerprint: null,
+          check_state: null,
+          check_note: null,
+          check_tries: 0,
+          check_retry_at: null,
+          check_context: null,
+          user_decides: 0,
+          rework_decision_id: null,
+          rework_pr_json: null,
+          rework_round: null,
+          base_branch: null,
+          base_commit: null,
+          base_pr_json: null,
+        },
+      ]);
+      const runs = sql`SELECT run_id, round, revision, review_tries FROM initiative_runs ORDER BY run_id`;
+      assert.deepStrictEqual(
+        [
+          yield* runs,
+          yield* sql`SELECT * FROM initiative_run_decisions`,
+          yield* sql`SELECT * FROM initiative_run_pull_requests`,
+        ],
+        [[], [], []],
+      );
+      const addRun = (runId: string, state: string) =>
+        sql`INSERT INTO initiative_runs ${sql.insert(
+          runRow({ runId, initiativeId: "thread-1", at: saved.created_at }, state),
+        )}`;
+      yield* addRun("run-1", "finished");
+      yield* addRun("run-2", "finished");
+      yield* addRun("run-3", "closed");
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(addRun("run-4", "first-questions"))));
+      assert.deepStrictEqual(
+        yield* runs,
+        ["run-1", "run-2", "run-3"].map((run_id) => ({
+          run_id,
+          round: 1,
+          revision: 0,
+          review_tries: 0,
+        })),
+      );
+      const joined = pullRequestRow(
+        { runId: "run-3", initiativeId: "thread-1", at: saved.created_at },
+        1,
+      );
+      yield* sql`INSERT INTO initiative_run_pull_requests ${sql.insert(joined)}`;
+      assert.deepStrictEqual(
+        yield* sql`SELECT worker_ids_json, task_ids_json, below_numbers_json FROM initiative_run_pull_requests`,
+        [{ worker_ids_json: "[]", task_ids_json: "[]", below_numbers_json: "[]" }],
+      );
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 });

@@ -40,6 +40,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 
+import { decisionRow, runRow } from "../../testkit/InitiativeRunRows.ts";
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as McpToolServer from "../../testkit/McpToolServer.ts";
 import { idleThreadProjection, liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
@@ -50,6 +51,7 @@ import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as InitiativeLastSeenService from "./InitiativeLastSeenService.ts";
 import { InitiativePlanApproval } from "./InitiativePlanApproval.ts";
+import * as InitiativeQueueService from "./InitiativeQueueService.ts";
 import * as InitiativePlanService from "./InitiativePlanService.ts";
 import * as InitiativeService from "./InitiativeService.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
@@ -1269,6 +1271,18 @@ it.effect(
 );
 
 /** The initiative's coordinator and one worker, on a server where the user approves new work. */
+/** Without a run, the queue's list says what the tasks' own list does. */
+const listedTasks = Layer.effect(
+  InitiativeQueueService.InitiativeQueueService,
+  Effect.map(InitiativeTaskService.InitiativeTaskService, (tasks) =>
+    InitiativeQueueService.InitiativeQueueService.of({
+      start: () => Effect.void,
+      list: (id) => tasks.list(id, { plans: true }),
+      subscribeList: (id) => tasks.subscribeList(id, { plans: true }),
+    }),
+  ),
+);
+
 const withPlanApproval = <A, E, R>(
   use: (
     kit: Effect.Success<typeof useTasks> & {
@@ -1304,7 +1318,7 @@ const withPlanApproval = <A, E, R>(
   }).pipe(
     Effect.scoped,
     Effect.provide(
-      InitiativePlanService.layer.pipe(
+      Layer.merge(InitiativePlanService.layer, listedTasks).pipe(
         Layer.provideMerge(server()),
         Layer.provide(Layer.succeed(InitiativePlanApproval, true)),
         Layer.provideMerge(NodeHttpServer.layerTest),
@@ -1543,6 +1557,152 @@ it.effect("a coordinator sees where each of its proposals stands, and no tool de
       expect(after.filter(({ plan }) => plan?.approval === "approved").map(({ id }) => id)).toEqual(
         ["Waiting", "Stuck"],
       );
+    }),
+  ),
+);
+
+it.effect("a task is done by its worker's own pull requests, and a rework by its interview", () =>
+  withPlanApproval(({ tasks, website, createThread, startRun, save }) =>
+    Effect.gen(function* () {
+      const plans = yield* InitiativePlanService.InitiativePlanService;
+      const sql = yield* SqlClient.SqlClient;
+      const { initiativeId } = website;
+      const worker = yield* createThread("finished", initiativeId, { branch: "change-1" });
+      yield* startRun(worker.id, { status: "completed", completedAt: yield* DateTime.now });
+      yield* website.create("Work", { worker: worker.id });
+      const after = taskId("After");
+      yield* plans.propose({
+        initiativeId,
+        tasks: [{ id: after, title: "After", waitsFor: [taskId("Work")] }],
+      });
+      const list = Effect.map(tasks.list(initiativeId, { plans: true }), (result) => result.tasks);
+      const { fingerprint } = (yield* list).find(({ id }) => id === after)!.plan!;
+      yield* plans.approve({ initiativeId, tasks: [{ id: after, fingerprint: fingerprint! }] });
+      /** Whether the task that waits may go on, and which pull requests aren't the worker's own. */
+      const standing = Effect.map(list, (all) => ({
+        isDone: all.find(({ id }) => id === after)!.plan!.waiting === undefined,
+        stacked: all
+          .find(({ id }) => id === "Work")!
+          .worker!.pullRequests.flatMap(({ number, stacked }) => (stacked === true ? number : [])),
+      }));
+
+      const inStack = (number: number, state: PullRequestState) =>
+        pullRequest(number, state, "stack");
+      const { state: _state, ...onBranch } = shownPullRequest(9, null);
+      const reopened = { settledOverride: "active", settledAt: null } as const;
+      const rows: ReadonlyArray<
+        readonly [
+          string,
+          ReadonlyArray<ThreadPullRequestLink>,
+          isDone: boolean,
+          stacked: ReadonlyArray<number>,
+          change?: Partial<OrchestrationV2AppThread>,
+        ]
+      > = [
+        ["own merged, one open above", [pullRequest(1, "merged"), inStack(2, "open")], true, [2]],
+        ["own open, the stack merged", [pullRequest(1, "open"), inStack(2, "merged")], false, [2]],
+        ["own unknown", [pullRequest(1, null), inStack(2, "merged")], false, [2]],
+        [
+          "own merged and open",
+          [pullRequest(1, "merged"), pullRequest(3, "open"), inStack(2, "merged")],
+          false,
+          [2],
+        ],
+        ["on its branch, though linked by the stack", [inStack(1, "open")], false, []],
+        [
+          "only the one on its branch is open",
+          [inStack(1, "open"), inStack(2, "merged")],
+          false,
+          [2],
+        ],
+        ["only the stack, merged", [inStack(2, "merged"), inStack(3, "merged")], true, [2, 3]],
+        ["only the stack, one open", [inStack(2, "merged"), inStack(3, "open")], false, [2, 3]],
+        [
+          "found by its branch, the stack merged",
+          [inStack(2, "merged")],
+          false,
+          [2],
+          { branchPullRequest: onBranch },
+        ],
+        [
+          "own merged, but reopened",
+          [pullRequest(1, "merged"), inStack(2, "open")],
+          false,
+          [2],
+          reopened,
+        ],
+      ];
+      for (const [name, pullRequests, isDone, stacked, change] of rows) {
+        yield* save("thread.pull-request-synced", { ...worker, pullRequests, ...change });
+        expect(yield* standing, name).toEqual({ isDone, stacked });
+      }
+
+      // The user has to see a rework, so nothing of its worker says that it is done.
+      const settled = { settledOverride: "settled", settledAt: yield* DateTime.now } as const;
+      const landed = { ...worker, pullRequests: [pullRequest(1, "merged")], ...settled };
+      yield* save("thread.settled", landed);
+      expect((yield* standing).isDone).toBe(true);
+      const owner = { runId: "run", initiativeId, at: "1970-01-01T00:00:00.000Z" };
+      yield* sql`INSERT INTO initiative_runs ${sql.insert(runRow(owner, "rework"))}`;
+      const decision = { ...decisionRow(owner, "dates"), rework_state: "ready" };
+      yield* sql`INSERT INTO initiative_run_decisions ${sql.insert(decision)}`;
+      yield* sql`INSERT INTO initiative_task_plans ${sql.insert({
+        coordinator_thread_id: initiativeId,
+        task_id: "Work",
+        rework_decision_id: "dates",
+        created_at: owner.at,
+        updated_at: owner.at,
+      })}`;
+      expect((yield* standing).isDone).toBe(false);
+      yield* website.update("Work", { resolution: "done" });
+      expect((yield* standing).isDone).toBe(true);
+      yield* website.update("Work", { resolution: null });
+      expect((yield* standing).isDone).toBe(false);
+      yield* sql`UPDATE initiative_run_decisions SET rework_state = 'done'`;
+      expect((yield* standing).isDone).toBe(true);
+    }),
+  ),
+);
+
+it.effect("an approval also covers what a task reworks, and otherwise reads as it always did", () =>
+  withPlanApproval(({ tasks, website }) =>
+    Effect.gen(function* () {
+      const plans = yield* InitiativePlanService.InitiativePlanService;
+      const sql = yield* SqlClient.SqlClient;
+      const { initiativeId } = website;
+      const id = taskId("Dates");
+      yield* plans.propose({
+        initiativeId,
+        tasks: [{ id, title: "Parse dates", description: "Use UTC." }],
+      });
+      const plan = Effect.map(
+        tasks.list(initiativeId, { plans: true }),
+        (list) => list.tasks[0]!.plan!,
+      );
+      const approve = Effect.fn("approve")(function* () {
+        const { fingerprint } = yield* plan;
+        yield* plans.approve({ initiativeId, tasks: [{ id, fingerprint: fingerprint! }] });
+        expect((yield* plan).approval).toBe("approved");
+        return fingerprint!;
+      });
+      // Approvals saved by earlier versions hold this one.
+      const fingerprints = [yield* approve()];
+      expect(fingerprints).toEqual([
+        "2a160a84ff961bb2d7778023736e55877aa80d3b8614df1e9fa6053654e8a477",
+      ]);
+      const changes = [
+        sql`UPDATE initiative_task_plans SET rework_decision_id = 'dates'`,
+        sql`UPDATE initiative_task_plans
+          SET rework_pr_json = '{"host":"github.com","repository":"acme/web","number":1}'`,
+        sql`UPDATE initiative_task_plans
+          SET rework_pr_json = '{"host":"github.com","repository":"acme/web","number":2}'`,
+      ];
+      for (const change of changes) {
+        yield* tasks.transact(change);
+        expect((yield* plan).approval).toBe("changed");
+        fingerprints.push(yield* approve());
+      }
+      expect(new Set(fingerprints).size).toBe(4);
     }),
   ),
 );

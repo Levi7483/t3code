@@ -13,7 +13,7 @@ import type {
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { msg, part, plural, T, useGT, useMessages } from "gt-react";
-import type { RefCallback } from "react";
+import { type RefCallback, useEffect, useRef } from "react";
 
 import { useClientSettings } from "~/hooks/useSettings";
 import { useNowMinute } from "~/hooks/useNowMinute";
@@ -23,7 +23,7 @@ import { textDirection } from "~/textDirection";
 import { formatDateTimeTimestamp } from "~/timestampFormat";
 import { getTriggerDisplayModelName } from "../chat/providerIconUtils";
 import type { UnsavedPlace } from "./initiativeTaskDrafts";
-import { useWorkerLimit } from "./usePlanActions";
+import { addRefusalLine, useWorkerLimit } from "./usePlanActions";
 
 const FILES_SHOWN = 3;
 const NAMES_SHOWN = 2;
@@ -274,6 +274,34 @@ export function PlanWait({
         },
       )}`;
     }
+    case "base": {
+      const task = wait.titles[0]!;
+      switch (wait.reason) {
+        case "several":
+          return gt`The pull requests of ${{ task }} don't build on each other`;
+        case "no-pull-request":
+          return gt`Waits for a pull request from ${{ task }}`;
+        case "not-pushed":
+          return gt`Waits until everything from ${{ task }} is pushed`;
+        case "closed":
+          return gt`The pull request of ${{ task }} is no longer open`;
+        case "no-branch":
+          return gt`The branch of ${{ task }} isn't in this repository`;
+        case "unread":
+          return gt`T3 Code can't read the work of ${{ task }} yet`;
+        case "not-in-line": {
+          const { names, count } = shorten(wait.titles, NAMES_SHOWN);
+          return gt`${plural(
+            { count },
+            {
+              "=0": part`Waits until one branch has the work of ${{ tasks: names }}`,
+              one: part`Waits until one branch has the work of ${{ tasks: names }} and ${{ count }} more`,
+              other: part`Waits until one branch has the work of ${{ tasks: names }} and ${{ count }} more`,
+            },
+          )}`;
+        }
+      }
+    }
     case "canceled-task":
       return gt`Waits for ${{ task: wait.title }}, which was canceled`;
     case "issue":
@@ -285,4 +313,28 @@ export function PlanWait({
     default:
       return m(PLAIN_WAITS[wait.kind]);
   }
+}
+
+/** Why a task was refused last. */
+export function PlanRefusal({
+  threadRef,
+  id,
+  reason,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly id: InitiativeTaskId;
+  readonly reason: string;
+}) {
+  const ref = useRef<HTMLParagraphElement>(null);
+  const key = threadKey(threadRef);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- only the DOM knows whether a hidden column or page keeps the user from reading it
+  useEffect(
+    () => (ref.current === null ? undefined : addRefusalLine(key, id, ref.current)),
+    [key, id],
+  );
+  return (
+    <p ref={ref} role="alert" className="text-destructive wrap-anywhere">
+      {reason}
+    </p>
+  );
 }
