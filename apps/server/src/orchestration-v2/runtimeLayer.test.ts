@@ -407,6 +407,7 @@ const layerProjectionReplayTest = ProjectionReplay.layer.pipe(
 
 const layerTest = Layer.mergeAll(
   RuntimeLayer.layer,
+  RuntimeLayer.layerInitiativeRunStoreProvided,
   layerProjectionReplayTest,
   RuntimeLayer.layerEventSink,
   ProjectStore.layer,

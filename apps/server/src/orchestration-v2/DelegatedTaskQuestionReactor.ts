@@ -19,6 +19,7 @@ import { reportLabel } from "@t3tools/provider-core/server/notification";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { isPlainTextQuestionId } from "@t3tools/shared/plainTextQuestion";
 
+import * as InitiativeRunStore from "../initiatives/InitiativeRunStore.ts";
 import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
 import { forkParked } from "../serverActivation.ts";
 import { delegatedTaskQuestionNotice } from "./delegatedTaskQuestion.ts";
@@ -37,12 +38,19 @@ const make = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const initiatives = yield* InitiativeStore.InitiativeStore;
+  const runs = yield* InitiativeRunStore.InitiativeRunStore;
 
   const wakeParent = Effect.fnUntraced(function* (
     task: OrchestrationV2Subagent,
     request: OrchestrationV2RuntimeRequest,
   ) {
     if (task.childThreadId === null) return;
+    // T3 Code answers it, or it waits for the user. The coordinator can't help with either.
+    const isAutonomous = yield* runs.forThread(task.childThreadId).pipe(
+      Effect.map((member) => member?.run.state === "running"),
+      Effect.orElseSucceed(() => false),
+    );
+    if (isAutonomous) return;
     const key = `${task.threadId}:${request.id}`;
     const label = reportLabel(task.title?.trim() || task.prompt);
     const coordinator = yield* initiatives.membershipOf(task.threadId).pipe(

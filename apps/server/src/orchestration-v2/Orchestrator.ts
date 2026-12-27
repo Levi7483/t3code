@@ -145,6 +145,7 @@ import {
   NEEDS_APPROVAL_MESSAGE,
 } from "../initiatives/coordinatorStartGate.ts";
 import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
+import { isUnreadRunAnswer } from "../initiatives/runQuestions.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { ServerActivation, withoutParentSpan } from "../serverActivation.ts";
 import { recordThreadOpen } from "@t3tools/shared/paletteSearch";
@@ -14627,7 +14628,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           messageId: MessageId.make(`async-answer:${command.requestId}`),
           text: replies.join("\n\n"),
           attachments: Object.values(command.attachmentsByQuestionId ?? {}).flat(),
-          createdBy: "user" as const,
+          // An autonomous run's answer comes from T3 Code itself, so it isn't the user's reply.
+          createdBy:
+            command.createdBy === "agent" && command.creationSource === "server"
+              ? ("agent" as const)
+              : ("user" as const),
           // A person's answer keeps their client so it counts like a typed reply.
           creationSource:
             command.createdBy === "user" ? (command.creationSource ?? "server") : "server",
@@ -20544,7 +20549,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           if (command.type === "message.dispatch" && command.steerFollowUpOfRunId !== undefined) {
             return yield* cause;
           }
-          if (leavesNoReceipt(command)) return yield* cause;
+          if (leavesNoReceipt(command) || isUnreadRunAnswer(command.commandId, cause)) {
+            return yield* cause;
+          }
           const rejectedAt = yield* DateTime.now;
           const receipt = yield* eventSink
             .commitRejectedCommand({

@@ -100,8 +100,12 @@ export const extractOpenCodeElicitationForm: NonNullable<
   }
   // Recognize only question forms with a choice; leave every other schema to the ACP fallback.
   if (choices === 0) return undefined;
+  // Without a companion, this can as well be an MCP server's form.
+  const maybeSecret = withCompanion.size === 0;
   return {
-    questions,
+    questions: maybeSecret
+      ? questions.map((question) => ({ ...question, maybeSecret }))
+      : questions,
     respond: (answers) => {
       const content: Record<string, string> = {};
       for (const question of questions) {

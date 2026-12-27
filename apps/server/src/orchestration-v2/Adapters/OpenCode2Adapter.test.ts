@@ -2451,6 +2451,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       Effect.gen(function* () {
         const form = {
           ...colorForm,
+          metadata: { kind: source === "lists" ? "mcp" : "question" },
           fields: [
             ...colorForm.fields,
             {
@@ -2508,6 +2509,10 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         assert.equal((yield* turn.awaitTerminal()).status, "completed");
         const item = harness.turnItems(turn).find((entry) => entry.type === "user_input_request");
         assert.deepInclude(item?.questions[1], { id: "pair", required: true, minSelections: 2 });
+        assert.deepEqual(
+          item?.questions.map(({ maybeSecret }) => maybeSecret === true),
+          source === "lists" ? [true, true] : [false, false],
+        );
       }),
   );
 

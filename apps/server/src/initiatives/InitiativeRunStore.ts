@@ -314,6 +314,11 @@ export class InitiativeRunStore extends Context.Service<
       id: InitiativeRunDecisionId,
       values: UpdateDecisionValues,
     ) => Effect.Effect<StoredDecision | null, InitiativeRunError>;
+    /** Forgets a question T3 caught, because the user answered it after all. */
+    readonly removeQuestion: (
+      runId: InitiativeRunId,
+      requestId: string,
+    ) => Effect.Effect<void, InitiativeRunError>;
     /** Null when the thread has no open run. */
     readonly joinPullRequest: (
       input: JoinPullRequestInput,
@@ -959,6 +964,13 @@ const make = Effect.gen(function* () {
             };
           }
           const answersCaught = byAgent && existing?.source === "question";
+          // T3 Code tells the agent to do this when the question needs the user after all.
+          const leavesCaught =
+            answersCaught &&
+            input.id !== undefined &&
+            input.kind === "left-for-you" &&
+            input.choice === undefined &&
+            existing.choice === null;
           // What the user was asked stays as it was asked.
           const saying: RecordInput = answersCaught
             ? {
@@ -966,7 +978,7 @@ const make = Effect.gen(function* () {
                 question: undefined,
                 header: undefined,
                 options: undefined,
-                kind: undefined,
+                kind: leavesCaught ? "left-for-you" : undefined,
                 important: undefined,
               }
             : input;
@@ -981,7 +993,12 @@ const make = Effect.gen(function* () {
               "Only T3 Code can save or change a problem or a fundamental question.",
             );
           }
-          if (byAgent && existing?.kind === "decision" && saying.kind === "left-for-you") {
+          if (
+            byAgent &&
+            !leavesCaught &&
+            existing?.kind === "decision" &&
+            saying.kind === "left-for-you"
+          ) {
             return yield* refuse(
               "invalid",
               "A decision can't become something left for the user. Save that as a new item with a differently worded question.",
@@ -1136,6 +1153,22 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const removeQuestion: InitiativeRunStore["Service"]["removeQuestion"] = Effect.fn(
+    "InitiativeRunStore.removeQuestion",
+  )(function* (runId, requestId) {
+    yield* changing(
+      Effect.gen(function* () {
+        const removed = yield* sql`
+          DELETE FROM initiative_run_decisions
+          WHERE run_id = ${runId} AND request_id = ${requestId} AND source = 'question'
+            AND answer IS NULL AND rework_state IS NULL
+          RETURNING decision_id
+        `;
+        yield* noteChange(runId, removed.length > 0 ? true : null);
+      }),
+    );
+  });
+
   const joinPullRequest: InitiativeRunStore["Service"]["joinPullRequest"] = Effect.fn(
     "InitiativeRunStore.joinPullRequest",
   )(function* ({ threadId, url, ...input }) {
@@ -1265,6 +1298,7 @@ const make = Effect.gen(function* () {
     move,
     record,
     updateDecision,
+    removeQuestion,
     joinPullRequest,
     updatePullRequest,
     held,
