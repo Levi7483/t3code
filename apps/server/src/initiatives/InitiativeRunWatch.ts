@@ -1,0 +1,778 @@
+import type { ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type { InitiativeRunId } from "@t3tools/contracts/initiativeRun";
+import {
+  isOrchestrationV2WorkActive,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import type { PullRequestDetail, PullRequestSummary } from "@t3tools/contracts/pullRequest";
+import {
+  ThreadLinkedPullRequest,
+  ThreadPullRequestLink,
+} from "@t3tools/contracts/threadPullRequest";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import { isPushCommand } from "../orchestration-v2/PullRequestSyncReactor.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as PullRequestService from "../pullRequest/PullRequestService.ts";
+import { forkParked } from "../serverActivation.ts";
+import {
+  landingCommandIn,
+  sourceControlDefinitions,
+} from "../sourceControl/sourceControlDefinitions.ts";
+import {
+  legacyThreadPullRequestKey,
+  visibleThreadPullRequests,
+} from "../sourceControl/threadPullRequests.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { type DefaultBranchLook, landedCommits } from "./heldCommits.ts";
+import { mergesItself, turnOffAutoMerge } from "./heldPullRequests.ts";
+import * as InitiativeRunStore from "./InitiativeRunStore.ts";
+import { decisionId } from "./runInterview.ts";
+import * as RunPullRequestPolicy from "./RunPullRequestPolicy.ts";
+
+type Row = InitiativeRunStore.StoredRunPullRequest;
+type Seen = PullRequestSummary | PullRequestDetail;
+type RunThread = RunPullRequestPolicy.RunThread;
+
+const MINUTE = 60_000;
+const COMMANDS_KEPT = 10 * MINUTE;
+const FRESH_FOR = 5 * MINUTE;
+const UNANSWERED_CLICK_KEPT = 24 * 60 * MINUTE;
+
+/** Notices what happened outside T3 to the pull requests and commits of autonomous runs. */
+export class InitiativeRunWatch extends Context.Service<
+  InitiativeRunWatch,
+  {
+    readonly start: () => Effect.Effect<void, never, Scope.Scope>;
+    /** Looks at everything of the run now, and returns once that is saved. */
+    readonly check: (runId: InitiativeRunId) => Effect.Effect<void>;
+  }
+>()("t3/initiatives/InitiativeRunWatch") {}
+
+interface OpenedPullRequest {
+  readonly thread: RunThread;
+  readonly host: string;
+  readonly repository: string;
+  readonly number: number;
+  readonly url: string;
+  readonly created: boolean;
+}
+
+interface HeardCommand {
+  readonly itemId: TurnItemId;
+  readonly at: number;
+  readonly thread: RunThread;
+  readonly merge: ReturnType<typeof landingCommandIn>;
+  readonly ready: ReturnType<typeof landingCommandIn>;
+  readonly pushes: boolean;
+  readonly pushesToDefault: boolean;
+}
+
+const decodeLinks = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Array(ThreadPullRequestLink)),
+);
+const decodeBranchPullRequest = Schema.decodeUnknownOption(
+  Schema.fromJsonString(ThreadLinkedPullRequest),
+);
+
+/** Whether a `git push` in the command names the branch as where to push. */
+const pushesTo = (input: string, branch: string) =>
+  [...input.matchAll(/\bgit\b[^;&|\n]*?\spush\s([^;&|\n]*)/gu)].some(([, words = ""]) =>
+    words.split(/\s+/u).some((word) => {
+      const target = word.replace(/["'+]/gu, "").split(":").at(-1);
+      return target === branch || target === `refs/heads/${branch}`;
+    }),
+  );
+
+const coordinatorOf = (threads: ReadonlyArray<RunThread>) =>
+  threads.find(({ threadId, initiativeId }) => threadId === initiativeId);
+
+/** How many pull requests are below it. */
+const depthOf = <Item>(item: Item, belowOf: (item: Item) => Item | undefined) => {
+  const passed = new Set([item]);
+  for (let below = belowOf(item); below !== undefined && !passed.has(below);) {
+    passed.add(below);
+    below = belowOf(below);
+  }
+  return passed.size - 1;
+};
+
+const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const engine = yield* Orchestrator.OrchestratorV2;
+  const projects = yield* ProjectService.ProjectService;
+  const pullRequests = yield* PullRequestService.PullRequestService;
+  const policy = yield* RunPullRequestPolicy.RunPullRequestPolicy;
+  const runs = yield* InitiativeRunStore.InitiativeRunStore;
+  const git = yield* GitVcsDriver.GitVcsDriver;
+
+  /** Held while a run is looked at. */
+  const locks = yield* KeyedLock.make<InitiativeRunId>();
+  const looks = new Map<
+    InitiativeRunId,
+    { readonly at: number; readonly look: DefaultBranchLook }
+  >();
+  /** Since when a user's merge has been waiting for the host. */
+  const clickSeenAt = new Map<string, number>();
+  /** The user's auto-merges that the host has shown on the pull request itself. */
+  const clicksArmed = new Set<string>();
+  let commands: ReadonlyArray<HeardCommand> = [];
+
+  const refOf = ({ projectId, host, repository, number }: Row) => ({
+    projectId,
+    host,
+    repository,
+    number,
+  });
+
+  /** What the host says now. The time is when it was asked, or earlier. */
+  const readNow = Effect.fnUntraced(function* (row: Row) {
+    const ref = refOf(row);
+    const askedAt = yield* Clock.currentTimeMillis;
+    let seen: Seen = yield* pullRequests.summary(ref, { bypassCache: true });
+    // Some hosts tell only in full whether it will merge itself, or is from a fork.
+    if (seen.state === "open" && (seen.autoMergeEnabled === undefined || row.seenAt === null)) {
+      seen = yield* pullRequests.detail({ ...ref, allowStale: false });
+    }
+    return { seen, observedAt: Math.min(askedAt, seen.observedAt ?? askedAt) };
+  });
+
+  const matching = (
+    kind: "merge" | "ready" | "land",
+    threads: ReadonlyArray<RunThread>,
+    number: number | null,
+  ) =>
+    commands.flatMap(({ thread, merge, ready, pushesToDefault }) => {
+      if (!threads.some(({ threadId }) => threadId === thread.threadId)) return [];
+      const command = kind === "ready" ? ready : merge;
+      if (
+        command !== null &&
+        (command.targets === "any" || (number !== null && command.targets.has(number)))
+      ) {
+        return { thread, name: command.name };
+      }
+      return kind === "land" && pushesToDefault ? { thread, name: "git push" } : [];
+    });
+
+  /** The thread whose command did it, when no other thread's could have. */
+  const culpritOf = (...of: Parameters<typeof matching>) => {
+    const matches = matching(...of);
+    const last = matches.at(-1);
+    return last !== undefined &&
+      matches.every(({ thread }) => thread.threadId === last.thread.threadId)
+      ? {
+          threadId: last.thread.threadId,
+          reason: `${last.thread.title} did this with ${last.name}.`,
+        }
+      : {
+          threadId: null,
+          reason: "It was done outside T3, by someone or something T3 can't identify.",
+        };
+  };
+
+  /** Saves a problem once. What the user sees or answered already isn't written again. */
+  const saveProblem = Effect.fnUntraced(function* (
+    runId: InitiativeRunId,
+    problem: {
+      readonly key: string;
+      readonly question: string;
+      readonly threadId: ThreadId | null;
+      readonly reason: string;
+      readonly row?: Row;
+    },
+  ) {
+    const { row, ...rest } = problem;
+    const id = decisionId(runId, { key: problem.key });
+    if ((yield* runs.decisions(runId)).some((saved) => saved.decisionId === id)) return;
+    yield* runs.record({
+      ...rest,
+      runId,
+      source: "t3",
+      kind: "problem",
+      important: true,
+      ...(row === undefined
+        ? {}
+        : {
+            pullRequestKey: {
+              host: row.host,
+              repository: row.repository,
+              number: row.number,
+              url: row.url,
+            },
+          }),
+    });
+  });
+
+  const readClicked = (row: Row, clicked: number) =>
+    pullRequests
+      .detail({ ...refOf(row), number: clicked, allowStale: false })
+      .pipe(Effect.orElseSucceed(() => null));
+
+  /**
+   * The rule: a click covers one merge of the pull request that was clicked. It ends when that one
+   * is closed or no longer set to merge, or, for all it covered, at the first look at the default
+   * branch after it merged. If T3 no longer knows which one it was, it ends after a day.
+   */
+  const isClickOver = Effect.fnUntraced(function* (row: Row, seen: Seen, now: number) {
+    const clickName = `${row.runId} ${RunPullRequestPolicy.nameOf(row)}`;
+    if (seen.state === "merged") return false;
+    const clicked = policy.mergeClickedOn(row);
+    const isAutoMerge = row.userMerged === "auto-merge";
+    const isOld = now - (clickSeenAt.get(clickName) ?? now) > UNANSWERED_CLICK_KEPT;
+    if (clicked === undefined) {
+      if (seen.state === "open" && mergesItself(seen)) return false;
+      return (isAutoMerge && clicksArmed.has(clickName)) || isOld;
+    }
+    const target = clicked === row.number ? seen : yield* readClicked(row, clicked);
+    if (target === null || target.state === "merged") return false;
+    return target.state === "closed" || (!mergesItself(target) && (isAutoMerge || isOld));
+  });
+
+  /** Saves what the host says of a held pull request, and what nobody allowed. */
+  const settle = Effect.fnUntraced(function* (
+    threads: ReadonlyArray<RunThread>,
+    before: Row,
+    read: { readonly seen: Seen; readonly observedAt: number },
+  ) {
+    const { runId } = before;
+    const name = RunPullRequestPolicy.nameOf(before);
+    const leftOnId = decisionId(runId, { key: RunPullRequestPolicy.autoMergeLeftOnKey(before) });
+    const isLeftOn = (yield* runs.decisions(runId)).some(({ decisionId: id }) => id === leftOnId);
+    const isNew = before.seenAt === null;
+    let { seen } = read;
+    const saved = (yield* runs.pullRequests(runId)).find(
+      (row) => RunPullRequestPolicy.nameOf(row) === name,
+    );
+    // What the user has just clicked stays, also when this read is older.
+    const isUnmerged =
+      saved?.userMerged === null &&
+      (yield* policy.unlessChanged(before, read.observedAt, Effect.void));
+    if (
+      isNew &&
+      isUnmerged &&
+      !saved.userReadied &&
+      before.notDraft &&
+      seen.state === "open" &&
+      seen.isDraft === false
+    ) {
+      const isDraft = yield* pullRequests
+        .runAction({ ...refOf(before), action: "draft" }, { kind: "server" })
+        .pipe(
+          Effect.as(true),
+          Effect.catch((error) =>
+            Effect.logWarning("could not make an autonomous run's pull request a draft", {
+              error,
+            }).pipe(Effect.as(false)),
+          ),
+        );
+      seen = { ...seen, isDraft };
+    }
+    // T3 undoes only what was set before the run had it, not what an agent did since.
+    const isAgents = matching("merge", threads, before.number).length > 0;
+    const wasLeftOn = mergesItself(seen) && isUnmerged && (isLeftOn || (isNew && !isAgents));
+    if (wasLeftOn) {
+      yield* turnOffAutoMerge(before, refOf(before)).pipe(
+        Effect.provideService(PullRequestService.PullRequestService, pullRequests),
+        Effect.provideService(RunPullRequestPolicy.RunPullRequestPolicy, policy),
+      );
+    }
+
+    const save = Effect.gen(function* () {
+      const row = (yield* runs.pullRequests(runId)).find(
+        (saved) => RunPullRequestPolicy.nameOf(saved) === name,
+      );
+      if (row?.state !== "held") return;
+      const now = yield* Clock.currentTimeMillis;
+      const isOpen = seen.state === "open";
+      const isArmed = mergesItself(seen);
+      const clickName = `${runId} ${name}`;
+      if (row.userMerged === null) {
+        clickSeenAt.delete(clickName);
+        clicksArmed.delete(clickName);
+      } else if (!clickSeenAt.has(clickName)) clickSeenAt.set(clickName, now);
+      if (isArmed && row.userMerged === "auto-merge") clicksArmed.add(clickName);
+      const isOver = row.userMerged !== null && (yield* isClickOver(row, seen, now));
+
+      const problem = (kind: string, question: string, by: "merge" | "ready") =>
+        saveProblem(runId, {
+          key: `${kind}:${name}`,
+          question,
+          ...culpritOf(by, threads, row.number),
+          row,
+        });
+      if (isOpen && seen.isDraft === false && !row.userReadied && !row.notDraft) {
+        yield* problem("ready", `Pull request #${row.number} was marked ready outside T3`, "ready");
+      }
+      if (seen.state === "merged" && row.userMerged === null) {
+        yield* problem("merged", `Pull request #${row.number} was merged outside T3`, "merge");
+      }
+      if (isArmed && !wasLeftOn && row.userMerged === null) {
+        yield* problem(
+          "auto-merge",
+          `Auto-merge was turned on for pull request #${row.number} outside T3`,
+          "merge",
+        );
+      }
+      // A fork's branch isn't one of this repository, which may have another of that name. Only a
+      // full read tells, so a short one leaves it out.
+      const isFork =
+        "headRepositoryNameWithOwner" in seen
+          ? RunPullRequestPolicy.isFromFork(seen, row.repository)
+          : row.headBranch === null;
+      yield* runs.updatePullRequest(row, {
+        headBranch: isFork ? null : seen.headBranch,
+        baseBranch: seen.baseBranch,
+        seenState: seen.state,
+        seenDraft: seen.isDraft ?? null,
+        seenAt: DateTime.formatIso(yield* DateTime.now),
+        ...(isOpen && seen.isDraft === true ? { notDraft: false, userReadied: false } : {}),
+        ...(isOver ? { userMerged: null } : {}),
+      });
+    });
+    yield* policy.unlessChanged(before, read.observedAt, save);
+  });
+
+  const readOpened = Effect.fnUntraced(function* (threads: ReadonlyArray<RunThread>) {
+    const rows = yield* sql<{
+      readonly threadId: ThreadId;
+      readonly links: string | null;
+      readonly branchPullRequest: string | null;
+    }>`
+      SELECT thread_id AS "threadId", json_extract(payload_json, '$.pullRequests') AS "links",
+        json_extract(payload_json, '$.branchPullRequest') AS "branchPullRequest"
+      FROM orchestration_v2_projection_threads
+      WHERE ${sql.in(
+        "thread_id",
+        threads.map(({ threadId }) => threadId),
+      )}
+    `.pipe(NodeSqliteClient.readOnly);
+    return rows.flatMap((row): ReadonlyArray<OpenedPullRequest> => {
+      const thread = threads.find(({ threadId }) => threadId === row.threadId)!;
+      const links = visibleThreadPullRequests(Option.getOrElse(decodeLinks(row.links), () => []));
+      const ofBranch = Option.getOrNull(decodeBranchPullRequest(row.branchPullRequest));
+      return [
+        ...links.flatMap(({ host, repository, number, url, source, snapshot }) => {
+          const created = source === "created";
+          const isOther =
+            snapshot !== null &&
+            (snapshot.state !== "open" || (!created && snapshot.headBranch !== thread.branch));
+          return isOther ? [] : { thread, host, repository, number, url, created };
+        }),
+        ...(ofBranch === null
+          ? []
+          : [
+              {
+                ...legacyThreadPullRequestKey(ofBranch),
+                thread,
+                url: ofBranch.url,
+                created: false,
+              },
+            ]),
+      ];
+    });
+  });
+
+  /** Saves the pull requests of a run's agents that the run doesn't know, lowest of a stack first. */
+  const joinOpened = Effect.fnUntraced(function* (
+    threads: ReadonlyArray<RunThread>,
+    opened: ReadonlyArray<OpenedPullRequest>,
+  ) {
+    const [first] = threads;
+    if (first === undefined || opened.length === 0) return;
+    const known = yield* runs.pullRequests(first.runId);
+    const unknown = opened.filter(
+      (link, index) =>
+        (link.created || link.thread.ownsBranch) &&
+        !known.some((row) => RunPullRequestPolicy.isSamePullRequest(row, link)) &&
+        opened.findIndex((other) => RunPullRequestPolicy.isSamePullRequest(other, link)) === index,
+    );
+    const shared = [coordinatorOf(threads)?.branch, first.defaultBranch];
+    const found = (yield* Effect.forEach(
+      unknown,
+      Effect.fnUntraced(
+        function* (link) {
+          const { thread, host, repository, number, created } = link;
+          const observedAt = yield* Clock.currentTimeMillis;
+          const seen = yield* pullRequests.detail({
+            projectId: thread.projectId,
+            host,
+            repository,
+            number,
+            allowStale: false,
+          });
+          const isFork = RunPullRequestPolicy.isFromFork(seen, repository);
+          const isRuns =
+            seen.state === "open" &&
+            (isFork
+              ? created
+              : !shared.includes(seen.headBranch) &&
+                (created || seen.headBranch === thread.branch));
+          return isRuns
+            ? [{ link, seen, observedAt: Math.min(observedAt, seen.observedAt ?? observedAt) }]
+            : [];
+        },
+        (effect, link) =>
+          effect.pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("could not read a pull request of an autonomous run", {
+                number: link.number,
+                error,
+              }).pipe(Effect.as([])),
+            ),
+          ),
+      ),
+    )).flat();
+    const depth = (pullRequest: (typeof found)[number]) =>
+      depthOf(pullRequest, ({ link, seen }) =>
+        found.find(
+          (other) =>
+            other.link.repository === link.repository && other.seen.headBranch === seen.baseBranch,
+        ),
+      );
+    for (const { link, ...read } of found.toSorted((left, right) => depth(left) - depth(right))) {
+      const { thread, created: _, ...key } = link;
+      const { headBranch, baseBranch, isDraft } = read.seen;
+      const row = yield* policy.join({
+        ...key,
+        threadId: thread.threadId,
+        projectId: thread.projectId,
+        headBranch: RunPullRequestPolicy.isFromFork(read.seen, key.repository) ? null : headBranch,
+        baseBranch,
+        notDraft: isDraft === false,
+      });
+      if (row?.state === "held") yield* settle(threads, row, read);
+    }
+  });
+
+  /** Whether the last read says enough, so that the host isn't asked each minute. */
+  const isUnchanged = Effect.fnUntraced(function* (row: Row) {
+    const now = yield* Clock.currentTimeMillis;
+    if (row.seenAt === null || now - Date.parse(row.seenAt) >= FRESH_FOR) return false;
+    if (row.userMerged !== null) return false;
+    const held = yield* pullRequests.summary(refOf(row)).pipe(Effect.orElseSucceed(() => null));
+    return (
+      held !== null &&
+      held.state === row.seenState &&
+      (held.isDraft ?? null) === row.seenDraft &&
+      !mergesItself(held)
+    );
+  });
+
+  const checkHost = Effect.fnUntraced(function* (
+    threads: ReadonlyArray<RunThread>,
+    runId: InitiativeRunId,
+    isDue: boolean,
+  ) {
+    for (const row of yield* runs.pullRequests(runId)) {
+      if (row.state !== "held" || row.seenState === "merged") continue;
+      if (!isDue && (yield* isUnchanged(row))) continue;
+      yield* readNow(row).pipe(
+        Effect.flatMap((read) => settle(threads, row, read)),
+        Effect.catch((error) =>
+          Effect.logWarning("could not check a pull request of an autonomous run", {
+            number: row.number,
+            error,
+          }),
+        ),
+      );
+    }
+  });
+
+  /** The user's merge brought its commits, so a later one needs another click. */
+  const useUpClick = Effect.fnUntraced(function* (row: Row) {
+    if (row.state !== "held") return;
+    const { seen, observedAt } = yield* readNow(row);
+    if (seen.state === "merged") return;
+    yield* policy.unlessChanged(row, observedAt, runs.updatePullRequest(row, { userMerged: null }));
+  });
+
+  const checkDefaultBranch = Effect.fnUntraced(function* (
+    run: InitiativeRunStore.StoredRun,
+    threads: ReadonlyArray<RunThread>,
+  ) {
+    const { runId } = run;
+    const projectId = coordinatorOf(threads)?.projectId;
+    if (projectId === undefined) return;
+    const project = Option.getOrNull(yield* projects.getShell(projectId));
+    if (project === null) return;
+    const cwd = project.workspaceRoot;
+    const identity = project.repositoryIdentity ?? null;
+    const remote = identity?.locator.remoteName ?? null;
+    const defaultBranch =
+      (remote === null ? null : yield* git.resolveDefaultBranchName(cwd, remote)) ??
+      run.defaultBranch;
+    if (defaultBranch === null) return;
+
+    const repository = sourceControlDefinitions.repositorySelector(identity)?.toLowerCase();
+    const headRefOf =
+      identity?.provider == null
+        ? undefined
+        : sourceControlDefinitions.get(identity.provider).changeRequestHeadRef;
+    const readRows = Effect.map(runs.pullRequests(runId), (rows) =>
+      rows.filter((row) => row.repository.toLowerCase() === repository),
+    );
+    const before = yield* readRows;
+    const alone = threads.filter(
+      (thread) =>
+        thread.ownsBranch &&
+        thread.projectId === projectId &&
+        !before.some(({ headBranch }) => headBranch === thread.branch),
+    );
+    const mergedClicks = yield* Effect.filter(before, (row) => {
+      const clicked = row.userMerged === null ? undefined : policy.mergeClickedOn(row);
+      if (row.state !== "held" || clicked === undefined || clicked === row.number) {
+        return Effect.succeed(false);
+      }
+      return Effect.map(readClicked(row, clicked), (target) => target?.state === "merged");
+    });
+    const last = looks.get(runId)?.look;
+    const at = yield* Clock.currentTimeMillis;
+    const { look, landed } = yield* landedCommits({
+      cwd,
+      remote,
+      defaultBranch,
+      startedAt: run.startedAt,
+      lastMainline: run.checkedCommit ?? run.startCommit,
+      last,
+      branches: [
+        ...before.map((row) => ({
+          key: RunPullRequestPolicy.nameOf(row),
+          branch: row.headBranch,
+          base: row.baseBranch,
+          headRef: headRefOf?.(row.number) ?? null,
+          lastHead: row.headSha,
+          inCheckout: false,
+          watched: row.state === "held" && row.seenState !== "merged",
+        })),
+        ...alone.map(({ threadId, branch }) => ({
+          key: threadId,
+          branch,
+          base: null,
+          headRef: null,
+          lastHead: last?.heads.get(threadId) ?? null,
+          inCheckout: true,
+          watched: true,
+        })),
+      ],
+    }).pipe(Effect.provideService(GitVcsDriver.GitVcsDriver, git));
+
+    // The user may have clicked in the meantime.
+    const rows = yield* readRows;
+    const rowOf = (key: string) => rows.find((row) => RunPullRequestPolicy.nameOf(row) === key);
+    const depth = (row: Row) =>
+      depthOf(row, ({ belowNumber }) => rows.find(({ number }) => number === belowNumber));
+    const reported = new Map<string, Row>();
+    const usedUp = new Map(mergedClicks.map((row) => [RunPullRequestPolicy.nameOf(row), row]));
+    const reportedThreads = new Set<RunThread>();
+    for (const holders of landed) {
+      const held = holders
+        .flatMap(({ key, left }) => {
+          const row = rowOf(key);
+          return row === undefined ? [] : { key, left, row };
+        })
+        .toSorted(
+          (one, other) =>
+            one.left - other.left ||
+            depth(one.row) - depth(other.row) ||
+            one.row.number - other.row.number,
+        );
+      const allowed = held.filter(({ row }) => row.state !== "held" || row.userMerged !== null);
+      if (allowed.length > 0) {
+        for (const { key, row } of allowed) if (row.userMerged !== null) usedUp.set(key, row);
+        continue;
+      }
+      const [nearest] = held;
+      if (nearest !== undefined) {
+        if (nearest.row.seenState !== "merged") reported.set(nearest.key, nearest.row);
+        continue;
+      }
+      for (const thread of alone) {
+        if (holders.some(({ key }) => key === thread.threadId)) reportedThreads.add(thread);
+      }
+    }
+    for (const [name, row] of reported) {
+      yield* saveProblem(runId, {
+        key: `landed:${name}`,
+        question: `Commits of pull request #${row.number} are on the default branch`,
+        ...culpritOf("land", threads, row.number),
+        row,
+      });
+    }
+    for (const { threadId, title } of reportedThreads) {
+      yield* saveProblem(runId, {
+        key: `landed:${threadId}`,
+        question: `Commits of "${title}" are on the default branch`,
+        reason: culpritOf("land", threads, null).reason,
+        threadId,
+      });
+    }
+    yield* Effect.forEach(usedUp.values(), useUpClick, { discard: true });
+
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const current = yield* runs.current(run.coordinatorThreadId);
+        if (current?.runId !== runId || current.state === "finished") return;
+        yield* runs.move({
+          runId,
+          from: [current.state],
+          to: current.state,
+          values: { checkedCommit: look.mainline },
+        });
+        for (const row of rows) {
+          const headSha = look.heads.get(RunPullRequestPolicy.nameOf(row));
+          if (row.state === "held" && headSha !== undefined) {
+            yield* runs.updatePullRequest(row, { headSha });
+          }
+        }
+      }),
+    );
+    looks.set(runId, { at, look });
+  });
+
+  const checkRun = Effect.fn("InitiativeRunWatch.checkRun")(
+    function* (threads: ReadonlyArray<RunThread>, everything: boolean) {
+      const [first] = threads;
+      if (first === undefined) return;
+      const { runId } = first;
+      yield* readOpened(threads).pipe(
+        Effect.flatMap((opened) => joinOpened(threads, opened)),
+        Effect.ignoreCause({ log: true }),
+      );
+      const checkedAt = looks.get(runId)?.at;
+      const now = yield* Clock.currentTimeMillis;
+      const isDue = everything || checkedAt === undefined || now - checkedAt >= FRESH_FOR;
+      yield* checkHost(threads, runId, isDue).pipe(Effect.ignoreCause({ log: true }));
+      if (!isDue) return;
+      const run = yield* runs.current(first.initiativeId);
+      if (run?.runId === runId) yield* checkDefaultBranch(run, threads);
+    },
+    Effect.ignoreCause({ log: true }),
+    (effect, threads) =>
+      threads[0] === undefined ? effect : locks.withLock(threads[0].runId, effect),
+  );
+
+  const readThreads = RunPullRequestPolicy.readRunThreads(sql);
+  const threadsOf = (runId: InitiativeRunId) =>
+    Effect.map(readThreads, (threads) => threads.filter((thread) => thread.runId === runId));
+
+  const check: InitiativeRunWatch["Service"]["check"] = (runId) =>
+    threadsOf(runId).pipe(
+      Effect.flatMap((threads) => checkRun(threads, true)),
+      Effect.ignoreCause({ log: true }),
+    );
+
+  const checkAll = Effect.gen(function* () {
+    const byRun = Map.groupBy(yield* readThreads, ({ runId }) => runId);
+    for (const runId of looks.keys()) if (!byRun.has(runId)) looks.delete(runId);
+    for (const threads of byRun.values()) yield* checkRun(threads, false);
+  }).pipe(Effect.ignoreCause({ log: true }));
+
+  /** What a finished command of an agent may have done, or null when that is nothing of ours. */
+  const hear = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    item: Extract<OrchestrationV2TurnItem, { readonly type: "command_execution" }>,
+  ) {
+    if (isOrchestrationV2WorkActive(item.status)) return null;
+    if (commands.some(({ itemId }) => itemId === item.id)) return null;
+    if (item.status === "failed" || (item.exitCode ?? 0) !== 0) return null;
+    const merge = landingCommandIn(item.input, "merge");
+    const ready = landingCommandIn(item.input, "ready");
+    const pushes = isPushCommand(item.input);
+    if (merge === null && ready === null && !pushes) return null;
+    const thread = (yield* readThreads).find((candidate) => candidate.threadId === threadId);
+    if (thread === undefined) return null;
+    const at = yield* Clock.currentTimeMillis;
+    const { defaultBranch } = thread;
+    const pushesToDefault = pushes && defaultBranch !== null && pushesTo(item.input, defaultBranch);
+    const command: HeardCommand = {
+      itemId: item.id,
+      at,
+      thread,
+      merge,
+      ready,
+      pushes,
+      pushesToDefault,
+    };
+    commands = [...commands.filter((earlier) => at - earlier.at < COMMANDS_KEPT), command];
+    return command;
+  });
+
+  /** A push to a pull request makes it this worker's too. */
+  const rejoin = Effect.fnUntraced(function* ({ runId, threadId, branch, ownsBranch }: RunThread) {
+    if (!ownsBranch) return;
+    for (const { headBranch, baseBranch, ...row } of yield* runs.pullRequests(runId)) {
+      if (headBranch === null || headBranch !== branch || baseBranch === null) continue;
+      const { host, repository, number, url, projectId } = row;
+      yield* policy.join({
+        threadId,
+        projectId,
+        host,
+        repository,
+        number,
+        url,
+        headBranch,
+        baseBranch,
+      });
+    }
+  });
+
+  const start: InitiativeRunWatch["Service"]["start"] = Effect.fn("InitiativeRunWatch.start")(
+    function* () {
+      // In order for each run, and without keeping the stream from other runs.
+      const reactions = yield* KeyedLock.makeRunner<InitiativeRunId>();
+      const react = Effect.fnUntraced(function* (event: OrchestrationV2DomainEvent) {
+        const { threadId } = event;
+        if (event.type === "thread.pull-request-link-updated") {
+          const { source, host, repository, number, url } = event.payload;
+          if (source !== "created") return;
+          const all = yield* readThreads;
+          const thread = all.find((candidate) => candidate.threadId === threadId);
+          if (thread === undefined) return;
+          const { runId } = thread;
+          yield* reactions.run(
+            runId,
+            joinOpened(
+              all.filter((other) => other.runId === runId),
+              [{ thread, host, repository, number, url, created: true }],
+            ).pipe((effect) => locks.withLock(runId, effect), Effect.ignoreCause({ log: true })),
+          );
+        }
+        if (event.type === "turn-item.updated" && event.payload.type === "command_execution") {
+          const command = yield* hear(threadId, event.payload);
+          if (command === null) return;
+          const { thread, pushes } = command;
+          yield* reactions.run(
+            thread.runId,
+            (pushes ? rejoin(thread) : Effect.void).pipe(
+              Effect.ignoreCause({ log: true }),
+              Effect.andThen(check(thread.runId)),
+            ),
+          );
+        }
+      });
+      yield* forkParked(
+        Stream.runForEach(engine.streamReactorEvents("withTurnItems"), (event) =>
+          react(event).pipe(Effect.ignoreCause({ log: true })),
+        ).pipe(Effect.ignoreCause({ log: true })),
+      );
+      yield* forkParked(checkAll.pipe(Effect.andThen(Effect.sleep("1 minute")), Effect.forever));
+    },
+  );
+
+  return InitiativeRunWatch.of({ start, check });
+});
+
+export const layer = Layer.effect(InitiativeRunWatch, make);

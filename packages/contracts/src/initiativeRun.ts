@@ -3,13 +3,14 @@ import * as Schema from "effect/Schema";
 import {
   ForwardCompatibleNullable,
   IsoDateTime,
+  PositiveInt,
   ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { InitiativeTaskId } from "./initiativeTask.ts";
 import { ModelSelection } from "./modelSelection.ts";
-import { PullRequestState } from "./pullRequest.ts";
+import { PullRequestRef, PullRequestState } from "./pullRequest.ts";
 
 /** Limits count JavaScript string length. */
 export const INITIATIVE_RUN_QUESTION_MAX_CHARS = 1_000;
@@ -212,6 +213,38 @@ export const InitiativeInterview = Schema.Struct({
   ),
 });
 export type InitiativeInterview = typeof InitiativeInterview.Type;
+
+/** Asked before the app marks a pull request ready or merges it. */
+export const InitiativeHeldPullRequestInput = Schema.Struct({
+  ...PullRequestRef.fields,
+  action: Schema.Literals(["ready", "merge", "enable-auto-merge"]),
+  /** The layers that a merge of a native stack lands. */
+  stackNumbers: Schema.optional(Schema.Array(PositiveInt)),
+});
+export type InitiativeHeldPullRequestInput = typeof InitiativeHeldPullRequestInput.Type;
+
+const HeldPullRequestName = Schema.Struct({ repository: Schema.String, number: PositiveInt });
+
+/** Null when no autonomous run holds anything that the action would touch. */
+export const InitiativeHeldPullRequestResult = Schema.NullOr(
+  Schema.Struct({
+    initiatives: Schema.Array(
+      Schema.Struct({
+        initiativeId: ThreadId,
+        name: Schema.String,
+        /** The questions that still wait for the user. */
+        unanswered: Schema.Array(Schema.String),
+      }),
+    ),
+    /** The held pull requests that would be marked ready or merged. */
+    lands: Schema.Array(HeldPullRequestName),
+    /** The held pull requests whose branches it would be merged into. */
+    into: Schema.Array(HeldPullRequestName),
+    /** T3 couldn't tell whether there are more. */
+    unchecked: Schema.Boolean,
+  }),
+);
+export type InitiativeHeldPullRequestResult = typeof InitiativeHeldPullRequestResult.Type;
 
 export class InitiativeRunError extends Schema.TaggedError<InitiativeRunError>()(
   "InitiativeRunError",

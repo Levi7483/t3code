@@ -16,6 +16,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 
+import { withoutGit } from "../../testkit/HeldPullRequestHarness.ts";
 import { makePullRequestServiceHarness } from "../../testkit/PullRequestServiceHarness.ts";
 import { makeLinearWritePolicyFake } from "../../testkit/LinearWritePolicyFake.ts";
 import * as IssueService from "../issue/IssueService.ts";
@@ -140,18 +141,19 @@ const makeForge = (
   workspaceRoot: string,
   listIssues?: IssueService.IssueService["Service"]["list"],
   policy = makeLinearWritePolicyFake(),
+  pullRequests = makePullRequestServiceHarness({
+    projects: [makeProject(workspaceRoot)],
+    providers: [
+      fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+        getChangeRequest: () => Effect.succeed(changeRequestDetail),
+        runAction: () => Effect.void,
+      }),
+    ],
+  }),
 ) =>
   Layer.unwrap(
     Effect.gen(function* () {
-      const prHarness = yield* makePullRequestServiceHarness({
-        projects: [makeProject(workspaceRoot)],
-        providers: [
-          fakePullRequestProvider(SourceControlProviderKind.make("github"), {
-            getChangeRequest: () => Effect.succeed(changeRequestDetail),
-            runAction: () => Effect.void,
-          }),
-        ],
-      });
+      const prHarness = yield* pullRequests;
       const projectServiceLayer = Layer.succeed(
         ProjectService.ProjectService,
         prHarness.projectService,
@@ -335,4 +337,31 @@ it.effect("an issue listing missing a tracker scope says it is incomplete", () =
       assert.isFalse((yield* issues.listPage({ project: workspaceRoot })).incomplete);
     }).pipe(Effect.provide(makeForge(workspaceRoot, () => Effect.succeed(current))));
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a step can't merge what an autonomous run holds, and learns why", () =>
+  withoutGit((kit) =>
+    Effect.gen(function* () {
+      const { host, project } = kit;
+      const { worker } = yield* kit.running("cleanup", "feature-12");
+      yield* kit.hosted(12);
+      yield* kit.join(worker.id, 12);
+      const forge = yield* Layer.build(
+        makeForge(project.workspaceRoot, undefined, undefined, Effect.succeed(kit.harness)),
+      );
+      const { pullRequests } = Context.get(forge, WorkflowForge.WorkflowForge);
+      const pullRequest = kit.ref(12);
+      for (const action of ["merge", "ready", "enable-auto-merge"] as const) {
+        const { cause } = yield* Effect.flip(pullRequests.act(pullRequest, action));
+        assert.propertyVal(
+          cause,
+          "detail",
+          "Nothing was changed. This PR belongs to an autonomous run and can't be marked ready or merged until the user has finished its interview.",
+        );
+      }
+      assert.deepStrictEqual(host.writes, []);
+      yield* pullRequests.comment(pullRequest, "Looks good.");
+      assert.deepStrictEqual(host.writes, ["comment #12"]);
+    }),
+  ),
 );

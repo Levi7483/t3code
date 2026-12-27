@@ -1803,6 +1803,11 @@ export function createPullRequestEnvironmentAtoms<R, E>(
       staleTimeMs: 60_000,
     }),
   );
+  /** Asks the origin itself: only it knows the runs that hold anything there. */
+  const heldPullRequest = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label: "environment-data:pull-requests:held",
+    tag: WS_METHODS.initiativeRunHeldPullRequest,
+  });
   // Asked only when the menu's first page is not everybody, so a query cannot be answered from it.
   const reviewerSearch = createEnvironmentRpcQueryAtomFamily(runtime, {
     label: "environment-data:pull-requests:reviewer-search",
@@ -2200,6 +2205,7 @@ export function createPullRequestEnvironmentAtoms<R, E>(
     reviewerCandidates,
     /** The host's search for reviewers past the first page, keyed by what was typed. */
     reviewerSearch,
+    heldPullRequest,
     requestReviewers: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:pull-requests:request-reviewers",
       tag: WS_METHODS.pullRequestsRequestReviewers,

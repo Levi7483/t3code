@@ -23,6 +23,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import { makeLinearWritePolicyFake } from "../../testkit/LinearWritePolicyFake.ts";
+import { layerRunPullRequestPolicy } from "../../testkit/PullRequestServiceHarness.ts";
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as AssetSigner from "../assets/AssetSigner.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -288,7 +289,10 @@ const layerGitAndProjectService = RuntimeLayer.layerProjectService.pipe(
 const layerPullRequestsAndIssues = Layer.mergeAll(
   PullRequestService.layer,
   IssueService.layer.pipe(Layer.provide(makeLinearWritePolicyFake().layer)),
-).pipe(Layer.provideMerge(layerGitAndProjectService));
+).pipe(
+  Layer.provideMerge(layerRunPullRequestPolicy()),
+  Layer.provideMerge(layerGitAndProjectService),
+);
 
 const layerGit = Layer.mergeAll(GitManager.layer, PullRequestReviewGuideService.layer).pipe(
   Layer.provideMerge(layerPullRequestsAndIssues),

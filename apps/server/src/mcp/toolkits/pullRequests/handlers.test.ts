@@ -44,7 +44,14 @@ import {
   type PullRequestTestThread,
   v2PullRequestThread,
 } from "../../../../testkit/PullRequestFixtures.ts";
+import {
+  type HeldPullRequestKit,
+  withHeldPullRequests,
+  withoutGit,
+} from "../../../../testkit/HeldPullRequestHarness.ts";
+import { layerRunPullRequestPolicy } from "../../../../testkit/PullRequestServiceHarness.ts";
 import * as GitManager from "../../../git/GitManager.ts";
+import * as RunPullRequestPolicy from "../../../initiatives/RunPullRequestPolicy.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as PullRequestSyncReactor from "../../../orchestration-v2/PullRequestSyncReactor.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -67,12 +74,13 @@ const THREAD_ID = ThreadId.make("thread-1");
 const invocation = (
   capabilities: ReadonlyArray<McpInvocationContext.McpCapability>,
   inThread = true,
+  threadId = THREAD_ID,
 ): McpInvocationContext.McpInvocationScope => ({
   environmentId: EnvironmentId.make("environment-1"),
   requestNamespace: "provider-session-1",
   thread: inThread
     ? {
-        threadId: THREAD_ID,
+        threadId,
         providerSessionId: "provider-session-1",
         providerInstanceId: ProviderInstanceId.make("codex"),
       }
@@ -167,12 +175,13 @@ interface HarnessOptions {
   readonly projects?: ReadonlyArray<OrchestrationProjectShell>;
   readonly pullRequests?: Partial<PullRequestService.PullRequestService["Service"]>;
   readonly git?: Partial<GitManager.GitManager["Service"]>;
+  readonly policy?: RunPullRequestPolicy.RunPullRequestPolicy["Service"];
   readonly managedPolicy?: Parameters<typeof ServerSettings.layerTest>[1];
 }
 
 const NO_GUIDE: PullRequestReviewGuideResult = { guide: null, run: null, currentHeadSha: "head-1" };
 
-const layerBaseSupport = WorkspaceFolders.layer.pipe(
+const layerBaseSupport = Layer.merge(WorkspaceFolders.layer, layerRunPullRequestPolicy()).pipe(
   Layer.provideMerge(
     McpToolkitSupport.makeMcpTestBaseLayer({
       prefix: "t3-mcp-prs-",
@@ -195,6 +204,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
   const realOrchestrator = yield* Orchestrator.OrchestratorV2;
   const realThreads = yield* ThreadManagement.ThreadManagementService;
   const realWorkspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
+  const policy = options.policy ?? (yield* RunPullRequestPolicy.RunPullRequestPolicy);
   const commands = yield* Ref.make<ReadonlyArray<OrchestrationCommand>>([]);
   const guideRequests = yield* Ref.make<ReadonlyArray<PullRequestRef>>([]);
   const syncRequests = yield* Ref.make<ReadonlyArray<number>>([]);
@@ -213,6 +223,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       return { sequence: 1, storedEvents: [] };
     });
   const layerDependencies = Layer.mergeAll(
+    Layer.succeed(RunPullRequestPolicy.RunPullRequestPolicy, policy),
     Layer.succeed(
       PullRequestSyncReactor.PullRequestSyncReactor,
       PullRequestSyncReactor.PullRequestSyncReactor.of({
@@ -352,7 +363,7 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       ),
       Effect.provideService(
         McpInvocationContext.McpInvocationContext,
-        invocation(capabilities, inThread),
+        invocation(capabilities, inThread, thread.id),
       ),
       Effect.provide(layerDependencies),
     );
@@ -2259,6 +2270,278 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
           .pipe(Effect.flip);
         expect(unknown.message).toContain("No reviewer named nobody");
       }),
+    );
+  });
+
+  describe("in an autonomous run", () => {
+    const STAYS_ONE =
+      "It belongs to an autonomous run, so it was opened as a draft and stays one until the user has finished the interview.";
+    const HELD =
+      "This PR belongs to an autonomous run and can't be marked ready or merged until the user has finished its interview.";
+    const DURING_RUN =
+      "Nothing is merged or marked ready while this initiative's autonomous run is going.";
+
+    /** The tools as `threadId` has them. Its pushes are left out: a create only opens on the host. */
+    const makeRunTools = Effect.fn("makeRunTools")(function* (
+      kit: HeldPullRequestKit,
+      threadId: ThreadId,
+      notDrafted?: string,
+    ) {
+      const { host, hosted, policy, project, pullRequests } = kit;
+      const drafts: Array<boolean | undefined> = [];
+      const opened = (branch: string) =>
+        [...host.pullRequests.values()].find(
+          ({ headBranch, state }) => headBranch === branch && state === "open",
+        );
+      const tools = yield* makeHarness({
+        thread: { ...makeThread([]), id: threadId, projectId: project.id },
+        project,
+        pullRequests,
+        policy,
+        git: {
+          branchPullRequest: ({ branch }) => {
+            const found = opened(branch);
+            return Effect.succeed(
+              found === undefined
+                ? null
+                : {
+                    ...found,
+                    baseRef: found.baseBranch,
+                    headRef: found.headBranch,
+                    repositoryKey: null,
+                  },
+            );
+          },
+          createPullRequest: (input) =>
+            Effect.gen(function* () {
+              const headBranch = input.headBranch!;
+              drafts.push(input.draft);
+              const number = Number(headBranch.replace("feature-", ""));
+              const known = opened(headBranch);
+              const isDraft = input.draft === true && notDrafted === undefined;
+              const { url, title, baseBranch } = known ?? (yield* hosted(number, { isDraft }));
+              return {
+                status: known === undefined ? ("created" as const) : ("opened_existing" as const),
+                url,
+                number,
+                baseBranch,
+                headBranch,
+                title,
+                ...(notDrafted === undefined ? {} : { notDrafted }),
+              };
+            }),
+        },
+      });
+      return {
+        ...tools,
+        drafts,
+        create: (
+          number: number,
+          input: { readonly body?: string; readonly draft?: boolean } = {},
+        ) =>
+          tools.call("pull_request_create", {
+            title: "Parse dates",
+            body: "Parses dates.",
+            draft: false,
+            stack: false,
+            head: `feature-${number}`,
+            ...input,
+          }),
+      };
+    });
+
+    it.effect("opens as a draft and is saved with the run, whatever the agent asked", () =>
+      withoutGit((kit) =>
+        Effect.gen(function* () {
+          const { host } = kit;
+          const { initiativeId, worker, runId } = yield* kit.running("cleanup", "feature-12");
+          const tools = yield* makeRunTools(kit, worker.id);
+          expect((yield* tools.create(12)).note).toBe(STAYS_ONE);
+          expect(tools.drafts).toEqual([true]);
+          expect(yield* kit.row(runId, 12)).toMatchObject({
+            state: "held",
+            threadId: worker.id,
+            headBranch: "feature-12",
+            notDraft: false,
+            userReadied: false,
+          });
+          // One of the initiative's agents too.
+          const coordinator = yield* makeRunTools(kit, initiativeId);
+          expect((yield* coordinator.create(13)).note).toBe(STAYS_ONE);
+          expect(yield* kit.row(runId, 13)).toMatchObject({ state: "held" });
+
+          const undrafted = yield* makeRunTools(kit, worker.id, "This host has no drafts.");
+          expect((yield* undrafted.create(14)).note).toBe(
+            "It belongs to an autonomous run. It is not a draft (This host has no drafts.), but T3 won't mark it ready or merge it before the user has finished the interview.",
+          );
+          expect(yield* kit.row(runId, 14)).toMatchObject({ state: "held", notDraft: true });
+
+          // It was open already, set to merge by itself.
+          host.set(15, { autoMergeEnabled: true });
+          host.set(16, { autoMergeEnabled: true });
+          yield* tools.create(15);
+          expect(host.writes).toEqual(["disable-auto-merge #15"]);
+          expect(yield* kit.runs.decisions(runId)).toEqual([]);
+          host.action = "refuses";
+          yield* tools.create(16);
+          expect(yield* kit.runs.decisions(runId)).toMatchObject([
+            {
+              kind: "problem",
+              source: "t3",
+              important: false,
+              prKey: { host: "github.com", repository: "acme/web", number: 16 },
+            },
+          ]);
+        }),
+      ),
+    );
+
+    it.effect("opens as asked outside a run and on a pull request the user has let go", () =>
+      withoutGit((kit) =>
+        Effect.gen(function* () {
+          const { host, hosted, join, runs } = kit;
+          const elsewhere = yield* kit.createInitiative("elsewhere");
+          const outside = yield* makeRunTools(kit, elsewhere.initiativeId);
+          expect(yield* outside.create(20)).not.toHaveProperty("note");
+          expect(outside.drafts).toEqual([false]);
+
+          const { worker, runId } = yield* kit.running("cleanup", "feature-12");
+          const released = { runId, host: host.host, repository: "acme/web", number: 13 };
+          for (const number of [12, 13]) yield* hosted(number, { isDraft: false });
+          yield* hosted(140, { headBranch: "feature-14", state: "merged" });
+          yield* join(worker.id, 12, { state: "before" });
+          yield* join(worker.id, 13);
+          yield* runs.updatePullRequest(released, { state: "released" });
+          yield* join(worker.id, 140, { state: "before" });
+          const tools = yield* makeRunTools(kit, worker.id);
+          for (const number of [12, 13]) {
+            expect(yield* tools.create(number)).not.toHaveProperty("note");
+          }
+          expect(tools.drafts).toEqual([false, false]);
+          // The one the user let go is merged, so this is another one on the same branch.
+          expect((yield* tools.create(14)).note).toBe(STAYS_ONE);
+          expect(tools.drafts).toEqual([false, false, true]);
+
+          yield* kit.end(runId);
+          yield* runs.move({ runId, from: ["ended"], to: "finished" });
+          expect(yield* tools.create(21)).not.toHaveProperty("note");
+          expect(tools.drafts.at(-1)).toBe(false);
+          expect(host.writes).toEqual([]);
+        }),
+      ),
+    );
+
+    it.effect("opening it again leaves what the user has confirmed", () =>
+      withoutGit((kit) =>
+        Effect.gen(function* () {
+          const { host, pullRequests, ref } = kit;
+          const { worker, runId } = yield* kit.running("cleanup", "feature-12");
+          const tools = yield* makeRunTools(kit, worker.id);
+          yield* tools.create(12);
+          for (const action of ["ready", "enable-auto-merge"] as const) {
+            yield* pullRequests.runAction(
+              { ...ref(12), action, confirmHeld: true },
+              { kind: "user" },
+            );
+          }
+          // An agent of a run is told to ask for drafts.
+          expect(yield* tools.create(12, { draft: true })).not.toHaveProperty("note");
+          expect(tools.drafts).toEqual([true, false]);
+          expect(host.writes).toEqual(["ready #12", "enable-auto-merge #12"]);
+          expect(yield* kit.row(runId, 12)).toMatchObject({
+            userReadied: true,
+            userMerged: "auto-merge",
+          });
+        }),
+      ),
+    );
+
+    it.effect("without a run, an update marks it ready only after everything else worked", () =>
+      withoutGit((kit) =>
+        Effect.gen(function* () {
+          const { host, hosted } = kit;
+          const { initiativeId } = yield* kit.createInitiative("elsewhere");
+          const tools = yield* makeRunTools(kit, initiativeId);
+          yield* hosted(18);
+          const update = (input: object) =>
+            tools.call("pull_request_update", {
+              number: 18,
+              title: "Dates",
+              ready: true,
+              ...input,
+            });
+          yield* Effect.flip(update({ requestReviewers: ["nobody"] }));
+          yield* update({});
+          expect(host.writes).toEqual(["update #18", "update #18", "ready #18"]);
+        }),
+      ),
+    );
+
+    it.effect("doesn't open what T3 can't tell, or what would merge itself", () =>
+      withoutGit(
+        (kit) =>
+          Effect.gen(function* () {
+            const { host } = kit;
+            const { worker, runId } = yield* kit.running("cleanup", "feature-12");
+            const tools = yield* makeRunTools(kit, worker.id);
+            const merging = yield* Effect.flip(tools.create(12, { body: "Dates.\n/merge" }));
+            expect(merging.message).toContain('"/merge" would change its draft state or merge it');
+            yield* kit.sql`ALTER TABLE initiative_runs RENAME TO away`;
+            expect((yield* Effect.flip(tools.create(12))).message).toContain(
+              "T3 couldn't check whether this belongs to an autonomous run, so the PR wasn't created. Try again.",
+            );
+            expect([tools.drafts, host.writes]).toEqual([[], []]);
+            yield* kit.sql`ALTER TABLE away RENAME TO initiative_runs`;
+            expect(yield* kit.runs.pullRequests(runId)).toEqual([]);
+          }),
+        "gitlab",
+      ),
+    );
+
+    it.effect("its pull requests can't be marked ready or merged with the tools", () =>
+      withHeldPullRequests((kit) =>
+        Effect.gen(function* () {
+          const { host, hosted, join, repository } = kit;
+          const { worker } = yield* kit.running("cleanup", "feature-12");
+          const elsewhere = yield* kit.createInitiative("elsewhere");
+          yield* repository.branch("feature-12");
+          yield* repository.branch("feature-13", "feature-12");
+          yield* repository.branch("feature-18");
+          for (const number of [12, 13, 18]) yield* hosted(number);
+          yield* join(worker.id, 12);
+          host.stack = [12, 13];
+          // Neither thread has a pull request linked.
+          const own = yield* makeRunTools(kit, worker.id);
+          const other = yield* makeRunTools(kit, elsewhere.initiativeId);
+          const merge = (tools: typeof own, number: number, input = {}) =>
+            tools
+              .call("pull_request_merge", {
+                number,
+                expectedHeadSha: host.pullRequests.get(number)!.headSha!,
+                ...input,
+              })
+              .pipe(Effect.flip, Effect.map(String));
+          for (const tools of [own, other]) {
+            const ready = yield* tools
+              .call("pull_request_update", {
+                number: 12,
+                ready: true,
+                title: "Parse dates",
+                body: "Parses dates.",
+                addLabels: ["dates"],
+              })
+              .pipe(Effect.flip);
+            expect(ready.message).toContain(HELD);
+            expect(yield* merge(tools, 12)).toContain(HELD);
+            expect(yield* merge(tools, 12, { auto: true })).toContain(HELD);
+            expect(yield* merge(tools, 13, { stack: true })).toContain("also land #12");
+          }
+          expect(yield* merge(own, 18)).toContain(DURING_RUN);
+          expect(host.writes).toEqual([]);
+          yield* other.call("pull_request_update", { number: 18, ready: true });
+          expect(host.writes).toEqual(["ready #18"]);
+        }),
+      ),
     );
   });
 });

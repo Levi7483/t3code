@@ -659,7 +659,7 @@ export const layer = Layer.effect(
         }),
         comment: Effect.fn("WorkflowForge.pullRequests.comment")(function* (pullRequest, body) {
           const ref = yield* pullRequestRef(pullRequest);
-          yield* pullRequests.comment({ ...ref, body }).pipe(
+          yield* pullRequests.comment({ ...ref, body }, { kind: "workflow" }).pipe(
             Effect.mapError(
               (cause) =>
                 new WorkflowForgeError({
@@ -673,11 +673,14 @@ export const layer = Layer.effect(
         act: Effect.fn("WorkflowForge.pullRequests.act")(function* (pullRequest, action, options) {
           const ref = yield* pullRequestRef(pullRequest);
           yield* pullRequests
-            .runAction({
-              ...ref,
-              action,
-              ...(options?.mergeMethod === undefined ? {} : { mergeMethod: options.mergeMethod }),
-            })
+            .runAction(
+              {
+                ...ref,
+                action,
+                ...(options?.mergeMethod === undefined ? {} : { mergeMethod: options.mergeMethod }),
+              },
+              { kind: "workflow" },
+            )
             .pipe(
               Effect.mapError(
                 (cause) =>
