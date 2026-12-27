@@ -102,6 +102,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
 import * as EventStore from "./EventStore.ts";
+import { decisionRow, pullRequestRow, runRow } from "../../testkit/InitiativeRunRows.ts";
 import * as ProjectionReplay from "../../testkit/ProjectionReplay.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { resolveAutoSettlementAt } from "./ThreadSettlementService.ts";
@@ -679,6 +680,14 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
           INSERT INTO initiative_queues (coordinator_thread_id, worker_limit, created_at, updated_at)
           VALUES (${id}, 5, ${name}, ${name})
         `;
+        const owner = { runId: `run of ${name}`, initiativeId: id, at: name };
+        yield* sql`INSERT INTO initiative_runs ${sql.insert(runRow(owner, "running"))}`;
+        yield* sql`
+          INSERT INTO initiative_run_decisions ${sql.insert(decisionRow(owner, "decision"))}
+        `;
+        yield* sql`
+          INSERT INTO initiative_run_pull_requests ${sql.insert(pullRequestRow(owner, 1))}
+        `;
         // Reading a worker's text saves what it starts with.
         yield* store.contextFor(workerId);
         yield* tasks.upsert({
@@ -719,7 +728,13 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
           SELECT coordinator_thread_id AS id FROM initiative_task_plans ORDER BY id`;
         const limits = yield* sql<{ readonly id: string }>`
           SELECT coordinator_thread_id AS id FROM initiative_queues ORDER BY id`;
+        const runs = yield* sql<{ readonly saved: string }>`
+          SELECT 'run ' || coordinator_thread_id AS saved FROM initiative_runs
+          UNION ALL SELECT 'decision ' || coordinator_thread_id FROM initiative_run_decisions
+          UNION ALL SELECT 'pr ' || coordinator_thread_id FROM initiative_run_pull_requests
+          ORDER BY saved`;
         return {
+          runs: runs.map((row) => row.saved),
           suggestions: suggestions.map(({ body }) => body),
           initiativeTasks: titles.map(({ title }) => title),
           seen: seen.map(({ id }) => id),
@@ -747,6 +762,10 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         linear: [kept.id, kept.id, removed.id, removed.id],
         suggestions: ["Draft of kept", "Draft of removed"],
         approvals: [kept.id, removed.id],
+        runs: ["decision", "pr", "run"].flatMap((kind) => [
+          `${kind} ${kept.id}`,
+          `${kind} ${removed.id}`,
+        ]),
         limits: [kept.id, removed.id],
       });
 
@@ -776,6 +795,7 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         linear: [kept.id, kept.id],
         suggestions: ["Draft of kept"],
         approvals: [kept.id],
+        runs: [`decision ${kept.id}`, `pr ${kept.id}`, `run ${kept.id}`],
         limits: [kept.id],
       });
       assert.isNotNull(

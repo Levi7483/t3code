@@ -40,6 +40,7 @@ import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import { InitiativePlanApproval } from "../initiatives/InitiativePlanApproval.ts";
 import * as InitiativePlanService from "../initiatives/InitiativePlanService.ts";
 import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
+import * as InitiativeRuns from "../initiatives/InitiativeRuns.ts";
 import * as IssueService from "../issue/IssueService.ts";
 import * as IssueTrackerConnections from "../issue/IssueTrackerConnections.ts";
 import * as IssueTrackerRegistry from "../issue/IssueTrackerRegistry.ts";
@@ -393,6 +394,21 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
       const names = tools.map(({ tool }) => tool.name);
       expect(names.filter((name) => /linear|suggest/.test(name))).toEqual([
         "initiative_linear_suggest",
+      ]);
+    }),
+  );
+
+  it.effect("agents can save an autonomous run's decisions only while runs are switched on", () =>
+    Effect.gen(function* () {
+      const recorders = Effect.map(McpServer.McpServer, ({ tools }) =>
+        tools.map(({ tool }) => tool.name).filter((name) => name.startsWith("initiative_run")),
+      );
+      expect(yield* recorders).toEqual([]);
+      const layerSwitchedOn = Layer.fresh(layerAdvertisedTools).pipe(
+        Layer.provide(Layer.succeed(InitiativeRuns.InitiativeRuns, true)),
+      );
+      expect(yield* recorders.pipe(Effect.provide(layerSwitchedOn))).toEqual([
+        "initiative_run_record",
       ]);
     }),
   );

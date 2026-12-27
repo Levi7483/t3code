@@ -144,6 +144,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.initiativesDelete]: "initiatives",
   [WS_METHODS.initiativeLastSeenSubscribe]: "initiatives",
   [WS_METHODS.initiativeLastSeenMark]: "initiatives",
+  [WS_METHODS.initiativeRunSubscribe]: "initiatives",
+  [WS_METHODS.initiativeRunSubscribeInterview]: "initiatives",
   [WS_METHODS.initiativeTasksSubscribe]: "initiatives",
   [WS_METHODS.initiativeTasksSubscribeDetails]: "initiatives",
   [WS_METHODS.initiativeTasksCreate]: "initiatives",
