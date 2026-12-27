@@ -17,12 +17,12 @@ import * as Stream from "effect/Stream";
 
 import { reportLabel } from "@t3tools/provider-core/server/notification";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import { isPlainTextQuestionId } from "@t3tools/shared/plainTextQuestion";
 
 import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
 import { forkParked } from "../serverActivation.ts";
 import { delegatedTaskQuestionNotice } from "./delegatedTaskQuestion.ts";
 import * as Orchestrator from "./Orchestrator.ts";
-import { isPlainTextQuestionId } from "./plainTextQuestion.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
 export class DelegatedTaskQuestionReactor extends Context.Service<

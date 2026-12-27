@@ -484,6 +484,17 @@ describe("v2 thread shell lists", () => {
     const heardMidRun = { ...root, latestRunRequestedAt: before, status: "completed" as const };
     expect(show({ ...heardMidRun, latestRunCompletedAt: before }, worker)).toBeNull();
     expect(show({ ...heardMidRun, latestRunCompletedAt: askedAt }, worker)).toBe("user_input");
+    // Nobody tells the coordinator of a question found in a reply, so no run of its own follows.
+    const found = {
+      ...worker.pendingRuntimeRequest,
+      id: RuntimeRequestId.make("runtime-request:plain-text-question:run:1"),
+    };
+    expect(
+      show(
+        { ...heardMidRun, latestRunCompletedAt: before },
+        { ...worker, pendingRuntimeRequest: found },
+      ),
+    ).toBe("user_input");
     expect(show({ ...root, status: "running", activityRunStatus: "running" }, worker)).toBeNull();
     expect(show(root, { ...worker, archivedAt: askedAt })).toBeNull();
     expect(show(root, { ...worker, pendingRuntimeRequest: null })).toBeNull();

@@ -12,12 +12,15 @@ import {
   type OrchestrationV2ServerCommand,
 } from "@t3tools/contracts/orchestrationV2";
 import { latestExecutedRun, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
+import {
+  isPlainTextQuestionId,
+  PLAIN_TEXT_QUESTION_REQUEST_PREFIX,
+} from "@t3tools/shared/plainTextQuestion";
 import * as DateTime from "effect/DateTime";
 
 const MAX_RUNS_READ = 10;
 
 export const PLAIN_TEXT_QUESTION_COMMAND_PREFIX = "server:plain-text-question:";
-export const PLAIN_TEXT_QUESTION_REQUEST_PREFIX = "runtime-request:plain-text-question:";
 
 export const plainTextQuestionIds = (runId: RunId) => ({
   commandId: CommandId.make(`${PLAIN_TEXT_QUESTION_COMMAND_PREFIX}${runId}`),
@@ -28,9 +31,6 @@ export const plainTextQuestionIds = (runId: RunId) => ({
 
 export const plainTextQuestionClearId = (requestId: RuntimeRequestId) =>
   CommandId.make(`server:plain-text-question-clear:${requestId}`);
-
-export const isPlainTextQuestionId = (requestId: RuntimeRequestId) =>
-  requestId.startsWith(PLAIN_TEXT_QUESTION_REQUEST_PREFIX);
 
 /** T3 Code repeats these under the same id, so a refusal must not be the answer for good. */
 export const leavesNoReceipt = (command: OrchestrationV2ServerCommand) =>

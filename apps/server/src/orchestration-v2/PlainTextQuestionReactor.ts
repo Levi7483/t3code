@@ -7,6 +7,10 @@ import { graphemePrefix } from "@t3tools/shared/graphemes";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { backgroundWorkNeedsUserAction } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import {
+  isPlainTextQuestionId,
+  PLAIN_TEXT_QUESTION_REQUEST_PREFIX,
+} from "@t3tools/shared/plainTextQuestion";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import * as Cause from "effect/Cause";
@@ -32,11 +36,9 @@ import { hasThreadStopped } from "./DelegatedWork.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import {
   isOvertaken,
-  isPlainTextQuestionId,
   latestRealRun,
   mayContainQuestion,
   PLAIN_TEXT_QUESTION_COMMAND_PREFIX,
-  PLAIN_TEXT_QUESTION_REQUEST_PREFIX,
   plainTextQuestionClearId,
   plainTextQuestionIds,
   repliesToRead,

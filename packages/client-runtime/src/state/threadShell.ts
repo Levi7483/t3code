@@ -11,6 +11,7 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { requestOutlivesRun } from "@t3tools/shared/agentAwareness";
 import { backgroundWorkNeedsUserAction } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { isPlainTextQuestionId } from "@t3tools/shared/plainTextQuestion";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -299,12 +300,14 @@ export function pendingSubagentRequestsByThread(
     );
     if (request === null) continue;
     const parent = parentId === null ? undefined : threadOf(parentId);
-    const askedAt = child.pendingRuntimeRequest?.createdAt;
+    const asked = child.pendingRuntimeRequest;
     if (
       request === "user_input" &&
       parent !== undefined &&
-      askedAt !== undefined &&
-      wakeIsPending(parent, askedAt, coordinatesInitiative)
+      asked != null &&
+      // The server wakes nobody for a question it found in a reply.
+      !isPlainTextQuestionId(asked.id) &&
+      wakeIsPending(parent, asked.createdAt, coordinatesInitiative)
     ) {
       continue;
     }
