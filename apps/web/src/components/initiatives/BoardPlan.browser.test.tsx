@@ -138,6 +138,16 @@ const takesClicksAgain = () =>
     expect(arrived).toBe(true);
   });
 
+/** The board goes by where sliding cards end up, so a place is only read once they are there. */
+const cardsStopped = () =>
+  eventually(() =>
+    expect(
+      [...document.querySelectorAll("[data-board-card]")]
+        .flatMap((element) => element.getAnimations())
+        .filter((animation) => animation instanceof CSSTransition),
+    ).toEqual([]),
+  );
+
 /** Drags a card with the pointer. It is let go at the end of the block at the latest. */
 async function hold(title: string) {
   await userEvent.hover(button(`Reorder ${title}`));
@@ -153,6 +163,7 @@ async function hold(title: string) {
     /** Forced, since the dragged card is under the pointer. The first move only starts the drag. */
     over: async (place: Locator, edge?: "top" | "bottom") => {
       await userEvent.hover(column("Working"), { force: true });
+      await cardsStopped();
       const { height } = place.element().getBoundingClientRect();
       await userEvent.hover(place, {
         force: true,
@@ -1052,7 +1063,20 @@ it.each([
     .filter((element) => !element.matches(":disabled"));
   expect(usable).toEqual([]);
   expect(lists.count.read - before).toBe(1);
+  await card(given.on, title).getByRole("button", { name: title, exact: true }).click();
+  const task = main().getByRole("region", { name: "Task", exact: true });
+  const decisions = () =>
+    task
+      .getByRole("button", { name: /^(Mark done|Cancel task)$/ })
+      .elements()
+      .map((element) => [element.textContent, element.matches(":disabled") ? "off" : "on"]);
+  const all = (state: "on" | "off") => [
+    ["Mark done", state],
+    ["Cancel task", state],
+  ];
+  await eventually(() => expect(decisions()).toEqual(all("off")));
   lists.release();
+  await eventually(() => expect(decisions()).toEqual(all("on")));
   await expect
     .element(card(given.endsIn, title).getByRole("button", { name: `Actions for ${title}` }))
     .toBeVisible();

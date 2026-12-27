@@ -407,6 +407,93 @@ it.each([
   },
 );
 
+it("a withdrawn task gets its handle back with the newer list, and others can be moved meanwhile", async () => {
+  const answered = Deferred.makeUnsafe<void>();
+  const lists = holdLists();
+  await using opened = await openPlan("locked-handle", "Tasks", {
+    tasks: [
+      plannedTask("csv", CSV, queued),
+      plannedTask("speed", SPEED),
+      plannedTask("notes", NOTES),
+    ],
+    reply: (save, index) => (index === 0 ? Effect.tap(save, () => Deferred.await(answered)) : save),
+    readTasks: lists.readTasks,
+  });
+  const { panel, server } = opened;
+  const usableHandles = () =>
+    panel
+      .getByRole("button", { name: /^Reorder/ })
+      .elements()
+      .filter((element) => !element.matches(":disabled, [aria-disabled=true]"))
+      .map((element) => element.getAttribute("aria-label"));
+  const moveOver = async (title: string, key: "{ArrowUp}" | "{ArrowDown}", over: string) => {
+    await panel.getByRole("button", { name: `Reorder ${title}`, exact: true }).click();
+    await userEvent.keyboard(" ");
+    const said = (text: string | RegExp) => page.getByText(text, { exact: true }).first();
+    await expect
+      .element(said(new RegExp(`^(Picked up ${title}\\.|${title} is back in its place\\.)$`)))
+      .toBeInTheDocument();
+    await userEvent.keyboard(key);
+    await expect.element(said(`${title} is over ${over}.`)).toBeInTheDocument();
+    await userEvent.keyboard(" ");
+  };
+  const moved = (id: string, after: string | null) => ({
+    method: WS_METHODS.initiativeTasksUpdate,
+    input: { id, after },
+  });
+  await withdrawOf(panel, CSV).click();
+  const open = panel.getByRole("list", { name: "Open tasks" });
+  await expect.element(rowOf(open, CSV)).toBeVisible();
+  lists.hold();
+  Deferred.doneUnsafe(answered, Effect.void);
+  // Sent after the reply, so once it shows, the reply has arrived too.
+  server.setStatus("paused");
+  await expect.element(page.getByRole("button", { name: "Resume", exact: true })).toBeVisible();
+  await vi.waitFor(() => expect(usableHandles()).toEqual([`Reorder ${SPEED}`, `Reorder ${NOTES}`]));
+  await moveOver(SPEED, "{ArrowUp}", CSV);
+  const sent = [
+    { method: WS_METHODS.initiativePlanWithdraw, input: { id: "csv" } },
+    moved("speed", null),
+  ];
+  await vi.waitFor(() => expect(server.calls).toEqual(sent));
+  lists.release();
+  await vi.waitFor(() =>
+    expect(usableHandles()).toEqual([`Reorder ${SPEED}`, `Reorder ${CSV}`, `Reorder ${NOTES}`]),
+  );
+  await moveOver(CSV, "{ArrowDown}", NOTES);
+  await vi.waitFor(() => expect(server.calls).toEqual([...sent, moved("csv", "notes")]));
+});
+
+it("an approval stays locked until a list newer than its reply, not than its click", async () => {
+  const answered = Deferred.makeUnsafe<void>();
+  const lists = holdLists();
+  await using opened = await openPlan("overlapping", "Tasks", {
+    tasks: [plannedTask("csv", CSV, proposed), plannedTask("speed", SPEED, proposed)],
+    reply: (save, index) =>
+      index === 0 ? save : Deferred.await(answered).pipe(Effect.andThen(save)),
+    readTasks: lists.readTasks,
+  });
+  const { panel, server } = opened;
+  await expect.element(waitingFor(panel, 2)).toBeVisible();
+  const before = lists.count.read;
+  lists.hold();
+  await approveOf(panel, CSV).click();
+  // Read again, so the first reply has arrived.
+  await vi.waitFor(() => expect(lists.count.read).toBe(before + 1));
+  await approveOf(panel, SPEED).click();
+  await vi.waitFor(() => expect(server.calls).toHaveLength(2));
+  lists.release();
+  await expect.element(heading(panel, "Queued", 1)).toBeVisible();
+  lists.hold();
+  Deferred.doneUnsafe(answered, Effect.void);
+  await vi.waitFor(() => expect(lists.count.read).toBe(before + 2));
+  server.setStatus("paused");
+  await expect.element(page.getByRole("button", { name: "Resume", exact: true })).toBeVisible();
+  expect(approveOf(panel, SPEED).element()).toHaveProperty("disabled", true);
+  lists.release();
+  await expect.element(heading(panel, "Queued", 2)).toBeVisible();
+});
+
 it("a task that was approved on its page meanwhile is not sent back with the others", async () => {
   const lists = holdLists();
   await using opened = await openPlan("chosen-before", "Tasks", {
