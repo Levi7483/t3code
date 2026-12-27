@@ -32,6 +32,7 @@ import * as InitiativePlanService from "../initiatives/InitiativePlanService.ts"
 import * as InitiativeQueueService from "../initiatives/InitiativeQueueService.ts";
 import * as InitiativeRunFeed from "../initiatives/InitiativeRunFeed.ts";
 import * as InitiativeRunStore from "../initiatives/InitiativeRunStore.ts";
+import * as InitiativeStackBase from "../initiatives/InitiativeStackBase.ts";
 import * as InitiativeTaskService from "../initiatives/InitiativeTaskService.ts";
 import * as RepositoryOrigin from "../initiatives/RepositoryOrigin.ts";
 import * as RunMessages from "../initiatives/runMessages.ts";
@@ -440,9 +441,21 @@ const layerRunMessagesProvided = RunMessages.layer.pipe(
     ).pipe(Layer.provideMerge(ProjectionStore.layer)),
   ),
 );
+const layerInitiativeStackBaseProvided = InitiativeStackBase.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      layerInitiativeRunStoreProvided,
+      layerInitiativeTaskServiceProvided,
+      layerOrchestratorProvided,
+      layerThreadLaunchProvided,
+    ).pipe(Layer.provideMerge(Layer.merge(layerProjectService, ProjectionStore.layer))),
+  ),
+);
 const layerInitiativeQueueServiceProvided = InitiativeQueueService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
+      layerInitiativeStackBaseProvided,
+      layerRunMessagesProvided,
       InitiativeStore.layer,
       layerInitiativeTaskServiceProvided,
       layerInitiativeWorkerStartProvided,

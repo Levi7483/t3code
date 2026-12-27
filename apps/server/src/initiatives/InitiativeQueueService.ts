@@ -43,10 +43,13 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import type { ReadPullRequest } from "./InitiativeStackBase.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
 import * as InitiativeWorkerStart from "./InitiativeWorkerStart.ts";
+import { makeQueueBases } from "./queueBases.ts";
 import { stopTime, trackStops } from "./queueStop.ts";
+import type { StackHead } from "./stackBase.ts";
 import {
   type QueueFacts,
   startBlocker,
@@ -68,6 +71,7 @@ interface QueueStartInput {
   readonly readPullRequestState: (
     pullRequest: InitiativeTaskPullRequest,
   ) => Effect.Effect<PullRequestState | null>;
+  readonly readPullRequest: ReadPullRequest;
 }
 
 /** Starts a worker for each approved task, as far as the user's limit allows. */
@@ -96,6 +100,8 @@ interface Claim {
   readonly title: string;
   readonly brief: string;
   readonly modelSelection: ModelSelection;
+  /** The pull request it builds on, or null for the default branch. */
+  readonly base: StackHead | null;
 }
 
 const isFailure = <E>(cause: Cause.Cause<E>) => !Cause.hasInterruptsOnly(cause);
@@ -141,6 +147,7 @@ const make = Effect.gen(function* () {
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const scheduler = yield* Scheduler.Scheduler;
+  const bases = yield* makeQueueBases;
 
   /** Tells the open lists that a count or a reason may be different. */
   const shown = yield* PubSub.sliding<void>(1);
@@ -493,13 +500,15 @@ const make = Effect.gen(function* () {
     return yield* tasks.transact(
       Effect.gen(function* () {
         yield* catchUp(initiativeId);
-        const list = yield* tasks.list(initiativeId, { plans: true });
+        const list = yield* bases.list(initiativeId);
         const facts = yield* readFacts(initiativeId, list, inspection);
         const judged = judge(list, facts, inspection.sharesFolder);
         const claims: Array<Claim> = [];
         for (const { task, blocker } of judged) {
           if (blocker !== null) continue;
           const details = yield* tasks.details({ initiativeId, id: task.id });
+          const { base, addition } = yield* bases.startOf(initiativeId, task.id);
+          const brief = briefOf(details);
           const commandId = CommandId.make(yield* randomUuidV4);
           yield* sql`
             UPDATE initiative_task_plans SET ${sql.update({
@@ -516,8 +525,9 @@ const make = Effect.gen(function* () {
             commandId,
             fingerprint: task.plan.fingerprint,
             title: task.title,
-            brief: briefOf(details),
+            brief: addition === null ? brief : `${brief}\n\n${addition}`,
             modelSelection: task.plan.modelSelection,
+            base,
           });
         }
         return { claims, judged };
@@ -530,7 +540,7 @@ const make = Effect.gen(function* () {
    * neither a Stop nor any other change can come between this check and the worker.
    */
   const saveStart =
-    ({ initiativeId, id, commandId, fingerprint }: Claim) =>
+    ({ initiativeId, id, commandId, fingerprint, base }: Claim) =>
     (started: { readonly commitsLeftOut: number; readonly sharesFolder: boolean }) =>
       tasks.transact(
         Effect.gen(function* () {
@@ -541,17 +551,19 @@ const make = Effect.gen(function* () {
             RETURNING task_id
           `;
           if (ended.length === 0) return false;
-          const list = yield* tasks.list(initiativeId, { plans: true });
+          const list = yield* bases.list(initiativeId);
           const plan = list.tasks.find((task) => task.id === id)?.plan;
           if (plan === undefined || plan.fingerprint !== fingerprint) return false;
           const inspection = { hasRun: true, sharesFolder: started.sharesFolder };
           const facts = yield* readFacts(initiativeId, list, inspection);
           if (startBlocker(plan, facts) !== null) return false;
+          if (!bases.startsAt(initiativeId, id, base)) return false;
           yield* tasks.linkStarted({
             initiativeId,
             id,
             workerThreadId: initiativeWorkerThreadId(commandId),
             commitsLeftOut: started.commitsLeftOut,
+            base,
           });
           return true;
         }),
@@ -567,6 +579,7 @@ const make = Effect.gen(function* () {
           message: "The worker wasn't confirmed as started. Trying again is safe.",
           commandIdSpent: false,
         };
+    if (reason === "base-changed") bases.drop(claimed.initiativeId, claimed.id);
     const now = yield* DateTime.now;
     const retryAt = DateTime.formatIso(DateTime.add(now, { milliseconds: RETRY_MS }));
     const result = () => {
@@ -596,7 +609,7 @@ const make = Effect.gen(function* () {
   });
 
   const startWorker = (claimed: Claim) => {
-    const { initiativeId, commandId, title, brief, modelSelection } = claimed;
+    const { initiativeId, commandId, title, brief, modelSelection, base } = claimed;
     const { instanceId, model, options = [] } = modelSelection;
     return workerStart
       .start({
@@ -605,6 +618,7 @@ const make = Effect.gen(function* () {
         title,
         brief,
         target: { providerInstanceId: instanceId, model, options },
+        base: base === null ? undefined : { branch: base.branch, commit: base.commit },
         onSave: saveStart(claimed),
       })
       .pipe(
@@ -635,7 +649,7 @@ const make = Effect.gen(function* () {
 
   const start: InitiativeQueueService["Service"]["start"] = Effect.fn(
     "InitiativeQueueService.start",
-  )(function* ({ readPullRequestState }) {
+  )(function* ({ readPullRequestState, readPullRequest }) {
     if (!store.planApproval) return;
     const scope = yield* Effect.scope;
 
@@ -684,11 +698,12 @@ const make = Effect.gen(function* () {
     const pass = Effect.fn("InitiativeQueueService.pass")(function* (initiativeId: ThreadId) {
       yield* tasks.transact(catchUp(initiativeId));
       const sendAt = yield* sendNotice(initiativeId);
-      const list = yield* tasks.list(initiativeId, { plans: true });
+      const lookAt = yield* bases.look(initiativeId, { readPullRequest, scope, onFound: want });
+      const list = yield* bases.list(initiativeId);
       const lookUpAt = yield* lookUpAwaited(list);
       const nowMs = yield* Clock.currentTimeMillis;
       const recheckAt = nowMs + RECHECK_MS;
-      let next = Math.min(lookUpAt, sendAt);
+      let next = Math.min(lookUpAt, sendAt, lookAt);
       const ready = { hasRun: true, folderInUse: false, room: 1, limitOf: () => null };
       const mayStart = list.tasks.some(({ plan }) => startBlocker(plan!, ready) === null);
       const inspection = mayStart
@@ -804,7 +819,7 @@ const make = Effect.gen(function* () {
       return yield* sql
         .withTransaction(
           Effect.gen(function* () {
-            const list = yield* tasks.list(initiativeId, { plans: true });
+            const list = yield* bases.list(initiativeId);
             const facts = yield* readFacts(initiativeId, list, inspection);
             const judged = judge(list, facts, inspection.sharesFolder);
             return {

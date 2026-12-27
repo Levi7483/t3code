@@ -176,5 +176,8 @@ export const baseOf = ({
   const missing = merged.filter(({ parts }) =>
     heads.every((head) => containsAll(contains, head, parts) === false),
   );
-  return waitForBase("not-in-line", [...built, ...missing].map(({ id }) => id));
+  return waitForBase(
+    "not-in-line",
+    [...built, ...missing].map(({ id }) => id),
+  );
 };

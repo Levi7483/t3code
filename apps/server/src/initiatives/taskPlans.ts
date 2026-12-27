@@ -37,11 +37,14 @@ export interface TaskPlanRow {
   readonly reworkDecisionId: string | null;
   /** The pull request it updates, as saved. */
   readonly reworkPullRequest: string | null;
+  readonly reworkRound: number | null;
 }
 
 export interface TaskFacts {
   readonly task: InitiativeTask;
   readonly outcome: InitiativeTaskOutcome | null;
+  /** The worker's. Null without one, or before it ran. */
+  readonly lastTurn: Pick<OrchestrationV2Run, "id" | "status"> | null;
 }
 
 export interface PlannedTask extends TaskFacts {
@@ -141,8 +144,10 @@ export const fingerprintOf = ({
     )
     .digest("hex");
 
-export const needsFingerprint = ({ task, outcome }: TaskFacts, row: TaskPlanRow | undefined) =>
-  !hasLiveWorker(task) && (outcome === null || (row?.approvedAt ?? null) !== null);
+export const needsFingerprint = (
+  { task, outcome }: Pick<TaskFacts, "task" | "outcome">,
+  row: TaskPlanRow | undefined,
+) => !hasLiveWorker(task) && (outcome === null || (row?.approvedAt ?? null) !== null);
 
 export const approvalOf = ({
   task,

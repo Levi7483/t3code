@@ -787,6 +787,16 @@ const layerInitiativeQueueWorker = Layer.effectDiscard(
               ),
             ),
           ),
+      readPullRequest: (pullRequest) =>
+        pullRequests
+          .summary(pullRequest, { bypassCache: true })
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logDebug("Could not read a pull request that work builds on", { cause }).pipe(
+                Effect.as(null),
+              ),
+            ),
+          ),
     });
   }),
 ).pipe(Layer.provide(layerPullRequestService));
