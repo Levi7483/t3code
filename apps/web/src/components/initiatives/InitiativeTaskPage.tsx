@@ -1,3 +1,4 @@
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   createCorrection,
   editTaskField,
@@ -10,7 +11,7 @@ import {
   INITIATIVE_TASK_TITLE_MAX_CHARS,
   InitiativeTaskId,
 } from "@t3tools/contracts/initiativeTask";
-import { T, useGT, useLocale, useMessages } from "gt-react";
+import { T, useGT, useLocale } from "gt-react";
 import { ArrowLeftIcon } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 
@@ -25,16 +26,13 @@ import { Input } from "../ui/input";
 import { Spinner } from "../ui/spinner";
 import { Textarea } from "../ui/textarea";
 import { useOpenBoardIssueLink } from "./boardIssueLinks";
-import {
-  LINEAR_MARK_LABELS,
-  TaskStage,
-  TaskWorker,
-  useTaskWorkerNames,
-} from "./InitiativeTaskInfo";
+import { TaskStage, TaskWorker, useTaskWorkerNames } from "./InitiativeTaskInfo";
 import { NO_NEW_TASK, newTaskText, useInitiativeTaskDrafts } from "./initiativeTaskDrafts";
+import { LinearLabel, linearLabelOf } from "./LinearLabel";
 import { NotLoaded, UpdatesStopped } from "./PanelMessage";
 import { PlanPageActions, PlanPageInfo, usePlanPage } from "./PlanOnPage";
 import { UnsavedLine } from "./PlanTaskInfo";
+import { RetrySetupButton } from "./RetrySetupButton";
 import { type InitiativeTaskDecision, showInitiativeTaskFailure } from "./useInitiativeTaskChanges";
 import { usePlanActions } from "./usePlanActions";
 
@@ -237,7 +235,6 @@ export function InitiativeTaskPage({
   readonly hasPanel?: boolean;
 }) {
   const gt = useGT();
-  const m = useMessages();
   const { environmentId, threadId: initiativeId } = threadRef;
   const { task, finished, doneBy } = row;
   const { id, issue } = task;
@@ -250,10 +247,11 @@ export function InitiativeTaskPage({
   const update = useAtomCommand(serverEnvironment.updateInitiativeTask, { reportFailure: false });
   const planPage = usePlanPage(threadRef, row);
   const { approvable } = usePlanActions(threadRef);
-  const mark = task.linear?.mark ?? null;
   const clicks = useLandedClicks([
     `description:${details.error ?? ""}`,
-    `mark:${mark}`,
+    `linear:${linearLabelOf(task)}`,
+    `setup:${row.failedSetup}`,
+    `commits:${task.plan?.commitsLeftOut}`,
     `plan:${planPage.layout}`,
   ]);
   // The server's, so that the user's own typing doesn't count. Nobody has read a version yet that
@@ -379,9 +377,7 @@ export function InitiativeTaskPage({
                   {issue.key}
                 </InlineButton>
               )}
-              {mark === null ? null : (
-                <span className="text-muted-foreground">{m(LINEAR_MARK_LABELS[mark])}</span>
-              )}
+              <LinearLabel task={task} />
             </div>
             <TaskWorker
               threadRef={threadRef}
@@ -389,6 +385,15 @@ export function InitiativeTaskPage({
               name={workerName(row)}
               hasPanel={hasPanel}
             />
+            {canChange && row.failedSetup !== null && task.worker !== null ? (
+              <div>
+                <RetrySetupButton
+                  workerRef={scopeThreadRef(environmentId, task.worker.threadId)}
+                  runId={row.failedSetup}
+                  title={task.title}
+                />
+              </div>
+            ) : null}
             <PlanPageInfo threadRef={threadRef} row={row} page={planPage} />
           </div>
         }

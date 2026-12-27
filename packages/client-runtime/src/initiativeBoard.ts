@@ -1,4 +1,4 @@
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
@@ -7,6 +7,7 @@ import * as Equal from "effect/Equal";
 import { type groupInitiativeWorkers, workerAskedAtMs } from "./initiativeOverview.ts";
 import { awaitsApproval } from "./initiativePlan.ts";
 import {
+  failedSetupOf,
   initiativeTaskDrop,
   type InitiativeTaskRow,
   type InitiativeTaskRowStage,
@@ -124,6 +125,8 @@ export interface NeedsYouEntry {
   /** Null while the worker is being read again. */
   readonly reason: NeedsYouReason | null;
   readonly canAnswer: boolean;
+  /** As in `InitiativeTaskRow`, also for a worker without a task. */
+  readonly failedSetup: RunId | null;
   /**
    * Since when it waits, as an ISO time. Without a thread that isn't known, and this is when its
    * task last changed.
@@ -175,6 +178,7 @@ export function initiativeNeedsYou(input: {
         row,
         reason: "not-started",
         canAnswer: false,
+        failedSetup: null,
         since: task.updatedAt,
       });
       continue;
@@ -189,6 +193,7 @@ export function initiativeNeedsYou(input: {
       reason: worker === undefined ? null : workerReason(worker),
       // Two tasks can have the same worker, and its requests are answered in one place.
       canAnswer: worker !== undefined && workerAsksHere(worker) && !shown.has(threadId),
+      failedSetup: row.failedSetup,
       since: worker === undefined ? task.updatedAt : isoTime(workerAskedAtMs(worker)),
     });
     shown.add(threadId);
@@ -203,6 +208,7 @@ export function initiativeNeedsYou(input: {
       row: null,
       reason: workerReason(worker),
       canAnswer: workerAsksHere(worker),
+      failedSetup: failedSetupOf(worker.shell),
       since: isoTime(workerAskedAtMs(worker)),
     });
   }
@@ -219,6 +225,7 @@ export function initiativeNeedsYou(input: {
       row: null,
       reason: coordinatorReason(coordinatorAsking),
       canAnswer: true,
+      failedSetup: null,
       since: isoTime(Math.min(...askedAt)),
     });
   }
@@ -233,6 +240,7 @@ export function initiativeNeedsYou(input: {
       row: null,
       reason: "plan",
       canAnswer: false,
+      failedSetup: null,
       since: isoTime(Math.min(...proposedAt)),
     });
   }

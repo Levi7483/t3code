@@ -21,7 +21,7 @@ import {
   initiativeBoardPlace,
   isNotHeld,
 } from "@t3tools/client-runtime/initiative-board";
-import { waitOnceApproved } from "@t3tools/client-runtime/initiative-plan";
+import { canStartOn, waitOnceApproved } from "@t3tools/client-runtime/initiative-plan";
 import type { InitiativeTaskRow } from "@t3tools/client-runtime/initiative-task-list";
 import { mayContainStandaloneIssueLink } from "@t3tools/client-runtime/issue-links";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
@@ -39,6 +39,7 @@ import { GripVerticalIcon, PlusIcon } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { useNowMinute } from "~/hooks/useNowMinute";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { cn } from "~/lib/utils";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
@@ -46,6 +47,7 @@ import { useProject } from "~/state/entities";
 import { initiativeNeedsYouAtom } from "~/state/initiativeBoard";
 import { initiativeQueueAtom, useInitiativePlanSupported } from "~/state/initiativeTasks";
 import { type EnvironmentQueryView, useEnvironmentQuery } from "~/state/query";
+import { providersIgnoringCheckedAtAtom, serverEnvironment } from "~/state/server";
 import { threadFamilies } from "~/state/threads";
 import { textDirection } from "~/textDirection";
 import { Button, InlineButton } from "../ui/button";
@@ -158,6 +160,9 @@ export function InitiativeBoard({
     environmentId,
     projectId: initiative.projectId,
   })?.repositoryIdentity;
+  const providers = useAtomValue(providersIgnoringCheckedAtAtom(environmentId));
+  const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
+  const minute = useNowMinute();
   const disconnected = useDisconnected(environmentId);
   const [drag, setDrag] = useState<Drag | null>(null);
   const held = drag?.held;
@@ -295,6 +300,13 @@ export function InitiativeBoard({
       isUpToDate: disconnected === null && query.error === null && initiativeQuery.error === null,
       workersRead: familyRead === "settled",
       mayShareFolder: repository == null,
+      canStartOnModel: canStartOn({
+        selection: task.plan.modelSelection,
+        providers,
+        settings,
+        projectId: initiative.projectId,
+        now: Date.parse(`${minute}Z`),
+      }),
     });
     if (wait === "now") return <T>Starts now</T>;
     if (wait === "unsure") return <T>Starts as soon as it can</T>;
@@ -303,7 +315,7 @@ export function InitiativeBoard({
       ...task,
       plan: { ...planned, approval: "approved", queued: true, waiting: wait },
     };
-    return <PlanWait task={approved} tasks={changes.tasks} />;
+    return <PlanWait threadRef={threadRef} task={approved} tasks={changes.tasks} />;
   };
   const approve = useStableCallback(
     (versions: ReadonlyArray<PlanVersion>) => void plan.approve(versions),
@@ -343,7 +355,7 @@ export function InitiativeBoard({
     unknown.length,
     familyRead !== "pending" && (needsYou?.workersWithoutTask ?? 0) > 0,
     summaryMoves,
-    queue?.stopped?.reason,
+    queue?.stopped?.at,
   ]);
   // The open task takes some or all of the columns' width.
   const layoutAbove = `${isOpen}:${aboveTask}`;
@@ -375,6 +387,7 @@ export function InitiativeBoard({
         unknown={unknown}
         workersWithoutTask={needsYou?.workersWithoutTask ?? 0}
         queue={queue}
+        canChange={canChange}
       />
       {isEmpty ? null : (
         <div className={isOpen ? "hidden" : "@min-[40rem]:hidden"}>
@@ -624,6 +637,7 @@ function BoardStrip({
   unknown,
   workersWithoutTask,
   queue,
+  canChange,
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly status: Initiative["status"];
@@ -636,6 +650,7 @@ function BoardStrip({
   readonly unknown: ReadonlyArray<InitiativeTaskRow>;
   readonly workersWithoutTask: number;
   readonly queue: InitiativeQueue | null;
+  readonly canChange: boolean;
 }) {
   const gt = useGT();
   const navigate = useNavigate();
@@ -664,7 +679,9 @@ function BoardStrip({
         <T>This initiative is paused.</T>
       </p>
     ) : null,
-    queue === null || queue.stopped === null ? null : <QueueStopped key="queue" queue={queue} />,
+    queue === null || queue.stopped === null ? null : (
+      <QueueStopped key="queue" threadRef={threadRef} queue={queue} canChange={canChange} />
+    ),
     ...[...new Set(failed.map(({ error }) => error))].map((error) => {
       const alike = failed.filter((query) => query.error === error);
       return (

@@ -68,7 +68,7 @@ export function PlanPageInfo({
         <p className="text-warning-foreground wrap-anywhere">{plan.problem}</p>
       ) : place === "queued" ? (
         <p className="wrap-anywhere">
-          <PlanWait task={task} tasks={tasks} />
+          <PlanWait threadRef={threadRef} task={task} tasks={tasks} />
         </p>
       ) : null}
       {place === null ? (

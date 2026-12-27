@@ -4,11 +4,14 @@ import {
   InitiativeTaskId,
   type InitiativeTaskPlan,
 } from "@t3tools/contracts/initiativeTask";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { expect, it } from "vite-plus/test";
 
 import {
   awaitsApproval,
+  canStartOn,
   initiativePlanGroups,
   overlappingTasks,
   planWait,
@@ -277,6 +280,7 @@ const rowOf = (
   stage,
   finished: stage === "done" || stage === "canceled",
   doneBy: null,
+  failedSetup: null,
   canAnswer: false,
   workerTitle: null,
 });
@@ -292,6 +296,7 @@ const waitOf = (row: InitiativeTaskRow, given: Partial<Approval> = {}) =>
     isUpToDate: true,
     workersRead: true,
     mayShareFolder: false,
+    canStartOnModel: true,
     othersUnanswered: false,
     ...given,
     rows: [row, ...(given.rows ?? [])],
@@ -427,17 +432,12 @@ it.each<[string, ReturnType<typeof waitOnceApproved>, Partial<Approval>]>([
       ],
     },
   ],
-  ["one runs in what may be the same folder", "unsure", { mayShareFolder: true }],
   [
-    "one starts first in what may be the same folder",
+    "another initiative may use the only folder",
     "unsure",
-    { mayShareFolder: true, queue: queueOf(0), rows: [suggested], above: [inQueue("c")] },
-  ],
-  [
-    "it has what may be the only folder to itself",
-    "now",
     { mayShareFolder: true, queue: queueOf(0), rows: [suggested] },
   ],
+  ["its provider can't start now", "unsure", { canStartOnModel: false }],
   ["nothing shows that the coordinator ever worked", "unsure", { queue: queueOf(0) }],
   [
     "nothing runs, but the coordinator suggested a task",
@@ -446,4 +446,65 @@ it.each<[string, ReturnType<typeof waitOnceApproved>, Partial<Approval>]>([
   ],
 ])("says that a task starts at once only when that is certain: %s", (_name, says, given) => {
   expect(waitOf(rowOf("a"), given)).toEqual(says);
+});
+
+it("is not sure that an issue in Linear is still there", () => {
+  expect(waitOf(rowOf("a", linear(null)))).toBe("unsure");
+});
+
+it.each<[string, boolean, Partial<ServerProvider>]>([
+  ["ready", true, {}],
+  ["signed out", false, { auth: { status: "unauthenticated" } }],
+  ["switched off", false, { enabled: false }],
+  ["not installed", false, { installed: false }],
+  ["unavailable", false, { availability: "unavailable" }],
+  [
+    "used up",
+    false,
+    {
+      usageLimits: {
+        checkedAt: at,
+        windows: [{ id: "primary", kind: "session", label: "5 hours", usedPercent: 100 }],
+      },
+    },
+  ],
+])("whether a task's worker can start on its provider: %s", (_name, starts, fields) => {
+  const provider: ServerProvider = {
+    instanceId: ProviderInstanceId.make("codex"),
+    driver: ProviderDriverKind.make("codex"),
+    enabled: true,
+    installed: true,
+    version: "test",
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: at,
+    models: [],
+    slashCommands: [],
+    skills: [],
+    ...fields,
+  };
+  const startsOn = (given: Partial<Parameters<typeof canStartOn>[0]> = {}) =>
+    canStartOn({
+      selection: plan().modelSelection,
+      providers: [provider],
+      settings: DEFAULT_SERVER_SETTINGS,
+      projectId: ProjectId.make("project"),
+      now: Date.parse(at),
+      ...given,
+    });
+  expect(startsOn()).toBe(starts);
+  expect(startsOn({ providers: [] })).toBe(false);
+  expect(startsOn({ settings: null })).toBe(false);
+  expect(
+    startsOn({
+      settings: {
+        ...DEFAULT_SERVER_SETTINGS,
+        projectSettingsOverrides: {
+          [ProjectId.make("project")]: {
+            providerInstances: { [provider.instanceId]: { enabled: false } },
+          },
+        },
+      },
+    }),
+  ).toBe(false);
 });
