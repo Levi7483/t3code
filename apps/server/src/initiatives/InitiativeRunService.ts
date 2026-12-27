@@ -39,6 +39,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as InitiativePlanService from "./InitiativePlanService.ts";
 import * as InitiativeQueueService from "./InitiativeQueueService.ts";
 import { InitiativeRuns } from "./InitiativeRuns.ts";
+import { COORDINATOR_RUN_RULES } from "./initiativeRunRules.ts";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import * as InitiativeRunWatch from "./InitiativeRunWatch.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
@@ -131,11 +132,12 @@ const startText = (run: StoredRun) =>
     ...(run.state === "first-questions"
       ? [
           "First, ask your fundamental questions now, all at once, with your question tool: only those whose answer changes what gets built. The user is still here for them. Nothing starts until they are over. If you have none, call initiative_run_report with no-questions.",
-          `Then go on without the user. ${HOW_TO_PROPOSE}`,
+          "Then go on without the user.",
         ]
       : [
-          `This goes on with the earlier run, without first questions. The goal may have changed, so propose again what still waits and belongs to it. ${HOW_TO_PROPOSE}`,
+          `This goes on with the earlier run, without first questions. The goal may have changed, so propose again what still waits and belongs to it.`,
         ]),
+    `Until the run ends:\n${COORDINATOR_RUN_RULES.join("\n")}`,
   ].join("\n\n");
 
 const idleText = (run: StoredRun, stuck: ReadonlyArray<string>) =>

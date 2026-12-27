@@ -29,6 +29,7 @@ import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { mergesItself } from "./heldPullRequests.ts";
+import { REWORK_RULES } from "./initiativeRunRules.ts";
 import * as InitiativeRunFeed from "./InitiativeRunFeed.ts";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import * as InitiativeRunWatch from "./InitiativeRunWatch.ts";
@@ -120,11 +121,7 @@ const answersText = (changed: ReadonlyArray<InitiativeRunStore.StoredDecision>) 
           : []),
       ].join("\n"),
     ),
-    ...(changed.some(({ reworkState }) => reworkState === "waiting")
-      ? [
-          "The pull requests that rest on these stay drafts until they are reworked. Propose the rework to the user as tasks. Don't start it or tell a worker to do it before the user approves.",
-        ]
-      : []),
+    ...(changed.some(({ reworkState }) => reworkState === "waiting") ? [REWORK_RULES] : []),
   ].join("\n");
 
 const make = Effect.gen(function* () {
