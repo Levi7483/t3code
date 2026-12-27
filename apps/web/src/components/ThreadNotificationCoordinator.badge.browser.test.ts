@@ -70,6 +70,11 @@ vi.mock(import("../state/threads"), async (original) => {
     },
   };
 });
+vi.mock(import("../state/initiatives"), async (original) => {
+  const { make } = await import("effect/reactivity/Atom");
+  const ids = make(new Set(["thread"]));
+  return { ...(await original()), initiativeIdsAtom: (() => ids) as never };
+});
 vi.mock(import("../state/projects"), async (original) => {
   const actual = await original();
   return {
@@ -298,14 +303,28 @@ it.each([
   { asked: "before the app opened", requestId: "request-1", notified: 0 },
   { asked: "since", requestId: "request-2", notified: 1 },
 ])(
-  "notifies $notified times for a worker's question asked $asked, once the initiatives load",
+  "notifies $notified times for a worker's question asked $asked, whatever its coordinator runs",
   async ({ requestId, notified }) => {
     await using app = setup();
     app.setEnvironmentIds(["one"]);
-    state.shells.set("one", shell({}, { id: "worker", hasPendingUserInput: true }, { id: "last" }));
+    const threads = (turnId: string) =>
+      shell(
+        { latestTurn: { turnId, state: "completed", completedAt: "2026-09-13T07:00:00.000Z" } },
+        { id: "worker", hasPendingUserInput: true },
+        { id: "last" },
+      );
+    state.shells.set("one", threads("turn-1"));
     app.start();
-    registry.set(childInputsAtom, [{ source: { pendingRuntimeRequest: { id: requestId } } }]);
+    registry.set(childInputsAtom, [
+      {
+        source: {
+          lineage: { parentThreadId: "thread" },
+          pendingRuntimeRequest: { id: requestId, kind: "user_input", createdAt: SHELL_NOW },
+        },
+      },
+    ]);
     registry.set(noRequestsAtom, new Map([["thread", "user_input"]]));
+    state.shells.set("one", threads("turn-2"));
     registry.set(
       noRequestsAtom,
       new Map([

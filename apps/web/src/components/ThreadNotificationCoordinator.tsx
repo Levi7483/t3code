@@ -13,6 +13,7 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import type { ClientSettings } from "@t3tools/contracts/settings";
+import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import {
@@ -28,6 +29,7 @@ import { isWindowsPlatform } from "../lib/utils";
 import { selectActiveRightPanelSurface, useRightPanelStore } from "../rightPanelStore";
 import { environmentSummaries } from "../state/presentation";
 import { environmentShell } from "../state/shell";
+import { initiativeIdsAtom } from "../state/initiatives";
 import { environmentThreadShells } from "../state/threads";
 import {
   hasDesktopNotifications,
@@ -379,12 +381,19 @@ export function startThreadNotifications(
     const openAtStart = (entry.openAtStart ??= new Set(
       threads.flatMap(({ pendingRuntimeRequest }) => pendingRuntimeRequest?.id ?? []),
     ));
-    // An initiative's flag appears once its list loads, with no change to the thread itself.
-    // What was already open then is not news.
-    const wasOpenAtStart = (threadId: ThreadId) =>
-      registry
-        .get(environmentThreadShells.childThreadInputsAtom({ environmentId, threadId }))
-        .every(({ source }) => openAtStart.has(source.pendingRuntimeRequest?.id ?? ""));
+    // Workers' questions stay open across their coordinator's runs, so each alerts once by its id.
+    const newestWorkerQuestion = (threadId: ThreadId) =>
+      registry.get(initiativeIdsAtom(environmentId)).has(threadId)
+        ? (registry
+            .get(environmentThreadShells.childThreadInputsAtom({ environmentId, threadId }))
+            .flatMap(({ source }) =>
+              source.lineage.parentThreadId === threadId &&
+              source.pendingRuntimeRequest?.kind === "user_input"
+                ? [source.pendingRuntimeRequest]
+                : [],
+            )
+            .toSorted((a, b) => DateTime.Order(b.createdAt, a.createdAt))[0]?.id ?? null)
+        : null;
     const changed: Array<[NotificationState | undefined, NotificationState]> = [];
     for (const rawThread of threads) {
       const sideChat = rawThread.lineage.sideChat === true;
@@ -422,7 +431,12 @@ export function startThreadNotifications(
             status === "action" ||
             status === "request" ||
             status === "approval"));
-      const requestId = needsAttention ? resolveBackgroundThreadRequest(thread).requestId : null;
+      const ownRequestId = needsAttention ? resolveBackgroundThreadRequest(thread).requestId : null;
+      const workerQuestionId =
+        ownRequestId === null && status === "input" && subagentRequest === "user_input"
+          ? newestWorkerQuestion(rawThread.id)
+          : null;
+      const requestId = ownRequestId ?? workerQuestionId;
       // Queued messages become the latest run while a request stays pending, so a request
       // with an id is keyed by that id alone and announces once.
       const attention = !needsAttention
@@ -446,11 +460,8 @@ export function startThreadNotifications(
         backgroundWake: rawThread.latestRunBackgroundWake === true,
       };
       next.set(thread.id, state);
-      const isOldNews =
-        prior?.raw === rawThread &&
-        prior.subagentRequest === null &&
-        subagentRequest === "user_input" &&
-        wasOpenAtStart(rawThread.id);
+      // An initiative's list can load after its threads, which flags what was already open.
+      const isOldNews = workerQuestionId !== null && openAtStart.has(workerQuestionId);
       changed.push([isOldNews ? undefined : prior, state]);
       closeVisitedPending(environmentId, thread);
     }
