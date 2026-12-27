@@ -1,4 +1,5 @@
 import { WS_METHODS } from "@t3tools/contracts/rpc";
+import type { InitiativeRunDecision } from "@t3tools/contracts/initiativeRun";
 import { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -359,18 +360,20 @@ it("doesn't finish what the user hasn't seen", async () => {
   await expect.element(dialog().getByRole("button", { name: "Finish interview" })).toBeEnabled();
 });
 
-it("doesn't take another change for the answer that was put back", async () => {
-  await using opened = await openInterview("interview-put-back-late", {
+it.each<readonly [string, string, Partial<InitiativeRunDecision>]>([
+  ["another change", COLORS, { choice: "Red" }],
+  ["another answer from a second device", FRAMEWORK, { answer: "change", answerText: "Hugo" }],
+])("doesn't take %s for the answer that was put back", async (name, question, late) => {
+  await using opened = await openInterview(`interview-put-back-late-${name.length}`, {
     decisions: [
       decision(FRAMEWORK, [11], { answer: "change", answerText: "Use Astro" }),
       decision(COLORS, [11], { important: false }),
     ],
     pullRequests: [heldPullRequest(11)],
-    // The agent changes its other choice at the same moment.
     reply: (save) =>
       Effect.andThen(
         save,
-        Effect.sync(() => opened.server.setDecision(COLORS, { choice: "Red" })),
+        Effect.sync(() => opened.server.setDecision(question, late)),
       ),
   });
   await finish().click();
@@ -510,7 +513,11 @@ it("offers to try a pull request again that couldn't be marked ready", async () 
   await using opened = await openInterview("interview-retry", {
     run: { state: "finished" },
     pullRequests: [
-      heldPullRequest(11, { state: "released", readyError: "GitHub refused it." }),
+      heldPullRequest(11, {
+        state: "released",
+        readyError: "GitHub refused it.",
+        headSha: "b".repeat(40),
+      }),
       heldPullRequest(12, { state: "released", readyAt: "2026-03-17T19:12:28.000Z" }),
     ],
   });
@@ -518,7 +525,7 @@ it("offers to try a pull request again that couldn't be marked ready", async () 
   await page.getByRole("button", { name: "Mark #11 ready again" }).click();
   await expect.element(page.getByText("GitHub refused it.")).not.toBeInTheDocument();
   expect(opened.server.calls).toMatchObject([
-    { method: WS_METHODS.initiativeRunRetryReady, input: { number: 11 } },
+    { method: WS_METHODS.initiativeRunRetryReady, input: { number: 11, headSha: "b".repeat(40) } },
   ]);
 });
 

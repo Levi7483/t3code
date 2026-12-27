@@ -177,6 +177,8 @@ const makeFakeHost = (kind: FakeHostKind = "github") => {
     down: false,
     /** Goes on while the host is being read. */
     onRead: Effect.void,
+    /** Goes on while the host carries out an action. */
+    onWrite: Effect.void,
     /** `refuses` changes nothing; `loses-answer` acts and then fails; `hangs` never answers. */
     action: "works" as "works" | "refuses" | "loses-answer" | "hangs",
     /** The pull requests that it refuses to change, whatever `action` is. */
@@ -251,6 +253,7 @@ const makeFakeHost = (kind: FakeHostKind = "github") => {
         host.pinned.push(input.expectedHeadSha);
         yield* write(input.action, input);
         yield* Deferred.succeed(host.acting, undefined);
+        yield* host.onWrite;
         if (host.action === "hangs") return yield* Effect.never;
         if (host.action === "refuses" || host.refusing.has(input.number))
           return yield* failed("runAction");

@@ -167,6 +167,8 @@ const make = Effect.gen(function* () {
             (
               SELECT COUNT(*) FROM initiative_run_pull_requests
               WHERE run_id = ${run.runId} AND state = 'held'
+                AND not_draft = 0 AND user_readied = 0 AND COALESCE(seen_draft, 1) = 1
+                AND COALESCE(seen_state, 'open') = 'open'
             ) AS "held",
             (
               SELECT COUNT(*) FROM initiative_run_pull_requests
@@ -267,6 +269,7 @@ const make = Effect.gen(function* () {
             mergedIntoNumber:
               pullRequests.find((lower) => wasMergedInto(pr, lower))?.number ?? null,
             state: pr.state,
+            headSha: pr.headSha,
             notDraft: pr.notDraft,
             userReadied: pr.userReadied,
             userMerged: pr.userMerged,

@@ -1,6 +1,6 @@
 // The interview of an initiative that ran on its own, for tests that open the app on it. Importing
 // the fake environment here does not mock the connection driver: each test file does that itself.
-import { finishPreview } from "@t3tools/client-runtime/initiative-interview";
+import { finishPreview, isReadyAlready } from "@t3tools/client-runtime/initiative-interview";
 import type {
   InitiativeInterview,
   InitiativeRunAnswerInput,
@@ -40,6 +40,7 @@ export const heldPullRequest = (
   belowNumber: null,
   mergedIntoNumber: null,
   state: "held",
+  headSha: null,
   notDraft: false,
   userReadied: false,
   userMerged: null,
@@ -195,7 +196,8 @@ export function serveInterview(id: string, options: ServeInterviewOptions) {
           run,
           interviewReady:
             run.state === "ended" || (run.state === "rework" && !finishPreview(current).onlyWaits),
-          heldPullRequests: pullRequests.filter(({ state }) => state === "held").length,
+          heldPullRequests: pullRequests.filter((pr) => pr.state === "held" && !isReadyAlready(pr))
+            .length,
           notReadied: pullRequests.filter(({ readyError }) => readyError !== null).length,
           unanswered: decisions.filter(
             ({ kind, important, answer: given }) =>

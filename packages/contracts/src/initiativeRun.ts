@@ -144,6 +144,8 @@ export const InitiativeRunPullRequest = Schema.Struct({
   /** The run's pull request that got its work when this one was merged. */
   mergedIntoNumber: Schema.NullOr(Schema.Int),
   state: ForwardCompatibleNullable(InitiativeRunPullRequestState),
+  /** The commit T3 last saw, or the one it was released with. */
+  headSha: Schema.NullOr(Schema.String),
   /** The host couldn't make it a draft. */
   notDraft: Schema.Boolean,
   userReadied: Schema.Boolean,
@@ -192,6 +194,7 @@ export type InitiativeRunInput = typeof InitiativeRunInput.Type;
 export const InitiativeRunStatus = Schema.Struct({
   /** The open run, else the last finished one. */
   run: Schema.NullOr(InitiativeRun),
+  /** Held ones that are still drafts, so not those the user has marked ready already. */
   heldPullRequests: Schema.Int,
   /** Released, but T3 couldn't mark them ready. */
   notReadied: Schema.Int,
@@ -260,6 +263,8 @@ export type InitiativeRunKeepAfterAllInput = typeof InitiativeRunKeepAfterAllInp
 export const InitiativeRunRetryReadyInput = Schema.Struct({
   ...InitiativeRunRef,
   ...PullRequestKey.fields,
+  /** What the user looked at. */
+  headSha: Schema.NullOr(Schema.String),
 });
 export type InitiativeRunRetryReadyInput = typeof InitiativeRunRetryReadyInput.Type;
 

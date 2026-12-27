@@ -59,19 +59,27 @@ export function FinishDialog({
   );
 }
 
-/** All that the interview shows, but for the user's answer to one decision. */
-const shownBeside = (
-  { decisions, pullRequests }: InitiativeInterview,
-  answered: InitiativeRunDecisionId,
-) =>
+interface PutBack {
+  readonly id: InitiativeRunDecisionId;
+  readonly answer: InitiativeRunDecision["answer"];
+}
+
+/** All that the interview shows, with one decision as it is once its answer was put back. */
+const shownWith = ({ decisions, pullRequests }: InitiativeInterview, { id, answer }: PutBack) =>
   JSON.stringify([
     decisions.map((decision) =>
-      decision.id === answered
-        ? { ...decision, answer: null, answerText: null, answeredAt: null, updatedAt: null }
+      decision.id === id
+        ? { ...decision, answer, answerText: null, answeredAt: null, updatedAt: null }
         : decision,
     ),
     pullRequests,
   ]);
+
+const isPutBack = ({ decisions }: InitiativeInterview, { id, answer }: PutBack) =>
+  decisions.some(
+    (decision) =>
+      decision.id === id && decision.answer === answer && (decision.answerText ?? "") === "",
+  );
 
 function FinishForm({
   interview,
@@ -85,22 +93,24 @@ function FinishForm({
   const { fingerprint, pullRequests } = interview;
   const [seenInterview, setSeenInterview] = useState(interview);
   const seen = seenInterview.fingerprint;
-  const [putsBackId, setPutsBackId] = useState<InitiativeRunDecisionId | null>(null);
-  const putsBack = putsBackId !== null;
+  const [putsBack, setPutsBack] = useState<PutBack | null>(null);
   const [isBusy, setIsBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // The user's own change is on screen, so finishing with it hides nothing.
-  if (putsBackId !== null && seen !== fingerprint) {
-    if (shownBeside(interview, putsBackId) === shownBeside(seenInterview, putsBackId)) {
+  if (putsBack !== null && seen !== fingerprint) {
+    if (
+      isPutBack(interview, putsBack) &&
+      shownWith(interview, putsBack) === shownWith(seenInterview, putsBack)
+    ) {
       setSeenInterview(interview);
     }
-    setPutsBackId(null);
+    setPutsBack(null);
   }
   const { changed, released, kept, unanswered, toAnswer } = finishPreview(interview);
   const toReady = released.filter((pr) => !isReadyAlready(pr));
   const drafts = kept.filter((pr) => !isReadyAlready(pr));
   const hasUnsaved = useHasUnsavedAnswer(toAnswer);
-  const isStale = seen !== fingerprint && !putsBack;
+  const isStale = seen !== fingerprint && putsBack === null;
 
   const run = async (request: Promise<string | null>) => {
     setIsBusy(true);
@@ -111,9 +121,10 @@ function FinishForm({
     return failure === null;
   };
   const putBack = async (decision: InitiativeRunDecision) => {
-    setPutsBackId(decision.id);
-    const isDone = await run(actions.answer(decision, isOpenQuestion(decision) ? null : "keep"));
-    if (!isDone) setPutsBackId(null);
+    const answer = isOpenQuestion(decision) ? null : "keep";
+    setPutsBack({ id: decision.id, answer });
+    const isDone = await run(actions.answer(decision, answer));
+    if (!isDone) setPutsBack(null);
   };
   return (
     <>
@@ -198,7 +209,7 @@ function FinishForm({
           <T>Back to the interview</T>
         </DialogClose>
         <Button
-          disabled={isBusy || isStale || putsBack || hasUnsaved || unanswered.length > 0}
+          disabled={isBusy || isStale || putsBack !== null || hasUnsaved || unanswered.length > 0}
           onClick={() =>
             void run(actions.finish(seen)).then((isDone) => {
               if (isDone) onFinished();

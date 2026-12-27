@@ -16,6 +16,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -92,6 +93,19 @@ const checkFailed = failed("Couldn't check. Nothing was changed. Try again.");
 const REWORK_STARTED =
   "The rework has already started. Wait for it, or stop its worker and cancel the task first.";
 
+const NEW_COMMITS =
+  "It got new commits after the interview, so it stays a draft. Look at them, then try again.";
+const READY_WITH_NEW_COMMITS =
+  "It is ready, but with new commits that the interview didn't cover. Look at them.";
+const READY_UNCHECKED =
+  "It was marked ready, but T3 couldn't check whether it got new commits. Look at it, then try again.";
+const AUTO_MERGE_ON =
+  "Auto-merge is on, so marking this ready could merge it at once. Mark it ready yourself.";
+
+/** The head that is there now, when it is another one than was let go. */
+const otherHead = (now: string | null | undefined, letGo: string | null | undefined) =>
+  now == null || letGo == null || PullRequestService.isHeadSha(now, letGo) ? null : now;
+
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 
 const isPending = (row: Row) =>
@@ -152,61 +166,72 @@ const make = Effect.gen(function* () {
       : yield* refuse("not-found", "This autonomous run is no longer the current one.");
   });
 
+  /** Tries once and gives what to save of it, in one go: a restart must not find half of it. */
   const markReady = Effect.fnUntraced(function* (row: Row) {
     const { projectId, host, repository, number } = row;
     const ref = { projectId, host, repository, number };
-    const server = { kind: "server" } as const;
-    // `detail` alone can answer from before a change that was made outside T3.
-    yield* pullRequests.invalidate({ reference: ref });
-    const seen = yield* pullRequests.detail({ ...ref, allowStale: false });
-    if (seen.state === "open" && seen.isDraft === true) {
-      const { headSha } = seen;
-      if (
-        headSha != null &&
-        row.headSha !== null &&
-        !PullRequestService.isHeadSha(headSha, row.headSha)
-      ) {
-        // Saved, so that trying again is for these commits and no later ones.
-        yield* runs.updatePullRequest(row, { headSha });
-        return yield* refuse(
-          "changed",
-          "It got new commits after the interview, so it stays a draft. Look at them, then try again.",
-        );
-      }
-      // Ready, it would merge itself without anyone having decided that.
-      if (mergesItself(seen) && row.userMerged !== "auto-merge") {
-        yield* pullRequests.runAction({ ...ref, action: "disable-auto-merge" }, server);
-      }
-      yield* pullRequests.runAction(
-        { ...ref, action: "ready", ...(headSha == null ? {} : { expectedHeadSha: headSha }) },
-        server,
+    const act = (action: "ready" | "draft" | "disable-auto-merge", expectedHeadSha?: string) =>
+      pullRequests.runAction(
+        { ...ref, action, ...(expectedHeadSha === undefined ? {} : { expectedHeadSha }) },
+        { kind: "server" },
       );
+    // `detail` alone can answer from before a change that was made outside T3.
+    const read = Effect.andThen(
+      pullRequests.invalidate({ reference: ref }),
+      pullRequests.detail({ ...ref, allowStale: false }),
+    );
+    let seen = yield* read;
+    const newHead = otherHead(seen.headSha, row.headSha);
+    if (seen.state === "open" && seen.isDraft === true) {
+      if (newHead !== null) return { headSha: newHead, readyError: NEW_COMMITS };
+      const { headSha } = seen;
+      if (mergesItself(seen) && row.userMerged !== "auto-merge") {
+        yield* act("disable-auto-merge");
+        seen = yield* read;
+      }
+      if (mergesItself(seen)) return { readyError: AUTO_MERGE_ON };
+      const attempt = yield* Effect.exit(act("ready", headSha ?? undefined));
+      // A host such as GitHub marks whatever is there by then, so look at what that was.
+      const after = yield* Effect.option(read);
+      if (Option.isNone(after)) {
+        yield* attempt;
+        return { readyError: READY_UNCHECKED };
+      }
+      seen = after.value;
+      const pushed = otherHead(seen.headSha, headSha);
+      if (seen.state === "open" && pushed !== null) {
+        const isDraft =
+          seen.isDraft === true ||
+          (yield* act("draft").pipe(
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
+          ));
+        return { headSha: pushed, readyError: isDraft ? NEW_COMMITS : READY_WITH_NEW_COMMITS };
+      }
+      if (seen.state === "open" && seen.isDraft === true) yield* attempt;
+    } else if (seen.state === "open" && newHead !== null && !row.userReadied && !row.notDraft) {
+      return { headSha: newHead, readyError: READY_WITH_NEW_COMMITS };
     }
-    yield* runs.updatePullRequest(row, {
+    return {
       readyAt: yield* nowIso,
       seenState: seen.state,
       seenDraft: seen.state === "open" ? false : (seen.isDraft ?? null),
-    });
+    };
   });
 
   /** Marks ready what was released and isn't yet. One that fails keeps none of the others back. */
   const readyReleased = Effect.fn("InitiativeInterviewService.readyReleased")(
     function* (runId: InitiativeRunId) {
       for (const row of lowestFirst(yield* runs.pullRequests(runId)).filter(isPending)) {
-        yield* markReady(row).pipe(
+        const outcome = yield* markReady(row).pipe(
           Effect.catch((error) =>
             Effect.logWarning("could not mark an autonomous run's pull request ready", {
               number: row.number,
               error,
-            }).pipe(
-              Effect.andThen(
-                runs.updatePullRequest(row, {
-                  readyError: "detail" in error ? error.detail : error.message,
-                }),
-              ),
-            ),
+            }).pipe(Effect.as({ readyError: "detail" in error ? error.detail : error.message })),
           ),
         );
+        yield* runs.updatePullRequest(row, outcome);
       }
     },
     Effect.ignoreCause({ log: true }),
@@ -547,7 +572,7 @@ const make = Effect.gen(function* () {
 
   const retryReady: InitiativeInterviewService["Service"]["retryReady"] = Effect.fn(
     "InitiativeInterviewService.retryReady",
-  )(function* ({ host, repository, number, ...input }) {
+  )(function* ({ host, repository, number, headSha, ...input }) {
     const { runId } = yield* readRun(input);
     yield* sql.withTransaction(
       Effect.gen(function* () {
@@ -562,6 +587,12 @@ const make = Effect.gen(function* () {
           return yield* refuse(
             "wrong-status",
             "This pull request still waits for the interview or for rework.",
+          );
+        }
+        if (row.headSha !== headSha) {
+          return yield* refuse(
+            "changed",
+            "It got more commits since. Look at them, then try again.",
           );
         }
         if (row.readyError !== null) yield* runs.updatePullRequest(row, { readyError: null });

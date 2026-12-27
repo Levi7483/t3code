@@ -82,8 +82,10 @@ export function useInterviewActions(threadRef: ScopedThreadRef, runId: Initiativ
       outcomeOf(finish({ environmentId, input: { ...run, fingerprint } })),
     keepAfterAll: ({ id: decisionId, round }: InitiativeRunDecision) =>
       outcomeOf(keepAfterAll({ environmentId, input: { ...run, decisionId, round } })),
-    retryReady: ({ host, repository, number }: InitiativeRunPullRequest) =>
-      outcomeOf(retryReady({ environmentId, input: { ...run, host, repository, number } })),
+    retryReady: ({ host, repository, number, headSha }: InitiativeRunPullRequest) =>
+      outcomeOf(
+        retryReady({ environmentId, input: { ...run, host, repository, number, headSha } }),
+      ),
     close: () => outcomeOf(close({ environmentId, input: run })),
     reopen: () => outcomeOf(reopen({ environmentId, input: run })),
   };

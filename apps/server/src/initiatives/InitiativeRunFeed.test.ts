@@ -92,6 +92,13 @@ it.effect("a client follows the run's status, and its working workers only while
       expect(yield* client.next).toMatchObject({ unanswered: 1, run: { revision: 1 } });
       const move = (from: "first-questions" | "running" | "ended", input: object) =>
         runs.move({ runId: id, from: [from], to: "running", ...input });
+      const ready = (number: number) =>
+        Effect.flatMap(runs.pullRequests(id), (rows) =>
+          runs.updatePullRequest(
+            rows.find((row) => row.number === number)!,
+            { userReadied: true },
+          ),
+        );
       // The user's answer comes with whatever is sent next.
       yield* kit.setDecision(answered.decision.decisionId, { answer: "keep" });
       const steps = [
@@ -111,6 +118,7 @@ it.effect("a client follows the run's status, and its working workers only while
         ],
         [kit.join(initiativeId, 1), { heldPullRequests: 1 }],
         [kit.join(initiativeId, 2, { state: "before" }), { heldPullRequests: 1 }],
+        [ready(1), { heldPullRequests: 0 }],
         [move("first-questions", { values: { round: 2 } }), { unanswered: 0 }],
         [decide(initiativeId, { question: "Next?" }), { unanswered: 1 }],
       ] as const;
@@ -258,6 +266,7 @@ it.effect("the interview has the run's decisions with their pull requests and re
         userMerged: null,
         readyAt: null,
         readyError: null,
+        headSha: null,
         seenState: null,
         seenDraft: null,
         ...facts,

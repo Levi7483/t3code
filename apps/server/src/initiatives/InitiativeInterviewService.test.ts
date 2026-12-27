@@ -434,7 +434,7 @@ it.effect("one pull request that can't be marked ready keeps no other back", () 
       ]);
       expect(yield* run.state).toBe("finished");
 
-      const key = { host: "github.com", repository: "acme/web" };
+      const key = { host: "github.com", repository: "acme/web", headSha: null };
       yield* TestClock.adjust("5 minutes");
       expect(writes()).toEqual([]);
       host.refusing.clear();
@@ -517,11 +517,22 @@ it.effect("a restart goes on from the bottom, and a message that had to wait is 
   ),
 );
 
-it.effect("marks only the commits ready that the interview was about", () =>
-  withInterview(({ start, service, host, runs, writes }) =>
+/** A finished interview that let go of #1 at commit 1111…, which the host refused to mark ready. */
+const withReleased = <A, E, R>(
+  body: (
+    kit: InterviewKit & {
+      readonly run: Effect.Success<ReturnType<InterviewKit["start"]>>;
+      readonly push: (digit: string) => void;
+      /** "Try again" of someone who saw the commit of this digit. */
+      readonly again: (digit: string) => ReturnType<InterviewKit["service"]["retryReady"]>;
+    },
+  ) => Effect.Effect<A, E, R>,
+) =>
+  withInterview((kit) =>
     Effect.gen(function* () {
-      const run = yield* start({ a: { number: 1 } });
-      const push = (digit: string) => host.set(1, { headSha: digit.repeat(40) });
+      const { host, runs, service, writes } = kit;
+      const run = yield* kit.start({ a: { number: 1 } });
+      const push = (digit: string) => void host.set(1, { headSha: digit.repeat(40) });
       push("1");
       const [row] = yield* runs.pullRequests(run.runId);
       yield* runs.updatePullRequest(row!, { headSha: "1".repeat(40) });
@@ -530,18 +541,34 @@ it.effect("marks only the commits ready that the interview was about", () =>
       yield* run.finish;
       host.refusing.clear();
       writes();
-      const again = Effect.andThen(
-        service.retryReady({ ...run.ref, host: "github.com", repository: "acme/web", number: 1 }),
-        run.settle,
-      );
+      const again = (digit: string) =>
+        service
+          .retryReady({
+            ...run.ref,
+            host: "github.com",
+            repository: "acme/web",
+            number: 1,
+            headSha: digit.repeat(40),
+          })
+          .pipe(Effect.tap(run.settle));
+      return yield* body({ ...kit, run, push, again });
+    }),
+  );
+const failedWith = (text: string) => [[1, "released", expect.stringContaining(text)]];
+
+it.effect("marks only the commits ready that the interview was about", () =>
+  withReleased(({ run, push, again, host, writes }) =>
+    Effect.gen(function* () {
       push("2");
-      yield* again;
-      expect(writes()).toEqual([]);
-      expect(yield* run.rows).toEqual([[1, "released", expect.stringContaining("new commits")]]);
+      yield* again("1");
+      expect(yield* run.rows).toEqual(failedWith("stays a draft"));
       push("3");
-      yield* again;
+      yield* again("2");
+      // A second device that still shows the message about the commit before.
+      expect(yield* refusal(again("2"))).toMatchObject({ reason: "changed" });
+      expect(yield* run.rows).toEqual(failedWith("stays a draft"));
       expect(writes()).toEqual([]);
-      yield* again;
+      yield* again("3");
       expect(writes()).toEqual(["ready #1"]);
       expect(host.pinned.at(-1)).toBe("3".repeat(40));
       expect(yield* run.rows).toEqual([[1, "released", "ready"]]);
@@ -549,7 +576,78 @@ it.effect("marks only the commits ready that the interview was about", () =>
   ),
 );
 
-it.effect("turns off auto-merge that only just came on, also after a plain Merge click", () =>
+it.effect("a restart doesn't approve commits that were just found", () =>
+  withReleased(({ run, push, again, runs, serve, writes }) =>
+    Effect.gen(function* () {
+      const { updatePullRequest } = runs;
+      // The server stops right after it has saved the new head.
+      Object.assign(runs, {
+        updatePullRequest: ((row, values) =>
+          values.headSha === undefined
+            ? updatePullRequest(row, values)
+            : Effect.andThen(
+                updatePullRequest(row, values),
+                Effect.die("stopped"),
+              )) satisfies typeof updatePullRequest,
+      });
+      push("2");
+      yield* again("1");
+      Object.assign(runs, { updatePullRequest });
+      yield* (yield* serve).service.start();
+      yield* run.settle;
+      expect(writes()).toEqual([]);
+      expect(yield* run.rows).toEqual(failedWith("stays a draft"));
+    }),
+  ),
+);
+
+it.effect("commits that come while it is marked ready make it a draft again", () =>
+  withReleased(({ run, push, again, host, writes }) =>
+    Effect.gen(function* () {
+      const meanwhile = (change: () => void) => {
+        host.onWrite = Effect.sync(() => {
+          host.onWrite = Effect.void;
+          change();
+        });
+      };
+      meanwhile(() => push("2"));
+      yield* again("1");
+      expect(writes()).toEqual(["ready #1", "draft #1"]);
+      expect(host.pullRequests.get(1)).toMatchObject({ isDraft: true });
+      expect(yield* run.rows).toEqual(failedWith("stays a draft"));
+
+      meanwhile(() => {
+        push("3");
+        meanwhile(() => host.refusing.add(1));
+      });
+      yield* again("2");
+      expect(writes()).toEqual(["ready #1", "draft #1"]);
+      expect(yield* run.rows).toEqual(failedWith("It is ready, but with new commits"));
+      // They have been looked at now.
+      yield* again("3");
+      expect(writes()).toEqual([]);
+      expect(yield* run.rows).toEqual([[1, "released", "ready"]]);
+    }),
+  ),
+);
+
+it.effect("says so when nobody could check what was marked ready", () =>
+  withReleased(({ run, push, again, host, writes }) =>
+    Effect.gen(function* () {
+      host.onWrite = Effect.sync(() => void (host.down = true));
+      yield* again("1");
+      expect(yield* run.rows).toEqual(failedWith("couldn't check"));
+      host.down = false;
+      host.onWrite = Effect.void;
+      push("2");
+      yield* again("1");
+      expect(yield* run.rows).toEqual(failedWith("It is ready, but with new commits"));
+      expect(writes()).toEqual(["ready #1"]);
+    }),
+  ),
+);
+
+it.effect("marks nothing ready that would merge itself", () =>
   withInterview(({ start, host, runs, writes, pullRequests, ref }) =>
     Effect.gen(function* () {
       const run = yield* start({ a: { number: 1 }, b: { number: 2 }, c: { number: 3 } });
@@ -574,7 +672,13 @@ it.effect("turns off auto-merge that only just came on, also after a plain Merge
         "ready #1",
         "disable-auto-merge #2",
         "ready #2",
-        "ready #3",
+      ]);
+      // The user turned this one on, so it stays on, and the draft stays a draft.
+      expect(host.pullRequests.get(3)).toMatchObject({ isDraft: true, autoMergeEnabled: true });
+      expect((yield* run.rows)[2]).toEqual([
+        3,
+        "released",
+        expect.stringContaining("Auto-merge is on"),
       ]);
     }),
   ),

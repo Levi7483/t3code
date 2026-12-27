@@ -619,7 +619,8 @@ const make = Effect.gen(function* () {
           to: current.state,
           values: { checkedCommit: look.mainline },
         });
-        for (const row of rows) {
+        // Read again: the head of one that the interview let go of in the meantime stays.
+        for (const row of yield* readRows) {
           const headSha = look.heads.get(RunPullRequestPolicy.nameOf(row));
           if (row.state === "held" && headSha !== undefined) {
             yield* runs.updatePullRequest(row, { headSha });

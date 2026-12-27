@@ -67,6 +67,7 @@ const pullRequest = (
   belowNumber: null,
   mergedIntoNumber: null,
   state: "held",
+  headSha: null,
   notDraft: false,
   userReadied: false,
   userMerged: null,

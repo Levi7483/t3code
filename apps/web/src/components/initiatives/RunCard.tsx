@@ -154,7 +154,7 @@ function ShownCard({
               <T>Close without the interview?</T>
             </AlertDialogTitle>
             <AlertDialogDescription>
-              <T>The run's pull requests stay drafts. You can reopen the interview later.</T>
+              <T>The run's pull requests stay as they are. You can reopen the interview later.</T>
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

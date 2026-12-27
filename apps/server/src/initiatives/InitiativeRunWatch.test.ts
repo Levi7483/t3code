@@ -784,6 +784,31 @@ it.effect("auto-merge that an agent turned on before the first look is a problem
   ),
 );
 
+it.effect("a look that began earlier leaves the head that the interview let go of", () =>
+  withWatch((kit) =>
+    Effect.gen(function* () {
+      const { pass, repository, row, runs } = kit;
+      const { runId } = yield* withOpened(kit);
+      yield* pass(runId);
+      yield* kit.end(runId);
+      const letGo = (yield* row(runId, 12))!;
+      yield* repository.commit("feature-12");
+      const { move } = runs;
+      // Finish saves just before the look does.
+      Object.assign(runs, {
+        move: ((input) =>
+          Effect.andThen(
+            runs.updatePullRequest(letGo, { state: "released" }),
+            move(input),
+          )) satisfies typeof move,
+      });
+      yield* pass(runId);
+      expect(yield* row(runId, 12)).toMatchObject({ state: "released", headSha: letGo.headSha });
+      expect(letGo.headSha).not.toBeNull();
+    }),
+  ),
+);
+
 it.effect("commits of a worker without a pull request are noticed too", () =>
   withWatch((kit) =>
     Effect.gen(function* () {
