@@ -9343,7 +9343,7 @@ it.effect("a coordinator is told which tasks the user sent back, and their note"
         expect(rest).toEqual([
           '- "Alone" (Alone)',
           "",
-          "They left no note. Ask the user what should change before proposing again. Skip any task you have already proposed again.",
+          "They left no note. Ask the user what should change before proposing again; during an autonomous run, leave these to them and go on. Skip any task you have already proposed again.",
         ]);
         expect(all!.split("\n").slice(0, 33)).toEqual([
           "The user sent back 32 proposed tasks in the app; they were not approved:",
