@@ -6304,6 +6304,71 @@ it.effect("a send-back waits while the coordinator is paused, archived, failing 
   ),
 );
 
+it.effect("a resume delivers a send-back though the pause's Stop or the queue isn't done yet", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        const store = yield* InitiativeStore.InitiativeStore;
+        yield* t3.addProject(install.checkout);
+        const other = yield* usePlans((yield* t3.createIdle("Other")).turn.threadId);
+        /** A change elsewhere makes the notifier look here too. The second look ends the first. */
+        const looked = Effect.fnUntraced(function* (id: ThreadId) {
+          const { membershipOf } = store;
+          for (const task of ["First", "Second"]) {
+            const seen = yield* Deferred.make<void>();
+            using _membershipOf = vi
+              .spyOn(store, "membershipOf")
+              .mockImplementation((threadId) =>
+                membershipOf(threadId).pipe(
+                  Effect.tap(() =>
+                    threadId === id ? Deferred.succeed(seen, undefined) : Effect.void,
+                  ),
+                ),
+              );
+            yield* other.propose([task]);
+            yield* Deferred.await(seen);
+          }
+        });
+        const change = (id: ThreadId, action: InitiativeChangeStatusInput["action"]) =>
+          t3.initiatives.changeStatus({ id, action });
+
+        const slow = (yield* t3.createIdle("Slow")).turn.threadId;
+        const slowPlans = yield* usePlans(slow);
+        yield* t3.send(slow, "Look around");
+        const active = yield* t3.turnOf(slow, 2);
+        yield* slowPlans.sendBack(["A"]);
+        const stopping = yield* install.holdStopOf(slow);
+        yield* change(slow, "pause");
+        yield* looked(slow);
+        yield* change(slow, "resume");
+        yield* looked(slow);
+        yield* stopping.release;
+        yield* t3.runEnds(active, "interrupted");
+        yield* t3.turnOf(slow, 3);
+        expect(yield* slowPlans.told).toEqual([["A"]]);
+
+        const queued = (yield* t3.createIdle("Queued")).turn.threadId;
+        const queuedPlans = yield* usePlans(queued);
+        yield* t3.send(queued, "Look around");
+        const stopped = yield* t3.turnOf(queued, 2);
+        yield* t3.queue(stopped, "And the docs");
+        yield* queuedPlans.sendBack(["B"]);
+        yield* change(queued, "pause");
+        yield* t3.runEnds(stopped, "interrupted");
+        yield* looked(queued);
+        yield* change(queued, "resume");
+        yield* looked(queued);
+        expect(yield* queuedPlans.told).toEqual([]);
+        yield* t3.cancelQueued(queued);
+        yield* t3.turnOf(queued, 3);
+        expect(yield* queuedPlans.told).toEqual([["B"]]);
+      }).pipe(Effect.provide(install.server({ restarted: false, planApproval: true })));
+    }),
+  ),
+);
+
 it.effect("nothing is said about a send-back until the switch is on, then once over restarts", () =>
   scenario(
     Effect.gen(function* () {
