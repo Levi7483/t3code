@@ -307,6 +307,7 @@ it.effect("the interview has the run's decisions with their pull requests and re
         taskId: null,
         threadId: initiativeId,
         belowNumber: null,
+        belowNumbers: [],
         mergedIntoNumber: null,
         state: "held",
         notDraft: false,
@@ -348,7 +349,7 @@ it.effect("the interview has the run's decisions with their pull requests and re
         decisions: [shown],
         pullRequests: [
           pullRequest(1, { taskId: "dates", threadId: worker }),
-          pullRequest(2, { belowNumber: 1 }),
+          pullRequest(2, { belowNumber: 1, belowNumbers: [1] }),
           pullRequest(3, { threadId: other }),
         ],
         approvedTasks: [

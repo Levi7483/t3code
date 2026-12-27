@@ -156,6 +156,8 @@ export const InitiativeRunPullRequest = Schema.Struct({
   threadId: Schema.NullOr(ThreadId),
   /** The run's pull request it stands on, also after that one was merged. */
   belowNumber: Schema.NullOr(Schema.Int),
+  /** Every one it ever stood on, whose work it can still have. */
+  belowNumbers: Schema.Array(Schema.Int),
   /** The run's pull request that got its work when this one was merged. */
   mergedIntoNumber: Schema.NullOr(Schema.Int),
   state: ForwardCompatibleNullable(InitiativeRunPullRequestState),

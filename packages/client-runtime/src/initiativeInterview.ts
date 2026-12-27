@@ -121,9 +121,9 @@ export function withStacked(picked: ReadonlySet<string>, pullRequests: PullReque
   // A set also visits what is added while it is read, so this climbs the whole stack.
   for (const key of held) {
     for (const pr of pullRequests) {
-      const { host, repository, belowNumber: below, mergedIntoNumber: into } = pr;
+      const { host, repository, belowNumbers, mergedIntoNumber: into } = pr;
       const own = pullRequestKey(pr);
-      if (below !== null && pullRequestKey({ host, repository, number: below }) === key) {
+      if (belowNumbers.some((number) => pullRequestKey({ host, repository, number }) === key)) {
         held.add(own);
       }
       if (into !== null && own === key)

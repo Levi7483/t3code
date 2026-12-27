@@ -68,6 +68,7 @@ const pullRequest = (
   taskId: null,
   threadId: null,
   belowNumber: null,
+  belowNumbers: fields.belowNumber == null ? [] : [fields.belowNumber],
   mergedIntoNumber: null,
   state: "held",
   headSha: null,
@@ -234,11 +235,13 @@ it("holds what is stacked on a picked pull request", () => {
     pullRequest(1),
     pullRequest(4),
     pullRequest(5, { seenState: "merged", mergedIntoNumber: 1 }),
+    // Moved to another base since, so that only its history says so.
+    pullRequest(6, { belowNumber: 4, belowNumbers: [1, 4] }),
   );
   const held = withStacked(new Set([pullRequestKey(key(1))]), prs);
-  expect(numbers(prs.filter((pr) => held.has(pullRequestKey(pr))))).toEqual([3, 2, 1]);
+  expect(numbers(prs.filter((pr) => held.has(pullRequestKey(pr))))).toEqual([3, 2, 1, 6]);
   const merged = withStacked(new Set([pullRequestKey(key(5))]), prs);
-  expect(merged.size).toBe(4);
+  expect(merged.size).toBe(5);
 });
 
 it("goes from one missing answer to the next, and back to the first", () => {

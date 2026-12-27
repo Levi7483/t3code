@@ -39,6 +39,7 @@ export const heldPullRequest = (
   taskId: null,
   threadId: null,
   belowNumber: null,
+  belowNumbers: fields.belowNumber == null ? [] : [fields.belowNumber],
   mergedIntoNumber: null,
   state: "held",
   headSha: null,

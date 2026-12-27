@@ -289,6 +289,7 @@ const make = Effect.gen(function* () {
             taskId: pr.taskId,
             threadId: pr.threadId,
             belowNumber: pr.belowNumber,
+            belowNumbers: pr.belowNumbers,
             mergedIntoNumber:
               pullRequests.find((lower) => wasMergedInto(pr, lower))?.number ?? null,
             state: pr.state,
