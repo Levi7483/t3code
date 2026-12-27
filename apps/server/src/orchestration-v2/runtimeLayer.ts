@@ -34,6 +34,7 @@ import * as InitiativeRunFeed from "../initiatives/InitiativeRunFeed.ts";
 import * as InitiativeRunStore from "../initiatives/InitiativeRunStore.ts";
 import * as InitiativeTaskService from "../initiatives/InitiativeTaskService.ts";
 import * as RepositoryOrigin from "../initiatives/RepositoryOrigin.ts";
+import * as RunMessages from "../initiatives/runMessages.ts";
 import * as InitiativeWorkerStart from "../initiatives/InitiativeWorkerStart.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
@@ -429,6 +430,16 @@ const layerInitiativeSentBackNotifierProvided = InitiativeSentBackNotifier.layer
     ).pipe(Layer.provideMerge(ProjectionStore.layer)),
   ),
 );
+const layerRunMessagesProvided = RunMessages.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      InitiativeStore.layer,
+      layerThreadManagementProvided,
+      layerOrchestratorProvided,
+      layerCommandReceiptStoreProvided,
+    ).pipe(Layer.provideMerge(ProjectionStore.layer)),
+  ),
+);
 const layerInitiativeQueueServiceProvided = InitiativeQueueService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -580,6 +591,7 @@ export const layerProduction = Layer.mergeAll(
   layerInitiativeRunFeedProvided,
   layerInitiativeSentBackNotifierProvided,
   layerInitiativeQueueServiceProvided,
+  layerRunMessagesProvided,
   layerWorkflowsProvided,
   layerThreadWorkspaceServiceProvided,
   layerSecretRequestsProvided,
