@@ -347,6 +347,8 @@ export class RunPullRequestPolicy extends Context.Service<
       access: PullRequestAccess,
       input: Pick<InitiativeHeldPullRequestInput, "action" | "stackNumbers">,
     ) => Effect.Effect<InitiativeHeldPullRequestResult, PullRequestOperationError>;
+    /** Whether the user's last merge was of this one, and not of another that lands it too. */
+    readonly wasClickedItself: (row: Row) => boolean;
     /** Saves what a read says, unless the user has acted since it began. False when they had. */
     readonly unlessChanged: <A, E, R>(
       row: Row,
@@ -365,6 +367,7 @@ const make = Effect.gen(function* () {
   const marksLock = yield* Semaphore.make(1);
   const acting = new Map<string, number>();
   const changedAt = new Map<string, number>();
+  const mergeClicked = new Set<string>();
   const keyOf = ({ runId, host, repository, number, url }: Row) => ({
     runId,
     host,
@@ -661,7 +664,16 @@ const make = Effect.gen(function* () {
       }
     };
     const begin = saveMarks(changes).pipe(
-      Effect.andThen(Effect.sync(() => count(1))),
+      Effect.andThen(
+        Effect.sync(() => {
+          count(1);
+          for (const { row, marks } of changes) {
+            if (marks.userMerged == null) continue;
+            if (row.number === access.number) mergeClicked.add(nameOf(row));
+            else mergeClicked.delete(nameOf(row));
+          }
+        }),
+      ),
       marksLock.withPermits(1),
       Effect.mapError(
         (cause) =>
@@ -935,6 +947,7 @@ const make = Effect.gen(function* () {
     join,
     recordAutoMergeLeftOn,
     heldPullRequest,
+    wasClickedItself: (row) => mergeClicked.has(nameOf(row)),
     unlessChanged,
   });
 });

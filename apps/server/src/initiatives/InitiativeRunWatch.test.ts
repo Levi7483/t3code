@@ -176,7 +176,7 @@ it.effect("a merge outside T3 is saved once, with the worker whose command it wa
         if (number > 12 && number < 16) yield* join(worker.id, number);
       }
       const changes = yield* follow(yield* runs.changes);
-      const until = (holds: Effect.Effect<boolean, unknown>) =>
+      const until = <E>(holds: Effect.Effect<boolean, E>) =>
         Effect.gen(function* () {
           while (!(yield* Effect.orDie(holds))) yield* changes.next;
         });
@@ -453,6 +453,27 @@ it.effect("what the user merged or let go may land, but not what is added later"
       yield* land(repository, "feature-15");
       yield* pass(runId);
       expect(yield* questions(runId)).toEqual([landed(15)]);
+    }),
+  ),
+);
+
+it.effect("the user's auto-merge also covers what lands with it", () =>
+  withWatch((kit) =>
+    Effect.gen(function* () {
+      const { click, host, hosted, join, pass, questions, repository, row } = kit;
+      const { worker, runId } = yield* withOpened(kit);
+      yield* repository.branch("feature-13", "feature-12");
+      yield* hosted(13);
+      yield* join(worker.id, 13);
+      yield* pass(runId);
+      yield* click(13, "enable-auto-merge");
+      yield* pass(runId);
+      yield* pass(runId);
+      expect(yield* row(runId, 12)).toMatchObject({ userMerged: "auto-merge" });
+      yield* land(repository, "feature-13");
+      host.set(13, { state: "merged", autoMergeEnabled: false });
+      yield* pass(runId);
+      expect(yield* questions(runId)).toEqual([]);
     }),
   ),
 );

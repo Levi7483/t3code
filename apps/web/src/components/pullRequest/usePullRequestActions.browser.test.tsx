@@ -439,9 +439,9 @@ it("asks before it merges what waits for an interview", async () => {
   await userEvent.click(merge);
   await expect.element(dialog).toBeVisible();
   for (const text of ["Clean up dates", "Release notes", "#1", "#2", "Question 5?", "2 more"]) {
-    await expect.element(dialog).toHaveTextContent(text);
+    await expect.element(dialog).toMatchTextContent(text);
   }
-  await expect.element(dialog).not.toHaveTextContent("Question 6?");
+  await expect.element(dialog).not.toMatchTextContent("Question 6?");
   await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
   await expect.element(dialog).not.toBeInTheDocument();
   await expect.element(merge).toBeEnabled();

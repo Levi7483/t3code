@@ -179,7 +179,7 @@ it("asks a second time before it merges a stack that waits for an interview", as
 
   await mergeStack();
   for (const text of ["Clean up dates", "#1", "Which library parses dates?"]) {
-    await expect.element(question).toHaveTextContent(text);
+    await expect.element(question).toMatchTextContent(text);
   }
   await question.getByRole("button", { name: "Cancel" }).click();
   await expect.element(question).not.toBeInTheDocument();

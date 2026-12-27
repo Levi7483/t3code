@@ -249,7 +249,9 @@ const make = Effect.gen(function* () {
       if (row.userMerged === null) clickSeenAt.delete(clickName);
       else if (!clickSeenAt.has(clickName)) clickSeenAt.set(clickName, now);
       const isClickOld = now - (clickSeenAt.get(clickName) ?? now) > UNANSWERED_CLICK_KEPT;
-      const isClickOver = isOpen && !isArmed && (row.userMerged === "auto-merge" || isClickOld);
+      // Armed on one above it, this one shows nothing until it lands with that one.
+      const isOwnAutoMerge = row.userMerged === "auto-merge" && policy.wasClickedItself(row);
+      const isClickOver = isOpen && !isArmed && (isOwnAutoMerge || isClickOld);
 
       const problem = (kind: string, question: string, by: "merge" | "ready") =>
         saveProblem(runId, {
