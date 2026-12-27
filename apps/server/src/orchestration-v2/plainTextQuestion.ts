@@ -127,11 +127,33 @@ export const repliesToRead = ({
   return finalReply === undefined ? null : { finalReply, earlierReplies: earlier.toReversed() };
 };
 
-const withoutCode = (text: string) => {
+/** By hand, because a pattern with a backreference takes quadratic time on backticks without a pair. */
+const withoutInlineCode = (paragraph: string) => {
+  const runs = Array.from(paragraph.matchAll(/`+/g), ({ 0: { length }, index }) => ({
+    index,
+    length,
+  }));
+  const lastOfLength = new Map(runs.map(({ length }, position) => [length, position]));
+  let prose = "";
+  let end = 0;
+  for (let opening = 0; opening < runs.length; opening += 1) {
+    const { index, length } = runs[opening]!;
+    if (lastOfLength.get(length)! <= opening) continue;
+    let closing = opening + 1;
+    while (runs[closing]!.length !== length) closing += 1;
+    prose += `${paragraph.slice(end, index)} `;
+    end = runs[closing]!.index + length;
+    opening = closing;
+  }
+  return prose + paragraph.slice(end);
+};
+
+/** The text without code, with single spaces, so that the patterns below stay fast. */
+const proseOf = (text: string) => {
   const kept: Array<string> = [];
   let fence: string | null = null;
   for (const line of text.split(/\r?\n/)) {
-    const [, marks, rest] = /^(?:[\s>]|[-*+]\s|\d+[.)]\s)*(`{3,}|~{3,})(.*)$/.exec(line) ?? [];
+    const [, marks, rest] = /^(?:[\s>]|[-*+]\s|\d+[.)]\s)*(`{3,}|~{3,})(.*)$/s.exec(line) ?? [];
     if (fence !== null) {
       if (marks?.startsWith(fence) && rest?.trim() === "") fence = null;
       continue;
@@ -143,13 +165,18 @@ const withoutCode = (text: string) => {
     }
     kept.push(line);
   }
-  return kept.join("\n").replace(/(?<!`)(`+)(?!`)(?:(?!\n\s*\n)[\s\S])*?(?<!`)\1(?!`)/g, " ");
+  return kept
+    .join("\n")
+    .split(/\n\s*\n/)
+    .map(withoutInlineCode)
+    .join("\n\n")
+    .replace(/[^\S\n]+/g, " ");
 };
 
-const QUESTION_MARK = /[？؟⸮]|\?(?=[^ -~\s]|[)\]}"'”’»*_~|>.,!?:;]*(?:\s|$))/u;
+const QUESTION_MARK = /[？؟⸮]|\?(?=[^ -~\s]|[)\]}"'”’»*_~|>.,!:;]*(?:\s|$))/u;
 const LETTERED_CHOICE =
-  /^[\s>*_\-(]*(?:[Oo]ption\s+)?([A-F])(?:[).:](?=[\s*_)]|$)|\*\*|__|\s+[-–—]\s)/gmu;
-const NUMBERED_OPTION = /^[\s>*_\-(]*option\s+\d/gimu;
+  /^[ >*_\-(]*(?:[Oo]ption\s+)?([A-F])(?:[).:](?=[\s*_)]|$)|\*\*|__|\s+[-–—]\s)/gmu;
+const NUMBERED_OPTION = /^[ >*_\-(]*option\s+\d/gimu;
 const WAITING_PHRASES = new RegExp(
   [
     String.raw`let me know\b`,
@@ -186,11 +213,11 @@ const WAITING_PHRASES = new RegExp(
 
 /** Cheap and generous: decides only whether a reply is worth showing to a model. */
 export const mayContainQuestion = (text: string) => {
-  const prose = withoutCode(text);
+  const prose = proseOf(text);
   return (
     QUESTION_MARK.test(prose) ||
     new Set(Array.from(prose.matchAll(LETTERED_CHOICE), ([, letter]) => letter)).size > 1 ||
     Array.from(prose.matchAll(NUMBERED_OPTION)).length > 1 ||
-    WAITING_PHRASES.test(prose.replaceAll("’", "'").replace(/\s+/gu, " "))
+    WAITING_PHRASES.test(prose.replaceAll("’", "'").replace(/\n+/g, " "))
   );
 };

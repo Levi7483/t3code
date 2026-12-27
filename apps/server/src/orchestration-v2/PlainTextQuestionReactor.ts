@@ -1,4 +1,6 @@
 import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import { subagentResultForRun } from "@t3tools/provider-core/server/subagentProjection";
 import { timeoutResponse } from "@t3tools/provider-core/server/textGenerationOperations";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
@@ -6,6 +8,7 @@ import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { backgroundWorkNeedsUserAction } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -40,6 +43,7 @@ import {
   runsToRead,
 } from "./plainTextQuestion.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { linkTerminalAtMs } from "./ThreadSettlementService.ts";
 
 const SWEEP_INTERVAL = "1 minute";
 const CHECK_TIMEOUT = "45 seconds";
@@ -72,17 +76,25 @@ const tidyLine = (line: string) =>
     : `${graphemePrefix(line, MAX_REASON_LINE_LENGTH - 1)}…`;
 
 /**
+ * What went wrong at the bottom, such as "database or disk is full". Stops above errors that quote
+ * the data they failed on.
+ */
+const messageOf = (error: unknown): string => {
+  if (Predicate.hasProperty(error, "detail") && typeof error.detail === "string") {
+    return error.detail;
+  }
+  if (!(error instanceof Error)) return "";
+  const inner = error.cause ?? (Predicate.hasProperty(error, "reason") ? error.reason : undefined);
+  const quotesData = Predicate.isTagged(inner, "SchemaError") || inner instanceof SyntaxError;
+  return (quotesData ? "" : messageOf(inner)) || error.message;
+};
+
+/**
  * The ends of the message alone. Codex repeats the prompt, and so the agent's reply, in its output
- * before the error, and a nested cause can hold the reply too.
+ * before the error.
  */
 const reasonOf = (cause: Cause.Cause<unknown>) => {
-  const error = Cause.squash(cause);
-  const message =
-    Predicate.hasProperty(error, "detail") && typeof error.detail === "string"
-      ? error.detail
-      : error instanceof Error
-        ? error.message
-        : "";
+  const message = messageOf(Cause.squash(cause));
   const lines = message
     .split(/[\r\n]+/)
     .map((line) => line.trim())
@@ -91,10 +103,13 @@ const reasonOf = (cause: Cause.Cause<unknown>) => {
   return ends.map(tidyLine).join(" … ") || "Unknown error";
 };
 
+/** The command gives its own refusals as text; the same error around another one is a failure. */
 const isRefusal = (cause: Cause.Cause<unknown>) => {
   const error = Cause.squash(cause);
   return (
-    Predicate.isTagged(error, "OrchestratorDispatchError") ||
+    (Predicate.isTagged(error, "OrchestratorDispatchError") &&
+      Predicate.hasProperty(error, "cause") &&
+      typeof error.cause === "string") ||
     Predicate.isTagged(error, "OrchestratorInitiativeHaltedError") ||
     Predicate.isTagged(error, "OrchestratorThreadMovedError")
   );
@@ -106,6 +121,22 @@ const catchFailure =
     Effect.catchCause(effect, (cause) =>
       Cause.hasInterruptsOnly(cause) ? Effect.interrupt : handle(cause),
     );
+
+/** Whether all of a worker's pull requests were merged or closed, the last one after this turn. */
+const pullRequestsFinishedSince = (
+  { completedAt }: OrchestrationV2Run,
+  role: InitiativeStore.InitiativeMembership["role"],
+  pullRequests: ReadonlyArray<ThreadPullRequestLink> = [],
+) => {
+  const links = visibleThreadPullRequests(pullRequests);
+  return (
+    role === "worker" &&
+    completedAt !== null &&
+    links.length > 0 &&
+    links.every(({ snapshot }) => snapshot !== null && snapshot.state !== "open") &&
+    Math.max(...links.map(linkTerminalAtMs)) > DateTime.toEpochMillis(completedAt)
+  );
+};
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -125,10 +156,15 @@ const make = Effect.gen(function* () {
 
   const clearOvertaken = Effect.fn("PlainTextQuestionReactor.clearOvertaken")(function* (
     threadId: ThreadId,
+    role: InitiativeStore.InitiativeMembership["role"],
   ) {
-    const { runtimeRequests } = yield* projections.getThreadRecords(threadId, ["runtimeRequests"], {
-      runtimeRequestStatuses: ["pending"],
-    });
+    const { thread, runtimeRequests } = yield* projections.getThreadRecords(
+      threadId,
+      ["runtimeRequests"],
+      {
+        runtimeRequestStatuses: ["pending"],
+      },
+    );
     const found = runtimeRequests.filter((request) => isPlainTextQuestionId(request.id));
     if (found.length === 0) return;
     const { runs } = yield* projections.getThreadRecords(threadId, ["runs"], {
@@ -139,7 +175,13 @@ const make = Effect.gen(function* () {
       messageRunIds: runs.map((run) => run.id),
     });
     for (const { id: requestId } of found) {
-      if (!isOvertaken(requestId, runs, messages)) continue;
+      const asking = runs.find((run) => plainTextQuestionIds(run.id).requestId === requestId);
+      if (
+        !isOvertaken(requestId, runs, messages) &&
+        !(asking && pullRequestsFinishedSince(asking, role, thread.pullRequests))
+      ) {
+        continue;
+      }
       yield* orchestrator
         .dispatch({
           type: "thread.user-input.dismiss",
@@ -260,7 +302,11 @@ const make = Effect.gen(function* () {
       }),
     );
     const checked = new Map(
-      runIds.map((runId) => {
+      candidates.map((candidate) => {
+        const { id: runId } = candidate;
+        if (pullRequestsFinishedSince(candidate, role, shell.pullRequests)) {
+          return [runId, "done"] as const;
+        }
         const { commandId, requestId } = plainTextQuestionIds(runId);
         if (!receipts.has(commandId)) return [runId, "no"] as const;
         const cleared = receipts.has(plainTextQuestionClearId(requestId));
@@ -359,30 +405,42 @@ const make = Effect.gen(function* () {
     const cwd = yield* workingDirectory(stopped);
     if (cwd === null) return;
 
-    yield* Effect.gen(function* () {
+    let asked = false;
+    const askModel = Effect.gen(function* () {
+      // The thread can have moved on while this waited for its place.
+      const current = yield* readForCheck(threadId);
+      if (current?.runId !== runId) return null;
+      if (current.replies === null) return [];
+      asked = true;
+      const { projectId } = current;
       const { questions } = yield* textGeneration
-        .findWaitingQuestions({ cwd, ...replies, modelSelection, projectId: stopped.projectId })
+        .findWaitingQuestions({ cwd, ...current.replies, modelSelection, projectId })
         .pipe(
           timeoutResponse({ operation: "findWaitingQuestions", responseTimeout: CHECK_TIMEOUT }),
-          checks.withPermits(1),
         );
-      const still = yield* readForCheck(threadId);
-      if (still?.runId !== runId) {
+      return questions;
+    });
+    yield* Effect.gen(function* () {
+      const questions = yield* checks.withPermits(1)(askModel);
+      const still = questions === null ? null : yield* readForCheck(threadId);
+      if (questions === null || still?.runId !== runId) {
         yield* Effect.logDebug("The thread moved on while it was checked for a question", {
           threadId,
           runId,
         });
         return;
       }
-      yield* record(threadId, still, questions);
+      yield* record(threadId, still, still.replies === null ? [] : questions);
     }).pipe(
       catchFailure(
         Effect.fnUntraced(function* (cause) {
-          attempts.byModel.set(modelKey, {
-            count: (previous?.count ?? 0) + 1,
-            lastAt: DateTime.toEpochMillis(yield* DateTime.now),
-          });
-          failedAttempts.set(threadId, attempts);
+          if (asked) {
+            attempts.byModel.set(modelKey, {
+              count: (previous?.count ?? 0) + 1,
+              lastAt: DateTime.toEpochMillis(yield* DateTime.now),
+            });
+            failedAttempts.set(threadId, attempts);
+          }
           yield* logFailure(threadId, runId, cause);
         }),
       ),
@@ -401,8 +459,9 @@ const make = Effect.gen(function* () {
           Effect.gen(function* () {
             started = true;
             nextInLine.delete(threadId);
-            if ((yield* initiatives.membershipOf(threadId)) === null) return;
-            yield* clearOvertaken(threadId);
+            const membership = yield* initiatives.membershipOf(threadId);
+            if (membership === null) return;
+            yield* clearOvertaken(threadId, membership.role);
             yield* check(threadId);
           }),
         )

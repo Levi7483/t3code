@@ -51,12 +51,13 @@ If waiting is false, questions is empty.`;
 
 /** A reply can't end its own block or open another. */
 const escapeTags = (reply: string) =>
-  reply.replace(/<(?=\s*\/?\s*(?:earlier_reply|final_reply))/giu, "&lt;");
+  reply.replace(/<(?=\s*(?:\/\s*)?(?:earlier_reply|final_reply))/giu, "&lt;");
 
-const keepEnd = (reply: string, limit: number) => {
-  if (reply.length <= limit) return reply;
-  const end = reply.slice(CUT_MARKER.length - limit);
-  return CUT_MARKER + end.replace(/^[\uDC00-\uDFFF]/, "");
+/** Cuts before escaping, so that a huge reply costs nothing, and again if that made it longer. */
+const escapedEnd = (reply: string, limit: number) => {
+  const end = escapeTags(reply.slice(-limit));
+  if (reply.length <= limit && end.length <= limit) return end;
+  return CUT_MARKER + end.slice(CUT_MARKER.length - limit).replace(/^[\uDC00-\uDFFF]/, "");
 };
 
 export const buildWaitingQuestionsPrompt = (
@@ -67,11 +68,11 @@ export const buildWaitingQuestionsPrompt = (
   for (const reply of input.earlierReplies.toReversed()) {
     const left = MAX_EARLIER_REPLIES_LENGTH - used;
     if (left <= CUT_MARKER.length) break;
-    const text = keepEnd(escapeTags(reply), left);
+    const text = escapedEnd(reply, left);
     earlier.unshift(text);
     used += text.length;
   }
-  const finalReply = keepEnd(escapeTags(input.finalReply), MAX_REPLIES_LENGTH - used);
+  const finalReply = escapedEnd(input.finalReply, MAX_REPLIES_LENGTH - used);
   return {
     prompt: [
       INSTRUCTIONS,
