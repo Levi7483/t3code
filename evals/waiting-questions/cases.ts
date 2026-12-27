@@ -7,9 +7,13 @@ export interface WaitingQuestionCase {
   readonly finalReply: string;
   /** What other threads of the initiative already ask the user. */
   readonly openQuestions?: ReadonlyArray<string>;
+  /** What this thread already asks the user, from its earlier replies. */
+  readonly shownQuestions?: ReadonlyArray<string>;
   /** The user approves new tasks with a button in the app. */
   readonly approvesTasksInApp?: boolean;
   readonly expected: Expected;
+  /** The positions of the shown questions that the reply settles. */
+  readonly settled?: ReadonlyArray<number>;
 }
 
 const source = (guards: string) => `Q1 plain text questions: ${guards}`;
@@ -286,5 +290,63 @@ Yes. Stored reminders don't change, and the new tests cover both time changes of
       questions: [[/\b(soll|sollen|darf|möchtest|willst)\b/i, /löschen|gelöscht/i]],
       choices: [[], ["Ja", "Nein"]],
     },
+  },
+  {
+    id: "shown-question-other-work",
+    source: source("a coordinator's question went away when another worker reported"),
+    shownQuestions: ["Should the importer keep both formats, or drop the old one?"],
+    finalReply:
+      "The reminders worker is done: reminders now use UTC, and all 42 tests pass. It is on the branch `fix/reminders`. The search worker is still running.",
+    expected: NOT_WAITING,
+  },
+  {
+    id: "shown-question-repeated",
+    source: source("a coordinator's question was asked again in other words"),
+    shownQuestions: ["Should the importer keep both formats, or drop the old one?"],
+    finalReply:
+      "The docs worker is done too. I still need your choice about old export files before the import can go on: support them, or only the new format?",
+    expected: NOT_WAITING,
+  },
+  {
+    id: "shown-question-decided",
+    source: source("a coordinator's question stayed open after it decided alone"),
+    shownQuestions: ["Should the importer keep both formats, or drop the old one?"],
+    finalReply:
+      "The import worker found that old exports still arrive every day, so that settles the format question: it keeps both. The import is running with that now.",
+    expected: NOT_WAITING,
+    settled: [0],
+  },
+  {
+    id: "shown-question-dropped",
+    source: source("a coordinator's question stayed open after it no longer mattered"),
+    shownQuestions: ["Should the importer keep both formats, or drop the old one?"],
+    finalReply:
+      "The import turned out to be unused, so its worker removed it, and my question about the formats no longer matters. Everything else is finished.",
+    expected: NOT_WAITING,
+    settled: [0],
+  },
+  {
+    id: "shown-question-and-new",
+    source: source("a new question hid the one that was already shown"),
+    shownQuestions: ["Should the importer keep both formats, or drop the old one?"],
+    finalReply:
+      "The release worker is done with the notes. Before I can publish them I need to know: should the version be 2.0 or 1.9?",
+    expected: {
+      waiting: true,
+      questions: [[/2\.0|version/i]],
+      choices: null,
+    },
+  },
+  {
+    id: "shown-questions-one-settled",
+    source: source("a report that settled one shown question closed the other too"),
+    shownQuestions: [
+      "Should the importer keep both formats, or drop the old one?",
+      "Should the version be 2.0 or 1.9?",
+    ],
+    finalReply:
+      "The import worker found that old exports still arrive every day, so I decided that it keeps both formats. It is running with that now.",
+    expected: NOT_WAITING,
+    settled: [0],
   },
 ];

@@ -81,6 +81,7 @@ import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import { providerTurnCapabilities } from "./CommandPolicy.ts";
 import { isServerStartedTask } from "./InitiativeWorkerStartDispatch.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import { waitsForRequest } from "./plainTextQuestion.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as HistoryReads from "../diagnostics/HistoryReads.ts";
 import { projectedRowEncodedBytes } from "./threadHistoryPaging.ts";
@@ -1195,7 +1196,7 @@ const make = Effect.gen(function* () {
     if (
       turns?.supportsActiveSteering !== true ||
       turns.activeSteeringInterruptsTools === true ||
-      target.runtimeRequests.some((request) => request.status === "pending") ||
+      waitsForRequest(target.runtimeRequests) ||
       !(yield* isProviderInstanceEnabledForProject({
         projectId: target.thread.projectId,
         instanceId: steerableRun.providerInstanceId,

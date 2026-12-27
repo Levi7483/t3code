@@ -9,6 +9,7 @@ import {
   idleCompactionOf,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
+  type OrchestrationV2RuntimeRequest,
   type OrchestrationV2ServerCommand,
 } from "@t3tools/contracts/orchestrationV2";
 import { MAX_EARLIER_REPLIES_LENGTH } from "@t3tools/provider-core/server/waitingQuestion";
@@ -38,6 +39,11 @@ export const leavesNoReceipt = (command: OrchestrationV2ServerCommand) =>
     isPlainTextQuestionId(command.requestId) &&
     command.commandId === plainTextQuestionClearId(command.requestId));
 
+/** Whether the thread's work waits for an answer. A question found in a reply holds up no later turn. */
+export const waitsForRequest = (
+  requests: ReadonlyArray<Pick<OrchestrationV2RuntimeRequest, "id" | "status">>,
+) => requests.some(({ id, status }) => status === "pending" && !isPlainTextQuestionId(id));
+
 type Runs = ReadonlyArray<OrchestrationV2Run>;
 type Messages = ReadonlyArray<OrchestrationV2ConversationMessage>;
 
@@ -61,22 +67,39 @@ export const runsToRead = (runs: Runs, messages: Messages) =>
     .filter((run) => run.status !== "queued" && !neverStarted(run))
     .toSorted((left, right) => (runRanAfter(left, right) ? -1 : 1));
 
-/** Whether the thread went on after the turn that asked this, or that turn is gone. */
-export const isOvertaken = (requestId: RuntimeRequestId, runs: Runs, messages: Messages) => {
-  const asking = runs.find((run) => plainTextQuestionIds(run.id).requestId === requestId);
-  return (
-    asking === undefined ||
-    asking.status === "rolled_back" ||
-    withoutIdleCompactions(runs, messages).some(
-      (run) => run.ordinal > asking.ordinal && !neverStarted(run),
-    )
-  );
-};
+type Role = "coordinator" | "worker";
 
-/** Whether a person or another agent wrote this message, rather than T3 Code or a schedule. */
+/**
+ * Whether the thread went on after the turn that asked this, or that turn is gone. Workers'
+ * reports keep starting a coordinator's turns, so there only the user's message counts, and any
+ * other turn is judged by its reply.
+ */
+export const isOvertaken = (
+  asking: OrchestrationV2Run | null,
+  runs: Runs,
+  messages: Messages,
+  role: Role,
+) =>
+  asking === null ||
+  asking.status === "rolled_back" ||
+  withoutIdleCompactions(runs, messages).some(
+    (run) =>
+      run.ordinal > asking.ordinal &&
+      // It can still be removed, and nothing would find the question again.
+      run.status !== "queued" &&
+      !neverStarted(run) &&
+      (role === "worker" ||
+        messages.some((message) => message.runId === run.id && someoneWrote(message, run, role))),
+  );
+
+/**
+ * Whether this message can answer the thread, rather than one of T3 Code or a schedule. A
+ * coordinator's can only come from the user: its workers write to it too.
+ */
 const someoneWrote = (
   message: OrchestrationV2ConversationMessage,
   run: OrchestrationV2Run | undefined,
+  role: Role,
 ) => {
   if (message.role !== "user") return false;
   if (run?.manualContinuationOfRunId !== undefined) return true;
@@ -85,6 +108,7 @@ const someoneWrote = (
     run?.usageLimitContinuationOfRunId !== undefined ||
     run?.restartContinuationOfRunId !== undefined;
   if (continuesByItself && run.userMessageId === message.id) return false;
+  if (role === "coordinator" && message.createdBy === "agent") return false;
   return (
     message.notification === undefined &&
     message.delegatedCompletion === undefined &&
@@ -99,18 +123,24 @@ export const repliesToRead = ({
   messages,
   replies,
   checked,
+  role,
 }: {
   readonly runs: Runs;
   readonly messages: Messages;
   readonly replies: ReadonlyMap<RunId, string>;
   /** "cleared" by T3 Code, or "done" for any other turn that was looked at. */
   readonly checked: ReadonlyMap<RunId, "no" | "cleared" | "done">;
+  readonly role: Role;
 }) => {
   const runsById = new Map(runs.map((run) => [run.id, run]));
   const lastWritten = Math.max(
     ...messages
       .filter((message) =>
-        someoneWrote(message, message.runId === null ? undefined : runsById.get(message.runId)),
+        someoneWrote(
+          message,
+          message.runId === null ? undefined : runsById.get(message.runId),
+          role,
+        ),
       )
       .map((message) => DateTime.toEpochMillis(message.createdAt)),
   );

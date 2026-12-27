@@ -358,11 +358,29 @@ export const hasThreadStopped = Effect.fn("DelegatedWork.hasThreadStopped")(func
   options: {
     /** Workers that wait for the user, in themselves or below, count as stopped. */
     readonly ignoresWaiting?: boolean;
+    /** Only what the thread does itself counts, also while its workers go on. */
+    readonly ignoresWorkers?: boolean;
   } = {},
 ) {
   const { projections } = reads;
   const work = yield* readOwnWork(projections, threadId);
-  if (work === null || work.active || work.hasHeldMessage) return false;
+  if (work === null || work.hasHeldMessage) return false;
+  if (options.ignoresWorkers === true) {
+    if (work.runIds.size > 0) return false;
+    const shell = yield* projections.getThreadShell(threadId);
+    const { subagents } = yield* projections.getThreadRecords(threadId, ["subagents"], {
+      omitSettledSubagents: true,
+    });
+    const workerTasks = new Set<string>(
+      subagents.flatMap((task) => (task.origin === "app_owned" ? [task.id] : [])),
+    );
+    const own = (shell?.pendingBackgroundTasks ?? []).filter(
+      ({ taskId }) => !workerTasks.has(taskId),
+    );
+    if (backgroundWorkHoldsCompletion(own)) return false;
+    return (yield* readOutlook(reads, threadId, work, () => true)) !== "goes on";
+  }
+  if (work.active) return false;
   if (role === "coordinator") {
     // Unlike a worker's, a coordinator's pull request watch wakes it.
     const shell = yield* projections.getThreadShell(threadId);

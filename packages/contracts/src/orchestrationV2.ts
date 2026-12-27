@@ -4542,6 +4542,8 @@ const OrchestrationV2InternalCommand = Schema.Union([
     runId: RunId,
     /** The newest run of any kind when it was read, which can be an idle compaction. */
     expectedLatestRunId: RunId,
+    /** A coordinator's question shows although its workers still run. */
+    whileWorkersRun: Schema.Boolean,
     questions: Schema.Array(OrchestrationV2UserInputQuestion),
   }),
 ]);

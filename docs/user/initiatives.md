@@ -22,7 +22,7 @@ The **Overview** panel beside the coordinator chat groups the workers by what th
 
 When a worker asks a question or needs an approval, answer it right in the panel or on the [board](#board). Requests are queued with the longest waiting first. Once your answer is accepted, the next one opens by itself. Requests that arrive in the meantime join the end of the queue. Drag the panel's left edge to make room for long questions. To attach a file to an answer, open the worker's thread; anything you typed in the panel is there too. An answer with files attached is sent from there. If a question doesn't give you enough to decide, select **Explain**: a [side chat](./thread-sidebar.md#side-chats) with a recommendation opens as a tab next to **Overview**.
 
-If an agent stops with a question it only wrote in the chat, it shows up here too. T3 Code uses your [text generation model](./text-generation.md) to notice it, so it can miss one or show one that isn't needed; dismiss it if so. A question a worker asked before its pull requests were merged or closed goes away by itself once they all are.
+If an agent stops with a question it only wrote in the chat, it shows up here too. T3 Code uses your [text generation model](./text-generation.md) to notice it, so it can miss one or show one that isn't needed; dismiss it if so. A coordinator's question shows while its workers go on. It stays until you answer or dismiss it, write to the coordinator, or T3 Code notices that a later reply has settled it. A question a worker asked before its pull requests were merged or closed goes away by itself once they all are.
 
 In the sidebar, the target icon marks coordinator chats, so you can tell them from ordinary threads.
 

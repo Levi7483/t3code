@@ -214,15 +214,32 @@ const make = Effect.gen(function* () {
     if (coordinators.some(({ claims }) => claims > 0)) return true;
     // A question found in a reply comes after the worker's turn, with its changes half finished.
     const asking = yield* sql`
-      SELECT 1 FROM initiatives i
-      JOIN orchestration_v2_projection_threads c ON c.thread_id = i.coordinator_thread_id
-      JOIN orchestration_v2_projection_subagents task ON task.thread_id = i.coordinator_thread_id
-      JOIN orchestration_v2_projection_threads t ON t.thread_id = task.child_thread_id
+      WITH RECURSIVE worker(thread_id) AS (
+        SELECT task.child_thread_id FROM initiatives i
+        JOIN orchestration_v2_projection_threads c ON c.thread_id = i.coordinator_thread_id
+        JOIN orchestration_v2_projection_subagents task ON task.thread_id = c.thread_id
+        WHERE c.project_id = ${projectId} AND task.origin = 'app_owned'
+          AND task.child_thread_id IS NOT NULL
+          -- Nobody can answer in a paused or archived initiative.
+          AND i.paused_at IS NULL AND i.archive_started_at IS NULL AND c.archived_at IS NULL
+        UNION
+        SELECT task.child_thread_id FROM worker
+        JOIN orchestration_v2_projection_subagents task ON task.thread_id = worker.thread_id
+        WHERE task.origin = 'app_owned' AND task.child_thread_id IS NOT NULL
+      )
+      SELECT 1 FROM worker
+      JOIN orchestration_v2_projection_threads t ON t.thread_id = worker.thread_id
       JOIN orchestration_v2_projection_runtime_requests request ON request.thread_id = t.thread_id
-      WHERE t.project_id = ${projectId} AND task.origin = 'app_owned'
-        -- Nobody can answer in an archived initiative.
-        AND c.archived_at IS NULL AND t.archived_at IS NULL AND t.deleted_at IS NULL
+      WHERE t.project_id = ${projectId} AND t.archived_at IS NULL AND t.deleted_at IS NULL
         AND request.status = 'pending' AND request.kind = 'user_input'
+        -- One from the question tool stays open when the user answers it in the chat.
+        AND NOT EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_nodes node
+          JOIN orchestration_v2_projection_runs asked ON asked.run_id = node.run_id
+          JOIN orchestration_v2_projection_runs later ON later.thread_id = asked.thread_id
+          WHERE node.node_id = request.node_id AND later.ordinal > asked.ordinal
+            AND later.status = 'completed'
+        )
       LIMIT 1
     `;
     if (asking.length > 0) return true;

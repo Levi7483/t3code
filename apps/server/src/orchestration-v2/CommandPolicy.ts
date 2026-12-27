@@ -18,6 +18,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
+import { waitsForRequest } from "./plainTextQuestion.ts";
 import type { ProjectionRecordFilter } from "./ProjectionStore.ts";
 
 export const CanRememberProjectApproval = Context.Reference<boolean>(
@@ -249,7 +250,7 @@ export function unattendedSteerAllowed(
     projection.providerTurns.some(
       (turn) => turn.runAttemptId === target.activeAttemptId && turn.status === "running",
     ) &&
-    !projection.runtimeRequests.some((request) => request.status === "pending") &&
+    !waitsForRequest(projection.runtimeRequests) &&
     !projection.runs.some((run) => run.status === "queued" && run.queueHeld === true) &&
     turns?.supportsActiveSteering === true &&
     turns.activeSteeringInterruptsTools !== true &&

@@ -390,9 +390,18 @@ it.effect("the user is asked after ten answers without a word from anybody else"
   ),
 );
 
-it.effect("a third plain text question in a row waits for the user", () =>
-  withRun(({ isLeftOpen }) =>
+it.effect("a third plain text question in a row waits for the user, also through later turns", () =>
+  withRun(({ isLeftOpen, ask, requestOf, reactor, orchestrator, initiativeId }, kit) =>
     Effect.gen(function* () {
+      const { thread } = yield* orchestrator.getThreadProjection(initiativeId);
+      yield* isLeftOpen({ plainText: true }, thread);
+      yield* isLeftOpen({ plainText: true }, thread);
+      const third = yield* ask(thread, { plainText: true });
+      yield* reactor.sweep;
+      yield* kit.createRun(thread, "completed", { id: RunId.make("run:report"), ordinal: 4 });
+      yield* reactor.sweep;
+      expect((yield* requestOf(third)).status).toBe("pending");
+
       const asks = [{ plainText: true }, { plainText: true }, { plainText: true }, {}] as const;
       expect(yield* Effect.forEach(asks, (input) => isLeftOpen(input))).toEqual([
         false,

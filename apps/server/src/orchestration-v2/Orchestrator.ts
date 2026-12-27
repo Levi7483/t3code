@@ -94,6 +94,7 @@ import {
   type PullRequestWatchUntil,
   ThreadLinkedPullRequest,
 } from "@t3tools/contracts/threadPullRequest";
+import { isPlainTextQuestionId } from "@t3tools/shared/plainTextQuestion";
 import {
   latestExecutedRun,
   latestRootProviderFailure,
@@ -125,7 +126,7 @@ import {
   turnItemsSinceContextBoundary,
 } from "./contextBoundary.ts";
 import { isPlaceholderThreadTitle } from "./placeholderThreadTitle.ts";
-import { leavesNoReceipt, plainTextQuestionIds } from "./plainTextQuestion.ts";
+import { leavesNoReceipt, plainTextQuestionIds, waitsForRequest } from "./plainTextQuestion.ts";
 import {
   combinePullRequestWatchWakes,
   extendQueuedApproval,
@@ -6296,7 +6297,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         thread.archivedAt !== null ||
         run?.id !== command.limitRecovery.runId ||
         resetAt !== command.limitRecovery.resetAt ||
-        projection.runtimeRequests.some((request) => request.status === "pending")
+        waitsForRequest(projection.runtimeRequests)
       ) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
@@ -9064,7 +9065,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         latestExecutedRun(projection.runs)?.id !== source.id ||
         projection.thread.archivedAt !== null ||
         projection.thread.deletedAt !== null ||
-        projection.runtimeRequests.some((request) => request.status === "pending")
+        waitsForRequest(projection.runtimeRequests)
       ) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
@@ -9090,7 +9091,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         projection.thread.deletedAt !== null ||
         projection.thread.settledOverride === "settled" ||
         projection.thread.providerInstanceId !== run.providerInstanceId ||
-        projection.runtimeRequests.some((request) => request.status === "pending") ||
+        waitsForRequest(projection.runtimeRequests) ||
         (projection.thread.snoozedUntil != null &&
           DateTime.toEpochMillis(projection.thread.snoozedUntil) > DateTime.toEpochMillis(now))
       ) {
@@ -9108,7 +9109,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             recovery.runId === command.usageLimitContinuationOfRunId &&
             (projection.thread.archivedAt !== null ||
               projection.thread.providerInstanceId !== run?.providerInstanceId ||
-              projection.runtimeRequests.some((request) => request.status === "pending") ||
+              waitsForRequest(projection.runtimeRequests) ||
               (projection.thread.snoozedUntil != null &&
                 DateTime.toEpochMillis(projection.thread.snoozedUntil) >
                   DateTime.toEpochMillis(now)))
@@ -13876,8 +13877,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       rootNodeId === null ||
       runs.toSorted((a, b) => b.ordinal - a.ordinal)[0]?.id !== command.expectedLatestRunId ||
       runs.some((candidate) => candidate.status === "queued" || isActiveRun(candidate)) ||
-      runtimeRequests.some((request) => request.kind !== "auth_refresh") ||
-      subagents.some((task) => task.origin === "app_owned")
+      runtimeRequests.some(
+        (request) =>
+          // An earlier found question can still wait, or is closed right after this.
+          request.kind !== "auth_refresh" && !isPlainTextQuestionId(request.id),
+      ) ||
+      (!command.whileWorkersRun && subagents.some((task) => task.origin === "app_owned"))
     ) {
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
