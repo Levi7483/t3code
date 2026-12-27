@@ -293,3 +293,21 @@ it.effect("fails on a branch with more versions than it compares", () =>
     }),
   ),
 );
+
+it.effect("finds an earlier version that the branch below has too", () =>
+  withRepository((repository) =>
+    Effect.gen(function* () {
+      const { branch, inClone, push } = repository;
+      const lower = yield* branch("lower");
+      const first = yield* branch("held", "lower");
+      yield* branch("other", "held");
+      yield* inClone("branch", "--quiet", "--force", "lower", "held");
+      yield* push("lower");
+      yield* inClone("checkout", "--quiet", "-B", "held", lower);
+      yield* repository.addFile(repository.clone);
+      yield* push("+held");
+      const row = { ...held(12, "held", { baseBranch: "lower" }), earlierHeads: [first] };
+      expect(numbers(yield* landing(repository, "other", [row]))).toEqual([12]);
+    }),
+  ),
+);

@@ -8,4 +8,5 @@ export default Effect.gen(function* () {
     ADD COLUMN earlier_heads_json TEXT NOT NULL DEFAULT '[]'
   `;
   yield* sql`ALTER TABLE initiative_runs ADD COLUMN checked_local_commit TEXT`;
+  yield* sql`ALTER TABLE initiative_runs ADD COLUMN checked_out_commit TEXT`;
 });

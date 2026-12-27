@@ -225,10 +225,10 @@ export const containsHeld = Effect.fn("containsHeld")(function* <Held extends He
     Effect.fnUntraced(function* (row) {
       const own = yield* readHead(row);
       const below = row.baseBranch === null ? undefined : fetched.get(branchRef(row.baseBranch));
-      const excluded =
-        below === undefined || (yield* git.isAncestor(own, below))
-          ? elsewhere
-          : [...elsewhere, below];
+      const isInBelow = (version: string) =>
+        below === undefined ? Effect.succeed(false) : git.isAncestor(version, below);
+      const withBelow =
+        below === undefined || (yield* isInBelow(own)) ? elsewhere : [...elsewhere, below];
       const log = row.headBranch === null ? null : yield* git.branchLog(row.headBranch);
       const fetchedHere =
         row.headBranch === null ? [] : yield* git.fetchedVersions(remote, row.headBranch);
@@ -242,26 +242,32 @@ export const containsHeld = Effect.fn("containsHeld")(function* <Held extends He
           message: `The branch of #${row.number} has had too many versions to compare.`,
         });
       }
-      const exclude = excluded.map((commit) => `^${commit}`);
       const landing = new Set(
         yield* git.commitsOf(head, ...elsewhere.map((commit) => `^${commit}`)),
       );
-      // The branch below may have some of what was written on this one.
-      const ownCommits = [
-        ...(yield* git.commitsOf(...versions, ...exclude)),
-        ...(log?.written ?? []),
-      ];
-      if (ownCommits.some((commit) => landing.has(commit))) return true;
-      const copies = yield* Effect.forEach(yield* git.tipsOf(versions), (version) =>
-        git.commitsOf(
-          "--no-merges",
-          "--cherry-mark",
-          "--right-only",
-          `${head}...${version}`,
-          ...exclude,
-        ),
-      );
-      return copies.flat().some((line) => line.startsWith("="));
+      if (log?.written.some((commit) => landing.has(commit))) return true;
+      const isShared = Effect.fnUntraced(function* (
+        compared: ReadonlyArray<string>,
+        excluded: ReadonlyArray<string>,
+      ) {
+        if (compared.length === 0) return false;
+        const exclude = excluded.map((commit) => `^${commit}`);
+        const commits = yield* git.commitsOf(...compared, ...exclude);
+        if (commits.some((commit) => landing.has(commit))) return true;
+        const copies = yield* Effect.forEach(yield* git.tipsOf(compared), (version) =>
+          git.commitsOf(
+            "--no-merges",
+            "--cherry-mark",
+            "--right-only",
+            `${head}...${version}`,
+            ...exclude,
+          ),
+        );
+        return copies.flat().some((line) => line.startsWith("="));
+      });
+      // The branch below may have got one of these since, which makes it no less held.
+      const heldBelow = yield* Effect.filter([...new Set(saved)], isInBelow);
+      return (yield* isShared(versions, withBelow)) || (yield* isShared(heldBelow, elsewhere));
     }),
   );
 });
@@ -312,6 +318,7 @@ export const landedCommits = Effect.fn("landedCommits")(function* (input: {
   /** The default branch at the last look. */
   readonly lastMainline: string | null;
   readonly lastLocalMainline: string | null;
+  readonly lastCheckedOut: string | null;
   /** The rest of that look, unless T3 has restarted since. */
   readonly last: DefaultBranchLook | undefined;
 }) {
@@ -365,13 +372,13 @@ export const landedCommits = Effect.fn("landedCommits")(function* (input: {
   const lastMainline = input.lastMainline === null ? null : yield* git.commit(input.lastMainline);
   if (lastMainline === null) return { look, landed: [] };
 
+  // Null in a run that was saved before T3 kept these.
+  const savedOr = (sha: string | null, now: string | null) =>
+    sha === null ? Effect.succeed(now) : Effect.map(git.commit(sha), (commit) => commit ?? now);
   const before = last ?? {
     ...look,
-    localMainline:
-      (input.lastLocalMainline === null ? null : yield* git.commit(input.lastLocalMainline)) ??
-      localMainline,
-    // On the default branch it says nothing more than that one does.
-    checkedOut: look.checkedOut === localMainline ? null : look.checkedOut,
+    localMainline: yield* savedOr(input.lastLocalMainline, localMainline),
+    checkedOut: yield* savedOr(input.lastCheckedOut, look.checkedOut),
   };
   const startedAt = Math.floor(Date.parse(input.startedAt) / 1_000);
   const mainlines = [mainline, ...(localMainline === null ? [] : [localMainline])];

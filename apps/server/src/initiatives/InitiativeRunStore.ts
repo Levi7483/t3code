@@ -64,9 +64,10 @@ const StoredRun = Schema.Struct({
   endDetail: Text,
   defaultBranch: Text,
   startCommit: Text,
-  /** The default branch at the last look: the remote's, and this computer's own. */
+  /** At the last look: the remote's default branch, this computer's, and what its folder was on. */
   checkedCommit: Text,
   checkedLocalCommit: Text,
+  checkedOutCommit: Text,
   idleAskedAt: Text,
   reviewThreadId: Schema.NullOr(ThreadId),
   reviewState: Schema.NullOr(InitiativeRunReviewState),
@@ -189,6 +190,7 @@ interface MoveInput {
           | "startCommit"
           | "checkedCommit"
           | "checkedLocalCommit"
+          | "checkedOutCommit"
           | "idleAskedAt"
           | "reviewThreadId"
           | "reviewState"
@@ -376,6 +378,7 @@ const RUN_BOOKKEEPING = [
   "startCommit",
   "checkedCommit",
   "checkedLocalCommit",
+  "checkedOutCommit",
   "idleAskedAt",
   "reviewTries",
   "reviewCovers",
@@ -871,6 +874,7 @@ const make = Effect.gen(function* () {
             startCommit: input.startCommit ?? null,
             checkedCommit: null,
             checkedLocalCommit: null,
+            checkedOutCommit: null,
             idleAskedAt: null,
             reviewThreadId: null,
             reviewState: null,

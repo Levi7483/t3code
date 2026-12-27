@@ -135,6 +135,7 @@ it.effect("an initiative has one open run at a time, and opening it again change
         startCommit: "abc",
         checkedCommit: null,
         checkedLocalCommit: null,
+        checkedOutCommit: null,
         idleAskedAt: null,
         reviewThreadId: null,
         reviewState: null,

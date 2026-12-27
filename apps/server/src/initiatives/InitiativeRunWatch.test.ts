@@ -750,7 +750,7 @@ it.effect("after a restart only the run's own commits count, whoever moved main 
       yield* restart;
       expect(yield* questions(runId)).toEqual([]);
       // As a run looks that was saved before T3 kept the local default branch.
-      yield* sql`UPDATE initiative_runs SET checked_local_commit = NULL`;
+      yield* sql`UPDATE initiative_runs SET checked_local_commit = NULL, checked_out_commit = NULL`;
       yield* userWorks;
       yield* restart;
       expect(yield* questions(runId)).toEqual([]);
@@ -762,6 +762,35 @@ it.effect("after a restart only the run's own commits count, whoever moved main 
       yield* git(checkout, "merge", "--quiet", "--no-edit", "feature-13");
       yield* restart;
       expect(yield* questions(runId)).toEqual([landed(12), landed(13)]);
+    }),
+  ),
+);
+
+it.effect("what the folder is on after a restart says nothing of what was known before", () =>
+  withWatch((kit) =>
+    Effect.gen(function* () {
+      const { pass, questions, repository } = kit;
+      const { addFile, checkout, git } = repository;
+      const { runId } = yield* withOpened(kit);
+      // The user reviews a colleague's branch, which the worker has merged into its own.
+      yield* repository.branch("colleague");
+      yield* repository.merge("feature-12", "colleague");
+      yield* git(checkout, "fetch", "--quiet", "origin");
+      yield* git(checkout, "checkout", "--quiet", "--detach", "origin/colleague");
+      yield* pass(runId);
+      const restart = Effect.flatMap(makeWatchKit(kit), (restarted) => restarted.pass(runId));
+      yield* land(repository, "colleague");
+      yield* git(checkout, "checkout", "--quiet", "main");
+      yield* git(checkout, "pull", "--quiet", "--ff-only", "origin", "main");
+      yield* restart;
+      expect(yield* questions(runId)).toEqual([]);
+
+      yield* land(repository, "feature-12");
+      yield* git(checkout, "pull", "--quiet", "--ff-only", "origin", "main");
+      yield* git(checkout, "checkout", "--quiet", "-b", "unrelated");
+      yield* addFile(checkout);
+      yield* restart;
+      expect(yield* questions(runId)).toEqual([landed(12)]);
     }),
   ),
 );

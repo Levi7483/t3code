@@ -512,7 +512,9 @@ describe("runMigrations", () => {
       const held = sql`SELECT * FROM initiative_run_pull_requests`;
       const [[run], [pullRequest]] = [yield* going, yield* held];
       yield* runMigrations();
-      assert.deepStrictEqual(yield* going, [{ ...run, checked_local_commit: null }]);
+      assert.deepStrictEqual(yield* going, [
+        { ...run, checked_local_commit: null, checked_out_commit: null },
+      ]);
       assert.deepStrictEqual(yield* held, [{ ...pullRequest, earlier_heads_json: "[]" }]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
