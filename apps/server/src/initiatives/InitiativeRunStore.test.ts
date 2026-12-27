@@ -669,6 +669,17 @@ it.effect("the same question for other tasks is another decision", () =>
         expect([left.outcome, left.decision.kind]).toEqual([outcome, "left-for-you"]);
       }
       expect(yield* shownFor("Publish it?")).toEqual(["question, all: null", "agent, all: null"]);
+      // With its id, the question itself becomes the user's.
+      yield* ask(lead, "Which key?", "8");
+      const [secret] = yield* of("Which key?");
+      const needsUser = yield* runs.record({
+        threadId: lead,
+        source: "agent",
+        id: secret!.decisionId,
+        kind: "left-for-you",
+      });
+      expect([needsUser.outcome, needsUser.decision.kind]).toEqual(["updated", "left-for-you"]);
+      expect(yield* shownFor("Which key?")).toEqual(["question, all: null"]);
       // Deciding in the same words means the question, whatever was left to the user before.
       const publish = (choice: string) => decide(lead, { question: "Publish it?", choice });
       expect((yield* publish("A")).decision.source).toBe("question");
