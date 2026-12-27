@@ -1,4 +1,3 @@
-import { isInterviewReady } from "@t3tools/client-runtime/initiative-interview";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { InitiativeRunStatus } from "@t3tools/contracts/initiativeRun";
 import { Link } from "@tanstack/react-router";
@@ -59,9 +58,8 @@ function ShownCard({
   const [isBusy, setIsBusy] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const { heldPullRequests, unanswered, notReadied } = status;
+  const { heldPullRequests, unanswered, notReadied, interviewReady: isReady } = status;
   const isOpen = run.state === "ended" || run.state === "rework";
-  const isReady = isInterviewReady(status);
   const change = async (request: Promise<string | null>) => {
     setIsBusy(true);
     setError(await request);
@@ -156,7 +154,7 @@ function ShownCard({
               <T>Close without the interview?</T>
             </AlertDialogTitle>
             <AlertDialogDescription>
-              <T>The run's pull requests stay drafts. You can reopen the interview later.</T>
+              <T>The run's pull requests stay as they are. You can reopen the interview later.</T>
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

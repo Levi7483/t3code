@@ -3931,7 +3931,7 @@ const main = Effect.gen(function* () {
       // `raw` runs without T3's PR, CI and issue tools, to compare against the CLIs.
       arm: { ...string, default: "tools" },
       // `on` gives a coordinator T3's text and tools for when only the user can approve new work.
-      "plan-approval": { ...string, default: "off" },
+      "plan-approval": { ...string, default: "on" },
       // How pull_request_read returns a diff on a pull request machine, to compare designs.
       "diff-design": { ...string, default: "current" },
       "dry-run": { type: "boolean", default: false },

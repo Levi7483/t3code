@@ -10,7 +10,7 @@ import * as SqlError from "effect/sql/SqlError";
 import { ProjectionStoreReadError } from "../orchestration-v2/ProjectionStore.ts";
 
 /** Of one thread, before the user has to look at it. */
-export const ANSWERS_WITHOUT_USER_MAX = 10;
+const ANSWERS_WITHOUT_USER_MAX = 10;
 
 const isProjectionReadError = Schema.is(ProjectionStoreReadError);
 

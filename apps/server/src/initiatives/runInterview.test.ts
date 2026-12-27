@@ -8,6 +8,7 @@ import {
   finishBlocker,
   interviewFingerprint,
   isBlocking,
+  isInterviewReady,
   isReviewNeeded,
   pullRequestsTouched,
   releaseKept,
@@ -408,13 +409,36 @@ describe("what Finish needs", () => {
     expect(isReviewNeeded("rework", [decided({ reworkState: "ready" })], [])).toBe(true);
   });
 
+  it.each<readonly [string, ReadonlyArray<Partial<Answered>>, prs: number[], ready: boolean]>([
+    ["only rework to wait for", [waiting], [1], false],
+    ["nothing to wait for any more", [], [], true],
+    ["an answer to give", [waiting, {}], [1], true],
+    ["an answer that was given but not finished", [waiting, { answer: "keep" }], [1], true],
+    ["a pull request that nothing holds", [waiting], [1, 2], true],
+  ])("while rework goes on, an interview with %s", (_, decisions, prs, ready) => {
+    const facts = [decisions.map(decided), prs.map((number) => held(number))] as const;
+    expect(isInterviewReady({ state: "rework", round: 1 }, ...facts)).toBe(ready);
+    expect(isInterviewReady({ state: "ended", round: 1 }, ...facts)).toBe(true);
+    expect(isInterviewReady({ state: "running", round: 1 }, ...facts)).toBe(false);
+  });
+
   it("asks for another check when the work or its decisions changed, and not otherwise", () => {
     const decision = (id: string, source: "agent" | "reviewer" = "agent") => ({
       decisionId: InitiativeRunDecisionId.make(id),
       kind: "decision" as const,
       source,
+      question: "Dates?",
+      options: [],
+      choice: "Temporal",
+      reason: null,
+      evidence: null,
+      confidence: null,
+      undoable: null,
     });
     const now = reviewCovers([held(1), held(2)], [decision("a"), decision("b")]);
+    // Its agent changed it after the check.
+    const amended = { ...decision("b"), choice: "Luxon" };
+    expect(reviewCovers([held(1), held(2)], [decision("a"), amended])).not.toBe(now);
     // What the check itself found is no reason for another one.
     const found = [decision("b"), decision("c", "reviewer"), decision("a")];
     expect(reviewCovers([held(2, { seenState: "merged" }), held(1)], found)).toBe(now);

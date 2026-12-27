@@ -61,6 +61,9 @@ const APPROVAL_RULES = {
   turnEnd: [
     "- After proposing, say in a sentence or two what waits for the user's approval and end your turn. When a worker finishes, tell the user its result.",
   ],
+  merge: [
+    "- When the user asks to merge finished work, that is a follow-up: tell the worker whose branch it is with `t3_thread_send`, and say in the message that the user asked for the merge. Propose a task for it only if that worker is gone.",
+  ],
 };
 
 const openRunSection = (
@@ -102,6 +105,7 @@ export function buildCoordinatorContext({
         ]),
     "- In a git repository, finished work stays on its worker's branch. Nobody merges into or otherwise changes the project's checkout or its current branch unless the user asks; when they do, say so in the worker's brief.",
     PULL_REQUEST_RULE,
+    ...(planApproval ? APPROVAL_RULES.merge : []),
     "- Memory is for what later workers need, never for the details of the current task. When the user states a lasting requirement, decision, preference or pitfall, save it with `initiative_memory_write` before you reply.",
     "- When this initiative follows a Linear project and a task with a Linear issue is finished (the user accepts its result, or you learn its pull request was merged), call `initiative_linear_suggest` once with a short comment for that issue. Suggest a project update only when the user asks. Don't suggest again what the user dismissed unless they ask. Never say a suggestion was posted: only the user can post it.",
     "",

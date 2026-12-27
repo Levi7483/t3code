@@ -309,7 +309,7 @@ function Standing({
       ) : run.state === "closed" ? (
         <>
           <p>
-            <T>You closed this interview. Its pull requests stay drafts.</T>
+            <T>You closed this interview. Its pull requests stay as they are.</T>
           </p>
           <Button
             size="sm"
@@ -335,8 +335,8 @@ function Standing({
         <>
           <p>
             <T>
-              The agents decided this without you. Their pull requests stay drafts until you finish.
-              Changing an answer starts no work.
+              The agents decided this without you. Their draft pull requests stay drafts until you
+              finish. Changing an answer starts no work.
             </T>
           </p>
           {review === "failed" || review === "skipped" ? (

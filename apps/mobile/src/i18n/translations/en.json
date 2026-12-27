@@ -3112,6 +3112,7 @@
   "b5fd40b87cb406e0": "The connection was lost before T3 Code knew whether the task was saved. After reconnecting, save again. It won't be added twice.",
   "b02499d92c282ba2": "The connection was lost before T3 Code knew the result. After reconnecting, check the task list.",
   "77d7d4acbc5570b7": "The connection was lost before T3 Code knew the result. After reconnecting, check the interview.",
+  "c48a67a53bb0809e": "The connection was lost before T3 Code knew the result. After reconnecting, check whether autonomous mode is on.",
   "39f04aa40f54969d": "The connection was lost before T3 Code knew whether the limit was saved. After reconnecting, check it.",
   "42d2cbfba74133f7": "The connection was lost before T3 Code knew whether the board was marked as seen. After reconnecting, check it.",
   "b29efdf49b134f68": "The connection was lost before T3 Code knew the result. After reconnecting, check the initiative's status.",

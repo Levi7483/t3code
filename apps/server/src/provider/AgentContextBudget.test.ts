@@ -441,11 +441,11 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
             ]),
           ),
       );
-      const off = yield* definitions;
-      const on = yield* definitions.pipe(
+      const on = yield* definitions;
+      const off = yield* definitions.pipe(
         Effect.provide(
           layerAdvertisedTools.pipe(
-            Layer.provide(Layer.succeed(InitiativePlanApproval, true)),
+            Layer.provide(Layer.succeed(InitiativePlanApproval, false)),
             Layer.fresh,
           ),
         ),
@@ -508,7 +508,6 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
     }).pipe(
       Effect.provide(
         RuntimeLayer.layerProduction.pipe(
-          Layer.provide(Layer.succeed(InitiativePlanApproval, true)),
           Layer.provide(layerProviderInstances(scriptedClaude)),
           Layer.provideMerge(layerVcsStatusAndTasks),
           Layer.fresh,

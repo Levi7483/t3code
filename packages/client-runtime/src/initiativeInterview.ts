@@ -2,7 +2,6 @@ import type {
   InitiativeInterview,
   InitiativeRunDecision,
   InitiativeRunPullRequest,
-  InitiativeRunStatus,
 } from "@t3tools/contracts/initiativeRun";
 
 import type { QuestionToExplain } from "./questionExplanation.ts";
@@ -19,14 +18,6 @@ export const pullRequestKey = ({
 /** Whether the user can answer it. The other kinds are only shown. */
 const isAnswerable = ({ kind }: InitiativeRunDecision) =>
   kind === "decision" || kind === "fundamental";
-
-/** Whether there is something to do in the interview, and not only rework to wait for. */
-export const isInterviewReady = ({
-  run,
-  unanswered,
-  awaitingRework,
-}: Pick<InitiativeRunStatus, "run" | "unanswered" | "awaitingRework">) =>
-  run?.state === "ended" || (run?.state === "rework" && (unanswered > 0 || awaitingRework === 0));
 
 /** What a side chat needs to explain a decision. The user's own answer is left out of it. */
 export function decisionToExplain(decision: InitiativeRunDecision): QuestionToExplain | null {
@@ -89,9 +80,13 @@ const isClosed = ({ seenState }: InitiativeRunPullRequest) =>
 /** Whether it waits for the interview, still open. */
 export const isHeld = (pr: InitiativeRunPullRequest) => pr.state === "held" && !isClosed(pr);
 
-/** Whether nothing was chosen, so that an answer replaces nothing. */
-export const isOpenQuestion = ({ kind, choice }: InitiativeRunDecision) =>
-  kind === "fundamental" && choice === null;
+/** Whether there is nothing to keep: nothing was chosen, nor made from an earlier answer. */
+export const isOpenQuestion = ({ kind, choice, reworkState }: InitiativeRunDecision) =>
+  kind === "fundamental" && choice === null && reworkState !== "ready";
+
+/** Whether it is out as ready already. T3 holds back only its merge then. */
+export const isReadyAlready = (pr: InitiativeRunPullRequest) =>
+  pr.notDraft || pr.userReadied || pr.seenDraft === false;
 
 /** The pull request that carries the work of this one now: another one after a merge into it. */
 function carrierOf(pr: InitiativeRunPullRequest, all: PullRequests): InitiativeRunPullRequest {
@@ -184,7 +179,7 @@ export function pullRequestStanding(pr: InitiativeRunPullRequest) {
     return pr.readyAt === null ? "readying" : "ready";
   }
   if (pr.userMerged !== null) return "merging";
-  return pr.notDraft || pr.userReadied ? "held-ready" : "held";
+  return isReadyAlready(pr) ? "held-ready" : "held";
 }
 
 /** Names a pull request, with its repository only when the run has more than one. */

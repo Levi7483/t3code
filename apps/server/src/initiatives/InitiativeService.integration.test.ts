@@ -98,6 +98,7 @@ import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecuto
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as UsageLimitRecoveryWorker from "../orchestration-v2/UsageLimitRecoveryWorker.ts";
+import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -9166,6 +9167,92 @@ it.effect("a delegation command needs approval, unless it is a review or T3 Code
           "From the queue",
         ]);
       }).pipe(Effect.provide(install.server({ restarted: false, planApproval: true })));
+    }),
+  ),
+);
+
+it.effect("a coordinator that needs approval runs only on Claude or Codex", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      const setModel = Effect.fn("setModel")(function* (threadId: ThreadId, name: string) {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        yield* orchestrator.dispatch({
+          type: "thread.model-selection.set",
+          commandId: CommandId.make(`model:${name}`),
+          threadId,
+          modelSelection: modelOf(ProviderDriverKind.make(name.split(" ")[0]!)),
+        });
+      });
+      const onlyClaudeOrCodex =
+        "An initiative's coordinator can only run on Claude or Codex: with other providers, T3 Code can't keep work from starting without your approval. Choose a Claude or Codex model.";
+      const id = yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { threadId } = (yield* t3.createIdle("Todo cleanup")).turn;
+        yield* setModel(threadId, "cursor before the rule");
+        return threadId;
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        const { getThreadProjection } = yield* Orchestrator.OrchestratorV2;
+        // The message is kept, but nothing runs on a provider whose own agents can't be held back.
+        yield* t3.send(id, "Add --json");
+        yield* t3.effects.drain();
+        const { runs, turnItems } = yield* getThreadProjection(id);
+        expect(runs.at(-1)?.status).toBe("failed");
+        expect(
+          turnItems.flatMap((item) => (item.type === "error" ? [item.failure.message] : [])),
+        ).toEqual([onlyClaudeOrCodex]);
+        expect(install.turns).toHaveLength(1);
+
+        yield* setModel(id, "codex");
+        const refused = yield* Effect.flip(setModel(id, "cursor"));
+        expect(userFacingDispatchErrorMessage(refused)).toBe(onlyClaudeOrCodex);
+        const ordinary = ThreadId.make("thread:ordinary");
+        yield* t3.createOrdinaryThread(ordinary);
+        yield* setModel(ordinary, "cursor for an ordinary thread");
+        yield* t3.send(id, "Now on Codex");
+        yield* t3.effects.drain();
+        const onCodex = install.turns.at(-1)!;
+        expect(onCodex.turn.providerThread.driver).toBe(codex);
+
+        // An answer and an edited message carry a model too. Refusing them uses neither up.
+        const { dispatch } = yield* Orchestrator.OrchestratorV2;
+        const queuedRun = yield* t3.queue(onCodex, "Cover leap years");
+        yield* t3.updateRequest(onCodex, "user_input", "pending", false);
+        const requestId = RuntimeRequestId.make(`request:${onCodex.turn.attemptId}`);
+        const edit = (name: string) =>
+          dispatch({
+            type: "queued-run.edit",
+            commandId: CommandId.make(`edit:${name}`),
+            threadId: id,
+            runId: queuedRun,
+            text: `Edited for ${name}`,
+            modelSelection: modelOf(ProviderDriverKind.make(name)),
+          });
+        const answer = dispatch({
+          type: "runtime-request.respond",
+          commandId: CommandId.make("answer:cursor"),
+          threadId: id,
+          requestId,
+          answers: { zone: "UTC" },
+          modelSelection: modelOf(ProviderDriverKind.make("cursor")),
+        });
+        const asked = Effect.map(getThreadProjection(id), ({ messages, runtimeRequests }) => ({
+          edited: messages.flatMap(({ text }) => (text.startsWith("Edited") ? [text] : [])),
+          question: runtimeRequests.find((request) => request.id === requestId)?.status,
+        }));
+        for (const command of [edit("cursor"), answer]) {
+          expect(userFacingDispatchErrorMessage(yield* Effect.flip(command))).toBe(
+            onlyClaudeOrCodex,
+          );
+        }
+        expect(yield* asked).toEqual({ edited: [], question: "pending" });
+        yield* edit("codex");
+        expect(yield* asked).toEqual({ edited: ["Edited for codex"], question: "pending" });
+      }).pipe(Effect.provide(install.server({ restarted: true, planApproval: true })));
     }),
   ),
 );

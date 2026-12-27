@@ -5,7 +5,6 @@ import {
   keepNeedsYouEntries,
   unreadNeedsYou,
 } from "@t3tools/client-runtime/initiative-board";
-import { isInterviewReady } from "@t3tools/client-runtime/initiative-interview";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
@@ -90,7 +89,7 @@ type NeedsYou = ReturnType<typeof initiativeNeedsYou> & {
 const interviewSinceAtom = Atom.family((key: string) =>
   Atom.make((get) => {
     const status = get(initiativeRunStatusAtom(key));
-    return status?.run != null && isInterviewReady(status)
+    return status?.run != null && status.interviewReady
       ? (status.run.ended?.at ?? status.run.startedAt)
       : null;
   }),

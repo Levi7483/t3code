@@ -1,5 +1,9 @@
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { InitiativeTask, InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
+import {
+  ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+  type OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
 
 import type { groupInitiativeWorkers, ReadBranchPullRequestState } from "./initiativeOverview.ts";
 import { type InitiativeTaskStage, initiativeTaskStage } from "./initiativeTaskStage.ts";
@@ -19,7 +23,31 @@ export interface InitiativeTaskRow {
   readonly canAnswer: boolean;
   /** Null while the worker's thread is not loaded. */
   readonly workerTitle: string | null;
+  readonly failedSetup: FailedSetup | null;
 }
+
+/** A worker's run whose workspace could not be set up, which the user can try again. */
+export interface FailedSetup {
+  readonly runId: RunId;
+  /** What went wrong, as the worker's thread says it. */
+  readonly reason: string | null;
+}
+
+/** A run that failed before it had a workspace. A new message would skip its setup. */
+export const failedSetupOf = ({
+  status,
+  lastError,
+  lastErrorCode,
+  latestRunId,
+}: Pick<
+  OrchestrationV2ThreadShell,
+  "status" | "lastError" | "lastErrorCode" | "latestRunId"
+>): FailedSetup | null =>
+  status === "failed" &&
+  lastErrorCode === ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE &&
+  latestRunId !== null
+    ? { runId: latestRunId, reason: lastError ?? null }
+    : null;
 
 /** Whether the panel can show what the worker asks; other waits have nothing to answer. */
 export const workerAsksHere = ({ shell, reason, pendingSubagentRequest }: InitiativeWorker) =>
@@ -69,8 +97,19 @@ export function initiativeTaskRows(input: {
               : null,
       canAnswer: stage === "needs-you" && worker !== undefined && workerAsksHere(worker),
       workerTitle: worker === undefined ? null : formatSubagentDisplayTitle(worker.shell.title),
+      failedSetup:
+        stage !== "needs-you" || worker === undefined ? null : failedSetupOf(worker.shell),
     };
   });
+}
+
+/** Where a card of To do was dropped in Queued, and the version it had when it was pressed. */
+export interface InitiativeQueueDrop {
+  readonly fingerprint: string;
+  /** What Queued showed at pick-up, without the task. */
+  readonly heldIds: ReadonlyArray<InitiativeTaskId>;
+  /** How many of `heldIds` are above the drop. */
+  readonly gap: number;
 }
 
 export interface InitiativeTaskMove {
@@ -80,7 +119,11 @@ export interface InitiativeTaskMove {
   /** The task's `updatedAt` in the reply, null until the server has accepted the move. */
   readonly savedAt: string | null;
   /** It also approves the task. That reply has no time, so it notes the read on screen by then. */
-  readonly approval?: { readonly accepted: { readonly read: number | undefined } | null };
+  readonly approval?: {
+    readonly accepted: { readonly read: number | undefined } | null;
+    /** Until it is sent, as what it does can still change. */
+    readonly drop?: InitiativeQueueDrop;
+  };
 }
 
 /** Whether the server has accepted the move, so that no later failure undoes it. */

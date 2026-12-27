@@ -23,8 +23,7 @@ import { randomUUID } from "~/lib/utils";
 import { getTextGenerationModelOptionsByInstance } from "~/modelSelection";
 import { useThreadShell } from "~/state/entities";
 import { initiativeQueueAtom, initiativeTasksAtom } from "~/state/initiativeTasks";
-import { providersIgnoringCheckedAtAtom, serverEnvironment } from "~/state/server";
-import { useAtomCommand } from "~/state/use-atom-command";
+import { providersIgnoringCheckedAtAtom } from "~/state/server";
 import { textDirection } from "~/textDirection";
 import { useTextGenerationTargets } from "~/textGenerators";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
@@ -48,8 +47,8 @@ import { Label } from "../ui/label";
 import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
+import { ContinueQueueButton } from "./ContinueQueueButton";
 import { PlanFacts, UnsavedLine } from "./PlanTaskInfo";
-import { showInitiativeTaskFailure } from "./useInitiativeTaskChanges";
 import { usePlanActions } from "./usePlanActions";
 import { useRunActions } from "./useRunActions";
 
@@ -335,7 +334,10 @@ export function StartRunForm({
                         {warning === "queue-stopped" && queue?.stopped != null ? (
                           <>
                             {" "}
-                            <ContinueQueue threadRef={threadRef} stoppedAt={queue.stopped.at} />
+                            <ContinueQueueButton
+                              threadRef={threadRef}
+                              stoppedAt={queue.stopped.at}
+                            />
                           </>
                         ) : null}
                       </li>
@@ -364,39 +366,5 @@ export function StartRunForm({
         </DialogFooter>
       </DialogPopup>
     </Dialog>
-  );
-}
-
-function ContinueQueue({
-  threadRef,
-  stoppedAt,
-}: {
-  readonly threadRef: ScopedThreadRef;
-  readonly stoppedAt: string;
-}) {
-  const { environmentId, threadId: initiativeId } = threadRef;
-  const proceed = useAtomCommand(serverEnvironment.continueInitiativeQueue, {
-    reportFailure: false,
-  });
-  const canContinue = useAtomValue(
-    serverEnvironment.continueInitiativeQueue.permissionAtom(environmentId),
-  );
-  const [isBusy, setIsBusy] = useState(false);
-  return (
-    <Button
-      size="xs"
-      variant="outline"
-      disabled={isBusy || !canContinue}
-      onClick={async () => {
-        setIsBusy(true);
-        const result = await proceed({ environmentId, input: { initiativeId, stoppedAt } });
-        setIsBusy(false);
-        if (result._tag === "Failure") {
-          void showInitiativeTaskFailure("continue", "change-plan", initiativeId, result);
-        }
-      }}
-    >
-      <T context="let an initiative's stopped queue start tasks again">Continue queue</T>
-    </Button>
   );
 }

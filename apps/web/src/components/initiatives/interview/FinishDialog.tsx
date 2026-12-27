@@ -2,9 +2,13 @@ import {
   changeEffect,
   finishPreview,
   isOpenQuestion,
-  pullRequestKey,
+  isReadyAlready,
 } from "@t3tools/client-runtime/initiative-interview";
-import type { InitiativeInterview, InitiativeRunDecision } from "@t3tools/contracts/initiativeRun";
+import type {
+  InitiativeInterview,
+  InitiativeRunDecision,
+  InitiativeRunDecisionId,
+} from "@t3tools/contracts/initiativeRun";
 import { T, useGT } from "gt-react";
 import { useState } from "react";
 
@@ -20,7 +24,7 @@ import {
   DialogPopup,
   DialogTitle,
 } from "../../ui/dialog";
-import { ChangeEffect, Fact, useHasUnsavedAnswer, UserText } from "./DecisionCard";
+import { ChangeEffect, Fact, ReadyAlready, useHasUnsavedAnswer, UserText } from "./DecisionCard";
 import { PullRequestNames } from "./PullRequestNames";
 import type { InterviewActions } from "./useInterviewActions";
 
@@ -55,9 +59,27 @@ export function FinishDialog({
   );
 }
 
-/** What the interview lists, whatever was answered. */
-const shownItems = ({ decisions, pullRequests }: InitiativeInterview) =>
-  JSON.stringify([decisions.map(({ id }) => id), pullRequests.map(pullRequestKey)]);
+interface PutBack {
+  readonly id: InitiativeRunDecisionId;
+  readonly answer: InitiativeRunDecision["answer"];
+}
+
+/** All that the interview shows, with one decision as it is once its answer was put back. */
+const shownWith = ({ decisions, pullRequests }: InitiativeInterview, { id, answer }: PutBack) =>
+  JSON.stringify([
+    decisions.map((decision) =>
+      decision.id === id
+        ? { ...decision, answer, answerText: null, answeredAt: null, updatedAt: null }
+        : decision,
+    ),
+    pullRequests,
+  ]);
+
+const isPutBack = ({ decisions }: InitiativeInterview, { id, answer }: PutBack) =>
+  decisions.some(
+    (decision) =>
+      decision.id === id && decision.answer === answer && (decision.answerText ?? "") === "",
+  );
 
 function FinishForm({
   interview,
@@ -69,20 +91,26 @@ function FinishForm({
   readonly onFinished: () => void;
 }) {
   const { fingerprint, pullRequests } = interview;
-  const [seen, setSeen] = useState(fingerprint);
-  const items = shownItems(interview);
-  const [seenItems] = useState(items);
-  const [putsBack, setPutsBack] = useState(false);
+  const [seenInterview, setSeenInterview] = useState(interview);
+  const seen = seenInterview.fingerprint;
+  const [putsBack, setPutsBack] = useState<PutBack | null>(null);
   const [isBusy, setIsBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // The user's own change is on screen, so finishing with it hides nothing.
-  if (putsBack && seen !== fingerprint) {
-    if (items === seenItems) setSeen(fingerprint);
-    setPutsBack(false);
+  if (putsBack !== null && seen !== fingerprint) {
+    if (
+      isPutBack(interview, putsBack) &&
+      shownWith(interview, putsBack) === shownWith(seenInterview, putsBack)
+    ) {
+      setSeenInterview(interview);
+    }
+    setPutsBack(null);
   }
   const { changed, released, kept, unanswered, toAnswer } = finishPreview(interview);
+  const toReady = released.filter((pr) => !isReadyAlready(pr));
+  const drafts = kept.filter((pr) => !isReadyAlready(pr));
   const hasUnsaved = useHasUnsavedAnswer(toAnswer);
-  const isStale = seen !== fingerprint && !putsBack;
+  const isStale = seen !== fingerprint && putsBack === null;
 
   const run = async (request: Promise<string | null>) => {
     setIsBusy(true);
@@ -93,9 +121,10 @@ function FinishForm({
     return failure === null;
   };
   const putBack = async (decision: InitiativeRunDecision) => {
-    setPutsBack(true);
-    const isDone = await run(actions.answer(decision, isOpenQuestion(decision) ? null : "keep"));
-    if (!isDone) setPutsBack(false);
+    const answer = isOpenQuestion(decision) ? null : "keep";
+    setPutsBack({ id: decision.id, answer });
+    const isDone = await run(actions.answer(decision, answer));
+    if (!isDone) setPutsBack(null);
   };
   return (
     <>
@@ -131,20 +160,25 @@ function FinishForm({
               </ul>
             </section>
           )}
-          {released.length === 0 ? (
+          {toReady.length === 0 ? (
             <p>
               <T>No pull request is marked ready.</T>
             </p>
           ) : (
             <Fact label={<T>These are marked ready:</T>}>
-              <PullRequestNames shown={released} all={pullRequests} />
+              <PullRequestNames shown={toReady} all={pullRequests} />
             </Fact>
           )}
-          {kept.length === 0 ? null : (
+          {drafts.length === 0 ? null : (
             <Fact label={<T>These stay drafts:</T>}>
-              <PullRequestNames shown={kept} all={pullRequests} />
+              <PullRequestNames shown={drafts} all={pullRequests} />
             </Fact>
           )}
+          <ReadyAlready
+            shown={[...released, ...kept]}
+            all={pullRequests}
+            label={<T>These are already marked ready:</T>}
+          />
         </div>
       </DialogPanel>
       {/* Outside of what scrolls, so that a refusal is seen. */}
@@ -175,7 +209,7 @@ function FinishForm({
           <T>Back to the interview</T>
         </DialogClose>
         <Button
-          disabled={isBusy || isStale || putsBack || hasUnsaved || unanswered.length > 0}
+          disabled={isBusy || isStale || putsBack !== null || hasUnsaved || unanswered.length > 0}
           onClick={() =>
             void run(actions.finish(seen)).then((isDone) => {
               if (isDone) onFinished();
