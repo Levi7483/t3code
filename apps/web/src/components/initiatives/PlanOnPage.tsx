@@ -11,7 +11,7 @@ import { T } from "gt-react";
 import { initiativeTasksAtom, useInitiativeOverlaps } from "~/state/initiativeTasks";
 import { Button } from "../ui/button";
 import { ApproveButton } from "./ApproveButton";
-import { factsLayout, PlanFacts, PlanOverlap, PlanWait } from "./PlanTaskInfo";
+import { factsLayout, PlanFacts, PlanOverlap, PlanRefusal, PlanWait } from "./PlanTaskInfo";
 import { type PlanVersion, usePlanActions } from "./usePlanActions";
 
 function placeOf(row: InitiativeTaskRow) {
@@ -83,9 +83,7 @@ export function PlanPageInfo({
         />
       )}
       {place === null || refusal === undefined ? null : (
-        <p role="alert" className="text-destructive wrap-anywhere">
-          {refusal}
-        </p>
+        <PlanRefusal threadRef={threadRef} id={task.id} reason={refusal} />
       )}
     </div>
   );
@@ -97,14 +95,12 @@ export function PlanPageActions({
   row,
   page: { place },
   version,
-  disabled,
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly row: InitiativeTaskRow;
   readonly page: PlanPage;
   /** Of the task as the page shows it, null while it can't be approved. */
   readonly version: PlanVersion | null;
-  readonly disabled: boolean;
 }) {
   const { busy, approve, withdraw } = usePlanActions(threadRef);
   const { id, plan } = row.task;
@@ -115,7 +111,7 @@ export function PlanPageActions({
         <ApproveButton
           key="approve"
           size="sm"
-          versions={disabled || version === null ? null : [version]}
+          versions={version && [version]}
           onApprove={(versions) => void approve(versions)}
         >
           {place === "problem" ? (
@@ -130,7 +126,7 @@ export function PlanPageActions({
           key="withdraw"
           size="sm"
           variant="outline"
-          disabled={disabled || busy.includes(id)}
+          disabled={busy.includes(id)}
           onClick={() => void withdraw(id)}
         >
           <T context="verb, takes a task out of the queue">Withdraw</T>
