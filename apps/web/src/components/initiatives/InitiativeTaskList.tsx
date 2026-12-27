@@ -153,7 +153,7 @@ export function InitiativeTaskList({
         onDragCancel={() => setDraggedIn(null)}
         onDragEnd={({ active, over }) => {
           setDraggedIn(null);
-          if (over === null) return;
+          if (over === null || changing.includes(active.id as InitiativeTaskId)) return;
           actions.onMove(active.id as InitiativeTaskId, over.id as InitiativeTaskId, seen.openIds);
         }}
       >
@@ -226,6 +226,7 @@ interface TaskRowProps extends TaskActions {
 
 function SortableTaskRow({ canMove, ...props }: TaskRowProps & { readonly canMove: boolean }) {
   const gt = useGT();
+  const { isChanging } = props;
   const { id, title } = props.row.task;
   const {
     attributes,
@@ -235,7 +236,7 @@ function SortableTaskRow({ canMove, ...props }: TaskRowProps & { readonly canMov
     transform,
     transition,
     isDragging,
-  } = useSortable({ id, disabled: { draggable: !canMove, droppable: !canMove } });
+  } = useSortable({ id, disabled: { draggable: !canMove || isChanging, droppable: !canMove } });
   return (
     <TaskRow
       {...props}
@@ -249,8 +250,9 @@ function SortableTaskRow({ canMove, ...props }: TaskRowProps & { readonly canMov
             ref={setActivatorNodeRef}
             {...attributes}
             {...listeners}
+            disabled={isChanging}
             aria-label={gt`Reorder ${{ title }}`}
-            className="flex size-6 shrink-0 cursor-grab touch-none items-center justify-center rounded text-muted-foreground/70 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:cursor-grabbing"
+            className="flex size-6 shrink-0 cursor-grab touch-none items-center justify-center rounded text-muted-foreground/70 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:cursor-grabbing disabled:pointer-events-none disabled:opacity-50"
           >
             <GripVerticalIcon className="size-3.5" />
           </button>

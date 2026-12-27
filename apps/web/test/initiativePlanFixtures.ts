@@ -297,12 +297,12 @@ export function servePlan(id: string, options: ServePlanOptions) {
         }),
       ),
     );
+  const savedNow = () => new Date(Date.parse(AT) + calls.length * 1_000).toISOString();
   /** Puts the task behind another one, or on top. */
   const place = (task: string, after: string | null | undefined) => {
-    const updatedAt = new Date(Date.parse(AT) + calls.length * 1_000).toISOString();
     const moved = {
       ...list.update((same) => same).tasks.find((entry) => entry.id === task)!,
-      updatedAt,
+      updatedAt: savedNow(),
     };
     setTasks((tasks) => {
       const others = tasks.filter((entry) => entry.id !== task);
@@ -344,9 +344,19 @@ export function servePlan(id: string, options: ServePlanOptions) {
       return {};
     },
   );
-  // Only the order, as nothing else about a task is changed in these tests.
-  answer(WS_METHODS.initiativeTasksUpdate, ({ id: task, after }: InitiativeTaskUpdateInput) =>
-    place(task, after),
+  // Only the order and whether it is finished, as nothing else is changed in these tests.
+  answer(
+    WS_METHODS.initiativeTasksUpdate,
+    ({ id: task, after, resolution: outcome }: InitiativeTaskUpdateInput) => {
+      if (outcome === undefined) return place(task, after);
+      decided(task, { approval: "none", queued: false });
+      const resolution = outcome && { outcome, at: AT };
+      change(task, outcome === null ? {} : { fingerprint: null }, {
+        resolution,
+        updatedAt: savedNow(),
+      });
+      return list.update((same) => same).tasks.find((entry) => entry.id === task);
+    },
   );
   stack.use(
     answerRpc(
