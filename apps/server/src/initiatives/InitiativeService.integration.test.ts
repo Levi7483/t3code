@@ -35,6 +35,8 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import { InitiativeRunId } from "@t3tools/contracts/initiativeRun";
 import { InitiativeTaskId, type InitiativeTaskListResult } from "@t3tools/contracts/initiativeTask";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
+import * as Quiescence from "@t3tools/shared/Quiescence";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as NodeUtil from "node:util";
 import * as Clock from "effect/Clock";
@@ -62,8 +64,10 @@ import { vi } from "vite-plus/test";
 
 import { initiativeWorkerPlacement } from "../../../../packages/client-runtime/src/initiativeOverview.ts";
 import { initiativeTaskStage } from "../../../../packages/client-runtime/src/initiativeTaskStage.ts";
+import { makeFakeHost } from "../../testkit/HeldPullRequestHarness.ts";
 import { decisionRow } from "../../testkit/InitiativeRunRows.ts";
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+import { makePullRequestServiceHarness } from "../../testkit/PullRequestServiceHarness.ts";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
@@ -108,7 +112,12 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { InitiativePlanApproval } from "./InitiativePlanApproval.ts";
 import * as InitiativePlanService from "./InitiativePlanService.ts";
 import * as InitiativeQueueService from "./InitiativeQueueService.ts";
+import * as InitiativeInterviewService from "./InitiativeInterviewService.ts";
+import * as InitiativeRunFeed from "./InitiativeRunFeed.ts";
+import * as InitiativeRunService from "./InitiativeRunService.ts";
+import { InitiativeRuns } from "./InitiativeRuns.ts";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
+import * as InitiativeRunWatch from "./InitiativeRunWatch.ts";
 import * as InitiativeSentBackNotifier from "./InitiativeSentBackNotifier.ts";
 import * as InitiativeService from "./InitiativeService.ts";
 import * as InitiativeStackBase from "./InitiativeStackBase.ts";
@@ -116,6 +125,8 @@ import * as InitiativeStore from "./InitiativeStore.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
 import * as InitiativeWorkerStart from "./InitiativeWorkerStart.ts";
 import * as RunMessages from "./runMessages.ts";
+import * as RunPullRequestPolicy from "./RunPullRequestPolicy.ts";
+import * as RunQuestionReactor from "./RunQuestionReactor.ts";
 
 const codex = ProviderDriverKind.make("codex");
 const claude = ProviderDriverKind.make("claudeAgent");
@@ -7484,7 +7495,13 @@ const startQueueWith = Effect.fn("startQueue")(function* (
   const look = withoutPause(yield* sweep);
   // However little it has heard, it looks at everything after 10 minutes.
   const pass = Effect.andThen(TestClock.adjust("11 minutes"), look);
+  const useBases = Effect.fnUntraced(function* (count: number) {
+    yield* Queue.takeN(resolved, count);
+    yield* TestClock.adjust("10 seconds");
+    yield* look;
+  });
   return {
+    service: queue,
     subscribeList: queue.subscribeList,
     look,
     pass,
@@ -7492,10 +7509,10 @@ const startQueueWith = Effect.fn("startQueue")(function* (
     passWithBases: Effect.fn("passWithBases")(function* (count = 1) {
       yield* Queue.clear(resolved);
       yield* pass;
-      yield* Queue.takeN(resolved, count);
-      yield* TestClock.adjust("10 seconds");
-      yield* look;
+      yield* useBases(count);
     }),
+    /** The same for one task that was approved just now, whose base may be looked for already. */
+    lookWithBase: Effect.andThen(look, useBases(1)),
   };
 });
 const startQueue = startQueueWith();
@@ -9780,4 +9797,278 @@ it.effect("a coordinator finishes the turn a restart cut off before it hears of 
       }).pipe(Effect.provide(install.server({ restarted: true, planApproval: true })));
     }),
   ),
+);
+
+it.effect(
+  "a run goes from its goal to pull requests that are ready once the user has decided",
+  () =>
+    scenario(
+      Effect.gen(function* () {
+        const install = yield* makeInstall({ planApproval: true });
+        const git = yield* makeHost();
+        yield* Effect.gen(function* () {
+          const t3 = yield* useServer(install.turns);
+          const plans = yield* InitiativePlanService.InitiativePlanService;
+          const tasks = yield* InitiativeTaskService.InitiativeTaskService;
+          yield* t3.addProject(install.checkout);
+          const { threadId: id } = (yield* t3.createIdle("Todo cleanup")).turn;
+          const { runs, runId, ...run } = yield* useRun(t3, install.checkout, git, id);
+          yield* run.connect;
+          const queue = yield* startQueueWith(run.readPullRequest);
+          const plan = yield* usePlan(t3, queue, id);
+
+          const host = makeFakeHost();
+          const projects = yield* ProjectService.ProjectService;
+          const project = Option.getOrThrow(yield* projects.getShell(projectId));
+          const { layer: layerPullRequests, policy } = yield* makePullRequestServiceHarness({
+            projects: [
+              {
+                ...project,
+                repositoryIdentity: {
+                  canonicalKey: `github.com/${REPOSITORY}`,
+                  locator: {
+                    source: "git-remote",
+                    remoteName: "origin",
+                    remoteUrl: `https://github.com/${REPOSITORY}.git`,
+                  },
+                  provider: SourceControlProviderKind.make("github"),
+                  owner: "acme",
+                  name: "todo-cli",
+                },
+              },
+            ],
+            providers: [host.api],
+            initiatives: Layer.mergeAll(
+              Layer.succeed(SqlClient.SqlClient, yield* SqlClient.SqlClient),
+              Layer.succeed(
+                InitiativeStore.InitiativeStore,
+                yield* InitiativeStore.InitiativeStore,
+              ),
+              Layer.succeed(InitiativeRunStore.InitiativeRunStore, runs),
+            ),
+          });
+          const background = Quiescence.makeController();
+          const context = yield* Layer.build(
+            Layer.mergeAll(
+              InitiativeRunService.layer,
+              InitiativeInterviewService.layer.pipe(Layer.provide(InitiativeRunFeed.layer)),
+              RunQuestionReactor.layer,
+            ).pipe(
+              Layer.provide(InitiativeRunWatch.layer),
+              Layer.provide(
+                Layer.mergeAll(
+                  layerPullRequests,
+                  Layer.succeed(RunPullRequestPolicy.RunPullRequestPolicy, policy),
+                  Layer.succeed(InitiativeQueueService.InitiativeQueueService, queue.service),
+                  Layer.succeed(InitiativeRuns, true),
+                  Layer.succeed(Quiescence.Quiescence, background.tracker),
+                ),
+              ),
+            ),
+          );
+          const service = Context.get(context, InitiativeRunService.InitiativeRunService);
+          const interview = Context.get(
+            context,
+            InitiativeInterviewService.InitiativeInterviewService,
+          );
+          const questions = Context.get(context, RunQuestionReactor.RunQuestionReactor);
+          const plainText = yield* lookForQuestions(FORMAT_FOUND);
+
+          let ordinal = 1;
+          const coordinator = Effect.suspend(() => t3.turnOf(id, ++ordinal));
+          const isInRun = (started: StartedTurn) =>
+            initiativeText(started).includes("## Autonomous run");
+          const state = Effect.map(runs.current(id), (now) => now!.state);
+          /** Pushes the worker's work to this pull request, as the host then shows it. */
+          const pushTo = Effect.fn("pushTo")(function* (
+            number: number,
+            worker: StartedTurn,
+            headBranch: string,
+            baseBranch = "main",
+          ) {
+            yield* run.push(worker, headBranch);
+            host.set(number, {
+              url: `https://github.com/${REPOSITORY}/pull/${number}`,
+              headRepositoryNameWithOwner: REPOSITORY,
+              headBranch,
+              baseBranch,
+              headSha: yield* run.headOf(headBranch),
+            });
+          });
+          /** An agent that built nothing looks at what there is now. */
+          const review = Effect.gen(function* () {
+            // The first look can find that something was pushed, and then it looks again.
+            const { reviewThreadId } = yield* Effect.andThen(service.sweep, runs.current(id)).pipe(
+              Effect.map((now) => now!),
+              Effect.repeat({ until: ({ reviewState }) => reviewState === "running", times: 3 }),
+            );
+            const reviewer = yield* t3.turnOf(reviewThreadId!, 1);
+            yield* run.finish(reviewer);
+            yield* t3.finish(yield* coordinator);
+            yield* t3.effects.drain();
+            yield* service.sweep;
+            expect((yield* runs.current(id))!.reviewState).toBe("done");
+          });
+          const page = Effect.map(interview.subscribe(id).pipe(Stream.runHead), (head) =>
+            Option.getOrThrow(head)!,
+          );
+          const answer = Effect.fn("answer")(function* (
+            question: string,
+            reply:
+              | { readonly answer: "keep" }
+              | { readonly answer: "change"; readonly text: string },
+          ) {
+            const { decisionId, choice } = (yield* runs.decisions(runId)).find(
+              (saved) => saved.question === question,
+            )!;
+            yield* interview.answer({ initiativeId: id, runId, decisionId, choice, ...reply });
+            return decisionId;
+          });
+          const finishInterview = Effect.gen(function* () {
+            const { fingerprint } = yield* page;
+            yield* interview.finish({ initiativeId: id, runId, fingerprint });
+            yield* background.awaitIdle;
+          });
+
+          yield* service.start({
+            initiativeId: id,
+            runId,
+            goal: "Read old files",
+            endsAt: null,
+            goalCheck: { enabled: false, modelSelection: null },
+            approve: [],
+            leave: [],
+          });
+          yield* service.sweep;
+          const starting = yield* coordinator;
+          expect(starting.turn.message.text).toContain("The goal:\nRead old files");
+          expect(isInRun(starting)).toBe(true);
+          const inside = { insideGoal: true, goalReason: "The goal names it." };
+          yield* plans.propose({
+            initiativeId: id,
+            tasks: [
+              { id: taskId("Import"), title: "Import", ...inside },
+              { id: taskId("Export"), title: "Export", waitsFor: [taskId("Import")], ...inside },
+              {
+                id: taskId("Rename"),
+                title: "Rename",
+                insideGoal: false,
+                goalReason: "Not named.",
+              },
+            ],
+          });
+          yield* t3.finish(starting);
+          yield* t3.checkpointSaved(starting);
+          yield* TestClock.adjust("31 seconds");
+          yield* service.sweep;
+          expect(yield* state).toBe("running");
+          yield* service.sweep;
+
+          yield* queue.pass;
+          const importing = yield* plan.turnFor("Import");
+          expect(isInRun(importing)).toBe(true);
+          const importBranch = yield* run.branchOf(importing);
+          yield* run.commit(importing, "import.txt");
+          yield* pushTo(1, importing, importBranch);
+          yield* run.openPullRequest(1, importing.turn.threadId, importBranch);
+          yield* t3.finish(importing, CHOICES);
+          yield* t3.checkpointSaved(importing);
+          yield* plainText.sweep;
+          yield* questions.sweep;
+          const answered = yield* t3.turnOf(importing.turn.threadId, 2);
+          yield* run.finish(answered);
+          yield* t3.finish(yield* coordinator);
+
+          yield* queue.passWithBases();
+          const exporting = yield* plan.turnFor("Export");
+          const exportBranch = yield* run.branchOf(exporting);
+          yield* run.commit(exporting, "export.txt");
+          yield* pushTo(2, exporting, exportBranch, importBranch);
+          yield* run.openPullRequest(2, exporting.turn.threadId, exportBranch, importBranch);
+          yield* runs.record({
+            threadId: exporting.turn.threadId,
+            source: "agent",
+            kind: "decision",
+            question: "Which encoding?",
+            choice: "UTF-16",
+            reason: "The old files have it.",
+            confidence: "low",
+            undoable: true,
+            important: true,
+          });
+          yield* run.finish(exporting);
+          const reached = yield* coordinator;
+          yield* service.report(id, { report: "goal-reached" });
+          yield* t3.finish(reached);
+          yield* t3.effects.drain();
+          expect(yield* state).toBe("ended");
+          yield* review;
+
+          yield* answer(FORMAT_QUESTION.question, { answer: "keep" });
+          const encoding = yield* answer("Which encoding?", { answer: "change", text: "UTF-8" });
+          yield* finishInterview;
+          expect(host.writes).toEqual(["ready #1"]);
+          expect(yield* state).toBe("rework");
+          const told = yield* coordinator;
+          expect(told.turn.message.text).toContain("The user wants: UTF-8");
+          expect(isInRun(told)).toBe(false);
+
+          const rework = taskId("Rework");
+          yield* plans.propose({
+            initiativeId: id,
+            tasks: [
+              {
+                id: rework,
+                title: "Rework",
+                reworks: encoding,
+                reworksPullRequest: { repository: REPOSITORY, number: 2 },
+              },
+            ],
+          });
+          yield* t3.finish(told);
+          yield* service.sweep;
+          yield* queue.pass;
+          const before = yield* tasks.list(id, { plans: true });
+          const workersOf = ({ tasks }: typeof before) =>
+            tasks.flatMap(({ id, worker }) => (worker === null ? [] : [id]));
+          expect(workersOf(before)).toEqual(["Import", "Export"]);
+          const { fingerprint } = plan.planOf(before, "Rework");
+          yield* plans.approve({
+            initiativeId: id,
+            tasks: [{ id: rework, fingerprint: fingerprint! }],
+          });
+          yield* queue.lookWithBase;
+          const reworking = yield* plan.turnFor("Rework");
+          yield* run.commit(reworking, "rework.txt");
+          yield* pushTo(2, reworking, exportBranch, importBranch);
+          yield* runs.record({
+            threadId: reworking.turn.threadId,
+            source: "agent",
+            kind: "decision",
+            question: "Which name for the option?",
+            choice: "encoding",
+            reason: "It says what it is.",
+            confidence: "high",
+            undoable: true,
+            important: false,
+          });
+          yield* run.finish(reworking);
+          const reviewed = yield* coordinator;
+          yield* service.report(id, { report: "rework-reviewed", decision: encoding });
+          yield* t3.finish(reviewed);
+          yield* t3.effects.drain();
+          yield* review;
+
+          yield* answer("Which encoding?", { answer: "keep" });
+          yield* finishInterview;
+          expect(yield* state).toBe("finished");
+          expect(host.writes).toEqual(["ready #1", "ready #2"]);
+          expect(workersOf(yield* tasks.list(id, { plans: true }))).toEqual([
+            "Import",
+            "Export",
+            "Rework",
+          ]);
+        }).pipe(Effect.provide(install.server({ restarted: false })));
+      }),
+    ),
 );

@@ -619,8 +619,7 @@ const make = Effect.gen(function* () {
         AND r.completed_at > ${run.activeSince}
         AND NOT EXISTS (
           SELECT 1 FROM initiative_run_decisions d
-          WHERE d.run_id = ${runId} AND d.round = ${run.round}
-            AND d.worker_thread_id = r.thread_id
+          WHERE d.run_id = ${runId} AND d.worker_thread_id = r.thread_id
         )
     `;
     const unasked = silent.filter(({ threadId }) => !reminded.has(`${runId} ${threadId}`));
