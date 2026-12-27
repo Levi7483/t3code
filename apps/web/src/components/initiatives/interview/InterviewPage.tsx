@@ -281,7 +281,8 @@ function Standing({
 }) {
   const gt = useGT();
   const m = useMessages();
-  const { run, answersUnsent } = interview;
+  const { run, pullRequests, answersUnsent } = interview;
+  const hasPullRequests = pullRequests.some(({ state }) => state !== "before");
   const { onlyWaits, canAnswer } = finishPreview(interview);
   const working = useInitiativeRunStatus(threadRef)?.workersWorking ?? 0;
   const [isBusy, setIsBusy] = useState(false);
@@ -339,7 +340,7 @@ function Standing({
               finish. Changing an answer starts no work.
             </T>
           </p>
-          {review === "failed" || review === "skipped" ? (
+          {hasPullRequests && (review === "failed" || review === "skipped") ? (
             <p className="text-warning-foreground">
               <T>No independent check of the pull requests was done.</T>
             </p>
