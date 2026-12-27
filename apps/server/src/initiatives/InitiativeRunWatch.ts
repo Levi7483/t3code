@@ -1,5 +1,5 @@
 import type { ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
-import type { InitiativeRunId } from "@t3tools/contracts/initiativeRun";
+import type { InitiativeRunError, InitiativeRunId } from "@t3tools/contracts/initiativeRun";
 import {
   isOrchestrationV2WorkActive,
   type OrchestrationV2DomainEvent,
@@ -22,6 +22,7 @@ import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
 
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import { isPushCommand } from "../orchestration-v2/PullRequestSyncReactor.ts";
@@ -59,6 +60,13 @@ export class InitiativeRunWatch extends Context.Service<
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
     /** Looks at everything of the run now, and returns once that is saved. */
     readonly check: (runId: InitiativeRunId) => Effect.Effect<void>;
+    /**
+     * Saves the pull requests that the run's threads already have as from before it, so that it
+     * holds none of them. Part of the transaction that opens the run.
+     */
+    readonly joinExisting: (
+      runId: InitiativeRunId,
+    ) => Effect.Effect<void, InitiativeRunError | SqlError.SqlError>;
   }
 >()("t3/initiatives/InitiativeRunWatch") {}
 
@@ -662,6 +670,22 @@ const make = Effect.gen(function* () {
       Effect.ignoreCause({ log: true }),
     );
 
+  const joinExisting: InitiativeRunWatch["Service"]["joinExisting"] = Effect.fn(
+    "InitiativeRunWatch.joinExisting",
+  )(function* (runId) {
+    for (const { thread, created, ...ref } of yield* readOpened(yield* threadsOf(runId))) {
+      if (!created && !thread.ownsBranch) continue;
+      const headBranch = thread.ownsBranch ? (thread.branch ?? undefined) : undefined;
+      yield* runs.joinPullRequest({
+        ...ref,
+        headBranch,
+        threadId: thread.threadId,
+        projectId: thread.projectId,
+        state: "before",
+      });
+    }
+  });
+
   const checkAll = Effect.gen(function* () {
     const byRun = Map.groupBy(yield* readThreads, ({ runId }) => runId);
     for (const runId of looks.keys()) if (!byRun.has(runId)) looks.delete(runId);
@@ -760,7 +784,7 @@ const make = Effect.gen(function* () {
     },
   );
 
-  return InitiativeRunWatch.of({ start, check });
+  return InitiativeRunWatch.of({ start, check, joinExisting });
 });
 
 export const layer = Layer.effect(InitiativeRunWatch, make);

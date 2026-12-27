@@ -1,0 +1,80 @@
+import type {
+  InitiativeTask,
+  InitiativeTaskId,
+  InitiativeTaskListResult,
+  InitiativeTaskPlan,
+} from "@t3tools/contracts/initiativeTask";
+
+import { hasLiveWorker, type TaskFacts } from "./taskPlans.ts";
+
+type Listed = Pick<InitiativeTask, "id" | "title" | "worker" | "resolution" | "plan">;
+
+const PASSING_WAITS = ["slot", "shared-folder", "retry"];
+
+const waitText = (plan: InitiativeTaskPlan, titleOf: (id: InitiativeTaskId) => string) => {
+  if (plan.problem !== undefined) return plan.problem;
+  const wait = plan.waiting;
+  switch (wait?.kind) {
+    case "tasks":
+      return `it waits for ${wait.taskIds.map(titleOf).join(", ")}`;
+    case "canceled-task":
+      return `it waits for ${titleOf(wait.taskId)}, which was canceled`;
+    case "base":
+      return `T3 can't find one branch with the work of ${wait.taskIds.map(titleOf).join(", ")}`;
+    case "issue":
+      return "its Linear issue has to be checked by the user";
+    default:
+      return "it can't start";
+  }
+};
+
+/** What still goes on by itself in the queue of an autonomous run, while no worker works. */
+export const queueProgress = (
+  {
+    tasks,
+    queue,
+  }: { readonly tasks: ReadonlyArray<Listed> } & Pick<InitiativeTaskListResult, "queue">,
+  facts: ReadonlyArray<Pick<TaskFacts, "task" | "outcome" | "lastTurn">>,
+) => {
+  const byId = new Map(tasks.map((task) => [task.id, task]));
+  const titleOf = (id: InitiativeTaskId) => `"${byId.get(id)?.title ?? "a removed task"}"`;
+  const queued = tasks.filter(({ plan }) => plan?.queued === true && plan.problem === undefined);
+  const going = new Set(
+    tasks.flatMap(({ id, plan }) =>
+      plan?.starting === true ||
+      (plan?.queued === true &&
+        plan.problem === undefined &&
+        (plan.waiting === undefined || PASSING_WAITS.includes(plan.waiting.kind)))
+        ? [id]
+        : [],
+    ),
+  );
+  // Repeats until nothing is added, because a task can wait for one that comes later in the list.
+  for (let before = -1; before !== going.size;) {
+    before = going.size;
+    for (const { id, plan } of queued) {
+      if (plan?.waiting?.kind !== "tasks") continue;
+      if (plan.waiting.taskIds.every((other) => going.has(other))) going.add(id);
+    }
+  }
+  const stuck = facts.flatMap(({ task: { id }, outcome, lastTurn }) => {
+    const task = byId.get(id);
+    if (task === undefined || outcome !== null || going.has(id)) return [];
+    const say = (reason: string) => [`"${task.title}": ${reason}`];
+    if (hasLiveWorker(task)) {
+      return lastTurn?.status === "completed" ? [] : say("its worker stopped before it was done");
+    }
+    if (task.plan?.queued === true) return say(waitText(task.plan, titleOf));
+    return say(
+      task.plan?.approval === "none"
+        ? "it hasn't been proposed"
+        : "it waits for the user's approval",
+    );
+  });
+  return {
+    /** Tasks that the user keeps from starting, with a Stop or a limit of none. */
+    isHeld: queued.length > 0 && (queue?.stopped != null || queue?.limit === 0),
+    isGoing: going.size > 0,
+    stuck,
+  };
+};

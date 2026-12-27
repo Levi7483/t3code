@@ -11,6 +11,7 @@ import {
   type InitiativeTaskLinearMark,
   type InitiativeTaskListResult,
   type InitiativeTaskOutcome,
+  type InitiativeTaskPlan,
   type InitiativeTaskPullRequest,
   type InitiativeTaskUpdateInput,
   type InitiativeTaskWorker,
@@ -223,7 +224,7 @@ interface StoredPlan {
 }
 
 const runInfoOf = (
-  row: StoredPlan,
+  row: Omit<StoredPlan, "id">,
 ): { readonly run: NonNullable<InitiativeTaskPlan["run"]> } | undefined =>
   row.approvedByRun === null && row.goalFit === null && row.reworkDecisionId === null
     ? undefined

@@ -59,6 +59,9 @@ import {
   type WorkerOutcome,
 } from "./taskPlans.ts";
 
+/** Begins the reason of the stop after two failed workers, which also ends an autonomous run. */
+export const TWO_FAILURES = "Two workers in a row failed";
+
 /** A worker that just ended can still go on by itself, so its slot is counted again after this. */
 const RECOUNT_WAIT_MS = 3_000;
 const RETRY_MS = 5 * 60_000;
@@ -409,7 +412,7 @@ const make = Effect.gen(function* () {
     const names = failures.map(({ title }) => `"${title}"`).join(" and ");
     const now = yield* nowIso;
     const stop = {
-      stopped_reason: `Two workers in a row failed before finishing their first turn: ${names}. Check what went wrong before you continue.`,
+      stopped_reason: `${TWO_FAILURES} before finishing their first turn: ${names}. Check what went wrong before you continue.`,
       stopped_at: stopTime(failures[1].at, null),
       stop_notice: `T3 Code stopped starting approved tasks: two workers in a row failed before finishing their first turn (${names}). The user can start the queue again with Continue. Find out why they failed and tell the user what to fix. Don't start workers for the queued tasks yourself.`,
       updated_at: now,

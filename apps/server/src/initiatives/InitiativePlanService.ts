@@ -780,16 +780,18 @@ const make = Effect.gen(function* () {
   const endApprovals: InitiativePlanService["Service"]["endApprovals"] = Effect.fn(
     "InitiativePlanService.endApprovals",
   )(function* (initiativeId, until) {
+    const readApproved = sql<{ readonly id: InitiativeTaskId }>`
+      SELECT task_id AS "id" FROM initiative_task_plans
+      WHERE coordinator_thread_id = ${initiativeId} AND approved_at <= ${until}
+        AND start_command_id IS NULL
+    `.pipe(Effect.mapError(failed("Could not read the approvals of an autonomous run.")));
+    // This is asked again and again, and every save has all the tasks read again.
+    if ((yield* readApproved).length === 0) return;
     yield* tasks
       .transact(
         Effect.gen(function* () {
           const now = yield* nowIso;
-          const approved = yield* sql<{ readonly id: InitiativeTaskId }>`
-            SELECT task_id AS "id" FROM initiative_task_plans
-            WHERE coordinator_thread_id = ${initiativeId} AND approved_at <= ${until}
-              AND start_command_id IS NULL
-          `;
-          for (const { id } of approved) {
+          for (const { id } of yield* readApproved) {
             yield* sql`
               UPDATE initiative_task_plans SET ${sql.update({
                 approved_at: null,
