@@ -60,7 +60,7 @@ describe("pullRequestsTouched", () => {
       threadId: thread(first),
       workerIds: (from.workers ?? [first]).map(thread),
       taskIds: tasks(from.tasks ?? [name]),
-      belowNumber: from.below ?? null,
+      belowNumbers: from.below === undefined ? [] : [from.below],
       state: from.state ?? ("held" as const),
     };
   };

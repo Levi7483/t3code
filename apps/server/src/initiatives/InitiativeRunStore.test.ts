@@ -669,6 +669,27 @@ it.effect("the same question for other tasks is another decision", () =>
         expect([left.outcome, left.decision.kind]).toEqual([outcome, "left-for-you"]);
       }
       expect(yield* shownFor("Publish it?")).toEqual(["question, all: null", "agent, all: null"]);
+      // Deciding in the same words means the question, whatever was left to the user before.
+      const publish = (choice: string) => decide(lead, { question: "Publish it?", choice });
+      expect((yield* publish("A")).decision.source).toBe("question");
+      expect((yield* publish("B")).replaced).toBe("A");
+      yield* runs.record({ ...leave, kind: "left-for-you" });
+      expect(yield* shownFor("Publish it?")).toEqual(["question, all: B", "agent, all: null"]);
+      const [asked, left] = yield* of("Publish it?");
+      yield* kit.setDecision(asked!.decisionId, { answer: "keep" });
+      expect((yield* publish("C")).outcome).toBe("answered");
+      expect(yield* of("Publish it?")).toMatchObject([{ choice: "B" }, left!]);
+      // The item left to the user doesn't hide that a decision for other tasks could be meant.
+      yield* runs.record({ ...leave, question: "Which?", kind: "left-for-you" });
+      yield* decide(lead, { question: "Which?", choice: "A", ...tasks(["dates"]) });
+      yield* ask(lead, "Which?", "7");
+      const unclear = yield* Effect.flip(decide(lead, { question: "Which?", choice: "B" }));
+      expect(unclear.reason).toBe("invalid");
+      expect(yield* shownFor("Which?")).toEqual([
+        "agent, all: null",
+        "agent, dates: A",
+        "question, all: null",
+      ]);
       yield* ask(lead, "Elsewhere?", "5");
       yield* decide(idle, { question: "Elsewhere?", choice: "A" });
       expect(yield* shownFor("Elsewhere?")).toEqual(["question, all: null", "agent, all: A"]);
@@ -867,6 +888,86 @@ it.effect("a decision about one pull request keeps which, however it was written
   ),
 );
 
+it.effect("a pull request stays above every one it ever stood on", () =>
+  withRuns((kit) =>
+    Effect.gen(function* () {
+      const { runs, decide, join } = kit;
+      const team = yield* withTeam(kit);
+      const key = { runId: team.runId, host: "github.com", repository: "acme/web" };
+      yield* join(team.idle, 1, { headBranch: "one", baseBranch: "main" });
+      yield* join(team.single, 2, { headBranch: "two", baseBranch: "one" });
+      yield* join(team.several, 3, { headBranch: "three", baseBranch: "two" });
+      yield* decide(team.single);
+      const touched = Effect.gen(function* () {
+        const [decision] = yield* runs.decisions(team.runId);
+        const prs = yield* runs.pullRequests(team.runId);
+        return pullRequestsTouched(decision!, prs).map(({ number }) => number);
+      });
+      expect(yield* touched).toEqual([2, 3]);
+      // The host moves what stood on a merged pull request to that one's base.
+      for (const [baseBranch, belowNumber] of [
+        ["one", 1],
+        ["two", 2],
+        ["one", 1],
+        ["main", 1],
+      ] as const) {
+        const moved = yield* runs.updatePullRequest({ ...key, number: 3 }, { baseBranch });
+        expect(moved).toMatchObject({ belowNumber, belowNumbers: [2, 1] });
+        expect(yield* touched).toEqual([2, 3]);
+      }
+      // Two can come from one branch, so a third on it can have the work of either.
+      yield* join(team.lead, 4, { headBranch: "one", baseBranch: "main" });
+      const both = yield* join(team.lead, 5, { headBranch: "five", baseBranch: "one" });
+      expect(both).toMatchObject({ belowNumber: 4, belowNumbers: [1, 4] });
+    }),
+  ),
+);
+
+it.effect("an agent can't move a decision out of sight whose rework waits for the user", () =>
+  withRuns((kit) =>
+    Effect.gen(function* () {
+      const { runs, decide, setDecision } = kit;
+      const { lead, idle, single, runId: id } = yield* withTeam(kit);
+      const named = { taskIds: [taskId("dates")] };
+      const { decision } = yield* decide(lead, named);
+      const states = [null, "waiting", "ready"] as const;
+      for (const [index, rework] of states.entries()) {
+        const { decisionId } = decision;
+        yield* setDecision(decisionId, {
+          rework_state: rework,
+          important: "1",
+          task_ids_json: JSON.stringify(named.taskIds),
+        });
+        const change = { id: decisionId, choice: `Rework ${index}`, important: false, taskIds: [] };
+        const hidden = { choice: change.choice, important: false, taskIds: [] };
+        const kept = { choice: change.choice, important: true, ...named };
+        expect((yield* decide(lead, change)).decision).toMatchObject(
+          rework === null ? hidden : kept,
+        );
+      }
+      // Another agent can't either, and its choice is still saved.
+      const other = { id: decision.decisionId, choice: "Luxon", important: false };
+      for (const threadId of [idle, single]) {
+        expect((yield* decide(threadId, other)).decision).toMatchObject({
+          choice: "Luxon",
+          important: true,
+          ...named,
+        });
+      }
+      // It can still bring a small one to the user.
+      for (const raised of [{ important: true }, { confidence: "low" }] as const) {
+        const { decisionId } = decision;
+        yield* setDecision(decisionId, { important: "0", confidence: "high" });
+        const surer = yield* decide(lead, { id: decisionId, choice: "Surer", important: false });
+        expect(surer.decision.important).toBe(false);
+        const saved = yield* decide(lead, { id: decisionId, choice: "Day.js", ...raised });
+        expect(saved.decision.important).toBe(true);
+      }
+      expect(yield* runs.decisions(id)).toHaveLength(1);
+    }),
+  ),
+);
+
 it.effect("a pull request on a host with a port is found by its URL", () =>
   withRuns((kit) =>
     Effect.gen(function* () {
@@ -950,7 +1051,7 @@ it.effect("an agent can turn what is left for the user into a decision, but not 
         const name = JSON.stringify([saved, input]);
         if (saved.kind === "decision" && rest.kind === "left-for-you") {
           const message =
-            "A decision can't become something left for the user. Save that as a new item.";
+            "A decision can't become something left for the user. Save that as a new item with a differently worded question.";
           expect([name, result]).toEqual([name, { reason: "invalid", message }]);
           expect([name, after]).toEqual([name, before.at(-1)]);
         } else if (saved.kind === "left-for-you" && decides && missing.length > 0) {
@@ -1462,6 +1563,33 @@ it.effect("a save that fails halfway leaves nothing behind", () =>
       expect(yield* saved).toEqual(before);
       yield* sql`DROP TRIGGER refuse_revision`;
       expect((yield* added).outcome).toBe("added");
+    }),
+  ),
+);
+
+it.effect("deleting an initiative removes its run with all that belongs to it, or nothing", () =>
+  withRuns(({ runs, sql, store, openRun, decide, join }) =>
+    Effect.gen(function* () {
+      const { initiativeId, runId: id } = yield* openRun("cleanup");
+      yield* decide(initiativeId);
+      yield* join(initiativeId, 1);
+      const saved = Effect.all([
+        runs.current(initiativeId),
+        runs.decisions(id),
+        runs.pullRequests(id),
+      ]);
+      const before = yield* saved;
+      for (const table of ["initiative_run_decisions", "initiative_run_pull_requests"]) {
+        yield* sql`
+          CREATE TRIGGER refuse_delete BEFORE DELETE ON ${sql(table)}
+          BEGIN SELECT RAISE(ABORT, 'refused'); END
+        `;
+        expect((yield* Effect.flip(store.deleteForThread(initiativeId))).reason).toBe("failed");
+        expect(yield* saved).toEqual(before);
+        yield* sql`DROP TRIGGER refuse_delete`;
+      }
+      yield* store.deleteForThread(initiativeId);
+      expect(yield* saved).toEqual([null, [], []]);
     }),
   ),
 );

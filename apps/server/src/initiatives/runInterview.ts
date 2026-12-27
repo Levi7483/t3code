@@ -88,7 +88,8 @@ interface TouchablePullRequest extends PullRequestKey {
   readonly threadId: ThreadId | null;
   readonly workerIds: ReadonlyArray<ThreadId>;
   readonly taskIds: ReadonlyArray<InitiativeTaskId>;
-  readonly belowNumber: number | null;
+  /** Every one it ever stood on. */
+  readonly belowNumbers: ReadonlyArray<number>;
   readonly state: InitiativeRunPullRequestState;
 }
 
@@ -134,7 +135,7 @@ export const pullRequestsTouched = <PullRequest extends TouchablePullRequest>(
   for (const below of touched) {
     for (const pr of prs) {
       if (
-        pr.belowNumber === below.number &&
+        pr.belowNumbers.includes(below.number) &&
         pr.host === below.host &&
         pr.repository === below.repository
       ) {

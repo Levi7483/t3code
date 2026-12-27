@@ -128,6 +128,8 @@ const StoredRunPullRequest = Schema.Struct({
   baseBranch: Text,
   headSha: Text,
   belowNumber: Schema.NullOr(Schema.Int),
+  /** Every one it ever stood on, whose work it can still have. */
+  belowNumbers: Schema.fromJsonString(Schema.Array(Schema.Int)),
   threadId: Schema.NullOr(ThreadId),
   taskId: Schema.NullOr(InitiativeTaskId),
   /** The workers that ever joined it, and the tasks they had then. */
@@ -353,7 +355,7 @@ const RUN_BOOKKEEPING = [
 ];
 const PULL_REQUEST_BOOKKEEPING = ["headBranch", "baseBranch", "headSha", "seenDraft", "seenAt"];
 
-const JSON_FIELDS = ["taskIds", "workerIds", "options"];
+const JSON_FIELDS = ["taskIds", "workerIds", "belowNumbers", "options"];
 const columnOf = (field: string) =>
   field.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`) +
   (JSON_FIELDS.includes(field) ? "_json" : "");
@@ -622,26 +624,31 @@ const make = Effect.gen(function* () {
       runId,
       sql`thread_id = ${threadId} AND source IN ('agent', 'reviewer', 'question')`,
     );
-    const [meant, another] = decisionsMeant(
+    // An agent that decides what T3 caught often repeats the question instead of the id.
+    const caught =
+      input.kind === "left-for-you"
+        ? undefined
+        : decisionsMeant(own, question, undefined).findLast(
+            (asked) =>
+              asked.source === "question" &&
+              (taskIds === undefined ||
+                asked.taskIds === null ||
+                sameTasks(asked.taskIds, taskIds)),
+          );
+    const meant = decisionsMeant(
       own.filter(({ source }) => source !== "question"),
       question,
       taskIds,
     );
-    if (another !== undefined) {
+    const isCaughtMeant =
+      caught !== undefined && meant.every(({ kind }) => kind === "left-for-you");
+    if (!isCaughtMeant && meant.length > 1) {
       return yield* refuse(
         "invalid",
         "You saved this question for different tasks. Pass the id or the tasks.",
       );
     }
-    // An agent that decides what T3 caught often repeats the question instead of the id.
-    const existing =
-      meant ??
-      decisionsMeant(own, question, undefined).findLast(
-        (asked) =>
-          asked.source === "question" &&
-          input.kind !== "left-for-you" &&
-          (taskIds === undefined || asked.taskIds === null || sameTasks(asked.taskIds, taskIds)),
-      );
+    const existing = isCaughtMeant ? caught : meant[0];
     if (existing !== undefined) return { id: existing.decisionId, existing };
     // A row whose question or tasks changed since keeps the id it got from the old ones.
     let copy = 0;
@@ -687,9 +694,10 @@ const make = Effect.gen(function* () {
       );
       // The host moves a pull request to another base once the one below is merged, so finding
       // none doesn't clear it.
-      return below.length === 0
-        ? Effect.succeed(null)
-        : savePullRequest(pr, { ...pr, belowNumber: Math.max(...below) });
+      if (below.length === 0) return Effect.succeed(null);
+      const belowNumber = Math.max(...below);
+      const belowNumbers = union(pr.belowNumbers, below);
+      return savePullRequest(pr, { ...pr, belowNumber, belowNumbers });
     });
     return saved.includes(true) ? true : null;
   });
@@ -961,7 +969,7 @@ const make = Effect.gen(function* () {
           if (byAgent && existing?.kind === "decision" && saying.kind === "left-for-you") {
             return yield* refuse(
               "invalid",
-              "A decision can't become something left for the user. Save that as a new item.",
+              "A decision can't become something left for the user. Save that as a new item with a differently worded question.",
             );
           }
           if (threadId !== null && taskIds !== undefined) {
@@ -977,6 +985,8 @@ const make = Effect.gen(function* () {
           const decides =
             byAgent && existing?.kind === "left-for-you" && texts.choice !== undefined;
           const kind = saying.kind ?? (decides ? "decision" : (existing?.kind ?? "decision"));
+          // The user still has to look at this rework, with the pull requests it holds.
+          const isReworked = byAgent && existing != null && existing.reworkState !== null;
           // An agent can't keep a choice it wasn't sure about among the small ones.
           const isUnsure =
             byAgent && kind === "decision" && (input.confidence ?? existing?.confidence) === "low";
@@ -985,9 +995,12 @@ const make = Effect.gen(function* () {
             header: saying.header,
             confidence: input.confidence,
             undoable: input.undoable,
-            important: isUnsure || saying.important,
+            important: isUnsure || (isReworked && !saying.important ? undefined : saying.important),
             // The same tasks in another order are no change.
-            taskIds: taskIds && sameTasks(existing?.taskIds ?? null, taskIds) ? undefined : taskIds,
+            taskIds:
+              isReworked || (taskIds && sameTasks(existing?.taskIds ?? null, taskIds))
+                ? undefined
+                : taskIds,
             prKey: pullRequestKey && keyOf(pullRequestKey),
             questionState: input.questionState,
             requestId: request?.requestId,
@@ -1115,6 +1128,7 @@ const make = Effect.gen(function* () {
             baseBranch: input.baseBranch ?? null,
             headSha: input.headSha ?? null,
             belowNumber: null,
+            belowNumbers: [],
             threadId: directWorker ?? threadId,
             taskId: taskIds.length === 1 ? taskIds[0]! : null,
             workerIds,
