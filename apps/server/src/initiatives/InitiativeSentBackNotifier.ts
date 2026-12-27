@@ -163,14 +163,21 @@ const make = Effect.gen(function* () {
       includeLatestExecutedRun: true,
     });
     const resumed = halted.delete(initiativeId);
+    const latest = latestExecutedRun(runs);
+    // The pause's Stop may still be ending the turn, or a message may still be queued behind it.
+    if (
+      resumed &&
+      latest !== null &&
+      (!ThreadManagementService.isActiveRun(latest) || (yield* stoppedAt(latest)) !== null)
+    ) {
+      resumedAfter.set(initiativeId, latest.id);
+    }
     if (runs.some((run) => run.status === "queued" || ThreadManagementService.isActiveRun(run))) {
       return "wait";
     }
-    const latest = latestExecutedRun(runs);
     if (latest === null) return "ready";
     // A message after a failure, such as a usage limit, would only fail as well.
     if (latest.status === "failed") return "wait";
-    if (resumed) resumedAfter.set(initiativeId, latest.id);
     if (resumedAfter.get(initiativeId) !== latest.id) {
       // What was sent back before a Stop would undo it, so that waits until another turn has run.
       const heldFrom =
