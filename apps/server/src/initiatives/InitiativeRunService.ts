@@ -356,6 +356,8 @@ const make = Effect.gen(function* () {
                 "A worker is just being started from before the run ended. Try again in a moment.",
               );
             }
+            // Of a start that failed since the end. The queue and the sweep may not have seen it yet.
+            yield* plans.endApprovals(initiativeId, last.endedAt);
             const isMoved = yield* runs.move({
               runId,
               from: ["ended", "rework", "closed"],

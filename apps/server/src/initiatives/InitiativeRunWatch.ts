@@ -35,6 +35,7 @@ import {
 } from "../sourceControl/sourceControlDefinitions.ts";
 import {
   legacyThreadPullRequestKey,
+  threadPullRequestKeysEqual,
   visibleThreadPullRequests,
 } from "../sourceControl/threadPullRequests.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -87,6 +88,8 @@ interface OpenedPullRequest {
   readonly number: number;
   readonly url: string;
   readonly created: boolean;
+  /** Whether the user unlinked it, though the thread's branch still leads to it. */
+  readonly isDismissed: boolean;
 }
 
 type OpeningRun = NonNullable<Parameters<typeof RunPullRequestPolicy.readRunThreads>[1]>;
@@ -95,7 +98,10 @@ type OpeningRun = NonNullable<Parameters<typeof RunPullRequestPolicy.readRunThre
 interface ExistingPullRequests {
   readonly found: ReadonlyArray<string>;
   readonly open: ReadonlyArray<
-    OpenedPullRequest & { readonly headBranch: string | undefined; readonly baseBranch: string }
+    OpenedPullRequest & {
+      readonly headBranch: string | undefined;
+      readonly baseBranch: string | undefined;
+    }
   >;
 }
 
@@ -167,6 +173,13 @@ const make = Effect.gen(function* () {
     repository,
     number,
   });
+
+  /** All of it as the host has it now. `detail` alone can answer from up to a minute ago. */
+  const readFresh = (reference: ReturnType<typeof refOf>) =>
+    Effect.andThen(
+      pullRequests.invalidate({ reference }),
+      pullRequests.detail({ ...reference, allowStale: false }),
+    );
 
   /** What the host says now. The time is when it was asked, or earlier. */
   const readNow = Effect.fnUntraced(function* (row: Row) {
@@ -409,8 +422,10 @@ const make = Effect.gen(function* () {
     `.pipe(NodeSqliteClient.readOnly);
     return rows.flatMap((row): ReadonlyArray<OpenedPullRequest> => {
       const thread = threads.find(({ threadId }) => threadId === row.threadId)!;
-      const links = visibleThreadPullRequests(Option.getOrElse(decodeLinks(row.links), () => []));
+      const allLinks = Option.getOrElse(decodeLinks(row.links), () => []);
+      const links = visibleThreadPullRequests(allLinks);
       const ofBranch = Option.getOrNull(decodeBranchPullRequest(row.branchPullRequest));
+      const branchKey = ofBranch === null ? null : legacyThreadPullRequestKey(ofBranch);
       return [
         ...links.flatMap(({ host, repository, number, url, source, snapshot }) => {
           const created = source === "created";
@@ -420,16 +435,23 @@ const make = Effect.gen(function* () {
             (cached
               ? snapshot.state !== "open" || (!created && snapshot.headBranch !== thread.branch)
               : snapshot.state === "merged");
-          return isOther ? [] : { thread, host, repository, number, url, created };
+          return isOther
+            ? []
+            : { thread, host, repository, number, url, created, isDismissed: false };
         }),
-        ...(ofBranch === null
+        ...(ofBranch === null || branchKey === null
           ? []
           : [
               {
-                ...legacyThreadPullRequestKey(ofBranch),
+                ...branchKey,
                 thread,
                 url: ofBranch.url,
                 created: false,
+                isDismissed: allLinks.some(
+                  (link) =>
+                    link.source === "stack-dismissed" &&
+                    threadPullRequestKeysEqual(link, branchKey),
+                ),
               },
             ]),
       ];
@@ -755,27 +777,35 @@ const make = Effect.gen(function* () {
     const open = yield* Effect.forEach(
       links,
       Effect.fnUntraced(function* (link) {
-        const { thread, host, repository, number, created } = link;
-        const seen = yield* pullRequests
-          .detail({ projectId: thread.projectId, host, repository, number, allowStale: false })
-          .pipe(
-            // T3 can't act on one of a repository it doesn't have, so no run can hold it either.
-            Effect.catchTags({
-              PullRequestUnavailableError: (error) =>
-                error.reason === "repository-without-project"
-                  ? Effect.succeed(null)
-                  : Effect.fail(error),
-            }),
-            Effect.mapError(
-              (cause) =>
-                new InitiativeRunError({
-                  reason: "failed",
-                  message: `T3 Code couldn't read pull request #${number} of ${repository}, which "${thread.title}" already has, so nothing was started. Try again, or unlink it from that thread.`,
-                  cause,
-                }),
-            ),
-          );
+        const { thread, host, repository, number, created, isDismissed } = link;
+        const seen = yield* readFresh({
+          projectId: thread.projectId,
+          host,
+          repository,
+          number,
+        }).pipe(
+          // T3 can't act on one of a repository it doesn't have, so no run can hold it either.
+          Effect.catchTags({
+            PullRequestUnavailableError: (error) =>
+              error.reason === "repository-without-project"
+                ? Effect.succeed(null)
+                : Effect.fail(error),
+          }),
+          Effect.catch((cause) =>
+            isDismissed
+              ? Effect.succeed("unread" as const)
+              : Effect.fail(
+                  new InitiativeRunError({
+                    reason: "failed",
+                    message: `T3 Code couldn't read pull request #${number} of ${repository}, which "${thread.title}" already has, so nothing was started. Try again, or unlink it from that thread.`,
+                    cause,
+                  }),
+                ),
+          ),
+        );
         if (seen === null) return [];
+        // Saved all the same, or the run would hold it once it can be read.
+        if (seen === "unread") return [{ ...link, headBranch: undefined, baseBranch: undefined }];
         const isFork = RunPullRequestPolicy.isFromFork(seen, repository);
         const isOwn = created || (!isFork && seen.headBranch === thread.branch);
         return seen.state === "open" && isOwn
@@ -804,7 +834,7 @@ const make = Effect.gen(function* () {
           "The initiative's pull requests changed just now, so nothing was started. Try again.",
       });
     }
-    for (const { thread, created: _, ...ref } of open) {
+    for (const { thread, created: _created, isDismissed: _isDismissed, ...ref } of open) {
       yield* runs.joinPullRequest({
         ...ref,
         threadId: thread.threadId,
@@ -815,7 +845,7 @@ const make = Effect.gen(function* () {
   });
 
   const readHead: InitiativeRunWatch["Service"]["readHead"] = (row) =>
-    pullRequests.detail({ ...refOf(row), allowStale: false }).pipe(
+    readFresh(refOf(row)).pipe(
       Effect.map(({ headSha }) => headSha ?? null),
       Effect.orElseSucceed(() => null),
     );
@@ -892,7 +922,7 @@ const make = Effect.gen(function* () {
             runId,
             joinOpened(
               all.filter((other) => other.runId === runId),
-              [{ thread, host, repository, number, url, created: true }],
+              [{ thread, host, repository, number, url, created: true, isDismissed: false }],
             ).pipe((effect) => locks.withLock(runId, effect), Effect.ignoreCause({ log: true })),
           );
         }

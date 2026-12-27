@@ -591,8 +591,11 @@ it.effect("an agent can't mark ready what T3 itself couldn't yet", () =>
       push("2");
       const ready = (caller: Parameters<typeof pullRequests.runAction>[1]) =>
         pullRequests.runAction({ ...ref(1), action: "ready" }, caller);
-      const refused = yield* Effect.flip(ready({ kind: "thread", threadId: run.worker("a") }));
-      expect(refused).toMatchObject({ detail: expect.stringContaining("Try again") });
+      const others = (["client", "workflow", "unknown"] as const).map((kind) => ({ kind }));
+      for (const caller of [{ kind: "thread", threadId: run.worker("a") } as const, ...others]) {
+        const refused = yield* Effect.flip(ready(caller));
+        expect(refused).toMatchObject({ detail: expect.stringContaining("Try again") });
+      }
       expect(writes()).toEqual([]);
       yield* again("1");
       yield* again("2");

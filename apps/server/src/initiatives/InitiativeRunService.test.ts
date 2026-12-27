@@ -10,7 +10,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import type { InitiativeTaskProposal } from "@t3tools/contracts/initiativePlan";
-import type { InitiativeRunStartInput } from "@t3tools/contracts/initiativeRun";
+import type { InitiativeRunId, InitiativeRunStartInput } from "@t3tools/contracts/initiativeRun";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
   OrchestrationV2Run,
@@ -737,6 +737,82 @@ it.effect("a run starts with all that the user chose, or not at all", () =>
   ),
 );
 
+it.effect("a run starts by what the host says now of the pull requests that are there", () =>
+  withRunService((kit) =>
+    Effect.gen(function* () {
+      const server = yield* kit.serve;
+      const run = yield* kit.create(server);
+      yield* kit.hosted(7, { state: "closed" });
+      yield* kit.orchestrator.dispatch({
+        type: "thread.pull-request.link",
+        commandId: CommandId.make("link"),
+        threadId: run.initiativeId,
+        host: kit.host.host,
+        repository: REPOSITORY,
+        number: 7,
+        url: kit.host.pullRequests.get(7)!.url,
+        source: "created",
+      });
+      // T3 has just read it, and then somebody opens it again.
+      yield* kit.pullRequests.detail({ ...kit.ref(7), allowStale: false });
+      kit.host.set(7, { state: "open" });
+
+      yield* run.start();
+      const statesOf = (id: InitiativeRunId) =>
+        Effect.map(kit.runs.pullRequests(id), (rows) =>
+          rows.map(({ number, state }) => [number, state]),
+        );
+      expect(yield* statesOf(run.ref.runId)).toEqual([[7, "before"]]);
+
+      // One that the user unlinked doesn't keep a run from starting when it can't be read.
+      const other = yield* kit.create(server, "other");
+      const url = `https://${kit.host.host}/${REPOSITORY}/pull/8`;
+      yield* kit.saveThread("thread.metadata-updated", {
+        ...(yield* kit.worker("earlier", other.initiativeId)),
+        branch: "feature-8",
+        branchPullRequest: { projectId: kit.project.id, repository: REPOSITORY, number: 8, url },
+        pullRequests: [
+          {
+            host: kit.host.host,
+            repository: REPOSITORY,
+            number: 8,
+            url,
+            source: "stack-dismissed",
+            linkedAt: "1970-01-01T00:00:00.000Z",
+            snapshot: null,
+            stack: null,
+          },
+        ],
+      });
+      kit.host.down = true;
+      yield* other.start({ runId: runId("other") });
+      expect(yield* statesOf(runId("other"))).toEqual([[8, "before"]]);
+    }),
+  ),
+);
+
+it.effect("going on with a run doesn't take up an approval whose start failed after its end", () =>
+  withRunService((kit) =>
+    Effect.gen(function* () {
+      const server = yield* kit.serve;
+      const run = yield* kit.create(server);
+      yield* run.setWorkerLimit(0);
+      yield* run.running();
+      yield* run.propose([proposal("Claimed", inside)]);
+      yield* TICK;
+      expect(yield* run.approvals).toEqual({ Claimed: "approved" });
+      const starting = (id: string | null) =>
+        kit.sql`UPDATE initiative_task_plans SET start_command_id = ${id}`;
+      yield* starting("start");
+      yield* server.stop(run.ref);
+      yield* TICK;
+      yield* starting(null);
+      yield* run.start();
+      expect(yield* run.approvals).toEqual({ Claimed: "proposed" });
+    }),
+  ),
+);
+
 it.effect("a new run waits until the last one's pull requests are ready", () =>
   withRunService((kit) =>
     Effect.gen(function* () {
@@ -1127,6 +1203,56 @@ it.effect("rework is never approved by T3, and is only reported once all of it i
       expect(yield* kit.runs.decisions(run.ref.runId)).toMatchObject([
         { reworkState: "ready", answer: null },
       ]);
+    }),
+  ),
+);
+
+it.effect("rework given to the worker of a pull request covers it only once it names it", () =>
+  withRunService((kit) =>
+    Effect.gen(function* () {
+      const server = yield* kit.serve;
+      const run = yield* endedRun(kit, server);
+      const { decisionId } = run.decision;
+      yield* kit.endTurn(run.worker);
+      yield* kit.runs.move({ runId: run.ref.runId, from: ["ended"], to: "rework" });
+      yield* kit.runs.updateDecision(run.ref.runId, decisionId, {
+        answer: "change",
+        answerText: "Luxon",
+        reworkState: "waiting",
+      });
+      yield* run.propose([proposal("Use Luxon", { ...inside, reworks: decisionId })]);
+      // Until the user approves that, no second model looks at other work, so nothing waits for it.
+      yield* run.start({ goalCheck: { enabled: true, modelSelection: HAIKU } });
+      yield* run.propose([proposal("Other", inside)]);
+      yield* server.report(run.initiativeId, { report: "goal-reached" });
+      expect(kit.asked).toEqual([]);
+      yield* run.update("Use Luxon", { worker: run.worker }, "user");
+      const write = kit.orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("write"),
+        threadId: run.worker,
+        messageId: MessageId.make("write"),
+        text: "Use Luxon now.",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      const report = server.report(run.initiativeId, {
+        report: "rework-reviewed",
+        decision: decisionId,
+      });
+      expect(yield* refusal(report)).toMatchObject({
+        message: expect.stringContaining("No rework task covers #1"),
+      });
+      expect(yield* Effect.flip(write)).toMatchObject({ isRework: true });
+      yield* kit.sql`
+        UPDATE initiative_task_plans
+        SET rework_pr_json = '{"host":"github.com","repository":"acme/web","number":1}'
+        WHERE task_id = 'Use Luxon'
+      `;
+      yield* report;
+      yield* write;
     }),
   ),
 );

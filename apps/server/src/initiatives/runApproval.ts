@@ -61,10 +61,9 @@ const isNamedBy =
     return named.host === host && named.repository === repository && named.number === number;
   };
 
-/** Whether the task updates this pull request, or its own worker made it. */
-const isCoveredBy =
-  (pr: StoredRunPullRequest) => (rework: Pick<ReworkFacts, "task" | "reworkPullRequest">) =>
-    pr.taskIds.includes(rework.task.id) || isNamedBy(pr)(rework);
+/** Whether the task is to change it, or opened it itself. */
+const isCoveredBy = (pr: StoredRunPullRequest) => (task: ReworkFacts) =>
+  isNamedBy(pr)(task) || pr.taskId === task.task.id;
 
 /** The open pull requests of a changed answer that no rework task of this round covers. */
 export const reworkGaps = (

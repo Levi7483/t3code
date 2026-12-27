@@ -687,24 +687,24 @@ const make = Effect.gen(function* () {
   const initiativesOf = (rows: ReadonlyArray<Row>) =>
     distinct(rows.map(({ coordinatorThreadId }) => coordinatorThreadId));
 
-  /** Whether its run let go of it, but T3 couldn't yet mark ready what the interview covered. */
-  const isLeftDraft = ({ host, repository, number, url }: PullRequestAccess) =>
+  /** Refuses when its run let go of it, but T3 couldn't yet mark ready what the interview covered. */
+  const leftDraftRefusal = ({ host, repository, number, url }: PullRequestAccess) =>
     sql<{ readonly host: string; readonly repository: string; readonly url: string }>`
       SELECT host, repository, url FROM initiative_run_pull_requests
       WHERE state = 'released' AND ready_at IS NULL AND number = ${number}
     `.pipe(
       NodeSqliteClient.readOnly,
       Effect.map((rows) =>
-        rows.some((row) =>
-          isSamePullRequest({ ...row, number }, { host, repository, number, url }),
-        ),
+        rows.some((row) => isSamePullRequest({ ...row, number }, { host, repository, number, url }))
+          ? LEFT_DRAFT
+          : null,
       ),
       Effect.catch((error) =>
         Effect.as(
           Effect.logWarning("could not check whether a run's pull request is still a draft", {
             error,
           }),
-          true,
+          RUN_UNREAD,
         ),
       ),
     );
@@ -724,8 +724,9 @@ const make = Effect.gen(function* () {
     },
     landing: Landing,
   ) {
-    if (action === "ready" && (caller.kind === "thread" || caller.kind === "workflow")) {
-      if (yield* isLeftDraft(access)) return LEFT_DRAFT;
+    if (action === "ready" && caller.kind !== "user" && caller.kind !== "server") {
+      const refusal = yield* leftDraftRefusal(access);
+      if (refusal !== null) return refusal;
     }
     const held = heldBy(landing);
     const decision = decide({

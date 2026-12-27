@@ -643,6 +643,11 @@ const make = Effect.gen(function* () {
     }
   });
 
+  const readHeld = Effect.fnUntraced(function* (run: InitiativeRunStore.StoredRun) {
+    const { decisions } = yield* readInterviewFacts(sql, runs, run);
+    return heldByRework(decisions, yield* tasks.facts(run.coordinatorThreadId), run.round);
+  });
+
   const approveForRun: InitiativePlanService["Service"]["approveForRun"] = Effect.fn(
     "InitiativePlanService.approveForRun",
   )(function* ({ initiativeId, runId, isChecking }) {
@@ -683,8 +688,7 @@ const make = Effect.gen(function* () {
         `;
         if (rows.length === 0) return;
         const planned = yield* readPlanned(initiativeId);
-        const { decisions } = yield* readInterviewFacts(sql, runs, run);
-        const held = heldByRework(decisions, yield* tasks.facts(initiativeId), run.round);
+        const held = yield* readHeld(run);
         if (held === "all") return;
         const modelSelection =
           initiative.model === null ? null : yield* decodeModelSelection(initiative.model);
@@ -779,10 +783,13 @@ const make = Effect.gen(function* () {
         AND p.start_command_id IS NULL
     `;
       if (rows.length === 0) return false;
+      // The second model isn't asked about these, so there is nothing to wait for.
+      const held = yield* readHeld(run);
+      if (held === "all") return false;
       const planned = yield* readPlanned(initiativeId);
       for (const row of rows) {
         const plan = planned.get(row.id)?.plan;
-        if (plan === undefined || plan.fingerprint === null) continue;
+        if (plan === undefined || plan.fingerprint === null || held.has(row.id)) continue;
         if (plan.approval !== "proposed" && plan.approval !== "changed") continue;
         if (row.goalFingerprint !== goalFingerprint(plan.fingerprint, run.goal)) continue;
         const context = checkContext(row.goalFingerprint, yield* decodeModelSelection(row.model));
