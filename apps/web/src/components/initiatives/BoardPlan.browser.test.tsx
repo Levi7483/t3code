@@ -990,6 +990,19 @@ it("a card that waits for approval says so, and is approved from its button or m
   await act(DOCS, "Approve");
   await shows({ "To do": [CONFIG], Queued: [...QUEUED, NOTES, DOCS] });
   expect(calls).toEqual([approve("notes"), approve("docs")]);
+
+  // What was drawn as the menu opened, not what came while it was open.
+  await button(`Actions for ${CONFIG}`).click();
+  const approveInMenu = page.getByRole("menuitem", { name: "Approve", exact: true });
+  await expect.element(approveInMenu).toBeVisible();
+  const renamed = "Rename all config files";
+  opened.server.change("config", { fingerprint: "config-2" }, { title: renamed });
+  await says(renamed);
+  await approveInMenu.click();
+  await eventually(() => expect(calls.slice(2)).toEqual([approve("config")]));
+  await expect
+    .element(card("To do", renamed).getByRole("alert"))
+    .toMatchTextContent(CHANGED_MESSAGE);
 });
 
 it("the header says how many workers run, and opens the limit", async () => {
