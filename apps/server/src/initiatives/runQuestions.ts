@@ -4,17 +4,32 @@ import type {
   OrchestrationV2RuntimeRequest,
   OrchestrationV2UserInputQuestion,
 } from "@t3tools/contracts/orchestrationV2";
+import * as Schema from "effect/Schema";
+import * as SqlError from "effect/sql/SqlError";
+
+import { ProjectionStoreReadError } from "../orchestration-v2/ProjectionStore.ts";
 
 /** Of one thread, before the user has to look at it. */
 export const ANSWERS_WITHOUT_USER_MAX = 10;
 
-const ANSWER_COMMAND_PREFIX = "initiative-run-answer:";
+const isProjectionReadError = Schema.is(ProjectionStoreReadError);
+
+export const ANSWER_COMMAND_PREFIX = "initiative-run-answer:";
 
 /** A restart turns a question answered inside its turn into one answered with a message. */
 export const runAnswerCommandId = (
   { id }: Pick<OrchestrationV2RuntimeRequest, "id">,
   type: "live" | "message",
 ) => CommandId.make(`${ANSWER_COMMAND_PREFIX}${id}:${type}`);
+
+/** Whether T3 Code's own answer failed only because something couldn't be read, so it can be tried again. */
+export const isUnreadRunAnswer = (commandId: CommandId, error: unknown) => {
+  if (!commandId.startsWith(ANSWER_COMMAND_PREFIX)) return false;
+  for (let cause = error; cause instanceof Error; cause = cause.cause) {
+    if (SqlError.isSqlError(cause) || isProjectionReadError(cause)) return true;
+  }
+  return false;
+};
 
 export const answerMessageId = (requestId: string) => `async-answer:${requestId}`;
 export const deliveryFailureItemId = (requestId: RuntimeRequestId | string) =>

@@ -13,6 +13,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FiberSet from "effect/FiberSet";
 import * as Layer from "effect/Layer";
+import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
@@ -25,6 +26,7 @@ import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
 import { decisionId } from "./runInterview.ts";
 import {
+  ANSWER_COMMAND_PREFIX,
   answerFor,
   answerMessageId,
   deliveryFailureItemId,
@@ -91,6 +93,13 @@ const make = Effect.gen(function* () {
     const [row] = yield* sql<{ readonly count: number }>`
       SELECT COUNT(DISTINCT request_id) AS "count" FROM initiative_run_decisions
       WHERE run_id = ${runId} AND thread_id = ${threadId} AND question_state = 'answered'
+        AND EXISTS (
+          SELECT 1 FROM orchestration_command_receipts receipt
+          WHERE receipt.status = 'accepted' AND receipt.command_id IN (
+            ${ANSWER_COMMAND_PREFIX} || request_id || ':live',
+            ${ANSWER_COMMAND_PREFIX} || request_id || ':message'
+          )
+        )
         AND created_at > COALESCE((
           SELECT MAX(message.created_at) FROM orchestration_v2_projection_messages message
           WHERE message.thread_id = ${threadId} AND message.role = 'user'
@@ -331,9 +340,26 @@ const make = Effect.gen(function* () {
       ),
     );
 
+  /** Most agents report a request just before the questions in it. */
+  const awaitQuestions = Effect.fnUntraced(
+    function* (threadId: ThreadId, requestId: RuntimeRequestId) {
+      if ((yield* answeringRun(threadId)) === null) return;
+      yield* projections.getRuntimeResponseContext(threadId, requestId).pipe(
+        Effect.repeat({
+          until: ({ request, item }) => item !== undefined || request?.status !== "pending",
+          schedule: Schedule.spaced("500 millis"),
+          times: 10,
+        }),
+      );
+    },
+    (effect) => Effect.ignore(effect),
+  );
+
   const handle: RunQuestionReactor["Service"]["handle"] = (event) =>
     event.type === "runtime-request.updated" && event.payload.kind === "user_input"
-      ? react(event.threadId, event.payload.id)
+      ? awaitQuestions(event.threadId, event.payload.id).pipe(
+          Effect.andThen(react(event.threadId, event.payload.id)),
+        )
       : Effect.void;
 
   const candidates = sql<{ readonly threadId: string; readonly requestId: string }>`

@@ -5651,6 +5651,8 @@ function piQuestion(
     question: detail ?? questionTitle,
     ...(method === "editor" ? { initialAnswer: recordString(event, "prefill") ?? "" } : {}),
     options,
+    // The answer goes to an extension's code, and can be a permission or a token.
+    maybeSecret: true,
   };
 }
 
