@@ -13,6 +13,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   InitiativePlanApproveInput,
   InitiativePlanApproveResult,
+  InitiativePlanSendBackInput,
 } from "@t3tools/contracts/initiativePlan";
 import type { InitiativeTask, InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import { getMessages, msg } from "gt-react";
@@ -263,6 +264,25 @@ function approvalNow(
   });
 }
 
+/**
+ * Closes the form once all are sent back, and otherwise leaves it as the user had it. Outside the
+ * hook, as React Compiler skips one with `try`/`finally`.
+ */
+async function sendFormBack(
+  key: string,
+  { initiativeId, ids }: InitiativePlanSendBackInput,
+  form: Pick<SendBackForm, "ids" | "note">,
+  request: () => Promise<AtomCommandResult<unknown, unknown>>,
+) {
+  setPlanState(key, { form: { ids, note: form.note, sending: true } });
+  let isSent = false;
+  try {
+    isSent = await decide(key, initiativeId, "sendBack", ids, request);
+  } finally {
+    setPlanState(key, { form: isSent ? null : { ...form, sending: false } });
+  }
+}
+
 /** Saves the limit wanted last, one request at a time. What came of an earlier one is not shown. */
 async function saveLimit(
   key: string,
@@ -381,19 +401,11 @@ export function usePlanActions(threadRef: ScopedThreadRef) {
     sendBack: async (chosen: ReadonlyArray<InitiativeTaskId>, text: string) => {
       const ids = free(chosen);
       if (planState(key).form?.sending === true || ids.length === 0) return;
-      setPlanState(key, { form: { ids, note: text, sending: true } });
       const note = text.trim();
-      let isSent = false;
-      try {
-        isSent = await decide(key, initiativeId, "sendBack", ids, () =>
-          sendTasksBack({
-            environmentId,
-            input: { initiativeId, ids, ...(note === "" ? {} : { note }) },
-          }),
-        );
-      } finally {
-        setPlanState(key, { form: isSent ? null : { ids: chosen, note: text, sending: false } });
-      }
+      const input = { initiativeId, ids, ...(note === "" ? {} : { note }) };
+      await sendFormBack(key, input, { ids: chosen, note: text }, () =>
+        sendTasksBack({ environmentId, input }),
+      );
     },
     /** Shows what is chosen to send back, or null to stop choosing. */
     setForm: (next: Pick<SendBackForm, "ids" | "note"> | null) => {
