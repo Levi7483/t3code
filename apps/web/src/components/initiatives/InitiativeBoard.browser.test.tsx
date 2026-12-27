@@ -6,7 +6,10 @@ import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { InitiativeTaskError } from "@t3tools/contracts/initiativeTask";
 import { IssueTrackerKind } from "@t3tools/contracts/issue";
-import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
+import {
+  ORCHESTRATION_V2_WS_METHODS,
+  type OrchestrationV2Command,
+} from "@t3tools/contracts/orchestrationV2";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { expect, it, vi } from "vite-plus/test";
 import { commands, type Locator, page, userEvent } from "vite-plus/test/browser";
@@ -21,10 +24,12 @@ import { resolveThreadRouteTarget } from "~/threadRoutes";
 import {
   addThread,
   answerRpc,
+  dispatchedCommands,
   dropConnection,
   ENVIRONMENT_ID,
   PROJECT_ID,
   signInWith,
+  threadWithHistory,
   type FakeDriver,
   type FakeThread,
 } from "../../../test/fakeEnvironment";
@@ -444,6 +449,72 @@ it("answers what waits for you in one place, longest wait first and one at a tim
     { threadId: initiative.id, answers: { answer: "The first" } },
     { threadId: publish.id, decision: "accept" },
   ]);
+});
+
+/** Keeps an explanation from starting until `release` is done. */
+const heldFork = (release: Deferred.Deferred<void>) =>
+  answerRpc(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, (command: OrchestrationV2Command, usual) =>
+    command.type === "thread.fork"
+      ? Effect.andThen(
+          Deferred.await(release),
+          Effect.suspend(usual as () => Effect.Effect<unknown>),
+        )
+      : usual(),
+  );
+
+it("Explain on the board leads to the worker's chat with the explanation beside it, and Back returns", async () => {
+  const fixture = fakeInitiative("explaining");
+  const dates = asking(fixture.worker("dates", "Date worker"), "Which time zone?", 0);
+  const release = Deferred.makeUnsafe<void>();
+  await using opened = await openBoard(fixture, { threads: [dates] });
+  using _held = heldFork(release);
+  await openRequests().getByRole("button", { name: "Explain", exact: true }).click();
+  // Another question arrives while the explanation starts.
+  const late = asking(fixture.worker("late", "Docs worker"), "Which language?", 5);
+  addThread(late);
+  await showsTitles("Needs you", [dates.title, late.title]);
+  await goesTo(opened.app, boardPath(fixture.initiative.id));
+  Deferred.doneUnsafe(release, Effect.void);
+  await goesTo(opened.app, threadPath(dates.id));
+  await expect.element(page.getByTestId("side-thread-pane")).toBeVisible();
+  await expect.element(main().getByRole("group", { name: "Which time zone?" })).toBeInTheDocument();
+  expect(sentAnswers()).toEqual([]);
+
+  opened.app.router.history.back();
+  await goesTo(opened.app, boardPath(fixture.initiative.id));
+  await expect.element(openRequests()).toMatchTextContent(/Which time zone\?/);
+});
+
+it("an explanation that starts late leaves the user at the question they opened meanwhile", async () => {
+  const fixture = fakeInitiative("explaining-late");
+  const dates = asking(fixture.worker("dates", "Date worker"), "Which time zone?", 0);
+  const docs = asking(fixture.worker("docs", "Docs worker"), "Which language?", 5);
+  const release = Deferred.makeUnsafe<void>();
+  await using opened = await openBoard(fixture, { threads: [dates, docs] });
+  using _held = heldFork(release);
+  const answer = (title: string) =>
+    card("Needs you", title)
+      .getByRole("button", { name: /^Answer: / })
+      .click();
+  await openRequests().getByRole("button", { name: "Explain", exact: true }).click();
+  await answer(docs.title);
+  await expect.element(openRequests()).toMatchTextContent(/Which language\?/);
+  Deferred.doneUnsafe(release, Effect.void);
+  const targetThreadId = await eventually(() => {
+    const send = dispatchedCommands().find((command) => command.type === "message.dispatch");
+    if (send?.type !== "message.dispatch") throw new Error("The explanation was not sent");
+    return send.threadId;
+  });
+  addThread({
+    ...threadWithHistory(targetThreadId, 1),
+    title: "Explain: Time zone",
+    sideChatOf: dates.id,
+  });
+  await answer(dates.title);
+  await expect
+    .element(openRequests().getByRole("button", { name: "Open explanation", exact: true }))
+    .toBeEnabled();
+  await goesTo(opened.app, boardPath(fixture.initiative.id));
 });
 
 it("a change among the entries that are not on screen does not swallow a click", async () => {

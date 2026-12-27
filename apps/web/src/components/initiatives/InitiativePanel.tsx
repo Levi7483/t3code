@@ -101,6 +101,7 @@ import { useInitiativeNotice } from "./initiativeNotices";
 import { InitiativeTasksTab } from "./InitiativeTasksTab";
 import { NotInPlan } from "./NotInPlan";
 import { OpenBoardButton } from "./OpenBoardButton";
+import { openRequestToReturnTo, pickOpenRequest } from "./openRequestToReturnTo";
 import { PanelMessage } from "./PanelMessage";
 import { SettledWorkers } from "./SettledWorkers";
 import { showInitiativeFailure } from "./showInitiativeFailure";
@@ -160,7 +161,7 @@ function InitiativeOverview({
   const m = useMessages();
   const navigate = useNavigate();
   const [pickedTab, setTab] = useState<Tab>("threads");
-  const [asked, setAsked] = useState<AskingThread | null>(null);
+  const [asked, setAsked] = useState(() => openRequestToReturnTo(threadRef));
   const tasksSupported = useInitiativeTasksSupported(threadRef.environmentId);
   const linearSupported = useInitiativeLinearSupported(threadRef.environmentId);
   const tabs = TABS.filter(
@@ -304,6 +305,7 @@ function InitiativeOverview({
           threadRef={threadRef}
           initiative={initiative}
           onAnswer={(worker) => {
+            pickOpenRequest(threadRef, worker);
             setAsked(worker);
             setTab("threads");
           }}
@@ -423,7 +425,11 @@ function WorkerGroups({
               asked={worker.shell.id === request.asked?.id}
               isNew={request.isNew}
               advanced={request.advanced}
-              onToggle={(opened) => request.toggle(askingThreadOf(worker), opened)}
+              onToggle={(opened) => {
+                const thread = askingThreadOf(worker);
+                if (opened) pickOpenRequest(threadRef, thread);
+                request.toggle(thread, opened);
+              }}
               onOpenThread={openThread}
             />
           );

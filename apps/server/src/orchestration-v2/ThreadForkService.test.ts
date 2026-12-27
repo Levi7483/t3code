@@ -19,6 +19,7 @@ import type {
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Result from "effect/Result";
 
 import * as ThreadForkService from "./ThreadForkService.ts";
 
@@ -112,8 +113,8 @@ function makeSourceProjection(sourceRun: OrchestrationV2Run): OrchestrationV2Thr
 }
 
 const planFork = (
-  sourceRun: OrchestrationV2Run,
-  sourceProjection = makeSourceProjection(sourceRun),
+  sourceRun: OrchestrationV2Run | null,
+  sourceProjection = makeSourceProjection(sourceRun ?? makeSourceRun("completed")),
   options: { readonly sideChat?: boolean } = {},
 ) =>
   Effect.gen(function* () {
@@ -344,37 +345,89 @@ it.effect("marks only requested forks as side chats and inherits parent permissi
       Effect.flip,
     );
     assert.equal(nested.cause, "A side chat cannot start another side chat.");
+  }),
+);
 
-    const subagentSource = makeSourceProjection(sourceRun);
-    const fromSubagent = yield* planFork(
-      sourceRun,
-      {
-        ...subagentSource,
-        thread: {
-          ...subagentSource.thread,
-          lineage: { ...subagentSource.thread.lineage, relationshipToParent: "subagent" },
-        },
-      },
-      { sideChat: true },
-    ).pipe(Effect.flip);
-    assert.equal(fromSubagent.cause, "A subagent cannot start a side chat.");
+const linkedParent = {
+  environmentId: EnvironmentId.make("linked-environment"),
+  threadId: ThreadId.make("linked-parent"),
+  title: "Linked parent",
+};
+const refusedSubagent = "A subagent cannot start a side chat.";
+const refusedSideChat = "A side chat cannot start another side chat.";
 
-    const delegatedSource = makeSourceProjection(sourceRun);
-    const fromDelegated = yield* planFork(
-      sourceRun,
-      {
-        ...delegatedSource,
-        thread: {
-          ...delegatedSource.thread,
-          delegatedFrom: {
-            environmentId: EnvironmentId.make("linked-environment"),
-            threadId: ThreadId.make("linked-parent"),
-            title: "Linked parent",
-          },
+type Lineage = OrchestrationV2AppThread["lineage"];
+type SourceOptions = {
+  readonly sideChat?: true;
+  readonly delegatedFrom?: typeof linkedParent;
+};
+it.effect.each<
+  [
+    source: string,
+    relationship: Lineage["relationshipToParent"],
+    creationSource: OrchestrationV2AppThread["creationSource"],
+    refused: string | null,
+    options?: SourceOptions,
+  ]
+>([
+  ["chat", null, "web", null],
+  ["ordinary fork", "fork", "web", null],
+  ["worker", "subagent", "mcp", null],
+  ["task from a linked machine", null, "mcp", null, { delegatedFrom: linkedParent }],
+  ["worker with a linked parent", "subagent", "mcp", null, { delegatedFrom: linkedParent }],
+  ["provider's own subagent", "subagent", "provider", refusedSubagent],
+  [
+    "provider's own, linked",
+    "subagent",
+    "provider",
+    refusedSubagent,
+    { delegatedFrom: linkedParent },
+  ],
+  ["side chat", "fork", "web", refusedSideChat, { sideChat: true }],
+  [
+    "linked side chat",
+    "fork",
+    "web",
+    refusedSideChat,
+    { sideChat: true, delegatedFrom: linkedParent },
+  ],
+])("side chat of a %s", ([, relationship, creationSource, refused, options = {}]) =>
+  Effect.gen(function* () {
+    const { sideChat, delegatedFrom } = options;
+    // The first turn of a worker that asks has not finished, so there is no run to fork from.
+    for (const status of ["completed", null] as const) {
+      const base = makeSourceProjection(makeSourceRun(status ?? "completed"));
+      const thread: OrchestrationV2AppThread = {
+        ...base.thread,
+        creationSource,
+        lineage: {
+          rootThreadId: ThreadId.make("thread:family-root"),
+          parentThreadId: relationship === null ? null : ThreadId.make("thread:family-root"),
+          relationshipToParent: relationship,
+          ...(sideChat === undefined ? {} : { sideChat }),
         },
-      },
-      { sideChat: true },
-    ).pipe(Effect.flip);
-    assert.equal(fromDelegated.cause, "A subagent cannot start a side chat.");
+        ...(delegatedFrom === undefined ? {} : { delegatedFrom }),
+      };
+      const planned = yield* planFork(
+        status === null ? null : makeSourceRun(status),
+        { ...base, thread },
+        { sideChat: true },
+      ).pipe(Effect.result);
+      if (refused !== null) {
+        assert.equal(Result.isFailure(planned) ? planned.failure.cause : "allowed", refused);
+        continue;
+      }
+      if (Result.isFailure(planned)) return assert.fail(String(planned.failure.cause));
+      const { targetThread } = planned.success;
+      assert.deepEqual(targetThread.lineage, {
+        parentThreadId: sourceThreadId,
+        relationshipToParent: "fork",
+        rootThreadId: thread.lineage.rootThreadId,
+        sideChat: true,
+      });
+      // Copied, as for every side chat: `/side` keeps the chat's permissions.
+      assert.equal(targetThread.runtimeMode, "full-access");
+      assert.isUndefined(targetThread.delegatedFrom);
+    }
   }),
 );
