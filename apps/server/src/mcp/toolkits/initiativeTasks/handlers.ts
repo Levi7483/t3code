@@ -161,8 +161,8 @@ export const layerPlanned = McpToolAccess.toLayer(InitiativePlannedTaskToolkit, 
         const known = new Set(
           (yield* orFailure(tasks.list(initiativeId))).tasks.map(({ id }) => id),
         );
-        const empty = proposals.find(
-          ({ id, description }) => !known.has(id) && !description?.trim(),
+        const empty = proposals.find(({ id, description }) =>
+          description === undefined ? !known.has(id) : description.trim() === "",
         );
         if (empty !== undefined) {
           return yield* new OrchestratorMcpFailure({

@@ -1415,6 +1415,7 @@ it.effect("a coordinator that proposes something invalid hears why, and nothing 
       yield* website.create("Busy", { worker: worker.id });
       yield* website.create("Finished");
       yield* website.update("Finished", { resolution: "done" });
+      yield* website.create("Open");
       const before = yield* tasks.list(website.initiativeId, { plans: true });
       const task = (id: string, ...waitsFor: ReadonlyArray<string>) => ({
         id,
@@ -1445,6 +1446,10 @@ it.effect("a coordinator that proposes something invalid hears why, and nothing 
           `"Parser" needs a description: it is the worker's whole brief.`,
         ],
         [[{ id: "New" }], `"New" needs a description: it is the worker's whole brief.`],
+        [
+          [{ id: "Open", description: " " }],
+          `"Open" needs a description: it is the worker's whole brief.`,
+        ],
       ] as const;
       const refused = yield* Effect.forEach(invalid, ([proposed]) =>
         lead.call(proposeTool, { tasks: [task("Valid"), ...proposed] }),

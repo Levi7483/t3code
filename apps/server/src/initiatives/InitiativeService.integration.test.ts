@@ -302,6 +302,8 @@ const makeInstall = Effect.fn("makeInstall")(function* (
   const unansweredSteers = new Map<ThreadId, Deferred.Deferred<void>>();
   /** When such a provider declines the message after all. Without this it never answers. */
   const lateDeclines = new Map<ThreadId, Deferred.Deferred<void>>();
+  /** Threads whose provider can't open a session, as when its sign-in ran out. */
+  const closedSessions = new Set<ThreadId>();
   /** What runs before one of these reads, to hold or fail the command that makes it. */
   const beforeRead = new Map<
     string,
@@ -329,36 +331,47 @@ const makeInstall = Effect.fn("makeInstall")(function* (
     return {
       ...adapter,
       openSession: (input: Parameters<typeof adapter.openSession>[0]) =>
-        Effect.map(adapter.openSession(input), (session) => ({
-          ...session,
-          // Like a provider that takes a message for its running turn and hasn't read it yet.
-          steerTurn: (input: Parameters<typeof session.steerTurn>[0]) => {
-            const { turn, events } = turns.find(({ turn }) => turn.runId === input.runId)!;
-            const declined = new ProviderAdapter.ProviderAdapterSteerDeclinedError({
-              driver,
-              providerThreadId: input.providerThread.id,
-              providerTurnId: input.providerTurnId,
-            });
-            if (declinedSteers.has(turn.threadId)) return declined;
-            const unanswered = unansweredSteers.get(turn.threadId);
-            if (unanswered !== undefined) {
-              const declines = lateDeclines.get(turn.threadId);
-              return Deferred.succeed(unanswered, undefined).pipe(
-                Effect.andThen(declines === undefined ? Effect.never : Deferred.await(declines)),
-                Effect.andThen(declined),
-              );
-            }
-            if (!unreadSteers.has(turn.threadId)) return session.steerTurn(input);
-            return Queue.offer(events, {
-              type: "steer.updated",
-              driver,
-              threadId: turn.threadId,
-              runId: input.runId,
-              messageId: input.message.messageId,
-              status: "pending",
-            });
-          },
-        })),
+        Effect.map(
+          closedSessions.has(input.threadId)
+            ? Effect.fail(
+                new ProviderAdapter.ProviderAdapterOpenSessionError({
+                  driver,
+                  providerSessionId: input.providerSessionId,
+                  requiresSignIn: true,
+                }),
+              )
+            : adapter.openSession(input),
+          (session) => ({
+            ...session,
+            // Like a provider that takes a message for its running turn and hasn't read it yet.
+            steerTurn: (input: Parameters<typeof session.steerTurn>[0]) => {
+              const { turn, events } = turns.find(({ turn }) => turn.runId === input.runId)!;
+              const declined = new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                driver,
+                providerThreadId: input.providerThread.id,
+                providerTurnId: input.providerTurnId,
+              });
+              if (declinedSteers.has(turn.threadId)) return declined;
+              const unanswered = unansweredSteers.get(turn.threadId);
+              if (unanswered !== undefined) {
+                const declines = lateDeclines.get(turn.threadId);
+                return Deferred.succeed(unanswered, undefined).pipe(
+                  Effect.andThen(declines === undefined ? Effect.never : Deferred.await(declines)),
+                  Effect.andThen(declined),
+                );
+              }
+              if (!unreadSteers.has(turn.threadId)) return session.steerTurn(input);
+              return Queue.offer(events, {
+                type: "steer.updated",
+                driver,
+                threadId: turn.threadId,
+                runId: input.runId,
+                messageId: input.message.messageId,
+                status: "pending",
+              });
+            },
+          }),
+        ),
     };
   });
   const databaseLayer = SqlitePersistence.layerFromPath(path.join(baseDir, "state.sqlite")).pipe(
@@ -519,6 +532,7 @@ const makeInstall = Effect.fn("makeInstall")(function* (
     declinedSteers,
     unansweredSteers,
     lateDeclines,
+    closedSessions,
     databaseLayer,
   };
 });
@@ -6280,6 +6294,63 @@ it.effect("a send-back that never reached the coordinator is sent again after a 
         yield* refusedPlans.sendBack(["B"]);
         const oldest = yield* t3.turnOf(refused, 2);
         expect(oldest.turn.message.text).toContain('- "A" (A)');
+      }).pipe(Effect.provide(install.server({ restarted: true, planApproval: true })));
+    }),
+  ),
+);
+
+it.effect("a send-back whose turn ended before it started is sent again after the next turn", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      const [stopped, failed] = yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        return [
+          (yield* t3.createIdle("Stopped")).turn.threadId,
+          (yield* t3.createIdle("Failed")).turn.threadId,
+        ] as const;
+      }).pipe(Effect.provide(install.server({ restarted: false, planApproval: true })));
+      const endsUnstarted =
+        (status: OrchestrationV2Run["status"]) =>
+        ({ type, payload }: OrchestrationV2DomainEvent) =>
+          type === "run.updated" && payload.status === status && payload.startedAt === null;
+
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* (yield* usePlans(stopped)).sendBack(["A"], "Split it");
+        yield* t3.recorded(
+          ({ type, payload }) =>
+            type === "message.updated" &&
+            payload.threadId === stopped &&
+            payload.creationSource === "server",
+        );
+        yield* t3.stop(stopped);
+        yield* t3.recorded(endsUnstarted("interrupted"));
+      }).pipe(
+        Effect.provide(install.server({ restarted: false, stalled: true, planApproval: true })),
+      );
+
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        install.closedSessions.add(failed);
+        yield* (yield* usePlans(failed)).sendBack(["A"], "Split it");
+        yield* t3.recorded(endsUnstarted("failed"));
+        install.closedSessions.delete(failed);
+        for (const id of [stopped, failed]) {
+          const plans = yield* usePlans(id);
+          yield* t3.send(id, "Carry on");
+          const next = yield* t3.turnOf(id, 2);
+          // A Stop stays a stop: nothing starts until the user's own message has run.
+          expect([lastLine(next), yield* plans.told]).toEqual(["Carry on", [["A"]]]);
+          yield* t3.finish(next);
+          const again = yield* t3.turnOf(id, 3);
+          expect(again.turn.message.text).toContain("> Split it");
+          yield* t3.finish(again);
+          yield* plans.sendBack(["B"]);
+          yield* t3.turnOf(id, 4);
+          expect(yield* plans.told).toEqual([["A"], ["A"], ["B"]]);
+        }
       }).pipe(Effect.provide(install.server({ restarted: true, planApproval: true })));
     }),
   ),

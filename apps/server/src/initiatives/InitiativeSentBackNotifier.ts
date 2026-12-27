@@ -1,4 +1,4 @@
-import { CommandId, MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, MessageId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { InitiativeTask } from "@t3tools/contracts/initiativeTask";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -14,13 +14,14 @@ import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
-import { cancelledBeforeStart } from "../orchestration-v2/RestartBackgroundNote.ts";
+import { neverStarted } from "../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
 
 const MAX_NAMED_TASKS = 30;
+const UNDELIVERED_STATUSES = new Set<string>(["cancelled", "failed", "interrupted"]);
 const LINE_BREAKS = /\r\n|[\n\v\f\r\u0085\u2028\u2029]/gu;
 
 export const sentBackMessage = (
@@ -64,16 +65,20 @@ const make = Effect.gen(function* () {
   /** Send-backs whose message was refused for good, until the next start. */
   const givenUp = new Set<string>();
 
-  /** The ID to send this send-back with, or null once the coordinator was told of it. */
+  /**
+   * The ID to send this send-back with, and the last turn that ended before the agent got it, or
+   * null once the coordinator was told of it.
+   */
   const findUnusedId = Effect.fn("InitiativeSentBackNotifier.findUnusedId")(function* (
     initiativeId: ThreadId,
     at: string,
   ) {
     const first = `initiative-sent-back:${initiativeId}:${at}`;
+    let undelivered: RunId | null = null;
     for (let retry = 0; ; retry += 1) {
       const id = retry === 0 ? first : `${first}:retry-${retry}`;
       const receipt = yield* receipts.getByCommandId(CommandId.make(id));
-      if (Option.isNone(receipt)) return id;
+      if (Option.isNone(receipt)) return { id, undelivered };
       if (receipt.value.status === "rejected") continue;
       const messageId = MessageId.make(`message:${id}`);
       const {
@@ -84,12 +89,17 @@ const make = Effect.gen(function* () {
         turnItemId: derive.userTurnItem({ messageId }),
       });
       // Without a turn item it never left the queue, so someone removed it there.
-      if (run === undefined || !cancelledBeforeStart(run) || turnItems.length === 0) return null;
+      if (run === undefined || turnItems.length === 0) return null;
+      if (!UNDELIVERED_STATUSES.has(run.status) || !neverStarted(run)) return null;
+      undelivered = run.id;
     }
   });
 
   /** Waits for a turn that a restart still owes the coordinator, since a new one would cancel it. */
-  const isIdle = Effect.fn("InitiativeSentBackNotifier.isIdle")(function* (initiativeId: ThreadId) {
+  const isIdle = Effect.fn("InitiativeSentBackNotifier.isIdle")(function* (
+    initiativeId: ThreadId,
+    undelivered: RunId | null,
+  ) {
     for (;;) {
       const { runs } = yield* projections.getThreadRecords(initiativeId, ["runs"], {
         runStatuses: [...ThreadManagementService.ACTIVE_RUN_STATUSES, "queued"],
@@ -102,6 +112,8 @@ const make = Effect.gen(function* () {
       if (latest === null) return true;
       // A message after a failure, such as a usage limit, would only fail as well.
       if (latest.status === "failed") return false;
+      // Sending it right after a Stop would undo the Stop, so it waits for the next turn to end.
+      if (latest.id === undelivered) return false;
       if (!(yield* orchestrator.restartContinuationPending(latest))) return true;
       yield* orchestrator.awaitRestartContinuation(latest);
     }
@@ -116,17 +128,18 @@ const make = Effect.gen(function* () {
     `;
     for (const { at } of sentBack) {
       if (givenUp.has(`${initiativeId}:${at}`)) continue;
-      const id = yield* findUnusedId(initiativeId, at);
-      if (id === null) continue;
+      const unused = yield* findUnusedId(initiativeId, at);
+      if (unused === null) continue;
       const membership = yield* store.membershipOf(initiativeId);
       if (membership?.role !== "coordinator" || membership.halt !== null) return;
-      if (!(yield* isIdle(initiativeId))) return;
+      if (!(yield* isIdle(initiativeId, unused.undelivered))) return;
       const list = yield* tasks.list(initiativeId, { plans: true });
       // A task that has a worker or is finished has no fingerprint.
       const open = list.tasks.filter(
         ({ plan }) => plan?.sentBack?.at === at && plan.fingerprint !== null,
       );
       if (open.length === 0) continue;
+      const { id } = unused;
       const commandId = CommandId.make(id);
       const sent = yield* threads
         .dispatch({
