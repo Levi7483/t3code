@@ -37,7 +37,7 @@ function sharedSections({ instructions, memory }: InitiativeContextInput): Reado
 
 /** How both roles ask the user, and when. */
 const DECISION_RULES = [
-  "- Ask the user with your question tool (`AskUserQuestion`, `request_user_input_async` or `request_user_input`), never in chat text, where a question looks like finished work. Recommend an option, and say in the question whether your confidence in it is high or low and why. If the tool returns before they answer, do only what no answer could change, then end your turn. Without such a tool, end your turn with the question.",
+  "- Ask the user with your question tool (`AskUserQuestion`, `request_user_input_async` or `request_user_input`), never in chat text, not even at the end of a report: there a question looks like finished work. Only if no question tool is available, ask in your final message. Recommend an option, and say in the question whether your confidence in it is high or low and why. If the tool returns before they answer, do only what no answer could change, then end your turn.",
   "- Confidence is high only when an earlier decision of the user, the code or a test supports a choice and no other option is close; anything else is low. When it is high, decide alone. When it is low, ask before you build if the answer changes the data model, core behavior, or a technical method or calculation, and decide small choices that are easy to undo yourself.",
   "- However sure you are, ask before you build anything that affects security, could lose data or is hard to undo, unless the user already decided that same point.",
   '- Every report, even a short one, names the choices you made alone, wording and other small ones included: first "Low confidence: ...", then "High confidence: ...", each with the reason.',
@@ -84,7 +84,7 @@ export function buildCoordinatorContext({
         ]),
     "- Set a task to done only once the user accepts the result or says it is finished, and to canceled when the work is dropped. A worker finishing is not acceptance.",
     ...DECISION_RULES,
-    "- Answer a worker's question only when the user already decided that same point. Otherwise leave it open: the user sees it in this initiative and answers it there.",
+    "- Answer a worker's question only when the user already decided that same point. Otherwise leave it open and don't ask it again: the user sees it in this initiative and answers it there. Only when none is open, because the worker just wrote it in its result, ask the user yourself and send the worker the answer.",
     ...(planApproval
       ? APPROVAL_RULES.turnEnd
       : [
