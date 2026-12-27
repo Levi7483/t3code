@@ -250,6 +250,7 @@ import { withCommandMetrics } from "../observability/Metrics.ts";
 import type { OrchestrationEffectRequestV2, PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import { DispatchCondition } from "./DispatchCondition.ts";
 import {
   DispatchModeLimit,
   exceededDispatchModeLimit,
@@ -508,6 +509,16 @@ export class OrchestratorNeedsApprovalError extends Schema.TaggedError<Orchestra
   }
 }
 
+/** Its `DispatchCondition` no longer held. Not recorded as a rejection. */
+export class OrchestratorDispatchConditionError extends Schema.TaggedError<OrchestratorDispatchConditionError>()(
+  "OrchestratorDispatchConditionError",
+  { commandId: CommandId, threadId: ThreadId },
+) {
+  override get message(): string {
+    return `Thread ${this.threadId} changed before command ${this.commandId} was sent.`;
+  }
+}
+
 /**
  * Its modes or model changed, or it was deleted, while its worker was starting. Not recorded as a
  * rejection, so the worker can be worked out again and sent with the same command.
@@ -565,6 +576,7 @@ export const OrchestratorV2Error = Schema.Union([
   OrchestratorSteerBlockedByQuestionError,
   OrchestratorInitiativeHaltedError,
   OrchestratorNeedsApprovalError,
+  OrchestratorDispatchConditionError,
   OrchestratorCoordinatorChangedError,
 ]);
 export type OrchestratorV2Error = typeof OrchestratorV2Error.Type;
@@ -20257,6 +20269,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           threadId: command.parentThreadId,
         });
       }
+    }
+
+    const condition = yield* DispatchCondition;
+    if (condition?.commandId === command.commandId && !(yield* condition.holds)) {
+      return yield* new OrchestratorDispatchConditionError({
+        commandId: command.commandId,
+        threadId: commandThreadId(command),
+      });
     }
 
     // Recheck under the lock; the user may have raised modes since sender preflight.

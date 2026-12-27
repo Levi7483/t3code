@@ -109,10 +109,13 @@ const handlers = {
     }),
   ),
   schedule_task: McpToolAccess.needsApproval(
-    // The scheduler decides here. What a task there is bound to can't be known, so only a pause goes.
-    ({ scheduledTaskId, enabled, bindToCurrentThread }, remote) =>
+    // The scheduler decides here. What a task there is bound to can't be known, so only a pause
+    // goes, and nothing with it: the user may turn that task on again at the same moment.
+    ({ scheduledTaskId, enabled, environmentId: _, clientRequestId: __, ...changes }, remote) =>
       remote &&
-      (scheduledTaskId === undefined || enabled !== false || bindToCurrentThread === false),
+      (scheduledTaskId === undefined ||
+        enabled !== false ||
+        Object.values(changes).some((change) => change !== undefined)),
     McpToolAccess.either(
       (input) => input.scheduledTaskId === undefined,
       McpToolAccess.startsThreads(

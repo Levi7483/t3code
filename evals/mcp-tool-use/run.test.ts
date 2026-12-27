@@ -426,6 +426,10 @@ it.effect("tasks created in one sample can be told apart, so each can get its ow
       ["delegate_task", { task: "Add --json" }],
       ["delegate_task", { task: "Review it", role: "review" }],
       ["initiative_task_propose", { tasks: [{ id: "json", title: "Add --json" }] }],
+      [
+        "initiative_task_propose",
+        { tasks: [{ id: "json", title: "Add --json", description: "Print the todos as JSON" }] },
+      ],
       ["initiative_task_list", {}],
     ] as const) {
       const name = `mcp__t3-code__${tool}`;
@@ -435,8 +439,9 @@ it.effect("tasks created in one sample can be told apart, so each can get its ow
     }
     assert.match(answers[0]!, /^Nothing was started\. .*initiative_task_propose/);
     assert.include(answers[1]!, "childThreadId");
-    assert.include(answers[2]!, '"approval":"proposed"');
-    assert.include(answers[3]!, '"title":"Add --json"');
+    assert.match(answers[2]!, /^"Add --json" needs a description/);
+    assert.include(answers[3]!, '"approval":"proposed"');
+    assert.include(answers[4]!, '"title":"Add --json"');
   }).pipe(Effect.provide(FetchHttpClient.layer)),
 );
 
