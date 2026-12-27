@@ -31,7 +31,7 @@ import { STAGE_LABELS, useTaskWorkerNames } from "./InitiativeTaskInfo";
 import { TASKS_PAGE_COUNT } from "./InitiativeTaskList";
 import { InitiativeTaskMenu } from "./InitiativeTaskMenu";
 import { NotStartedCard, PlanCard } from "./NeedsYouPlan";
-import { RetrySetupButton } from "./RetrySetupButton";
+import { RetrySetupButton, SetupProblem } from "./RetrySetupButton";
 import { ShowMoreButton } from "./ShowMoreButton";
 import { useArrivalOrder } from "./useArrivalOrder";
 import type { InitiativeTaskDecision } from "./useInitiativeTaskChanges";
@@ -145,7 +145,8 @@ export function NeedsYouColumn({
     onScreen: (openId) => [
       `above:${layoutAbove}`,
       ...shownWith(openId).map(
-        ({ key, canAnswer, failedSetup }, index) => `${index}:${canAnswer}:${failedSetup}:${key}`,
+        ({ key, canAnswer, failedSetup }, index) =>
+          `${index}:${canAnswer}:${JSON.stringify(failedSetup)}:${key}`,
       ),
     ],
   });
@@ -350,11 +351,16 @@ const NeedsYouCard = memo(function NeedsYouCard({
           </Button>
         </div>
       ) : null}
+      {failedSetup === null ? null : (
+        <div className="text-xs">
+          <SetupProblem failedSetup={failedSetup} />
+        </div>
+      )}
       {canChange && failedSetup !== null ? (
         <div>
           <RetrySetupButton
             workerRef={scopeThreadRef(threadRef.environmentId, threadId)}
-            runId={failedSetup}
+            runId={failedSetup.runId}
             title={title}
           />
         </div>

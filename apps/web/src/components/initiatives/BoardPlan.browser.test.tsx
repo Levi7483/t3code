@@ -1541,6 +1541,7 @@ it("a queued card says what it waits for, and the board why nothing starts", asy
 it("a worker whose workspace could not be set up is tried again from Needs you", async () => {
   const id = "failed-setup";
   const run = RunId.make("setup-run");
+  const reason = "Could not create the branch t3/export: it already exists.";
   const csv = worker(ThreadId.make(id), "csv", "Export worker");
   await using _opened = await openBoard(id, {
     tasks: [plannedTask("csv", CSV, {}, workedBy(csv.id))],
@@ -1549,6 +1550,7 @@ it("a worker whose workspace could not be set up is tried again from Needs you",
         ...csv,
         shell: {
           status: "failed",
+          lastError: reason,
           lastErrorCode: ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
           latestRunId: run,
         },
@@ -1556,6 +1558,7 @@ it("a worker whose workspace could not be set up is tried again from Needs you",
     ],
   });
   await shows({ "Needs you": [CSV] });
+  await expect.element(card("Needs you", CSV).getByText(reason)).toBeVisible();
   // The worker's new state hasn't arrived yet, and a second try would be refused.
   await button(`Try again: ${CSV}`).dblClick();
   await expect.element(button(`Try again: ${CSV}`)).toBeDisabled();

@@ -32,7 +32,7 @@ import { LinearLabels, linearLabelsOf } from "./LinearLabels";
 import { NotLoaded, UpdatesStopped } from "./PanelMessage";
 import { PlanPageActions, PlanPageInfo, usePlanPage } from "./PlanOnPage";
 import { UnsavedLine } from "./PlanTaskInfo";
-import { RetrySetupButton } from "./RetrySetupButton";
+import { RetrySetupButton, SetupProblem } from "./RetrySetupButton";
 import { type InitiativeTaskDecision, showInitiativeTaskFailure } from "./useInitiativeTaskChanges";
 import { usePlanActions } from "./usePlanActions";
 
@@ -250,7 +250,7 @@ export function InitiativeTaskPage({
   const clicks = useLandedClicks([
     `description:${details.error ?? ""}`,
     `linear:${linearLabelsOf(task)}`,
-    `setup:${row.failedSetup}`,
+    `setup:${JSON.stringify(row.failedSetup)}`,
     `commits:${task.plan?.commitsLeftOut}`,
     `plan:${planPage.layout}`,
   ]);
@@ -385,11 +385,14 @@ export function InitiativeTaskPage({
               name={workerName(row)}
               hasPanel={hasPanel}
             />
+            <div className="text-xs">
+              <SetupProblem failedSetup={row.failedSetup} />
+            </div>
             {canChange && row.failedSetup !== null && task.worker !== null ? (
               <div>
                 <RetrySetupButton
                   workerRef={scopeThreadRef(environmentId, task.worker.threadId)}
-                  runId={row.failedSetup}
+                  runId={row.failedSetup.runId}
                   title={task.title}
                 />
               </div>

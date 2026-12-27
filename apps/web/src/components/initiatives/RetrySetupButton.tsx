@@ -1,4 +1,5 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import type { FailedSetup } from "@t3tools/client-runtime/initiative-task-list";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { RunId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -12,6 +13,12 @@ import { showInitiativeFailure } from "./showInitiativeFailure";
 
 /** How long the worker's new state may take to arrive and replace this button. */
 const RETRIED_MS = 2_000;
+
+/** Why a worker's workspace could not be set up. */
+export function SetupProblem({ failedSetup }: { readonly failedSetup: FailedSetup | null }) {
+  const reason = failedSetup?.reason ?? null;
+  return reason === null ? null : <p className="text-warning-foreground wrap-anywhere">{reason}</p>;
+}
 
 /** Sets up a worker's workspace again, and then starts it. */
 export function RetrySetupButton({

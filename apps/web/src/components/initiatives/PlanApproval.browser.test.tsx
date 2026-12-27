@@ -5,9 +5,10 @@ import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
-import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { InitiativeError } from "@t3tools/contracts/initiative";
 import type { InitiativeTaskError, InitiativeTaskPlan } from "@t3tools/contracts/initiativeTask";
+import { ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { expect, it, vi } from "vite-plus/test";
@@ -606,6 +607,38 @@ it.each([
     await vi.waitFor(() => expect(server.calls).toEqual([approval(["csv", "csv-2"])]));
   },
 );
+
+it("a worker whose workspace could not be set up says why, in the list and on the page", async () => {
+  const id = "failed-setup-reason";
+  const reason = "Could not create the branch t3/export: it already exists.";
+  const csv = {
+    ...threadWithHistory(`${id}-csv`, 1),
+    title: "Export worker",
+    workerOf: ThreadId.make(id),
+  };
+  await using opened = await openPlan(id, "Tasks", {
+    tasks: [plannedTask("csv", CSV, {}, workedBy(csv.id))],
+    threads: () => [
+      {
+        ...csv,
+        shell: {
+          status: "failed",
+          lastError: reason,
+          lastErrorCode: ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+          latestRunId: RunId.make("setup-run"),
+        },
+      },
+    ],
+  });
+  const { panel } = opened;
+  const retry = panel.getByRole("button", { name: `Try again: ${CSV}`, exact: true });
+  await expect.element(panel.getByText(reason)).toBeVisible();
+  await expect.element(retry).toBeVisible();
+  await panel.getByRole("button", { name: CSV, exact: true }).click();
+  await expect.element(panel.getByRole("button", { name: "Back to tasks" })).toBeVisible();
+  await expect.element(panel.getByText(reason)).toBeVisible();
+  await expect.element(retry).toBeVisible();
+});
 
 it("Withdraw and Try again ignore clicks for a moment once their rows moved", async () => {
   await using opened = await openPlan("moved-queue", "Tasks", {

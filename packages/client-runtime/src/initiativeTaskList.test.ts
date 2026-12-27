@@ -215,7 +215,13 @@ describe("initiativeTaskRows", () => {
     });
     const shown = rows.map(({ task, stage, finished, doneBy, canAnswer, failedSetup }) => [
       task.id,
-      [stage, finished ? "finished" : null, doneBy, canAnswer ? "answer" : null, failedSetup]
+      [
+        stage,
+        finished ? "finished" : null,
+        doneBy,
+        canAnswer ? "answer" : null,
+        failedSetup?.runId ?? null,
+      ]
         .filter((word) => word !== null)
         .join(" "),
     ]);

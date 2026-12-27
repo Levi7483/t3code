@@ -1,4 +1,4 @@
-import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
@@ -7,6 +7,7 @@ import * as Equal from "effect/Equal";
 import { type groupInitiativeWorkers, workerAskedAtMs } from "./initiativeOverview.ts";
 import { awaitsApproval } from "./initiativePlan.ts";
 import {
+  type FailedSetup,
   failedSetupOf,
   initiativeTaskDrop,
   type InitiativeTaskRow,
@@ -126,7 +127,7 @@ export interface NeedsYouEntry {
   readonly reason: NeedsYouReason | null;
   readonly canAnswer: boolean;
   /** As in `InitiativeTaskRow`, also for a worker without a task. */
-  readonly failedSetup: RunId | null;
+  readonly failedSetup: FailedSetup | null;
   /**
    * Since when it waits, as an ISO time. Without a thread that isn't known, and this is when its
    * task last changed.

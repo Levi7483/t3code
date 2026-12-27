@@ -32,7 +32,7 @@ import { Spinner } from "../ui/spinner";
 import { TaskStage, TaskWorker, useTaskWorkerNames } from "./InitiativeTaskInfo";
 import { InitiativeTaskMenu } from "./InitiativeTaskMenu";
 import { PlanOverlap, UnsavedLine } from "./PlanTaskInfo";
-import { RetrySetupButton } from "./RetrySetupButton";
+import { RetrySetupButton, SetupProblem } from "./RetrySetupButton";
 import { ShowMoreButton } from "./ShowMoreButton";
 import type { InitiativeTaskDecision } from "./useInitiativeTaskChanges";
 import type { PlanApprovable, PlanVersion } from "./usePlanActions";
@@ -329,7 +329,7 @@ function TaskRow({
         {canChange && row.failedSetup !== null && worker !== null ? (
           <RetrySetupButton
             workerRef={scopeThreadRef(threadRef.environmentId, worker.threadId)}
-            runId={row.failedSetup}
+            runId={row.failedSetup.runId}
             title={title}
           />
         ) : null}
@@ -357,6 +357,7 @@ function TaskRow({
         </div>
       )}
       <div className={cn("pr-1 text-xs", handle ? "pl-8.5" : "pl-1")}>
+        <SetupProblem failedSetup={row.failedSetup} />
         <PlanOverlap titles={titles} overlaps={overlaps} />
         {approval === null || approval.unsaved === null ? null : (
           <UnsavedLine place={approval.unsaved} />
