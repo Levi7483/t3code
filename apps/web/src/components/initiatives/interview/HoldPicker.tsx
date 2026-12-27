@@ -25,15 +25,29 @@ import { Checkbox } from "../../ui/checkbox";
 import { PullRequestNames } from "./PullRequestNames";
 import type { InterviewActions } from "./useInterviewActions";
 
+interface PickDraft {
+  /** The decision's when this was started: it must not replace what was saved elsewhere since. */
+  readonly answeredAt: string | null;
+  readonly keys: ReadonlySet<string>;
+}
+
 /** The keys the user ticked and hasn't saved, by decision, so that leaving the page loses none. */
-const usePickDrafts = create<Readonly<Record<string, ReadonlySet<string> | undefined>>>(() => ({}));
+const usePickDrafts = create<Readonly<Record<string, PickDraft | undefined>>>(() => ({}));
+
+const draftOf = (
+  drafts: ReturnType<typeof usePickDrafts.getState>,
+  { id, answeredAt }: InitiativeRunDecision,
+) => {
+  const draft = drafts[id];
+  return draft?.answeredAt === answeredAt ? draft.keys : undefined;
+};
 
 const canPick = ({ answer, pick }: InitiativeRunDecision) => answer === "change" && pick !== null;
 
 /** Whether the user picked something else for one of these and hasn't saved it. */
 export const useHasUnsavedPick = (decisions: ReadonlyArray<InitiativeRunDecision>) =>
   usePickDrafts((drafts) =>
-    decisions.some((decision) => canPick(decision) && drafts[decision.id] !== undefined),
+    decisions.some((decision) => canPick(decision) && draftOf(drafts, decision) !== undefined),
   );
 
 /** Asks which pull requests a changed answer holds, where T3 found none that was built on it. */
@@ -60,14 +74,14 @@ export function HoldPicker({
   const gt = useGT();
   const headingId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
-  const draft = usePickDrafts((drafts) => drafts[decision.id]);
+  const draft = usePickDrafts((drafts) => draftOf(drafts, decision));
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const { id, pick, answerText } = decision;
+  const { id, pick, answerText, answeredAt } = decision;
   if (!canPick(decision) || pick === null || answerText === null) return null;
 
   const setDraft = (next: ReadonlySet<string> | undefined) =>
-    usePickDrafts.setState({ [id]: next });
+    usePickDrafts.setState({ [id]: next && { answeredAt, keys: next } });
   const saved = new Set(pick.hold.map(pullRequestKey));
   const isOpen = isPickOpen(decision);
   if (!isOpen && draft === undefined) {

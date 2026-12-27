@@ -127,6 +127,7 @@ export const InitiativeRunDecision = Schema.Struct({
   undoable: Schema.NullOr(Schema.Boolean),
   answer: ForwardCompatibleNullable(InitiativeRunAnswer),
   answerText: Schema.NullOr(Schema.String),
+  /** When the user last answered it or cleared the answer. */
   answeredAt: Schema.NullOr(IsoDateTime),
   /** The last changed answer that a finished interview confirmed. */
   changedTo: Schema.NullOr(Schema.String),

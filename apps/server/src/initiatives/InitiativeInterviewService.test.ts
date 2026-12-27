@@ -466,6 +466,26 @@ it.effect("an answer that was under way doesn't replace a newer one", () =>
   ),
 );
 
+it.effect("an answer that was under way doesn't replace one that was cleared since", () =>
+  withResearch({ a: { number: 1 } }, ({ run, change, service, runs, decisionId }) =>
+    Effect.gen(function* () {
+      const answers = Effect.map(runs.decisions(run.runId), ([saved]) => saved!);
+      const { answeredAt } = yield* answers;
+      yield* change([1]);
+      const first = yield* answers;
+      yield* service.answer({ ...run.ref, decisionId, answer: null });
+      const cleared = yield* answers;
+      // All within a moment, which the clock doesn't tell apart.
+      for (const seen of [answeredAt, first.answeredAt]) {
+        const late = service.answer({ ...run.ref, decisionId, answer: "keep", answeredAt: seen });
+        expect(yield* refusal(late)).toMatchObject({ reason: "changed" });
+      }
+      expect(yield* answers).toEqual(cleared);
+      yield* service.answer({ ...run.ref, decisionId, answer: "keep" });
+    }),
+  ),
+);
+
 it.effect("each Finish saves what an answer that still waits holds by then", () =>
   withResearch(
     { build: { number: 1, waitsFor: ["research"] }, late: { waitsFor: ["research"] }, other: {} },

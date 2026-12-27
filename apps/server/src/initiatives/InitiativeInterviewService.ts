@@ -118,6 +118,14 @@ const otherHead = (now: Head, letGo: Head) =>
   now == null || letGo == null || isSameHead(now, letGo) ? null : now;
 
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
+const laterThan = (last: string | null) =>
+  Effect.map(DateTime.now, (now) =>
+    DateTime.formatIso(
+      last === null
+        ? now
+        : DateTime.max(now, DateTime.add(DateTime.makeUnsafe(last), { milliseconds: 1 })),
+    ),
+  );
 
 const isPending = (row: Row) =>
   row.state === "released" && row.readyAt === null && row.readyError === null;
@@ -521,7 +529,8 @@ const make = Effect.gen(function* () {
         yield* runs.updateDecision(run.runId, input.decisionId, {
           answer: input.answer,
           answerText: text,
-          answeredAt: input.answer === null ? null : yield* nowIso,
+          // Stays when it is cleared, and never repeats: it tells an answer sent before from one after.
+          answeredAt: yield* laterThan(decision.answeredAt),
           pick,
         });
       }),

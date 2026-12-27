@@ -329,6 +329,29 @@ it("asks which pull requests a change holds when none waited for it, before it f
   await expect.element(dialog().getByRole("button", { name: "Finish interview" })).toBeEnabled();
 });
 
+it("drops an unsaved pick once the change was answered somewhere else", async () => {
+  await using opened = await openInterview("interview-stale-pick", {
+    decisions: [
+      decision(HOSTING, [], {
+        answer: "change",
+        answerText: "On our own server",
+        pick: { hold: [], letGo: [], undecided: [11, 13].map(keyOf) },
+      }),
+    ],
+    pullRequests: [heldPullRequest(11), heldPullRequest(13)],
+  });
+  const hold = (name: string) => card(HOSTING).getByRole("checkbox", { name });
+  await hold("Hold #13").click();
+  opened.server.setDecision(HOSTING, {
+    answeredAt: "2026-12-27T10:00:00.000Z",
+    pick: { hold: [keyOf(11)], letGo: [keyOf(13)], undecided: [] },
+    pullRequests: [keyOf(11)],
+  });
+  await button(HOSTING, "Change which ones to hold").click();
+  await expect.element(hold("Hold #11")).toBeChecked();
+  await expect.element(hold("Hold #13")).not.toBeChecked();
+});
+
 it("names what waits because nobody can tell whether it rests on a changed answer", async () => {
   await using _ = await openInterview("interview-unsure", {
     run: { state: "rework", round: 2 },
