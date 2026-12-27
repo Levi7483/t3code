@@ -98,14 +98,22 @@ const NEW_COMMITS =
   "It got new commits after the interview, so it stays a draft. Look at them, then try again.";
 const READY_WITH_NEW_COMMITS =
   "It is ready, but with new commits that the interview didn't cover. Look at them.";
+const MERGED_WITH_NEW_COMMITS =
+  "It was merged with new commits that the interview didn't cover. Look at them.";
 const READY_UNCHECKED =
   "It was marked ready, but T3 couldn't check whether it got new commits. Look at it, then try again.";
+const HEAD_UNKNOWN =
+  "T3 couldn't check its latest commit, so it stays a draft. Look at it, then try again or mark it ready yourself.";
 const AUTO_MERGE_ON =
   "Auto-merge is on, so marking this ready could merge it at once. Mark it ready yourself.";
 
-/** The head that is there now, when it is another one than was let go. */
-const otherHead = (now: string | null | undefined, letGo: string | null | undefined) =>
-  now == null || letGo == null || PullRequestService.isHeadSha(now, letGo) ? null : now;
+type Head = string | null | undefined;
+/** False as well when one of them isn't known. */
+const isSameHead = (now: Head, letGo: Head) =>
+  now != null && letGo != null && PullRequestService.isHeadSha(now, letGo);
+/** The head that is there now, when it is known to be another one than was let go. */
+const otherHead = (now: Head, letGo: Head) =>
+  now == null || letGo == null || isSameHead(now, letGo) ? null : now;
 
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 
@@ -171,7 +179,11 @@ const make = Effect.gen(function* () {
       : yield* refuse("not-found", "This autonomous run is no longer the current one.");
   });
 
-  /** Tries once and gives what to save of it, in one go: a restart must not find half of it. */
+  /**
+   * The only way to Ready. Without both the head that was let go of and the host's now, or when they
+   * differ, the pull request stays a draft. Tries once and gives what to save of it, in one go: a
+   * restart must not find half of it.
+   */
   const markReady = Effect.fnUntraced(function* (row: Row) {
     const { projectId, host, repository, number } = row;
     const ref = { projectId, host, repository, number };
@@ -186,16 +198,25 @@ const make = Effect.gen(function* () {
       pullRequests.detail({ ...ref, allowStale: false }),
     );
     let seen = yield* read;
+    if (
+      seen.state === "open" &&
+      seen.isDraft === true &&
+      isSameHead(seen.headSha, row.headSha) &&
+      mergesItself(seen) &&
+      row.userMerged !== "auto-merge"
+    ) {
+      yield* act("disable-auto-merge");
+      seen = yield* read;
+    }
     const newHead = otherHead(seen.headSha, row.headSha);
     if (seen.state === "open" && seen.isDraft === true) {
       if (newHead !== null) return { headSha: newHead, readyError: NEW_COMMITS };
-      const { headSha } = seen;
-      if (mergesItself(seen) && row.userMerged !== "auto-merge") {
-        yield* act("disable-auto-merge");
-        seen = yield* read;
-      }
       if (mergesItself(seen)) return { readyError: AUTO_MERGE_ON };
-      const attempt = yield* Effect.exit(act("ready", headSha ?? undefined));
+      const { headSha } = seen;
+      if (headSha == null || !isSameHead(headSha, row.headSha)) {
+        return { ...(headSha == null ? {} : { headSha }), readyError: HEAD_UNKNOWN };
+      }
+      const attempt = yield* Effect.exit(act("ready", headSha));
       // A host such as GitHub marks whatever is there by then, so look at what that was.
       const after = yield* Effect.option(read);
       if (Option.isNone(after)) {
@@ -213,9 +234,23 @@ const make = Effect.gen(function* () {
           ));
         return { headSha: pushed, readyError: isDraft ? NEW_COMMITS : READY_WITH_NEW_COMMITS };
       }
-      if (seen.state === "open" && seen.isDraft === true) yield* attempt;
-    } else if (seen.state === "open" && newHead !== null && !row.userReadied && !row.notDraft) {
-      return { headSha: newHead, readyError: READY_WITH_NEW_COMMITS };
+      if (seen.state === "merged" && pushed !== null) {
+        return { headSha: pushed, readyError: MERGED_WITH_NEW_COMMITS };
+      }
+      if (seen.state === "open" && (seen.isDraft === true || seen.headSha == null)) {
+        yield* attempt;
+        // The host may still answer from before, and then with the head from before as well.
+        return { readyError: READY_UNCHECKED };
+      }
+    } else if (
+      seen.state === "open" &&
+      !row.userReadied &&
+      !isSameHead(seen.headSha, row.headSha)
+    ) {
+      return {
+        ...(seen.headSha == null ? {} : { headSha: seen.headSha }),
+        readyError: newHead === null ? READY_UNCHECKED : READY_WITH_NEW_COMMITS,
+      };
     }
     return {
       readyAt: yield* nowIso,

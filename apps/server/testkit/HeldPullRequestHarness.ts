@@ -179,8 +179,11 @@ export const makeFakeHost = (kind: FakeHostKind = "github") => {
     onRead: Effect.void,
     /** Goes on while the host carries out an action. */
     onWrite: Effect.void,
-    /** `refuses` changes nothing; `loses-answer` acts and then fails; `hangs` never answers. */
-    action: "works" as "works" | "refuses" | "loses-answer" | "hangs",
+    /**
+     * `refuses` changes nothing, and `ignores` neither but says that it did; `loses-answer` acts
+     * and then fails; `hangs` never answers.
+     */
+    action: "works" as "works" | "refuses" | "ignores" | "loses-answer" | "hangs",
     /** The pull requests that it refuses to change, whatever `action` is. */
     refusing: new Set<number>(),
     acting: Deferred.makeUnsafe<void>(),
@@ -255,6 +258,7 @@ export const makeFakeHost = (kind: FakeHostKind = "github") => {
         yield* Deferred.succeed(host.acting, undefined);
         yield* host.onWrite;
         if (host.action === "hangs") return yield* Effect.never;
+        if (host.action === "ignores") return;
         if (host.action === "refuses" || host.refusing.has(input.number))
           return yield* failed("runAction");
         const change = {

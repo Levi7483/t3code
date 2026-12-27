@@ -173,6 +173,7 @@ const make = Effect.gen(function* () {
             (
               SELECT COUNT(*) FROM initiative_run_pull_requests
               WHERE run_id = ${run.runId} AND state = 'released' AND ready_error IS NOT NULL
+                AND COALESCE(seen_state, 'open') = 'open'
             ) AS "notReadied",
             (
               SELECT COUNT(*) FROM initiative_run_decisions

@@ -156,6 +156,11 @@ export function serveInterview(id: string, options: ServeInterviewOptions) {
       ),
     }));
 
+  const setPullRequest = (number: number, fields: Partial<InitiativeRunPullRequest>) =>
+    change(({ pullRequests }) => ({
+      pullRequests: pullRequests.map((pr) => (pr.number === number ? { ...pr, ...fields } : pr)),
+    }));
+
   const calls: Array<{ readonly method: string; readonly input: unknown }> = [];
   const answer = <Input extends object>(method: string, save: (input: Input) => unknown) =>
     stack.use(
@@ -177,11 +182,7 @@ export function serveInterview(id: string, options: ServeInterviewOptions) {
     setDecision(sent.decisionId, { reworkState: "kept" }),
   );
   answer(WS_METHODS.initiativeRunRetryReady, (sent: InitiativeRunRetryReadyInput) =>
-    change(({ pullRequests }) => ({
-      pullRequests: pullRequests.map((pr) =>
-        pr.number === sent.number ? { ...pr, readyError: null, readyAt: AT } : pr,
-      ),
-    })),
+    setPullRequest(sent.number, { readyError: null, readyAt: AT }),
   );
   answer(WS_METHODS.initiativeRunClose, () => setRun({ state: "closed" }));
   answer(WS_METHODS.initiativeRunReopen, () => setRun({ state: "ended" }));
@@ -232,6 +233,7 @@ export function serveInterview(id: string, options: ServeInterviewOptions) {
     changeTask: server.change,
     setRun,
     setDecision,
+    setPullRequest,
     addDecision: (added: InitiativeRunDecision) =>
       void change(({ decisions }) => ({ decisions: [...decisions, added] })),
     [Symbol.dispose]: () => stack.dispose(),
