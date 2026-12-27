@@ -195,7 +195,7 @@ export const isAnswerable = ({ kind }: Pick<AnsweredDecision, "kind">) =>
   kind === "decision" || kind === "fundamental";
 
 /** Unlike its answer, a rework that isn't over says for sure that the work may still change. */
-export const isReworking = ({ reworkState }: Pick<AnsweredDecision, "reworkState">) =>
+const isReworking = ({ reworkState }: Pick<AnsweredDecision, "reworkState">) =>
   reworkState === "waiting" || reworkState === "ready";
 
 /** Whether the pull requests it touches have to wait: no interview has settled it yet. */
@@ -204,7 +204,7 @@ export const isBlocking = (
   round: number,
 ) => isReworking(decision) || (isAnswerable(decision) && decision.round === round);
 
-export const isClosed = ({ seenState }: Pick<HeldPullRequest, "seenState">) =>
+const isClosed = ({ seenState }: Pick<HeldPullRequest, "seenState">) =>
   seenState === "merged" || seenState === "closed";
 
 /** The held pull requests that no decision holds back, lowest of each stack first. */
@@ -351,7 +351,7 @@ export const finishBlocker = ({
 };
 
 /** Whether the interview can't be finished without an answer to it. */
-export const needsAnswer = (decision: AnsweredDecision, round: number) =>
+const needsAnswer = (decision: AnsweredDecision, round: number) =>
   isAnswerable(decision) &&
   // A small choice was changed by the user, so its rework needs a look like any other.
   (decision.important || decision.reworkState === "ready") &&
