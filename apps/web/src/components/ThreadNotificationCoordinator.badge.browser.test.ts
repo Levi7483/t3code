@@ -70,6 +70,11 @@ vi.mock(import("../state/threads"), async (original) => {
     },
   };
 });
+vi.mock(import("../state/initiatives"), async (original) => {
+  const { make } = await import("effect/reactivity/Atom");
+  const ids = make(new Set(["thread"]));
+  return { ...(await original()), initiativeIdsAtom: (() => ids) as never };
+});
 vi.mock(import("../state/projects"), async (original) => {
   const actual = await original();
   return {
@@ -147,6 +152,7 @@ const thread = {
   id: "thread",
   title: "Test thread",
   archivedAt: null as string | null,
+  lastVisitedAt: null as string | null,
   hasPendingApprovals: false,
   hasPendingUserInput: false,
   pendingRequestId: "request-1",
@@ -207,7 +213,7 @@ function toV2ThreadShell(input: typeof thread) {
     archivedAt: input.archivedAt ? DateTime.makeUnsafe(input.archivedAt) : null,
     settledOverride: null,
     settledAt: null,
-    lastVisitedAt: null,
+    lastVisitedAt: input.lastVisitedAt ? DateTime.makeUnsafe(input.lastVisitedAt) : null,
     deletedAt: null,
   };
 }
@@ -298,14 +304,32 @@ it.each([
   { asked: "before the app opened", requestId: "request-1", notified: 0 },
   { asked: "since", requestId: "request-2", notified: 1 },
 ])(
-  "notifies $notified times for a worker's question asked $asked, once the initiatives load",
+  "notifies $notified times for a worker's question asked $asked, and still for its coordinator's runs",
   async ({ requestId, notified }) => {
     await using app = setup();
     app.setEnvironmentIds(["one"]);
-    state.shells.set("one", shell({}, { id: "worker", hasPendingUserInput: true }, { id: "last" }));
+    const threads = (turnId: string, coordinator: Partial<typeof thread> = {}) =>
+      shell(
+        {
+          latestTurn: { turnId, state: "completed", completedAt: "2026-09-13T07:00:00.000Z" },
+          ...coordinator,
+        },
+        { id: "worker", hasPendingUserInput: true },
+        { id: "last" },
+      );
+    state.shells.set("one", threads("turn-1"));
     app.start();
-    registry.set(childInputsAtom, [{ source: { pendingRuntimeRequest: { id: requestId } } }]);
+    // Its value is dropped once nothing reads it, and the registry goes with the test.
+    registry.mount(childInputsAtom);
+    const question = (id: string) => ({
+      source: {
+        lineage: { parentThreadId: "thread" },
+        pendingRuntimeRequest: { id, kind: "user_input", createdAt: SHELL_NOW },
+      },
+    });
+    registry.set(childInputsAtom, [question(requestId)]);
     registry.set(noRequestsAtom, new Map([["thread", "user_input"]]));
+    state.shells.set("one", threads("turn-1", { title: "Renamed" }));
     registry.set(
       noRequestsAtom,
       new Map([
@@ -315,6 +339,49 @@ it.each([
     );
     await vi.waitFor(() => expect(TestNotification.sent.at(-1)?.title).toBe("Approval needed"));
     expect(TestNotification.sent).toHaveLength(notified + 1);
+
+    // The question stays open while its coordinator works on.
+    const later = { completedAt: "2026-09-13T08:00:00.000Z" };
+    state.shells.set(
+      "one",
+      threads("turn-2", { latestTurn: { turnId: "turn-2", state: "completed", ...later } }),
+    );
+    await vi.waitFor(() => expect(TestNotification.sent.at(-1)?.title).toBe("Thread completed"));
+    const failed = { latestTurn: { turnId: "turn-3", state: "error", ...later } };
+    state.shells.set("one", threads("turn-3", failed));
+    await vi.waitFor(() => expect(TestNotification.sent.at(-1)?.title).toBe("Thread failed"));
+    expect(TestNotification.sent).toHaveLength(notified + 3);
+
+    // The answer repeats nothing, and a question asked after the failure is a question.
+    registry.set(childInputsAtom, []);
+    registry.set(noRequestsAtom, new Map([["last", "approval"]]));
+    state.shells.set("one", threads("turn-3", { ...failed, title: "Answered" }));
+    registry.set(childInputsAtom, [question("request-3")]);
+    registry.set(
+      noRequestsAtom,
+      new Map([
+        ["thread", "user_input"],
+        ["last", "approval"],
+      ]),
+    );
+    await vi.waitFor(() => expect(TestNotification.sent.at(-1)?.title).toBe("Input needed"));
+    expect(TestNotification.sent).toHaveLength(notified + 4);
+
+    // Its notification outlasts the coordinator's next run, and a visit closes both.
+    const [asked] = TestNotification.sent.slice(-1);
+    const done = {
+      latestTurn: { turnId: "turn-4", state: "completed", completedAt: "2026-09-13T09:00:00.000Z" },
+    };
+    state.shells.set("one", threads("turn-4", done));
+    await vi.waitFor(() => expect(TestNotification.sent.at(-1)?.title).toBe("Thread completed"));
+    expect(asked?.close).not.toHaveBeenCalled();
+    expect(asked?.tag).not.toBe(TestNotification.sent.at(-1)?.tag);
+    state.shells.set(
+      "one",
+      threads("turn-4", { ...done, lastVisitedAt: "2026-09-13T10:00:00.000Z" }),
+    );
+    expect(asked?.close).toHaveBeenCalled();
+    expect(TestNotification.sent.at(-1)?.close).toHaveBeenCalled();
   },
 );
 
