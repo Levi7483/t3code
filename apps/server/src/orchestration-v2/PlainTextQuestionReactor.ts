@@ -1,6 +1,7 @@
 import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { subagentResultForRun } from "@t3tools/provider-core/server/subagentProjection";
 import { timeoutResponse } from "@t3tools/provider-core/server/textGenerationOperations";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { backgroundWorkNeedsUserAction } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -44,6 +45,7 @@ const SWEEP_INTERVAL = "1 minute";
 const CHECK_TIMEOUT = "45 seconds";
 const MAX_CHECKS_AT_ONCE = 2;
 const MAX_ATTEMPTS = 2;
+const MAX_REASON_LINE_LENGTH = 200;
 const RETRY_AFTER_MS = 5 * 60_000;
 /** Idle compactions and removed messages can lie between the turns that are read. */
 const RECENT_RUN_LIMIT = 50;
@@ -64,13 +66,29 @@ interface Attempts {
   readonly byModel: Map<string, { readonly count: number; readonly lastAt: number }>;
 }
 
-/** The message alone, because a cause can hold what the agent wrote. */
+const tidyLine = (line: string) =>
+  line.length <= MAX_REASON_LINE_LENGTH
+    ? line
+    : `${graphemePrefix(line, MAX_REASON_LINE_LENGTH - 1)}…`;
+
+/**
+ * The ends of the message alone. Codex repeats the prompt, and so the agent's reply, in its output
+ * before the error, and a nested cause can hold the reply too.
+ */
 const reasonOf = (cause: Cause.Cause<unknown>) => {
   const error = Cause.squash(cause);
-  if (Predicate.hasProperty(error, "detail") && typeof error.detail === "string") {
-    return error.detail;
-  }
-  return error instanceof Error ? error.message : "Unknown error";
+  const message =
+    Predicate.hasProperty(error, "detail") && typeof error.detail === "string"
+      ? error.detail
+      : error instanceof Error
+        ? error.message
+        : "";
+  const lines = message
+    .split(/[\r\n]+/)
+    .map((line) => line.trim())
+    .filter((line) => line !== "");
+  const ends = lines.length > 1 ? [lines[0]!, lines.at(-1)!] : lines;
+  return ends.map(tidyLine).join(" … ") || "Unknown error";
 };
 
 const isRefusal = (cause: Cause.Cause<unknown>) => {
