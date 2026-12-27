@@ -205,6 +205,8 @@ export function waitOnceApproved(input: {
   readonly queue: InitiativeQueue;
   readonly paused: boolean;
   readonly isSavingLimit: boolean;
+  /** Whether another task's approval is under way or not in the list yet: it may start first. */
+  readonly othersUnanswered: boolean;
   /** Whether the list and the initiative are as the server has them. */
   readonly isUpToDate: boolean;
   readonly workersRead: boolean;
@@ -235,7 +237,7 @@ export function waitOnceApproved(input: {
   if (input.isSavingLimit) return "unsure";
   const { limit, running } = queue;
   if (limit === 0 || (running !== undefined && running >= limit)) return { kind: "slot" };
-  if (running === undefined || !input.isUpToDate) return "unsure";
+  if (running === undefined || !input.isUpToDate || input.othersUnanswered) return "unsure";
 
   // One without a reason may have one that only a newer version knows.
   const startFirst = above.filter(

@@ -278,14 +278,15 @@ function Changes({
                 )}`}
               </span>,
             ]),
-      ].map((count, index) => (
+      ].map((count, index, { length }) => (
         <span key={count.key} className="flex items-center gap-1.5">
-          {index === 0 ? null : (
+          {count}
+          {/* Behind it, so that no wrapped line begins with one. */}
+          {index === length - 1 ? null : (
             <span aria-hidden className="text-muted-foreground">
               ·
             </span>
           )}
-          {count}
         </span>
       ))}
     </>

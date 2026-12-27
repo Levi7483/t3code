@@ -50,7 +50,7 @@ import { Button, InlineButton } from "../ui/button";
 import { usePortalContainer } from "../ui/portal-container";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import type { BoardCardActions } from "./BoardCard";
-import { TaskColumn } from "./BoardColumn";
+import { BelowCards, TaskColumn } from "./BoardColumn";
 import {
   columnDropId,
   columnOfDropId,
@@ -270,6 +270,7 @@ export function InitiativeBoard({
       queue: { ...queue, limit: workerLimit.limit },
       paused: initiative.status === "paused",
       isSavingLimit: workerLimit.isSaving,
+      othersUnanswered: plan.unanswered.some((id) => id !== drag.id),
       isUpToDate: disconnected === null && query.error === null && initiativeQuery.error === null,
       workersRead: familyRead === "settled",
       mayShareFolder: repository == null,
@@ -567,18 +568,20 @@ export function NewTaskButton({
   );
 }
 
-/** Says what letting the card go over Queued does. At its bottom, as the top has the first gap. */
+/** Says what letting the card go over Queued does. */
 function QueuedHint({ describe }: { readonly describe: (gap: number) => ReactNode }) {
   const { over } = useDndContext();
   const gap = useQueueGap();
   const text = over === null || gap === null ? null : describe(gap);
   return text === null ? null : (
-    <div
-      role="status"
-      className="absolute inset-x-2 bottom-2 z-10 rounded-md border bg-popover p-2 text-xs wrap-anywhere shadow-md"
-    >
-      {text}
-    </div>
+    <BelowCards>
+      <div
+        role="status"
+        className="shrink-0 rounded-md border bg-popover p-2 text-xs wrap-anywhere shadow-md"
+      >
+        {text}
+      </div>
+    </BelowCards>
   );
 }
 

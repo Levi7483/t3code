@@ -45,6 +45,11 @@ export interface PlanApprovable {
 interface PlanState {
   /** The tasks whose approval, withdrawal or return is not in yet. */
   readonly pending: ReadonlyArray<InitiativeTaskId>;
+  /**
+   * The approvals that are not refused, null until the server has accepted them, and then with the
+   * read of the list that was on screen.
+   */
+  readonly approvals: ReadonlyMap<InitiativeTaskId, { readonly read: number | undefined } | null>;
   /** Which read of the list was on screen when the server took a task out of the queue. */
   readonly withdrawn: ReadonlyMap<InitiativeTaskId, number | undefined>;
   /** Why a task that still waits for approval was refused last. */
@@ -58,6 +63,7 @@ interface PlanState {
 
 const NOTHING_ASKED: PlanState = {
   pending: [],
+  approvals: new Map(),
   withdrawn: new Map(),
   refused: new Map(),
   form: null,
@@ -77,8 +83,10 @@ const setPlanState = (key: string, next: Partial<PlanState>) =>
     byThread: { ...byThread, [key]: { ...(byThread[key] ?? NOTHING_ASKED), ...next } },
   }));
 
-const without = (refused: PlanState["refused"], ids: ReadonlyArray<InitiativeTaskId>) =>
-  new Map([...refused].filter(([id]) => !ids.includes(id)));
+const without = <A>(
+  entries: ReadonlyMap<InitiativeTaskId, A>,
+  ids: ReadonlyArray<InitiativeTaskId>,
+): ReadonlyMap<InitiativeTaskId, A> => new Map([...entries].filter(([id]) => !ids.includes(id)));
 
 /** Runs one request about these tasks. Null when it failed, which it has then shown. */
 async function decide<A>(
@@ -176,7 +184,7 @@ async function saveLimit(
 export function usePlanActions(threadRef: ScopedThreadRef) {
   const { environmentId, threadId: initiativeId } = threadRef;
   const key = threadKey(threadRef);
-  const { pending, withdrawn, refused, form } = usePlanStates(
+  const { pending, approvals, withdrawn, refused, form } = usePlanStates(
     ({ byThread }) => byThread[key] ?? NOTHING_ASKED,
   );
   const read = useAtomValue(initiativeTaskReadAtom(key));
@@ -186,12 +194,37 @@ export function usePlanActions(threadRef: ScopedThreadRef) {
   const withdrawTask = useAtomCommand(serverEnvironment.withdrawInitiativePlan, options);
   const sendTasksBack = useAtomCommand(serverEnvironment.sendBackInitiativePlan, options);
 
+  const noteApprovals = (
+    ids: ReadonlyArray<InitiativeTaskId>,
+    accepted: { readonly read: number | undefined } | null,
+  ) =>
+    setPlanState(key, {
+      approvals: new Map([
+        ...planState(key).approvals,
+        ...ids.map((id) => [id, accepted] as const),
+      ]),
+    });
+  const forgetApprovals = (ids: ReadonlyArray<InitiativeTaskId>) =>
+    setPlanState(key, { approvals: without(planState(key).approvals, ids) });
+
   /** Whether all of them were approved. Shows why where one was not. */
   const sendApproval = async (tasks: InitiativePlanApproveInput["tasks"]): Promise<boolean> => {
     const ids = tasks.map(({ id }) => id);
-    const reply = await decide(key, initiativeId, "approve", ids, () =>
-      approveTasks({ environmentId, input: { initiativeId, tasks } }),
-    );
+    const reply = await decide(key, initiativeId, "approve", ids, async () => {
+      noteApprovals(ids, null);
+      const result = await approveTasks({ environmentId, input: { initiativeId, tasks } });
+      forgetApprovals(ids);
+      if (result._tag !== "Failure") {
+        const accepted = result.value.results.filter(({ refused: reason }) => reason === null);
+        noteApprovals(
+          accepted.map(({ id }) => id),
+          { read: appAtomRegistry.get(initiativeTaskReadAtom(key)) },
+        );
+        // Ends a read that began before the reply, so the next list is the newer one.
+        appAtomRegistry.refresh(initiativeTaskQueryAtom(key));
+      }
+      return result;
+    });
     if (reply === null) return false;
     const refusals = reply.value.results.flatMap((result) =>
       result.refused === null ? [] : [{ id: result.id, message: result.refused.message }],
@@ -202,6 +235,10 @@ export function usePlanActions(threadRef: ScopedThreadRef) {
 
   return {
     pending,
+    /** The tasks whose approval is not answered, or can still be missing in the list on screen. */
+    unanswered: [...approvals].flatMap(([id, accepted]) =>
+      accepted === null || accepted.read === read ? [id] : [],
+    ),
     /** The withdrawn tasks that the list on screen can still show in the queue. */
     withdrawn: [...withdrawn].flatMap(([id, seen]) => (seen === read ? [id] : [])),
     refused,
@@ -237,8 +274,11 @@ export function usePlanActions(threadRef: ScopedThreadRef) {
       const { pending: busy, refused: earlier } = planState(key);
       if (busy.includes(id)) return;
       setPlanState(key, { pending: [...busy, id], refused: without(earlier, [id]) });
-      const release = () =>
+      noteApprovals([id], null);
+      const release = () => {
         setPlanState(key, { pending: planState(key).pending.filter((other) => other !== id) });
+        forgetApprovals([id]);
+      };
       queueApproval(
         key,
         { id, after },

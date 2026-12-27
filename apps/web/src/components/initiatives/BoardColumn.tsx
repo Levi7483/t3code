@@ -7,8 +7,9 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { InitiativeTask, InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import { useGT, useMessages } from "gt-react";
 import { GripVerticalIcon } from "lucide-react";
-import { type ComponentProps, type ReactNode, useRef, useState } from "react";
+import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from "react";
 
+import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
 import { LandedClickGuard, useLandedClicks } from "../chat/LandedClickGuard";
 import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
@@ -99,6 +100,35 @@ export interface BoardPlan extends Pick<
   readonly approving: ReadonlyArray<InitiativeTaskId>;
 }
 
+const NO_IDS: ReadonlyArray<InitiativeTaskId> = [];
+
+/**
+ * Lies over a column with `children` right below its last card, or at the bottom edge where the
+ * cards fill it. Moves no card.
+ */
+export function BelowCards({ children }: { readonly children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [height, setHeight] = useState(0);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures the cards, whatever changed them
+  useEffect(() => {
+    const list = ref.current?.closest("[data-board-column]")?.querySelector("ul");
+    if (list == null) return;
+    return observeResize(list, () => setHeight(list.offsetHeight));
+  }, []);
+  return (
+    <div
+      ref={ref}
+      className="pointer-events-none absolute inset-x-2 top-9 bottom-2 z-10 flex flex-col"
+    >
+      <div
+        className="min-h-0 shrink"
+        style={{ flexBasis: height === 0 ? 0 : `calc(${height}px + 0.5rem)` }}
+      />
+      {children}
+    </div>
+  );
+}
+
 interface TaskColumnProps extends BoardCardActions {
   readonly threadRef: ScopedThreadRef;
   readonly column: Exclude<InitiativeBoardColumn, "needs-you">;
@@ -152,6 +182,14 @@ export function TaskColumn({
   const [limit, setLimit] = useState(TASKS_PAGE_COUNT);
   const [canceledLimit, setCanceledLimit] = useState(TASKS_PAGE_COUNT);
   const [canceledExpanded, setCanceledExpanded] = useState(false);
+  const dropped = column === "queued" ? (plan?.approving ?? NO_IDS) : NO_IDS;
+  const [seenDropped, setSeenDropped] = useState(NO_IDS);
+  if (dropped.join() !== seenDropped.join()) {
+    setSeenDropped(dropped);
+    // One card more for each, so that neither it nor the last one on screen goes behind Show more.
+    const more = dropped.filter((id) => !seenDropped.includes(id)).length;
+    if (rows.length > limit && more > 0) setLimit(Math.min(rows.length, limit + more));
+  }
   const shown = rows.filter(({ task }, index) => index < limit || task.id === returnedTo);
   const shownCanceled = canceledExpanded ? canceled.slice(0, canceledLimit) : [];
   const workerName = useTaskWorkerNames(threadRef.environmentId, [...shown, ...shownCanceled]);
