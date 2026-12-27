@@ -620,6 +620,7 @@ const make = Effect.gen(function* () {
       defaultBranch,
       startedAt: run.startedAt,
       lastMainline: run.checkedCommit ?? run.startCommit,
+      lastLocalMainline: run.checkedLocalCommit,
       last,
       branches: [
         ...before.map((row) => ({
@@ -703,7 +704,7 @@ const make = Effect.gen(function* () {
           runId,
           from: [current.state],
           to: current.state,
-          values: { checkedCommit: look.mainline },
+          values: { checkedCommit: look.mainline, checkedLocalCommit: look.localMainline },
         });
         // Read again: the head of one that the interview let go of in the meantime stays.
         for (const row of yield* readRows) {

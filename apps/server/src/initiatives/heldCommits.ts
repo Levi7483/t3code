@@ -156,12 +156,13 @@ interface HeldBranch {
   readonly headBranch: string | null;
   readonly baseBranch: string | null;
   readonly headSha: string | null;
+  readonly earlierHeads: ReadonlyArray<string>;
   readonly seenState?: string | null;
 }
 
 /**
  * The rule: a held branch is in `head` if they share a commit, or an identical copy of one, with
- * any version of it that Git recorded here. What is already on the remote's default branch, let
+ * any version of it that Git recorded here or T3 saved. What is already on the remote's default branch, let
  * go, or only of the branch below doesn't count. If that can't be told, it fails.
  */
 export const containsHeld = Effect.fn("containsHeld")(function* <Held extends HeldBranch>(input: {
@@ -204,18 +205,19 @@ export const containsHeld = Effect.fn("containsHeld")(function* <Held extends He
   const base = input.base === undefined ? undefined : fetched.get(branchRef(input.base));
   const elsewhere = [mainline, base, ...known].flatMap((sha) => sha ?? []);
 
+  const readSaved = Effect.fnUntraced(function* (sha: string, what: string) {
+    const local = yield* git.commit(sha);
+    if (local !== null) return local;
+    yield* git.fetchCommit(remote, sha).pipe(Effect.mapError(() => unreadable(what)));
+    return (yield* git.commit(sha)) ?? (yield* unreadable(what));
+  });
   const readHead = Effect.fnUntraced(function* ({ number, headBranch, headSha }: Held) {
     const current =
       (headBranch === null ? undefined : fetched.get(branchRef(headBranch))) ??
       (headRefOf === undefined ? undefined : fetched.get(headRefOf(number)));
     if (current !== undefined) return current;
     if (headSha === null) return yield* unreadable(`the head of #${number}`);
-    const local = yield* git.commit(headSha);
-    if (local !== null) return local;
-    yield* git
-      .fetchCommit(remote, headSha)
-      .pipe(Effect.mapError(() => unreadable(`the head of #${number}`)));
-    return (yield* git.commit(headSha)) ?? (yield* unreadable(`the head of #${number}`));
+    return yield* readSaved(headSha, `the head of #${number}`);
   });
 
   return yield* Effect.filter(
@@ -230,7 +232,11 @@ export const containsHeld = Effect.fn("containsHeld")(function* <Held extends He
       const log = row.headBranch === null ? null : yield* git.branchLog(row.headBranch);
       const fetchedHere =
         row.headBranch === null ? [] : yield* git.fetchedVersions(remote, row.headBranch);
-      const versions = [...new Set([own, ...(log?.versions ?? []), ...fetchedHere])];
+      const saved = yield* Effect.forEach(
+        [...row.earlierHeads, ...(row.headSha === null ? [] : [row.headSha])],
+        (sha) => readSaved(sha, `an earlier version of #${row.number}`),
+      );
+      const versions = [...new Set([own, ...saved, ...(log?.versions ?? []), ...fetchedHere])];
       if (versions.length > VERSIONS_READ) {
         return yield* new HeldCommitsError({
           message: `The branch of #${row.number} has had too many versions to compare.`,
@@ -305,6 +311,7 @@ export const landedCommits = Effect.fn("landedCommits")(function* (input: {
   readonly branches: ReadonlyArray<WatchedBranch>;
   /** The default branch at the last look. */
   readonly lastMainline: string | null;
+  readonly lastLocalMainline: string | null;
   /** The rest of that look, unless T3 has restarted since. */
   readonly last: DefaultBranchLook | undefined;
 }) {
@@ -358,7 +365,14 @@ export const landedCommits = Effect.fn("landedCommits")(function* (input: {
   const lastMainline = input.lastMainline === null ? null : yield* git.commit(input.lastMainline);
   if (lastMainline === null) return { look, landed: [] };
 
-  const before = last ?? look;
+  const before = last ?? {
+    ...look,
+    localMainline:
+      (input.lastLocalMainline === null ? null : yield* git.commit(input.lastLocalMainline)) ??
+      localMainline,
+    // On the default branch it says nothing more than that one does.
+    checkedOut: look.checkedOut === localMainline ? null : look.checkedOut,
+  };
   const startedAt = Math.floor(Date.parse(input.startedAt) / 1_000);
   const mainlines = [mainline, ...(localMainline === null ? [] : [localMainline])];
   const without = (...commits: ReadonlyArray<string | null | undefined>) =>

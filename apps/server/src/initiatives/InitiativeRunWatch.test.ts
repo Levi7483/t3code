@@ -685,6 +685,53 @@ it.effect("what the user merged only on this computer is no problem at the next 
       expect(yield* row(runId, 12)).toMatchObject({ userMerged: null });
       yield* pass(runId);
       expect(yield* questions(runId)).toEqual([]);
+      // Nor once it is pushed, also when T3 has restarted.
+      const restarted = yield* makeWatchKit(kit);
+      yield* git(checkout, "push", "--quiet", "origin", "main");
+      yield* restarted.pass(runId);
+      expect(yield* questions(runId)).toEqual([]);
+    }),
+  ),
+);
+
+it.effect("a held commit still can't be merged after a force-push replaced it", () =>
+  withWatch((kit) =>
+    Effect.gen(function* () {
+      const { host, hosted, pass, pullRequests, ref, repository } = kit;
+      const { runId } = yield* withOpened(kit);
+      yield* repository.branch("other", "feature-12");
+      yield* hosted(13, { headBranch: "other" });
+      yield* pass(runId);
+      const merge = Effect.flip(
+        pullRequests.runAction({ ...ref(13), action: "merge" }, { kind: "workflow" }),
+      );
+      expect((yield* merge).message).toContain("also land #12");
+
+      yield* repository.inClone("checkout", "--quiet", "-B", "feature-12", "main");
+      yield* repository.addFile(repository.clone);
+      yield* repository.push("+feature-12");
+      yield* hosted(12);
+      expect((yield* merge).message).toContain("also land #12");
+      // By now T3 has saved the new head.
+      yield* pass(runId);
+      yield* pass(runId);
+      expect((yield* merge).message).toContain("also land #12");
+      expect(host.writes).toEqual([]);
+    }),
+  ),
+);
+
+it.effect("commits that landed while T3 was off are noticed, though this computer has them", () =>
+  withWatch((kit) =>
+    Effect.gen(function* () {
+      const { pass, questions, repository } = kit;
+      const { runId } = yield* withOpened(kit);
+      yield* pass(runId);
+      yield* land(repository, "feature-12");
+      yield* repository.git(repository.checkout, "pull", "--quiet", "--ff-only", "origin", "main");
+      const restarted = yield* makeWatchKit(kit);
+      yield* restarted.pass(runId);
+      expect(yield* questions(runId)).toEqual([landed(12)]);
     }),
   ),
 );

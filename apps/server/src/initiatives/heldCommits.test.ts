@@ -25,6 +25,7 @@ const held = (number: number, headBranch: string, rest: Record<string, string | 
   headBranch,
   baseBranch: "main" as string | null,
   headSha: null as string | null,
+  earlierHeads: [] as ReadonlyArray<string>,
   ...rest,
 });
 type Held = ReturnType<typeof held>;

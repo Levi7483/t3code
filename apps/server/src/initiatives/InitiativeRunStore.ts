@@ -64,7 +64,9 @@ const StoredRun = Schema.Struct({
   endDetail: Text,
   defaultBranch: Text,
   startCommit: Text,
+  /** The default branch at the last look: the remote's, and this computer's own. */
   checkedCommit: Text,
+  checkedLocalCommit: Text,
   idleAskedAt: Text,
   reviewThreadId: Schema.NullOr(ThreadId),
   reviewState: Schema.NullOr(InitiativeRunReviewState),
@@ -128,6 +130,8 @@ const StoredRunPullRequest = Schema.Struct({
   headBranch: Text,
   baseBranch: Text,
   headSha: Text,
+  /** What was saved as its head before. A force-push takes these off the branch, not off the run. */
+  earlierHeads: Schema.fromJsonString(Schema.Array(Schema.String)),
   belowNumber: Schema.NullOr(Schema.Int),
   /** Every one it ever stood on, whose work it can still have. */
   belowNumbers: Schema.fromJsonString(Schema.Array(Schema.Int)),
@@ -184,6 +188,7 @@ interface MoveInput {
           | "defaultBranch"
           | "startCommit"
           | "checkedCommit"
+          | "checkedLocalCommit"
           | "idleAskedAt"
           | "reviewThreadId"
           | "reviewState"
@@ -370,13 +375,21 @@ const RUN_BOOKKEEPING = [
   "defaultBranch",
   "startCommit",
   "checkedCommit",
+  "checkedLocalCommit",
   "idleAskedAt",
   "reviewTries",
   "reviewCovers",
 ];
-const PULL_REQUEST_BOOKKEEPING = ["headBranch", "baseBranch", "headSha", "seenDraft", "seenAt"];
+const PULL_REQUEST_BOOKKEEPING = [
+  "headBranch",
+  "baseBranch",
+  "headSha",
+  "earlierHeads",
+  "seenDraft",
+  "seenAt",
+];
 
-const JSON_FIELDS = ["taskIds", "workerIds", "belowNumbers", "options"];
+const JSON_FIELDS = ["taskIds", "workerIds", "belowNumbers", "earlierHeads", "options"];
 const columnOf = (field: string) =>
   field.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`) +
   (JSON_FIELDS.includes(field) ? "_json" : "");
@@ -694,12 +707,16 @@ const make = Effect.gen(function* () {
     before: StoredRunPullRequest,
     after: StoredRunPullRequest,
   ) {
+    const isReplaced = before.headSha !== null && before.headSha !== after.headSha;
+    const earlierHeads = isReplaced
+      ? union(before.earlierHeads, [before.headSha])
+      : before.earlierHeads;
     return yield* saveRow(
       (columns) => sql`
         UPDATE initiative_run_pull_requests SET ${columns} WHERE ${isPullRequest(before)}
       `,
       yield* encodePullRequest(before),
-      yield* encodePullRequest(after),
+      yield* encodePullRequest({ ...after, earlierHeads }),
       PULL_REQUEST_BOOKKEEPING,
     );
   });
@@ -853,6 +870,7 @@ const make = Effect.gen(function* () {
             defaultBranch: input.defaultBranch ?? null,
             startCommit: input.startCommit ?? null,
             checkedCommit: null,
+            checkedLocalCommit: null,
             idleAskedAt: null,
             reviewThreadId: null,
             reviewState: null,
@@ -1200,6 +1218,7 @@ const make = Effect.gen(function* () {
             headBranch: input.headBranch ?? null,
             baseBranch: input.baseBranch ?? null,
             headSha: input.headSha ?? null,
+            earlierHeads: [],
             belowNumber: null,
             belowNumbers: [],
             threadId: directWorker ?? threadId,
