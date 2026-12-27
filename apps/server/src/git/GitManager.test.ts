@@ -322,7 +322,7 @@ function createTextGeneration(
     generateReviewGuide: () => Effect.succeed({ stops: [] }),
     generateTranscriptionPostProcessing: () =>
       Effect.succeed({ transcription: "processed transcript" }),
-    findWaitingQuestions: () => Effect.succeed({ questions: [] }),
+    findWaitingQuestions: () => Effect.succeed({ questions: [], settled: [] }),
     judgeGoalFit: () => Effect.succeed({ inside: true, reason: "" }),
     ...overrides,
   };

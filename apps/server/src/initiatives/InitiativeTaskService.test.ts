@@ -1656,7 +1656,7 @@ it.effect("a task is done by its worker's own pull requests, and a rework by its
         updated_at: owner.at,
       })}`;
       expect((yield* standing).isDone).toBe(false);
-      yield* website.update("Work", { resolution: "done" });
+      yield* tasks.update({ initiativeId, id: taskId("Work"), resolution: "done" }, "user");
       expect((yield* standing).isDone).toBe(true);
       yield* website.update("Work", { resolution: null });
       expect((yield* standing).isDone).toBe(false);

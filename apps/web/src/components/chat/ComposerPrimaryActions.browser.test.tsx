@@ -105,6 +105,15 @@ it.each(["resume", "draft", "question"] as const)(
     expect(
       { resume: props.onResume, draft: props.onSubmitMessage, question: submit }[mode],
     ).toHaveBeenCalledTimes(1);
+    if (mode === "question") {
+      await act(() =>
+        (
+          screen.getByRole("button", { name: "Resume thread" }).element() as HTMLButtonElement
+        ).click(),
+      );
+      expect(props.onResume).toHaveBeenCalledTimes(1);
+      expect(submit).toHaveBeenCalledTimes(1);
+    }
     await screen.rerender(view());
     expect(screen.getByRole("button", { name: "Stop generation" }).element()).toBeEnabled();
   },

@@ -148,7 +148,10 @@ it("goes on with a run that ended", async () => {
   await expect.element(form().getByLabelText("Goal")).toHaveValue("Relaunch the website");
   await turnOn().click();
   await expect.element(mode()).toBeChecked();
-  expect(startsOf(run.server)[0]?.runId).toBe("run-again-run");
+  expect(startsOf(run.server)[0]).toMatchObject({
+    runId: "run-again-run",
+    continues: expect.any(String),
+  });
 });
 
 it("isn't there on a server without autonomous runs", async () => {

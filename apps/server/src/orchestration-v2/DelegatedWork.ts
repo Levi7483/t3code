@@ -71,6 +71,7 @@ const readOwnWork = Effect.fnUntraced(function* (
   return {
     title: shell.title,
     provider: { projectId: shell.projectId, instanceId: shell.modelSelection.instanceId },
+    inTurn,
     active: inTurn || backgroundWorkHoldsCompletion(backgroundTasks),
     hasHeldMessage: runs.some(isHeld),
     isRunning: runs.some((run) => run.status !== "queued"),
@@ -358,15 +359,26 @@ export const hasThreadStopped = Effect.fn("DelegatedWork.hasThreadStopped")(func
   options: {
     /** Workers that wait for the user, in themselves or below, count as stopped. */
     readonly ignoresWaiting?: boolean;
+    /** Only what the thread does itself counts, also while its workers go on. */
+    readonly ignoresWorkers?: boolean;
   } = {},
 ) {
   const { projections } = reads;
   const work = yield* readOwnWork(projections, threadId);
-  if (work === null || work.active || work.hasHeldMessage) return false;
-  if (role === "coordinator") {
-    // Unlike a worker's, a coordinator's pull request watch wakes it.
+  if (work === null || work.inTurn || work.hasHeldMessage) return false;
+  if (options.ignoresWorkers === true) {
     const shell = yield* projections.getThreadShell(threadId);
-    if (backgroundWorkHoldsCompletion(shell?.pendingBackgroundTasks ?? [])) return false;
+    const { subagents } = yield* projections.getThreadRecords(threadId, ["subagents"], {
+      omitSettledSubagents: true,
+    });
+    const workerTasks = new Set<string>(
+      subagents.flatMap((task) => (task.origin === "app_owned" ? [task.id] : [])),
+    );
+    const own = (shell?.pendingBackgroundTasks ?? []).filter(
+      ({ taskId }) => !workerTasks.has(taskId),
+    );
+    if (backgroundWorkHoldsCompletion(own)) return false;
+    return (yield* readOutlook(reads, threadId, work, () => true)) !== "goes on";
   }
   const workers = yield* readWorkerStates(reads, threadId);
   if ([...workers.values()].some(({ busy, blocked }) => busy && !blocked)) return false;
@@ -375,6 +387,14 @@ export const hasThreadStopped = Effect.fn("DelegatedWork.hasThreadStopped")(func
       options.ignoresWaiting === true && (blocked || stalled) ? [id] : [],
     ),
   );
+  // Unlike a worker's, a coordinator's pull request watch wakes it.
+  const pending =
+    role === "coordinator"
+      ? ((yield* projections.getThreadShell(threadId))?.pendingBackgroundTasks ?? [])
+      : work.backgroundTasks;
+  const isWaiting = (task: (typeof pending)[number]) =>
+    task.kind === "subagent" && task.childThreadId != null && waiting.has(task.childThreadId);
+  if (backgroundWorkHoldsCompletion(pending.filter((task) => !isWaiting(task)))) return false;
   if (waiting.size === 0 && (yield* hasActiveDelegatedWork(projections, threadId))) return false;
   return (yield* readOutlook(reads, threadId, work, (id) => waiting.has(id))) !== "goes on";
 });

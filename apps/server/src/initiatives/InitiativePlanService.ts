@@ -34,6 +34,7 @@ import * as SqlError from "effect/sql/SqlError";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
+import { readDueEnd } from "./runEnd.ts";
 import { readInterviewFacts } from "./interviewFacts.ts";
 import { checkContext, goalFingerprint, heldByRework } from "./runApproval.ts";
 import { findWaitLoop, hasLiveWorker } from "./taskPlans.ts";
@@ -81,6 +82,11 @@ export class InitiativePlanService extends Context.Service<
       },
       InitiativeTaskError
     >;
+    /** Whether a second model still has to say something about the run's proposals. */
+    readonly isBeingChecked: (
+      run: InitiativeRunStore.StoredRun,
+      isChecking: (context: string) => boolean,
+    ) => Effect.Effect<boolean, InitiativeTaskError>;
     /** Saves the answer to a check, or null when there was none. */
     readonly saveGoalCheck: (
       check: Pick<GoalCheck, "initiativeId" | "id" | "context"> & {
@@ -398,6 +404,21 @@ const make = Effect.gen(function* () {
     `;
   });
 
+  /** What T3 approved for the goal waits for the user once the coordinator takes that back. */
+  const endOutsideGoal = Effect.fnUntraced(function* (
+    initiativeId: ThreadId,
+    proposed: ReadonlyArray<InitiativeTaskProposal>,
+  ) {
+    const outside = proposed.flatMap(({ id, insideGoal }) => (insideGoal === false ? [id] : []));
+    if (outside.length === 0) return;
+    const approved = yield* sql<{ readonly id: InitiativeTaskId }>`
+      SELECT task_id AS "id" FROM initiative_task_plans
+      WHERE coordinator_thread_id = ${initiativeId} AND ${sql.in("task_id", outside)}
+        AND approved_by_run IS NOT NULL AND approved_at IS NOT NULL
+    `;
+    for (const { id } of approved) yield* saveEnd(initiativeId, id, {});
+  });
+
   /** Saves how the coordinator judged each task by the goal, for exactly the version saved now. */
   const saveGoalFit = Effect.fnUntraced(function* (
     initiativeId: ThreadId,
@@ -436,6 +457,7 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         // Read once that is saved, which can end approvals and so change their fingerprints.
         yield* tasks.transact(saveProposal(initiativeId, proposed));
+        yield* endOutsideGoal(initiativeId, proposed);
         yield* saveGoalFit(initiativeId, proposed, yield* readPlanned(initiativeId));
         const saved = yield* readPlanned(initiativeId);
         return proposed.map(({ id }) => saved.get(id)!);
@@ -621,6 +643,11 @@ const make = Effect.gen(function* () {
     }
   });
 
+  const readHeld = Effect.fnUntraced(function* (run: InitiativeRunStore.StoredRun) {
+    const { decisions } = yield* readInterviewFacts(sql, runs, run);
+    return heldByRework(decisions, yield* tasks.facts(run.coordinatorThreadId), run.round);
+  });
+
   const approveForRun: InitiativePlanService["Service"]["approveForRun"] = Effect.fn(
     "InitiativePlanService.approveForRun",
   )(function* ({ initiativeId, runId, isChecking }) {
@@ -642,6 +669,7 @@ const make = Effect.gen(function* () {
           FROM initiatives WHERE coordinator_thread_id = ${initiativeId}
         `;
         if (run?.runId !== runId || run.state !== "running" || initiative?.paused !== 0) return;
+        if ((yield* readDueEnd(runs, run)) !== null) return;
         const rows = yield* sql<{
           readonly id: InitiativeTaskId;
           readonly goalFingerprint: string;
@@ -660,8 +688,7 @@ const make = Effect.gen(function* () {
         `;
         if (rows.length === 0) return;
         const planned = yield* readPlanned(initiativeId);
-        const { decisions } = yield* readInterviewFacts(sql, runs, run);
-        const held = heldByRework(decisions, yield* tasks.facts(initiativeId), run.round);
+        const held = yield* readHeld(run);
         if (held === "all") return;
         const modelSelection =
           initiative.model === null ? null : yield* decodeModelSelection(initiative.model);
@@ -731,6 +758,49 @@ const make = Effect.gen(function* () {
     return { checks, retryAt, unchecked };
   });
 
+  const isBeingChecked: InitiativePlanService["Service"]["isBeingChecked"] = Effect.fn(
+    "InitiativePlanService.isBeingChecked",
+  )(
+    function* (run, isChecking) {
+      const initiativeId = run.coordinatorThreadId;
+      const rows = yield* sql<{
+        readonly id: InitiativeTaskId;
+        readonly goalFingerprint: string;
+        readonly context: string | null;
+        readonly state: string | null;
+        readonly tries: number;
+        readonly model: string;
+      }>`
+      SELECT p.task_id AS "id", p.goal_fingerprint AS "goalFingerprint",
+        p.check_context AS "context", p.check_state AS "state", p.check_tries AS "tries",
+        i.goal_check_model_json AS "model"
+      FROM initiative_task_plans p
+      JOIN initiatives i ON i.coordinator_thread_id = p.coordinator_thread_id
+      WHERE p.coordinator_thread_id = ${initiativeId} AND i.goal_check = 1
+        AND i.goal_check_model_json IS NOT NULL
+        AND p.goal_fit = 'inside' AND p.goal_fingerprint IS NOT NULL AND p.user_decides = 0
+        AND p.rework_decision_id IS NULL AND p.proposed_at IS NOT NULL
+        AND p.start_command_id IS NULL
+    `;
+      if (rows.length === 0) return false;
+      // The second model isn't asked about these, so there is nothing to wait for.
+      const held = yield* readHeld(run);
+      if (held === "all") return false;
+      const planned = yield* readPlanned(initiativeId);
+      for (const row of rows) {
+        const plan = planned.get(row.id)?.plan;
+        if (plan === undefined || plan.fingerprint === null || held.has(row.id)) continue;
+        if (plan.approval !== "proposed" && plan.approval !== "changed") continue;
+        if (row.goalFingerprint !== goalFingerprint(plan.fingerprint, run.goal)) continue;
+        const context = checkContext(row.goalFingerprint, yield* decodeModelSelection(row.model));
+        if (isChecking(context) || row.context !== context) return true;
+        if (row.state === null && row.tries < MAX_CHECK_TRIES) return true;
+      }
+      return false;
+    },
+    Effect.mapError(failed("Could not read what the second model still checks.")),
+  );
+
   const saveGoalCheck: InitiativePlanService["Service"]["saveGoalCheck"] = Effect.fn(
     "InitiativePlanService.saveGoalCheck",
   )(function* ({ initiativeId, id, context, answer }) {
@@ -780,37 +850,26 @@ const make = Effect.gen(function* () {
   const endApprovals: InitiativePlanService["Service"]["endApprovals"] = Effect.fn(
     "InitiativePlanService.endApprovals",
   )(function* (initiativeId, until) {
-    const readApproved = sql<{ readonly id: InitiativeTaskId }>`
-      SELECT task_id AS "id" FROM initiative_task_plans
+    const approved = yield* sql`
+      SELECT 1 FROM initiative_task_plans
       WHERE coordinator_thread_id = ${initiativeId} AND approved_at <= ${until}
         AND start_command_id IS NULL
+      LIMIT 1
     `.pipe(Effect.mapError(failed("Could not read the approvals of an autonomous run.")));
     // This is asked again and again, and every save has all the tasks read again.
-    if ((yield* readApproved).length === 0) return;
+    if (approved.length === 0) return;
     yield* tasks
       .transact(
-        Effect.gen(function* () {
-          const now = yield* nowIso;
-          for (const { id } of yield* readApproved) {
-            yield* sql`
-              UPDATE initiative_task_plans SET ${sql.update({
-                approved_at: null,
-                approved_fingerprint: null,
-                approved_by_run: null,
-                problem: null,
-                retry_at: null,
-                updated_at: now,
-              })}, proposed_at = COALESCE(proposed_at, ${now}), ${InitiativeTaskService.endDecision(sql)}
-              WHERE coordinator_thread_id = ${initiativeId} AND task_id = ${id}
-            `;
-          }
-        }),
+        Effect.flatMap(nowIso, (now) =>
+          InitiativeTaskService.endUnstarted(sql, { initiativeId, until, now }),
+        ),
       )
       .pipe(Effect.mapError(failed("Could not end the approvals of an autonomous run.")));
   });
 
   return InitiativePlanService.of({
     approveForRun,
+    isBeingChecked,
     saveGoalCheck,
     leaveToUser,
     endApprovals,

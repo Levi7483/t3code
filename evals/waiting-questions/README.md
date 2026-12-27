@@ -20,4 +20,4 @@ The grader checks whether a question was found, how many, that each ends with a 
 
 ## Add a case
 
-Add an entry to `cases.ts` with an `id`, a `source`, the agent's `finalReply`, optional `earlierReplies` (oldest first) and what is `expected`. Invent the text: the repo is public, so never paste a real reply. For a missed question also add a control, a similar reply that isn't waiting.
+Add an entry to `cases.ts` with an `id`, a `source`, the agent's `finalReply`, optional `earlierReplies` (oldest first) and what is `expected`. Invent the text: the repo is public, so never paste a real reply. For a question that already shows, list it in `shownQuestions`, and put the positions of those the reply settles in `settled`. For a missed question also add a control, a similar reply that isn't waiting.

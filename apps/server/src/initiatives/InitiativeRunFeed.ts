@@ -9,8 +9,10 @@ import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   isOrchestrationV2WorkActive,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { turnItemUpdateCanEndBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -47,13 +49,25 @@ const WORK_CHANGES = [
 const makeChangesWork = () => {
   // Of the provider thread that spoke last, which is the one a thread's pending work is read from.
   const pending = new Map<ThreadId, string>();
+  /** The threads in a turn, where the end of a tool changes nothing. */
+  const inTurn = new Set<ThreadId>();
+  const mayEndWork = (threadId: ThreadId, item: OrchestrationV2TurnItem) =>
+    !inTurn.has(threadId) && turnItemUpdateCanEndBackgroundWork(item);
   return (event: OrchestrationV2DomainEvent) => {
     switch (event.type) {
+      case "run.created":
+      case "run.updated":
+        if (["preparing", "starting", "running"].includes(event.payload.status)) {
+          inTurn.add(event.threadId);
+        } else inTurn.delete(event.threadId);
+        return true;
       case "subagent.updated":
         return !isOrchestrationV2WorkActive(event.payload.status);
       case "turn-item.updated":
-        return ["secret_request", "link_request", "run_interrupt_request"].includes(
-          event.payload.type,
+        return (
+          ["secret_request", "link_request", "run_interrupt_request"].includes(
+            event.payload.type,
+          ) || mayEndWork(event.threadId, event.payload)
         );
       case "provider-thread.updated": {
         const { id, appThreadId, pendingBackgroundTasks = [] } = event.payload;

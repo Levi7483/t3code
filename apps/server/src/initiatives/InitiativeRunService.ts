@@ -48,6 +48,7 @@ import * as InitiativeWorkerStart from "./InitiativeWorkerStart.ts";
 import { readInterviewFacts } from "./interviewFacts.ts";
 import { wasStoppedSince } from "./queueStop.ts";
 import { isReworkApproved, reworkGaps, reworkTasks } from "./runApproval.ts";
+import { isRunWorking, readDueEnd } from "./runEnd.ts";
 import * as RunMessages from "./runMessages.ts";
 import { queueProgress } from "./runProgress.ts";
 import { makeRunReviewer } from "./runReviewer.ts";
@@ -115,9 +116,6 @@ const failed = (message: string) => (error: unknown) =>
 const startFailed = failed("Couldn't start the autonomous run. Nothing was changed. Try again.");
 const saveFailed = failed("Could not save this. Try again.");
 const checkFailed = failed("T3 Code couldn't check this, so nothing was changed. Try again.");
-
-const isWorking = ({ state }: Pick<StoredRun, "state">) =>
-  state === "first-questions" || state === "running";
 
 const later = (at: string | null) => (at === null ? Infinity : Date.parse(at));
 const isoAt = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
@@ -283,8 +281,11 @@ const make = Effect.gen(function* () {
       }
       const known = yield* runs.current(initiativeId);
       const isNew = known === null || known.state === "finished";
-      if (known?.runId === runId && isWorking(known)) return;
-      if (isNew ? known?.runId === runId : known.runId !== runId) {
+      if (known?.runId === runId && isRunWorking(known)) return;
+      const isMeant = isNew
+        ? known?.runId !== runId && input.continues === undefined
+        : known.runId === runId && known.endedAt === (input.continues ?? null);
+      if (!isMeant) {
         return yield* refuse(
           "changed",
           "The autonomous run has changed since you opened this. Look at it again.",
@@ -292,6 +293,12 @@ const make = Effect.gen(function* () {
       }
       const { projectId } = yield* readCoordinator(initiativeId);
       const mainline = isNew ? yield* readMainline(projectId) : null;
+      const opening = { runId, initiativeId, defaultBranch: mainline?.defaultBranch ?? null };
+      const existing = isNew ? yield* watch.readExisting(opening) : null;
+      // What the end still has to stop would be forgotten once the run goes on.
+      if (!isNew && known.endReason === "fundamental") {
+        yield* locks.withLock(initiativeId, stopDependents(known));
+      }
       const model =
         goalCheck.modelSelection === null
           ? null
@@ -300,12 +307,12 @@ const make = Effect.gen(function* () {
         runId,
         Effect.gen(function* () {
           const last = yield* runs.current(initiativeId);
-          if (last?.runId === runId && isWorking(last)) return;
+          if (last?.runId === runId && isRunWorking(last)) return;
           const changed = refuse(
             "changed",
             "The autonomous run has changed since you opened this. Look at it again.",
           );
-          if (mainline !== null) {
+          if (mainline !== null && existing !== null) {
             const left =
               last === null
                 ? []
@@ -327,7 +334,7 @@ const make = Effect.gen(function* () {
               questionsUntil: isoAt(now + QUESTIONS_MS),
               ...mainline,
             });
-            yield* watch.joinExisting(runId);
+            yield* watch.joinExisting(opening, existing);
           } else {
             const membership = yield* store.membershipOf(initiativeId);
             if (membership?.halt === "archived") {
@@ -336,6 +343,21 @@ const make = Effect.gen(function* () {
                 InitiativeStore.INITIATIVE_HALT_MESSAGES.archived,
               );
             }
+            if (last === null || last.endedAt !== input.continues) return yield* changed;
+            const starting = yield* sql`
+              SELECT 1 FROM initiative_task_plans
+              WHERE coordinator_thread_id = ${initiativeId} AND start_command_id IS NOT NULL
+                AND approved_at <= ${last.endedAt}
+              LIMIT 1
+            `;
+            if (starting.length > 0) {
+              return yield* refuse(
+                "wrong-status",
+                "A worker is just being started from before the run ended. Try again in a moment.",
+              );
+            }
+            // Of a start that failed since the end. The queue and the sweep may not have seen it yet.
+            yield* plans.endApprovals(initiativeId, last.endedAt);
             const isMoved = yield* runs.move({
               runId,
               from: ["ended", "rework", "closed"],
@@ -394,7 +416,7 @@ const make = Effect.gen(function* () {
   const stop: InitiativeRunService["Service"]["stop"] = Effect.fn("InitiativeRunService.stop")(
     function* (input) {
       const run = yield* readRun(input);
-      if (isWorking(run)) yield* end(run, "user");
+      if (isRunWorking(run)) yield* end(run, "user");
     },
     Effect.mapError(saveFailed),
   );
@@ -671,7 +693,10 @@ const make = Effect.gen(function* () {
     return isAskedNow;
   });
 
-  /** Stops the workers whose tasks depend on a fundamental question, also after a restart. */
+  /**
+   * Stops the workers whose tasks depend on a fundamental question, also after a restart. Each task
+   * once, and never a worker from after the end, which the user started.
+   */
   const stopDependents = Effect.fnUntraced(function* (run: StoredRun) {
     const fundamental = (yield* runs.decisions(run.runId)).filter(
       ({ kind, createdAt }) => kind === "fundamental" && createdAt >= run.activeSince,
@@ -679,15 +704,18 @@ const make = Effect.gen(function* () {
     const named = fundamental.flatMap(({ decisionId, taskIds }) =>
       (taskIds ?? []).map((taskId) => ({ decisionId, taskId })),
     );
-    if (named.length === 0) return;
+    if (named.length === 0 || run.endedAt === null) return;
     const facts = yield* tasks.facts(run.coordinatorThreadId);
     for (const { decisionId, taskId } of named) {
       const worker = facts.find(({ task }) => task.id === taskId)?.task.worker;
       if (worker == null || worker.gone !== null) continue;
-      const commandId = CommandId.make(
-        `initiative-run-stop:${run.runId}:${decisionId}:${worker.threadId}`,
-      );
+      const commandId = CommandId.make(`initiative-run-stop:${run.runId}:${decisionId}:${taskId}`);
       if (Option.isSome(yield* receipts.getByCommandId(commandId))) continue;
+      const earlier = yield* sql`
+        SELECT 1 FROM orchestration_v2_projection_threads
+        WHERE thread_id = ${worker.threadId} AND created_at <= ${run.endedAt}
+      `;
+      if (earlier.length === 0) continue;
       yield* orchestrator.dispatch({
         type: "thread.stop",
         commandId,
@@ -746,20 +774,12 @@ const make = Effect.gen(function* () {
 
   /** What has ended a run that still works. */
   const readEnd = Effect.fnUntraced(function* (run: StoredRun, archivedAt: string | null) {
-    const { runId, coordinatorThreadId: initiativeId, activeSince } = run;
     if (archivedAt !== null) return { reason: "archived", detail: null } as const;
-    if (later(run.endsAt) <= (yield* Clock.currentTimeMillis)) {
-      return { reason: "end-time", detail: null } as const;
-    }
-    const problem = (yield* runs.decisions(runId)).find(
-      ({ kind, important, createdAt }) =>
-        kind === "problem" && important && createdAt > activeSince,
-    );
-    if (problem !== undefined) return { reason: "bypassed", detail: problem.question } as const;
-    if (run.state === "first-questions") return null;
+    const due = yield* readDueEnd(runs, run);
+    if (due !== null || run.state === "first-questions") return due;
     const [stopped] = yield* sql<{ readonly reason: string }>`
       SELECT stopped_reason AS "reason" FROM initiative_queues
-      WHERE coordinator_thread_id = ${initiativeId} AND stopped_at > ${activeSince}
+      WHERE coordinator_thread_id = ${run.coordinatorThreadId} AND stopped_at > ${run.activeSince}
     `;
     return stopped?.reason.startsWith(InitiativeQueueService.TWO_FAILURES)
       ? ({ reason: "workers-failed", detail: stopped.reason } as const)
@@ -771,7 +791,7 @@ const make = Effect.gen(function* () {
     if (run === null || run.state === "finished") return Infinity;
     const { archivedAt } = yield* readCoordinator(initiativeId);
     const isHalted = ((yield* store.membershipOf(initiativeId))?.halt ?? null) !== null;
-    if (!isWorking(run)) return yield* windDown(run, isHalted);
+    if (!isRunWorking(run)) return yield* windDown(run, isHalted);
     const ended = yield* readEnd(run, archivedAt);
     if (ended !== null) {
       yield* end(run, ended.reason, ended.detail);
@@ -822,7 +842,10 @@ const make = Effect.gen(function* () {
     ),
   );
 
-  /** A pull request above one that was reworked has to contain the rework too. */
+  /**
+   * A pull request above one that was reworked has to contain the rework too. Both heads have to be
+   * the ones that the host names now.
+   */
   const checkStacked = Effect.fnUntraced(function* (
     projectId: ProjectId,
     reworked: ReadonlyArray<InitiativeRunStore.StoredRunPullRequest>,
@@ -844,6 +867,9 @@ const make = Effect.gen(function* () {
         `T3 Code couldn't check whether #${pr.number} contains the rework of #${below.number}. Try again.`,
       );
       if (project === null || pr.headSha === null || below.headSha === null) return yield* unread;
+      for (const row of [pr, below]) {
+        if ((yield* watch.readHead(row)) !== row.headSha) return yield* unread;
+      }
       const { exitCode } = yield* git
         .execute({
           operation: "InitiativeRunService.checkStacked",
@@ -861,6 +887,19 @@ const make = Effect.gen(function* () {
         : unread;
     }
   });
+
+  const stackOf = (rows: ReadonlyArray<InitiativeRunStore.StoredRunPullRequest>) =>
+    JSON.stringify(
+      rows.map(({ host, repository, number, belowNumber, headSha, state, seenState }) => [
+        host,
+        repository,
+        number,
+        belowNumber,
+        headSha,
+        state,
+        seenState,
+      ]),
+    );
 
   const finishRework = Effect.fnUntraced(function* (
     { runId, coordinatorThreadId: initiativeId }: StoredRun,
@@ -892,6 +931,12 @@ const make = Effect.gen(function* () {
       runId,
       Effect.gen(function* () {
         const { run, decision } = yield* readDecision;
+        if (stackOf(decision.pullRequests) !== stackOf(before.pullRequests)) {
+          return yield* refuse(
+            "changed",
+            "The pull requests of this answer changed just now. Try again.",
+          );
+        }
         const facts = yield* tasks.facts(initiativeId);
         const reworks = reworkTasks(id, facts, run.round);
         if (reworks.length === 0) {
@@ -945,15 +990,21 @@ const make = Effect.gen(function* () {
         if (run.state !== "running" && !(yield* endQuestions(run.runId))) return yield* notRunning;
         return "The run goes on without the user now. Propose the tasks that the goal needs.";
       case "goal-reached": {
-        if (run.state !== "running") return yield* notRunning;
-        const { unchecked } = yield* approve(run);
-        if (unchecked.length > 0) {
-          return yield* refuse(
-            "wrong-status",
-            "A second model still checks a task that you marked as inside the goal. Report this again when that is over, or cancel the task.",
-          );
-        }
-        if (!(yield* end(run, "goal-reached"))) return yield* notRunning;
+        const isEnded = yield* runs.transact(
+          run.runId,
+          Effect.gen(function* () {
+            const now = yield* runs.current(initiativeId);
+            if (now?.runId !== run.runId || now.state !== "running") return false;
+            if (yield* plans.isBeingChecked(now, (context) => checking.has(context))) {
+              return yield* refuse(
+                "wrong-status",
+                "A second model still checks a task that you marked as inside the goal. Report this again when that is over, or cancel the task.",
+              );
+            }
+            return yield* end(now, "goal-reached");
+          }),
+        );
+        if (!isEnded) return yield* notRunning;
         return "The run has ended, so the usual rules apply again. Workers that still work finish. The user goes through the decisions next.";
       }
       case "fundamental-problem": {
@@ -972,6 +1023,13 @@ const make = Effect.gen(function* () {
               reason: input.reason,
               taskIds: input.tasks,
             });
+            // A start under way for one of these gives no worker any more.
+            if (input.tasks.length > 0) {
+              yield* sql`
+                UPDATE initiative_task_plans SET start_command_id = NULL
+                WHERE coordinator_thread_id = ${initiativeId} AND ${sql.in("task_id", input.tasks)}
+              `;
+            }
             return yield* end(now, "fundamental", input.question);
           }),
         );

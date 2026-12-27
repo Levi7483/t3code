@@ -431,6 +431,23 @@ export const endDecision = (sql: SqlClient.SqlClient) => sql`
   END
 `;
 
+/** Has every approval up to `until` that hasn't started wait for the user again. */
+export const endUnstarted = (
+  sql: SqlClient.SqlClient,
+  { initiativeId, until, now }: Record<"initiativeId" | "until" | "now", string>,
+) => sql`
+  UPDATE initiative_task_plans SET ${sql.update({
+    approved_at: null,
+    approved_fingerprint: null,
+    approved_by_run: null,
+    problem: null,
+    retry_at: null,
+    updated_at: now,
+  })}, proposed_at = COALESCE(proposed_at, ${now}), ${endDecision(sql)}
+  WHERE coordinator_thread_id = ${initiativeId} AND approved_at <= ${until}
+    AND start_command_id IS NULL
+`;
+
 /**
  * What the stops after a run found left to end. The stop can be recorded on another run. A later
  * one finds less to end, so 'waiting' wins, which max() picks over 'leftover'.
@@ -524,6 +541,17 @@ const make = Effect.gen(function* () {
       })}, ${endDecision(sql)}
     `;
   });
+
+  /** Whether the task carries out an answer that the user changed after a run. */
+  const isRework = (initiativeId: ThreadId, id: InitiativeTaskId) =>
+    Effect.map(
+      sql`
+        SELECT 1 FROM initiative_task_plans
+        WHERE coordinator_thread_id = ${initiativeId} AND task_id = ${id}
+          AND rework_decision_id IS NOT NULL
+      `,
+      (rows) => rows.length > 0,
+    );
 
   /** Voids each approval whose task is no longer what was approved. */
   const voidChanged = Effect.gen(function* () {
@@ -1105,6 +1133,16 @@ const make = Effect.gen(function* () {
         if (resolution !== undefined && resolution !== (task.resolution?.outcome ?? null)) {
           values.resolution = resolution;
           values.resolved_at = resolution === null ? null : now;
+        }
+        if (
+          by === "agent" &&
+          (values.worker_thread_id != null || values.resolution === "done") &&
+          (yield* isRework(initiativeId, id))
+        ) {
+          return yield* refuse(
+            "wrong-status",
+            "This task is rework, which only the user approves. T3 Code starts its worker after that, and it is done once the user has kept the result.",
+          );
         }
         if (after !== undefined && after !== id) {
           values.position = yield* openPosition(initiativeId, after);

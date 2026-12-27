@@ -41,7 +41,8 @@ it.each<readonly [string, Expected, Found, ReadonlyArray<string>]>([
 });
 
 // The evals call the model directly, so a reply the server never sends to it would go unnoticed.
-it.each(cases.filter(({ expected }) => expected.waiting))(
+// With a question already shown, the server sends every reply.
+it.each(cases.filter(({ expected, shownQuestions }) => expected.waiting && !shownQuestions))(
   "the server asks the model about $id",
   ({ finalReply, earlierReplies = [] }) => {
     expect([finalReply, ...earlierReplies].some(mayContainQuestion)).toBe(true);

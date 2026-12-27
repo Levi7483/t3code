@@ -132,6 +132,7 @@ import {
   sentMessageFromToolItem,
 } from "@t3tools/shared/toolOutput";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
+import { PLAIN_TEXT_QUESTION_REQUEST_PREFIX } from "@t3tools/shared/plainTextQuestion";
 import { TURN_FOLD_CLASSIFICATION_TEXT_MAX_CHARS } from "@t3tools/shared/turnFoldReplies";
 import { threadHtmlRenderAttachmentIds } from "../attachmentStore.ts";
 import { DELEGATED_TASK_MESSAGE_CONDITION } from "./delegatedTaskMessage.ts";
@@ -7762,6 +7763,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             AND NOT EXISTS (
               SELECT 1 FROM orchestration_v2_projection_runtime_requests request
               WHERE request.thread_id = t.thread_id AND request.status = 'pending'
+                -- As waitsForRequest.
+                AND request.runtime_request_id NOT GLOB ${`${PLAIN_TEXT_QUESTION_REQUEST_PREFIX}*`}
             )`
             }
           ORDER BY t.thread_id

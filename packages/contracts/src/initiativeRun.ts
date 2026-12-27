@@ -299,6 +299,11 @@ export const InitiativeRunStartInput = Schema.Struct({
   initiativeId: ThreadId,
   /** The open run's id to go on with it, else a new one. Starting twice with an id is safe. */
   runId: InitiativeRunId,
+  /**
+   * To go on with a run that has ended: the end that the user saw. Without it, or after another
+   * end, nothing starts, so a request that arrives late can't undo a stop.
+   */
+  continues: Schema.optionalKey(IsoDateTime),
   goal: Schema.String,
   endsAt: Schema.NullOr(IsoDateTime),
   /** Whether a second model also checks each task that the coordinator calls part of the goal. */

@@ -314,7 +314,14 @@ it.each<{
   },
 ])("the replies to read when $when", ({ turns, expected }) => {
   const { runs, messages, replies, checked } = thread(turns);
-  expect(repliesToRead({ runs, messages, replies, checked })).toEqual(expected);
+  expect(repliesToRead({ runs, messages, replies, checked, role: "worker" })).toEqual(expected);
+});
+
+it("another agent's message doesn't answer a coordinator", () => {
+  const read = (message: NonNullable<Turn["message"]>) =>
+    repliesToRead({ ...thread(between({ message })), role: "coordinator" });
+  expect(read({ createdBy: "agent" })).toEqual(both);
+  expect(read({})).toEqual(onlyLatest);
 });
 
 it.each<{ readonly top: string; readonly turn: Turn; readonly expected: number }>([

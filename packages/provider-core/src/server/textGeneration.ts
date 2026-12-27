@@ -128,6 +128,8 @@ export interface WaitingQuestionsInput {
   openQuestions: ReadonlyArray<string>;
   /** Whether the user approves new tasks with a button, so that a reply about it asks nothing. */
   approvesTasksInApp: boolean;
+  /** What this thread already asks the user, found in its earlier replies. */
+  shownQuestions: ReadonlyArray<string>;
   modelSelection: ModelSelection;
   projectId?: ProjectId | null | undefined;
 }
@@ -139,6 +141,8 @@ export interface WaitingQuestionsResult {
     question: string;
     options: ReadonlyArray<{ label: string; description: string }>;
   }>;
+  /** The positions in `shownQuestions` of those the agent no longer needs answered. */
+  settled: ReadonlyArray<number>;
 }
 
 export interface GoalFitInput {

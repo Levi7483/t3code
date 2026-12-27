@@ -167,6 +167,7 @@ it.effect("a client follows the run's status, and its working workers only while
 it.effect.each([
   "asks for a secret",
   "ends its background work",
+  "ends a tool that outlived its turn",
   "has only a helper that failed",
   "is deleted",
 ] as const)("a worker that %s no longer counts as working", (change) =>
@@ -243,16 +244,35 @@ it.effect.each([
             ),
           ],
         });
+      const tool = (status: "running" | "completed") =>
+        kit.eventSink.write({
+          events: [
+            turnItemUpdatedEvent(
+              `tool:${status}`,
+              makeTurnItem(worker.id, TurnItemId.make("tool"), now, {
+                type: "dynamic_tool",
+                runId: RunId.make(`run:${worker.id}`),
+                status,
+                toolName: "build",
+                input: {},
+              }),
+            ),
+          ],
+        });
       // Each stops the worker, and starts it again if that is possible.
       const steps = {
         "asks for a secret": [secret("waiting"), secret("completed")],
         "ends its background work": [background(), background("build")],
+        "ends a tool that outlived its turn": [tool("completed")],
         "has only a helper that failed": change.includes("helper") ? [yield* helperFailed] : [],
         "is deleted": [kit.saveThread("thread.deleted", { ...worker, deletedAt: now })],
       }[change];
       if (change === "ends its background work") {
         yield* background("build");
         yield* kit.createRun(worker, "completed");
+      } else if (change === "ends a tool that outlived its turn") {
+        yield* kit.createRun(worker, "completed");
+        yield* tool("running");
       } else if (change === "has only a helper that failed") {
         yield* background("task:helper");
         yield* kit.createRun(worker, "completed");

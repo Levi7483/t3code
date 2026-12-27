@@ -31,6 +31,9 @@ export const plainTextQuestionIds = (runId: RunId) => ({
 export const plainTextQuestionClearId = (requestId: RuntimeRequestId) =>
   CommandId.make(`server:plain-text-question-clear:${requestId}`);
 
+/** How a found question ends that is settled or asked again in a new request. The user dismisses with "cancel". */
+export const CLOSED_BY_T3 = "decline";
+
 /** T3 Code repeats these under the same id, so a refusal must not be the answer for good. */
 export const leavesNoReceipt = (command: OrchestrationV2ServerCommand) =>
   command.type === "plain_text_question.record" ||
@@ -61,22 +64,39 @@ export const runsToRead = (runs: Runs, messages: Messages) =>
     .filter((run) => run.status !== "queued" && !neverStarted(run))
     .toSorted((left, right) => (runRanAfter(left, right) ? -1 : 1));
 
-/** Whether the thread went on after the turn that asked this, or that turn is gone. */
-export const isOvertaken = (requestId: RuntimeRequestId, runs: Runs, messages: Messages) => {
-  const asking = runs.find((run) => plainTextQuestionIds(run.id).requestId === requestId);
-  return (
-    asking === undefined ||
-    asking.status === "rolled_back" ||
-    withoutIdleCompactions(runs, messages).some(
-      (run) => run.ordinal > asking.ordinal && !neverStarted(run),
-    )
-  );
-};
+type Role = "coordinator" | "worker";
 
-/** Whether a person or another agent wrote this message, rather than T3 Code or a schedule. */
+/**
+ * Whether the thread went on after the turn that asked this, or that turn is gone. Workers'
+ * reports keep starting a coordinator's turns, so there only the user's message counts, and any
+ * other turn is judged by its reply.
+ */
+export const isOvertaken = (
+  asking: OrchestrationV2Run | null,
+  runs: Runs,
+  messages: Messages,
+  role: Role,
+) =>
+  asking === null ||
+  asking.status === "rolled_back" ||
+  withoutIdleCompactions(runs, messages).some(
+    (run) =>
+      run.ordinal > asking.ordinal &&
+      // It can still be removed, and nothing would find the question again.
+      run.status !== "queued" &&
+      !neverStarted(run) &&
+      (role === "worker" ||
+        messages.some((message) => message.runId === run.id && someoneWrote(message, run, role))),
+  );
+
+/**
+ * Whether this message can answer the thread, rather than one of T3 Code or a schedule. A
+ * coordinator's can only come from the user: its workers write to it too.
+ */
 const someoneWrote = (
   message: OrchestrationV2ConversationMessage,
   run: OrchestrationV2Run | undefined,
+  role: Role,
 ) => {
   if (message.role !== "user") return false;
   if (run?.manualContinuationOfRunId !== undefined) return true;
@@ -85,6 +105,7 @@ const someoneWrote = (
     run?.usageLimitContinuationOfRunId !== undefined ||
     run?.restartContinuationOfRunId !== undefined;
   if (continuesByItself && run.userMessageId === message.id) return false;
+  if (role === "coordinator" && message.createdBy === "agent") return false;
   return (
     message.notification === undefined &&
     message.delegatedCompletion === undefined &&
@@ -93,35 +114,46 @@ const someoneWrote = (
   );
 };
 
-/** What the agent said since someone last wrote and since a question was last looked for. */
-export const repliesToRead = ({
-  runs,
-  messages,
-  replies,
-  checked,
-}: {
+/** When someone last wrote to the thread, in milliseconds, as far as these runs go back. */
+export const lastWrittenAt = (runs: Runs, messages: Messages, role: Role) => {
+  const runsById = new Map(runs.map((run) => [run.id, run]));
+  return Math.max(
+    ...messages
+      .filter((message) =>
+        someoneWrote(
+          message,
+          message.runId === null ? undefined : runsById.get(message.runId),
+          role,
+        ),
+      )
+      .map((message) => DateTime.toEpochMillis(message.createdAt)),
+  );
+};
+
+interface Turns {
   readonly runs: Runs;
   readonly messages: Messages;
   readonly replies: ReadonlyMap<RunId, string>;
   /** "cleared" by T3 Code, or "done" for any other turn that was looked at. */
   readonly checked: ReadonlyMap<RunId, "no" | "cleared" | "done">;
-}) => {
-  const runsById = new Map(runs.map((run) => [run.id, run]));
-  const lastWritten = Math.max(
-    ...messages
-      .filter((message) =>
-        someoneWrote(message, message.runId === null ? undefined : runsById.get(message.runId)),
-      )
-      .map((message) => DateTime.toEpochMillis(message.createdAt)),
-  );
-  const collected: Array<string> = [];
+  readonly role: Role;
+}
+
+/** What the agent said since someone last wrote and since a question was last looked for, latest first. */
+export const unreadReplies = ({ runs, messages, replies, checked, role }: Turns) => {
+  const lastWritten = lastWrittenAt(runs, messages, role);
+  const unread: Array<{ readonly run: OrchestrationV2Run; readonly reply: string }> = [];
   for (const run of runsToRead(runs, messages)) {
     if (run.completedAt !== null && DateTime.toEpochMillis(run.completedAt) < lastWritten) break;
     if (checked.get(run.id) === "done") break;
     const reply = run.status === "completed" ? replies.get(run.id) : undefined;
-    if (reply !== undefined && reply.trim() !== "") collected.push(reply);
+    if (reply !== undefined && reply.trim() !== "") unread.push({ run, reply });
   }
-  const [finalReply, ...earlier] = collected;
+  return unread;
+};
+
+export const repliesToRead = (turns: Turns) => {
+  const [finalReply, ...earlier] = unreadReplies(turns).map(({ reply }) => reply);
   if (finalReply === undefined) return null;
   // Later reports can answer the question, but too many of them would crowd it out of the prompt.
   const fits = earlier.reduce((sum, { length }) => sum + length, 0) <= MAX_EARLIER_REPLIES_LENGTH;

@@ -1,5 +1,14 @@
-import type { ProjectId, RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import {
+  type ProjectId,
+  RunId,
+  type RuntimeRequestId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2PendingRuntimeRequestSummary,
+  OrchestrationV2Run,
+  OrchestrationV2UserInputQuestion,
+} from "@t3tools/contracts/orchestrationV2";
 import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import { subagentResultForRun } from "@t3tools/provider-core/server/subagentProjection";
@@ -38,6 +47,7 @@ import { hasThreadStopped } from "./DelegatedWork.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import {
   isOvertaken,
+  lastWrittenAt,
   latestRealRun,
   mayContainQuestion,
   PLAIN_TEXT_QUESTION_COMMAND_PREFIX,
@@ -45,6 +55,7 @@ import {
   plainTextQuestionIds,
   repliesToRead,
   runsToRead,
+  unreadReplies,
 } from "./plainTextQuestion.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { linkTerminalAtMs } from "./ThreadSettlementService.ts";
@@ -73,6 +84,8 @@ interface Attempts {
   readonly runId: RunId;
   readonly byModel: Map<string, { readonly count: number; readonly lastAt: number }>;
 }
+
+type FoundQuestion = Pick<OrchestrationV2UserInputQuestion, "header" | "question" | "options">;
 
 /** Whether to leave a turn alone for now because looking at it has failed. */
 type IsHeldBack = (runId: RunId, projectId: ProjectId) => boolean;
@@ -161,6 +174,14 @@ const make = Effect.gen(function* () {
   const checks = yield* Semaphore.make(MAX_CHECKS_AT_ONCE);
   const failedAttempts = new Map<ThreadId, Attempts>();
 
+  const clear = (threadId: ThreadId, requestId: RuntimeRequestId) =>
+    orchestrator.dispatch({
+      type: "thread.user-input.dismiss",
+      commandId: plainTextQuestionClearId(requestId),
+      threadId,
+      requestId,
+    });
+
   const clearOvertaken = Effect.fn("PlainTextQuestionReactor.clearOvertaken")(function* (
     threadId: ThreadId,
     role: InitiativeStore.InitiativeMembership["role"],
@@ -182,31 +203,28 @@ const make = Effect.gen(function* () {
       messageRunIds: runs.map((run) => run.id),
     });
     for (const { id: requestId } of found) {
-      const asking = runs.find((run) => plainTextQuestionIds(run.id).requestId === requestId);
+      const askingId = RunId.make(requestId.slice(PLAIN_TEXT_QUESTION_REQUEST_PREFIX.length));
+      const asking =
+        runs.find((run) => run.id === askingId) ??
+        (yield* projections.getRun(threadId, askingId)) ??
+        null;
       if (
-        !isOvertaken(requestId, runs, messages) &&
+        !isOvertaken(asking, runs, messages, role) &&
         !(asking && pullRequestsFinishedSince(asking, role, thread.pullRequests))
       ) {
         continue;
       }
-      yield* orchestrator
-        .dispatch({
-          type: "thread.user-input.dismiss",
-          commandId: plainTextQuestionClearId(requestId),
-          threadId,
-          requestId,
-        })
-        .pipe(
-          Effect.catch((error) =>
-            Effect.gen(function* () {
-              const request = yield* projections.getRuntimeRequest(threadId, requestId);
-              const details = { threadId, requestId, reason: reasonOf(Cause.fail(error)) };
-              yield* request?.status === "pending"
-                ? Effect.logWarning("Could not clear an outdated plain text question", details)
-                : Effect.logDebug("An outdated plain text question was already closed", details);
-            }),
-          ),
-        );
+      yield* clear(threadId, requestId).pipe(
+        Effect.catch((error) =>
+          Effect.gen(function* () {
+            const request = yield* projections.getRuntimeRequest(threadId, requestId);
+            const details = { threadId, requestId, reason: reasonOf(Cause.fail(error)) };
+            yield* request?.status === "pending"
+              ? Effect.logWarning("Could not clear an outdated plain text question", details)
+              : Effect.logDebug("An outdated plain text question was already closed", details);
+          }),
+        ),
+      );
     }
   });
 
@@ -285,6 +303,57 @@ const make = Effect.gen(function* () {
       resolveProjectProviderInstanceEnabled(settings, projectId, instanceId),
     );
 
+  /** Whether the app shows an Approve or Continue button, or did at some time since then. */
+  const hasButton = Effect.fnUntraced(function* (threadId: ThreadId, since: DateTime.Utc) {
+    const rows = yield* sql`
+      SELECT 1 FROM initiative_task_plans
+      WHERE coordinator_thread_id = ${threadId} AND (
+        (proposed_at IS NOT NULL AND approved_at IS NULL)
+        OR approved_at > ${DateTime.formatIso(since)}
+        OR sent_back_at > ${DateTime.formatIso(since)}
+      )
+      UNION ALL
+      SELECT 1 FROM initiative_queues
+      WHERE coordinator_thread_id = ${threadId} AND stopped_at IS NOT NULL
+      LIMIT 1
+    `;
+    return rows.length > 0;
+  });
+
+  /** The questions found in this coordinator's earlier replies that still wait. */
+  const readShown = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    requestIds: ReadonlyArray<RuntimeRequestId>,
+  ) {
+    if (requestIds.length === 0) return [];
+    const { turnItems } = yield* projections.getThreadRecords(threadId, ["turnItems"], {
+      turnItemRequestIds: [...requestIds],
+      turnItemTypes: ["user_input_request"],
+    });
+    return turnItems.flatMap((item) =>
+      item.type === "user_input_request"
+        ? [{ requestId: item.requestId, questions: item.questions }]
+        : [],
+    );
+  });
+
+  /** The questions of this coordinator the user has dismissed since they last wrote to it. */
+  const readDismissed = Effect.fnUntraced(function* (threadId: ThreadId, lastWritten: number) {
+    const requests = yield* sql<{ readonly id: RuntimeRequestId; readonly createdAt: string }>`
+      SELECT runtime_request_id AS "id", created_at AS "createdAt"
+      FROM orchestration_v2_projection_runtime_requests
+      WHERE thread_id = ${threadId} AND status = 'resolved'
+        AND runtime_request_id GLOB ${`${PLAIN_TEXT_QUESTION_REQUEST_PREFIX}*`}
+        AND json_extract(payload_json, '$.decision') = 'cancel'
+      ORDER BY created_at DESC
+    `;
+    const shown = yield* readShown(
+      threadId,
+      requests.flatMap(({ id, createdAt }) => (Date.parse(createdAt) > lastWritten ? [id] : [])),
+    );
+    return shown.flatMap(({ questions }) => questions.map(({ question }) => question));
+  });
+
   /** The unread replies of a thread that has stopped, or null when it isn't to be checked now. */
   const readStopped = Effect.fn("PlainTextQuestionReactor.readStopped")(function* (
     threadId: ThreadId,
@@ -294,6 +363,11 @@ const make = Effect.gen(function* () {
     const membership = yield* initiatives.membershipOf(threadId);
     if (membership === null || membership.halt !== null) return null;
     const { role } = membership;
+    const holdsBack = ({
+      kind,
+      id,
+    }: Pick<OrchestrationV2PendingRuntimeRequestSummary, "kind" | "id">) =>
+      kind !== "auth_refresh" && !(role === "coordinator" && isPlainTextQuestionId(id));
     const shell = yield* projections.getThreadShell(threadId);
     if (
       shell === null ||
@@ -303,8 +377,7 @@ const make = Effect.gen(function* () {
       shell.settledAt !== null ||
       shell.handoff?.state === "departing" ||
       shell.handoff?.state === "departed" ||
-      (shell.pendingRuntimeRequest !== null &&
-        shell.pendingRuntimeRequest.kind !== "auth_refresh") ||
+      (shell.pendingRuntimeRequest !== null && holdsBack(shell.pendingRuntimeRequest)) ||
       backgroundWorkNeedsUserAction(shell.pendingBackgroundTasks ?? []) ||
       (shell.pendingGuestMessageCount ?? 0) > 0 ||
       (shell.interactionMode === "plan" && shell.hasActionableProposedPlan)
@@ -328,7 +401,7 @@ const make = Effect.gen(function* () {
       },
     );
     if (
-      runtimeRequests.some((request) => request.kind !== "auth_refresh") ||
+      runtimeRequests.some(holdsBack) ||
       runs.some((run) =>
         ["queued", "preparing", "starting", "running", "waiting"].includes(run.status),
       )
@@ -357,6 +430,7 @@ const make = Effect.gen(function* () {
       { projections, orchestrator, limitSettings, isProviderEnabled },
       threadId,
       role,
+      { ignoresWorkers: role === "coordinator" },
     );
     if (!hasStopped) return null;
 
@@ -390,14 +464,28 @@ const make = Effect.gen(function* () {
         return [runId, cleared ? "cleared" : "done"] as const;
       }),
     );
+    const turns = { runs, messages, replies, checked, role };
+    const oldestRead = unreadReplies(turns).at(-1)?.run ?? run;
     return {
       runId: run.id,
       latestRunId: runs.reduce((latest, next) => (next.ordinal > latest.ordinal ? next : latest))
         .id,
       projectId: shell.projectId,
-      approvesTasksInApp: initiatives.planApproval && role === "coordinator",
+      role,
+      shown: yield* readShown(
+        threadId,
+        runtimeRequests.flatMap(({ id }) => (isPlainTextQuestionId(id) ? [id] : [])),
+      ),
+      dismissed:
+        role === "coordinator"
+          ? yield* readDismissed(threadId, lastWrittenAt(runs, messages, role))
+          : [],
+      approvesTasksInApp:
+        initiatives.planApproval &&
+        role === "coordinator" &&
+        (yield* hasButton(threadId, oldestRead.startedAt ?? oldestRead.requestedAt)),
       worktreePath: shell.worktreePath,
-      replies: repliesToRead({ runs, messages, replies, checked }),
+      replies: repliesToRead(turns),
       ...(yield* readFamily(threadId)),
     };
   });
@@ -418,9 +506,14 @@ const make = Effect.gen(function* () {
   });
 
   type Stopped = NonNullable<Effect.Success<ReturnType<typeof readForCheck>>>;
-  type FoundQuestions = TextGeneration.WaitingQuestionsResult["questions"];
+  type FoundQuestions = ReadonlyArray<FoundQuestion>;
 
-  const record = (threadId: ThreadId, { runId, latestRunId }: Stopped, questions: FoundQuestions) =>
+  const record = (
+    threadId: ThreadId,
+    { runId, latestRunId, role, shown }: Stopped,
+    questions: FoundQuestions,
+    change: { readonly closesAll?: true; readonly keeps?: ReadonlyArray<string> } = {},
+  ) =>
     orchestrator
       .dispatch({
         type: "plain_text_question.record",
@@ -428,9 +521,15 @@ const make = Effect.gen(function* () {
         threadId,
         runId,
         expectedLatestRunId: latestRunId,
-        questions: questions.map((question, index) => ({
+        whileWorkersRun: role === "coordinator",
+        openRequestIds: shown.map(({ requestId }) => requestId),
+        closesOpenRequests: change.closesAll === true,
+        ...(change.keeps === undefined ? {} : { keptQuestionIds: change.keeps }),
+        questions: questions.map(({ header, question, options }, index) => ({
           id: `question-${index + 1}`,
-          ...question,
+          header,
+          question,
+          options,
           allowCustomAnswer: true,
         })),
       })
@@ -473,7 +572,9 @@ const make = Effect.gen(function* () {
     if (
       replies === null ||
       isFundamentalProblem(replies.finalReply) ||
-      ![replies.finalReply, ...replies.earlierReplies].some(mayContainQuestion)
+      // Any reply can settle a question that is already shown.
+      (stopped.shown.length === 0 &&
+        ![replies.finalReply, ...replies.earlierReplies].some(mayContainQuestion))
     ) {
       yield* record(threadId, stopped, []).pipe(
         catchFailure((cause) => logFailure(threadId, runId, cause)),
@@ -494,17 +595,22 @@ const make = Effect.gen(function* () {
       // The thread can have moved on while this waited for its place.
       const current = yield* readForCheck(threadId);
       if (current?.runId !== runId) return null;
-      const { projectId, openQuestions, approvesTasksInApp } = current;
+      const { projectId, openQuestions, approvesTasksInApp, shown, dismissed } = current;
       below = current.below;
-      if (current.replies === null) return { questions: [], openQuestions };
+      if (current.replies === null) return { questions: [], settled: [], openQuestions, shown };
       const busy = new Set(yield* threadLock.activeKeys);
       if (below.some((id) => busy.has(id))) return "wait";
       asked = true;
-      const { questions } = yield* textGeneration
+      const { questions, settled } = yield* textGeneration
         .findWaitingQuestions({
           cwd,
           ...current.replies,
           openQuestions: openQuestions.flatMap(({ texts }) => texts),
+          // A dismissed one must not come back either when a later reply repeats it.
+          shownQuestions: [
+            ...shown.flatMap(({ questions }) => questions.map(({ question }) => question)),
+            ...dismissed,
+          ],
           approvesTasksInApp,
           modelSelection,
           projectId,
@@ -512,7 +618,7 @@ const make = Effect.gen(function* () {
         .pipe(
           timeoutResponse({ operation: "findWaitingQuestions", responseTimeout: CHECK_TIMEOUT }),
         );
-      return { questions, openQuestions };
+      return { questions, settled, openQuestions, shown };
     });
     // The user is asked once, so the threads below go first: what they ask is then known to be open.
     // This only waits downwards and without one of the places, so two checks can't block each other.
@@ -529,7 +635,13 @@ const make = Effect.gen(function* () {
     const checkOnce = Effect.fnUntraced(function* (mayRepeat: boolean) {
       const answer = yield* askAfterThreadsBelow;
       const still = answer === null ? null : yield* readForCheck(threadId);
-      if (answer === null || still?.runId !== runId) {
+      const idsOf = (shown: Stopped["shown"]) => shown.map(({ requestId }) => requestId).join();
+      if (
+        answer === null ||
+        still?.runId !== runId ||
+        // The user has dismissed one, and it must not come back.
+        idsOf(still.shown) !== idsOf(answer.shown)
+      ) {
         yield* Effect.logDebug("The thread moved on while it was checked for a question", {
           threadId,
           runId,
@@ -545,7 +657,16 @@ const make = Effect.gen(function* () {
       ) {
         return false;
       }
-      yield* record(threadId, still, questions);
+      const shown = still.shown.flatMap((request) => request.questions);
+      const waiting = shown.filter((_, index) => !answer.settled.includes(index));
+      const keepsRequest = waiting.length > 0 && still.shown.length === 1;
+      if (questions.length === 0 && (keepsRequest || shown.length === 0)) {
+        // The same request stays, so the user isn't alerted again and keeps a started answer.
+        const keeps = waiting.map(({ id }) => id);
+        yield* record(threadId, still, [], waiting.length < shown.length ? { keeps } : {});
+        return true;
+      }
+      yield* record(threadId, still, [...waiting, ...questions], { closesAll: true });
       return true;
     });
     yield* Effect.gen(function* () {
@@ -569,6 +690,10 @@ const make = Effect.gen(function* () {
   // Every run event of every thread comes here, and most threads belong to no initiative.
   const react: PlainTextQuestionReactor["Service"]["react"] = Effect.fnUntraced(
     function* (threadId) {
+      const membership = yield* initiatives.membershipOf(threadId);
+      if (membership === null) return;
+      // Not behind a check, which can wait for its model for a long time.
+      yield* clearOvertaken(threadId, membership.role);
       if (nextInLine.has(threadId)) return;
       nextInLine.add(threadId);
       let started = false;
@@ -578,8 +703,6 @@ const make = Effect.gen(function* () {
           Effect.gen(function* () {
             started = true;
             nextInLine.delete(threadId);
-            const membership = yield* initiatives.membershipOf(threadId);
-            if (membership === null) return;
             yield* clearOvertaken(threadId, membership.role);
             yield* check(threadId);
           }),
@@ -681,8 +804,11 @@ const make = Effect.gen(function* () {
   )(function* () {
     const running = yield* FiberSet.make<void>();
     yield* forkParked(
-      Stream.runForEach(orchestrator.streamReactorEvents("lifecycle"), (event) =>
-        event.type === "run.created" || event.type === "run.updated"
+      Stream.runForEach(orchestrator.streamReactorEvents("withTurnItems"), (event) =>
+        event.type === "run.created" ||
+        event.type === "run.updated" ||
+        // A message sent into a running turn changes no run.
+        (event.type === "turn-item.updated" && event.payload.type === "user_message")
           ? Effect.asVoid(FiberSet.run(running, react(event.threadId)))
           : Effect.void,
       ).pipe(
