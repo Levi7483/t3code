@@ -1,6 +1,7 @@
 import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { InitiativeQueue } from "@t3tools/contracts/initiativeTask";
+import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
 import type * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -14,6 +15,7 @@ import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { environmentPresentations } from "~/state/presentation";
 import {
   addThread,
+  answerRpc,
   dropConnection,
   ENVIRONMENT_ID,
   type FakeDriver,
@@ -21,7 +23,7 @@ import {
   signInWith,
   threadWithHistory,
 } from "../../../test/fakeEnvironment";
-import { asking, marked, sentAnswers, workedBy } from "../../../test/initiativeFixtures";
+import { asking, marked, sentAnswers, settled, workedBy } from "../../../test/initiativeFixtures";
 import {
   CHANGED_MESSAGE,
   HAS_WORKER_MESSAGE,
@@ -302,6 +304,74 @@ it("Queued says what will happen before the card is let go", async () => {
   await held.over(column("Working"));
   await held.drop();
   expect(server.calls).toEqual([]);
+});
+
+it.each(["the task list", "the initiative", "the connection"])(
+  "Queued promises no start once %s is lost",
+  async (lost) => {
+    const failed = Deferred.makeUnsafe<never, Effect.Error<ReturnType<typeof refusedChange>>>();
+    const untilLost = (live: Stream.Stream<unknown>) =>
+      Stream.merge(live, Stream.fromEffect(Deferred.await(failed)));
+    await using opened = await openBoard(`lost-${lost.replace(" ", "-")}`, {
+      knowsRepository: true,
+      queue: { running: 0 },
+      tasks: [plannedTask("notes", NOTES, proposed)],
+      ...(lost === "the task list" && { readTasks: untilLost }),
+      ...(lost === "the initiative" && { readInitiatives: untilLost }),
+    });
+    await shows({ "To do": [NOTES], Queued: [] });
+    await using held = await hold(NOTES);
+    await held.over(column("Queued"));
+    await showsHint("Starts now");
+    await using stack = new AsyncDisposableStack();
+    if (lost === "the connection") stack.use(dropConnection());
+    else Deferred.doneUnsafe(failed, refusedChange("Could not read it."));
+    await showsHint("Starts as soon as it can");
+    await held.over(column("Working"));
+    await held.drop();
+    expect(opened.server.calls).toEqual([]);
+  },
+);
+
+it("Queued promises a start after a settled worker's task only once the workers are read", async () => {
+  const id = "unread-workers";
+  const root = ThreadId.make(id);
+  const done = { ...worker(root, "done", "Export worker"), shell: settled };
+  const read = Deferred.makeUnsafe<void>();
+  using _family = answerRpc(ORCHESTRATION_V2_WS_METHODS.getThreadFamily, (_input, usual) =>
+    Effect.andThen(Deferred.await(read), Effect.suspend(usual as () => Effect.Effect<unknown>)),
+  );
+  await using _opened = await openBoard(id, {
+    knowsRepository: true,
+    queue: { running: 0 },
+    tasks: [
+      plannedTask("csv", CSV, {}, workedBy(done.id, { resolved: true })),
+      plannedTask("notes", NOTES, { ...proposed, waitsFor: [taskId("csv")] }),
+    ],
+    // The app only reads the workers from a server that leaves some out of its thread list.
+    threads: () => [done, { ...worker(root, "old", "Config worker"), olderSettled: true }],
+  });
+  await shows({ "To do": [NOTES], Queued: [], Done: [CSV] });
+  await using held = await hold(NOTES);
+  await held.over(column("Queued"));
+  await showsHint("Starts as soon as it can");
+  Deferred.doneUnsafe(read, Effect.void);
+  await showsHint("Starts now");
+  await held.over(column("Working"));
+});
+
+it("Queued promises no start beside a running worker while the repository is unknown", async () => {
+  await using opened = await openBoard("unknown-repository", {
+    queue: { running: 0 },
+    tasks: [plannedTask("notes", NOTES, proposed)],
+  });
+  await shows({ "To do": [NOTES], Queued: [] });
+  await using held = await hold(NOTES);
+  await held.over(column("Queued"));
+  await showsHint("Starts now");
+  opened.server.setQueue({ running: 1 });
+  await showsHint("Starts as soon as it can");
+  await held.over(column("Working"));
 });
 
 it.each([

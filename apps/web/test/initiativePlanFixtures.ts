@@ -141,6 +141,8 @@ export interface ServePlanOptions {
   readonly readTasks?: (
     live: Stream.Stream<unknown>,
   ) => Stream.Stream<unknown, InitiativeTaskError>;
+  /** Answers a read of the initiatives, in place of `live`. */
+  readonly readInitiatives?: ServePlanOptions["readTasks"];
 }
 
 const waitingSuggestion = (index: number): InitiativeLinearSuggestion => ({
@@ -194,7 +196,8 @@ export function servePlan(id: string, options: ServePlanOptions) {
         ...(options.knowsRepository
           ? {
               withoutProjects: true,
-              extraProjects: [{ id: PROJECT_ID, title: "render", repositoryIdentity: REPOSITORY }],
+              // Its own title, so its own folder: the app remembers the repository of a folder.
+              extraProjects: [{ id: PROJECT_ID, title: "website", repositoryIdentity: REPOSITORY }],
             }
           : {}),
       },
@@ -316,7 +319,12 @@ export function servePlan(id: string, options: ServePlanOptions) {
   answer(WS_METHODS.initiativeTasksUpdate, ({ id: task, after }: InitiativeTaskUpdateInput) =>
     place(task, after),
   );
-  stack.use(answerRpc("initiatives.subscribe", initiatives.subscribe));
+  stack.use(
+    answerRpc(
+      "initiatives.subscribe",
+      () => options.readInitiatives?.(initiatives.subscribe()) ?? initiatives.subscribe(),
+    ),
+  );
   stack.use(
     answerRpc(WS_METHODS.initiativeLastSeenSubscribe, () =>
       Stream.make({ lastSeen: options.lastSeen ?? null }),
