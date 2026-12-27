@@ -637,10 +637,33 @@ it.effect("the same question for other tasks is another decision", () =>
         yield* decide(single, { question: "By a worker", ...tasks(names) });
       }
       expect(yield* of("By a worker")).toMatchObject([{ taskIds: ["dates"] }]);
-      // Neither is a question T3 caught the same as what the agent decided.
-      const question = "Caught?";
-      yield* runs.record({ threadId: lead, source: "question", request, question });
-      expect((yield* decide(lead, { question })).outcome).toBe("added");
+      // An agent that answers a question T3 caught often repeats its text instead of its id.
+      const ask = (threadId: ThreadId, question: string, requestId: string) =>
+        runs.record({
+          threadId,
+          source: "question",
+          request: { ...request, requestId },
+          question,
+        });
+      const shownFor = (question: string) =>
+        Effect.map(of(question), (all) =>
+          all.map(({ source, taskIds, choice }) => `${source}, ${keyOf(taskIds)}: ${choice}`),
+        );
+      yield* ask(single, "Caught?", "1");
+      yield* decide(single, { question: " caught? ", choice: "A" });
+      expect(yield* shownFor("Caught?")).toEqual(["question, dates: A"]);
+      yield* ask(lead, "Led?", "2");
+      yield* decide(lead, { question: "Led?", choice: "A", ...tasks(["dates"]) });
+      yield* decide(lead, { question: "Led?", choice: "B", ...tasks(["export"]) });
+      yield* decide(lead, { question: "Led?", choice: "C", ...tasks(["dates"]) });
+      expect(yield* shownFor("Led?")).toEqual(["question, dates: C", "agent, export: B"]);
+      yield* ask(lead, "Twice?", "3");
+      yield* ask(lead, "Twice?", "4");
+      yield* decide(lead, { question: "Twice?", choice: "A" });
+      expect(yield* shownFor("Twice?")).toEqual(["question, all: null", "question, all: A"]);
+      yield* ask(lead, "Elsewhere?", "5");
+      yield* decide(idle, { question: "Elsewhere?", choice: "A" });
+      expect(yield* shownFor("Elsewhere?")).toEqual(["question, all: null", "agent, all: A"]);
       // The reviewer's thread may have decided before it became the reviewer.
       yield* decide(idle, { question: "Before the review" });
       const values = { reviewThreadId: idle };
@@ -1066,13 +1089,54 @@ it.effect("an agent's incomplete, foreign or oversized decision is refused, T3's
         expect((yield* refusal(change(decision, { choice: "Fine" }))).reason).toBe("invalid");
       }
       // The agent can say more about a question T3 caught, but can't move it out of sight.
-      const hidden = { choice: "Temporal", important: false, kind: "left-for-you" };
+      const { reason, confidence, undoable } = complete;
+      const said = { choice: "Temporal", reason, confidence, undoable };
+      const hidden = { ...said, important: false, kind: "left-for-you" };
       expect((yield* change(caught.decision, hidden)).decision).toMatchObject({
         choice: "Temporal",
         important: true,
         kind: "decision",
       });
       expect(yield* runs.decisions(id)).toHaveLength(5);
+    }),
+  ),
+);
+
+it.effect("a choice an agent wasn't sure about is important, whatever it says", () =>
+  withRuns((kit) =>
+    Effect.gen(function* () {
+      const { runs, decide, openRun } = kit;
+      const { initiativeId, runId: id } = yield* openRun("cleanup");
+      const levels = ["low", "medium", "high"] as const;
+      const isImportant = Effect.fn("isImportant")(function* (
+        question: string,
+        input: Partial<Parameters<typeof runs.record>[0]>,
+      ) {
+        return (yield* decide(initiativeId, { question, ...input })).decision.important;
+      });
+      const small = yield* Effect.forEach(levels, (confidence) =>
+        isImportant(confidence, { confidence, important: false }),
+      );
+      expect(small).toEqual([true, false, false]);
+      const again = { choice: "Other", reason: undefined, undoable: undefined };
+      expect(yield* isImportant("high", { ...again, confidence: "low" })).toBe(true);
+      expect(yield* isImportant("low", { ...again, confidence: undefined, important: false })).toBe(
+        true,
+      );
+      const surer = { ...again, confidence: "high", important: false } as const;
+      expect(yield* isImportant("low", surer)).toBe(false);
+      // What T3 saves of its own keeps what T3 says.
+      const { decision } = yield* runs.record({
+        threadId: null,
+        runId: id,
+        source: "t3",
+        kind: "problem",
+        key: "auto-merge",
+        question: "Auto-merge stayed on",
+        confidence: "low",
+        important: false,
+      });
+      expect(decision.important).toBe(false);
     }),
   ),
 );
@@ -1140,18 +1204,27 @@ it.effect(
           decisionRow({ runId: id, initiativeId, at: at(0) }, `filler-${n}`),
         );
         yield* sql`INSERT INTO initiative_run_decisions ${sql.insert(filler)}`;
+        const { reason, confidence, undoable } = complete;
+        const said = { choice: "Temporal", reason, confidence, undoable };
+        const answer = {
+          threadId: initiativeId,
+          source: "agent",
+          id: decision.decisionId,
+        } as const;
+        for (const [input, missing] of [
+          [{ choice: "Temporal" }, "Missing: reason, confidence, undoable."],
+          [{ evidence: "The docs" }, "Missing: choice, reason, confidence, undoable."],
+          [{ ...said, reason: " " }, "Missing: reason."],
+        ] as const) {
+          expect((yield* refusal(runs.record({ ...answer, ...input }))).message).toBe(missing);
+        }
+        expect(yield* runs.decisions(id)).toHaveLength(500);
         for (const input of [
-          { question: "Never mind?", header: "Other", options: [], choice: "Temporal" },
+          { question: "Never mind?", header: "Other", options: [], ...said },
           { question: "q".repeat(1_001), options: Array.from({ length: 11 }, () => options[0]!) },
         ]) {
-          const { decisionId } = decision;
-          const saved = yield* runs.record({
-            threadId: initiativeId,
-            source: "agent",
-            id: decisionId,
-            ...input,
-          });
-          expect(saved.decision).toEqual({ ...decision, choice: "Temporal" });
+          const saved = yield* runs.record({ ...answer, ...input });
+          expect(saved.decision).toEqual({ ...decision, ...said });
         }
         // An agent waits for the answer to it, all night if this were refused.
         const next = yield* runs.record({ ...question, request: { ...request, requestId: "2" } });

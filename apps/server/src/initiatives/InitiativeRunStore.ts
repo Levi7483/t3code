@@ -620,15 +620,27 @@ const make = Effect.gen(function* () {
     if (question === undefined) return { id: null, existing: undefined };
     const own = yield* readDecisions(
       runId,
-      sql`thread_id = ${threadId} AND source IN ('agent', 'reviewer')`,
+      sql`thread_id = ${threadId} AND source IN ('agent', 'reviewer', 'question')`,
     );
-    const [existing, another] = decisionsMeant(own, question, taskIds);
+    const [meant, another] = decisionsMeant(
+      own.filter(({ source }) => source !== "question"),
+      question,
+      taskIds,
+    );
     if (another !== undefined) {
       return yield* refuse(
         "invalid",
         "You saved this question for different tasks. Pass the id or the tasks.",
       );
     }
+    // An agent that decides what T3 caught often repeats the question instead of the id.
+    const existing =
+      meant ??
+      decisionsMeant(own, question, undefined).findLast(
+        (asked) =>
+          asked.source === "question" &&
+          (taskIds === undefined || asked.taskIds === null || sameTasks(asked.taskIds, taskIds)),
+      );
     if (existing !== undefined) return { id: existing.decisionId, existing };
     // A row whose question or tasks changed since keeps the id it got from the old ones.
     let copy = 0;
@@ -922,18 +934,18 @@ const make = Effect.gen(function* () {
               replaced: null,
             };
           }
+          const answersCaught = byAgent && existing?.source === "question";
           // What the user was asked stays as it was asked.
-          const saying: RecordInput =
-            byAgent && existing?.source === "question"
-              ? {
-                  ...input,
-                  question: undefined,
-                  header: undefined,
-                  options: undefined,
-                  kind: undefined,
-                  important: undefined,
-                }
-              : input;
+          const saying: RecordInput = answersCaught
+            ? {
+                ...input,
+                question: undefined,
+                header: undefined,
+                options: undefined,
+                kind: undefined,
+                important: undefined,
+              }
+            : input;
           if (
             byAgent &&
             [saying.kind, existing?.kind].some(
@@ -964,12 +976,15 @@ const make = Effect.gen(function* () {
           const decides =
             byAgent && existing?.kind === "left-for-you" && texts.choice !== undefined;
           const kind = saying.kind ?? (decides ? "decision" : (existing?.kind ?? "decision"));
+          // An agent can't keep a choice it wasn't sure about among the small ones.
+          const isUnsure =
+            byAgent && kind === "decision" && (input.confidence ?? existing?.confidence) === "low";
           const passed = given({
             ...texts,
             header: saying.header,
             confidence: input.confidence,
             undoable: input.undoable,
-            important: saying.important,
+            important: isUnsure || saying.important,
             // The same tasks in another order are no change.
             taskIds: taskIds && sameTasks(existing?.taskIds ?? null, taskIds) ? undefined : taskIds,
             prKey: pullRequestKey && keyOf(pullRequestKey),
@@ -980,7 +995,7 @@ const make = Effect.gen(function* () {
           });
           const { question = existing?.question } = passed;
           const missing =
-            existing?.kind === kind
+            existing?.kind === kind && !answersCaught
               ? []
               : missingFields(byAgent ? kind : "left-for-you", { ...existing, ...passed });
           if (missing.length > 0 || id === null || question === undefined) {
