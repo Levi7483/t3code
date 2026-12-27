@@ -31,11 +31,11 @@ export function ContinueQueueButton({
     // Also after a refusal, which means that the list is out of date.
     appAtomRegistry.refresh(initiativeTaskQueryAtom(threadKey(threadRef)));
     if (result._tag !== "Failure") return;
-    setContinued(null);
+    setContinued((current) => (current === stoppedAt ? null : current));
     void showInitiativeTaskFailure("continue", "change-plan", initiativeId, result);
   };
   return (
-    <LandedClickGuard guarded={clicks.moved}>
+    <LandedClickGuard guarded={clicks.moved || clicks.isNew(stoppedAt)}>
       <Button
         size="xs"
         variant="outline"

@@ -21,6 +21,7 @@ import {
   initiativeBoardPlace,
   isNotHeld,
 } from "@t3tools/client-runtime/initiative-board";
+import { toServerClock } from "@t3tools/client-runtime/clock";
 import { canStartOn, waitOnceApproved } from "@t3tools/client-runtime/initiative-plan";
 import type { InitiativeTaskRow } from "@t3tools/client-runtime/initiative-task-list";
 import { mayContainStandaloneIssueLink } from "@t3tools/client-runtime/issue-links";
@@ -46,6 +47,7 @@ import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useProject } from "~/state/entities";
 import { initiativeNeedsYouAtom } from "~/state/initiativeBoard";
 import { initiativeQueueAtom, useInitiativePlanSupported } from "~/state/initiativeTasks";
+import { useManagedPolicy } from "~/state/managedPolicy";
 import { type EnvironmentQueryView, useEnvironmentQuery } from "~/state/query";
 import { providersIgnoringCheckedAtAtom, serverEnvironment } from "~/state/server";
 import { threadFamilies } from "~/state/threads";
@@ -163,6 +165,7 @@ export function InitiativeBoard({
   const providers = useAtomValue(providersIgnoringCheckedAtAtom(environmentId));
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
   const minute = useNowMinute();
+  const managedPolicy = useManagedPolicy(environmentId);
   const disconnected = useDisconnected(environmentId);
   const [drag, setDrag] = useState<Drag | null>(null);
   const held = drag?.held;
@@ -300,13 +303,16 @@ export function InitiativeBoard({
       isUpToDate: disconnected === null && query.error === null && initiativeQuery.error === null,
       workersRead: familyRead === "settled",
       mayShareFolder: repository == null,
-      canStartOnModel: canStartOn({
-        selection: task.plan.modelSelection,
-        providers,
-        settings,
-        projectId: initiative.projectId,
-        now: Date.parse(`${minute}Z`),
-      }),
+      // Whether a worker fits under an administrator's limit is for the server to say.
+      canStartOnModel:
+        managedPolicy?.limits?.maxRuntimeMode === undefined &&
+        canStartOn({
+          selection: task.plan.modelSelection,
+          providers,
+          settings,
+          projectId: initiative.projectId,
+          now: toServerClock(environmentId, Date.parse(`${minute}Z`)),
+        }),
     });
     if (wait === "now") return <T>Starts now</T>;
     if (wait === "unsure") return <T>Starts as soon as it can</T>;

@@ -2175,7 +2175,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const refuseCoordinatorProvider = Effect.fn("Orchestrator.refuseCoordinatorProvider")(function* (
     command: Extract<
       DispatchCommand,
-      { readonly type: "message.dispatch" | "thread.model-selection.set" | "provider.switch" }
+      {
+        readonly type:
+          | "message.dispatch"
+          | "queued-run.edit"
+          | "runtime-request.respond"
+          | "thread.model-selection.set"
+          | "provider.switch";
+      }
     >,
     instanceId: ProviderInstanceId,
   ) {
@@ -20293,6 +20300,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       initiatives.planApproval &&
       (command.type === "message.dispatch" ||
+        command.type === "queued-run.edit" ||
+        command.type === "runtime-request.respond" ||
         command.type === "thread.model-selection.set" ||
         command.type === "provider.switch") &&
       command.modelSelection !== undefined

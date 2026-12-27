@@ -201,9 +201,28 @@ export function planWait(
   }
 }
 
+/** Whether the provider lists the model and each option, so that the server won't refuse them. */
+function offersSelection({ models }: ServerProvider, { model, options = [] }: ModelSelection) {
+  if (new Set(options.map(({ id }) => id)).size < options.length) return false;
+  const offered = models.find(({ slug }) => slug === model);
+  if (offered === undefined) return models.length === 0;
+  const descriptors = offered.capabilities?.optionDescriptors;
+  return (
+    descriptors === undefined ||
+    options.every(({ id, value }) => {
+      const descriptor = descriptors.find((candidate) => candidate.id === id);
+      // Whether a worker may have an agent's own mode depends on its coordinator's access.
+      if (descriptor === undefined || descriptor.role === "mode") return false;
+      return descriptor.type === "boolean"
+        ? typeof value === "boolean"
+        : descriptor.options.some((choice) => choice.id === value);
+    })
+  );
+}
+
 /** Whether nothing known about the task's provider would hold its worker back or refuse it. */
 export function canStartOn({
-  selection: { instanceId, model },
+  selection,
   providers,
   settings,
   projectId,
@@ -215,6 +234,7 @@ export function canStartOn({
   readonly projectId: ProjectId;
   readonly now: number;
 }): boolean {
+  const { instanceId, model } = selection;
   const provider = providers.find((candidate) => candidate.instanceId === instanceId);
   return (
     provider !== undefined &&
@@ -222,7 +242,10 @@ export function canStartOn({
     isProviderAvailable(provider) &&
     provider.enabled &&
     provider.installed &&
+    provider.status !== "error" &&
+    provider.status !== "disabled" &&
     provider.auth.status !== "unauthenticated" &&
+    offersSelection(provider, selection) &&
     resolveProjectProviderInstanceEnabled(settings, projectId, instanceId) &&
     exhaustedUsageWindow(provider, now, model) === undefined
   );
@@ -293,7 +316,9 @@ export function waitOnceApproved(input: {
     ({ plan }) =>
       plan?.starting !== true &&
       plan?.problem === undefined &&
-      (plan?.waiting === undefined || plan.waiting.kind === "slot"),
+      (plan?.waiting === undefined ||
+        plan.waiting.kind === "slot" ||
+        plan.waiting.kind === "retry"),
   ).length;
   const hasFreeWorker = startFirst < limit - running;
   // Linear can have lost the whole project, which only the server knows.

@@ -10,6 +10,9 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { Button } from "../ui/button";
 import { showInitiativeFailure } from "./showInitiativeFailure";
 
+/** How long the worker's new state may take to arrive and replace this button. */
+const RETRIED_MS = 2_000;
+
 /** Sets up a worker's workspace again, and then starts it. */
 export function RetrySetupButton({
   workerRef,
@@ -32,8 +35,11 @@ export function RetrySetupButton({
     setIsSending(true);
     const { environmentId, threadId } = workerRef;
     const result = await retry({ environmentId, input: { threadId, runId } });
+    if (result._tag !== "Failure") {
+      setTimeout(() => setIsSending(false), RETRIED_MS);
+      return;
+    }
     setIsSending(false);
-    if (result._tag !== "Failure") return;
     showInitiativeFailure(gt`Could not try again`, {
       kind: "known",
       message:

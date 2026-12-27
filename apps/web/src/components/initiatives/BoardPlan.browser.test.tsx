@@ -1518,6 +1518,12 @@ it("a queued card says what it waits for, and the board why nothing starts", asy
   );
   const reason = "Three tasks in a row could not start.";
   opened.server.setQueue({ stopped: { reason, at: "2026-03-17T19:12:28.000Z" } });
+  // A click meant for what was here before must not continue a stop nobody has read.
+  await eventually(() => {
+    const appeared = button("Continue").element();
+    expect(appeared.closest(".pointer-events-none")).not.toBeNull();
+    if (appeared instanceof HTMLElement) appeared.click();
+  });
   opened.server.setStatus("paused");
   const lines = ["The queue stopped", reason, "This initiative is paused."];
   await eventually(() =>
@@ -1550,12 +1556,15 @@ it("a worker whose workspace could not be set up is tried again from Needs you",
     ],
   });
   await shows({ "Needs you": [CSV] });
-  await button(`Try again: ${CSV}`).click();
+  // The worker's new state hasn't arrived yet, and a second try would be refused.
+  await button(`Try again: ${CSV}`).dblClick();
+  await expect.element(button(`Try again: ${CSV}`)).toBeDisabled();
   await eventually(() =>
     expect(dispatchedCommands()).toMatchObject([
       { type: "prepared-run.retry", threadId: csv.id, runId: run },
     ]),
   );
+  await expect.element(button(`Try again: ${CSV}`)).toBeEnabled();
 });
 
 it("Needs you has the plan and the tasks that could not start, with one thing open at a time", async () => {

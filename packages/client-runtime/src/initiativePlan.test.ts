@@ -422,6 +422,11 @@ it.each<[string, ReturnType<typeof waitOnceApproved>, Partial<Approval>]>([
     { above: [inQueue("c"), inQueue("d", { waiting: { kind: "slot" } })] },
   ],
   [
+    "one is tried again soon, and one starts first, on the two free workers",
+    "unsure",
+    { above: [inQueue("c"), inQueue("d", { waiting: { kind: "retry", at, message: "Busy" } })] },
+  ],
+  [
     "those above can't start, or already count as running",
     "now",
     {
@@ -458,6 +463,8 @@ it.each<[string, boolean, Partial<ServerProvider>]>([
   ["switched off", false, { enabled: false }],
   ["not installed", false, { installed: false }],
   ["unavailable", false, { availability: "unavailable" }],
+  ["failing its check", false, { status: "error" }],
+  ["warning", true, { status: "warning" }],
   [
     "used up",
     false,
@@ -478,7 +485,31 @@ it.each<[string, boolean, Partial<ServerProvider>]>([
     status: "ready",
     auth: { status: "authenticated" },
     checkedAt: at,
-    models: [],
+    models: [
+      {
+        slug: plan().modelSelection.model,
+        name: "Model",
+        isCustom: false,
+        capabilities: {
+          optionDescriptors: [
+            {
+              id: "effort",
+              label: "Effort",
+              type: "select",
+              options: [{ id: "high", label: "High" }],
+            },
+            { id: "fast", label: "Fast", type: "boolean" },
+            {
+              id: "session",
+              label: "Session",
+              type: "select",
+              role: "mode",
+              options: [{ id: "yolo", label: "Yolo" }],
+            },
+          ],
+        },
+      },
+    ],
     slashCommands: [],
     skills: [],
     ...fields,
@@ -493,6 +524,21 @@ it.each<[string, boolean, Partial<ServerProvider>]>([
       ...given,
     });
   expect(startsOn()).toBe(starts);
+  if (starts) {
+    const selection = plan().modelSelection;
+    const effort = (value: string | boolean, id = "effort") => ({ id, value });
+    const withOptions = (...options: ReadonlyArray<ReturnType<typeof effort>>) =>
+      startsOn({ selection: { ...selection, options } });
+    expect(withOptions(effort("high"), effort(true, "fast"))).toBe(true);
+    expect(withOptions(effort("extreme"))).toBe(false);
+    expect(withOptions(effort("yes", "fast"))).toBe(false);
+    expect(withOptions(effort("high"), effort("high"))).toBe(false);
+    expect(withOptions(effort("high", "gone"))).toBe(false);
+    expect(withOptions(effort("yolo", "session"))).toBe(false);
+    expect(startsOn({ selection: { ...selection, model: "gone" } })).toBe(false);
+    // A provider that lists nothing takes any model.
+    expect(startsOn({ providers: [{ ...provider, models: [] }] })).toBe(true);
+  }
   expect(startsOn({ providers: [] })).toBe(false);
   expect(startsOn({ settings: null })).toBe(false);
   expect(

@@ -6798,7 +6798,43 @@ it.effect("a coordinator that needs approval runs only on Claude or Codex", () =
         yield* setModel(ordinary, "cursor for an ordinary thread");
         yield* t3.send(id, "Now on Codex");
         yield* t3.effects.drain();
-        expect(install.turns.at(-1)?.turn.providerThread.driver).toBe(codex);
+        const onCodex = install.turns.at(-1)!;
+        expect(onCodex.turn.providerThread.driver).toBe(codex);
+
+        // An answer and an edited message carry a model too. Refusing them uses neither up.
+        const { dispatch } = yield* Orchestrator.OrchestratorV2;
+        const queuedRun = yield* t3.queue(onCodex, "Cover leap years");
+        yield* t3.updateRequest(onCodex, "user_input", "pending", false);
+        const requestId = RuntimeRequestId.make(`request:${onCodex.turn.attemptId}`);
+        const edit = (name: string) =>
+          dispatch({
+            type: "queued-run.edit",
+            commandId: CommandId.make(`edit:${name}`),
+            threadId: id,
+            runId: queuedRun,
+            text: `Edited for ${name}`,
+            modelSelection: modelOf(ProviderDriverKind.make(name)),
+          });
+        const answer = dispatch({
+          type: "runtime-request.respond",
+          commandId: CommandId.make("answer:cursor"),
+          threadId: id,
+          requestId,
+          answers: { zone: "UTC" },
+          modelSelection: modelOf(ProviderDriverKind.make("cursor")),
+        });
+        const asked = Effect.map(getThreadProjection(id), ({ messages, runtimeRequests }) => ({
+          edited: messages.flatMap(({ text }) => (text.startsWith("Edited") ? [text] : [])),
+          question: runtimeRequests.find((request) => request.id === requestId)?.status,
+        }));
+        for (const command of [edit("cursor"), answer]) {
+          expect(userFacingDispatchErrorMessage(yield* Effect.flip(command))).toBe(
+            onlyClaudeOrCodex,
+          );
+        }
+        expect(yield* asked).toEqual({ edited: [], question: "pending" });
+        yield* edit("codex");
+        expect(yield* asked).toEqual({ edited: ["Edited for codex"], question: "pending" });
       }).pipe(Effect.provide(install.server({ restarted: true, planApproval: true })));
     }),
   ),
