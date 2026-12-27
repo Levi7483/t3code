@@ -679,6 +679,17 @@ it.effect("the same question for other tasks is another decision", () =>
       yield* kit.setDecision(asked!.decisionId, { answer: "keep" });
       expect((yield* publish("C")).outcome).toBe("answered");
       expect(yield* of("Publish it?")).toMatchObject([{ choice: "B" }, left!]);
+      // The item left to the user doesn't hide that a decision for other tasks could be meant.
+      yield* runs.record({ ...leave, question: "Which?", kind: "left-for-you" });
+      yield* decide(lead, { question: "Which?", choice: "A", ...tasks(["dates"]) });
+      yield* ask(lead, "Which?", "7");
+      const unclear = yield* Effect.flip(decide(lead, { question: "Which?", choice: "B" }));
+      expect(unclear.reason).toBe("invalid");
+      expect(yield* shownFor("Which?")).toEqual([
+        "agent, all: null",
+        "agent, dates: A",
+        "question, all: null",
+      ]);
       yield* ask(lead, "Elsewhere?", "5");
       yield* decide(idle, { question: "Elsewhere?", choice: "A" });
       expect(yield* shownFor("Elsewhere?")).toEqual(["question, all: null", "agent, all: A"]);
@@ -1040,7 +1051,7 @@ it.effect("an agent can turn what is left for the user into a decision, but not 
         const name = JSON.stringify([saved, input]);
         if (saved.kind === "decision" && rest.kind === "left-for-you") {
           const message =
-            "A decision can't become something left for the user. Save that as a new item, in other words.";
+            "A decision can't become something left for the user. Save that as a new item with a differently worded question.";
           expect([name, result]).toEqual([name, { reason: "invalid", message }]);
           expect([name, after]).toEqual([name, before.at(-1)]);
         } else if (saved.kind === "left-for-you" && decides && missing.length > 0) {

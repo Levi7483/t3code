@@ -635,21 +635,20 @@ const make = Effect.gen(function* () {
                 asked.taskIds === null ||
                 sameTasks(asked.taskIds, taskIds)),
           );
-    const [meant, another] = decisionsMeant(
-      own.filter(
-        ({ source, kind }) =>
-          source !== "question" && (caught === undefined || kind !== "left-for-you"),
-      ),
+    const meant = decisionsMeant(
+      own.filter(({ source }) => source !== "question"),
       question,
       taskIds,
     );
-    if (another !== undefined) {
+    const isCaughtMeant =
+      caught !== undefined && meant.every(({ kind }) => kind === "left-for-you");
+    if (!isCaughtMeant && meant.length > 1) {
       return yield* refuse(
         "invalid",
         "You saved this question for different tasks. Pass the id or the tasks.",
       );
     }
-    const existing = meant ?? caught;
+    const existing = isCaughtMeant ? caught : meant[0];
     if (existing !== undefined) return { id: existing.decisionId, existing };
     // A row whose question or tasks changed since keeps the id it got from the old ones.
     let copy = 0;
@@ -970,7 +969,7 @@ const make = Effect.gen(function* () {
           if (byAgent && existing?.kind === "decision" && saying.kind === "left-for-you") {
             return yield* refuse(
               "invalid",
-              "A decision can't become something left for the user. Save that as a new item, in other words.",
+              "A decision can't become something left for the user. Save that as a new item with a differently worded question.",
             );
           }
           if (threadId !== null && taskIds !== undefined) {
