@@ -41,7 +41,9 @@ const isSameHead = (left: StackHead | null, right: StackHead | null) =>
   left?.pullRequest.number === right?.pullRequest.number;
 
 const reasonOf = ({ base, situation }: Look) =>
-  base.kind === "wait" && base.wait.kind === "base" ? `${base.wait.reason}:${situation}` : null;
+  base.kind === "wait" && base.wait.kind === "base"
+    ? `${base.wait.reason}:${base.wait.taskIds.join()}:${situation}`
+    : null;
 
 const inWords = (names: ReadonlyArray<string>) =>
   names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
@@ -122,6 +124,9 @@ export const makeQueueBases = Effect.gen(function* () {
       .withTransaction(
         Effect.gen(function* () {
           const decided = yield* stackBase.bases(initiativeId);
+          // Without a run, a base that was found for one doesn't count anymore.
+          const known = looks.get(initiativeId);
+          for (const id of known?.keys() ?? []) if (!decided.has(id)) known?.delete(id);
           const bases = basesOf(initiativeId, decided);
           return yield* tasks.list(initiativeId, { plans: true, bases });
         }),
@@ -161,7 +166,7 @@ export const makeQueueBases = Effect.gen(function* () {
     const text = messageOf(wait, task, yield* readUpdated(initiativeId, task.id), all);
     yield* messages.tell({
       runId,
-      key: `base:${task.id}:${wait.reason}:${situation}`,
+      key: `base:${task.id}:${wait.reason}:${wait.taskIds.join()}:${situation}`,
       threadId: initiativeId,
       text,
       summary: `"${task.title.replace(/\s+/gu, " ").trim()}" can't start yet`,

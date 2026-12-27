@@ -27,6 +27,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { threadPullRequestKeysEqual } from "../sourceControl/threadPullRequests.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
 import { type AwaitedPullRequest, type AwaitedTask, baseOf, type StackBase } from "./stackBase.ts";
@@ -94,6 +95,11 @@ const readFailed = (cause: unknown) =>
     message: "Could not read what the tasks build on.",
     cause,
   });
+
+const isInRepositoryOf = (
+  { host, repository }: Pick<PullRequestName, "host" | "repository">,
+  other: Omit<PullRequestName, "projectId">,
+) => threadPullRequestKeysEqual({ host, repository, number: other.number }, other);
 
 const ReworkedPullRequest = Schema.fromJsonString(
   Schema.Struct({ host: Schema.String, repository: Schema.String, number: Schema.Int }),
@@ -223,6 +229,7 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const git = yield* GitVcsDriver.GitVcsDriver;
   const fileSystem = yield* FileSystem.FileSystem;
+  const taskFolders = yield* TaskFolders.TaskFolders;
 
   /** In one of these threads, the user is asked something and can still answer. */
   const hasOpenRequest = (threadId: ThreadId) =>
@@ -375,7 +382,11 @@ const make = Effect.gen(function* () {
   ) {
     const task = decided.get(taskId)!;
     const { projectId } = yield* projections.getThread(initiativeId);
-    if (yield* threadLaunch.isNonGitProject(projectId)) {
+    const folders = yield* taskFolders.plan({ projectId, uncapped: true });
+    if (
+      (folders?.trackedRepositories.length ?? 0) > 0 ||
+      (yield* threadLaunch.isNonGitProject(projectId))
+    ) {
       // Without one repository there is no branch to build on, so only what is done counts.
       const open = task.waitsFor.filter((id) => awaitedTasks.get(id)?.outcome !== "done");
       return {
@@ -394,8 +405,8 @@ const make = Effect.gen(function* () {
       (yield* git.resolveDefaultBranchName(cwd, REMOTE).pipe(Effect.orElseSucceed(() => null)));
     const rows = yield* runs.pullRequests(run.runId);
     const heads: Array<readonly [number, string]> = [];
-    /** Which of them are on the default branch now. */
-    const landedCommits = new Set<string>();
+    /** The branches that merged commits went into for good: the default one, or one like it. */
+    const landedIn = new Map<string, string>();
 
     const readOne = Effect.fnUntraced(function* (ref: PullRequestName, isSavedAsMerged = false) {
       const unread = { found: null, pullRequest: { state: null, head: null } };
@@ -403,11 +414,15 @@ const make = Effect.gen(function* () {
       const found =
         (yield* readPullRequest(ref)) ??
         // A merge is final, so what was saved of it will do.
-        (isSavedAsMerged && row?.headBranch && row.baseBranch
+        (isSavedAsMerged &&
+        row?.seenState === "merged" &&
+        row.headBranch &&
+        row.baseBranch &&
+        row.headSha
           ? {
               state: "merged" as const,
               headBranch: row.headBranch,
-              headSha: row.headSha ?? undefined,
+              headSha: row.headSha,
               baseBranch: row.baseBranch,
             }
           : null);
@@ -427,9 +442,7 @@ const make = Effect.gen(function* () {
       if (state === "closed" || row?.headBranch === null) return withoutHead;
       if (state === "merged") {
         const commit = headSha ?? row?.headSha ?? null;
-        if (commit === null) return withoutHead;
-        if (found.baseBranch === defaultBranch) landedCommits.add(commit);
-        return { found, pullRequest: headAt(commit) };
+        return commit === null ? withoutHead : { found, pullRequest: headAt(commit) };
       }
       const commit = yield* repository.remoteHead(branch);
       if (commit === null) return withoutHead;
@@ -445,18 +458,23 @@ const make = Effect.gen(function* () {
     ): Effect.fn.Return<Effect.Success<ReturnType<typeof readOne>>> {
       const read = yield* readOne(ref, isSavedAsMerged);
       const { found, pullRequest } = read;
-      if (found?.state !== "merged" || found.baseBranch === defaultBranch) return read;
+      if (found?.state !== "merged") return read;
       const seen = [...above, ref.number];
-      const below = rows.findLast(
-        ({ headBranch, host, repository: name, number }) =>
-          headBranch === found.baseBranch &&
-          host === ref.host &&
-          name === ref.repository &&
-          !seen.includes(number),
-      );
-      if (below === undefined) return read;
+      const below =
+        found.baseBranch === defaultBranch
+          ? undefined
+          : rows.findLast(
+              (row) =>
+                row.headBranch === found.baseBranch &&
+                isInRepositoryOf(row, ref) &&
+                !seen.includes(row.number),
+            );
+      if (below === undefined) {
+        if (pullRequest.head !== null) landedIn.set(pullRequest.head.commit, found.baseBranch);
+        return read;
+      }
       const { host, repository: name, number } = below;
-      const lower = yield* readHeld({ projectId, host, repository: name, number }, false, seen);
+      const lower = yield* readHeld({ projectId, host, repository: name, number }, true, seen);
       return { found, pullRequest: { ...pullRequest, into: lower.pullRequest } };
     });
 
@@ -564,16 +582,19 @@ const make = Effect.gen(function* () {
         const below =
           own?.found == null
             ? undefined
-            : rows.find(
-                ({ headBranch, repository: name, number }) =>
-                  headBranch === own.found.baseBranch &&
-                  name === own.pullRequest.head?.pullRequest.repository &&
-                  number !== own.pullRequest.head.pullRequest.number,
-              );
+            : rows.findLast((row) => {
+                const name = own.pullRequest.head?.pullRequest;
+                return (
+                  name !== undefined &&
+                  row.headBranch === own.found.baseBranch &&
+                  isInRepositoryOf(row, name) &&
+                  row.number !== name.number
+                );
+              });
         return { base, below: below?.number ?? null, heads };
       }
       for (const question of asked) {
-        const landed = landedCommits.has(question[1]) ? defaultBranch : null;
+        const landed = landedIn.get(question[1]) ?? null;
         answers.set(question.join(), yield* repository.contains(...question, landed));
       }
     }

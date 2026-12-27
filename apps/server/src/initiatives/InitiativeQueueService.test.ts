@@ -1858,6 +1858,47 @@ it.effect("a base that changes while a worker starts gives no worker, problem or
   ),
 );
 
+it.effect("a run that ends while a worker is fetched gives no worker on unmerged work", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const website = yield* t3.create();
+      yield* t3.run(website);
+      yield* website.create("A");
+      yield* t3.plan(website, [proposal("On A", { waitsFor: ["A"] })]);
+      yield* website.update("A", { resolution: "done" });
+      const { bases } = t3.outside;
+      bases.set("On A", { signature: "1", waitsFor: ["A"], base: on(headOf("a", 1)) });
+      const fetching = yield* t3.holdAt("fetch: On A");
+      yield* t3.serve;
+      yield* twoPasses;
+      yield* fetching.reached;
+      bases.clear();
+      yield* fetching.release;
+      yield* TestClock.adjust("1 second");
+      expect(yield* t3.workersOf(website)).toEqual([]);
+    }),
+  ),
+);
+
+it.effect("a run that starts lets work start on what was finished before it", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const website = yield* t3.create();
+      yield* website.setWorkerLimit(10);
+      yield* t3.finished(website, "A");
+      yield* t3.plan(website, [proposal("On A", { waitsFor: ["A"] })]);
+      yield* t3.serve;
+      yield* twoPasses;
+      t3.outside.bases.set("On A", { signature: "1", waitsFor: ["A"], base: on(headOf("a", 1)) });
+      yield* TestClock.adjust("1 minute");
+      expect(t3.started()).toEqual([]);
+      yield* t3.run(website);
+      yield* twoPasses;
+      expect(t3.started()).toEqual(["On A"]);
+    }),
+  ),
+);
+
 it.effect("a base that couldn't be read is looked for a minute later, also for a rework", () =>
   withQueue((t3) =>
     Effect.gen(function* () {
@@ -1950,7 +1991,29 @@ it.effect("the coordinator hears once of work that isn't in one line, unless tha
           '"Both" can\'t start yet: it needs "Dates" and "Export", and no branch contains all of their work. Put them in one line: have one worker bring the other\'s branch, or the default branch if that work is merged, into its own and push.',
         ];
         expect(yield* told).toEqual(once);
-        yield* TestClock.adjust("2 minutes");
+        // The same work, of which only the other task is in the way now.
+        bases.set("Both", {
+          signature: "1",
+          waitsFor: both.taskIds,
+          base: {
+            kind: "wait",
+            wait: { ...both, reason: "no-pull-request", taskIds: [taskId("Dates")] },
+          },
+        });
+        yield* TestClock.adjust("3 minutes");
+        bases.set("Both", {
+          signature: "1",
+          waitsFor: both.taskIds,
+          base: {
+            kind: "wait",
+            wait: { ...both, reason: "no-pull-request", taskIds: [taskId("Export")] },
+          },
+        });
+        yield* TestClock.adjust("3 minutes");
+        const needs = (title: string) =>
+          `"Both" can't start yet: it needs "${title}", whose worker has finished without a pull request. Have it push its work and open one. If the task needs no pull request, set it to done with initiative_task_update.`;
+        once.push(needs("Dates"), needs("Export"));
+        expect(yield* told).toEqual(once);
         yield* server.crash;
         const looks = t3.resolved.length;
         yield* t3.serve;

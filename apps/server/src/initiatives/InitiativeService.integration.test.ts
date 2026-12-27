@@ -8229,6 +8229,7 @@ it.effect("work that was merged is taken from where it went", () =>
           "Import",
           { id: "On Export", title: "On Export", ...waitsFor("Export") },
           { id: "On both", title: "On both", ...waitsFor("Export", "Import") },
+          { id: "On Import", title: "On Import", ...waitsFor("Import") },
         );
         yield* queue.pass;
         const dates = yield* plan.turnFor("Dates");
@@ -8276,6 +8277,19 @@ it.effect("work that was merged is taken from where it went", () =>
         yield* run.push(importing, beside);
         yield* run.commitOnHost("main");
         expect(yield* baseOf("On both")).toMatchObject({ kind: "head", head: { branch: beside } });
+
+        const head = yield* run.headOf(beside);
+        yield* run.mergeOnHost(3);
+        // The first look saves that it was merged.
+        yield* baseOf("On Import");
+        expect(yield* baseOf("On Import")).toEqual({ kind: "default" });
+        const unread = { kind: "base", reason: "unread", taskIds: ["Import"] };
+        expect(yield* baseOf("On Import", away), "where it went isn't saved").toEqual(unread);
+        const row = (yield* run.runs.pullRequests(run.runId)).find(({ number }) => number === 3)!;
+        yield* run.runs.updatePullRequest(row, { seenState: "merged" });
+        expect(yield* baseOf("On Import", away), "its commit isn't saved").toEqual(unread);
+        yield* run.runs.updatePullRequest(row, { headSha: head });
+        expect(yield* baseOf("On Import", away)).toEqual({ kind: "default" });
       }).pipe(Effect.provide(install.server({ restarted: false })));
     }),
   ),

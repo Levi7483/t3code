@@ -56,7 +56,7 @@ export const baseOfStartedWork = Effect.fn("baseOfStartedWork")(function* ({
   }
   if (buildsOn === null) return base;
 
-  const own = pullRequests.find((row) => row.threadId === threadId && row.headBranch === base);
+  const own = pullRequests.findLast((row) => row.threadId === threadId && row.headBranch === base);
   if (own !== undefined && (yield* readNow(own))?.state === "open") return base;
 
   const visited = new Set<number>();
@@ -77,8 +77,12 @@ export const baseOfStartedWork = Effect.fn("baseOfStartedWork")(function* ({
       );
     }
     // Merged into the branch of another one, which may have been merged itself.
-    const next = pullRequests.find(
-      (row) => row.headBranch === now.baseBranch && !visited.has(row.number),
+    const { host, repository } = below;
+    const next = pullRequests.findLast(
+      (row) =>
+        row.headBranch === now.baseBranch &&
+        isSamePullRequest(row, { host, repository, number: row.number }) &&
+        !visited.has(row.number),
     );
     if (next === undefined) return now.baseBranch;
     below = next;

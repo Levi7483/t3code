@@ -91,12 +91,12 @@ const holderOf = (pullRequest: AwaitedPullRequest): AwaitedPullRequest =>
     ? holderOf(pullRequest.into)
     : pullRequest;
 
+const wentIntoClosed = (pullRequest: AwaitedPullRequest) =>
+  pullRequest.state === "merged" && holderOf(pullRequest).state === "closed";
+
 const standingOf = (task: AwaitedTask, contains: Contains): Standing => {
   const { outcome, worker, local } = task;
   const pullRequests = task.pullRequests.map(holderOf);
-  const isClosedBelow = pullRequests.some(
-    (holder, index) => holder.state === "closed" && holder !== task.pullRequests[index],
-  );
   const isDone = outcome === "done";
   const open = pullRequests.filter(({ state }) => state === "open");
   const merged = pullRequests.filter(({ state }) => state === "merged");
@@ -105,7 +105,10 @@ const standingOf = (task: AwaitedTask, contains: Contains): Standing => {
   const allMerged = pullRequests.length > 0 && merged.length === pullRequests.length;
 
   if (outcome === "canceled") return { kind: "tasks" };
-  if (isClosedBelow) return { kind: "base", reason: "closed" };
+  if (open.length === 0 && merged.length === 0 && task.pullRequests.some(wentIntoClosed)) {
+    // It counts as done by a merge that brought its work nowhere.
+    return worker === "active" ? { kind: "tasks" } : { kind: "base", reason: "closed" };
+  }
   if (
     (isDone && open.length === 0 && !isUnread) ||
     (task.isRework && worker === "stopped" && allMerged)

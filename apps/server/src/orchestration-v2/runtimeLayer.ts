@@ -455,6 +455,7 @@ const layerInitiativeQueueServiceProvided = InitiativeQueueService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
       layerInitiativeStackBaseProvided,
+      layerInitiativeRunStoreProvided,
       layerRunMessagesProvided,
       InitiativeStore.layer,
       layerInitiativeTaskServiceProvided,

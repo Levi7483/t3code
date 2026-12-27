@@ -45,6 +45,7 @@ import * as Scheduler from "../scheduling/Scheduler.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import type { ReadPullRequest } from "./InitiativeStackBase.ts";
+import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
 import * as InitiativeWorkerStart from "./InitiativeWorkerStart.ts";
@@ -160,6 +161,7 @@ const make = Effect.gen(function* () {
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const scheduler = yield* Scheduler.Scheduler;
+  const runs = yield* InitiativeRunStore.InitiativeRunStore;
   const bases = yield* makeQueueBases;
 
   /** Tells the open lists that a count or a reason may be different. */
@@ -843,6 +845,8 @@ const make = Effect.gen(function* () {
     const initiativeChanges = yield* store.subscribeChanges;
     yield* forkParked(Stream.runForEach(taskChanges, () => want));
     yield* forkParked(Stream.runForEach(initiativeChanges, () => want));
+    const runChanges = yield* runs.changes;
+    yield* forkParked(Stream.runForEach(runChanges, () => Effect.andThen(want, notifyShown)));
     yield* forkParked(
       Stream.runForEach(orchestrator.streamReactorEvents("withTurnItems"), (event) =>
         !affectsQueue(event)

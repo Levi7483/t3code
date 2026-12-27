@@ -169,6 +169,21 @@ it.each<[string, Case, StackBase]>([
   ["through two, into an open one", one([mergedInto(mergedInto(open("a"), "m"))], done), on("a")],
   ["merged into one that was merged", one([mergedInto(merged("a"))], done), onDefault],
   ["merged into a closed one", one([mergedInto(closed("a"))], done), needs("closed", "A")],
+  [
+    "merged into a closed one, but working again",
+    one([mergedInto(closed("a"))], { ...done, worker: "active" }),
+    waits("A"),
+  ],
+  [
+    "merged into a closed one, then opened again",
+    one([mergedInto(closed("a")), open("new", 3)], done),
+    on("new", 3),
+  ],
+  [
+    "merged into a closed one, then on the default branch",
+    one([mergedInto(closed("a")), merged("new", 3)], done),
+    onDefault,
+  ],
   ["merged into an unread one", one([mergedInto(unread("a"))], done), needs("unread", "A")],
   ["squashed into an open one", one([mergedInto(open("a"))], { ...done, ...local("b") }), on("a")],
   [
