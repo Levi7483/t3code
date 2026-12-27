@@ -161,6 +161,7 @@ export function useBoardTasks(
     /** Opens it beside the board. `column` is what a narrow board shows now. */
     show: useStableCallback(show),
     close: useStableCallback(close),
+    focusBoard: useStableCallback(() => boardRef.current?.focus({ preventScroll: true })),
     noteLostFocus: useStableCallback(() => {
       if (focusNext.current === null) focusNext.current = "card";
     }),

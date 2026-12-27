@@ -42,6 +42,7 @@ import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import * as Quiescence from "@t3tools/shared/Quiescence";
+import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts";
@@ -1498,7 +1499,7 @@ it.effect("Stop ends a stuck native subagent that shares the parent's live sessi
   }).pipe(Effect.provide(layerLiveSessionTest)),
 );
 
-it.effect("wakes the parent once when its delegated task asks a question", () =>
+it.effect.each([false, true])("one wake per question, coordinator %s", (coordinator) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -1529,6 +1530,10 @@ it.effect("wakes the parent once when its delegated task asks a question", () =>
       createdBy: "user",
       creationSource: "web",
     });
+    if (coordinator) {
+      const initiatives = yield* InitiativeStore.InitiativeStore;
+      yield* initiatives.insert({ id: parentThreadId, goal: "" });
+    }
     const parentRun = (yield* projections.getThreadProjection(parentThreadId)).runs[0]!;
     yield* orchestrator.dispatch({
       type: "delegated_task.request",
@@ -1615,6 +1620,10 @@ it.effect("wakes the parent once when its delegated task asks a question", () =>
       (message) => message.notification !== undefined,
     );
     assert.include(wakes[0]?.text, "asked a question and is still working");
+    assert.include(
+      wakes[0]?.text,
+      coordinator ? "Otherwise leave it open" : "otherwise ask the user, then answer it",
+    );
     assert.deepEqual(
       wakes.map((message) => message.notification),
       [

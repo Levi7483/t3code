@@ -1,5 +1,9 @@
 import { EnvironmentId, RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { type InitiativeTask, InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
+import {
+  type InitiativeTask,
+  InitiativeTaskId,
+  type InitiativeTaskPlan,
+} from "@t3tools/contracts/initiativeTask";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
@@ -7,9 +11,12 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   initiativeBoard,
+  initiativeBoardColumns,
   initiativeBoardDrop,
+  initiativeBoardPlace,
   initiativeNeedsYou,
   keepBoardRows,
+  unreadNeedsYou,
 } from "./initiativeBoard.ts";
 import { groupInitiativeWorkers } from "./initiativeOverview.ts";
 import { type InitiativeTaskRow, initiativeTaskRows } from "./initiativeTaskList.ts";
@@ -56,7 +63,7 @@ const row = (
 });
 const ids = (rows: ReadonlyArray<InitiativeTaskRow>) => rows.map(({ task }) => task.id).join(" ");
 
-const notStarted: Partial<InitiativeTask> = {
+const planned = (plan: Partial<InitiativeTaskPlan>): Pick<InitiativeTask, "plan"> => ({
   plan: {
     approval: "approved",
     fingerprint: "fingerprint",
@@ -65,9 +72,10 @@ const notStarted: Partial<InitiativeTask> = {
     modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
     queued: true,
     starting: false,
-    problem: "Codex is signed out.",
+    ...plan,
   },
-};
+});
+const notStarted = planned({ problem: "Codex is signed out." });
 
 describe("initiativeBoard", () => {
   const rows = [
@@ -88,8 +96,15 @@ describe("initiativeBoard", () => {
     row("not-started", "needs-you", notStarted),
     row("not-restarted", "needs-you", { ...notStarted, ...workedBy("gone", { gone: "deleted" }) }),
   ];
-  const show = (held?: ReadonlyArray<string>) => {
-    const { columns, canceled, unknown, checking } = initiativeBoard(rows, held?.map(taskId));
+  const show = ({
+    todo = [],
+    queued = [],
+    approving = [],
+  }: Partial<Record<"todo" | "queued" | "approving", ReadonlyArray<string>>> = {}) => {
+    const { columns, canceled, unknown, checking } = initiativeBoard(rows, {
+      held: { todo: todo.map(taskId), queued: queued.map(taskId) },
+      approving: approving.map(taskId),
+    });
     return {
       ...Object.fromEntries(Object.entries(columns).map(([column, shown]) => [column, ids(shown)])),
       canceled: ids(canceled),
@@ -98,9 +113,10 @@ describe("initiativeBoard", () => {
     };
   };
   const board = {
-    todo: "todo-2 todo-1 todo-3 queued-1 not-started not-restarted",
+    todo: "todo-2 todo-1 todo-3",
+    queued: "queued-1",
     working: "working-1 working-2",
-    "needs-you": "needs-1",
+    "needs-you": "needs-1 not-started not-restarted",
     "in-review": "review-1",
     done: "done-1 done-2",
     canceled: "canceled-1",
@@ -110,15 +126,42 @@ describe("initiativeBoard", () => {
 
   it("puts each task in one place, in the saved order, and never guesses a column", () => {
     expect(show()).toEqual(board);
+    expect(initiativeBoard(rows)).toEqual(
+      initiativeBoard(rows, { held: { todo: [], queued: [] }, approving: [] }),
+    );
   });
 
-  it("keeps To do as it was at pick-up, also the tasks that left it or were removed", () => {
-    expect(show(["todo-3", "working-1", "todo-2", "removed", "done-2", "todo-1"])).toEqual({
+  it("keeps To do and Queued as they were at pick-up, also the tasks that left them or were removed", () => {
+    expect(
+      show({
+        todo: ["todo-3", "working-1", "todo-2", "removed", "done-2", "todo-1", "queued-1"],
+        queued: ["not-started", "working-2", "gone"],
+      }),
+    ).toEqual({
       ...board,
-      todo: "todo-3 working-1 todo-2 done-2 todo-1 queued-1 not-started not-restarted",
-      working: "working-2",
+      todo: "todo-3 working-1 todo-2 done-2 todo-1 queued-1",
+      queued: "not-started working-2",
+      working: "",
+      "needs-you": "needs-1 not-restarted",
       done: "done-1",
     });
+  });
+
+  it("shows a task whose approval by drop is on its way in Queued, unless it already went on or is held", () => {
+    const approving = ["queued-1", "todo-3", "todo-2", "working-1", "not-started", "canceled-1"];
+    const queued = { ...board, todo: "todo-1", queued: "todo-2 todo-3 queued-1" };
+    expect(show({ approving })).toEqual(queued);
+    expect(show({ approving, todo: ["todo-1", "todo-2"] })).toEqual({
+      ...queued,
+      todo: "todo-1 todo-2",
+      queued: "todo-3 queued-1",
+    });
+  });
+
+  it("has a Queued column only where tasks are approved", () => {
+    const columns = ["todo", "working", "needs-you", "in-review", "done"];
+    expect(initiativeBoardColumns(false)).toEqual(columns);
+    expect(initiativeBoardColumns(true)).toEqual(columns.toSpliced(1, 0, "queued"));
   });
 });
 
@@ -298,9 +341,64 @@ describe("initiativeNeedsYou", () => {
         row: kept,
         reason: null,
         canAnswer: false,
-        since: expect.any(String),
+        since: iso(0),
+      },
+      {
+        key: "start:b",
+        threadId: null,
+        title: "Task b",
+        row: notRestarted,
+        reason: "not-started",
+        canAnswer: false,
+        since: iso(0),
       },
     ]);
+  });
+
+  it("has an entry for each task that could not start and one for all that wait for approval, by when they last changed", () => {
+    const at = (minute: number) => ({ updatedAt: iso(minute) });
+    const proposed = planned({ approval: "proposed", queued: false });
+    const changed = planned({ approval: "changed", queued: false });
+    const plan = (since: number) => ({
+      key: "plan",
+      threadId: null,
+      title: "",
+      row: null,
+      reason: "plan",
+      canAnswer: false,
+      since: iso(since),
+    });
+    const { entries, rows, workersWithoutTask } = needsYou({
+      tasks: [
+        task("late", { ...proposed, ...at(8) }),
+        task("asks", { ...workedBy("asks"), ...at(9) }),
+        task("early", { ...changed, ...at(4) }),
+        task("stuck", { ...notStarted, ...at(6) }),
+        task("restart", { ...notStarted, ...workedBy("gone", { gone: "deleted" }), ...at(2) }),
+        // None of these waits for approval, though each is older.
+        task("queued", { ...planned({}), ...at(1) }),
+        task("finished", { ...proposed, ...resolved("done"), ...at(1) }),
+        task("starting", { ...planned({ ...changed.plan, starting: true }), ...at(1) }),
+      ],
+      shells: [thread("asks", 0, asks(5, "command"))],
+    });
+    const start = (id: string, since: number) => ({
+      ...plan(since),
+      key: `start:${id}`,
+      title: `Task ${id}`,
+      row: rows.find((entry) => entry.task.id === id),
+      reason: "not-started",
+    });
+    expect(entries).toEqual([
+      start("restart", 2),
+      plan(4),
+      expect.objectContaining({ key: "task:asks", since: iso(5) }),
+      start("stuck", 6),
+    ]);
+    expect(workersWithoutTask).toBe(0);
+    // Only an entry whose worker is being read again is kept.
+    const kept = unreadNeedsYou({ previous: entries, entries: [], workers: [] });
+    expect(kept.map(({ key }) => key)).toEqual(["task:asks"]);
   });
 
   it.each([
@@ -373,15 +471,96 @@ describe("initiativeBoardDrop", () => {
     ["where only a new task came between", "ANBC", "ANBC", "ABC", "C", "B", "A"],
     ["in front of one that left To do", "ABCE", "ACE", "ABCE", "E", "B", "A"],
     ["while another moved elsewhere", "EABC", "EABC", "ABCE", "C", "B", "A"],
-  ])("a task dropped %s", (_name, order, todo, shown, id, over, after) => {
+  ])("a task dropped %s", (_name, order, column, shown, id, over, after) => {
     const drop = initiativeBoardDrop({
       order: [...order].map(taskId),
-      todoIds: [...todo].map(taskId),
+      columnIds: [...column].map(taskId),
       shownIds: [...shown].map(taskId),
       id: taskId(id),
       overId: taskId(over),
     });
     expect(drop).toEqual(after === "nothing" ? null : { after });
+  });
+});
+
+describe("initiativeBoardPlace", () => {
+  const place = (order: string, now: string, held: string, gap: number) =>
+    initiativeBoardPlace({
+      order: [...order].map(taskId),
+      columnIds: [...now].map(taskId),
+      heldIds: [...held].map(taskId),
+      id: taskId("X"),
+      gap,
+    });
+
+  // X is dropped on Queued. W is in another column, and N arrived there during the drag.
+  it.each([
+    ["between two", "XABC", "ABC", "ABC", 1, { after: "A" }],
+    ["between two, past a task of another column", "XAWBC", "ABC", "ABC", 1, { after: "A" }],
+    ["behind the last", "XABCW", "ABC", "ABC", 3, { after: "C" }],
+    ["on top, behind what comes before it", "WABCX", "ABC", "ABC", 0, { after: "W" }],
+    ["on top, with itself before that", "WXABC", "ABC", "ABC", 0, { after: "W" }],
+    ["on top of the whole list", "ABCX", "ABC", "ABC", 0, { after: null }],
+    ["where nothing was or is", "WX", "", "", 0, {}],
+    ["behind tasks that all left", "ABX", "", "AB", 2, {}],
+    ["between two, after the first left", "XABC", "BC", "ABC", 2, { after: "B" }],
+    ["behind one that left", "XABC", "AC", "ABC", 2, { after: "A" }],
+    ["behind only one that left", "WABCX", "BC", "ABC", 1, { after: "A" }],
+    ["behind only one that was removed", "BCX", "BC", "ABC", 1, { after: null }],
+    ["though it was itself approved meanwhile", "AXB", "AXB", "AB", 2, { after: "B" }],
+    ["on top, while another came far below", "ABCNX", "ABCN", "ABC", 0, null],
+    ["where only another came", "NX", "N", "", 0, null],
+    ["after one left and another came", "ABNX", "BN", "AB", 1, null],
+    ["after the first went last", "BCAX", "BCA", "ABC", 1, null],
+  ])("a task dropped %s", (_name, order, now, held, gap, expected) => {
+    expect(place(order, now, held, gap)).toEqual(expected);
+  });
+
+  it("puts it between the nearest two it was seen between, or nowhere", () => {
+    const orders = (all: ReadonlyArray<string>): ReadonlyArray<string> =>
+      all.length === 0
+        ? [""]
+        : all.flatMap((id) => orders(all.filter((other) => other !== id)).map((rest) => id + rest));
+    const subsets = ["", "A", "B", "C", "AB", "AC", "BC", "ABC"];
+    let placed = 0;
+    for (const order of orders([..."ABCX"])) {
+      for (const queued of subsets) {
+        const now = [...order].filter((id) => queued.includes(id)).join("");
+        for (const held of subsets.flatMap((ids) => orders([...ids]))) {
+          for (let gap = 0; gap <= held.length; gap += 1) {
+            const drop = place(order, now, held, gap);
+            const stayed = [...held].filter((id) => now.includes(id)).join("");
+            const seen = { order, now, held, gap };
+            if (stayed !== now) {
+              expect({ ...seen, drop }).toEqual({ ...seen, drop: null });
+            } else if (now === "") {
+              expect({ ...seen, drop }).toEqual({ ...seen, drop: {} });
+            } else {
+              const others = [...order].filter((id) => id !== "X");
+              const after = drop?.after ?? null;
+              const saved = others
+                .toSpliced(after === null ? 0 : others.indexOf(after) + 1, 0, "X")
+                .filter((id) => id === "X" || now.includes(id));
+              const at = saved.indexOf("X");
+              const isThere = (id: string) => now.includes(id);
+              expect({
+                ...seen,
+                refused: drop === null,
+                above: saved[at - 1],
+                below: saved[at + 1],
+              }).toEqual({
+                ...seen,
+                refused: false,
+                above: [...held].slice(0, gap).findLast(isThere),
+                below: [...held].slice(gap).find(isThere),
+              });
+              placed += 1;
+            }
+          }
+        }
+      }
+    }
+    expect(placed).toBeGreaterThan(1_000);
   });
 });
 
