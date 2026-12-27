@@ -6107,14 +6107,23 @@ it.effect(
           yield* t3.finish(first);
           const second = yield* t3.turnOf(id, 5);
           expect(yield* plans.told).toEqual([["A", "B"], ["F"]]);
-          // Stopping the turn a message started counts as having told it.
+          // Stopping the turn a message started counts as having told it. The next message doesn't
+          // undo a Stop, but comes once the user sends back more.
           yield* t3.stop(id);
           yield* t3.runEnds(second, "interrupted");
-          const third = yield* t3.turnOf(id, 6);
-          expect(yield* plans.told).toEqual([["A", "B"], ["F"], ["H"]]);
+          yield* t3.send(id, "Something else");
+          const own = yield* t3.turnOf(id, 6);
+          expect([lastLine(own), yield* plans.told]).toEqual([
+            "Something else",
+            [["A", "B"], ["F"]],
+          ]);
+          yield* t3.stop(id);
+          yield* t3.runEnds(own, "interrupted");
           yield* plans.sendBack(["A"]);
+          const third = yield* t3.turnOf(id, 7);
+          expect(yield* plans.told).toEqual([["A", "B"], ["F"], ["H"]]);
           yield* t3.finish(third);
-          const fourth = yield* t3.turnOf(id, 7);
+          const fourth = yield* t3.turnOf(id, 8);
           expect(yield* plans.told).toEqual([["A", "B"], ["F"], ["H"], ["A"]]);
 
           // So does removing a message that a turn begun just before it left in the queue.
@@ -6133,8 +6142,8 @@ it.effect(
               type === "run.updated" && payload.threadId === id && payload.status === "cancelled",
           );
           yield* plans.sendBack(["Next"]);
-          yield* t3.finish(yield* t3.turnOf(id, 8));
-          expect((yield* t3.turnOf(id, 9)).turn.message.text).toContain('- "Next" (Next)');
+          yield* t3.finish(yield* t3.turnOf(id, 9));
+          expect((yield* t3.turnOf(id, 10)).turn.message.text).toContain('- "Next" (Next)');
           expect((yield* plans.told).slice(4)).toEqual([["Removed"], ["Next"]]);
         }).pipe(Effect.provide(install.server({ restarted: false, planApproval: true })));
       }),

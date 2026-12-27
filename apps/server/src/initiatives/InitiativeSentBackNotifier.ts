@@ -9,6 +9,7 @@ import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
 import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -67,6 +68,8 @@ const make = Effect.gen(function* () {
   const eventSink = yield* EventSink.EventSinkV2;
   /** Send-backs whose message was refused for good, until the next start. */
   const givenUp = new Set<string>();
+  /** Coordinators that were paused or archived while a send-back waited: resuming releases it. */
+  const halted = new Set<ThreadId>();
 
   /** Whether the provider took a prompt for this run. A run can be started, or even fail, without. */
   const wasPrompted = Effect.fn("InitiativeSentBackNotifier.wasPrompted")(function* (
@@ -130,8 +133,21 @@ const make = Effect.gen(function* () {
     }
   });
 
+  const wasStopped = Effect.fn("InitiativeSentBackNotifier.wasStopped")(function* (
+    run: OrchestrationV2Run,
+  ) {
+    const { turnItems } = yield* projections.getThreadRecords(run.threadId, ["turnItems"], {
+      turnItemRunId: run.id,
+      turnItemTypes: ["run_interrupt_request"],
+    });
+    return turnItems.length > 0;
+  });
+
   /** Waits for a turn that a restart still owes the coordinator, since a new one would cancel it. */
-  const isIdle = Effect.fn("InitiativeSentBackNotifier.isIdle")(function* (initiativeId: ThreadId) {
+  const isIdle = Effect.fn("InitiativeSentBackNotifier.isIdle")(function* (
+    initiativeId: ThreadId,
+    lastSentBackAt: string,
+  ) {
     for (;;) {
       const { runs } = yield* projections.getThreadRecords(initiativeId, ["runs"], {
         runStatuses: [...ThreadManagementService.ACTIVE_RUN_STATUSES, "queued"],
@@ -144,8 +160,16 @@ const make = Effect.gen(function* () {
       if (latest === null) return true;
       // A message after a failure, such as a usage limit, would only fail as well.
       if (latest.status === "failed") return false;
-      // A message right after a Stop would undo the Stop, so it waits until a turn has run.
-      if (latest.status === "interrupted" && !(yield* wasPrompted(latest))) return false;
+      // What was sent back before a Stop would undo it, so that waits until another turn has run.
+      if (
+        latest.status === "interrupted" &&
+        latest.completedAt !== null &&
+        Date.parse(lastSentBackAt) <= DateTime.toEpochMillis(latest.completedAt) &&
+        !halted.has(initiativeId) &&
+        ((yield* wasStopped(latest)) || !(yield* wasPrompted(latest)))
+      ) {
+        return false;
+      }
       if (!(yield* orchestrator.restartContinuationPending(latest))) return true;
       yield* orchestrator.awaitRestartContinuation(latest);
     }
@@ -163,14 +187,19 @@ const make = Effect.gen(function* () {
       const id = yield* findUnusedId(initiativeId, at);
       if (id === null) continue;
       const membership = yield* store.membershipOf(initiativeId);
-      if (membership?.role !== "coordinator" || membership.halt !== null) return;
-      if (!(yield* isIdle(initiativeId))) return;
+      if (membership?.role !== "coordinator") return;
+      if (membership.halt !== null) {
+        halted.add(initiativeId);
+        return;
+      }
+      if (!(yield* isIdle(initiativeId, sentBack.at(-1)!.at))) return;
       const list = yield* tasks.list(initiativeId, { plans: true });
       // A task that has a worker or is finished has no fingerprint.
       const open = list.tasks.filter(
         ({ plan }) => plan?.sentBack?.at === at && plan.fingerprint !== null,
       );
       if (open.length === 0) continue;
+      halted.delete(initiativeId);
       const commandId = CommandId.make(id);
       const sent = yield* threads
         .dispatch({
