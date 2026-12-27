@@ -426,8 +426,10 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       );
 
       if (exitCode !== 0) {
-        const stderrDetail = stderr.trim();
-        const stdoutDetail = stdout.trim();
+        // Codex repeats the prompt before its error, and errors end up in logs and traces.
+        const withoutPrompt = (output: string) => output.replaceAll(prompt.trim(), "").trim();
+        const stderrDetail = withoutPrompt(stderr);
+        const stdoutDetail = withoutPrompt(stdout);
         const detail = stderrDetail.length > 0 ? stderrDetail : stdoutDetail;
         return yield* new TextGenerationError({
           operation,

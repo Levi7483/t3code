@@ -191,10 +191,10 @@ const WAITING_PHRASES = new RegExp(
     String.raw`I(?:'d|'ll| would| will)?(?: still| also)? need (?!to (?!(?:know|hear|have)\b))\S`,
     String.raw`I (?:don't|do not) have (?:the |any )?(?:access|permissions?)\b`,
     String.raw`(?:once|when|as soon as) I (?:have|get|hear)\b`,
-    String.raw`once you (?:approve|confirm|decide|reply|answer|choose|pick|give|send|tell|share)\b`,
+    String.raw`(?:if|after|until|when|once) you(?:'ve| have| are|'re)? (?:agreed?|approved?|confirm(?:ed)?|decided?|repl(?:y|ied)|answer(?:ed)?|choose|chosen|pick(?:ed)?|give|given|sen[dt]|tell|told|shared?|say|said|want|like|prefer|provided?|added?|ready|happy|ok(?:ay)?|fine)\b`,
     String.raw`(?:reply|answer|respond) with\b`,
     String.raw`(?:pick|choose) (?:one\b|between\b|[A-F](?:,| or) )`,
-    String.raw`(?:confirm|approve),? and I(?:'ll| will)\b`,
+    String.raw`and I(?:'ll| will)\b`,
     String.raw`(?:send|give) me\b`,
     String.raw`say the word\b`,
     String.raw`(?:do|would) you (?:want|like|prefer)\b`,
@@ -204,6 +204,7 @@ const WAITING_PHRASES = new RegExp(
     String.raw`whether to\b`,
     String.raw`open (?:question|point|decision)s?\b`,
     String.raw`undecided\b`,
+    String.raw`(?:decisions? needed|needs? a decision)\b`,
     String.raw`I (?:can't|cannot|can not|couldn't|could not)\b`,
     String.raw`before I (?:can )?(?:continue|proceed|go on|start|merge)\b`,
     String.raw`(?:can't|cannot|can not) (?:continue|proceed|go on)\b`,
@@ -222,6 +223,6 @@ export const mayContainQuestion = (text: string) => {
     QUESTION_MARK.test(prose) ||
     new Set(Array.from(prose.matchAll(LETTERED_CHOICE), ([, letter]) => letter)).size > 1 ||
     Array.from(prose.matchAll(NUMBERED_OPTION)).length > 1 ||
-    WAITING_PHRASES.test(prose.replaceAll("’", "'").replace(/\n+/g, " "))
+    WAITING_PHRASES.test(prose.replaceAll("’", "'").replace(/\s+/g, " "))
   );
 };
