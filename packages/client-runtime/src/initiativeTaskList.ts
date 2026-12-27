@@ -73,6 +73,15 @@ export function initiativeTaskRows(input: {
   });
 }
 
+/** Where a card of To do was dropped in Queued, and the version it had when it was pressed. */
+export interface InitiativeQueueDrop {
+  readonly fingerprint: string;
+  /** What Queued showed at pick-up, without the task. */
+  readonly heldIds: ReadonlyArray<InitiativeTaskId>;
+  /** How many of `heldIds` are above the drop. */
+  readonly gap: number;
+}
+
 export interface InitiativeTaskMove {
   readonly id: InitiativeTaskId;
   /** The task it goes right behind; null for the top. Undefined keeps its place. */
@@ -80,7 +89,11 @@ export interface InitiativeTaskMove {
   /** The task's `updatedAt` in the reply, null until the server has accepted the move. */
   readonly savedAt: string | null;
   /** It also approves the task. That reply has no time, so it notes the read on screen by then. */
-  readonly approval?: { readonly accepted: { readonly read: number | undefined } | null };
+  readonly approval?: {
+    readonly accepted: { readonly read: number | undefined } | null;
+    /** Until it is sent, as what it does can still change. */
+    readonly drop?: InitiativeQueueDrop;
+  };
 }
 
 /** Whether the server has accepted the move, so that no later failure undoes it. */
