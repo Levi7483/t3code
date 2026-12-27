@@ -42,7 +42,7 @@ type WorkerGroups = ReturnType<typeof groupInitiativeWorkers>;
 type Worker = WorkerGroups[number]["workers"][number];
 
 /** Whether a thread works on the task. A deleted one is gone, and no list has it. */
-const hasWorker = ({ worker }: InitiativeTaskRow["task"]) =>
+export const hasWorker = ({ worker }: InitiativeTaskRow["task"]) =>
   worker !== null && worker.gone !== "deleted";
 
 const PLACES: Record<
@@ -333,6 +333,45 @@ export function initiativeBoardPlace(input: {
   if (now.length === 0) return {};
   const above = heldIds.slice(0, gap).findLast((other) => now.includes(other));
   return { after: above ?? beforeColumn(order, now, id) };
+}
+
+/**
+ * What approving a task of To do in a gap of Queued does now. Approving one again would try to start
+ * it again. One that the server refuses for its own state is sent whatever the queue did, so that
+ * the user reads that reason. `after` is as in `initiativeBoardPlace`.
+ */
+export function initiativeBoardApproval(input: {
+  /** All tasks in the order shown, with the user's own earlier moves. */
+  readonly rows: Rows;
+  /** The user's other approvals that count as queued, though their rows don't say so yet. */
+  readonly approving: ReadonlyArray<InitiativeTaskId>;
+  readonly id: InitiativeTaskId;
+  /** Of the version to approve. */
+  readonly fingerprint: string;
+  /** What Queued showed at pick-up, without the task. */
+  readonly heldIds: ReadonlyArray<InitiativeTaskId>;
+  /** How many of `heldIds` are above the drop. */
+  readonly gap: number;
+}):
+  | { readonly kind: "already-approved" | "reordered" }
+  | { readonly kind: "send"; readonly after: InitiativeTaskId | null | undefined } {
+  const { rows, approving, id, fingerprint, heldIds, gap } = input;
+  const task = rows.find((row) => row.task.id === id)?.task;
+  if (task?.plan?.queued === true) return { kind: "already-approved" };
+  const place = initiativeBoardPlace({
+    order: rows.map((row) => row.task.id),
+    columnIds: initiativeBoard(rows, { approving }).columns.queued.map((row) => row.task.id),
+    heldIds,
+    id,
+    gap,
+  });
+  if (place !== null) return { kind: "send", after: place.after };
+  const isRefused =
+    task === undefined ||
+    hasWorker(task) ||
+    task.plan?.starting === true ||
+    task.plan?.fingerprint !== fingerprint;
+  return isRefused ? { kind: "send", after: undefined } : { kind: "reordered" };
 }
 
 /**

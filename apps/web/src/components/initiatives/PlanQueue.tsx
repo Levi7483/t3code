@@ -34,7 +34,7 @@ export function PlanQueue({
   returned = null,
 }: PlanSectionProps) {
   const gt = useGT();
-  const { pending, approvable, approve, withdraw } = usePlanActions(threadRef);
+  const { busy, approvable, approve, withdraw } = usePlanActions(threadRef);
   const { problems, queued } = initiativePlanGroups(tasks);
   const titles = new Map(tasks.map(({ id, title }) => [id, title]));
   const overlaps = useInitiativeOverlaps(threadKey(threadRef));
@@ -55,7 +55,7 @@ export function PlanQueue({
       <Button
         size="xs"
         variant="ghost-muted"
-        disabled={pending.includes(id)}
+        disabled={busy.includes(id)}
         aria-label={gt`Withdraw: ${{ title }}`}
         onClick={() => void withdraw(id)}
       >
