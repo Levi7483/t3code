@@ -92,11 +92,11 @@ it.effect("a client follows the run's status, and its working workers only while
       expect(yield* client.next).toMatchObject({ unanswered: 1, run: { revision: 1 } });
       const move = (from: "first-questions" | "running" | "ended", input: object) =>
         runs.move({ runId: id, from: [from], to: "running", ...input });
-      const ready = (number: number) =>
+      const change = (number: number, values: Parameters<typeof runs.updatePullRequest>[1]) =>
         Effect.flatMap(runs.pullRequests(id), (rows) =>
           runs.updatePullRequest(
             rows.find((row) => row.number === number)!,
-            { userReadied: true },
+            values,
           ),
         );
       // The user's answer comes with whatever is sent next.
@@ -118,12 +118,17 @@ it.effect("a client follows the run's status, and its working workers only while
         ],
         [kit.join(initiativeId, 1), { heldPullRequests: 1 }],
         [kit.join(initiativeId, 2, { state: "before" }), { heldPullRequests: 1 }],
-        [ready(1), { heldPullRequests: 0 }],
+        [change(1, { userReadied: true }), { heldPullRequests: 0 }],
+        [
+          change(1, { state: "released", readyError: "Refused", seenState: "open" }),
+          { notReadied: 1 },
+        ],
+        [change(1, { seenState: "closed" }), { notReadied: 0 }],
         [move("first-questions", { values: { round: 2 } }), { unanswered: 0 }],
         [decide(initiativeId, { question: "Next?" }), { unanswered: 1 }],
       ] as const;
-      for (const [change, status] of steps) {
-        yield* change;
+      for (const [step, status] of steps) {
+        yield* step;
         expect(yield* client.next).toMatchObject(status);
       }
       // This tells no one by itself. A task that changes does.

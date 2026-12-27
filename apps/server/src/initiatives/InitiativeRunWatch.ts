@@ -129,6 +129,8 @@ const make = Effect.gen(function* () {
   const clickSeenAt = new Map<string, number>();
   /** The user's auto-merges that the host has shown on the pull request itself. */
   const clicksArmed = new Set<string>();
+  /** The heads that the host has named and that aren't looked at yet. */
+  const hostHeads = new Map<string, string>();
   let commands: ReadonlyArray<HeardCommand> = [];
 
   const refOf = ({ projectId, host, repository, number }: Row) => ({
@@ -241,6 +243,20 @@ const make = Effect.gen(function* () {
     return target.state === "closed" || (!mergesItself(target) && (isAutoMerge || isOld));
   });
 
+  /** The Git look covers only the project's own repository. Elsewhere a head is what the host says. */
+  const saveHostHeads = Effect.fnUntraced(
+    function* (runId: InitiativeRunId, covered: string | undefined) {
+      for (const row of yield* runs.pullRequests(runId)) {
+        const name = `${runId} ${RunPullRequestPolicy.nameOf(row)}`;
+        const headSha = hostHeads.get(name);
+        hostHeads.delete(name);
+        if (row.state !== "held" || row.repository.toLowerCase() === covered) continue;
+        if (headSha !== undefined) yield* runs.updatePullRequest(row, { headSha });
+      }
+    },
+    (effect) => sql.withTransaction(effect),
+  );
+
   /** Saves what the host says of a held pull request, and what nobody allowed. */
   const settle = Effect.fnUntraced(function* (
     threads: ReadonlyArray<RunThread>,
@@ -251,6 +267,7 @@ const make = Effect.gen(function* () {
     const name = RunPullRequestPolicy.nameOf(before);
     const leftOnId = decisionId(runId, { key: RunPullRequestPolicy.autoMergeLeftOnKey(before) });
     const isLeftOn = (yield* runs.decisions(runId)).some(({ decisionId: id }) => id === leftOnId);
+    if (read.seen.headSha != null) hostHeads.set(`${runId} ${name}`, read.seen.headSha);
     const isNew = before.seenAt === null;
     let { seen } = read;
     const saved = (yield* runs.pullRequests(runId)).find(
@@ -514,9 +531,10 @@ const make = Effect.gen(function* () {
     const defaultBranch =
       (remote === null ? null : yield* git.resolveDefaultBranchName(cwd, remote)) ??
       run.defaultBranch;
-    if (defaultBranch === null) return;
+    if (defaultBranch === null) return yield* saveHostHeads(runId, undefined);
 
     const repository = sourceControlDefinitions.repositorySelector(identity)?.toLowerCase();
+    yield* saveHostHeads(runId, repository);
     const headRefOf =
       identity?.provider == null
         ? undefined

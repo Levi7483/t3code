@@ -77,6 +77,13 @@ const makeInterviewKit = Effect.fn("makeInterviewKit")(function* (kit: HeldPullR
   };
   const tasks = yield* InitiativeTaskService.InitiativeTaskService;
 
+  /** With the head that T3 sees with Git, which there is none of here. */
+  const join: HeldPullRequestKit["join"] = (threadId, number, input) =>
+    kit.join(threadId, number, {
+      headSha: host.pullRequests.get(number)!.headSha ?? undefined,
+      ...input,
+    });
+
   /** A run with an idle worker for each name, each with a task and a pull request of that name. */
   const start = Effect.fn("start")(function* (
     stack: Readonly<Record<string, { readonly number: number; readonly on?: number }>>,
@@ -90,7 +97,7 @@ const makeInterviewKit = Effect.fn("makeInterviewKit")(function* (kit: HeldPullR
       workers.set(name, id);
       yield* tasks.create({ initiativeId, id: taskId(name), title: name, worker: id });
       yield* kit.hosted(number, on === undefined ? {} : { baseBranch: `feature-${on}` });
-      yield* kit.join(id, number);
+      yield* join(id, number);
     }
     /** Lets what goes on in the background go through. */
     const settle = Effect.andThen(TestClock.adjust("1 second"), background.awaitIdle);
@@ -166,7 +173,7 @@ const makeInterviewKit = Effect.fn("makeInterviewKit")(function* (kit: HeldPullR
     };
   });
   const writes = () => host.writes.splice(0);
-  return { ...kit, service, serve, tasks, coordinator, start, writes };
+  return { ...kit, join, service, serve, tasks, coordinator, start, writes };
 });
 type InterviewKit = Effect.Success<ReturnType<typeof makeInterviewKit>>;
 
@@ -434,7 +441,7 @@ it.effect("one pull request that can't be marked ready keeps no other back", () 
       ]);
       expect(yield* run.state).toBe("finished");
 
-      const key = { host: "github.com", repository: "acme/web", headSha: null };
+      const key = { host: "github.com", repository: "acme/web", headSha: "0".repeat(40) };
       yield* TestClock.adjust("5 minutes");
       expect(writes()).toEqual([]);
       host.refusing.clear();
@@ -525,6 +532,7 @@ const withReleased = <A, E, R>(
       readonly push: (digit: string) => void;
       /** "Try again" of someone who saw the commit of this digit. */
       readonly again: (digit: string) => ReturnType<InterviewKit["service"]["retryReady"]>;
+      readonly retry: (headSha: string | null) => ReturnType<InterviewKit["service"]["retryReady"]>;
     },
   ) => Effect.Effect<A, E, R>,
 ) =>
@@ -541,17 +549,18 @@ const withReleased = <A, E, R>(
       yield* run.finish;
       host.refusing.clear();
       writes();
-      const again = (digit: string) =>
+      const retry = (headSha: string | null) =>
         service
           .retryReady({
             ...run.ref,
             host: "github.com",
             repository: "acme/web",
             number: 1,
-            headSha: digit.repeat(40),
+            headSha,
           })
           .pipe(Effect.tap(run.settle));
-      return yield* body({ ...kit, run, push, again });
+      const again = (digit: string) => retry(digit.repeat(40));
+      return yield* body({ ...kit, run, push, again, retry });
     }),
   );
 const failedWith = (text: string) => [[1, "released", expect.stringContaining(text)]];
@@ -643,6 +652,80 @@ it.effect("says so when nobody could check what was marked ready", () =>
       yield* again("1");
       expect(yield* run.rows).toEqual(failedWith("It is ready, but with new commits"));
       expect(writes()).toEqual(["ready #1"]);
+    }),
+  ),
+);
+
+it.effect("doesn't call it ready while the host still says that it is a draft", () =>
+  withReleased(({ run, again, host, writes }) =>
+    Effect.gen(function* () {
+      host.action = "ignores";
+      yield* again("1");
+      expect(yield* run.rows).toEqual(failedWith("couldn't check"));
+      host.action = "works";
+      yield* again("1");
+      expect(writes()).toEqual(["ready #1", "ready #1"]);
+      expect(yield* run.rows).toEqual([[1, "released", "ready"]]);
+    }),
+  ),
+);
+
+it.effect("marks nothing ready without both the commit it let go of and the host's", () =>
+  withReleased(({ run, again, retry, host, runs, sql, serve, writes }) =>
+    Effect.gen(function* () {
+      const forget = sql`UPDATE initiative_run_pull_requests SET head_sha = NULL`;
+      yield* forget;
+      yield* retry(null);
+      expect(yield* run.rows).toEqual(failedWith("couldn't check"));
+      // It now shows the commit that is there, which the user can look at.
+      expect((yield* runs.pullRequests(run.runId))[0]).toMatchObject({ headSha: "1".repeat(40) });
+
+      host.set(1, { headSha: null });
+      yield* again("1");
+      expect(yield* run.rows).toEqual(failedWith("couldn't check"));
+
+      // Also after a restart.
+      host.set(1, { headSha: "1".repeat(40) });
+      yield* forget;
+      yield* sql`UPDATE initiative_run_pull_requests SET ready_error = NULL`;
+      yield* (yield* serve).service.start();
+      yield* run.settle;
+      expect(yield* run.rows).toEqual(failedWith("couldn't check"));
+      expect(writes()).toEqual([]);
+      yield* again("1");
+      expect(writes()).toEqual(["ready #1"]);
+    }),
+  ),
+);
+
+it.effect("looks at everything again after it has turned off auto-merge", () =>
+  withReleased(({ run, push, again, host, writes }) =>
+    Effect.gen(function* () {
+      const whileTurnedOff = (change: () => void) => {
+        host.set(1, { autoMergeEnabled: true, isDraft: true });
+        host.onWrite = Effect.sync(() => {
+          host.onWrite = Effect.void;
+          change();
+        });
+      };
+      whileTurnedOff(() => push("2"));
+      yield* again("1");
+      expect(writes()).toEqual(["disable-auto-merge #1"]);
+      expect(yield* run.rows).toEqual(failedWith("stays a draft"));
+
+      // Someone marks it ready by hand, which T3 doesn't undo.
+      whileTurnedOff(() => {
+        push("3");
+        host.set(1, { isDraft: false });
+      });
+      yield* again("2");
+      expect(writes()).toEqual(["disable-auto-merge #1"]);
+      expect(host.pullRequests.get(1)).toMatchObject({ isDraft: false });
+      expect(yield* run.rows).toEqual(failedWith("It is ready, but with new commits"));
+
+      whileTurnedOff(() => host.set(1, { state: "closed" }));
+      yield* again("3");
+      expect(writes()).toEqual(["disable-auto-merge #1"]);
     }),
   ),
 );
