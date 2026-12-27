@@ -38,6 +38,7 @@ import {
 import { InlineButton } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { Textarea } from "../ui/textarea";
+import { rememberOpenRequest } from "./openRequestToReturnTo";
 import { useArrivalOrder } from "./useArrivalOrder";
 
 type OpenThread = (threadId: ThreadId, environmentId?: EnvironmentId) => void;
@@ -179,6 +180,7 @@ export function WorkerRequests({
                   </p>
                 )}
                 <WorkerQuestion
+                  worker={worker}
                   thread={thread}
                   requests={card.requests}
                   advanced={advanced}
@@ -254,12 +256,14 @@ function scrollToWorker(node: HTMLElement | null) {
 
 /** The chat's question card and answer logic. Its drafts are shared with the worker's own chat. */
 function WorkerQuestion({
+  worker,
   thread,
   requests,
   advanced,
   coordinatorRef,
   onOpenThread,
 }: RequestContext & {
+  readonly worker: Pick<EnvironmentThreadShell, "id" | "title">;
   readonly thread: EnvironmentThreadShell;
   readonly requests: PendingThreadRequests;
   readonly advanced: boolean;
@@ -364,6 +368,17 @@ function WorkerQuestion({
           threadRef={threadRef}
           disabled={!canOperate}
           inSidePanel
+          explanationPanelRef={coordinatorRef}
+          onExplain={() => {
+            if (coordinatorRef === null) return;
+            const { id, title } = worker;
+            rememberOpenRequest(
+              coordinatorRef,
+              { id, title },
+              threadRef,
+              activePendingUserInput.requestId,
+            );
+          }}
           respondingRequestIds={activePendingIsResponding ? [activePendingUserInput.requestId] : []}
           answers={activePendingDraftAnswers}
           questionIndex={activePendingQuestionIndex}

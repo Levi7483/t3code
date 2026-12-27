@@ -78,6 +78,10 @@ describe("describeInitiativeFailure", () => {
         "change-task",
         "The connection was lost before T3 Code knew the result. After reconnecting, check the task list.",
       ],
+      [
+        "mark-seen",
+        "The connection was lost before T3 Code knew whether the board was marked as seen. After reconnecting, check it.",
+      ],
     ] as const) {
       expect(failure(cause, action)).toEqual({ kind: "lost", message, workers: [], report: null });
     }
