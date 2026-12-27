@@ -220,6 +220,7 @@ const reportAwaitedCommand = (
 const hitUsageLimit = Effect.fn("hitUsageLimit")(function* (
   { turn, events }: StartedTurn,
   failure: "usage_limit" | "provider_error" = "usage_limit",
+  ending: { readonly promptDropped?: true } = {},
 ) {
   const now = yield* DateTime.now;
   yield* Queue.offer(events, {
@@ -240,6 +241,7 @@ const hitUsageLimit = Effect.fn("hitUsageLimit")(function* (
         : {}),
     },
     threadDisposition: "reusable",
+    ...ending,
   });
 });
 
@@ -6299,17 +6301,18 @@ it.effect("a send-back that never reached the coordinator is sent again after a 
   ),
 );
 
-it.effect("a send-back whose turn never started is sent again once another turn has run", () =>
+it.effect("a send-back the agent never got is sent again once another turn has run", () =>
   scenario(
     Effect.gen(function* () {
       const install = yield* makeInstall();
-      const [stopped, continued, failed] = yield* Effect.gen(function* () {
+      const [stopped, continued, failed, dropped] = yield* Effect.gen(function* () {
         const t3 = yield* useServer(install.turns);
         yield* t3.addProject(install.checkout);
         return [
           (yield* t3.createIdle("Stopped")).turn.threadId,
           (yield* t3.createIdle("Continued")).turn.threadId,
           (yield* t3.createIdle("Failed")).turn.threadId,
+          (yield* t3.createIdle("Dropped")).turn.threadId,
         ] as const;
       }).pipe(Effect.provide(install.server({ restarted: false, planApproval: true })));
 
@@ -6335,21 +6338,33 @@ it.effect("a send-back whose turn never started is sent again once another turn 
         const t3 = yield* useServer(install.turns);
         install.closedSessions.add(failed);
         yield* (yield* usePlans(failed)).sendBack(["A"], "Split it");
-        yield* t3.recorded(
-          ({ type, payload }) => type === "run.updated" && payload.status === "failed",
-        );
+        const fails = (id: ThreadId) =>
+          t3.recorded(
+            ({ type, payload }) =>
+              type === "run.updated" && payload.threadId === id && payload.status === "failed",
+          );
+        yield* fails(failed);
         install.closedSessions.delete(failed);
-        for (const id of [stopped, failed]) {
+        // Like an agent whose process exits while it starts.
+        yield* (yield* usePlans(dropped)).sendBack(["A"], "Split it");
+        const lost = yield* t3.turnOf(dropped, 2);
+        yield* hitUsageLimit(lost, "provider_error", { promptDropped: true });
+        yield* fails(dropped);
+        for (const [id, before] of [
+          [stopped, 1],
+          [failed, 1],
+          [dropped, 2],
+        ] as const) {
           const plans = yield* usePlans(id);
           yield* t3.send(id, "Carry on");
-          const next = yield* t3.turnOf(id, 2);
+          const next = yield* t3.turnOf(id, before + 1);
           expect([lastLine(next), yield* plans.told]).toEqual(["Carry on", [["A"]]]);
           yield* t3.finish(next);
-          const again = yield* t3.turnOf(id, 3);
+          const again = yield* t3.turnOf(id, before + 2);
           expect(again.turn.message.text).toContain("> Split it");
           yield* t3.finish(again);
           yield* plans.sendBack(["B"]);
-          yield* t3.turnOf(id, 4);
+          yield* t3.turnOf(id, before + 3);
           expect(yield* plans.told).toEqual([["A"], ["A"], ["B"]]);
         }
 

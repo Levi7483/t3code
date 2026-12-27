@@ -1,8 +1,12 @@
 import { CommandId, MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { InitiativeTask } from "@t3tools/contracts/initiativeTask";
-import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import {
+  isDeliveredProviderTurn,
+  type OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
 import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -15,7 +19,6 @@ import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
-import { neverStarted } from "../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
@@ -65,23 +68,41 @@ const make = Effect.gen(function* () {
   /** Send-backs whose message was refused for good, until the next start. */
   const givenUp = new Set<string>();
 
-  /** Whether the agent got the message: its turn started or still will, or a Continue of it did. */
+  /** Whether the provider took a prompt for this run. A run can be started, or even fail, without. */
+  const wasPrompted = Effect.fn("InitiativeSentBackNotifier.wasPrompted")(function* (
+    run: OrchestrationV2Run,
+  ) {
+    if (run.activeAttemptId === null) return false;
+    const { providerTurns } = yield* projections.getThreadRecords(run.threadId, ["providerTurns"], {
+      providerTurnAttemptId: run.activeAttemptId,
+    });
+    return providerTurns.some(isDeliveredProviderTurn);
+  });
+
+  /** Whether the agent got the message: with its own turn, now or soon, or with a Continue of it. */
   const reachedAgent = Effect.fn("InitiativeSentBackNotifier.reachedAgent")(function* (
     run: OrchestrationV2Run,
   ) {
-    if (!ThreadManagementService.isTerminalRunStatus(run.status) || !neverStarted(run)) return true;
+    if (!ThreadManagementService.isTerminalRunStatus(run.status)) return true;
     // By rolling the turn back the user dropped the message, as when they take it off the queue.
-    if (run.status === "rolled_back") return true;
-    // The first turn that starts after Continue carries the message of the one that never did.
-    const { runs } = yield* projections.getThreadRecords(run.threadId, ["runs"]);
-    const unsent = new Set([run.id]);
-    for (const next of runs.toSorted((a, b) => a.ordinal - b.ordinal)) {
-      const source = next.manualContinuationOfRunId;
-      if (source === undefined || !unsent.has(source)) continue;
-      if (!neverStarted(next)) return true;
-      unsent.add(next.id);
-    }
-    return false;
+    if (run.status === "completed" || run.status === "rolled_back") return true;
+    if (yield* wasPrompted(run)) return true;
+    const records = yield* projections.getThreadRecords(run.threadId, [
+      "runs",
+      "attempts",
+      "providerTurns",
+    ]);
+    const prompted = new Set(
+      records.providerTurns.filter(isDeliveredProviderTurn).map((turn) => turn.runAttemptId),
+    );
+    const promptedRuns = new Set(
+      records.attempts.filter(({ id }) => prompted.has(id)).map((attempt) => attempt.runId),
+    );
+    return records.runs.some(
+      (other) =>
+        promptedRuns.has(other.id) &&
+        (other.id === run.id || unsentManualContinuationSource(other, records)?.id === run.id),
+    );
   });
 
   /** The ID to send this send-back with, or null once the coordinator was told of it. */
@@ -124,7 +145,7 @@ const make = Effect.gen(function* () {
       // A message after a failure, such as a usage limit, would only fail as well.
       if (latest.status === "failed") return false;
       // A message right after a Stop would undo the Stop, so it waits until a turn has run.
-      if (latest.status === "interrupted" && neverStarted(latest)) return false;
+      if (latest.status === "interrupted" && !(yield* wasPrompted(latest))) return false;
       if (!(yield* orchestrator.restartContinuationPending(latest))) return true;
       yield* orchestrator.awaitRestartContinuation(latest);
     }
