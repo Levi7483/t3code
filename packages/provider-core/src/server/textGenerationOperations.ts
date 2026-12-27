@@ -21,6 +21,7 @@ import {
   sanitizePrTitle,
   sanitizeThreadTitle,
 } from "./textGenerationUtils.ts";
+import { buildWaitingQuestionsPrompt, usableWaitingQuestions } from "./waitingQuestion.ts";
 
 export const TranscriptionPostProcessingOutput = Schema.Struct({ transcription: Schema.String });
 
@@ -246,6 +247,18 @@ export function fromRunner(
     });
   });
 
+  const findWaitingQuestions: ProviderTextGeneration["findWaitingQuestions"] = Effect.fn(
+    `${name}.findWaitingQuestions`,
+  )(function* (input) {
+    const generated = yield* run({
+      operation: "findWaitingQuestions",
+      cwd: input.cwd,
+      modelSelection: input.modelSelection,
+      ...buildWaitingQuestionsPrompt(input),
+    });
+    return yield* usableWaitingQuestions(generated);
+  });
+
   return {
     generateCommitMessage,
     generatePrContent,
@@ -253,5 +266,6 @@ export function fromRunner(
     generateThreadTitle,
     generateReviewGuide,
     generateTranscriptionPostProcessing,
+    findWaitingQuestions,
   } satisfies ProviderTextGeneration;
 }

@@ -385,6 +385,40 @@ it.each([
   },
 );
 
+it("notifies once for a question found on a worker's own worker, and still for its coordinator's runs", async () => {
+  await using app = setup();
+  app.setEnvironmentIds(["one"]);
+  const run = (turnId: string, state: string, hour = "08") =>
+    shell({ latestTurn: { turnId, state, completedAt: `2026-09-13T${hour}:00:00.000Z` } });
+  const titles = () => TestNotification.sent.map(({ title }) => title);
+  state.shells.set("one", run("turn-1", "completed", "07"));
+  app.start();
+  registry.mount(childInputsAtom);
+  registry.set(childInputsAtom, [
+    {
+      source: {
+        id: "nested-worker",
+        lineage: { parentThreadId: "worker" },
+        pendingRuntimeRequest: {
+          id: "runtime-request:plain-text-question:run:1",
+          kind: "user_input",
+          createdAt: SHELL_NOW,
+        },
+      },
+    },
+  ]);
+  registry.set(noRequestsAtom, new Map([["thread", "user_input"]]));
+  await vi.waitFor(() => expect(titles()).toEqual(["Input needed"]));
+
+  // The question stays open while its coordinator works on.
+  state.shells.set("one", run("turn-2", "completed"));
+  await vi.waitFor(() => expect(titles()).toEqual(["Input needed", "Thread completed"]));
+  state.shells.set("one", run("turn-3", "error"));
+  await vi.waitFor(() =>
+    expect(titles()).toEqual(["Input needed", "Thread completed", "Thread failed"]),
+  );
+});
+
 it.each(["hasPendingApprovals"] as const)(
   "badges %s and clears when notifications are disabled",
   async (flag) => {
