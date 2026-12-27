@@ -869,7 +869,7 @@ const makeInitiativeInstall = Effect.gen(function* () {
           },
         }),
       ),
-      Layer.provide(planApproval ? Layer.succeed(InitiativePlanApproval, true) : Layer.empty),
+      Layer.provide(Layer.succeed(InitiativePlanApproval, planApproval)),
       Layer.fresh,
     );
   return { cwd, turns, forwarded, server };

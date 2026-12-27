@@ -41,6 +41,7 @@ import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { COORDINATOR_DRIVERS } from "./coordinatorStartGate.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
 
 /** The thread events that change what the list shows. */
@@ -51,8 +52,6 @@ const THREAD_CHANGES = [
   "thread.unarchived",
   "thread.deleted",
 ] as const;
-
-const COORDINATOR_DRIVERS: ReadonlySet<string> = new Set(["codex", "claudeAgent"]);
 
 export class InitiativeService extends Context.Service<
   InitiativeService,
