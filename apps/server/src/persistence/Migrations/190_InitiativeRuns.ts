@@ -96,6 +96,7 @@ export default Effect.gen(function* () {
       base_branch TEXT,
       head_sha TEXT,
       below_number INTEGER,
+      below_numbers_json TEXT NOT NULL DEFAULT '[]',
       thread_id TEXT,
       task_id TEXT,
       worker_ids_json TEXT NOT NULL DEFAULT '[]',

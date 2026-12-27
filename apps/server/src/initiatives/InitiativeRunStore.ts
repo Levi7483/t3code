@@ -128,6 +128,8 @@ const StoredRunPullRequest = Schema.Struct({
   baseBranch: Text,
   headSha: Text,
   belowNumber: Schema.NullOr(Schema.Int),
+  /** Every one it ever stood on, whose work it can still have. */
+  belowNumbers: Schema.fromJsonString(Schema.Array(Schema.Int)),
   threadId: Schema.NullOr(ThreadId),
   taskId: Schema.NullOr(InitiativeTaskId),
   /** The workers that ever joined it, and the tasks they had then. */
@@ -353,7 +355,7 @@ const RUN_BOOKKEEPING = [
 ];
 const PULL_REQUEST_BOOKKEEPING = ["headBranch", "baseBranch", "headSha", "seenDraft", "seenAt"];
 
-const JSON_FIELDS = ["taskIds", "workerIds", "options"];
+const JSON_FIELDS = ["taskIds", "workerIds", "belowNumbers", "options"];
 const columnOf = (field: string) =>
   field.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`) +
   (JSON_FIELDS.includes(field) ? "_json" : "");
@@ -687,9 +689,10 @@ const make = Effect.gen(function* () {
       );
       // The host moves a pull request to another base once the one below is merged, so finding
       // none doesn't clear it.
-      return below.length === 0
-        ? Effect.succeed(null)
-        : savePullRequest(pr, { ...pr, belowNumber: Math.max(...below) });
+      if (below.length === 0) return Effect.succeed(null);
+      const belowNumber = Math.max(...below);
+      const belowNumbers = union(pr.belowNumbers, [belowNumber]);
+      return savePullRequest(pr, { ...pr, belowNumber, belowNumbers });
     });
     return saved.includes(true) ? true : null;
   });
@@ -977,6 +980,8 @@ const make = Effect.gen(function* () {
           const decides =
             byAgent && existing?.kind === "left-for-you" && texts.choice !== undefined;
           const kind = saying.kind ?? (decides ? "decision" : (existing?.kind ?? "decision"));
+          // The user still has to look at this rework, with the pull requests it holds.
+          const isReworked = byAgent && existing != null && existing.reworkState !== null;
           // An agent can't keep a choice it wasn't sure about among the small ones.
           const isUnsure =
             byAgent && kind === "decision" && (input.confidence ?? existing?.confidence) === "low";
@@ -985,9 +990,12 @@ const make = Effect.gen(function* () {
             header: saying.header,
             confidence: input.confidence,
             undoable: input.undoable,
-            important: isUnsure || saying.important,
+            important: isReworked ? undefined : isUnsure || saying.important,
             // The same tasks in another order are no change.
-            taskIds: taskIds && sameTasks(existing?.taskIds ?? null, taskIds) ? undefined : taskIds,
+            taskIds:
+              isReworked || (taskIds && sameTasks(existing?.taskIds ?? null, taskIds))
+                ? undefined
+                : taskIds,
             prKey: pullRequestKey && keyOf(pullRequestKey),
             questionState: input.questionState,
             requestId: request?.requestId,
@@ -1115,6 +1123,7 @@ const make = Effect.gen(function* () {
             baseBranch: input.baseBranch ?? null,
             headSha: input.headSha ?? null,
             belowNumber: null,
+            belowNumbers: [],
             threadId: directWorker ?? threadId,
             taskId: taskIds.length === 1 ? taskIds[0]! : null,
             workerIds,

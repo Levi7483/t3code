@@ -499,8 +499,8 @@ describe("runMigrations", () => {
       );
       yield* sql`INSERT INTO initiative_run_pull_requests ${sql.insert(joined)}`;
       assert.deepStrictEqual(
-        yield* sql`SELECT worker_ids_json, task_ids_json FROM initiative_run_pull_requests`,
-        [{ worker_ids_json: "[]", task_ids_json: "[]" }],
+        yield* sql`SELECT worker_ids_json, task_ids_json, below_numbers_json FROM initiative_run_pull_requests`,
+        [{ worker_ids_json: "[]", task_ids_json: "[]", below_numbers_json: "[]" }],
       );
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

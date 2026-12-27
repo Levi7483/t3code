@@ -867,6 +867,73 @@ it.effect("a decision about one pull request keeps which, however it was written
   ),
 );
 
+it.effect("a pull request stays above every one it ever stood on", () =>
+  withRuns((kit) =>
+    Effect.gen(function* () {
+      const { runs, decide, join } = kit;
+      const team = yield* withTeam(kit);
+      const key = { runId: team.runId, host: "github.com", repository: "acme/web" };
+      yield* join(team.idle, 1, { headBranch: "one", baseBranch: "main" });
+      yield* join(team.single, 2, { headBranch: "two", baseBranch: "one" });
+      yield* join(team.several, 3, { headBranch: "three", baseBranch: "two" });
+      yield* decide(team.single);
+      const touched = Effect.gen(function* () {
+        const [decision] = yield* runs.decisions(team.runId);
+        const prs = yield* runs.pullRequests(team.runId);
+        return pullRequestsTouched(decision!, prs).map(({ number }) => number);
+      });
+      expect(yield* touched).toEqual([2, 3]);
+      // The host moves what stood on a merged pull request to that one's base.
+      for (const [baseBranch, belowNumber] of [
+        ["one", 1],
+        ["two", 2],
+        ["one", 1],
+        ["main", 1],
+      ] as const) {
+        const moved = yield* runs.updatePullRequest({ ...key, number: 3 }, { baseBranch });
+        expect(moved).toMatchObject({ belowNumber, belowNumbers: [2, 1] });
+        expect(yield* touched).toEqual([2, 3]);
+      }
+    }),
+  ),
+);
+
+it.effect("an agent can't move a decision out of sight whose rework waits for the user", () =>
+  withRuns((kit) =>
+    Effect.gen(function* () {
+      const { runs, decide, setDecision } = kit;
+      const { lead, idle, single, runId: id } = yield* withTeam(kit);
+      const named = { taskIds: [taskId("dates")] };
+      const { decision } = yield* decide(lead, named);
+      const states = [null, "waiting", "ready"] as const;
+      for (const [index, rework] of states.entries()) {
+        const { decisionId } = decision;
+        yield* setDecision(decisionId, {
+          rework_state: rework,
+          important: "1",
+          task_ids_json: JSON.stringify(named.taskIds),
+        });
+        const change = { id: decisionId, choice: `Rework ${index}`, important: false, taskIds: [] };
+        const hidden = { choice: change.choice, important: false, taskIds: [] };
+        const kept = { choice: change.choice, important: true, ...named };
+        expect((yield* decide(lead, change)).decision).toMatchObject(
+          rework === null ? hidden : kept,
+        );
+      }
+      // Another agent can't either, and its choice is still saved.
+      const other = { id: decision.decisionId, choice: "Luxon", important: false };
+      for (const threadId of [idle, single]) {
+        expect((yield* decide(threadId, other)).decision).toMatchObject({
+          choice: "Luxon",
+          important: true,
+          ...named,
+        });
+      }
+      expect(yield* runs.decisions(id)).toHaveLength(1);
+    }),
+  ),
+);
+
 it.effect("a pull request on a host with a port is found by its URL", () =>
   withRuns((kit) =>
     Effect.gen(function* () {
@@ -1462,6 +1529,33 @@ it.effect("a save that fails halfway leaves nothing behind", () =>
       expect(yield* saved).toEqual(before);
       yield* sql`DROP TRIGGER refuse_revision`;
       expect((yield* added).outcome).toBe("added");
+    }),
+  ),
+);
+
+it.effect("deleting an initiative removes its run with all that belongs to it, or nothing", () =>
+  withRuns(({ runs, sql, store, openRun, decide, join }) =>
+    Effect.gen(function* () {
+      const { initiativeId, runId: id } = yield* openRun("cleanup");
+      yield* decide(initiativeId);
+      yield* join(initiativeId, 1);
+      const saved = Effect.all([
+        runs.current(initiativeId),
+        runs.decisions(id),
+        runs.pullRequests(id),
+      ]);
+      const before = yield* saved;
+      for (const table of ["initiative_run_decisions", "initiative_run_pull_requests"]) {
+        yield* sql`
+          CREATE TRIGGER refuse_delete BEFORE DELETE ON ${sql(table)}
+          BEGIN SELECT RAISE(ABORT, 'refused'); END
+        `;
+        expect((yield* Effect.flip(store.deleteForThread(initiativeId))).reason).toBe("failed");
+        expect(yield* saved).toEqual(before);
+        yield* sql`DROP TRIGGER refuse_delete`;
+      }
+      yield* store.deleteForThread(initiativeId);
+      expect(yield* saved).toEqual([null, [], []]);
     }),
   ),
 );

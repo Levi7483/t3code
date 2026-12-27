@@ -392,14 +392,11 @@ const make = Effect.gen(function* () {
           yield* sql`
             DELETE FROM initiative_linear_suggestions WHERE coordinator_thread_id = ${threadId}
           `;
-          // The run before what belongs to it, since nothing more is saved without an open run.
-          yield* sql`DELETE FROM initiative_runs WHERE coordinator_thread_id = ${threadId}`;
-          yield* sql`
-            DELETE FROM initiative_run_decisions WHERE coordinator_thread_id = ${threadId}
-          `;
-          yield* sql`
-            DELETE FROM initiative_run_pull_requests WHERE coordinator_thread_id = ${threadId}
-          `;
+          // Together, so no decision or pull request is left for another run with the same id.
+          yield* Effect.forEach(
+            ["initiative_runs", "initiative_run_decisions", "initiative_run_pull_requests"],
+            (table) => sql`DELETE FROM ${sql(table)} WHERE coordinator_thread_id = ${threadId}`,
+          ).pipe(sql.withTransaction);
           yield* sql`DELETE FROM initiatives WHERE coordinator_thread_id = ${threadId}`;
           yield* notifyChanged;
         }
