@@ -1,5 +1,5 @@
 import type { AnyRouter } from "@tanstack/react-router";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
@@ -63,15 +63,12 @@ vi.mock(import("../state/threads"), async (original) => {
     environmentThreadShells: {
       ...actual.environmentThreadShells,
       pendingSubagentRequestsAtom: (() => noRequestsAtom) as never,
+      childThreadInputsAtom: (() => childInputsAtom) as never,
       get delegatedUnderParentAtom() {
         return noDelegatedAtom as never;
       },
     },
   };
-});
-vi.mock(import("../state/initiatives"), async (original) => {
-  const { make } = await import("effect/reactivity/Atom");
-  return { ...(await original()), initiativesKnownKeyAtom: make("") };
 });
 vi.mock(import("../state/projects"), async (original) => {
   const actual = await original();
@@ -106,8 +103,6 @@ vi.mock(import("../threadNotifications"), async (original) => ({
   setNotificationBadge: state.badge,
 }));
 
-import { initiativesKnownKeyAtom } from "../state/initiatives";
-import { threadNotificationTag } from "../threadNotifications";
 import { useUiStateStore } from "../uiStateStore";
 import { startThreadNotifications } from "./ThreadNotificationCoordinator";
 
@@ -115,7 +110,7 @@ let registry: AtomRegistry.AtomRegistry;
 const shellAtom = Atom.family((_id: string) => Atom.make<unknown>(null));
 const environmentIdsAtom = Atom.make<ReadonlyArray<string>>([]);
 const noRequestsAtom = Atom.make<ReadonlyMap<string, "approval" | "user_input">>(new Map());
-const initiativesKnownAtom = initiativesKnownKeyAtom as Atom.Writable<string>;
+const childInputsAtom = Atom.make<ReadonlyArray<unknown>>([]);
 const noDelegatedAtom = Atom.make<ReadonlySet<string>>(new Set<string>());
 const projectsAtom = Atom.make(
   ["project", "other"].map((id) => ({
@@ -243,7 +238,6 @@ function setup() {
   stack.defer(() => useUiStateStore.setState({ sidebarProjectScopeKeys: [] }));
   registry.set(environmentIdsAtom, ["one", "two"]);
   registry.set(noRequestsAtom, new Map());
-  registry.set(initiativesKnownAtom, "");
   state.shells.set("one", shell());
   state.shells.set("two", shell());
   focused = false;
@@ -300,28 +294,29 @@ it("notifies for a request added while a cursor-only snapshot keeps the thread l
   expect(TestNotification.sent[0]?.title).toBe("Approval needed");
 });
 
-it("stays quiet about a question the initiative list reveals when it first loads", async () => {
-  await using app = setup();
-  app.setEnvironmentIds(["one"]);
-  state.shells.set("one", shell({}, { id: "later" }));
-  app.start();
-
-  Atom.batch(() => {
+it.each([
+  { asked: "before the app opened", requestId: "request-1", notified: 0 },
+  { asked: "since", requestId: "request-2", notified: 1 },
+])(
+  "notifies $notified times for a worker's question asked $asked, once the initiatives load",
+  async ({ requestId, notified }) => {
+    await using app = setup();
+    app.setEnvironmentIds(["one"]);
+    state.shells.set("one", shell({}, { id: "worker", hasPendingUserInput: true }, { id: "last" }));
+    app.start();
+    registry.set(childInputsAtom, [{ source: { pendingRuntimeRequest: { id: requestId } } }]);
     registry.set(noRequestsAtom, new Map([["thread", "user_input"]]));
-    registry.set(initiativesKnownAtom, "one");
-  });
-  registry.set(
-    noRequestsAtom,
-    new Map([
-      ["thread", "user_input"],
-      ["later", "user_input"],
-    ]),
-  );
-  await vi.waitFor(() => expect(TestNotification.sent).not.toHaveLength(0));
-  expect(TestNotification.sent.map(({ tag }) => tag)).toEqual([
-    threadNotificationTag(EnvironmentId.make("one"), ThreadId.make("later")),
-  ]);
-});
+    registry.set(
+      noRequestsAtom,
+      new Map([
+        ["thread", "user_input"],
+        ["last", "approval"],
+      ]),
+    );
+    await vi.waitFor(() => expect(TestNotification.sent.at(-1)?.title).toBe("Approval needed"));
+    expect(TestNotification.sent).toHaveLength(notified + 1);
+  },
+);
 
 it.each(["hasPendingApprovals"] as const)(
   "badges %s and clears when notifications are disabled",

@@ -28,7 +28,6 @@ import { isWindowsPlatform } from "../lib/utils";
 import { selectActiveRightPanelSurface, useRightPanelStore } from "../rightPanelStore";
 import { environmentSummaries } from "../state/presentation";
 import { environmentShell } from "../state/shell";
-import { initiativesKnownIn, initiativesKnownKeyAtom } from "../state/initiatives";
 import { environmentThreadShells } from "../state/threads";
 import {
   hasDesktopNotifications,
@@ -86,7 +85,8 @@ interface WatchedEnvironment {
   unsubscribe: () => void;
   previous: Map<ThreadId, NotificationState>;
   reconnecting: boolean;
-  initiativesKnown: boolean;
+  /** Requests that were open when the environment's threads were first seen. */
+  openAtStart: ReadonlySet<string> | null;
   readonly gate: ReturnType<typeof createThreadNotificationGate<ThreadId>>;
 }
 
@@ -376,11 +376,15 @@ export function startThreadNotifications(
       environmentThreadShells.pendingSubagentRequestsAtom(environmentId),
     );
     const delegatedUnderParent = registry.get(environmentThreadShells.delegatedUnderParentAtom);
-    // Requests the initiative list reveals when it first loads were open before, so they stay quiet.
-    const initiativesLoaded =
-      !entry.initiativesKnown &&
-      initiativesKnownIn(registry.get(initiativesKnownKeyAtom), environmentId);
-    if (initiativesLoaded) entry.initiativesKnown = true;
+    const openAtStart = (entry.openAtStart ??= new Set(
+      threads.flatMap(({ pendingRuntimeRequest }) => pendingRuntimeRequest?.id ?? []),
+    ));
+    // An initiative's flag appears once its list loads, with no change to the thread itself.
+    // What was already open then is not news.
+    const wasOpenAtStart = (threadId: ThreadId) =>
+      registry
+        .get(environmentThreadShells.childThreadInputsAtom({ environmentId, threadId }))
+        .every(({ source }) => openAtStart.has(source.pendingRuntimeRequest?.id ?? ""));
     const changed: Array<[NotificationState | undefined, NotificationState]> = [];
     for (const rawThread of threads) {
       const sideChat = rawThread.lineage.sideChat === true;
@@ -442,9 +446,12 @@ export function startThreadNotifications(
         backgroundWake: rawThread.latestRunBackgroundWake === true,
       };
       next.set(thread.id, state);
-      const revealed =
-        initiativesLoaded && subagentRequest !== null && prior?.subagentRequest === null;
-      changed.push([revealed ? undefined : prior, state]);
+      const isOldNews =
+        prior?.raw === rawThread &&
+        prior.subagentRequest === null &&
+        subagentRequest === "user_input" &&
+        wasOpenAtStart(rawThread.id);
+      changed.push([isOldNews ? undefined : prior, state]);
       closeVisitedPending(environmentId, thread);
     }
     entry.reconnecting = false;
@@ -467,7 +474,7 @@ export function startThreadNotifications(
     const entry: WatchedEnvironment = {
       previous: new Map(),
       reconnecting: false,
-      initiativesKnown: false,
+      openAtStart: null,
       unsubscribe: () => {},
       gate: createThreadNotificationGate<ThreadId>((threadId, kind) => {
         const state = entry.previous.get(threadId);
@@ -515,9 +522,7 @@ export function startThreadNotifications(
       environmentThreadShells.delegatedUnderParentAtom,
       reobserve,
     );
-    const unsubscribeInitiatives = registry.subscribe(initiativesKnownKeyAtom, reobserve);
     entry.unsubscribe = () => {
-      unsubscribeInitiatives();
       unsubscribeShell();
       unsubscribeRequests();
       unsubscribeDelegated();
