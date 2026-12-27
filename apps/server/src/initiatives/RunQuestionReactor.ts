@@ -163,10 +163,14 @@ const make = Effect.gen(function* () {
   /** The turns before this one whose open question was joined into the one it holds. */
   const askedEarlier = Effect.fnUntraced(function* (item: QuestionItem) {
     const rows = yield* sql<{ readonly runId: RunId }>`
-      WITH RECURSIVE asking(run_id) AS (
-        SELECT ${item.runId}
+      -- Followed question by question: what was open beside it may have come from elsewhere.
+      WITH RECURSIVE asking(run_id, question) AS (
+        SELECT item.run_id, json_extract(asked.value, '$.question')
+        FROM orchestration_v2_projection_turn_items item,
+          json_each(item.payload_json, '$.questions') asked
+        WHERE item.turn_item_id = ${item.id}
         UNION
-        SELECT earlier.run_id FROM asking
+        SELECT earlier.run_id, asking.question FROM asking
         JOIN orchestration_v2_projection_runs run ON run.run_id = asking.run_id
         JOIN orchestration_v2_projection_runs prior
           ON prior.thread_id = run.thread_id AND prior.ordinal < run.ordinal
@@ -180,12 +184,10 @@ const make = Effect.gen(function* () {
           AND request.resolved_at >= run.completed_at
           AND EXISTS (
             SELECT 1 FROM json_each(earlier.payload_json, '$.questions') asked
-            WHERE json_extract(asked.value, '$.question') IN ${sql.in(
-              item.questions.map(({ question }) => question),
-            )}
+            WHERE json_extract(asked.value, '$.question') = asking.question
           )
       )
-      SELECT run_id AS "runId" FROM asking WHERE run_id <> ${item.runId}
+      SELECT DISTINCT run_id AS "runId" FROM asking WHERE run_id <> ${item.runId}
     `;
     return rows.map(({ runId }) => runId);
   });

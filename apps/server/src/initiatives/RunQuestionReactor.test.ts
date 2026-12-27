@@ -426,6 +426,38 @@ it.effect("a third plain text question in a row waits for the user, also through
   ),
 );
 
+it.effect("a plain text question doesn't wait for one that was only open beside it", () =>
+  withRun(({ isLeftOpen, ask, requestOf, reactor, orchestrator, initiativeId }) =>
+    Effect.gen(function* () {
+      const { thread } = yield* orchestrator.getThreadProjection(initiativeId);
+      yield* isLeftOpen({ plainText: true }, thread);
+      yield* isLeftOpen({ plainText: true }, thread);
+      const port = { ...QUESTION, id: "port", question: "Which port?" };
+      const color = { ...QUESTION, id: "color", question: "Which color?" };
+      const open: Array<boolean> = [];
+      for (const questions of [
+        [QUESTION, port],
+        [port, color],
+        [color, QUESTION],
+      ]) {
+        const asked = yield* ask(thread, { plainText: true, questions });
+        yield* reactor.sweep;
+        open.push((yield* requestOf(asked)).status === "pending");
+        yield* TestClock.adjust("1 second");
+        if (!open.at(-1)) break;
+        yield* orchestrator.dispatch({
+          type: "runtime-request.respond",
+          commandId: CommandId.make(`joined:${asked.requestId}`),
+          threadId: thread.id,
+          requestId: asked.requestId,
+          decision: "decline",
+        });
+      }
+      expect(open).toEqual([true, true, false]);
+    }),
+  ),
+);
+
 it.effect("nothing is answered while the run is paused or over, and it is caught up after", () =>
   withRun(({ worker, ask, requestOf, reactor, states, pause, resume, end, start }) =>
     Effect.gen(function* () {
