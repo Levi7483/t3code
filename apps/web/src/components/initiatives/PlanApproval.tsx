@@ -95,7 +95,9 @@ export function PlanApproval({
 
   if (awaiting.length === 0) return null;
 
-  const all = rows.flatMap(({ approvable }) => approvable.version ?? []);
+  // Approve all leaves out the tasks that something else was just decided about.
+  const undecided = rows.filter(({ task }) => !busy.includes(task.id));
+  const all = undecided.flatMap(({ approvable }) => approvable.version ?? []);
   const canDecide = canChange && form === null;
   /** The button used is about to go or to be disabled, and the next keys must not go elsewhere. */
   const focusHeading = () => headingRef.current?.focus({ preventScroll: true });
@@ -137,7 +139,7 @@ export function PlanApproval({
               </Button>
               <ApproveButton
                 size="xs"
-                versions={all.length === rows.length ? all : null}
+                versions={all.length > 0 && all.length === undecided.length ? all : null}
                 onApprove={approve}
               >
                 <T>Approve all</T>
@@ -145,7 +147,7 @@ export function PlanApproval({
             </div>
           ) : null}
         </div>
-        {canDecide && rows.some(({ approvable }) => approvable.unsaved !== null) ? (
+        {canDecide && undecided.some(({ approvable }) => approvable.unsaved !== null) ? (
           <p className="px-2 text-xs text-muted-foreground">
             <T>You can't approve all while a task has unsaved changes.</T>
           </p>

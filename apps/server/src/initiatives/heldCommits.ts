@@ -13,7 +13,7 @@ export class HeldCommitsError extends Schema.TaggedError<HeldCommitsError>()("He
 type HeadRefOf = ((number: number) => string) | undefined;
 
 /** Enough for a branch that is amended again and again, and few enough for one command. */
-const VERSIONS_READ = 100;
+const VERSIONS_READ = 300;
 
 const branchRef = (branch: string) => `refs/heads/${branch}`;
 const lines = (text: string) => text.split("\n").filter((line) => line !== "");
@@ -113,13 +113,17 @@ const gitIn = Effect.fnUntraced(function* (cwd: string) {
      */
     branchLog: (branch: string) =>
       Effect.map(readLog(branchRef(branch)), (log) => {
-        if (log === null) return null;
+        // Git answers with an empty record when it keeps none.
+        if (log === null || log.length === 0) return null;
         return {
-          versions: [...new Set(log.map(shaOf))].slice(0, VERSIONS_READ),
+          versions: [...new Set(log.map(shaOf))],
           written: log.filter((line) => WRITTEN.test(line)).map(shaOf),
           isCopy: isCopyOf(branch, log.at(-1) ?? ""),
         };
       }),
+    /** What this computer has fetched or pushed of the remote's branch, newest first. */
+    fetchedVersions: (remote: string, branch: string) =>
+      Effect.map(readLog(`refs/remotes/${remote}/${branch}`), (log) => (log ?? []).map(shaOf)),
     /** What was written in this folder, on whichever branch. */
     writtenInFolder: Effect.map(readLog("HEAD"), (log) =>
       (log ?? []).filter((line) => WRITTEN_IN_FOLDER.test(line)).map(shaOf),
@@ -156,9 +160,9 @@ interface HeldBranch {
 }
 
 /**
- * The elements of `held` that `head` has commits of, or copies of these. In doubt a commit counts:
- * one of any version the branch has had, unless it is on the remote's default branch, in the
- * branch below, or in `accepted`. It fails when anything can't be read.
+ * The rule: a held branch is in `head` if they share a commit, or an identical copy of one, with
+ * any version of it that Git recorded here. What is already on the remote's default branch, let
+ * go, or only of the branch below doesn't count. If that can't be told, it fails.
  */
 export const containsHeld = Effect.fn("containsHeld")(function* <Held extends HeldBranch>(input: {
   readonly cwd: string;
@@ -224,18 +228,25 @@ export const containsHeld = Effect.fn("containsHeld")(function* <Held extends He
           ? elsewhere
           : [...elsewhere, below];
       const log = row.headBranch === null ? null : yield* git.branchLog(row.headBranch);
-      const versions = [own, ...(log?.versions ?? [])];
-      const exclude = excluded.map((commit) => `^${commit}`);
-      const missing = new Set(yield* git.commitsOf(...versions, ...exclude, `^${head}`));
-      if ((yield* git.commitsOf(...versions, ...exclude)).some((sha) => !missing.has(sha))) {
-        return true;
+      const fetchedHere =
+        row.headBranch === null ? [] : yield* git.fetchedVersions(remote, row.headBranch);
+      const versions = [...new Set([own, ...(log?.versions ?? []), ...fetchedHere])];
+      if (versions.length > VERSIONS_READ) {
+        return yield* new HeldCommitsError({
+          message: `The branch of #${row.number} has had too many versions to compare.`,
+        });
       }
-      // The branch below may have some of its commits already.
+      const exclude = excluded.map((commit) => `^${commit}`);
       const landing = new Set(
         yield* git.commitsOf(head, ...elsewhere.map((commit) => `^${commit}`)),
       );
-      if (log?.written.some((commit) => landing.has(commit))) return true;
-      const copies = yield* Effect.forEach(yield* git.tipsOf([...new Set(versions)]), (version) =>
+      // The branch below may have some of what was written on this one.
+      const ownCommits = [
+        ...(yield* git.commitsOf(...versions, ...exclude)),
+        ...(log?.written ?? []),
+      ];
+      if (ownCommits.some((commit) => landing.has(commit))) return true;
+      const copies = yield* Effect.forEach(yield* git.tipsOf(versions), (version) =>
         git.commitsOf(
           "--no-merges",
           "--cherry-mark",
@@ -282,9 +293,9 @@ export interface DefaultBranchLook {
 }
 
 /**
- * Finds the watched branches' commits that came to the default branch since the last look, also as
- * copies. In doubt one is left out. Of a branch on this computer, what Git recorded as written on
- * it counts; of one from elsewhere, also what it had at the last look and wasn't made in `cwd`.
+ * The rule: a watched branch landed if a commit of its own, or an identical copy, is on the default
+ * branch, here or on the remote, and was on neither at the last look. Its own are those Git recorded
+ * as written on it; for a branch from elsewhere, also what it had then. In doubt it says nothing.
  */
 export const landedCommits = Effect.fn("landedCommits")(function* (input: {
   readonly cwd: string;
@@ -332,7 +343,8 @@ export const landedCommits = Effect.fn("landedCommits")(function* (input: {
     const saved = lastHead === null ? null : yield* git.commit(lastHead);
     const head = local ?? published ?? saved ?? own?.written[0] ?? null;
     if (head !== null) heads.set(key, head);
-    const below = base === null ? undefined : fetched.get(branchRef(base));
+    const isStacked = base !== null && base !== defaultBranch;
+    const below = isStacked ? fetched.get(branchRef(base)) : undefined;
     if (below !== undefined) bases.set(key, below);
   }
   const look: DefaultBranchLook = {
@@ -352,16 +364,11 @@ export const landedCommits = Effect.fn("landedCommits")(function* (input: {
   const without = (...commits: ReadonlyArray<string | null | undefined>) =>
     commits.flatMap((commit) => (commit == null ? [] : `^${commit}`));
   const { commitsOf } = git;
+  const known = without(lastMainline, before.localMainline);
   /** The commits of `head` that `other` has got a copy of since the last look. */
   const copiedTo = (other: string, head: string) =>
     Effect.map(
-      commitsOf(
-        "--no-merges",
-        "--cherry-mark",
-        "--right-only",
-        `${other}...${head}`,
-        `^${lastMainline}`,
-      ),
+      commitsOf("--no-merges", "--cherry-mark", "--right-only", `${other}...${head}`, ...known),
       (marked) => marked.flatMap((line) => (line.startsWith("=") ? line.slice(1) : [])),
     );
 
@@ -385,7 +392,7 @@ export const landedCommits = Effect.fn("landedCommits")(function* (input: {
         key,
         head,
         isOwn: (commit: string) => isOwn.has(commit),
-        before: without(lastMainline),
+        before: known,
       }));
       if (own?.isCopy === false) return recorded;
       const head = lastHead === null ? null : yield* git.commit(lastHead);
@@ -397,13 +404,14 @@ export const landedCommits = Effect.fn("landedCommits")(function* (input: {
           head,
           // It may have started from a branch on which the user goes on working.
           isOwn: (commit) => !others.has(commit),
-          before: without(
-            lastMainline,
-            before.localMainline,
-            // On this very branch, that says nothing of whose the commits are.
-            ...(own?.versions.includes(before.checkedOut ?? "") ? [] : [before.checkedOut]),
-            before.bases.get(key),
-          ),
+          before: [
+            ...known,
+            ...without(
+              // On this very branch, that says nothing of whose the commits are.
+              ...(own?.versions.includes(before.checkedOut ?? "") ? [] : [before.checkedOut]),
+              before.bases.get(key),
+            ),
+          ],
         },
       ];
     }),
