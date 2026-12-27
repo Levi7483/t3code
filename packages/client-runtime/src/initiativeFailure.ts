@@ -29,7 +29,8 @@ export type InitiativeAction =
   | "change-task"
   /** Approve, withdraw or send back. */
   | "change-plan"
-  | "set-worker-limit";
+  | "set-worker-limit"
+  | "mark-seen";
 
 export interface InitiativeFailure {
   /** `lost`: the server may still have done it. `unexpected`: worth reporting. */
@@ -137,6 +138,12 @@ function lostReplyMessage(action: InitiativeAction, m: M): string {
       return m(
         msg(
           "The connection was lost before T3 Code knew whether the limit was saved. After reconnecting, check it.",
+        ),
+      );
+    case "mark-seen":
+      return m(
+        msg(
+          "The connection was lost before T3 Code knew whether the board was marked as seen. After reconnecting, check it.",
         ),
       );
     default:

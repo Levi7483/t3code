@@ -1375,6 +1375,118 @@ it("says when a question open in the panel was answered elsewhere", async () => 
   expect(responses()).toEqual([]);
 });
 
+it("Explain opens a tab beside the Overview, which then shows the same question and typed answer", async () => {
+  const first = askingWorker("explain-first", "Publish the package", [
+    { ...zoneQuestion, question: "Which registry?" },
+  ]);
+  const second = askingWorker("explain-second", "Fix due-date time zones", [zoneQuestion], 5);
+  using _environment = installInitiatives([coordinator, first, second]);
+  using _server = serveInitiatives([cleanup]);
+  const { app, panel } = await openOverview();
+  await using _app = app;
+  await panel.getByRole("button", { name: `Answer: ${second.title}`, exact: true }).click();
+  await expect.element(panel.getByText(zoneQuestion.question)).toBeVisible();
+  const typed = panel.getByRole("textbox", { name: "Your answer" });
+  await userEvent.fill(typed, "UTC");
+  await panel.getByRole("button", { name: "Explain", exact: true }).click();
+  const pane = page.getByTestId("side-thread-pane");
+  await expect.element(pane).toBeVisible();
+  expect(app.router.state.location.pathname).toBe(threadPath(cleanup.id));
+  const forks = dispatchedCommands().flatMap((command) =>
+    command.type === "thread.fork" ? [command] : [],
+  );
+  expect(forks).toMatchObject([{ sourceThreadId: second.id, sideChat: true }]);
+  // Its agent is at work now, in a side chat of the worker.
+  addThread({
+    ...threadWithHistory(forks[0]!.targetThreadId, 1),
+    title: "Explain: Time zone",
+    sideChatOf: second.id,
+    shell: { projectId: TODO_CLI, status: "running" },
+  });
+
+  await page.getByRole("button", { name: "Overview", exact: true }).click();
+  await expect.element(pane).not.toBeInTheDocument();
+  await expect.element(panel.getByText(zoneQuestion.question)).toBeVisible();
+  await expect.element(typed).toHaveValue("UTC");
+  await expect.element(panel).toMatchTextContent(/Waiting on you\s*\(?2\)?/);
+  await expect.element(panel).not.toMatchTextContent(/Working|Explain: Time zone/);
+  await expect
+    .element(panel.getByRole("button", { name: "Open explanation", exact: true }))
+    .toBeEnabled();
+  expect(responses()).toEqual([]);
+  // Nothing went to the worker or the coordinator.
+  expect(
+    dispatchedCommands().filter(
+      (command) =>
+        command.type === "message.dispatch" && command.threadId !== forks[0]!.targetThreadId,
+    ),
+  ).toEqual([]);
+
+  // Reading it again through its tab, not the button.
+  const reread = async () => {
+    await page.getByRole("button", { name: /^Explain: Time zone/ }).click();
+    await expect.element(pane).toBeVisible();
+  };
+  const overview = async () => {
+    await page.getByRole("button", { name: "Overview", exact: true }).click();
+    await expect.element(pane).not.toBeInTheDocument();
+  };
+  await reread();
+  await overview();
+  await expect.element(panel.getByText(zoneQuestion.question)).toBeVisible();
+  await expect.element(typed).toHaveValue("UTC");
+
+  // A question the user picks in between is the one to come back to.
+  await panel.getByRole("button", { name: `Answer: ${first.title}`, exact: true }).click();
+  await expect.element(panel.getByText("Which registry?")).toBeVisible();
+  await reread();
+  await overview();
+  await expect.element(panel.getByText("Which registry?")).toBeVisible();
+  await expect.element(typed).toHaveValue("");
+
+  // One that stopped waiting is not, and nobody was on it to be told.
+  await panel.getByRole("button", { name: `Answer: ${second.title}`, exact: true }).click();
+  await expect.element(typed).toHaveValue("UTC");
+  await reread();
+  addThread(runningWorker(second));
+  await overview();
+  await expect.element(panel.getByText("Which registry?")).toBeVisible();
+  await expect.element(panel).not.toMatchTextContent(/no longer needs your answer/);
+});
+
+it("comes back to the question opened after the explained one was answered", async () => {
+  const asks = (id: string, title: string, question: string, minutes: number) =>
+    askingWorker(id, title, [{ ...zoneQuestion, question }], minutes);
+  const first = asks("back-first", "Publish the package", "Which registry?", 0);
+  const other = asks("back-other", "Write the docs", "Which language?", 5);
+  const explained = asks("back-explained", "Fix due dates", "Which time zone?", 9);
+  using _environment = installInitiatives([coordinator, first, other, explained]);
+  using _server = serveInitiatives([cleanup]);
+  const { app, panel } = await openOverview();
+  await using _app = app;
+  const open = (title: string) =>
+    panel.getByRole("button", { name: `Answer: ${title}`, exact: true }).click();
+  const pane = page.getByTestId("side-thread-pane");
+  const overview = async () => {
+    await page.getByRole("button", { name: "Overview", exact: true }).click();
+    await expect.element(pane).not.toBeInTheDocument();
+  };
+  await open(explained.title);
+  await panel.getByRole("button", { name: "Explain", exact: true }).click();
+  await expect.element(pane).toBeVisible();
+  await overview();
+  await expect.element(panel.getByText("Which time zone?")).toBeVisible();
+  addThread(runningWorker(explained));
+  await expect.element(panel.getByText("Which time zone?")).not.toBeInTheDocument();
+
+  await open(other.title);
+  await expect.element(panel.getByText("Which language?")).toBeVisible();
+  await page.getByRole("button", { name: /^Explain: Time zone/ }).click();
+  await expect.element(pane).toBeVisible();
+  await overview();
+  await expect.element(panel.getByText("Which language?")).toBeVisible();
+});
+
 const composerText = () => page.getByTestId("composer-editor").element().textContent;
 
 /** The worker once its request is over and its run goes on. */
@@ -1481,6 +1593,52 @@ const parentOf = (id: string) =>
 const approvalOf = (id: string, minutes = 0) => askingWorker(id, `Approval ${id}`, [], minutes);
 const questionOf = (id: string, minutes = 0) =>
   askingWorker(id, `Question ${id}`, [zoneQuestion], minutes);
+
+it("a new approval of a worker is come back to in front of its question, not in place of an earlier approval", async () => {
+  const first = askingWorker("front-first", "Publish the package", [
+    { ...zoneQuestion, question: "Which registry?" },
+  ]);
+  const other = questionOf("front-other", 5);
+  const needsApproval = (id: string) =>
+    alsoAsking(worker(other.id, other.title, { status: "waiting" }), approvalOf(id, 9));
+  using _environment = installInitiatives([coordinator, first, other]);
+  using _server = serveInitiatives([cleanup]);
+  const { app, panel } = await openOverview();
+  await using _app = app;
+  const firstQuestion = panel.getByText("Which registry?");
+  const openOther = () =>
+    panel.getByRole("button", { name: `Answer: ${other.title}`, exact: true }).click();
+  const pane = page.getByTestId("side-thread-pane");
+  const overviewAfter = async (change: () => void) => {
+    await page.getByRole("button", { name: /^Explain: Time zone/ }).click();
+    await expect.element(pane).toBeVisible();
+    change();
+    await page.getByRole("button", { name: "Overview", exact: true }).click();
+    await expect.element(pane).not.toBeInTheDocument();
+  };
+  await panel.getByRole("button", { name: "Explain", exact: true }).click();
+  await expect.element(pane).toBeVisible();
+  await page.getByRole("button", { name: "Overview", exact: true }).click();
+  await expect.element(firstQuestion).toBeVisible();
+
+  await openOther();
+  await expect.element(panel.getByText(zoneQuestion.question)).toBeVisible();
+  await overviewAfter(() => addThread(alsoAsking(other, approvalOf("front-approval", 9))));
+  await expect
+    .element(panel.getByRole("button", { name: `Answer: ${first.title}`, exact: true }))
+    .toBeVisible();
+  await expect.element(firstQuestion).not.toBeInTheDocument();
+
+  addThread(runningWorker(other));
+  await expect.element(firstQuestion).toBeVisible();
+  addThread(needsApproval("front-second"));
+  await openOther();
+  await expect.element(firstQuestion).not.toBeInTheDocument();
+  addThread(runningWorker(other));
+  await expect.element(firstQuestion).toBeVisible();
+  await overviewAfter(() => addThread(needsApproval("front-third")));
+  await expect.element(firstQuestion).toBeVisible();
+});
 
 it.each<{
   readonly name: string;

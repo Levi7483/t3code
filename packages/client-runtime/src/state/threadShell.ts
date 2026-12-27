@@ -15,6 +15,7 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
+import { sideChatHasStarted } from "../unconfirmedSideChatFork.ts";
 import { sameData, sameDataIgnoring } from "./sameData.ts";
 import { getShellArrayReplacementIndex } from "./shellReducer.ts";
 
@@ -1087,8 +1088,8 @@ export function createEnvironmentThreadShellAtoms(input: {
     }).pipe(Atom.withLabel(`environment-child-thread-inputs:${key}`));
   });
 
-  // A parent's side chats. Rows read only ids, titles and whether one needs the user, so
-  // streaming updates keep the old array.
+  // A parent's side chats. Rows read only ids, titles, whether one needs the user, and whether it
+  // has started or is archived, so streaming updates keep the old array.
   const sideChatsAtomFamily = Atom.family((key: string) => {
     const ref = parseThreadKey(key);
     let previous = EMPTY_THREAD_SHELLS;
@@ -1116,7 +1117,9 @@ export function createEnvironmentThreadShellAtoms(input: {
             thread.hasPendingApprovals === next[index]?.hasPendingApprovals &&
             thread.hasPendingUserInput === next[index]?.hasPendingUserInput &&
             thread.pendingGuestMessageCount === next[index]?.pendingGuestMessageCount &&
-            thread.pendingSubagentRequest === next[index]?.pendingSubagentRequest,
+            thread.pendingSubagentRequest === next[index]?.pendingSubagentRequest &&
+            thread.archivedAt === next[index]?.archivedAt &&
+            sideChatHasStarted(thread) === sideChatHasStarted(next[index]!),
         )
       ) {
         return previous;

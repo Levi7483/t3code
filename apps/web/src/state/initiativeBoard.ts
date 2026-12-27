@@ -30,6 +30,15 @@ export const initiativeBoardSupportedAtom = Atom.family((environmentId: Environm
   }),
 );
 
+/** Whether this environment keeps what the user last saw of each initiative. */
+export const initiativeLastSeenSupportedAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make(
+    (get) =>
+      get(environmentPresentations.serverConfigsAtom).get(environmentId)?.environment.capabilities
+        .initiativeLastSeen === true,
+  ),
+);
+
 /** The task rows for the board: one that did not change stays the same object. */
 export const initiativeBoardRowsAtom = Atom.family((key: string) =>
   Atom.make((get): BoardRows | null => {

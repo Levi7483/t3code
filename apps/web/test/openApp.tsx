@@ -4,6 +4,9 @@ import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { AppRoot } from "~/AppRoot";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { serverEnvironment } from "~/state/server";
+import { ENVIRONMENT_ID } from "./fakeEnvironment";
 import { render } from "./render";
 
 type AppRouter = ReturnType<typeof getRouter>;
@@ -17,6 +20,10 @@ export async function openApp(path: string, beforeRender?: (router: AppRouter) =
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
   });
+  // A closed page's cached query can keep the last test's initiatives open.
+  appAtomRegistry.refresh(
+    serverEnvironment.initiativesLive({ environmentId: ENVIRONMENT_ID, input: {} }),
+  );
   const router = getRouter(createMemoryHistory({ initialEntries: [path] }));
   await router.load();
   beforeRender?.(router);

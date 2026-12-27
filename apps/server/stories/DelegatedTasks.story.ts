@@ -205,6 +205,56 @@ describe("Spec: Delegated Completion Delivery", () => {
     },
   );
 
+  it.effect("a side chat of a worker on its first turn never reaches the coordinator", () => {
+    const parent = Thread.ref("explained-parent");
+    const child = Thread.ref("explained-worker");
+    const side = Thread.ref("explained-side");
+    let messages: ReadonlyArray<string> = [];
+    return story(
+      Story.runningTurn(parent, "delegate a review"),
+      Story.when(Thread.delegate(parent, "review diff", { as: child, completionWake: "always" })),
+      Story.turnStarts(child, /review diff/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.projection(parent, (p) => {
+        messages = p.messages.map((message) => message.id);
+      }),
+
+      Story.when(Thread.fork(child, side, { sideChat: true })),
+      Story.when(Thread.send(side, "explain the question")),
+      Story.turnStarts(side, /explain the question/),
+      Story.emit(Provider.assistantMessage(side, "PICK_A")),
+      Story.emit(Provider.turnCompleted(side)),
+
+      Story.runs(side, ["completed"]),
+      Story.projection(side, (p) => {
+        assert.isTrue(p.thread.lineage.sideChat);
+        assert.equal(p.thread.lineage.relationshipToParent, "fork");
+      }),
+      // Its worker is still at work, was sent nothing, and is the only task.
+      Story.runs(child, ["running"]),
+      Story.projection(child, (p) => {
+        assert.lengthOf(p.messages, 1);
+        assert.deepEqual(p.subagents, []);
+      }),
+      Story.runs(parent, ["completed"]),
+      Story.projection(parent, (p) => {
+        assert.deepEqual(
+          p.subagents.map((task) => [task.status, task.result]),
+          [["running", null]],
+        );
+        assert.deepEqual(
+          p.messages.map((message) => message.id),
+          messages,
+        );
+      }),
+
+      Story.emit(Provider.assistantMessage(child, "DIFF_REVIEWED")),
+      Story.emit(Provider.turnCompleted(child)),
+      Story.turnStarts(parent, /^(?![\s\S]*PICK_A)[\s\S]*DIFF_REVIEWED/),
+      Story.emit(Provider.turnCompleted(parent)),
+    );
+  });
+
   it.effect("waits for a child's self-queued run before settling and waking the parent", () => {
     const parent = Thread.ref("self-queued-parent");
     const child = Thread.ref("self-queued-child");
