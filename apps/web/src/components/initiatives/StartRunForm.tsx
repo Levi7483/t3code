@@ -63,7 +63,9 @@ const WARNINGS: Record<InitiativeRunWarning, string> = {
   "no-auto-resume": msg(
     "Automatic resume is off. A thread that reaches a usage limit waits for you.",
   ),
-  rework: msg("Answers you changed still wait for rework. New tasks wait until you decided on it."),
+  rework: msg(
+    "Answers you changed still wait for rework. New tasks wait until you have decided about it.",
+  ),
 };
 
 /** Null for no end time. */
@@ -191,7 +193,7 @@ export function StartRunForm({
           <DialogDescription>
             <T>
               The initiative works toward the goal without you. It decides for you and writes down
-              each important decision. Its pull requests stay drafts until you went through the
+              each important decision. Its pull requests stay drafts until you have gone through the
               decisions at the end.
             </T>
           </DialogDescription>
