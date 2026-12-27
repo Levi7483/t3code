@@ -303,7 +303,7 @@ describe("what Finish needs", () => {
   const finish = (
     from: {
       readonly state?: "running" | "ended" | "rework" | "finished" | "closed";
-      readonly review?: "running" | "done" | "failed" | null;
+      readonly review?: "running" | "done" | "failed" | "skipped" | null;
       readonly covers?: string | null;
       readonly decisions?: ReadonlyArray<Partial<Answered>>;
       readonly workers?: ReadonlyArray<string>;
@@ -341,9 +341,10 @@ describe("what Finish needs", () => {
     ],
     ["an answer still being reworked", { state: "rework", decisions: [waiting] }, null],
     ["a failed check, which the interview shows", { review: "failed" }, null],
-    ["no check yet", { review: null }, "The check of the pull requests"],
-    ["a check that runs", { review: "running" }, "The check of the pull requests"],
-    ["a check of older work", { covers: "before" }, "The check of the pull requests"],
+    ["a check that was skipped", { review: "skipped" }, null],
+    ["no check yet", { review: null }, "haven't been checked as they are now"],
+    ["a check that runs", { review: "running" }, "is still running"],
+    ["a check of older work", { covers: "before" }, "haven't been checked as they are now"],
     ["one worker", { workers: ["Dates"] }, '"Dates" isn\'t done yet.'],
     ["two workers", { workers: ["Dates", "Sorting"] }, 'aren\'t done yet: "Dates", "Sorting".'],
     ["a run that works", { state: "running" }, "isn't waiting for an interview"],

@@ -61,6 +61,7 @@ it.effect("a client follows the run's status, and its working workers only while
         heldPullRequests: 0,
         notReadied: 0,
         unanswered: 0,
+        awaitingRework: 0,
         workersWorking: 0,
         goalCheck: { enabled: true, modelSelection: { instanceId: "codex", model: "gpt-5" } },
       };

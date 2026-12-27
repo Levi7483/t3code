@@ -196,6 +196,8 @@ export const InitiativeRunStatus = Schema.Struct({
   notReadied: Schema.Int,
   /** Important decisions of the current round that wait for the user. */
   unanswered: Schema.Int,
+  /** Changed answers whose rework isn't done. */
+  awaitingRework: Schema.Int,
   workersWorking: Schema.Int,
   goalCheck: Schema.Struct({
     enabled: Schema.Boolean,
@@ -230,6 +232,8 @@ export const InitiativeRunAnswerInput = Schema.Struct({
   ...InitiativeRunRef,
   decisionId: InitiativeRunDecisionId,
   answer: Schema.NullOr(InitiativeRunAnswer),
+  /** What the agent had chosen when the user saw it. Another choice since then is refused. */
+  choice: Schema.NullOr(Schema.String),
   /** What to do instead. Unchecked here so the server can refuse it with a message. */
   text: Schema.optionalKey(Schema.String),
 });

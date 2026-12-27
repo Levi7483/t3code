@@ -1,7 +1,10 @@
 import { expect, it } from "@effect/vitest";
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { NodeId, RuntimeRequestId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { InitiativeRunId } from "@t3tools/contracts/initiativeRun";
+import type { OrchestrationV2RuntimeRequest } from "@t3tools/contracts/orchestrationV2";
+import * as Quiescence from "@t3tools/shared/Quiescence";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
@@ -29,6 +32,7 @@ const makeInterviewKit = Effect.fn("makeInterviewKit")(function* (kit: HeldPullR
     outcome: "sent" as "sent" | "later",
     told: [] as Array<{ readonly key: string; readonly text: string }>,
   };
+  const background = Quiescence.makeController();
   /** A server of its own on the same database, as after a restart. */
   const serve = Effect.gen(function* () {
     const layerShared = Layer.mergeAll(
@@ -49,6 +53,7 @@ const makeInterviewKit = Effect.fn("makeInterviewKit")(function* (kit: HeldPullR
         Layer.provide(InitiativeRunFeed.layer.pipe(Layer.provide(InitiativeWorkerStart.layer))),
         Layer.provideMerge(InitiativeRunWatch.layer),
         Layer.provide(layerShared),
+        Layer.provide(Layer.succeed(Quiescence.Quiescence, background.tracker)),
         Layer.fresh,
       ),
     );
@@ -57,7 +62,19 @@ const makeInterviewKit = Effect.fn("makeInterviewKit")(function* (kit: HeldPullR
       watch: Context.get(services, InitiativeRunWatch.InitiativeRunWatch),
     };
   });
-  const { service, watch } = yield* serve;
+  const { service: server, watch } = yield* serve;
+  type AnswerInput = Parameters<typeof server.answer>[0];
+  const service = {
+    ...server,
+    /** Answers what the page shows now, unless another choice is given. */
+    answer: (input: Omit<AnswerInput, "choice"> & Partial<Pick<AnswerInput, "choice">>) =>
+      Effect.flatMap(runs.decisions(input.runId), (saved) =>
+        server.answer({
+          choice: saved.find(({ decisionId }) => decisionId === input.decisionId)?.choice ?? null,
+          ...input,
+        }),
+      ),
+  };
   const tasks = yield* InitiativeTaskService.InitiativeTaskService;
 
   /** A run with an idle worker for each name, each with a task and a pull request of that name. */
@@ -76,7 +93,7 @@ const makeInterviewKit = Effect.fn("makeInterviewKit")(function* (kit: HeldPullR
       yield* kit.join(id, number);
     }
     /** Lets what goes on in the background go through. */
-    const settle = TestClock.adjust("1 second");
+    const settle = Effect.andThen(TestClock.adjust("1 second"), background.awaitIdle);
     /** What the page shows once T3 has looked at the pull requests. */
     const interview = Effect.gen(function* () {
       yield* TestClock.adjust("1 minute");
@@ -250,7 +267,7 @@ it.effect("what came in since the user looked isn't finished unseen", () =>
 
       // The decision came after the check.
       expect(yield* refusal(run.finish)).toMatchObject({
-        message: expect.stringContaining("The check of the pull requests"),
+        message: expect.stringContaining("haven't been checked as they are now"),
       });
       expect(writes()).toEqual([]);
       yield* run.review;
@@ -259,6 +276,65 @@ it.effect("what came in since the user looked isn't finished unseen", () =>
       // The second click of the same button.
       yield* service.finish({ ...run.ref, fingerprint });
       expect(writes()).toEqual(["ready #1", "ready #2"]);
+    }),
+  ),
+);
+
+it.effect("an answer isn't saved for a choice that the user didn't see", () =>
+  withInterview(({ start, service }) =>
+    Effect.gen(function* () {
+      const run = yield* start({ a: { number: 1 } });
+      const decisionId = yield* run.decide("a", "Dates?", { choice: "Moment" });
+      yield* run.end;
+      const keep = { ...run.ref, decisionId, answer: "keep" } as const;
+      expect(yield* refusal(service.answer({ ...keep, choice: "Temporal" }))).toMatchObject({
+        reason: "changed",
+      });
+      yield* service.answer({ ...keep, choice: "Moment" });
+    }),
+  ),
+);
+
+it.effect("Keep after all doesn't release half-done rework", () =>
+  withInterview((kit) =>
+    Effect.gen(function* () {
+      const run = yield* kit.start({ a: { number: 1 }, b: { number: 2 } });
+      const { service, writes } = kit;
+      const first = yield* run.decide("a", "First?");
+      const second = yield* run.decide("b", "Second?");
+      yield* run.end;
+      for (const decisionId of [first, second]) {
+        yield* service.answer({ ...run.ref, decisionId, answer: "change", text: "Other" });
+      }
+      yield* run.finish;
+      writes();
+      const helper = yield* kit.worker("helper", run.worker("a"));
+      const working = yield* kit.startTurn(helper);
+      yield* service.keepAfterAll({ ...run.ref, decisionId: first });
+      yield* kit.record({
+        type: "run.updated",
+        threadId: helper.id,
+        runId: working.id,
+        payload: { ...working, status: "completed" },
+      });
+      const row = (yield* kit.runs.pullRequests(run.runId)).find(({ number }) => number === 2);
+      yield* kit.runs.updatePullRequest(row!, { headSha: "2".repeat(40) });
+      yield* service.keepAfterAll({ ...run.ref, decisionId: second });
+      yield* run.settle;
+      expect(writes()).toEqual([]);
+      expect(yield* run.state).toBe("rework");
+      expect(kit.coordinator.told.map(({ key }) => key)).toEqual([
+        "answers:1",
+        `kept:1:${first}`,
+        `kept:1:${second}`,
+      ]);
+      expect(yield* refusal(run.finish)).toMatchObject({
+        message: expect.stringContaining("haven't been checked as they are now"),
+      });
+      yield* run.review;
+      yield* run.finish;
+      expect(writes()).toEqual(["ready #1", "ready #2"]);
+      expect(yield* run.state).toBe("finished");
     }),
   ),
 );
@@ -278,6 +354,41 @@ it.effect("no interview is finished while a worker or its helper isn't done", ()
         threadId: helper.id,
         runId: working.id,
         payload: { ...working, status: "completed" },
+      });
+      // Neither of these goes on without the user, so none of them counts as working.
+      const asking = yield* kit.worker("asking", run.initiativeId);
+      const asked = yield* kit.createRun(asking, "waiting");
+      const at = yield* DateTime.now;
+      const request = {
+        id: RuntimeRequestId.make("request"),
+        nodeId: NodeId.make("node"),
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind: "user_input",
+        status: "pending",
+        responseCapability: { type: "message" },
+        createdAt: at,
+        resolvedAt: null,
+      } as const;
+      const ask = (payload: OrchestrationV2RuntimeRequest) =>
+        kit.record({ type: "runtime-request.updated", threadId: asking.id, payload });
+      yield* ask(request);
+      expect((yield* refusal(run.finish)).message).toContain("isn't done yet");
+      yield* ask({ ...request, status: "resolved", resolvedAt: at });
+      yield* kit.record({
+        type: "run.updated",
+        threadId: asking.id,
+        runId: asked.id,
+        payload: { ...asked, status: "completed" },
+      });
+      const holding = yield* kit.worker("holding", run.initiativeId);
+      const held = yield* kit.createRun(holding, "queued", { queueHeld: true });
+      expect((yield* refusal(run.finish)).message).toContain("isn't done yet");
+      yield* kit.record({
+        type: "run.updated",
+        threadId: holding.id,
+        runId: held.id,
+        payload: { ...held, status: "cancelled" },
       });
       yield* run.finish;
       expect(yield* run.state).toBe("finished");

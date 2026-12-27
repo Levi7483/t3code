@@ -148,11 +148,19 @@ const make = Effect.gen(function* () {
         const goalCheck = yield* readGoalCheck(initiativeId);
         const run = yield* runs.current(initiativeId);
         if (run === null)
-          return { run, goalCheck, heldPullRequests: 0, notReadied: 0, unanswered: 0 };
+          return {
+            run,
+            goalCheck,
+            heldPullRequests: 0,
+            notReadied: 0,
+            unanswered: 0,
+            awaitingRework: 0,
+          };
         const [counts] = yield* sql<{
           readonly held: number;
           readonly notReadied: number;
           readonly unanswered: number;
+          readonly awaitingRework: number;
         }>`
           SELECT
             (
@@ -168,7 +176,11 @@ const make = Effect.gen(function* () {
               WHERE run_id = ${run.runId} AND round = ${run.round}
                 AND (important = 1 OR rework_state = 'ready')
                 AND kind IN ('decision', 'fundamental') AND answer IS NULL
-            ) AS "unanswered"
+            ) AS "unanswered",
+            (
+              SELECT COUNT(*) FROM initiative_run_decisions
+              WHERE run_id = ${run.runId} AND rework_state = 'waiting'
+            ) AS "awaitingRework"
         `;
         return {
           run: toRun(run),
@@ -176,6 +188,7 @@ const make = Effect.gen(function* () {
           heldPullRequests: counts!.held,
           notReadied: counts!.notReadied,
           unanswered: counts!.unanswered,
+          awaitingRework: counts!.awaitingRework,
         };
       }),
     );

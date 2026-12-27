@@ -220,15 +220,15 @@ export const releaseOf = <PullRequest extends HeldPullRequest>(
   const blocked = decisions
     .filter((decision) => isBlocking(decision, round))
     .flatMap(({ pullRequests }) => pullRequests);
-  return lowestFirst(
-    prs.filter((pr) => pr.state === "held" && !blocked.some((key) => isSame(key, pr))),
-  ).map((pullRequest) => ({
-    pullRequest,
-    marksReady: !isClosed(pullRequest) && !pullRequest.notDraft && !pullRequest.userReadied,
-  }));
+  return lowestFirst(prs)
+    .filter((pr) => pr.state === "held" && !blocked.some((key) => isSame(key, pr)))
+    .map((pullRequest) => ({
+      pullRequest,
+      marksReady: !isClosed(pullRequest) && !pullRequest.notDraft && !pullRequest.userReadied,
+    }));
 };
 
-/** In an order in which none comes before one it stands on. */
+/** In an order in which none comes before one it stands on. Give it the whole stack. */
 export const lowestFirst = <
   PullRequest extends PullRequestKey & { readonly belowNumber: number | null },
 >(
@@ -292,7 +292,8 @@ export const interviewFingerprint = (
 
 /**
  * Whether the interview needs the independent check: always the first one, and a later one when
- * reworked or new pull requests could come out of it.
+ * reworked or new pull requests could come out of it. Whoever starts that check goes by this and
+ * `isReviewed`, or an interview could wait for one that never comes.
  */
 export const isReviewNeeded = (
   state: InitiativeRunState,
@@ -306,6 +307,15 @@ export const isReviewNeeded = (
     decisions.filter(({ reworkState }) => reworkState === "waiting"),
     0,
   ).some(({ pullRequest }) => !isClosed(pullRequest));
+
+/** Whether the independent check is over and looked at what there is now. */
+export const isReviewed = (
+  run: {
+    readonly reviewState: InitiativeRunReviewState | null;
+    readonly reviewCovers: string | null;
+  },
+  covers: string,
+) => run.reviewState !== null && run.reviewState !== "running" && run.reviewCovers === covers;
 
 /** Why the interview can't be finished yet: the first that applies, or null when it can. */
 export const finishBlocker = ({
@@ -343,11 +353,10 @@ export const finishBlocker = ({
       ? `${names} isn't done yet. Wait for it, answer it, or stop it.`
       : `These workers aren't done yet: ${names}. Wait for them, answer them, or stop them.`;
   }
-  const isReviewed =
-    run.reviewState !== null && run.reviewState !== "running" && run.reviewCovers === covers;
-  return isReviewed || !isReviewNeeded(run.state, decisions, pullRequests)
-    ? null
-    : "The check of the pull requests is still running. Try again when it is done.";
+  if (isReviewed(run, covers) || !isReviewNeeded(run.state, decisions, pullRequests)) return null;
+  return run.reviewState === "running"
+    ? "The check of the pull requests is still running. Try again when it is done."
+    : "The pull requests haven't been checked as they are now. Try again when that is done.";
 };
 
 /** Whether the interview can't be finished without an answer to it. */
