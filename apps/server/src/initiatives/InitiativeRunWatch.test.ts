@@ -784,6 +784,14 @@ it.effect("commits are noticed when the branch is gone or T3 has restarted in be
       yield* pick(yield* repository.headOf("feature-12"));
       yield* restarted.pass(runId);
       expect(yield* questions(runId)).toEqual([landed(13), landed(12)]);
+
+      yield* repository.branch("feature-14");
+      yield* hosted(14);
+      yield* join(worker.id, 14);
+      yield* restarted.pass(runId);
+      yield* land(repository, "feature-14");
+      yield* (yield* makeWatchKit(kit)).pass(runId);
+      expect((yield* questions(runId)).slice(2)).toEqual([landed(14)]);
     }),
   ),
 );

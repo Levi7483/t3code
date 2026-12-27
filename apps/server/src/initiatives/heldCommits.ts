@@ -113,7 +113,8 @@ const gitIn = Effect.fnUntraced(function* (cwd: string) {
      */
     branchLog: (branch: string) =>
       Effect.map(readLog(branchRef(branch)), (log) => {
-        if (log === null) return null;
+        // Git answers with an empty record when it keeps none.
+        if (log === null || log.length === 0) return null;
         return {
           versions: [...new Set(log.map(shaOf))],
           written: log.filter((line) => WRITTEN.test(line)).map(shaOf),
@@ -342,7 +343,8 @@ export const landedCommits = Effect.fn("landedCommits")(function* (input: {
     const saved = lastHead === null ? null : yield* git.commit(lastHead);
     const head = local ?? published ?? saved ?? own?.written[0] ?? null;
     if (head !== null) heads.set(key, head);
-    const below = base === null ? undefined : fetched.get(branchRef(base));
+    const isStacked = base !== null && base !== defaultBranch;
+    const below = isStacked ? fetched.get(branchRef(base)) : undefined;
     if (below !== undefined) bases.set(key, below);
   }
   const look: DefaultBranchLook = {
