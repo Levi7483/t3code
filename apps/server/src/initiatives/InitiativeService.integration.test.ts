@@ -7450,11 +7450,12 @@ const startQueue = Effect.gen(function* () {
     yield* service.start({ readPullRequestState: () => Effect.succeed(null) });
     return service;
   }).pipe(withoutPause);
-  const look = yield* sweep;
+  const look = withoutPause(yield* sweep);
   return {
     subscribeList: queue.subscribeList,
+    look,
     // However little it has heard, it looks at everything after 10 minutes.
-    pass: Effect.andThen(TestClock.adjust("11 minutes"), withoutPause(look)),
+    pass: Effect.andThen(TestClock.adjust("11 minutes"), look),
   };
 });
 
@@ -7571,6 +7572,172 @@ it.effect("approved tasks start by themselves in their own worktrees, up to the 
         expect(plan.planOf(list, "D").waiting).toEqual({ kind: "slot" });
         const prompts = (yield* t3.workers(id)).map(({ prompt }) => prompt);
         expect(prompts.toSorted()).toEqual(["Add --json", "C", briefOf(first)]);
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("a worker the queue started can ask in plain text and goes on with the answer", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall({ planApproval: true });
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { threadId: id } = (yield* t3.createIdle("Todo cleanup")).turn;
+        const queue = yield* startQueue;
+        const plan = yield* usePlan(t3, queue, id);
+        yield* plan.approve("Import old files");
+        yield* queue.pass;
+        const worker = yield* plan.turnFor("Import old files");
+        const { threadId, runId } = worker.turn;
+        const questions = yield* lookForQuestions(FORMAT_FOUND);
+
+        yield* t3.finish(worker, CHOICES);
+        yield* t3.checkpointSaved(worker);
+        yield* questions.sweep;
+        const { requestId } = plainTextQuestionIds(runId);
+        expect(yield* requestStatuses(t3, threadId)).toEqual([[requestId, "pending"]]);
+        yield* answerQuestion(t3, worker.turn, "B: Drop the old one");
+        const answered = yield* t3.turnOf(threadId, 2);
+        expect(answered.turn.message.text).toBe(
+          "Which one do you want: A, B or C?\nB: Drop the old one",
+        );
+        expect(yield* requestStatuses(t3, threadId)).toEqual([[requestId, "resolved"]]);
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect.each([
+  { during: "its question is open" },
+  { during: "its reply is still read" },
+] as const)("a worker's slot goes to the next approved task while $during", ({ during }) =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall({ planApproval: true });
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { threadId: id } = (yield* t3.createIdle("Todo cleanup")).turn;
+        const queue = yield* startQueue;
+        const plan = yield* usePlan(t3, queue, id);
+        yield* plan.setLimit(1);
+        yield* plan.approve("First", "Second");
+        yield* queue.pass;
+        const first = yield* plan.turnFor("First");
+        const full = yield* plan.until((list) => list.queue!.running === 1);
+        expect(plan.planOf(full, "Second").waiting).toEqual({ kind: "slot" });
+
+        // Before the check, which a later step of the clock would time out.
+        yield* TestClock.adjust("11 minutes");
+        const slow = yield* slowModel;
+        const questions = yield* lookForQuestions(slow.answer);
+        yield* t3.finish(first, CHOICES);
+        yield* t3.checkpointSaved(first);
+        const { threadId, runId } = first.turn;
+        const checking = yield* Effect.forkScoped(questions.react(threadId));
+        yield* slow.reading;
+        const readToTheEnd = Effect.andThen(slow.release, Fiber.join(checking));
+        const open = [[plainTextQuestionIds(runId).requestId, "pending"]];
+        if (during === "its question is open") {
+          yield* readToTheEnd;
+          expect(yield* requestStatuses(t3, threadId)).toEqual(open);
+        }
+        yield* queue.look;
+        const freed = yield* plan.until(() => true);
+        expect(plan.planOf(freed, "Second").waiting).toBeUndefined();
+        yield* plan.turnFor("Second");
+        yield* readToTheEnd;
+        expect(yield* requestStatuses(t3, threadId)).toEqual(open);
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("a coordinator's plain text question and its answer leave a stopped queue stopped", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall({ planApproval: true });
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { threadId: id } = (yield* t3.createIdle("Todo cleanup")).turn;
+        const queue = yield* startQueue;
+        const plan = yield* usePlan(t3, queue, id);
+        yield* plan.approve("A");
+        yield* t3.stop(id);
+        yield* queue.pass;
+        const { list: _, ...stop } = yield* plan.stopped;
+        // Its next worker tells that the queues were gone through.
+        const { threadId: otherId } = (yield* t3.createIdle("Other")).turn;
+        const other = yield* usePlan(t3, queue, otherId);
+        const stillStopped = Effect.fnUntraced(function* (when: string) {
+          yield* other.approve(when);
+          yield* queue.pass;
+          yield* other.turnFor(when);
+          const list = yield* plan.until(() => true);
+          expect(list.queue!.stopped).toEqual(stop);
+          expect(plan.planOf(list, "A").waiting).toEqual({ kind: "queue-stopped" });
+          expect(yield* t3.workers(id)).toEqual([]);
+        });
+
+        yield* t3.send(id, "How should old files be read?");
+        const asking = yield* t3.turnOf(id, 2);
+        yield* t3.finish(asking, CHOICES);
+        yield* t3.checkpointSaved(asking);
+        const questions = yield* lookForQuestions(FORMAT_FOUND);
+        yield* questions.sweep;
+        const { requestId } = plainTextQuestionIds(asking.turn.runId);
+        expect(yield* requestStatuses(t3, id)).toEqual([[requestId, "pending"]]);
+        yield* stillStopped("asked");
+
+        yield* answerQuestion(t3, asking.turn, "B: Drop the old one");
+        yield* t3.finish(yield* t3.turnOf(id, 3), "Then I'll drop it.");
+        expect(yield* requestStatuses(t3, id)).toEqual([[requestId, "resolved"]]);
+        yield* stillStopped("answered");
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("a limited worker holds back its coordinator's check only while its provider is on", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall({
+        planApproval: true,
+        settings: { autoResumeLimitedThreads: true },
+      });
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        const settings = yield* ServerSettings.ServerSettingsService;
+        const resumeLimited = yield* startUsageLimitRecovery;
+        yield* t3.addProject(install.checkout);
+        const { threadId: id } = (yield* t3.createIdle("Todo cleanup")).turn;
+        const queue = yield* startQueue;
+        const plan = yield* usePlan(t3, queue, id);
+        yield* plan.approve({ id: "A", title: "A", modelSelection: modelOf(codex) });
+        yield* queue.pass;
+        const worker = yield* plan.turnFor("A");
+        yield* hitUsageLimit(worker);
+        yield* t3.runEnds(worker, "failed");
+        const told = yield* t3.turnOf(id, 2);
+        yield* t3.finish(told, CHOICES);
+        yield* t3.checkpointSaved(told);
+        yield* t3.resultDelivered(worker.turn.threadId);
+        yield* t3.effects.drain();
+        yield* resumeLimited;
+        const questions = yield* lookForQuestions(FORMAT_FOUND);
+        yield* questions.sweep;
+        expect(questions.asked).toEqual([]);
+
+        yield* settings.updateSettings({
+          providerInstances: { [codex]: { driver: codex, enabled: false } },
+        });
+        yield* questions.sweep;
+        expect(yield* requestStatuses(t3, id)).toEqual([
+          [plainTextQuestionIds(told.turn.runId).requestId, "pending"],
+        ]);
       }).pipe(Effect.provide(install.server({ restarted: false })));
     }),
   ),
