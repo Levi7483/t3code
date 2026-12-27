@@ -41,7 +41,7 @@ interface ExplainQuestionProps {
   /** The thread whose panel shows the explanation. Without one, the user goes to `threadRef`. */
   readonly panelRef: ScopedThreadRef | null;
   readonly disabled?: boolean | undefined;
-  /** Called before the user is taken to the explanation, and also when it begins to start. */
+  /** Called on the click, before the user is taken to the explanation. */
   readonly onExplain?: (() => void) | undefined;
 }
 
@@ -104,12 +104,13 @@ function ExplainQuestion({
         ? shellErrorText(syncError.value, m)
         : gt`Loading side chats…`;
 
-  const open = (threadId: ThreadId, clickedOn: string) => {
-    onExplain?.();
+  const open = (threadId: ThreadId, clickedOn: string, button: HTMLElement) => {
     const panels = useRightPanelStore.getState();
     const show = () => panels.openThread(panel ?? threadRef, threadId);
     // Starting takes a while. Someone who went elsewhere meanwhile stays there.
     const stayed = router.state.location.pathname === clickedOn;
+    // Its question was answered, or another one opened in its place.
+    if (stayed && !button.isConnected) return;
     if (stayed && panel !== null) return show();
     openPanelInPlace(show);
     if (!stayed) return;
@@ -118,11 +119,12 @@ function ExplainQuestion({
       params: buildThreadRouteParams(threadRef),
     });
   };
-  const explain = async (clicks: number) => {
+  const explain = async (clicks: number, button: HTMLElement) => {
     const clickedOn = router.state.location.pathname;
     if (started !== null) {
       setQuestionExplanationStart(key, null);
-      return open(started, clickedOn);
+      onExplain?.();
+      return open(started, clickedOn, button);
     }
     // The second click of a double-click can come before the button is disabled, or after a quick
     // start, when the list does not have the explanation yet.
@@ -136,7 +138,7 @@ function ExplainQuestion({
       forked: unsent !== undefined,
       header: question.header,
       text: questionExplanationMessage({ question, context }),
-      openTab: () => open(targetThreadId, clickedOn),
+      openTab: () => open(targetThreadId, clickedOn, button),
     }).finally(() => {
       // An error has replaced it by now.
       if (useQuestionExplanationStarts.getState()[key] === "starting") {
@@ -152,7 +154,7 @@ function ExplainQuestion({
           size="xs"
           variant="outline"
           disabled={disabled || starting || unavailable !== null}
-          onClick={(event) => void explain(event.detail)}
+          onClick={(event) => void explain(event.detail, event.currentTarget)}
         >
           {starting ? <Spinner size="sm" /> : <LightbulbIcon />}
           {started !== null && !starting
