@@ -2960,6 +2960,7 @@ describe("PiAdapter", () => {
       );
       const item = yield* awaitItem(harness, "user_input_request");
       const question = decodeQuestions(item.questions)[0]!;
+      assert.isUndefined(question.maybeSecret);
       assert.deepEqual(
         {
           header: question.header,
@@ -3058,6 +3059,7 @@ describe("PiAdapter", () => {
       );
       // Blank-placeholder input renders its title as the question under header "Question" and responds with value.
       const blankQ = decodeQuestions(parallelItems[1]!.questions)[0]!;
+      assert.isTrue(blankQ.maybeSecret);
       assert.deepInclude(blankQ, { header: "Question", question: unrelatedTitle });
       yield* turn.respond({
         requestId: parallelItems[1]!.requestId,

@@ -11,6 +11,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2AppThread,
+  OrchestrationV2DomainEvent,
   OrchestrationV2RuntimeRequest,
   OrchestrationV2UserInputQuestion,
 } from "@t3tools/contracts/orchestrationV2";
@@ -20,7 +21,9 @@ import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as InitiativeRunHarness from "../../testkit/InitiativeRunHarness.ts";
@@ -51,6 +54,8 @@ interface Asking {
   readonly capability?: "live" | "message" | "not_resumable";
   readonly sessionGone?: true;
   readonly plainText?: true;
+  /** Runs between the request and its questions. */
+  readonly beforeItem?: (event: OrchestrationV2DomainEvent) => Effect.Effect<void>;
 }
 
 const makeWorld = Effect.fn("makeWorld")(function* (kit: InitiativeRunHarness.InitiativeRunKit) {
@@ -128,6 +133,32 @@ const makeWorld = Effect.fn("makeWorld")(function* (kit: InitiativeRunHarness.In
         completedAt: null,
       },
     });
+    const capability = input.capability ?? "message";
+    const payload: OrchestrationV2RuntimeRequest = {
+      id: requestId,
+      nodeId,
+      providerTurnId: null,
+      nativeRequestRef: null,
+      kind: input.kind ?? "user_input",
+      status: "pending",
+      responseCapability:
+        capability === "live"
+          ? { type: "live", providerSessionId: sessionId }
+          : capability === "message"
+            ? { type: "message" }
+            : { type: "not_resumable", reason: "Its session ended." },
+      createdAt: now,
+      resolvedAt: null,
+    };
+    const event = {
+      ...scope,
+      id: EventId.make(`event:${requestId}`),
+      occurredAt: now,
+      type: "runtime-request.updated" as const,
+      payload,
+    };
+    yield* kit.record({ type: "runtime-request.updated", ...scope, payload });
+    if (input.beforeItem !== undefined) yield* input.beforeItem(event);
     yield* kit.record({
       type: "turn-item.updated",
       ...scope,
@@ -149,35 +180,7 @@ const makeWorld = Effect.fn("makeWorld")(function* (kit: InitiativeRunHarness.In
         questions: [...(input.questions ?? [QUESTION])],
       },
     });
-    const capability = input.capability ?? "message";
-    const payload: OrchestrationV2RuntimeRequest = {
-      id: requestId,
-      nodeId,
-      providerTurnId: null,
-      nativeRequestRef: null,
-      kind: input.kind ?? "user_input",
-      status: "pending",
-      responseCapability:
-        capability === "live"
-          ? { type: "live", providerSessionId: sessionId }
-          : capability === "message"
-            ? { type: "message" }
-            : { type: "not_resumable", reason: "Its session ended." },
-      createdAt: now,
-      resolvedAt: null,
-    };
-    yield* kit.record({ type: "runtime-request.updated", ...scope, payload });
-    return {
-      requestId,
-      threadId: thread.id,
-      event: {
-        ...scope,
-        id: EventId.make(`event:${requestId}`),
-        occurredAt: now,
-        type: "runtime-request.updated" as const,
-        payload,
-      },
-    };
+    return { requestId, threadId: thread.id, event };
   });
   type Asked = Effect.Success<ReturnType<typeof ask>>;
   const requestOf = ({ threadId, requestId }: Asked) =>
@@ -301,6 +304,24 @@ it.effect(
         expect(yield* heard).toBe(1);
       }),
     ),
+);
+
+it.effect("a request reported before its questions is answered once they are there", () =>
+  withRun(({ worker, ask, requestOf, reactor }) =>
+    Effect.gen(function* () {
+      let handled: Fiber.Fiber<void> | undefined;
+      const asked = yield* ask(worker, {
+        beforeItem: (event) =>
+          Effect.gen(function* () {
+            handled = yield* Effect.forkDetach(reactor.handle(event));
+            yield* TestClock.adjust("1 second");
+          }),
+      });
+      yield* TestClock.adjust("1 second");
+      yield* Fiber.join(handled!);
+      expect((yield* requestOf(asked)).status).toBe("resolved");
+    }),
+  ),
 );
 
 it.effect("a question that only takes options gets the recommended ones, by their value", () =>
@@ -485,6 +506,34 @@ it.effect("an answer that T3 Code couldn't give is the user's again, and isn't t
       yield* reactor.sweep;
       expect((yield* requestOf(refused)).status).toBe("pending");
       expect(yield* states).toEqual(["not-answered", "not-answered"]);
+    }),
+  ),
+);
+
+it.effect("an answer that failed on a read is tried again", () =>
+  withRun(({ worker, ask, requestOf, states, orchestrator, reactor }) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const asked = yield* ask(worker);
+      const context = yield* Layer.build(
+        Layer.fresh(RunQuestionReactor.layer).pipe(
+          Layer.provide(
+            Layer.succeed(Orchestrator.OrchestratorV2, {
+              ...orchestrator,
+              dispatch: (command) =>
+                Effect.acquireUseRelease(
+                  sql`ALTER TABLE orchestration_v2_projection_nodes RENAME TO away`,
+                  () => orchestrator.dispatch(command),
+                  () => sql`ALTER TABLE away RENAME TO orchestration_v2_projection_nodes`,
+                ).pipe(Effect.catchTags({ SqlError: Effect.die })),
+            }),
+          ),
+        ),
+      );
+      yield* Context.get(context, RunQuestionReactor.RunQuestionReactor).sweep;
+      expect([(yield* requestOf(asked)).status, yield* states]).toEqual(["pending", ["saved"]]);
+      yield* reactor.sweep;
+      expect([(yield* requestOf(asked)).status, yield* states]).toEqual(["resolved", ["answered"]]);
     }),
   ),
 );

@@ -338,9 +338,12 @@ export const extractAntigravityElicitationForm: NonNullable<
   const labelToConstByQuestion = new Map<string, ReadonlyMap<string, string>>();
   const answerByLabel = isAskQuestion && builtOptions.every((built) => built !== undefined);
   const questions = ordered.map((parsed, index) => {
-    let question = multiSelectValues.has(parsed.id)
-      ? { ...parsed, allowCustomAnswer: true }
-      : parsed;
+    let question = {
+      ...parsed,
+      ...(multiSelectValues.has(parsed.id) ? { allowCustomAnswer: true } : {}),
+      // An MCP server's own form, which doesn't say what is a secret.
+      ...(isAskQuestion ? {} : { maybeSecret: true }),
+    };
     const field = properties[question.id];
     const built = answerByLabel ? builtOptions[index] : undefined;
     if (built !== undefined) {
