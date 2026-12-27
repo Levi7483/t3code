@@ -172,7 +172,7 @@ export function ThreadDetailsPrRow({
   });
 
   const [armedMergeHead, setArmedMergeHead] = useState<string>();
-  const { actionPending, pendingAction, perform } = usePullRequestActionRunner({
+  const { actionPending, pendingAction, perform, confirmation } = usePullRequestActionRunner({
     environmentId,
     reference,
     // The row shows no diff, so a merge lands the head it had when the confirmation opened.
@@ -684,6 +684,7 @@ export function ThreadDetailsPrRow({
           </AlertDialogPopup>
         </AlertDialog>
       ) : null}
+      {confirmation}
     </>
   );
 }

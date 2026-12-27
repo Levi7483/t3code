@@ -1,3 +1,4 @@
+import type { SourceControlDefinition } from "@t3tools/source-control-core/shared/definition";
 import { builtInSourceControlDefinitions } from "@t3tools/source-control-definitions/registry";
 export const sourceControlDefinitions = builtInSourceControlDefinitions;
 
@@ -21,11 +22,11 @@ const NAMED_CHANGE_REQUEST = /^(?:--id=)?#?(\d+)$|^(?!-)\S*\/(?:pulls?|merge_req
 // `"gh pr merge --body \"it's done"'!"'`, so the words are read from the script the shell gets.
 const SHELL_WRAPPER = /^\S+ -l?c ((?:"(?:\\[\s\S]|[^"\\])*"|'[^']*')+)$/u;
 
-/**
- * The change request numbers a merge or close command names, or "any" when one names none, as a
- * bare `gh pr merge` on the checked-out branch or `gh stack merge` does.
- */
-export function changeRequestsClosedBy(input: string): ReadonlySet<number> | "any" {
+/** The commands in `input` that match a host's pattern, each with the number it names, if any. */
+function changeRequestCommands(
+  input: string,
+  patternOf: (definition: SourceControlDefinition) => RegExp | undefined,
+) {
   const [, script] = SHELL_WRAPPER.exec(input) ?? [];
   const command =
     script === undefined
@@ -34,10 +35,11 @@ export function changeRequestsClosedBy(input: string): ReadonlySet<number> | "an
           script.matchAll(SHELL_WORD),
           ([, double, single]) => double?.replace(/\\([\\"$`])/gu, "$1") ?? single,
         ).join("");
-  const named = new Set<number>();
-  for (const { changeRequestCloseCommand: close } of sourceControlDefinitions.definitions) {
-    if (close === undefined) continue;
-    for (const match of command.matchAll(new RegExp(close.source, `${close.flags}g`))) {
+  const found: Array<{ readonly text: string; readonly target: number | null }> = [];
+  for (const definition of sourceControlDefinitions.definitions) {
+    const pattern = patternOf(definition);
+    if (pattern === undefined) continue;
+    for (const match of command.matchAll(new RegExp(pattern.source, `${pattern.flags}g`))) {
       // From the match's start, since Azure's match runs through `--id` to `--status`.
       const args = command.slice(match.index).split(/[;&|\n]/u, 1)[0] ?? "";
       // Every host's merge and close takes one change request, so any later one is option text.
@@ -57,9 +59,42 @@ export function changeRequestsClosedBy(input: string): ReadonlySet<number> | "an
         target = number ?? url;
         if (target !== undefined) break;
       }
-      if (target === undefined) return "any";
-      named.add(Number(target));
+      found.push({ text: match[0], target: target === undefined ? null : Number(target) });
     }
   }
-  return named.size === 0 ? "any" : named;
+  return found;
 }
+
+const targetsOf = (
+  commands: ReturnType<typeof changeRequestCommands>,
+): ReadonlySet<number> | "any" => {
+  const targets = commands.flatMap(({ target }) => target ?? []);
+  return targets.length === 0 || targets.length < commands.length ? "any" : new Set(targets);
+};
+
+/**
+ * The change request numbers a merge or close command names, or "any" when one names none, as a
+ * bare `gh pr merge` on the checked-out branch or `gh stack merge` does.
+ */
+export const changeRequestsClosedBy = (input: string): ReadonlySet<number> | "any" =>
+  targetsOf(changeRequestCommands(input, (definition) => definition.changeRequestCloseCommand));
+
+/**
+ * The host CLI command in `input` that merges change requests or marks them ready, such as
+ * `gh pr merge`, and the numbers it names as `changeRequestsClosedBy` does. Null without one.
+ */
+export const landingCommandIn = (input: string, kind: "merge" | "ready") => {
+  const commands =
+    kind === "ready"
+      ? changeRequestCommands(input, (definition) => definition.changeRequestReadyCommand)
+      : changeRequestCommands(input, (definition) => definition.changeRequestCloseCommand).filter(
+          ({ text }) => !/\b(?:close|abandoned)\b/u.test(text),
+        );
+  const [first] = commands;
+  return first === undefined
+    ? null
+    : {
+        name: /^\w+(?:\s+[a-z]+){0,3}/u.exec(first.text)?.[0] ?? first.text,
+        targets: targetsOf(commands),
+      };
+};

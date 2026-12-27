@@ -27,6 +27,8 @@ import {
 } from "./gitLabMergeRequests.ts";
 import * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
 
+import { DRAFT_TITLE } from "../shared/definition.ts";
+
 const DEFAULT_TIMEOUT_MS = 30_000;
 const isVcsProcessExitError = Schema.is(VcsProcessExitError);
 // GitLab allows ~1M-character descriptions; glab's JSON escaping (`\u003c`) can grow one sixfold.
@@ -366,9 +368,7 @@ export class GitLabCli extends Context.Service<
 >()("@t3tools/source-control-gitlab/server/GitLabCli") {}
 
 // The create-MR endpoint has no draft attribute; GitLab reads the draft marker from the title.
-// Same markers and case rule as glab's `EnsureTitlePrefix`.
-const draftTitle = (title: string) =>
-  /^\s*(?:\[draft\]|\(draft\)|draft:)/i.test(title) ? title : `Draft: ${title}`;
+const draftTitle = (title: string) => (DRAFT_TITLE.test(title) ? title : `Draft: ${title}`);
 
 const RawGitLabRepositoryCloneUrlsSchema = Schema.Struct({
   path_with_namespace: TrimmedNonEmptyString,

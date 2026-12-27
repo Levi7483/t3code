@@ -21,6 +21,7 @@ import {
 } from "../sourceControl/threadPullRequests.ts";
 import {
   isChangeRequestCloseCommand,
+  landingCommandIn,
   sourceControlDefinitions,
 } from "../sourceControl/sourceControlDefinitions.ts";
 import * as Cause from "effect/Cause";
@@ -273,7 +274,7 @@ function shellSegments(script: string): ReadonlyArray<string> {
   return segments;
 }
 
-const isPushCommand = (input: string) => PUSH_COMMAND.test(shellCode(shellScript(input)));
+export const isPushCommand = (input: string) => PUSH_COMMAND.test(shellCode(shellScript(input)));
 
 type CommandExecution = Extract<OrchestrationV2TurnItem, { readonly type: "command_execution" }>;
 
@@ -1009,8 +1010,8 @@ export const make = Effect.gen(function* () {
               event.threadId,
               visibleThreadPullRequests(event.payload.pullRequests ?? []),
             );
-          // An agent can merge or close its pull request from a shell with its host's CLI, which
-          // sends no merge notification. Read the thread's unmerged links fresh once that command
+          // An agent can merge or close its pull request, or mark it ready, from a shell with its
+          // host's CLI, which sends no merge notification. Read the thread's unmerged links fresh once that command
           // ends, while the agent usually still replies, so settlement can land before the run
           // ends. Read again when the run ends, since `merge --auto` returns before it merges.
           case "turn-item.updated": {
@@ -1021,7 +1022,10 @@ export const make = Effect.gen(function* () {
               reopenWatchedChecks(event.threadId, item),
             );
             const active = isOrchestrationV2WorkActive(item.status);
-            if (isChangeRequestCloseCommand(item.input)) {
+            if (
+              isChangeRequestCloseCommand(item.input) ||
+              landingCommandIn(item.input, "ready") !== null
+            ) {
               const ended = closeCommands.get(event.threadId) ?? new Set<string>();
               closeCommands.set(event.threadId, ended);
               if (!active && !ended.has(item.id)) {

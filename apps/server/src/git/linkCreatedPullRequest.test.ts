@@ -10,6 +10,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import * as ServerConfig from "../config.ts";
+import * as RunPullRequestPolicy from "../initiatives/RunPullRequestPolicy.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
@@ -20,8 +21,10 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
+import { withoutGit } from "../../testkit/HeldPullRequestHarness.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import { repositoryIdentityResolverTestLayer } from "../../testkit/PullRequestFixtures.ts";
+import { makePullRequestServiceHarness } from "../../testkit/PullRequestServiceHarness.ts";
 import { createdPullRequestKey, linkCreatedPullRequest } from "./linkCreatedPullRequest.ts";
 
 const PROJECT_ID = ProjectId.make("project-1");
@@ -91,7 +94,12 @@ function makeTestLayer() {
     Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "link-created-pr-" })),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
-  return Layer.mergeAll(layerOrchestrator, layerProjects);
+  const layerPullRequests = Layer.unwrap(
+    Effect.map(makePullRequestServiceHarness({ providers: [] }), ({ layer, policy }) =>
+      Layer.merge(layer, Layer.succeed(RunPullRequestPolicy.RunPullRequestPolicy, policy)),
+    ),
+  );
+  return Layer.mergeAll(layerOrchestrator, layerProjects, layerPullRequests);
 }
 
 describe("linkCreatedPullRequest", () => {
@@ -242,5 +250,48 @@ describe("linkCreatedPullRequest", () => {
         ["platform/tracked", 7],
       ]);
     }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect("the user's own pull request from a run's branch is held as they opened it", () =>
+    withoutGit((kit) =>
+      Effect.gen(function* () {
+        const { host, hosted } = kit;
+        const { worker, runId } = yield* kit.running("cleanup", "feature-12");
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const open = (number: number) => {
+          const { url, headBranch, baseBranch } = host.pullRequests.get(number)!;
+          return linkCreatedPullRequest({
+            threadId: worker.id,
+            result: prResult({ status: "created", number, url, headBranch, baseBranch }),
+            cwd: kit.project.workspaceRoot,
+            commandId: Effect.succeed(CommandId.make(`server:pr-created-link:${number}`)),
+          }).pipe(
+            Effect.provide(kit.harness.layer),
+            Effect.provideService(RunPullRequestPolicy.RunPullRequestPolicy, kit.policy),
+            Effect.provideService(ProjectService.ProjectService, kit.harness.projectService),
+            Effect.provide(repositoryIdentityResolverTestLayer(() => Effect.succeed(null))),
+          );
+        };
+        yield* hosted(12, { isDraft: false });
+        yield* hosted(13);
+        yield* open(12);
+        yield* open(13);
+        const opened = { state: "held", threadId: worker.id, notDraft: false };
+        expect(yield* kit.row(runId, 12)).toMatchObject({ ...opened, userReadied: true });
+        expect(yield* kit.row(runId, 13)).toMatchObject({ ...opened, userReadied: false });
+
+        // The pull request exists either way, so its link does too.
+        yield* hosted(14);
+        yield* kit.sql`ALTER TABLE initiative_run_pull_requests RENAME TO away`;
+        yield* open(14);
+        const linked = (yield* orchestrator.getThreadShell(worker.id))?.pullRequests ?? [];
+        expect(linked.map(({ number, source }) => [number, source])).toEqual([
+          [12, "created"],
+          [13, "created"],
+          [14, "created"],
+        ]);
+        expect(host.writes).toEqual([]);
+      }),
+    ),
   );
 });

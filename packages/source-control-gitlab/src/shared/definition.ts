@@ -34,6 +34,9 @@ const REPOSITORY_PAGE_PATH = /^\/(?!groups\/)([^/]+(?:\/[^/]+)+?)\/-\//u;
 const REFERENCE_FORMAT =
   /^((?:https?:)?\/\/[^?#]+\/-\/(?:issues(?:\/incident)?|work_items|epics|merge_requests)\/\d+)\+s?(?=$|[/?#])/u;
 
+/** Same markers and case rule as glab's `EnsureTitlePrefix`. */
+export const DRAFT_TITLE = /^\s*(?:\[draft\]|\(draft\)|draft:)/iu;
+
 const KIND = SourceControlProviderKind.make("gitlab");
 
 // GitLab.com also serves SSH on port 443 from this host but names every project on `gitlab.com`.
@@ -104,6 +107,9 @@ export const definition = defineSourceControl({
   checkoutCommand: ({ number }) => `glab mr checkout ${number}`,
   // `accept` is glab's alias for `merge`.
   changeRequestCloseCommand: /\bglab\s+mr\s+(?:merge|accept|close)\b/u,
+  changeRequestReadyCommand: /\bglab\s+mr\s+update\b[^;&|\n]*\s(?:--ready|-r)(?=$|[\s;&|)"'])/u,
+  draftTitle: { prefix: "Draft:", pattern: DRAFT_TITLE },
+  textCommands: { merge: ["/merge", "/ship"], draft: ["/ready", "/draft", "/wip", "/title"] },
   // `new` is glab's alias for `create`.
   changeRequestCreateCommand: /\bglab\s+mr\s+(?:create|new)\b/u,
   // Bot users, unlike GitHub's, have real profile pages.

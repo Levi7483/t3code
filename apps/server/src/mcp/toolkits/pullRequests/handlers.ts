@@ -23,6 +23,7 @@ import {
 import {
   type SourceControlFailureReason,
   SourceControlProviderError,
+  SourceControlProviderKind,
 } from "@t3tools/contracts/sourceControl";
 import type {
   PullRequestWatchUntil,
@@ -41,6 +42,8 @@ import * as Schema from "effect/Schema";
 
 import * as ServerConfig from "../../../config.ts";
 import * as GitManager from "../../../git/GitManager.ts";
+import { mergesItself, turnOffAutoMerge } from "../../../initiatives/heldPullRequests.ts";
+import * as RunPullRequestPolicy from "../../../initiatives/RunPullRequestPolicy.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as PullRequestSyncReactor from "../../../orchestration-v2/PullRequestSyncReactor.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
@@ -52,6 +55,7 @@ import {
   type ResolvedTarget,
 } from "../../../pullRequest/pullRequestTarget.ts";
 import * as PullRequestReviewGuideService from "../../../pullRequest/PullRequestReviewGuideService.ts";
+import type { PullRequestCaller } from "../../../pullRequest/PullRequestCaller.ts";
 import * as PullRequestService from "../../../pullRequest/PullRequestService.ts";
 import { reviewPositionsInPatch } from "../../../pullRequest/pullRequestReviewPosition.ts";
 import {
@@ -499,11 +503,35 @@ const pushHooksQuestion = (
   return `Push ${branch} and run this repository's ${named} (contents ${key})?`;
 };
 
+/** What to tell an agent about the draft state of the pull request it opened. */
+const draftNotes = (isHeld: boolean, isSaved: boolean, notDrafted: string | undefined) => {
+  if (!isHeld) {
+    return notDrafted === undefined
+      ? []
+      : [`It is open, and was not made a draft: ${notDrafted} Say so, and leave it open.`];
+  }
+  return [
+    notDrafted === undefined
+      ? "It belongs to an autonomous run, so it was opened as a draft and stays one until the user has finished the interview."
+      : `It belongs to an autonomous run. It is not a draft (${notDrafted}), but T3 won't mark it ready or merge it before the user has finished the interview.`,
+    ...(isSaved ? [] : ["T3 couldn't save it with the run yet and will try again."]),
+  ];
+};
+
+const pullRequestCaller = Effect.map(
+  McpInvocationContext.McpInvocationContext,
+  ({ thread, client }): PullRequestCaller =>
+    thread !== undefined
+      ? { kind: "thread", threadId: thread.threadId }
+      : { kind: client === undefined ? "unknown" : "client" },
+);
+
 const make = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;
   const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
   const watches = yield* PullRequestWatchService.PullRequestWatchService;
   const pullRequests = yield* PullRequestService.PullRequestService;
+  const runPolicy = yield* RunPullRequestPolicy.RunPullRequestPolicy;
   const pullRequestSync = yield* PullRequestSyncReactor.PullRequestSyncReactor;
   const git = yield* GitManager.GitManager;
   const workspaceFolders = yield* WorkspaceFolders.WorkspaceFolders;
@@ -1132,6 +1160,46 @@ const make = Effect.gen(function* () {
       .pipe(Effect.catchCause(dispatchFailure(PullRequestLinkFailedError)));
   });
 
+  /** Saves a pull request that was just opened with its run, before anything else can happen. */
+  const joinRun = Effect.fn("PullRequestsToolkit.joinRun")(function* (
+    thread: OrchestrationV2ThreadShell,
+    project: OrchestrationProjectShell,
+    target: ResolvedTarget,
+    created: GitManager.GitCreatePullRequestResult,
+  ) {
+    const { host, repository, number, url } = target;
+    const joined = yield* runPolicy
+      .join({
+        threadId: thread.id,
+        projectId: project.id,
+        host,
+        repository,
+        number,
+        url,
+        headBranch: created.headBranch,
+        baseBranch: created.baseBranch,
+        notDraft: created.notDrafted !== undefined,
+      })
+      .pipe(
+        Effect.tapError((error) => Effect.logWarning(error)),
+        Effect.result,
+      );
+    if (created.status === "opened_existing" && Result.isSuccess(joined) && joined.success) {
+      const ref = { projectId: project.id, host, repository, number };
+      const armed = yield* pullRequests.detail({ ...ref, allowStale: false }).pipe(
+        Effect.map(mergesItself),
+        Effect.orElseSucceed(() => false),
+      );
+      if (armed) {
+        yield* turnOffAutoMerge(joined.success, ref).pipe(
+          Effect.provideService(PullRequestService.PullRequestService, pullRequests),
+          Effect.provideService(RunPullRequestPolicy.RunPullRequestPolicy, runPolicy),
+        );
+      }
+    }
+    return Result.isSuccess(joined);
+  });
+
   return {
     link_pull_request: writesThread((input) =>
       Effect.gen(function* () {
@@ -1520,6 +1588,22 @@ const make = Effect.gen(function* () {
           return yield* new PullRequestProjectNotFoundError({ repository: "" });
         }
         const cwd = yield* pullRequestCwd(thread, project);
+        const opening = yield* runPolicy
+          .opening({
+            threadId: thread.id,
+            kind: project.repositoryIdentity?.provider ?? SourceControlProviderKind.make("unknown"),
+            body: input.body,
+            headBranch:
+              input.head === undefined
+                ? git.localStatus({ cwd }).pipe(Effect.map(({ refName }) => refName))
+                : Effect.succeed(input.head),
+            openPullRequest: (branch) =>
+              git
+                .branchPullRequest({ cwd, branch }, { refresh: true })
+                .pipe(Effect.map((found) => (found?.state === "open" ? found : null))),
+          })
+          .pipe(Effect.mapError(forgeFailure));
+        const isHeld = opening === "held";
         const create = (
           pushHooks?: Parameters<
             GitManager.GitManager["Service"]["createPullRequest"]
@@ -1533,7 +1617,7 @@ const make = Effect.gen(function* () {
               title: input.title,
               body: input.body,
               baseBranch: input.base,
-              draft: input.draft,
+              draft: opening === "as-it-is" ? false : isHeld || input.draft,
               private: input.private,
               labels: input.labels,
               pushHooks,
@@ -1611,6 +1695,7 @@ const make = Effect.gen(function* () {
           });
         }
         const target = yield* resolveTarget({ url: created.url }, project);
+        const isSaved = !isHeld || (yield* joinRun(thread, project, target, created));
         yield* linkToThread(thread, target);
         // Best effort: the PR is open either way, and a plain chain still merges layer by layer.
         // A PR just opened into the default branch has nothing below it to stack on.
@@ -1633,11 +1718,7 @@ const make = Effect.gen(function* () {
             : []),
           ...(hooksSkipped ? [PUSH_HOOKS_SKIPPED] : []),
           ...(created.labelsAdded === false ? [LABELS_NOT_ADDED] : []),
-          ...(created.notDrafted === undefined
-            ? []
-            : [
-                `It is open, and was not made a draft: ${created.notDrafted} Say so, and leave it open.`,
-              ]),
+          ...draftNotes(isHeld, isSaved, created.notDrafted),
         ];
         return {
           ...identityOf(target),
@@ -1675,13 +1756,24 @@ const make = Effect.gen(function* () {
           });
         }
         const { target, ref } = yield* locate(input);
+        const caller = yield* pullRequestCaller;
+        // So that a refusal changes nothing. The draft state itself comes after the title, whose
+        // prefix some hosts mark a draft with.
+        if (input.ready === true) {
+          yield* pullRequests
+            .checkAction({ ...ref, action: "ready" }, caller)
+            .pipe(Effect.mapError(forgeFailure));
+        }
         if (input.title !== undefined || input.body !== undefined) {
           yield* pullRequests
-            .update({
-              ...ref,
-              ...(input.title === undefined ? {} : { title: input.title }),
-              ...(input.body === undefined ? {} : { body: input.body }),
-            })
+            .update(
+              {
+                ...ref,
+                ...(input.title === undefined ? {} : { title: input.title }),
+                ...(input.body === undefined ? {} : { body: input.body }),
+              },
+              caller,
+            )
             .pipe(Effect.mapError(forgeFailure));
         }
         for (const [labels, applied] of [
@@ -1704,12 +1796,12 @@ const make = Effect.gen(function* () {
         }
         if (input.ready !== undefined) {
           yield* pullRequests
-            .runAction({ ...ref, action: input.ready ? "ready" : "draft" })
+            .runAction({ ...ref, action: input.ready ? "ready" : "draft" }, caller)
             .pipe(Effect.mapError(forgeFailure));
         }
         if (input.state !== undefined) {
           yield* pullRequests
-            .runAction({ ...ref, action: input.state === "closed" ? "close" : "reopen" })
+            .runAction({ ...ref, action: input.state === "closed" ? "close" : "reopen" }, caller)
             .pipe(Effect.mapError(forgeFailure));
         }
         return identityOf(target);
@@ -1734,12 +1826,15 @@ const make = Effect.gen(function* () {
         const { body, resolved, reviewThreadId } = input;
         if (reviewThreadId !== undefined) {
           const { resolutionError } = yield* pullRequests
-            .respondToThread({
-              ...ref,
-              threadId: reviewThreadId,
-              ...(body === undefined ? {} : { body }),
-              ...(resolved === undefined ? {} : { resolved }),
-            })
+            .respondToThread(
+              {
+                ...ref,
+                threadId: reviewThreadId,
+                ...(body === undefined ? {} : { body }),
+                ...(resolved === undefined ? {} : { resolved }),
+              },
+              yield* pullRequestCaller,
+            )
             .pipe(Effect.mapError(forgeFailure));
           if (resolutionError !== undefined) {
             return yield* new PullRequestForgeError({
@@ -1750,7 +1845,9 @@ const make = Effect.gen(function* () {
             });
           }
         } else if (body !== undefined) {
-          yield* pullRequests.comment({ ...ref, body }).pipe(Effect.mapError(forgeFailure));
+          yield* pullRequests
+            .comment({ ...ref, body }, yield* pullRequestCaller)
+            .pipe(Effect.mapError(forgeFailure));
         }
         return {
           ...identityOf(target),
@@ -1770,15 +1867,18 @@ const make = Effect.gen(function* () {
         const { target, ref } = yield* locate(input);
         const comments = yield* reviewComments(ref, input.comments ?? []);
         yield* pullRequests
-          .submitReview({
-            ...ref,
-            verdict: input.verdict,
-            body: input.body ?? "",
-            comments,
-            ...(input.expectedHeadSha === undefined
-              ? {}
-              : { expectedHeadSha: input.expectedHeadSha }),
-          })
+          .submitReview(
+            {
+              ...ref,
+              verdict: input.verdict,
+              body: input.body ?? "",
+              comments,
+              ...(input.expectedHeadSha === undefined
+                ? {}
+                : { expectedHeadSha: input.expectedHeadSha }),
+            },
+            yield* pullRequestCaller,
+          )
           .pipe(Effect.mapError(forgeFailure));
         return identityOf(target);
       }),
@@ -1792,14 +1892,17 @@ const make = Effect.gen(function* () {
             ? yield* stackMergeScope(ref, input)
             : {};
         const summary = yield* pullRequests
-          .runAction({
-            replyWithSummary: true,
-            ...ref,
-            action: input.auto === true ? "enable-auto-merge" : "merge",
-            expectedHeadSha: input.expectedHeadSha,
-            ...(input.method === undefined ? {} : { mergeMethod: input.method }),
-            ...stack,
-          })
+          .runAction(
+            {
+              replyWithSummary: true,
+              ...ref,
+              action: input.auto === true ? "enable-auto-merge" : "merge",
+              expectedHeadSha: input.expectedHeadSha,
+              ...(input.method === undefined ? {} : { mergeMethod: input.method }),
+              ...stack,
+            },
+            yield* pullRequestCaller,
+          )
           .pipe(Effect.mapError(forgeFailure));
         if (summary?.state === "merged") return { ...identityOf(target), state: summary.state };
         // The host has acted by now, so a failed read is not a failed merge: an error here

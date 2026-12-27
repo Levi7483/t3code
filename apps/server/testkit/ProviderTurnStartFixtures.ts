@@ -48,6 +48,7 @@ import * as LayoutCommandApprovals from "../src/workspace/LayoutCommandApprovals
 import * as TaskFolders from "../src/workspace/TaskFolders.ts";
 import * as TaskFolderStore from "../src/workspace/TaskFolderStore.ts";
 import * as WorkspacePaths from "../src/workspace/WorkspacePaths.ts";
+import { layerRunPullRequestPolicy } from "./PullRequestServiceHarness.ts";
 
 const layerNode = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
 
@@ -148,6 +149,7 @@ const makeIsolatedSupport = (prefix: string) => {
         SourceControlRateLimit.layer,
         layerProjectService,
         layerEmptyIdentityResolver,
+        layerRunPullRequestPolicy(),
       ),
     ),
     Layer.provide(layerSourceControlRegistry),

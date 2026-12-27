@@ -355,6 +355,21 @@ export interface SourceControlDefinition {
    * sends T3 no notification of its own. Absent for a host with no such CLI.
    */
   readonly changeRequestCloseCommand?: RegExp;
+  /** Matches a shell command that marks a change request ready with this host's CLI. */
+  readonly changeRequestReadyCommand?: RegExp;
+  /**
+   * How a title says that the change request is a draft. Absent for a host that saves this apart
+   * from the title.
+   */
+  readonly draftTitle?: { readonly prefix: string; readonly pattern: RegExp };
+  /**
+   * The slash commands the host carries out when a line of change request text starts with one:
+   * those that merge, and those that can change whether it is a draft.
+   */
+  readonly textCommands?: {
+    readonly merge: ReadonlyArray<string>;
+    readonly draft: ReadonlyArray<string>;
+  };
   /**
    * Matches a shell command that opens a change request with this host's CLI and prints its URL
    * on a line of its own. Absent for a host with no such CLI.

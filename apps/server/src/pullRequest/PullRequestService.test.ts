@@ -1,4 +1,4 @@
-import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
 import {
   type PullRequestListInput,
@@ -37,7 +37,13 @@ import {
   type ProviderChangeRequest,
   type PullRequestProviderApi,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
+import {
+  type HeldPullRequestKit,
+  withHeldPullRequests,
+  withoutGit,
+} from "../../testkit/HeldPullRequestHarness.ts";
 import { makePullRequestServiceHarness } from "../../testkit/PullRequestServiceHarness.ts";
+import type { PullRequestCaller } from "./PullRequestCaller.ts";
 import { resolveTarget } from "./pullRequestTarget.ts";
 
 function project(input: {
@@ -142,7 +148,7 @@ it.effect("reads maintainer edits and changes them through the update command", 
     });
     const ref = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
     assert.strictEqual((yield* service.detail(ref)).maintainerCanModify, true);
-    yield* service.update({ ...ref, maintainerCanModify: false });
+    yield* service.update({ ...ref, maintainerCanModify: false }, { kind: "user" });
     assert.strictEqual((yield* service.detail(ref)).maintainerCanModify, false);
   }),
 );
@@ -1050,12 +1056,15 @@ it.effect(
             }),
           ],
         });
-        yield* service.runAction({
-          projectId: "p1" as ProjectId,
-          repository: "acme/web",
-          number: 1,
-          action: "merge",
-        });
+        yield* service.runAction(
+          {
+            projectId: "p1" as ProjectId,
+            repository: "acme/web",
+            number: 1,
+            action: "merge",
+          },
+          { kind: "user" },
+        );
       }
       assert.deepStrictEqual(asked, [true, undefined]);
     }),
@@ -1211,21 +1220,33 @@ it.effect.each([
       const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
       const approval = { ...reference, verdict: "approve" as const, body: "", comments: [] };
       const unseen = yield* Effect.flip(
-        service.submitReview({ ...approval, expectedHeadSha: "0a1b2c4" }),
+        service.submitReview({ ...approval, expectedHeadSha: "0a1b2c4" }, { kind: "user" }),
       );
       assert.include(unseen.message, head);
-      yield* service.submitReview({ ...approval, expectedHeadSha: "0a1b2c3d4" });
+      yield* service.submitReview({ ...approval, expectedHeadSha: "0a1b2c3d4" }, { kind: "user" });
       assert.deepStrictEqual(reviewed, [head]);
       const refused = yield* Effect.flip(
-        service.runAction({ ...reference, action: "merge", expectedHeadSha: "0a1b2c4" }),
+        service.runAction(
+          { ...reference, action: "merge", expectedHeadSha: "0a1b2c4" },
+          { kind: "user" },
+        ),
       );
       assert.include(refused.message, head);
       const tooShort = yield* Effect.flip(
-        service.runAction({ ...reference, action: "merge", expectedHeadSha: "0a1b2c" }),
+        service.runAction(
+          { ...reference, action: "merge", expectedHeadSha: "0a1b2c" },
+          { kind: "user" },
+        ),
       );
       assert.include(tooShort.message, head);
-      yield* service.runAction({ ...reference, action: "merge", expectedHeadSha: head });
-      yield* service.runAction({ ...reference, action: "merge", expectedHeadSha: "0A1B2C3D4" });
+      yield* service.runAction(
+        { ...reference, action: "merge", expectedHeadSha: head },
+        { kind: "user" },
+      );
+      yield* service.runAction(
+        { ...reference, action: "merge", expectedHeadSha: "0A1B2C3D4" },
+        { kind: "user" },
+      );
       assert.deepStrictEqual(pinned, [head, head]);
     }),
 );
@@ -1259,10 +1280,12 @@ it.effect("publishes a merge for immediate settlement only after host confirmati
       Effect.forkChild({ startImmediately: true }),
     );
 
-    assert.isUndefined(yield* service.runAction({ ...reference, action: "merge" }));
+    assert.isUndefined(
+      yield* service.runAction({ ...reference, action: "merge" }, { kind: "user" }),
+    );
     const queuedRefresh = Option.getOrThrow(yield* Stream.runHead(service.subscribeRefreshes));
     confirmationFails = true;
-    yield* service.runAction({ ...reference, action: "merge" });
+    yield* service.runAction({ ...reference, action: "merge" }, { kind: "user" });
     assert.isAbove(
       Option.getOrThrow(yield* Stream.runHead(service.subscribeRefreshes)),
       queuedRefresh,
@@ -1271,13 +1294,16 @@ it.effect("publishes a merge for immediate settlement only after host confirmati
     state = "merged";
     // The event carries the host's merge time, not the moment the confirmation ran.
     yield* TestClock.setTime(Date.parse(mergedAt) + 60_000);
-    const confirmed = yield* service.runAction({
-      ...reference,
-      repository: " ACME/WEB ",
-      action: "merge",
-      mergeMethod: "merge",
-      replyWithSummary: true,
-    });
+    const confirmed = yield* service.runAction(
+      {
+        ...reference,
+        repository: " ACME/WEB ",
+        action: "merge",
+        mergeMethod: "merge",
+        replyWithSummary: true,
+      },
+      { kind: "user" },
+    );
     assert.equal(confirmed?.state, "merged");
     assert.equal(confirmed?.mergedAt, mergedAt);
 
@@ -1330,30 +1356,33 @@ it.effect("runs branch deletion only when the host and viewer support it, never 
       action: "delete-branch" as const,
     };
     assert.strictEqual(
-      (yield* Effect.flip(service.runAction(input)))._tag,
+      (yield* Effect.flip(service.runAction(input, { kind: "user" })))._tag,
       "PullRequestOperationError",
     );
     assert.strictEqual(actions, 0);
     supported = true;
     assert.strictEqual(
       (yield* Effect.flip(
-        service.runAction({
-          ...input,
-          stackNumber: 2,
-          expectedStackHeads: [{ number: 1, headSha: "abc123" }],
-        }),
+        service.runAction(
+          {
+            ...input,
+            stackNumber: 2,
+            expectedStackHeads: [{ number: 1, headSha: "abc123" }],
+          },
+          { kind: "user" },
+        ),
       ))._tag,
       "PullRequestOperationError",
     );
     assert.strictEqual(actions, 0);
     allowed = false;
     assert.strictEqual(
-      (yield* Effect.flip(service.runAction(input)))._tag,
+      (yield* Effect.flip(service.runAction(input, { kind: "user" })))._tag,
       "PullRequestOperationError",
     );
     assert.strictEqual(actions, 0);
     allowed = true;
-    yield* service.runAction(input);
+    yield* service.runAction(input, { kind: "user" });
     assert.strictEqual(actions, 1);
   }),
 );
@@ -1382,12 +1411,14 @@ it.effect("refuses an action this viewer may not take, and says what access it t
     });
     const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
 
-    const error = yield* Effect.flip(service.runAction({ ...reference, action: "merge" }));
+    const error = yield* Effect.flip(
+      service.runAction({ ...reference, action: "merge" }, { kind: "user" }),
+    );
     assert.strictEqual(error._tag, "PullRequestOperationError");
     assert.include(error.message, "You need write access on this repository to merge.");
     assert.strictEqual(ran, null);
 
-    yield* service.runAction({ ...reference, action: "close" });
+    yield* service.runAction({ ...reference, action: "close" }, { kind: "user" });
     assert.strictEqual(ran, "close");
   }),
 );
@@ -1489,9 +1520,12 @@ it.effect("stops new reads only for shared rate limits and leaves manual actions
     const first = yield* service.list({ state: "open", involvement: "all" });
     const paused = yield* service.list({ state: "open", involvement: "authored" });
     const reference = { projectId: "p1" as ProjectId, repository: "acme/web", number: 1 };
-    yield* service.runAction({ ...reference, action: "close" });
+    yield* service.runAction({ ...reference, action: "close" }, { kind: "user" });
     const pinned = yield* Effect.flip(
-      service.runAction({ ...reference, action: "merge", expectedHeadSha: headSha }),
+      service.runAction(
+        { ...reference, action: "merge", expectedHeadSha: headSha },
+        { kind: "user" },
+      ),
     );
 
     assert.include(pinned.message, "paused due to a rate limit");
@@ -1648,14 +1682,17 @@ it.effect("replies to and resolves a thread on one permission read made for that
     });
     const respond = (threadId: string) => {
       calls.length = 0;
-      return service.respondToThread({
-        projectId: "p1" as ProjectId,
-        repository: "acme/web",
-        number: 1,
-        threadId,
-        body: "Fixed",
-        resolved: true,
-      });
+      return service.respondToThread(
+        {
+          projectId: "p1" as ProjectId,
+          repository: "acme/web",
+          number: 1,
+          threadId,
+          body: "Fixed",
+          resolved: true,
+        },
+        { kind: "user" },
+      );
     };
 
     assert.deepStrictEqual(yield* respond("PRRT_1"), {});
@@ -1707,7 +1744,7 @@ it.effect("routes Azure reads and writes through the requested organization's ch
       number: 7,
     };
     yield* service.summary(reference, { recoverTransientFailure: false });
-    yield* service.runAction({ ...reference, action: "merge" });
+    yield* service.runAction({ ...reference, action: "merge" }, { kind: "user" });
     assert.deepStrictEqual(seen, ["read /org-b web", "write /org-b web", "read /org-b web"]);
   }),
 );
@@ -1879,7 +1916,7 @@ it.effect("close, reopen, and manual refresh invalidate the state returned to re
         Stream.runHead,
         Effect.forkChild({ startImmediately: true }),
       );
-      yield* service.runAction({ ...reference, action });
+      yield* service.runAction({ ...reference, action }, { kind: "user" });
       assert.strictEqual(
         Option.getOrThrow(yield* Fiber.join(refreshed)).state,
         action === "close" ? "closed" : "open",
@@ -2623,20 +2660,20 @@ it.effect("authorizes stack rebases and refreshes sibling layers", () =>
       stackNumber: 50,
       expectedStackHeads: [{ number: 3, headSha: "ccc" }],
     };
-    yield* service.runAction(input);
+    yield* service.runAction(input, { kind: "user" });
     assert.strictEqual(taken, 1);
     const unrelated = { ...input, number: 8 };
     yield* service.summary(unrelated);
     assert.strictEqual(summaryReads, 1);
     stackRebase = false;
     assert.strictEqual(
-      (yield* Effect.flip(service.runAction(input)))._tag,
+      (yield* Effect.flip(service.runAction(input, { kind: "user" })))._tag,
       "PullRequestOperationError",
     );
     stackRebase = true;
     stackActions = false;
     assert.strictEqual(
-      (yield* Effect.flip(service.runAction(input)))._tag,
+      (yield* Effect.flip(service.runAction(input, { kind: "user" })))._tag,
       "PullRequestOperationError",
     );
     assert.strictEqual(taken, 1);
@@ -2644,7 +2681,7 @@ it.effect("authorizes stack rebases and refreshes sibling layers", () =>
     assert.strictEqual(summaryReads, 1);
     stackActions = true;
     mutationFails = true;
-    yield* Effect.flip(service.runAction(input));
+    yield* Effect.flip(service.runAction(input, { kind: "user" }));
     assert.strictEqual(taken, 2);
     yield* service.summary(unrelated);
     assert.strictEqual(summaryReads, 2);
@@ -3401,7 +3438,7 @@ it.effect(
       const refP2 = { projectId: "p2" as ProjectId, repository: "acme/web", number: 1 };
       assert.strictEqual((yield* service.summary(refP2))?.title, "old");
       title = "new";
-      yield* service.update({ ...refP1, title });
+      yield* service.update({ ...refP1, title }, { kind: "user" });
       assert.strictEqual((yield* service.summary(refP2))?.title, "new");
       for (let index = 0; index < 2048; index++) {
         if (index > 0 && index % 128 === 0) {
@@ -3472,7 +3509,7 @@ it.effect(
       yield* service.refreshAfterTurn("p1" as ProjectId);
       yield* service.refreshAfterTurn("p2" as ProjectId, { pushed: true });
       yield* service.invalidate({ reference: ref }, { notifyReaders: true });
-      yield* service.update({ ...ref, title: "Updated" });
+      yield* service.update({ ...ref, title: "Updated" }, { kind: "user" });
       yield* service.invalidate({}, { notifyReaders: true });
 
       const scoped = Array.from(yield* Fiber.join(scopedFiber));
@@ -3589,7 +3626,7 @@ it.effect(
       // Before any full workspace scan, mutation skips listShells, still invalidates p2's cache via
       // repo scope, and omits projectIds so clients conservatively refresh same-host lists.
       title = "After cold mutation";
-      yield* service.update({ ...refP1, title });
+      yield* service.update({ ...refP1, title }, { kind: "user" });
       assert.strictEqual(listShellsCalls, 0);
       assert.strictEqual((yield* service.summary(refP2))?.title, "After cold mutation");
 
@@ -3608,7 +3645,7 @@ it.effect(
       // After the passive workspace index is warm, mutation still avoids workspace discovery and
       // emits exact sibling projectIds [p1, p2] (excluding p3).
       title = "After warm mutation";
-      yield* service.update({ ...refP1, title });
+      yield* service.update({ ...refP1, title }, { kind: "user" });
       assert.strictEqual(listShellsCalls, scansBeforeWarmMutation);
       assert.strictEqual((yield* service.summary(refP2))?.title, "After warm mutation");
 
@@ -3691,14 +3728,14 @@ it.effect(
         project({ id: "p2", title: "web-2", workspaceRoot: "/b", repository: "acme/web" }),
       );
       yield* service.list({ state: "open", host: "github.com" });
-      yield* service.update({ ...refP1, title: "After host-filtered add" });
+      yield* service.update({ ...refP1, title: "After host-filtered add" }, { kind: "user" });
 
       // Re-warm with [p1, p2], then add p3 and bump topologyRevision without any list read.
       yield* service.list({ state: "open" });
       yield* bumpProjectTopology(
         project({ id: "p3", title: "web-3", workspaceRoot: "/c", repository: "acme/web" }),
       );
-      yield* service.update({ ...refP1, title: "After topology bump" });
+      yield* service.update({ ...refP1, title: "After topology bump" }, { kind: "user" });
 
       const scoped = Array.from(yield* Fiber.join(scopedFiber));
       const streamId = scoped[0]?.streamId;
@@ -3781,7 +3818,7 @@ it.effect(
       // Filtered reads whose repository associations still match keep scoped projectIds intact.
       yield* service.list({ state: "open", host: "github.com" });
       yield* service.list({ state: "open", projectId: "p2" as ProjectId });
-      yield* service.update({ ...refP1, title: "Matching filtered reads" });
+      yield* service.update({ ...refP1, title: "Matching filtered reads" }, { kind: "user" });
 
       // Changing p2's remote in place (same ID and paths) and reading via host-filtered list
       // invalidates the completeness marker so mutations do not emit stale sibling projectIds.
@@ -3791,7 +3828,10 @@ it.effect(
           .repositoryIdentity ?? null,
       );
       yield* service.list({ state: "open", host: "github.com" });
-      yield* service.update({ ...refP1, title: "After host-filtered remote change" });
+      yield* service.update(
+        { ...refP1, title: "After host-filtered remote change" },
+        { kind: "user" },
+      );
 
       // Re-warm with p2 on acme/docs, change p2 in place to acme/web, and read via project+host filter.
       yield* setProjectIdentity(
@@ -3806,7 +3846,10 @@ it.effect(
           .repositoryIdentity ?? null,
       );
       yield* service.list({ state: "open", projectId: "p2" as ProjectId, host: "github.com" });
-      yield* service.update({ ...refP1, title: "After project+host-filtered remote change" });
+      yield* service.update(
+        { ...refP1, title: "After project+host-filtered remote change" },
+        { kind: "user" },
+      );
 
       // Re-warm with p2 on acme/docs, change p2 in place to acme/web, and read via project-only filter.
       yield* setProjectIdentity(
@@ -3821,7 +3864,10 @@ it.effect(
           .repositoryIdentity ?? null,
       );
       yield* service.list({ state: "open", projectId: "p2" as ProjectId });
-      yield* service.update({ ...refP1, title: "After project-filtered remote change" });
+      yield* service.update(
+        { ...refP1, title: "After project-filtered remote change" },
+        { kind: "user" },
+      );
 
       const scoped = Array.from(yield* Fiber.join(scopedFiber));
       const streamId = scoped[0]?.streamId;
@@ -3993,13 +4039,16 @@ it.effect(
       const scopedFiber = yield* startRefreshCollector(service.subscribeRefreshEvents, 2);
 
       title = "After stack rebase";
-      yield* service.runAction({
-        ...refP1Layer1,
-        action: "update-branch",
-        updateMethod: "rebase",
-        stackNumber: 50,
-        expectedStackHeads: [{ number: 1, headSha: "aaa" }],
-      });
+      yield* service.runAction(
+        {
+          ...refP1Layer1,
+          action: "update-branch",
+          updateMethod: "rebase",
+          stackNumber: 50,
+          expectedStackHeads: [{ number: 1, headSha: "aaa" }],
+        },
+        { kind: "user" },
+      );
 
       assert.strictEqual(listShellsCalls, 0);
       assert.strictEqual(unrelatedDiscoveryStarted, false);
@@ -4123,20 +4172,20 @@ it.effect(
       // Cold workspace index (selector ref hits org-b directly without workspace scan): emit
       // canonical repository identity and deterministic legacy visualstudio.com alias while omitting projectIds.
       title = "After cold selector update";
-      yield* service.update({ ...selectorRef, title });
+      yield* service.update({ ...selectorRef, title }, { kind: "user" });
 
       // Cross-project URL ref resolves via unfiltered workspace lookup, warming the index so
       // sibling Azure checkouts (including legacy visualstudio.com) are included while unrelated
       // org-a with the same short repo name `web` stays excluded.
       title = "After url update";
-      yield* service.update({ ...urlRef, title });
+      yield* service.update({ ...urlRef, title }, { kind: "user" });
 
       title = "After rerun";
       yield* service.rerunChecks(urlRef);
       assert.strictEqual((yield* service.summary(urlRef))?.title, "After rerun");
 
       title = "After action";
-      yield* service.runAction({ ...urlRef, action: "ready" });
+      yield* service.runAction({ ...urlRef, action: "ready" }, { kind: "user" });
       assert.strictEqual((yield* service.summary(urlRef))?.title, "After action");
 
       yield* service.invalidate({ reference: urlRef }, { notifyReaders: true });
@@ -4289,7 +4338,7 @@ it.effect(
       // Cold index: mutating dev.azure.com still covers org-b.visualstudio.com/web without leaking to otherorg.
       orgBTitle = "After cold modern update";
       otherOrgTitle = "Mutated otherorg on host";
-      yield* service.update({ ...modernRef, title: orgBTitle });
+      yield* service.update({ ...modernRef, title: orgBTitle }, { kind: "user" });
       assert.strictEqual((yield* service.summary(legacyRef))?.title, "After cold modern update");
       assert.strictEqual((yield* service.summary(otherOrgLegacyRef))?.title, "Initial otherorg PR");
 
@@ -4302,12 +4351,12 @@ it.effect(
 
       // Stale index: dev.azure.com mutation emits deterministic org-b.visualstudio.com/web alias and invalidates cache.
       orgBTitle = "After stale modern update";
-      yield* service.update({ ...modernRef, title: orgBTitle });
+      yield* service.update({ ...modernRef, title: orgBTitle }, { kind: "user" });
       assert.strictEqual((yield* service.summary(legacyRef))?.title, "After stale modern update");
 
       // Stale index reverse direction: legacy visualstudio.com mutation invalidates dev.azure.com/web cache too.
       orgBTitle = "After stale legacy update";
-      yield* service.update({ ...legacyRef, title: orgBTitle });
+      yield* service.update({ ...legacyRef, title: orgBTitle }, { kind: "user" });
       assert.strictEqual((yield* service.summary(modernRef))?.title, "After stale legacy update");
 
       // Stale index turn refresh on dev.azure.com invalidates legacy visualstudio.com cache too.
@@ -4572,5 +4621,461 @@ it.effect("pauses anonymous Bitbucket reads and resumes background reads after c
         ConfigProvider.layer(ConfigProvider.fromUnknown({})),
       ),
     ),
+  ),
+);
+
+const GO_ON = " Don't try another way, such as gh or git push. Go on with other work.";
+const STAYS_DRAFT =
+  "belongs to an autonomous run and can't be marked ready or merged until the user has finished its interview.";
+const HELD = `Nothing was changed. This PR ${STAYS_DRAFT}${GO_ON}`;
+const wouldTouch = (what: string) =>
+  `Nothing was changed. This would ${what}, which ${STAYS_DRAFT}${GO_ON}`;
+const DURING_RUN = `Nothing was changed. Nothing is merged or marked ready while this initiative's autonomous run is going.${GO_ON}`;
+const UNREAD =
+  "T3 couldn't check whether this belongs to an autonomous run, so nothing was changed. Try again.";
+
+const user = { kind: "user" } as const;
+const LANDING = ["merge", "enable-auto-merge"] as const;
+/** Everyone but the user, and the thread of an initiative without a run. */
+const makeOthers = Effect.fn("makeOthers")(function* (kit: HeldPullRequestKit) {
+  const { initiativeId: threadId } = yield* kit.createInitiative("elsewhere");
+  return [
+    { kind: "thread", threadId },
+    { kind: "client" },
+    { kind: "workflow" },
+    { kind: "unknown" },
+    { kind: "server" },
+  ] as const;
+});
+/** A workflow has no agent to tell what not to try. */
+const told = (detail: string, { kind }: { readonly kind: string }) =>
+  kind === "workflow" ? detail.replace(GO_ON, "") : detail;
+const refusalOf = <A, E extends { readonly message: string }, R>(action: Effect.Effect<A, E, R>) =>
+  Effect.match(action, {
+    onSuccess: () => "went through",
+    onFailure: (error) => ("detail" in error ? error.detail : error.message),
+  });
+
+it.effect("only the user may land what a run holds, through whichever pull request", () =>
+  withHeldPullRequests((kit) =>
+    Effect.gen(function* () {
+      const { host, hosted, join, pullRequests, ref, repository } = kit;
+      const { worker } = yield* kit.running("cleanup", "feature-12");
+      const first = yield* repository.branch("feature-12");
+      yield* repository.commit("feature-12");
+      // It holds the first commit of #12, not its head.
+      yield* repository.branch("feature-13", first);
+      for (const number of [14, 16, 17, 18]) yield* repository.branch(`feature-${number}`);
+      for (const number of [12, 13, 16, 17, 18]) yield* hosted(number);
+      yield* hosted(14, { baseBranch: "feature-12" });
+      yield* join(worker.id, 12);
+      yield* join(worker.id, 16);
+      const others = yield* makeOthers(kit);
+
+      const refused = Effect.fnUntraced(function* (number: number, detail: string, more = {}) {
+        for (const action of LANDING) {
+          for (const caller of others) {
+            const run = pullRequests.runAction({ ...ref(number), action, ...more }, caller);
+            expect([number, action, caller.kind, yield* refusalOf(run)]).toEqual([
+              number,
+              action,
+              caller.kind,
+              told(detail, caller),
+            ]);
+          }
+        }
+      });
+      yield* refused(12, HELD);
+      yield* refused(13, wouldTouch("also land #12"));
+      yield* refused(14, wouldTouch("merge into the branch of #12"));
+      host.stack = [12, 16, 17];
+      const expectedStackHeads = host.stack.map((number) => ({
+        number,
+        headSha: host.pullRequests.get(number)!.headSha!,
+      }));
+      yield* refused(17, wouldTouch("also land #12 and #16"), {
+        stackNumber: 1,
+        expectedStackHeads,
+      });
+      // A host whose plain merge lands the layers below, which the caller doesn't name.
+      host.namesStack = false;
+      yield* refused(17, wouldTouch("also land #12 and #16"));
+      host.namesStack = true;
+      host.stack = [];
+      for (const caller of others) {
+        const ready = pullRequests.runAction({ ...ref(12), action: "ready" }, caller);
+        expect(yield* refusalOf(ready)).toBe(told(HELD, caller));
+      }
+      expect(host.writes).toEqual([]);
+
+      // Marking #13 ready lands nothing, and #18 has nothing of the run.
+      yield* pullRequests.runAction({ ...ref(13), action: "ready" }, { kind: "client" });
+      yield* pullRequests.runAction({ ...ref(18), action: "merge" }, { kind: "client" });
+      expect(host.writes).toEqual(["ready #13", "merge #18"]);
+      // What lands is what was checked, though the caller named no head.
+      expect(host.pinned.at(-1)).toBe(yield* repository.headOf("feature-18"));
+
+      // Without the host's Git, nobody knows what #17 lands.
+      yield* repository.disconnect;
+      for (const caller of others) {
+        const merge = pullRequests.runAction({ ...ref(17), action: "merge" }, caller);
+        expect(yield* refusalOf(merge)).toBe(UNREAD);
+      }
+      const unsure = { ...ref(17), action: "merge" } as const;
+      expect(yield* refusalOf(pullRequests.runAction(unsure, user))).toBe(
+        "T3 couldn't check whether this belongs to an autonomous run. Open it in an up-to-date app to confirm.",
+      );
+      expect(host.writes).toHaveLength(2);
+      yield* pullRequests.runAction({ ...unsure, confirmHeld: true }, user);
+      expect(host.writes.at(-1)).toBe("merge #17");
+    }),
+  ),
+);
+
+it.effect("the user's confirmed click is saved on all it lands, and taken back if refused", () =>
+  withHeldPullRequests((kit) =>
+    Effect.gen(function* () {
+      const { host, hosted, join, pullRequests, ref, repository, runs } = kit;
+      const { worker, runId } = yield* kit.running("cleanup", "feature-12");
+      yield* repository.branch("feature-12");
+      yield* repository.branch("feature-13", "feature-12");
+      yield* repository.branch("feature-14", "feature-13");
+      yield* repository.branch("feature-15");
+      yield* repository.branch("feature-16");
+      for (const number of [12, 13, 14, 16]) yield* hosted(number);
+      yield* hosted(15, { baseBranch: "feature-12" });
+      for (const number of [12, 13, 16]) yield* join(worker.id, number);
+      const marks = Effect.map(runs.pullRequests(runId), (rows) =>
+        rows.map(({ number, userReadied, userMerged }) => [number, userReadied, userMerged]),
+      );
+      const none = [
+        [12, false, null],
+        [13, false, null],
+        [16, false, null],
+      ];
+      const act = (number: number, action: "merge" | "ready" | "enable-auto-merge") =>
+        pullRequests.runAction({ ...ref(number), action, confirmHeld: true }, user);
+
+      for (const [number, action] of [
+        [12, "ready"],
+        [12, "merge"],
+        [14, "merge"],
+        [14, "enable-auto-merge"],
+        [15, "merge"],
+      ] as const) {
+        expect(yield* refusalOf(pullRequests.runAction({ ...ref(number), action }, user))).toBe(
+          'This pull request waits for the interview of "cleanup". Open it in an up-to-date app to confirm.',
+        );
+      }
+      expect([host.writes, yield* marks]).toEqual([[], none]);
+
+      // Nothing is sent that couldn't be saved first.
+      yield* kit.sql`
+        CREATE TRIGGER no_space BEFORE UPDATE ON initiative_run_pull_requests
+        BEGIN SELECT RAISE(ABORT, 'disk full'); END
+      `;
+      yield* Effect.flip(act(14, "merge"));
+      expect(host.writes).toEqual([]);
+      yield* kit.sql`DROP TRIGGER no_space`;
+
+      // It changes #12, but doesn't land it.
+      yield* act(15, "merge");
+      expect(yield* marks).toEqual(none);
+
+      yield* act(14, "enable-auto-merge");
+      const armed = [[12, false, "auto-merge"], [13, false, "auto-merge"], none[2]];
+      expect(yield* marks).toEqual(armed);
+      host.action = "refuses";
+      yield* Effect.flip(act(14, "merge"));
+      expect(yield* marks).toEqual(armed);
+      host.action = "works";
+      yield* pullRequests.runAction({ ...ref(14), action: "disable-auto-merge" }, user);
+      expect(yield* marks).toEqual(none);
+
+      yield* act(12, "ready");
+      expect((yield* marks)[0]).toEqual([12, true, null]);
+      yield* pullRequests.runAction({ ...ref(12), action: "draft" }, { kind: "client" });
+      expect(yield* marks).toEqual(none);
+
+      // The answer got lost, but it is merged.
+      host.action = "loses-answer";
+      yield* Effect.flip(act(14, "merge"));
+      const merged = [[12, false, "merge"], [13, false, "merge"], none[2]];
+      expect(yield* marks).toEqual(merged);
+      // Nobody waited for the answer, so nobody knows.
+      host.action = "hangs";
+      host.acting = Deferred.makeUnsafe();
+      const interrupted = yield* Effect.forkChild(act(16, "merge"));
+      yield* Deferred.await(host.acting);
+      yield* Fiber.interrupt(interrupted);
+      expect(yield* marks).toEqual([...merged.slice(0, 2), [16, false, "merge"]]);
+      expect(host.writes).toEqual([
+        "merge #15",
+        "enable-auto-merge #14",
+        "merge #14",
+        "disable-auto-merge #14",
+        "ready #12",
+        "draft #12",
+        "merge #14",
+        "merge #16",
+      ]);
+    }),
+  ),
+);
+
+it.effect("a merged pull request stays protected until it is on the default branch", () =>
+  withHeldPullRequests((kit) =>
+    Effect.gen(function* () {
+      const { host, hosted, join, pullRequests, ref, repository, runs } = kit;
+      const { worker, runId } = yield* kit.running("cleanup", "feature-12");
+      yield* repository.branch("feature-12");
+      yield* repository.branch("feature-13", "feature-12");
+      yield* repository.branch("feature-14", "feature-13");
+      yield* repository.branch("feature-16");
+      yield* repository.branch("feature-17", "feature-16");
+      for (const number of [12, 14, 16, 17]) yield* hosted(number);
+      yield* hosted(13, { baseBranch: "feature-12", state: "merged" });
+      host.set(16, { state: "merged" });
+      for (const number of [13, 16]) {
+        yield* join(worker.id, number);
+        const key = { runId, host: host.host, repository: "acme/web", number };
+        yield* runs.updatePullRequest(key, { seenState: "merged" });
+      }
+      const merge = (number: number) =>
+        pullRequests.runAction({ ...ref(number), action: "merge" }, { kind: "client" });
+      // #13 went into the branch below it, and #16 already landed.
+      expect(yield* refusalOf(merge(14))).toBe(wouldTouch("also land #13"));
+      yield* merge(17);
+      expect(host.writes).toEqual(["merge #17"]);
+    }),
+  ),
+);
+
+it.effect("nothing is merged by an initiative's own agents while its run is going", () =>
+  withoutGit((kit) =>
+    Effect.gen(function* () {
+      const { host, hosted, pullRequests, ref, store } = kit;
+      const { initiativeId, worker, runId } = yield* kit.running("cleanup", "feature-12");
+      const helper = yield* kit.worker("helper", worker.id);
+      yield* hosted(18);
+      const act = (threadId: ThreadId, action: "ready" | "merge" | "enable-auto-merge") =>
+        pullRequests.runAction({ ...ref(18), action }, { kind: "thread", threadId });
+      const refused = Effect.forEach([initiativeId, worker.id, helper.id], (id) =>
+        Effect.forEach(["ready", ...LANDING] as const, (action) => refusalOf(act(id, action))),
+      );
+      const all = Array.from({ length: 3 }, () => Array.from({ length: 3 }, () => DURING_RUN));
+      expect(yield* refused).toEqual(all);
+      yield* store.setPaused(initiativeId, true);
+      expect(yield* refused).toEqual(all);
+      expect(host.writes).toEqual([]);
+
+      // Closing or making it a draft lands nothing.
+      yield* pullRequests.runAction(
+        { ...ref(18), action: "draft" },
+        { kind: "thread", threadId: worker.id },
+      );
+      yield* kit.end(runId);
+      yield* act(worker.id, "merge");
+      expect(host.writes).toEqual(["draft #18", "merge #18"]);
+    }),
+  ),
+);
+
+it.effect("without anything held, an action reads nothing more than before", () =>
+  withoutGit((kit) =>
+    Effect.gen(function* () {
+      const { host, hosted, pullRequests, ref } = kit;
+      yield* hosted(18);
+      // This project's folder doesn't exist, so asking Git would fail.
+      for (const caller of [user, ...(yield* makeOthers(kit))]) {
+        for (const action of ["ready", ...LANDING] as const) {
+          host.reads = 0;
+          yield* pullRequests.runAction({ ...ref(18), action }, caller);
+          expect(host.readsBeforeWrite).toBe(0);
+        }
+      }
+      expect(host.writes).toHaveLength(18);
+    }),
+  ),
+);
+
+it.effect("a pull request from a worker's branch is held before T3 has saved it", () =>
+  withHeldPullRequests((kit) =>
+    Effect.gen(function* () {
+      const { host, hosted, pullRequests, ref, repository } = kit;
+      const { thread, worker, runId } = yield* kit.running("cleanup", "feature-12");
+      yield* kit.saveThread("thread.metadata-updated", { ...thread, branch: "plans" });
+      yield* repository.branch("feature-12");
+      yield* repository.branch("plans");
+      yield* hosted(12);
+      yield* hosted(20, { headBranch: "plans" });
+      yield* hosted(21, { headBranch: "feature-12", headRepositoryNameWithOwner: "someone/web" });
+      const merge = (number: number) =>
+        pullRequests.runAction({ ...ref(number), action: "merge" }, { kind: "client" });
+
+      // A coordinator usually stands on a branch that others share, and a fork's isn't the worker's.
+      yield* merge(20);
+      yield* merge(21);
+      expect(yield* kit.runs.pullRequests(runId)).toEqual([]);
+      expect(yield* refusalOf(merge(12))).toBe(HELD);
+      expect(yield* kit.row(runId, 12)).toMatchObject({ state: "held", threadId: worker.id });
+      expect(host.writes).toEqual(["merge #20", "merge #21"]);
+    }),
+  ),
+);
+
+it.effect("if the saved runs can't be read, only what lands or readies something is refused", () =>
+  withoutGit((kit) =>
+    Effect.gen(function* () {
+      const { host, hosted, pullRequests, ref } = kit;
+      yield* hosted(18);
+      yield* kit.sql`ALTER TABLE initiative_run_pull_requests RENAME TO away`;
+      const client = { kind: "client" } as const;
+      for (const action of ["ready", ...LANDING] as const) {
+        const run = pullRequests.runAction({ ...ref(18), action }, client);
+        expect(yield* refusalOf(run)).toBe(UNREAD);
+      }
+      expect(host.writes).toEqual([]);
+      yield* pullRequests.runAction({ ...ref(18), action: "close" }, client);
+      yield* pullRequests.comment({ ...ref(18), body: "Looks good" }, client);
+      yield* pullRequests.runAction({ ...ref(18), action: "merge", confirmHeld: true }, user);
+      expect(host.writes).toEqual(["close #18", "comment #18", "merge #18"]);
+    }),
+  ),
+);
+
+it.effect("on GitLab, text that would ready or merge a held pull request isn't sent", () =>
+  withHeldPullRequests(
+    (kit) =>
+      Effect.gen(function* () {
+        const { host, hosted, join, pullRequests, ref, repository } = kit;
+        const { worker, runId } = yield* kit.running("cleanup", "feature-12");
+        for (const number of [12, 18]) {
+          yield* repository.branch(`feature-${number}`);
+          yield* hosted(number);
+        }
+        yield* join(worker.id, 12);
+        const agent = { kind: "thread", threadId: worker.id } as const;
+        const review = { verdict: "comment", body: "", comments: [] } as const;
+        const line = { path: "a.ts", position: { kind: "added", newLine: 1 } } as const;
+        const sends = [
+          (body: string, caller: PullRequestCaller, number = 12) =>
+            pullRequests.comment({ ...ref(number), body }, caller),
+          (body: string, caller: PullRequestCaller) =>
+            pullRequests.updateComment(
+              { ...ref(12), commentId: "1", kind: "issue-comment", body },
+              caller,
+            ),
+          (body: string, caller: PullRequestCaller) =>
+            pullRequests.replyToThread({ ...ref(12), threadId: "1", body }, caller),
+          (body: string, caller: PullRequestCaller) =>
+            pullRequests.respondToThread({ ...ref(12), threadId: "1", body }, caller),
+          (body: string, caller: PullRequestCaller) =>
+            pullRequests.submitReview({ ...ref(12), ...review, body }, caller),
+          (body: string, caller: PullRequestCaller) =>
+            pullRequests.submitReview(
+              { ...ref(12), ...review, comments: [{ ...line, body }] },
+              caller,
+            ),
+          (body: string, caller: PullRequestCaller) =>
+            pullRequests.update({ ...ref(12), body }, caller),
+        ];
+        const [comment] = sends;
+        for (const send of sends) {
+          expect(yield* refusalOf(send("Done.\n  /merge", agent))).toBe(
+            'Nothing was sent. This PR belongs to an autonomous run, and "/merge" would change its draft state or merge it. Leave that line out.',
+          );
+        }
+        for (const body of ["/ship", "/ready", "/draft", "/wip", "/title Dates", "/MERGE now"]) {
+          expect(yield* refusalOf(comment!(body, agent))).toContain("Leave that line out.");
+        }
+        const rename = (title: string) => pullRequests.update({ ...ref(12), title }, agent);
+        expect(yield* refusalOf(rename("Dates"))).toBe(
+          'Nothing was changed. This PR belongs to an autonomous run and stays a draft, so its title has to keep "Draft:".',
+        );
+        // Its own agents merge nothing during the run, whatever they write it on.
+        for (const body of ["/merge", "/ship", "/ready"]) {
+          expect(yield* refusalOf(comment!(body, agent, 18))).toBe(DURING_RUN);
+        }
+        const undraft = pullRequests.update({ ...ref(18), title: "Dates" }, agent);
+        expect(yield* refusalOf(undraft)).toBe(DURING_RUN);
+        expect(host.writes).toEqual([]);
+
+        for (const send of sends) yield* send("Use /merge later.\n/merged", agent);
+        for (const title of ["Draft: Dates", " [draft] Dates", "(Draft) Dates"])
+          yield* rename(title);
+        yield* comment!("/merge", { kind: "client" }, 18);
+        expect(host.writes).toHaveLength(sends.length + 4);
+
+        // The user's own text goes through, and counts like a click.
+        yield* comment!("/merge", user);
+        yield* comment!("/ready", user);
+        expect(host.writes).toHaveLength(sends.length + 6);
+        expect(yield* kit.row(runId, 12)).toMatchObject({
+          userMerged: "auto-merge",
+          userReadied: true,
+        });
+      }),
+    "gitlab",
+  ),
+);
+
+it.effect("the app is told what a click would land, and whose decisions are open", () =>
+  withHeldPullRequests((kit) =>
+    Effect.gen(function* () {
+      const { hosted, join, pullRequests, ref, repository } = kit;
+      const cleanup = yield* kit.running("cleanup", "feature-12");
+      const release = yield* kit.running("release", "feature-13");
+      yield* repository.branch("feature-12");
+      yield* repository.branch("feature-13", "feature-12");
+      yield* repository.branch("feature-14", "feature-13");
+      for (const number of [15, 18]) yield* repository.branch(`feature-${number}`);
+      for (const number of [12, 13, 14, 18]) yield* hosted(number);
+      yield* hosted(15, { baseBranch: "feature-12" });
+      yield* join(cleanup.worker.id, 12);
+      yield* join(release.worker.id, 13);
+      const answered = yield* kit.decide(cleanup.worker.id, { question: "Answered?" });
+      yield* kit.setDecision(answered.decision.decisionId, { answer: "keep" });
+      yield* kit.decide(cleanup.worker.id, { question: "Which library?" });
+      yield* kit.decide(cleanup.worker.id, { question: "Small?", important: false });
+
+      const ask = (number: number, action: "ready" | "merge") =>
+        pullRequests.heldPullRequest({ ...ref(number), action });
+      const ofCleanup = {
+        initiativeId: cleanup.initiativeId,
+        name: "cleanup",
+        unanswered: ["Which library?"],
+      };
+      const key = (number: number) => ({ repository: "acme/web", number });
+      expect(yield* ask(14, "merge")).toEqual({
+        initiatives: [
+          ofCleanup,
+          { initiativeId: release.initiativeId, name: "release", unanswered: [] },
+        ],
+        lands: [key(12), key(13)],
+        into: [],
+        unchecked: false,
+      });
+      expect(yield* ask(12, "ready")).toEqual({
+        initiatives: [ofCleanup],
+        lands: [key(12)],
+        into: [],
+        unchecked: false,
+      });
+      expect(yield* ask(15, "merge")).toEqual({
+        initiatives: [ofCleanup],
+        lands: [],
+        into: [key(12)],
+        unchecked: false,
+      });
+      expect([yield* ask(14, "ready"), yield* ask(18, "merge")]).toEqual([null, null]);
+      yield* repository.disconnect;
+      expect(yield* ask(18, "merge")).toEqual({
+        initiatives: [],
+        lands: [],
+        into: [],
+        unchecked: true,
+      });
+    }),
   ),
 );

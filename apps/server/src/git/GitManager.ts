@@ -3865,7 +3865,7 @@ export const make = Effect.gen(function* () {
       const isDraft =
         result.status === "opened_existing" &&
         (yield* pullRequests.summary({ ...ref, allowStale: false })).isDraft;
-      if (!isDraft) yield* pullRequests.runAction({ ...ref, action: "draft" });
+      if (!isDraft) yield* pullRequests.runAction({ ...ref, action: "draft" }, { kind: "server" });
       return undefined;
     },
     (effect) => effect.pipe(Effect.catch((cause) => Effect.succeed(cause.message))),

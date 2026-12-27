@@ -560,6 +560,8 @@ import {
   InitiativePlanWithdrawInput,
 } from "./initiativePlan.ts";
 import {
+  InitiativeHeldPullRequestInput,
+  InitiativeHeldPullRequestResult,
   InitiativeInterview,
   InitiativeRunError,
   InitiativeRunInput,
@@ -803,6 +805,7 @@ export const WS_METHODS = {
   initiativesDelete: "initiatives.delete",
   initiativeLastSeenSubscribe: "initiativeLastSeen.subscribe",
   initiativeLastSeenMark: "initiativeLastSeen.mark",
+  initiativeRunHeldPullRequest: "initiativeRun.heldPullRequest",
   initiativeRunSubscribe: "initiativeRun.subscribe",
   initiativeRunSubscribeInterview: "initiativeRun.subscribeInterview",
   initiativeTasksSubscribe: "initiativeTasks.subscribe",
@@ -2897,6 +2900,12 @@ const WsInitiativeLastSeenMarkRpc = Rpc.make(WS_METHODS.initiativeLastSeenMark, 
   error: Schema.Union([InitiativeTaskError, EnvironmentAuthorizationError]),
 });
 
+const WsInitiativeRunHeldPullRequestRpc = Rpc.make(WS_METHODS.initiativeRunHeldPullRequest, {
+  payload: InitiativeHeldPullRequestInput,
+  success: InitiativeHeldPullRequestResult,
+  error: PullRequestRpcError,
+});
+
 const WsInitiativeRunSubscribeRpc = Rpc.make(WS_METHODS.initiativeRunSubscribe, {
   payload: InitiativeRunInput,
   success: InitiativeRunStatus,
@@ -3243,6 +3252,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsInitiativesDeleteRpc,
   WsInitiativeLastSeenSubscribeRpc,
   WsInitiativeLastSeenMarkRpc,
+  WsInitiativeRunHeldPullRequestRpc,
   WsInitiativeRunSubscribeRpc,
   WsInitiativeRunSubscribeInterviewRpc,
   WsInitiativeTasksSubscribeRpc,
