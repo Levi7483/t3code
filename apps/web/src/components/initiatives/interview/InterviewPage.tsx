@@ -376,7 +376,7 @@ function FinishBar({
 }) {
   const gt = useGT();
   const [isOpen, setIsOpen] = useState(false);
-  const { required, unanswered } = finishPreview(interview);
+  const { required, unanswered, unpicked } = finishPreview(interview);
   return (
     <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-t border-border px-4 py-3 text-sm">
       <p role="status" className="flex-1">
@@ -392,13 +392,13 @@ function FinishBar({
           )}`
         )}
       </p>
-      {unanswered.length === 0 ? null : (
+      {unanswered.length + unpicked.length === 0 ? null : (
         <Button variant="outline" onClick={onNext}>
-          <T>Next without an answer</T>
+          {unanswered.length > 0 ? <T>Next without an answer</T> : <T>Pick what to hold</T>}
         </Button>
       )}
       <Button
-        disabled={unanswered.length > 0 || !actions.canFinish}
+        disabled={unanswered.length + unpicked.length > 0 || !actions.canFinish}
         onClick={() => setIsOpen(true)}
       >
         <T context="verb, ends the interview">Finish…</T>

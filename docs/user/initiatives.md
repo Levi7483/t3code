@@ -100,6 +100,7 @@ When the run has ended, select **Open interview**. An agent that built nothing f
 
 - Pull requests that no changed answer affects are marked ready. T3 Code doesn't merge them.
 - Pull requests that a changed answer affects, and those stacked on them, stay drafts. The coordinator proposes the rework, and it starts only once you approve it. A short interview about it follows.
+- If you change a decision of a task without a pull request, such as research, the pull requests of the tasks that waited for it stay drafts too. If no task waited for it, you pick which pull requests to hold, or that you hold none, before you can finish.
 
 You can stop halfway and come back; saved answers stay.
 

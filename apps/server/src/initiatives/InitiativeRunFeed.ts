@@ -119,6 +119,12 @@ const readFailed = (error: unknown) =>
         cause: error,
       });
 
+const keyOf = ({ host, repository, number }: InitiativeRunStore.StoredRunPullRequest) => ({
+  host,
+  repository,
+  number,
+});
+
 const toRun = (run: InitiativeRunStore.StoredRun): InitiativeRun => ({
   id: run.runId,
   initiativeId: run.coordinatorThreadId,
@@ -272,11 +278,15 @@ const make = Effect.gen(function* () {
           changedTo: decision.changedTo,
           reworkState: decision.reworkState,
           reworkTaskIds: decision.reworkTaskIds,
-          pullRequests: decision.pullRequests.map(({ host, repository, number }) => ({
-            host,
-            repository,
-            number,
-          })),
+          pullRequests: decision.pullRequests.map(keyOf),
+          pick:
+            decision.pick === null
+              ? null
+              : {
+                  hold: decision.pick.hold.map(keyOf),
+                  letGo: decision.pick.letGo.map(keyOf),
+                  undecided: decision.pick.undecided.map(keyOf),
+                },
           createdAt: decision.createdAt,
           updatedAt: decision.updatedAt,
         }));
@@ -293,6 +303,7 @@ const make = Effect.gen(function* () {
             taskId: pr.taskId,
             threadId: pr.threadId,
             belowNumber: pr.belowNumber,
+            belowNumbers: pr.belowNumbers,
             mergedIntoNumber:
               pullRequests.find((lower) => wasMergedInto(pr, lower))?.number ?? null,
             state: pr.state,

@@ -7,6 +7,7 @@ import {
   InitiativeRunError,
   type InitiativeRunFinishInput,
   InitiativeRunId,
+  type InitiativeRunPick,
   type InitiativeRunKeepAfterAllInput,
   type InitiativeRunRetryReadyInput,
 } from "@t3tools/contracts/initiativeRun";
@@ -15,6 +16,7 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -116,6 +118,14 @@ const otherHead = (now: Head, letGo: Head) =>
   now == null || letGo == null || isSameHead(now, letGo) ? null : now;
 
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
+const laterThan = (last: string | null) =>
+  Effect.map(DateTime.now, (now) =>
+    DateTime.formatIso(
+      last === null
+        ? now
+        : DateTime.max(now, DateTime.add(DateTime.makeUnsafe(last), { milliseconds: 1 })),
+    ),
+  );
 
 const isPending = (row: Row) =>
   row.state === "released" && row.readyAt === null && row.readyError === null;
@@ -451,6 +461,9 @@ const make = Effect.gen(function* () {
     if (text !== null && text.length > INITIATIVE_RUN_TEXT_MAX_CHARS) {
       return yield* refuse("invalid", "Your answer can be at most 2,000 characters.");
     }
+    if (input.pick !== undefined && text === null) {
+      return yield* refuse("invalid", "Only a changed answer holds pull requests back.");
+    }
     yield* sql.withTransaction(
       Effect.gen(function* () {
         const run = yield* readRun(input);
@@ -477,14 +490,48 @@ const make = Effect.gen(function* () {
         ) {
           return yield* refuse("invalid", "Nothing was chosen here. Say what you want.");
         }
+        if (input.round !== decision.round) {
+          return yield* refuse("changed", "You are asked about this again. Look at it first.");
+        }
         if (input.answer !== null && input.choice !== decision.choice) {
           return yield* refuse("changed", "The agent changed what it chose. Look at it again.");
         }
-        if (decision.answer === input.answer && decision.answerText === text) return;
+        const rows = input.pick === undefined ? [] : yield* runs.pullRequests(run.runId);
+        const known = (keys: InitiativeRunPick["hold"]) =>
+          rows.flatMap(({ host, repository, number }) =>
+            keys.some(
+              (key) => key.host === host && key.repository === repository && key.number === number,
+            )
+              ? [{ host, repository, number }]
+              : [],
+          );
+        // Another answer can touch other work, so what the user let go has to be looked at again.
+        const isNewChange = input.answer === "change" && decision.answer !== "change";
+        const pick =
+          input.pick !== undefined
+            ? { hold: known(input.pick.hold), letGo: known(input.pick.letGo) }
+            : isNewChange && decision.pick !== null
+              ? { ...decision.pick, letGo: decision.pick.letGo && [] }
+              : decision.pick;
+        if (
+          decision.answer === input.answer &&
+          decision.answerText === text &&
+          Equal.equals(pick, decision.pick)
+        ) {
+          return;
+        }
+        if (input.answeredAt !== decision.answeredAt) {
+          return yield* refuse(
+            "changed",
+            "You answered this somewhere else since. Look at it first.",
+          );
+        }
         yield* runs.updateDecision(run.runId, input.decisionId, {
           answer: input.answer,
           answerText: text,
-          answeredAt: input.answer === null ? null : yield* nowIso,
+          // Stays when it is cleared, and never repeats: it tells an answer sent before from one after.
+          answeredAt: yield* laterThan(decision.answeredAt),
+          pick,
         });
       }),
     );
@@ -521,12 +568,17 @@ const make = Effect.gen(function* () {
           if (blocker !== null) return yield* refuse("wrong-status", blocker);
 
           const settled = yield* Effect.forEach(decisions, (decision) => {
-            const values = settleAnswer(decision, run.round, rows);
+            const settled = settleAnswer(decision, run.round, rows);
+            const values =
+              settled?.reworkState === "waiting" || decision.reworkState === "waiting"
+                ? { ...settled, pick: decision.pickToSave }
+                : settled;
             return values === null
               ? Effect.succeed(decision)
               : Effect.as(runs.updateDecision(runId, decision.decisionId, values), {
                   ...decision,
                   ...values,
+                  pick: decision.pick,
                 });
           });
           const round = run.round + 1;
