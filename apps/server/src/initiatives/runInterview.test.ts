@@ -52,13 +52,13 @@ describe("pullRequestsTouched", () => {
     } = {},
   ) => {
     const [host, repository, number] = name.split(/:|#/) as [string, string, string];
+    const first = from.thread ?? `of ${name}`;
     return {
       host,
       repository,
       number: Number(number),
-      threadId: from.thread === undefined ? null : thread(from.thread),
-      workerIds: (from.workers ?? []).map(thread),
-      // Of a task of its own unless told otherwise, so that it is known what it is for.
+      threadId: thread(first),
+      workerIds: (from.workers ?? [first]).map(thread),
       taskIds: tasks(from.tasks ?? [name]),
       belowNumber: from.below ?? null,
       state: from.state ?? ("held" as const),
@@ -121,16 +121,18 @@ describe("pullRequestsTouched", () => {
   const linked = [
     pr("github.com:acme/web#1", { tasks: ["dates"] }),
     pr("github.com:acme/web#2", { below: 1 }),
-    pr("github.com:acme/web#3", { thread: "lead", workers: ["other", "later"], tasks: [] }),
+    pr("github.com:acme/web#3", { thread: "other", workers: ["other", "later"], tasks: [] }),
     pr("github.com:acme/web#4", { thread: "maker" }),
-    pr("github.com:acme/web#5", { state: "before", tasks: [], thread: "lead" }),
+    pr("github.com:acme/web#5", { state: "before", tasks: [], thread: "lead", workers: [] }),
     pr("github.com:acme/web#6", { below: 5 }),
   ];
-  // Nobody knows whose the first is: only the coordinator joined it.
+  // The coordinator joined these first, so nobody knows whose work is in them, whatever came later.
   const unknown = [
-    pr("github.com:acme/web#7", { thread: "lead", tasks: [] }),
+    pr("github.com:acme/web#7", { thread: "lead", workers: [], tasks: [] }),
     pr("github.com:acme/web#8", { below: 7 }),
-    pr("github.com:acme/web#9", { state: "released", tasks: [] }),
+    pr("github.com:acme/web#9", { thread: "lead", workers: [], tasks: [], state: "released" }),
+    pr("github.com:acme/web#10", { thread: "lead", workers: [], tasks: ["rework"] }),
+    pr("github.com:acme/web#11", { thread: "lead", workers: ["fixer"], tasks: ["rework"] }),
   ];
   const touch = (
     worker: string | null,
@@ -156,30 +158,28 @@ describe("pullRequestsTouched", () => {
       unknown: ReadonlyArray<number>,
     ]
   >([
-    [null, null, every, [7, 8, 9]],
+    [null, null, every, [7, 8, 9, 10, 11]],
     [null, [], [], []],
-    [null, ["dates"], [1, 2], [7, 8, 9]],
-    [null, ["planned"], [], [7, 8, 9]],
-    ["later", null, [3], [7, 8, 9]],
-    ["later", [], [3], [7, 8, 9]],
-    ["later", ["dates"], [1, 2, 3], [7, 8, 9]],
-    ["later", ["planned"], [3], [7, 8, 9]],
-    ["maker", null, [4], [7, 8, 9]],
-    ["maker", [], [4], [7, 8, 9]],
-    ["maker", ["dates"], [1, 2, 4], [7, 8, 9]],
-    ["maker", ["planned"], [4], [7, 8, 9]],
-    ["idle", null, every, [7, 8, 9]],
-    ["idle", [], every, [7, 8, 9]],
-    ["idle", ["dates"], [1, 2], [7, 8, 9]],
-    ["idle", ["planned"], [], [7, 8, 9]],
+    [null, ["dates"], [1, 2], [7, 8, 9, 10, 11]],
+    [null, ["planned"], [], [7, 8, 9, 10, 11]],
+    ["later", null, [3], [7, 8, 9, 10, 11]],
+    ["later", [], [3], [7, 8, 9, 10, 11]],
+    ["later", ["dates"], [1, 2, 3], [7, 8, 9, 10, 11]],
+    ["later", ["planned"], [3], [7, 8, 9, 10, 11]],
+    ["maker", null, [4], [7, 8, 9, 10, 11]],
+    ["maker", [], [4], [7, 8, 9, 10, 11]],
+    ["maker", ["dates"], [1, 2, 4], [7, 8, 9, 10, 11]],
+    ["maker", ["planned"], [4], [7, 8, 9, 10, 11]],
+    ["idle", null, every, [7, 8, 9, 10, 11]],
+    ["idle", [], every, [7, 8, 9, 10, 11]],
+    ["idle", ["dates"], [1, 2], [7, 8, 9, 10, 11]],
+    ["idle", ["planned"], [], [7, 8, 9, 10, 11]],
   ])("a decision of worker %s and tasks %j", (worker, named, known, unclear) => {
     expect(touch(worker, named, null, linked)).toEqual(known);
     expect(touch(worker, named, null, [...linked, ...unknown])).toEqual([...known, ...unclear]);
-    // A pull request it names counts only when nothing else says whose it is.
-    if (worker !== null || named !== null) {
-      const prKey = { host: "github.com", repository: "acme/web", number: 5 };
-      expect(touch(worker, named, prKey, linked)).toEqual(known);
-    }
+    // The pull request that a problem names says more than who caused it.
+    const prKey = { host: "github.com", repository: "acme/web", number: 1 };
+    expect(touch(worker, named, prKey, linked)).toEqual(named?.length === 0 ? known : [1, 2]);
   });
 
   it.each([

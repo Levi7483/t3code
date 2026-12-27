@@ -639,6 +639,7 @@ const make = Effect.gen(function* () {
       decisionsMeant(own, question, undefined).findLast(
         (asked) =>
           asked.source === "question" &&
+          input.kind !== "left-for-you" &&
           (taskIds === undefined || asked.taskIds === null || sameTasks(asked.taskIds, taskIds)),
       );
     if (existing !== undefined) return { id: existing.decisionId, existing };

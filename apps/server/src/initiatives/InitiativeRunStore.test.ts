@@ -661,6 +661,14 @@ it.effect("the same question for other tasks is another decision", () =>
       yield* ask(lead, "Twice?", "4");
       yield* decide(lead, { question: "Twice?", choice: "A" });
       expect(yield* shownFor("Twice?")).toEqual(["question, all: null", "question, all: A"]);
+      // Leaving it to the user takes no choice, and is an item of its own.
+      yield* ask(lead, "Publish it?", "6");
+      const leave = { threadId: lead, source: "agent", question: "Publish it?" } as const;
+      for (const outcome of ["added", "updated"]) {
+        const left = yield* runs.record({ ...leave, kind: "left-for-you" });
+        expect([left.outcome, left.decision.kind]).toEqual([outcome, "left-for-you"]);
+      }
+      expect(yield* shownFor("Publish it?")).toEqual(["question, all: null", "agent, all: null"]);
       yield* ask(lead, "Elsewhere?", "5");
       yield* decide(idle, { question: "Elsewhere?", choice: "A" });
       expect(yield* shownFor("Elsewhere?")).toEqual(["question, all: null", "agent, all: A"]);

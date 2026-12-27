@@ -110,21 +110,22 @@ export const pullRequestsTouched = <PullRequest extends TouchablePullRequest>(
 ): ReadonlyArray<PullRequest> => {
   const isOfWorker = (pr: PullRequest) =>
     worker !== null && (pr.threadId === worker || pr.workerIds.includes(worker));
-  const isUnknown = (pr: PullRequest) =>
-    pr.state !== "before" && pr.taskIds.length === 0 && pr.workerIds.length === 0;
+  // Joined first by the coordinator or the reviewer, whatever came later: anyone's work can be in it.
+  const isUnclear = (pr: PullRequest) =>
+    pr.state !== "before" && (pr.threadId === null || !pr.workerIds.includes(pr.threadId));
   let own: ReadonlyArray<PullRequest>;
-  if (taskIds !== null && taskIds.length > 0) {
-    own = prs.filter(
-      (pr) => isOfWorker(pr) || isUnknown(pr) || pr.taskIds.some((id) => taskIds.includes(id)),
-    );
-  } else if (worker !== null) {
-    own = prs.some(isOfWorker) ? prs.filter((pr) => isOfWorker(pr) || isUnknown(pr)) : prs;
-  } else if (taskIds === null && prKey != null) {
+  if (prKey != null && taskIds?.length !== 0) {
     const named = prs.filter(
       (pr) =>
         pr.host === prKey.host && pr.repository === prKey.repository && pr.number === prKey.number,
     );
     own = named.length > 0 ? named : prs;
+  } else if (taskIds !== null && taskIds.length > 0) {
+    own = prs.filter(
+      (pr) => isOfWorker(pr) || isUnclear(pr) || pr.taskIds.some((id) => taskIds.includes(id)),
+    );
+  } else if (worker !== null) {
+    own = prs.some(isOfWorker) ? prs.filter((pr) => isOfWorker(pr) || isUnclear(pr)) : prs;
   } else {
     own = taskIds === null ? prs : [];
   }
