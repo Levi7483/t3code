@@ -63,6 +63,7 @@ vi.mock(import("../state/threads"), async (original) => {
     environmentThreadShells: {
       ...actual.environmentThreadShells,
       pendingSubagentRequestsAtom: (() => noRequestsAtom) as never,
+      childThreadInputsAtom: (() => childInputsAtom) as never,
       get delegatedUnderParentAtom() {
         return noDelegatedAtom as never;
       },
@@ -109,6 +110,7 @@ let registry: AtomRegistry.AtomRegistry;
 const shellAtom = Atom.family((_id: string) => Atom.make<unknown>(null));
 const environmentIdsAtom = Atom.make<ReadonlyArray<string>>([]);
 const noRequestsAtom = Atom.make<ReadonlyMap<string, "approval" | "user_input">>(new Map());
+const childInputsAtom = Atom.make<ReadonlyArray<unknown>>([]);
 const noDelegatedAtom = Atom.make<ReadonlySet<string>>(new Set<string>());
 const projectsAtom = Atom.make(
   ["project", "other"].map((id) => ({
@@ -291,6 +293,30 @@ it("notifies for a request added while a cursor-only snapshot keeps the thread l
   await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
   expect(TestNotification.sent[0]?.title).toBe("Approval needed");
 });
+
+it.each([
+  { asked: "before the app opened", requestId: "request-1", notified: 0 },
+  { asked: "since", requestId: "request-2", notified: 1 },
+])(
+  "notifies $notified times for a worker's question asked $asked, once the initiatives load",
+  async ({ requestId, notified }) => {
+    await using app = setup();
+    app.setEnvironmentIds(["one"]);
+    state.shells.set("one", shell({}, { id: "worker", hasPendingUserInput: true }, { id: "last" }));
+    app.start();
+    registry.set(childInputsAtom, [{ source: { pendingRuntimeRequest: { id: requestId } } }]);
+    registry.set(noRequestsAtom, new Map([["thread", "user_input"]]));
+    registry.set(
+      noRequestsAtom,
+      new Map([
+        ["thread", "user_input"],
+        ["last", "approval"],
+      ]),
+    );
+    await vi.waitFor(() => expect(TestNotification.sent.at(-1)?.title).toBe("Approval needed"));
+    expect(TestNotification.sent).toHaveLength(notified + 1);
+  },
+);
 
 it.each(["hasPendingApprovals"] as const)(
   "badges %s and clears when notifications are disabled",

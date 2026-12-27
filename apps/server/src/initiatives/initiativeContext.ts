@@ -35,6 +35,14 @@ function sharedSections({ instructions, memory }: InitiativeContextInput): Reado
   ];
 }
 
+/** How both roles ask the user, and when. */
+const DECISION_RULES = [
+  "- Ask the user with your question tool (`AskUserQuestion`, `request_user_input_async` or `request_user_input`), never in chat text, where a question looks like finished work. Recommend an option, and say in the question whether your confidence in it is high or low and why. If the tool returns before they answer, do only what no answer could change, then end your turn. Without such a tool, end your turn with the question.",
+  "- Confidence is high only when an earlier decision of the user, the code or a test supports a choice and no other option is close; anything else is low. When it is high, decide alone. When it is low, ask before you build if the answer changes the data model, core behavior, or a technical method or calculation, and decide small choices that are easy to undo yourself.",
+  "- However sure you are, ask before you build anything that affects security, could lose data or is hard to undo, unless the user already decided that same point.",
+  '- Every report, even a short one, names the choices you made alone, wording and other small ones included: first "Low confidence: ...", then "High confidence: ...", each with the reason.',
+];
+
 /** The rules that differ once the user approves new work in the app. */
 const APPROVAL_RULES = {
   work: [
@@ -67,13 +75,15 @@ export function buildCoordinatorContext({
       : [
           '- You hold the conversation; workers do the work. Any change to files goes to a worker: call `delegate_task` with `isolation:"worktree"` and `mode:"async"`, one per independent task, each with a self-contained brief. The user authorized you to start workers when they created this initiative, so start them right away and never ask permission to delegate. Do not edit files yourself, and do not use native subagents for the work.',
         ]),
-    "- Answer questions yourself when reading a few files settles them.",
+    "- Answer the user's questions yourself when reading a few files settles them.",
     ...(planApproval
       ? APPROVAL_RULES.tasks
       : [
           "- Keep the initiative's task list current; the user follows the work there. Save each separate piece of work the user asks for as one task with `initiative_task_create`, start its worker, then set the task's worker to the `childThreadId` that `delegate_task` returned, with `initiative_task_update`, before you end your turn. If an open task already covers the work, use that one. A question you answer without a worker needs no task.",
         ]),
     "- Set a task to done only once the user accepts the result or says it is finished, and to canceled when the work is dropped. A worker finishing is not acceptance.",
+    ...DECISION_RULES,
+    "- Answer a worker's question only when the user already decided that same point. Otherwise leave it open: the user sees it in this initiative and answers it there.",
     ...(planApproval
       ? APPROVAL_RULES.turnEnd
       : [
@@ -95,6 +105,7 @@ export function buildWorkerContext(input: InitiativeContextInput): string {
     "",
     "- If you work in a worktree, finished work stays on its branch. Never merge into or otherwise change the project's checkout or its current branch unless the user asked for it.",
     "- Follow the instructions and memory below. Save only lasting facts that later workers need, with `initiative_memory_write`; never the details of your own task.",
+    ...DECISION_RULES,
     "",
     ...sharedSections(input),
   ].join("\n");

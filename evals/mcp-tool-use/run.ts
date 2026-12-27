@@ -13,7 +13,7 @@ import * as NodeZlib from "node:zlib";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import * as SecretRequest from "@t3tools/contracts/secretRequest";
 import { ComposerContextRecord } from "@t3tools/contracts/composerContext";
@@ -56,6 +56,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import { SourceControlRateLimitPausedError } from "../../packages/source-control-core/src/server/SourceControlRateLimit.ts";
+import { delegatedTaskQuestionNotice } from "../../apps/server/src/orchestration-v2/delegatedTaskQuestion.ts";
 import { remoteQuestionNotice } from "../../apps/server/src/peer/remoteQuestion.ts";
 import { taskPrompt } from "../../apps/server/src/mcp/delegatedTaskModes.ts";
 import * as McpInvocationContext from "../../apps/server/src/mcp/McpInvocationContext.ts";
@@ -472,6 +473,10 @@ export const McpToolUseCase = Schema.Struct({
         threadId: Schema.String,
         requestId: Schema.String,
       }),
+    ),
+    /** A delegated task's question wakes the thread: T3's notice of it replaces the empty prompt. */
+    workerQuestion: Schema.optional(
+      Schema.Struct({ taskId: Schema.String, threadId: Schema.String, requestId: Schema.String }),
     ),
     priorTurns: Schema.optional(
       Schema.Array(
@@ -3956,20 +3961,28 @@ const main = Effect.gen(function* () {
           return { ...turn, toolCalls };
         }),
       );
-      const { remoteQuestion: question, sentBack } = testCase.setup;
+      const { remoteQuestion: question, workerQuestion, sentBack } = testCase.setup;
       return {
         ...testCase,
         prompt:
-          question === undefined
-            ? sentBack === undefined
-              ? testCase.prompt
-              : sentBackMessage(sentBack.tasks, sentBack.note)
-            : remoteQuestionNotice(
-                question.taskId,
-                question.environmentId,
-                question.threadId,
-                question.requestId,
-              ),
+          workerQuestion !== undefined
+            ? delegatedTaskQuestionNotice({
+                taskId: workerQuestion.taskId,
+                childThreadId: ThreadId.make(workerQuestion.threadId),
+                requestId: RuntimeRequestId.make(workerQuestion.requestId),
+                stillWorking: false,
+                coordinator: testCase.setup.initiative === "coordinator",
+              })
+            : question === undefined
+              ? sentBack === undefined
+                ? testCase.prompt
+                : sentBackMessage(sentBack.tasks, sentBack.note)
+              : remoteQuestionNotice(
+                  question.taskId,
+                  question.environmentId,
+                  question.threadId,
+                  question.requestId,
+                ),
         expect: flags.arm === "raw" ? (testCase.expectRaw ?? testCase.expect) : testCase.expect,
         setup: {
           ...testCase.setup,
