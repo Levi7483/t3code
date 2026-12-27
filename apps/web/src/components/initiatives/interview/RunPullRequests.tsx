@@ -53,14 +53,20 @@ function RunPullRequest({
   const gt = useGT();
   const m = useMessages();
   const [isBusy, setIsBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [failed, setFailed] = useState<{
+    readonly pr: InitiativeRunPullRequest;
+    readonly error: string;
+  } | null>(null);
   const standing = pullRequestStanding(pr);
   const retry = async () => {
     setIsBusy(true);
-    setError(await actions.retryReady(pr));
+    const error = await actions.retryReady(pr);
+    setFailed(error === null ? null : { pr, error });
     setIsBusy(false);
   };
-  const problem = standing === "not-readied" ? (error ?? pr.readyError) : null;
+  // What T3 has saved since, such as that new commits came, is newer than what a click ran into.
+  const isCurrent = failed?.pr.headSha === pr.headSha && failed.pr.readyError === pr.readyError;
+  const problem = standing === "not-readied" ? (isCurrent ? failed.error : pr.readyError) : null;
   return (
     <li className="flex flex-col gap-1 px-3 py-2">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">

@@ -858,6 +858,38 @@ it.effect("auto-merge that an agent turned on before the first look is a problem
   ),
 );
 
+it.effect("the head of a pull request in another repository is the one the host names", () =>
+  withWatch((kit) =>
+    Effect.gen(function* () {
+      const { host, pass, row, runs } = kit;
+      const { runId, worker } = yield* withOpened(kit);
+      const push = (digit: string) => host.set(20, { headSha: digit.repeat(40) });
+      push("1");
+      yield* kit.join(worker.id, 20, { repository: "acme/docs" });
+      const [covered, elsewhere] = [12, 20].map((number) => row(runId, number));
+      yield* pass(runId);
+      const head = (yield* covered!)!.headSha;
+      expect(yield* elsewhere!).toMatchObject({ headSha: "1".repeat(40) });
+      // The project's own repository is looked at with Git, whatever the host says.
+      host.set(12, { headSha: "9".repeat(40) });
+      push("2");
+      yield* pass(runId);
+      expect(yield* elsewhere!).toMatchObject({ headSha: "2".repeat(40) });
+      expect(yield* covered!).toMatchObject({ headSha: head });
+      yield* kit.repository.disconnect;
+      yield* pass(runId);
+      expect(yield* covered!).toMatchObject({ headSha: head });
+      yield* kit.repository.reconnect;
+
+      yield* kit.end(runId);
+      yield* runs.updatePullRequest((yield* elsewhere!)!, { state: "released" });
+      push("3");
+      yield* pass(runId);
+      expect(yield* elsewhere!).toMatchObject({ headSha: "2".repeat(40) });
+    }),
+  ),
+);
+
 it.effect("a look that began earlier leaves the head that the interview let go of", () =>
   withWatch((kit) =>
     Effect.gen(function* () {
