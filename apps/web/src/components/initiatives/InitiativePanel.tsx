@@ -100,6 +100,7 @@ import { InitiativeNotice } from "./InitiativeNotice";
 import { useInitiativeNotice } from "./initiativeNotices";
 import { InitiativeTasksTab } from "./InitiativeTasksTab";
 import { NotInPlan } from "./NotInPlan";
+import { RunCard } from "./RunCard";
 import { OpenBoardButton } from "./OpenBoardButton";
 import { PanelMessage } from "./PanelMessage";
 import { SettledWorkers } from "./SettledWorkers";
@@ -256,6 +257,7 @@ function InitiativeOverview({
             </MenuPopup>
           </Menu>
         </div>
+        <RunCard threadRef={threadRef} />
         <InitiativeNotice
           threadRef={threadRef}
           busy={busy}

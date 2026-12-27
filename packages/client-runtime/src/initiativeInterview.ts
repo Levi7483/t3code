@@ -1,0 +1,122 @@
+import type {
+  InitiativeInterview,
+  InitiativeRunDecision,
+  InitiativeRunPullRequest,
+} from "@t3tools/contracts/initiativeRun";
+
+type PullRequests = ReadonlyArray<InitiativeRunPullRequest>;
+type Decisions = ReadonlyArray<InitiativeRunDecision>;
+
+export const pullRequestKey = ({
+  host,
+  repository,
+  number,
+}: InitiativeRunDecision["pullRequests"][number]) => `${host}/${repository}#${number}`;
+
+/** Whether the user can answer it. The other kinds are only shown. */
+const isAnswerable = ({ kind }: InitiativeRunDecision) =>
+  kind === "decision" || kind === "fundamental";
+
+/** Whether the interview can't be finished without an answer to it. */
+const isRequired = (decision: InitiativeRunDecision) =>
+  // The rework of a small choice needs a look like that of any other.
+  isAnswerable(decision) && (decision.important || decision.reworkState === "ready");
+
+/** Hard to undo first, then what the agent was least sure of. Unknown counts as the worse one. */
+const urgency = ({ undoable, confidence }: InitiativeRunDecision) =>
+  (undoable === true ? 3 : 0) + (confidence === "high" ? 2 : confidence === "medium" ? 1 : 0);
+
+/** What the interview shows, in the order in which it shows it. */
+export function interviewSections({ run, decisions }: InitiativeInterview) {
+  const isWaiting = ({ reworkState }: InitiativeRunDecision) => reworkState === "waiting";
+  const now = decisions.filter((decision) => decision.round === run.round && !isWaiting(decision));
+  const toAnswer = now.filter(isAnswerable);
+  return {
+    problems: now.filter(({ kind }) => kind === "problem"),
+    fundamental: toAnswer.filter(({ kind }) => kind === "fundamental"),
+    important: toAnswer
+      .filter((decision) => decision.kind === "decision" && isRequired(decision))
+      .sort(
+        (left, right) =>
+          urgency(left) - urgency(right) || left.createdAt.localeCompare(right.createdAt),
+      ),
+    small: toAnswer.filter((decision) => !isRequired(decision)),
+    /** Changed in an earlier interview, and not reworked yet. */
+    waiting: decisions.filter(isWaiting),
+    /** Settled by an earlier interview. */
+    settled: decisions.filter(
+      (decision) => decision.round < run.round && isAnswerable(decision) && !isWaiting(decision),
+    ),
+    // These are for the user to do, so another interview doesn't end them.
+    leftForYou: decisions.filter(({ kind }) => kind === "left-for-you"),
+  };
+}
+
+const isClosed = ({ seenState }: InitiativeRunPullRequest) =>
+  seenState === "merged" || seenState === "closed";
+
+/** Whether it waits for the interview, still open. */
+export const isHeld = (pr: InitiativeRunPullRequest) => pr.state === "held" && !isClosed(pr);
+
+/** What asking for something else would do to the pull requests of a decision. */
+export function changeEffect(decision: InitiativeRunDecision, pullRequests: PullRequests) {
+  const keys = new Set(decision.pullRequests.map(pullRequestKey));
+  // T3 never holds what was there before the run.
+  const touched = pullRequests.filter(
+    (pr) => pr.state !== "before" && keys.has(pullRequestKey(pr)),
+  );
+  const reworked = touched.filter(isHeld);
+  const out = touched.filter((pr) => pr.seenState === "merged" || pr.state === "released");
+  return {
+    /** They stay drafts until the rework is done. */
+    reworked,
+    /** Merged, or released by an earlier interview: the rework can only follow as a new change. */
+    out,
+    /** Nothing is held back for it, so what was built on it goes on as it is. */
+    holdsNothing: reworked.length === 0,
+    needsConfirmation: reworked.length + out.length > 1 || decision.undoable !== true,
+  };
+}
+
+/** What finishing now would do, as far as this side can tell. */
+export function finishPreview(interview: InitiativeInterview) {
+  const { decisions, pullRequests, run } = interview;
+  const { fundamental, important, small } = interviewSections(interview);
+  const current: Decisions = [...fundamental, ...important, ...small];
+  const changed = current.filter(({ answer }) => answer === "change");
+  const required = current.filter(isRequired);
+  const blocking = new Set(
+    [...changed, ...decisions.filter(({ reworkState }) => reworkState === "waiting")].flatMap(
+      (decision) => decision.pullRequests.map(pullRequestKey),
+    ),
+  );
+  const held = pullRequests.filter(isHeld);
+  return {
+    changed,
+    required: required.length,
+    unanswered: required.filter(({ answer }) => answer === null).length,
+    released: held.filter((pr) => !blocking.has(pullRequestKey(pr))),
+    kept: held.filter((pr) => blocking.has(pullRequestKey(pr))),
+    canAnswer: run.state === "ended" || run.state === "rework",
+  };
+}
+
+/** The one thing to say about where a pull request stands. */
+export function pullRequestStanding(pr: InitiativeRunPullRequest) {
+  if (pr.seenState === "merged") return pr.mergedIntoNumber === null ? "merged" : "merged-into";
+  if (pr.seenState === "closed") return "closed";
+  if (pr.state === "released") {
+    if (pr.readyError !== null) return "not-readied";
+    return pr.readyAt === null ? "readying" : "ready";
+  }
+  if (pr.userMerged !== null) return "merging";
+  return pr.notDraft || pr.userReadied ? "held-ready" : "held";
+}
+
+/** Names a pull request, with its repository only when the run has more than one. */
+export function pullRequestName(
+  { repository, number }: { readonly repository: string; readonly number: number },
+  all: PullRequests,
+) {
+  return all.some((pr) => pr.repository !== repository) ? `${repository}#${number}` : `#${number}`;
+}

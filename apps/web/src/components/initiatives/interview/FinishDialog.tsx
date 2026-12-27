@@ -1,0 +1,217 @@
+import { changeEffect, finishPreview } from "@t3tools/client-runtime/initiative-interview";
+import type { InitiativeInterview, InitiativeRunDecision } from "@t3tools/contracts/initiativeRun";
+import { T, useGT } from "gt-react";
+import { useState } from "react";
+
+import { textDirection } from "~/textDirection";
+import { Button } from "../../ui/button";
+import {
+  Dialog,
+  DialogClose,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "../../ui/dialog";
+import { ChangeEffect, Fact, useHasUnsavedAnswer, UserText } from "./DecisionCard";
+import { PullRequestNames } from "./PullRequestNames";
+import type { InterviewActions } from "./useInterviewActions";
+
+/** Shows every changed answer once more, and what finishing does, before it is done. */
+export function FinishDialog({
+  interview,
+  actions,
+  open,
+  onClose,
+  onFinished,
+}: {
+  readonly interview: InitiativeInterview;
+  readonly actions: InterviewActions;
+  readonly open: boolean;
+  readonly onClose: () => void;
+  readonly onFinished: () => void;
+}) {
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) onClose();
+      }}
+    >
+      <DialogPopup>
+        {/* Starts anew each time, with what the user sees then. */}
+        {open ? (
+          <FinishForm interview={interview} actions={actions} onFinished={onFinished} />
+        ) : null}
+      </DialogPopup>
+    </Dialog>
+  );
+}
+
+function FinishForm({
+  interview,
+  actions,
+  onFinished,
+}: {
+  readonly interview: InitiativeInterview;
+  readonly actions: InterviewActions;
+  readonly onFinished: () => void;
+}) {
+  const { fingerprint, pullRequests } = interview;
+  const [seen, setSeen] = useState(fingerprint);
+  const [putsBack, setPutsBack] = useState(false);
+  const [isBusy, setIsBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // The user's own change is on screen, so finishing with it hides nothing.
+  if (putsBack && seen !== fingerprint) {
+    setSeen(fingerprint);
+    setPutsBack(false);
+  }
+  const { changed, released, kept, unanswered } = finishPreview(interview);
+  const hasUnsaved = useHasUnsavedAnswer(interview.decisions);
+  const isStale = seen !== fingerprint && !putsBack;
+
+  const run = async (request: Promise<string | null>) => {
+    setIsBusy(true);
+    setError(null);
+    const failure = await request;
+    setIsBusy(false);
+    setError(failure);
+    return failure === null;
+  };
+  const putBack = async ({ id, choice, kind }: InitiativeRunDecision) => {
+    setPutsBack(true);
+    const isDone = await run(
+      actions.answer(id, kind === "decision" || choice !== null ? "keep" : null),
+    );
+    if (!isDone) setPutsBack(false);
+  };
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle>
+          <T>Finish the interview?</T>
+        </DialogTitle>
+        <DialogDescription>
+          <T>This settles every answer. It can't be undone.</T>
+        </DialogDescription>
+      </DialogHeader>
+      <DialogPanel>
+        <div className="flex flex-col gap-4 text-sm">
+          {changed.length === 0 ? (
+            <p>
+              <T>You changed no decision.</T>
+            </p>
+          ) : (
+            <section className="flex flex-col gap-2">
+              <h3 className="font-medium">
+                <T>You changed</T>
+              </h3>
+              <ul className="flex flex-col gap-2">
+                {changed.map((decision) => (
+                  <ChangedAnswer
+                    key={decision.id}
+                    decision={decision}
+                    interview={interview}
+                    isBusy={isBusy}
+                    onPutBack={() => void putBack(decision)}
+                  />
+                ))}
+              </ul>
+            </section>
+          )}
+          {released.length === 0 ? (
+            <p>
+              <T>No pull request is marked ready.</T>
+            </p>
+          ) : (
+            <Fact label={<T>These are marked ready:</T>}>
+              <PullRequestNames shown={released} all={pullRequests} />
+            </Fact>
+          )}
+          {kept.length === 0 ? null : (
+            <Fact label={<T>These stay drafts:</T>}>
+              <PullRequestNames shown={kept} all={pullRequests} />
+            </Fact>
+          )}
+          {hasUnsaved ? (
+            <p className="text-warning-foreground" role="alert">
+              <T>You typed an answer and haven't saved it. Go back and save or cancel it first.</T>
+            </p>
+          ) : null}
+          {isStale ? (
+            <p className="text-warning-foreground" role="alert">
+              <T>Something was added. Go back and look at it, then finish.</T>
+            </p>
+          ) : null}
+          {error === null ? null : (
+            <p className="text-destructive" role="alert">
+              {error}
+            </p>
+          )}
+        </div>
+      </DialogPanel>
+      <DialogFooter>
+        <DialogClose render={<Button variant="outline" />}>
+          <T>Back to the interview</T>
+        </DialogClose>
+        <Button
+          disabled={isBusy || isStale || putsBack || hasUnsaved || unanswered > 0}
+          onClick={() =>
+            void run(actions.finish(seen)).then((isDone) => {
+              if (isDone) onFinished();
+            })
+          }
+        >
+          {isBusy && !putsBack ? <T>Finishing…</T> : <T>Finish interview</T>}
+        </Button>
+      </DialogFooter>
+    </>
+  );
+}
+
+function ChangedAnswer({
+  decision,
+  interview: { pullRequests },
+  isBusy,
+  onPutBack,
+}: {
+  readonly decision: InitiativeRunDecision;
+  readonly interview: InitiativeInterview;
+  readonly isBusy: boolean;
+  readonly onPutBack: () => void;
+}) {
+  const gt = useGT();
+  const { question, choice, answerText } = decision;
+  return (
+    <li className="flex flex-col gap-2 rounded-md border border-border p-3">
+      <div className="flex items-start gap-2">
+        <p className="min-w-0 flex-1 font-medium wrap-anywhere" dir={textDirection(question)}>
+          {question}
+        </p>
+        <Button
+          size="xs"
+          variant="outline"
+          aria-label={gt`Put back “${{ question }}”`}
+          disabled={isBusy}
+          onClick={onPutBack}
+        >
+          <T context="verb, undoes a changed answer">Put back</T>
+        </Button>
+      </div>
+      {choice === null ? null : (
+        <Fact label={<T>The agent chose</T>}>
+          <UserText>{choice}</UserText>
+        </Fact>
+      )}
+      {answerText === null ? null : (
+        <Fact label={<T>You want</T>}>
+          <UserText>{answerText}</UserText>
+        </Fact>
+      )}
+      <ChangeEffect effect={changeEffect(decision, pullRequests)} pullRequests={pullRequests} />
+    </li>
+  );
+}

@@ -8,6 +8,7 @@ import { msg, useGT, useMessages, plural, part as gtPart } from "gt-react";
 import { resolveThreadOrigin } from "@t3tools/client-runtime/thread-origin";
 import { useThreadTitle } from "../state/threadTitles";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
+import { RunCard } from "./initiatives/RunCard";
 import { PlanApprovalCard } from "./initiatives/PlanApprovalCard";
 import {
   draftRuntimeModeLimitsInstance,
@@ -4481,7 +4482,10 @@ export default function ChatView(props: ChatViewProps) {
                     }
                   >
                     {initiative && activeThreadRef ? (
-                      <PlanApprovalCard threadRef={activeThreadRef} initiative={initiative} />
+                      <>
+                        <RunCard threadRef={activeThreadRef} className="mb-2" />
+                        <PlanApprovalCard threadRef={activeThreadRef} initiative={initiative} />
+                      </>
                     ) : null}
                     <ChildThreadApprovals
                       threadRef={activeThreadRef}

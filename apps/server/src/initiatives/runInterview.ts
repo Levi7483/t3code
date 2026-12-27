@@ -106,8 +106,10 @@ interface TouchablePullRequest extends PullRequestKey {
 }
 
 /** Whether `lower` got the work of `pr` when that was merged into its branch. */
-const wasMergedInto = (pr: TouchablePullRequest, lower: TouchablePullRequest) =>
+export const wasMergedInto = (pr: TouchablePullRequest, lower: TouchablePullRequest) =>
   pr !== lower &&
+  pr.host === lower.host &&
+  pr.repository === lower.repository &&
   pr.seenState === "merged" &&
   (pr.baseBranch === null || lower.headBranch === null
     ? pr.belowNumbers.includes(lower.number)

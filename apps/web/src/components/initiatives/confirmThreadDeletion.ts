@@ -1,20 +1,44 @@
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { isHeld, pullRequestName } from "@t3tools/client-runtime/initiative-interview";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { Initiative } from "@t3tools/contracts/initiative";
 import type { LocalApi } from "@t3tools/contracts/ipc";
 import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
 import { type M, msg } from "gt-react";
 
 import { readEnvironmentSettings } from "~/hooks/useSettings";
+import { readInitiativeInterview } from "~/state/initiativeRuns";
 import { readInitiatives } from "~/state/initiatives";
 
+/** What T3 stops guarding when the initiative goes, or null when it guards nothing. */
+async function describeHeldPullRequests(threadRef: ScopedThreadRef, m: M): Promise<string | null> {
+  const interview = await readInitiativeInterview(threadRef);
+  if (interview === null) return null;
+  if (interview === undefined) {
+    return m(
+      msg(
+        "T3 couldn't check whether its pull requests still wait for an interview. If they do, nothing keeps them from being merged once it is deleted.",
+      ),
+    );
+  }
+  const held = interview.pullRequests.filter(isHeld);
+  if (held.length === 0) return null;
+  const names = held.map((pr) => pullRequestName(pr, interview.pullRequests)).join(", ");
+  return m(
+    msg`These pull requests still wait for your interview, and nothing keeps them from being merged once it is deleted: ${{ names }}. The decisions made without you are deleted too.`,
+  );
+}
+
 /** What deleting an initiative takes with it, as the text of a confirmation. */
-export function initiativeDeletionMessage(
+export async function initiativeDeletionMessage(
   environmentId: EnvironmentId,
-  { name, projectId }: Pick<Initiative, "name" | "projectId">,
+  { id, name, projectId }: Pick<Initiative, "id" | "name" | "projectId">,
   m: M,
-): string {
+): Promise<string> {
   const settings = readEnvironmentSettings(environmentId);
+  const held = await describeHeldPullRequests(scopeThreadRef(environmentId, id), m);
   return [
     m(msg`Delete "${{ name }}"?`),
     resolveWorktreeCleanup(settings, projectId).worktreeOnDelete
@@ -28,6 +52,7 @@ export function initiativeDeletionMessage(
             "Its chat, workers, tasks, instructions, memory and scheduled tasks are deleted. Git branches, worktrees and pull requests stay.",
           ),
         ),
+    ...(held === null ? [] : [held]),
   ].join("\n");
 }
 
@@ -54,10 +79,12 @@ export function confirmThreadDeletion(input: {
         initiatives: await readInitiatives(environmentId),
       })),
     );
-    const lost = lists.flatMap(({ environmentId, initiatives }) =>
-      (initiatives ?? [])
-        .filter((initiative) => input.includes(environmentId, initiative))
-        .map((initiative) => initiativeDeletionMessage(environmentId, initiative, m)),
+    const lost = await Promise.all(
+      lists.flatMap(({ environmentId, initiatives }) =>
+        (initiatives ?? [])
+          .filter((initiative) => input.includes(environmentId, initiative))
+          .map((initiative) => initiativeDeletionMessage(environmentId, initiative, m)),
+      ),
     );
     const unknown = lists.some(({ initiatives }) => initiatives === undefined);
     if (lost.length === 0 && !unknown && !input.confirmOrdinary) return true;

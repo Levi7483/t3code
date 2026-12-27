@@ -141,6 +141,8 @@ export const InitiativeRunPullRequest = Schema.Struct({
   threadId: Schema.NullOr(ThreadId),
   /** The run's pull request it stands on, also after that one was merged. */
   belowNumber: Schema.NullOr(Schema.Int),
+  /** The run's pull request that got its work when this one was merged. */
+  mergedIntoNumber: Schema.NullOr(Schema.Int),
   state: ForwardCompatibleNullable(InitiativeRunPullRequestState),
   /** The host couldn't make it a draft. */
   notDraft: Schema.Boolean,
@@ -190,6 +192,8 @@ export const InitiativeRunStatus = Schema.Struct({
   /** The open run, else the last finished one. */
   run: Schema.NullOr(InitiativeRun),
   heldPullRequests: Schema.Int,
+  /** Released, but T3 couldn't mark them ready. */
+  notReadied: Schema.Int,
   /** Important decisions of the current round that wait for the user. */
   unanswered: Schema.Int,
   workersWorking: Schema.Int,

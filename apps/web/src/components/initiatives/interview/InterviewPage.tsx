@@ -1,0 +1,351 @@
+import { finishPreview, interviewSections } from "@t3tools/client-runtime/initiative-interview";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { InitiativeInterview, InitiativeRunDecision } from "@t3tools/contracts/initiativeRun";
+import { Link } from "@tanstack/react-router";
+import { part, plural, T, useGT } from "gt-react";
+import { MessagesSquareIcon } from "lucide-react";
+import { type ReactNode, useId, useRef, useState } from "react";
+
+import { isElectron } from "~/env";
+import { workspaceAreaProps } from "~/lib/workspaceFocus";
+import { useInitiativeInterview, useInitiativeRunsSupported } from "~/state/initiativeRuns";
+import { useInitiative } from "~/state/initiatives";
+import { textDirection } from "~/textDirection";
+import { PageEmptyState } from "../../PageEmptyState";
+import { Button } from "../../ui/button";
+import { SidebarInset } from "../../ui/sidebar";
+import {
+  WorkspaceBreadcrumb,
+  WorkspaceBreadcrumbItem,
+  WorkspaceBreadcrumbSeparator,
+} from "../../WorkspaceBreadcrumb";
+import { WorkspacePageHeader } from "../../WorkspacePageHeader";
+import { NotLoaded, UpdatesStopped } from "../PanelMessage";
+import { useDisconnected } from "../useDisconnected";
+import { DecisionCard, UserText } from "./DecisionCard";
+import { FinishDialog } from "./FinishDialog";
+import { ReworkList } from "./ReworkList";
+import { RunPullRequests } from "./RunPullRequests";
+import { type InterviewActions, useInterviewActions } from "./useInterviewActions";
+
+/** Where the user goes through what the agents decided while an initiative ran on its own. */
+export function InterviewPage({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
+  const gt = useGT();
+  const { environmentId, threadId } = threadRef;
+  const supported = useInitiativeRunsSupported(environmentId);
+  const name = useInitiative(threadRef)?.name ?? null;
+  const query = useInitiativeInterview(threadRef);
+  const disconnected = useDisconnected(environmentId);
+  const isAbsent = supported === false || (query.isSuccess && query.data === null);
+  return (
+    <SidebarInset
+      {...workspaceAreaProps("initiative-interview", 1)}
+      className="h-dvh min-h-0 overflow-hidden overscroll-y-none"
+    >
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+        <WorkspacePageHeader electron={isElectron} className="border-b">
+          <WorkspaceBreadcrumb ariaLabel={gt`Initiatives breadcrumb`} className="flex-1">
+            <WorkspaceBreadcrumbItem>
+              <Link to="/initiatives" className="hover:text-foreground">
+                <T>Initiatives</T>
+              </Link>
+            </WorkspaceBreadcrumbItem>
+            {name === null ? null : (
+              <>
+                <WorkspaceBreadcrumbSeparator />
+                <WorkspaceBreadcrumbItem>
+                  <Link
+                    to="/initiatives/$environmentId/$initiativeId"
+                    params={{ environmentId, initiativeId: threadId }}
+                    className="truncate hover:text-foreground"
+                    dir={textDirection(name)}
+                  >
+                    {name}
+                  </Link>
+                </WorkspaceBreadcrumbItem>
+              </>
+            )}
+            <WorkspaceBreadcrumbSeparator />
+            <WorkspaceBreadcrumbItem current>
+              <h1 className="truncate">
+                <T context="noun, the page where the user reviews what agents decided">Interview</T>
+              </h1>
+            </WorkspaceBreadcrumbItem>
+          </WorkspaceBreadcrumb>
+        </WorkspacePageHeader>
+        {query.data !== null ? (
+          <Interview
+            // Another run starts with its own answers.
+            key={query.data.run.id}
+            threadRef={threadRef}
+            interview={query.data}
+            notice={<UpdatesStopped query={query} />}
+          />
+        ) : isAbsent ? (
+          <div className="flex min-h-0 flex-1 items-center p-6">
+            <PageEmptyState
+              icon={<MessagesSquareIcon />}
+              title={<T>There is no interview here</T>}
+              description={
+                <T>This initiative hasn't run on its own, or its server doesn't support that.</T>
+              }
+            >
+              <Button size="sm" render={<Link to="/initiatives" />}>
+                <T>Open initiatives</T>
+              </Button>
+            </PageEmptyState>
+          </div>
+        ) : disconnected !== null ? (
+          <div className="flex min-h-0 flex-1 items-center p-6">
+            <PageEmptyState
+              icon={<MessagesSquareIcon />}
+              title={<T>This environment isn't connected.</T>}
+              description={disconnected.reason}
+            >
+              <Button size="sm" render={<Link to="/settings/connections" />}>
+                <T>Open Environments</T>
+              </Button>
+            </PageEmptyState>
+          </div>
+        ) : (
+          <NotLoaded query={query} />
+        )}
+      </div>
+    </SidebarInset>
+  );
+}
+
+function Interview({
+  threadRef,
+  interview,
+  notice,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly interview: InitiativeInterview;
+  readonly notice: ReactNode;
+}) {
+  const contentRef = useRef<HTMLDivElement>(null);
+  const { run, pullRequests, approvedTasks } = interview;
+  const actions = useInterviewActions(threadRef, run.id);
+  const sections = interviewSections(interview);
+  const { canAnswer } = finishPreview(interview);
+  const answering = canAnswer && actions.canAnswer ? actions : null;
+  const cards = (decisions: ReadonlyArray<InitiativeRunDecision>, by: InterviewActions | null) => (
+    <ul className="flex flex-col gap-3">
+      {decisions.map((decision) => (
+        <DecisionCard
+          key={decision.id}
+          threadRef={threadRef}
+          decision={decision}
+          pullRequests={pullRequests}
+          actions={by}
+        />
+      ))}
+    </ul>
+  );
+  const hasPullRequests = pullRequests.some(({ state }) => state !== "before");
+  return (
+    <>
+      <div
+        ref={contentRef}
+        tabIndex={-1}
+        className="scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto overscroll-y-contain outline-none"
+      >
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 p-4 sm:p-6">
+          <div className="flex flex-col gap-3 text-sm">
+            {notice}
+            <UserText>{run.goal}</UserText>
+            <Standing interview={interview} actions={actions} />
+          </div>
+          {sections.problems.length === 0 ? null : (
+            <Section title={<T>Problems</T>}>{cards(sections.problems, null)}</Section>
+          )}
+          {sections.fundamental.length === 0 ? null : (
+            <Section title={<T>Questions that stopped the run</T>}>
+              {cards(sections.fundamental, answering)}
+            </Section>
+          )}
+          {sections.waiting.length === 0 ? null : (
+            <Section title={<T>Answers that wait for rework</T>}>
+              <ReworkList
+                threadRef={threadRef}
+                interview={interview}
+                waiting={sections.waiting}
+                actions={run.state !== "closed" && actions.canAnswer ? actions : null}
+              />
+            </Section>
+          )}
+          {approvedTasks.length === 0 ? null : (
+            <Section title={<T>Tasks T3 approved for you</T>}>
+              <ul className="divide-y divide-border/60 rounded-lg border border-border text-sm">
+                {approvedTasks.map(({ taskId, title, reason }) => (
+                  <li key={taskId} className="flex flex-col gap-0.5 px-3 py-2">
+                    <p className="font-medium wrap-anywhere" dir={textDirection(title)}>
+                      {title}
+                    </p>
+                    {reason === null ? null : <UserText>{reason}</UserText>}
+                  </li>
+                ))}
+              </ul>
+            </Section>
+          )}
+          {sections.important.length === 0 ? null : (
+            <Section title={<T>Decisions</T>}>{cards(sections.important, answering)}</Section>
+          )}
+          {sections.small.length === 0 ? null : (
+            <Section title={<T>Small choices, which need no answer</T>}>
+              {cards(sections.small, answering)}
+            </Section>
+          )}
+          {sections.leftForYou.length === 0 ? null : (
+            <Section title={<T>Left for you</T>}>{cards(sections.leftForYou, null)}</Section>
+          )}
+          {hasPullRequests ? (
+            <Section title={<T>Pull requests of this run</T>}>
+              <RunPullRequests interview={interview} actions={actions} />
+            </Section>
+          ) : null}
+          {sections.settled.length === 0 ? null : (
+            <Section title={<T>Already settled</T>}>{cards(sections.settled, null)}</Section>
+          )}
+        </div>
+      </div>
+      {answering === null ? null : (
+        <FinishBar
+          interview={interview}
+          actions={answering}
+          onFinished={() => contentRef.current?.focus({ preventScroll: true })}
+        />
+      )}
+    </>
+  );
+}
+
+function Section({ title, children }: { readonly title: ReactNode; readonly children: ReactNode }) {
+  const headingId = useId();
+  return (
+    <section aria-labelledby={headingId} className="flex flex-col gap-3">
+      <h2 id={headingId} className="text-sm font-semibold">
+        {title}
+      </h2>
+      {children}
+    </section>
+  );
+}
+
+/** What is going on with the run, and what the user should know before answering. */
+function Standing({
+  interview: { run, answersUnsent },
+  actions,
+}: {
+  readonly interview: InitiativeInterview;
+  readonly actions: InterviewActions;
+}) {
+  const [isBusy, setIsBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const review = run.review?.state ?? null;
+  const reopen = async () => {
+    setIsBusy(true);
+    setError(await actions.reopen());
+    setIsBusy(false);
+  };
+  return (
+    <div className="flex flex-col items-start gap-2 text-muted-foreground">
+      {run.state === "first-questions" || run.state === "running" ? (
+        <p>
+          <T>This run is still going. You can answer here once it has ended.</T>
+        </p>
+      ) : run.state === "closed" ? (
+        <>
+          <p>
+            <T>You closed this interview. Its pull requests stay drafts.</T>
+          </p>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={isBusy || !actions.canAnswer}
+            onClick={() => void reopen()}
+          >
+            <T>Reopen interview</T>
+          </Button>
+        </>
+      ) : run.state === "finished" ? (
+        <p>
+          <T>You finished this interview.</T>
+        </p>
+      ) : (
+        <>
+          <p>
+            <T>
+              The agents decided this without you. Their pull requests stay drafts until you finish.
+              Changing an answer starts no work.
+            </T>
+          </p>
+          {review === "failed" || review === "skipped" ? (
+            <p className="text-warning-foreground">
+              <T>No independent check of the pull requests was done.</T>
+            </p>
+          ) : review === "running" ? (
+            <p>
+              <T>The pull requests are still being checked. You can finish once that is done.</T>
+            </p>
+          ) : null}
+        </>
+      )}
+      {answersUnsent === true ? (
+        <p role="status">
+          <T>The coordinator hasn't been told about your changes yet. It is told once it can be.</T>
+        </p>
+      ) : null}
+      {error === null ? null : (
+        <p className="text-destructive" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function FinishBar({
+  interview,
+  actions,
+  onFinished,
+}: {
+  readonly interview: InitiativeInterview;
+  readonly actions: InterviewActions;
+  readonly onFinished: () => void;
+}) {
+  const gt = useGT();
+  const [isOpen, setIsOpen] = useState(false);
+  const { required, unanswered } = finishPreview(interview);
+  return (
+    <div className="flex shrink-0 items-center justify-between gap-3 border-t border-border px-4 py-3 text-sm">
+      <p role="status">
+        {required === 0 ? (
+          <T>Nothing needs your answer.</T>
+        ) : (
+          gt`${plural(
+            { count: required },
+            {
+              one: part`${{ answered: required - unanswered }} of ${{ count: required }} decision answered`,
+              other: part`${{ answered: required - unanswered }} of ${{ count: required }} decisions answered`,
+            },
+          )}`
+        )}
+      </p>
+      <Button disabled={unanswered > 0 || !actions.canFinish} onClick={() => setIsOpen(true)}>
+        <T context="verb, ends the interview">Finish…</T>
+      </Button>
+      <FinishDialog
+        interview={interview}
+        actions={actions}
+        open={isOpen}
+        onClose={() => setIsOpen(false)}
+        onFinished={() => {
+          setIsOpen(false);
+          onFinished();
+        }}
+      />
+    </div>
+  );
+}

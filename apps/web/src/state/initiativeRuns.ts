@@ -1,0 +1,65 @@
+import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { InitiativeInterview } from "@t3tools/contracts/initiativeRun";
+import * as Atom from "effect/reactivity/Atom";
+
+import { appAtomRegistry } from "../rpc/atomRegistry";
+import { environmentPresentations } from "./presentation";
+import { environmentQueryDataAtom, useEnvironmentQuery, useEnvironmentQueryData } from "./query";
+import { serverEnvironment } from "./server";
+import { waitForAtomValue } from "./waitForAtomValue";
+
+const initiativeRunsSupportedAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get): boolean | null => {
+    const config = get(environmentPresentations.serverConfigsAtom).get(environmentId);
+    return config === undefined ? null : config.environment.capabilities.initiativeRuns === true;
+  }),
+);
+
+/** Whether this environment runs initiatives on its own. Null until that is known. */
+export const useInitiativeRunsSupported = (environmentId: EnvironmentId): boolean | null =>
+  useAtomValue(initiativeRunsSupportedAtom(environmentId));
+
+const interviewAtom = ({ environmentId, threadId }: ScopedThreadRef) =>
+  serverEnvironment.initiativeInterviewLive({ environmentId, input: { initiativeId: threadId } });
+
+/** Everything the interview of an initiative's last run shows. */
+export function useInitiativeInterview(threadRef: ScopedThreadRef) {
+  const supported = useInitiativeRunsSupported(threadRef.environmentId);
+  return useEnvironmentQuery(supported === true ? interviewAtom(threadRef) : null);
+}
+
+/** What an initiative shows of its last run at all times. Null without one, or until it loads. */
+export function useInitiativeRunStatus({ environmentId, threadId }: ScopedThreadRef) {
+  const supported = useInitiativeRunsSupported(environmentId);
+  return useEnvironmentQueryData(
+    supported === true
+      ? serverEnvironment.initiativeRunLive({ environmentId, input: { initiativeId: threadId } })
+      : null,
+  );
+}
+
+const READ_TIMEOUT_MS = 3_000;
+
+/** The interview, loaded if need be. Null without one, undefined when it can't be told in time. */
+export async function readInitiativeInterview(
+  threadRef: ScopedThreadRef,
+): Promise<InitiativeInterview | null | undefined> {
+  if (!appAtomRegistry.get(initiativeRunsSupportedAtom(threadRef.environmentId))) return null;
+  const query = interviewAtom(threadRef);
+  const release = appAtomRegistry.mount(query);
+  try {
+    await waitForAtomValue({
+      registry: appAtomRegistry,
+      atom: query,
+      predicate: ({ _tag }) => _tag !== "Initial",
+      timeoutMs: READ_TIMEOUT_MS,
+    });
+    return appAtomRegistry.get(query)._tag === "Success"
+      ? appAtomRegistry.get(environmentQueryDataAtom(query))
+      : undefined;
+  } finally {
+    release();
+  }
+}

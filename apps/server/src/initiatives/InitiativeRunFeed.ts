@@ -21,7 +21,7 @@ import * as InitiativeStore from "./InitiativeStore.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
 import * as InitiativeWorkerStart from "./InitiativeWorkerStart.ts";
 import { readInterviewFacts } from "./interviewFacts.ts";
-import { interviewFingerprint } from "./runInterview.ts";
+import { interviewFingerprint, wasMergedInto } from "./runInterview.ts";
 
 /** The events that can change whether a worker works. */
 const WORK_CHANGES = [
@@ -147,16 +147,26 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const goalCheck = yield* readGoalCheck(initiativeId);
         const run = yield* runs.current(initiativeId);
-        if (run === null) return { run, goalCheck, heldPullRequests: 0, unanswered: 0 };
-        const [counts] = yield* sql<{ readonly held: number; readonly unanswered: number }>`
+        if (run === null)
+          return { run, goalCheck, heldPullRequests: 0, notReadied: 0, unanswered: 0 };
+        const [counts] = yield* sql<{
+          readonly held: number;
+          readonly notReadied: number;
+          readonly unanswered: number;
+        }>`
           SELECT
             (
               SELECT COUNT(*) FROM initiative_run_pull_requests
               WHERE run_id = ${run.runId} AND state = 'held'
             ) AS "held",
             (
+              SELECT COUNT(*) FROM initiative_run_pull_requests
+              WHERE run_id = ${run.runId} AND state = 'released' AND ready_error IS NOT NULL
+            ) AS "notReadied",
+            (
               SELECT COUNT(*) FROM initiative_run_decisions
-              WHERE run_id = ${run.runId} AND round = ${run.round} AND important = 1
+              WHERE run_id = ${run.runId} AND round = ${run.round}
+                AND (important = 1 OR rework_state = 'ready')
                 AND kind IN ('decision', 'fundamental') AND answer IS NULL
             ) AS "unanswered"
         `;
@@ -164,6 +174,7 @@ const make = Effect.gen(function* () {
           run: toRun(run),
           goalCheck,
           heldPullRequests: counts!.held,
+          notReadied: counts!.notReadied,
           unanswered: counts!.unanswered,
         };
       }),
@@ -229,6 +240,8 @@ const make = Effect.gen(function* () {
             taskId: pr.taskId,
             threadId: pr.threadId,
             belowNumber: pr.belowNumber,
+            mergedIntoNumber:
+              pullRequests.find((lower) => wasMergedInto(pr, lower))?.number ?? null,
             state: pr.state,
             notDraft: pr.notDraft,
             userReadied: pr.userReadied,

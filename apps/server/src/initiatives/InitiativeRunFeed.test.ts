@@ -59,6 +59,7 @@ it.effect("a client follows the run's status, and its working workers only while
       const idle = {
         run: null,
         heldPullRequests: 0,
+        notReadied: 0,
         unanswered: 0,
         workersWorking: 0,
         goalCheck: { enabled: true, modelSelection: { instanceId: "codex", model: "gpt-5" } },
@@ -238,6 +239,7 @@ it.effect("the interview has the run's decisions with their pull requests and re
         taskId: null,
         threadId: initiativeId,
         belowNumber: null,
+        mergedIntoNumber: null,
         state: "held",
         notDraft: false,
         userReadied: false,

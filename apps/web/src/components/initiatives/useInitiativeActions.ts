@@ -93,7 +93,7 @@ export function useInitiativeActions(environmentId: EnvironmentId, initiative: I
       run(action, () => changeStatus({ environmentId, input: { id, action } })),
     /** Asks first. Resolves to whether the initiative is gone. */
     confirmAndDelete: async () => {
-      const message = initiativeDeletionMessage(environmentId, initiative, m);
+      const message = await initiativeDeletionMessage(environmentId, initiative, m);
       const confirmed =
         (await requestConfirmDialog(message, { variant: "destructive" })) ??
         window.confirm(message);
