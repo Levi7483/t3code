@@ -28,7 +28,7 @@ import { Textarea } from "../ui/textarea";
 import { useOpenBoardIssueLink } from "./boardIssueLinks";
 import { TaskStage, TaskWorker, useTaskWorkerNames } from "./InitiativeTaskInfo";
 import { NO_NEW_TASK, newTaskText, useInitiativeTaskDrafts } from "./initiativeTaskDrafts";
-import { LinearLabel, linearLabelOf } from "./LinearLabel";
+import { LinearLabels, linearLabelsOf } from "./LinearLabels";
 import { NotLoaded, UpdatesStopped } from "./PanelMessage";
 import { PlanPageActions, PlanPageInfo, usePlanPage } from "./PlanOnPage";
 import { UnsavedLine } from "./PlanTaskInfo";
@@ -249,7 +249,7 @@ export function InitiativeTaskPage({
   const { approvable } = usePlanActions(threadRef);
   const clicks = useLandedClicks([
     `description:${details.error ?? ""}`,
-    `linear:${linearLabelOf(task)}`,
+    `linear:${linearLabelsOf(task)}`,
     `setup:${row.failedSetup}`,
     `commits:${task.plan?.commitsLeftOut}`,
     `plan:${planPage.layout}`,
@@ -377,7 +377,7 @@ export function InitiativeTaskPage({
                   {issue.key}
                 </InlineButton>
               )}
-              <LinearLabel task={task} />
+              <LinearLabels task={task} />
             </div>
             <TaskWorker
               threadRef={threadRef}

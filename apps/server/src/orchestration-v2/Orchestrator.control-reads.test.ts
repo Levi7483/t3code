@@ -1542,6 +1542,8 @@ it.effect.each([false, true])("one wake per question, coordinator %s", (coordina
       parentRunId: parentRun.id,
       parentNodeId: parentRun.rootNodeId!,
       task: "Research the sources",
+      // Other work of a coordinator needs the user's approval.
+      ...(coordinator ? { role: "review" as const } : {}),
       completionWake: "settled_only",
       modelSelection,
       runtimeMode: "full-access",

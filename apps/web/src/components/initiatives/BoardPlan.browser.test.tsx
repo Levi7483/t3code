@@ -1,7 +1,10 @@
 import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
-import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { InitiativeQueue } from "@t3tools/contracts/initiativeTask";
-import { ORCHESTRATION_V2_WS_METHODS } from "@t3tools/contracts/orchestrationV2";
+import {
+  ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+  ORCHESTRATION_V2_WS_METHODS,
+} from "@t3tools/contracts/orchestrationV2";
 import type * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -16,6 +19,7 @@ import { environmentPresentations } from "~/state/presentation";
 import {
   addThread,
   answerRpc,
+  dispatchedCommands,
   dropConnection,
   ENVIRONMENT_ID,
   type FakeDriver,
@@ -369,16 +373,15 @@ it("Queued promises a start after a settled worker's task only once the workers 
   await held.over(column("Working"));
 });
 
-it("Queued promises no start beside a running worker while the repository is unknown", async () => {
-  await using opened = await openBoard("unknown-repository", {
+it("Queued promises no start while workers may have to share the project folder", async () => {
+  await using _opened = await openBoard("unknown-repository", {
     queue: { running: 0 },
     tasks: [plannedTask("notes", NOTES, proposed)],
   });
   await shows({ "To do": [NOTES], Queued: [] });
   await using held = await hold(NOTES);
   await held.over(column("Queued"));
-  await showsHint("Starts now");
-  opened.server.setQueue({ running: 1 });
+  // Another initiative's worker can have the folder, which this one can't see.
   await showsHint("Starts as soon as it can");
   await held.over(column("Working"));
 });
@@ -1520,7 +1523,39 @@ it("a queued card says what it waits for, and the board why nothing starts", asy
   await eventually(() =>
     expect(lines.filter((text) => main().getByText(text).elements().length !== 1)).toEqual([]),
   );
-  await expect.element(button("Continue")).not.toBeInTheDocument();
+  opened.server.setQueue({ limit: 0 });
+  await eventually(() => expect(textOf(0)).toContain("Nothing starts while the worker limit is 0"));
+  await button("Continue").click();
+  await expect.element(main().getByText(reason)).not.toBeInTheDocument();
+  expect(opened.server.calls).toEqual([
+    { method: "initiativePlan.continue", input: { stoppedAt: "2026-03-17T19:12:28.000Z" } },
+  ]);
+});
+
+it("a worker whose workspace could not be set up is tried again from Needs you", async () => {
+  const id = "failed-setup";
+  const run = RunId.make("setup-run");
+  const csv = worker(ThreadId.make(id), "csv", "Export worker");
+  await using _opened = await openBoard(id, {
+    tasks: [plannedTask("csv", CSV, {}, workedBy(csv.id))],
+    threads: () => [
+      {
+        ...csv,
+        shell: {
+          status: "failed",
+          lastErrorCode: ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+          latestRunId: run,
+        },
+      },
+    ],
+  });
+  await shows({ "Needs you": [CSV] });
+  await button(`Try again: ${CSV}`).click();
+  await eventually(() =>
+    expect(dispatchedCommands()).toMatchObject([
+      { type: "prepared-run.retry", threadId: csv.id, runId: run },
+    ]),
+  );
 });
 
 it("Needs you has the plan and the tasks that could not start, with one thing open at a time", async () => {
@@ -1614,12 +1649,14 @@ it("an archived plan and one of a read-only server can be read, not changed", as
         { updatedAt: "2026-03-17T20:00:00.000Z" },
       ),
     ],
-    queue: { running: 2 },
+    queue: { running: 2, stopped: { reason: "Three failed.", at: "2026-03-17T19:12:28.000Z" } },
   });
   const { server } = opened;
   const controls = () =>
     main()
-      .getByRole("button", { name: /^(Reorder|Actions for|Approve|Try again|Withdraw|Send back)/ })
+      .getByRole("button", {
+        name: /^(Reorder|Actions for|Approve|Try again|Withdraw|Send back|Continue)/,
+      })
       .elements()
       .map((control) => control.getAttribute("aria-label") ?? control.textContent);
   const isReadable = async () => {

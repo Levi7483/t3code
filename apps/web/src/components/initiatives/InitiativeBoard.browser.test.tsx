@@ -135,6 +135,12 @@ const closedInLinear = (outcome: "done" | "canceled") => ({
   linear: { state: { name: "Closed", type: "completed" }, mark: null, outcome },
 });
 
+const linearIssue = (key: string) => ({
+  tracker: IssueTrackerKind.make("linear"),
+  key,
+  url: `https://linear.app/acme/issue/${key}`,
+});
+
 const CSV = "Add CSV export";
 const NODE = "Drop Node 18";
 const SPEED = "Speed up search";
@@ -165,16 +171,15 @@ it("shows each task once in its column, in the saved order, and moves it without
   const tasks = [
     savedTask("notes", NOTES),
     savedTask("speed", SPEED, workedBy(search.id, { pullRequests: [pullRequest(12, "open")] })),
-    savedTask("node", NODE, closedInLinear("done")),
+    savedTask("node", NODE, { ...closedInLinear("done"), issue: linearIssue("WEB-10") }),
     savedTask("csv", CSV, {
       ...workedBy(csv.id),
-      issue: {
-        tracker: IssueTrackerKind.make("linear"),
-        key: "WEB-12",
-        url: "https://linear.app/acme/issue/WEB-12",
-      },
+      issue: linearIssue("WEB-12"),
     }),
-    savedTask("logo", "Draw a logo", closedInLinear("canceled")),
+    savedTask("logo", "Draw a logo", {
+      ...closedInLinear("canceled"),
+      issue: linearIssue("WEB-11"),
+    }),
     savedTask("publish", "Publish the package", workedBy(publish.id)),
     savedTask("charts", "Compare chart libraries", workedBy(charts.id)),
     savedTask("config", CONFIG, workedBy(config.id)),
@@ -213,7 +218,8 @@ it("shows each task once in its column, in the saved order, and moves it without
   await showsCards("Working", [working]);
   await showsTitles("Needs you", ["Publish the package"]);
   await showsCards("In review", [[SPEED, "PR #12", "Search worker"], ...reviewed]);
-  await showsCards("Done", [[NODE], ...finished]);
+  const closed = [NODE, "Closed in Linear", "WEB-10"];
+  await showsCards("Done", [closed, ...finished]);
   // The Canceled group has its own count.
   await expect.element(header("Done")).toMatchTextContent(/^Done\s*\(?3\)?$/);
   const canceled = column("Done").getByRole("button", { name: /^Canceled/ });
@@ -222,6 +228,7 @@ it("shows each task once in its column, in the saved order, and moves it without
   await expect.element(main().getByText("Draw a logo")).not.toBeInTheDocument();
   await canceled.click();
   await expect.element(column("Done").getByText("Draw a logo")).toBeVisible();
+  await expect.element(column("Done").getByText("Canceled in Linear")).toBeVisible();
 
   addThread(csv);
   await showsCards("In review", [
@@ -235,7 +242,7 @@ it("shows each task once in its column, in the saved order, and moves it without
     savedTask("docs", "Write the docs"),
     ...tasks.slice(2),
   ]);
-  await showsCards("Done", [[NOTES], [NODE], ...finished]);
+  await showsCards("Done", [[NOTES], closed, ...finished]);
   await showsCards("To do", [["Write the docs"], ["Color the output", "Deleted worker"]]);
 
   await act(NODE, "Reopen");

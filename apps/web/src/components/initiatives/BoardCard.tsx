@@ -14,7 +14,7 @@ import { useOpenBoardIssueLink } from "./boardIssueLinks";
 import type { UnsavedPlace } from "./initiativeTaskDrafts";
 import { TaskWorker } from "./InitiativeTaskInfo";
 import { InitiativeTaskMenu, type InitiativeTaskMenuMove } from "./InitiativeTaskMenu";
-import { LinearLabel } from "./LinearLabel";
+import { LinearLabels } from "./LinearLabels";
 import { UnsavedLine } from "./PlanTaskInfo";
 import type { InitiativeTaskDecision } from "./useInitiativeTaskChanges";
 import type { PlanVersion } from "./usePlanActions";
@@ -83,7 +83,7 @@ export function BoardCardDetails({
           >
             {issue.key}
           </InlineButton>
-          <LinearLabel task={row.task} />
+          <LinearLabels task={row.task} />
         </div>
       )}
       <TaskWorker threadRef={threadRef} row={row} name={workerName} hasPanel={false} />
