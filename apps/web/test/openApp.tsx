@@ -22,6 +22,7 @@ await Promise.all(
       "/_chat/",
       "/_chat/initiatives",
       "/_chat/initiatives_/$environmentId/$initiativeId",
+      "/_chat/initiatives_/$environmentId/$initiativeId_/interview",
     ] as const
   ).map((id) => loadRouteChunk(routesById[id])),
 );
