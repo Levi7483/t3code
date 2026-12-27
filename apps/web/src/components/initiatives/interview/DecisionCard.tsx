@@ -9,11 +9,13 @@ import {
   INITIATIVE_RUN_TEXT_MAX_CHARS,
   type InitiativeRunConfidence,
   type InitiativeRunDecision,
+  type InitiativeRunDecisionId,
   type InitiativeRunPullRequest,
 } from "@t3tools/contracts/initiativeRun";
 import { Link } from "@tanstack/react-router";
 import { msg, T, useGT, useLocale, useMessages } from "gt-react";
-import { type ReactNode, useId, useState } from "react";
+import { type ReactNode, useId, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { create } from "zustand";
 
 import { textDirection } from "~/textDirection";
@@ -29,6 +31,7 @@ import {
 } from "../../ui/alert-dialog";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
+import { Radio, RadioGroup } from "../../ui/radio-group";
 import { Textarea } from "../../ui/textarea";
 import { PullRequestNames } from "./PullRequestNames";
 import type { InterviewActions } from "./useInterviewActions";
@@ -47,6 +50,15 @@ const CONFIDENCE: Record<InitiativeRunConfidence, string> = {
   medium: msg("Medium confidence"),
   high: msg("High confidence"),
 };
+
+const cardId = (id: InitiativeRunDecisionId) => `interview-decision-${id}`;
+
+/** Leads to the card of a decision, also for a keyboard and a screen reader. */
+export function focusDecision(id: InitiativeRunDecisionId) {
+  const card = document.getElementById(cardId(id));
+  card?.scrollIntoView({ block: "start" });
+  card?.focus({ preventScroll: true });
+}
 
 export function UserText({ children }: { readonly children: string }) {
   return (
@@ -72,8 +84,10 @@ export function DecisionCard({
 }) {
   const m = useMessages();
   const headingId = useId();
-  const { kind, question, choice, reason, evidence, options, confidence, undoable } = decision;
+  const { kind, question, choice, reason, evidence, confidence, undoable } = decision;
   const isDecision = kind === "decision";
+  const isFromReviewer = decision.source === "reviewer";
+  const otherOptions = otherOptionsOf(decision);
   const keys = new Set(decision.pullRequests.map(pullRequestKey));
   const touched = pullRequests.filter(
     (pr) => pr.state !== "before" && keys.has(pullRequestKey(pr)),
@@ -84,21 +98,28 @@ export function DecisionCard({
   return (
     <li>
       <article
+        id={cardId(decision.id)}
+        tabIndex={-1}
         aria-labelledby={headingId}
-        className="flex flex-col gap-3 rounded-lg border border-border bg-background p-3 text-sm sm:p-4"
+        className="flex scroll-mt-4 outline-none focus-visible:border-ring flex-col gap-3 rounded-lg border border-border bg-background p-3 text-sm sm:p-4"
       >
         <div className="flex flex-col gap-1.5">
           <h3 id={headingId} className="font-medium wrap-anywhere" dir={textDirection(question)}>
             {question}
           </h3>
-          {isDecision ? (
+          {isDecision || isFromReviewer ? (
             <div className="flex flex-wrap gap-1.5">
-              {undoable === true ? null : (
+              {isFromReviewer ? (
+                <Badge variant="outline">
+                  <T>Found by the independent check</T>
+                </Badge>
+              ) : null}
+              {!isDecision || undoable === true ? null : (
                 <Badge variant="warning">
                   {undoable === false ? <T>Hard to undo</T> : <T>May be hard to undo</T>}
                 </Badge>
               )}
-              {confidence === null ? null : (
+              {!isDecision || confidence === null ? null : (
                 <Badge variant={confidence === "low" ? "warning" : "outline"}>
                   {m(CONFIDENCE[confidence])}
                 </Badge>
@@ -115,10 +136,10 @@ export function DecisionCard({
             <T>The agent didn't record what it chose.</T>
           </p>
         ) : null}
-        {choice === null && options.length > 0 ? (
-          <Fact label={<T>The options were</T>}>
+        {otherOptions.length === 0 || (isTyping && actions != null) ? null : (
+          <Fact label={choice === null ? <T>The options were</T> : <T>The other options were</T>}>
             <ul className="list-disc ps-5">
-              {options.map(({ label, description }) => (
+              {otherOptions.map(({ label, description }) => (
                 <li key={label} dir={textDirection(label)}>
                   {label}
                   {description === "" ? null : (
@@ -128,7 +149,7 @@ export function DecisionCard({
               ))}
             </ul>
           </Fact>
-        ) : null}
+        )}
         {reason === null ? null : (
           <Fact label={<T>Why</T>}>
             <UserText>{reason}</UserText>
@@ -144,6 +165,21 @@ export function DecisionCard({
             <UserText>{decision.changedTo}</UserText>
           </Fact>
         )}
+        {actions != null ? null : decision.reworkState === "kept" ? (
+          <p>
+            <T>You kept what the agent chose after all.</T>
+          </p>
+        ) : decision.answer === "keep" ? (
+          <p>
+            <T>You kept this.</T>
+          </p>
+        ) : decision.answer === "change" &&
+          decision.changedTo === null &&
+          decision.answerText !== null ? (
+          <Fact label={<T>You want</T>}>
+            <UserText>{decision.answerText}</UserText>
+          </Fact>
+        ) : null}
         {decision.reworkState === "ready" ? (
           <p>
             <T>The rework is done. Look at it, then keep it or ask for something else.</T>
@@ -181,6 +217,9 @@ export function DecisionCard({
     </li>
   );
 }
+
+const otherOptionsOf = ({ options, choice }: InitiativeRunDecision) =>
+  options.filter(({ label }) => label.trim() !== choice?.trim());
 
 export function Fact({
   label,
@@ -221,21 +260,43 @@ function Answer({
   const text = (draft ?? "").trim();
   const isTooLong = text.length > INITIATIVE_RUN_TEXT_MAX_CHARS;
   const setDraft = (next: string | undefined) => useAnswerDrafts.setState({ [id]: next });
+  const otherOptions = otherOptionsOf(decision);
+  const picked = otherOptions.find(({ label }) => label.trim() === text)?.label ?? null;
 
-  const save = async (request: ReturnType<InterviewActions["answer"]>) => {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const keepRef = useRef<HTMLButtonElement>(null);
+  const changeRef = useRef<HTMLButtonElement>(null);
+  /** Puts the focus on `button` when `update` takes away or disabled what had it. */
+  const refocus = (button: HTMLButtonElement | null, update: () => void) => {
+    const focused = document.activeElement;
+    const isHere =
+      focused === null || focused === document.body || rootRef.current?.contains(focused) === true;
+    flushSync(update);
+    if (isHere) button?.focus({ preventScroll: true });
+  };
+  const save = async (
+    request: ReturnType<InterviewActions["answer"]>,
+    button: HTMLButtonElement | null,
+  ) => {
     setIsSaving(true);
     setError(null);
     const failure = await request;
-    setIsSaving(false);
-    setError(failure);
-    if (failure === null) setDraft(undefined);
+    if (failure !== null) {
+      setIsSaving(false);
+      setError(failure);
+      return;
+    }
+    refocus(button, () => {
+      setIsSaving(false);
+      setDraft(undefined);
+    });
   };
   const saveChange = () => {
     setIsAsking(false);
-    void save(actions.answer(id, "change", text));
+    void save(actions.answer(decision, "change", text), changeRef.current);
   };
   return (
-    <div className="flex flex-col gap-2 border-t border-border/60 pt-3">
+    <div ref={rootRef} className="flex flex-col gap-2 border-t border-border/60 pt-3">
       <div
         role="group"
         aria-label={gt`Your answer to “${{ question }}”`}
@@ -243,19 +304,21 @@ function Answer({
       >
         {canKeep ? (
           <Button
+            ref={keepRef}
             size="sm"
             variant={answer === "keep" && !isEditing ? "default" : "outline"}
             aria-pressed={answer === "keep"}
             disabled={isSaving}
             onClick={() => {
               if (answer === "keep") setDraft(undefined);
-              else void save(actions.answer(id, "keep"));
+              else void save(actions.answer(decision, "keep"), keepRef.current);
             }}
           >
             <T context="verb, accepts what an agent decided">Keep</T>
           </Button>
         ) : null}
         <Button
+          ref={changeRef}
           size="sm"
           variant={answer === "change" || isEditing ? "default" : "outline"}
           aria-pressed={answer === "change"}
@@ -278,7 +341,7 @@ function Answer({
             size="xs"
             variant="ghost-muted"
             disabled={isSaving}
-            onClick={() => void save(actions.answer(id, null))}
+            onClick={() => void save(actions.answer(decision, null), changeRef.current)}
           >
             <T>Clear answer</T>
           </Button>
@@ -295,14 +358,56 @@ function Answer({
             else saveChange();
           }}
         >
+          {otherOptions.length === 0 ? null : (
+            <div className="flex flex-col gap-2">
+              <p id={`${formId}-options`}>
+                <T>What do you want instead?</T>
+              </p>
+              <RadioGroup
+                aria-labelledby={`${formId}-options`}
+                value={picked}
+                disabled={isSaving}
+                onValueChange={(label) => {
+                  if (label !== null) setDraft(label);
+                }}
+              >
+                {otherOptions.map(({ label, description }, index) => (
+                  <label key={label} className="flex items-start gap-2">
+                    <Radio
+                      value={label}
+                      aria-label={label}
+                      aria-describedby={
+                        description === "" ? undefined : `${formId}-option-${index}`
+                      }
+                    />
+                    <span className="min-w-0 wrap-anywhere" dir={textDirection(label)}>
+                      {label}
+                      {description === "" ? null : (
+                        <span
+                          id={`${formId}-option-${index}`}
+                          className="block text-muted-foreground"
+                        >
+                          {description}
+                        </span>
+                      )}
+                    </span>
+                  </label>
+                ))}
+              </RadioGroup>
+            </div>
+          )}
           <div className="flex flex-col gap-1">
             <label htmlFor={`${formId}-text`}>
-              <T>What do you want instead?</T>
+              {otherOptions.length === 0 ? (
+                <T>What do you want instead?</T>
+              ) : (
+                <T>Or in your own words</T>
+              )}
             </label>
             <Textarea
               id={`${formId}-text`}
               rows={3}
-              autoFocus
+              autoFocus={otherOptions.length === 0}
               aria-invalid={isTooLong}
               readOnly={isSaving}
               value={draft}
@@ -320,7 +425,7 @@ function Answer({
               size="sm"
               variant="ghost"
               disabled={isSaving}
-              onClick={() => setDraft(undefined)}
+              onClick={() => refocus(changeRef.current, () => setDraft(undefined))}
             >
               <T>Cancel</T>
             </Button>
@@ -351,7 +456,11 @@ function Answer({
             <AlertDialogDescription render={<div />} className="space-y-3 text-start">
               {decision.undoable === true || !canKeep ? null : (
                 <p>
-                  <T>What the agent chose is hard to undo, or it didn't say that it isn't.</T>
+                  {decision.undoable === false ? (
+                    <T>What the agent chose is hard to undo.</T>
+                  ) : (
+                    <T>The agent didn't say whether its choice can be undone.</T>
+                  )}
                 </p>
               )}
               <ChangeEffect effect={effect} pullRequests={pullRequests} />

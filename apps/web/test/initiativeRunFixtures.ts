@@ -88,6 +88,7 @@ export interface ServeInterviewOptions extends Partial<
   Pick<InitiativeInterview, "decisions" | "pullRequests" | "approvedTasks">
 > {
   readonly run?: Partial<InitiativeInterview["run"]>;
+  readonly workersWorking?: number;
   readonly plan?: Partial<ServePlanOptions>;
   /** Answers the nth change. `save` does what the server does with it. */
   readonly reply?: (
@@ -194,7 +195,8 @@ export function serveInterview(id: string, options: ServeInterviewOptions) {
           ({ kind, important, answer: given }) =>
             kind === "decision" && important && given === null,
         ).length,
-        workersWorking: 0,
+        awaitingRework: decisions.filter(({ reworkState }) => reworkState === "waiting").length,
+        workersWorking: options.workersWorking ?? 0,
         goalCheck: { enabled: false, modelSelection: null },
       })),
     ),

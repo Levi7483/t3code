@@ -60,7 +60,7 @@ function RunPullRequest({
     setError(await actions.retryReady(pr));
     setIsBusy(false);
   };
-  const problem = error ?? (standing === "not-readied" ? pr.readyError : null);
+  const problem = standing === "not-readied" ? (error ?? pr.readyError) : null;
   return (
     <li className="flex flex-col gap-1 px-3 py-2">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">

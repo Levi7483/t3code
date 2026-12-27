@@ -45,7 +45,8 @@ export function interviewSections({ run, decisions }: InitiativeInterview) {
     waiting: decisions.filter(isWaiting),
     /** Settled by an earlier interview. */
     settled: decisions.filter(
-      (decision) => decision.round < run.round && isAnswerable(decision) && !isWaiting(decision),
+      (decision) =>
+        decision.round < run.round && decision.kind !== "left-for-you" && !isWaiting(decision),
     ),
     // These are for the user to do, so another interview doesn't end them.
     leftForYou: decisions.filter(({ kind }) => kind === "left-for-you"),
@@ -62,6 +63,22 @@ export const isHeld = (pr: InitiativeRunPullRequest) => pr.state === "held" && !
 export const isOpenQuestion = ({ kind, choice }: InitiativeRunDecision) =>
   kind === "fundamental" && choice === null;
 
+/** The pull request that carries the work of this one now: another one after a merge into it. */
+function carrierOf(pr: InitiativeRunPullRequest, all: PullRequests): InitiativeRunPullRequest {
+  const seen = new Set([pr]);
+  let now = pr;
+  while (now.seenState === "merged" && now.mergedIntoNumber !== null) {
+    const { host, repository, mergedIntoNumber: number } = now;
+    const next = all.find(
+      (other) => pullRequestKey(other) === pullRequestKey({ host, repository, number }),
+    );
+    if (next === undefined || seen.has(next)) break;
+    seen.add(next);
+    now = next;
+  }
+  return now;
+}
+
 /** What asking for something else would do to the pull requests of a decision. */
 export function changeEffect(decision: InitiativeRunDecision, pullRequests: PullRequests) {
   const keys = new Set(decision.pullRequests.map(pullRequestKey));
@@ -69,15 +86,17 @@ export function changeEffect(decision: InitiativeRunDecision, pullRequests: Pull
   const touched = pullRequests.filter(
     (pr) => pr.state !== "before" && keys.has(pullRequestKey(pr)),
   );
-  const reworked = touched.filter(isHeld);
-  const out = touched.filter((pr) => pr.seenState === "merged" || pr.state === "released");
+  const reworked = touched.filter((pr) => isHeld(carrierOf(pr, pullRequests)));
+  const out = touched.filter(
+    (pr) => !reworked.includes(pr) && (pr.seenState === "merged" || pr.state === "released"),
+  );
   return {
     /** They stay drafts until the rework is done. */
     reworked,
     /** Merged, or released by an earlier interview: the rework can only follow as a new change. */
     out,
-    /** Nothing is held back for it, so what was built on it goes on as it is. */
-    holdsNothing: reworked.length === 0 && !isOpenQuestion(decision),
+    /** Nothing is known to rest on it, so what does would go on as it is. */
+    holdsNothing: reworked.length + out.length === 0 && !isOpenQuestion(decision),
     needsConfirmation:
       reworked.length + out.length > 1 || (decision.undoable !== true && !isOpenQuestion(decision)),
   };
@@ -100,9 +119,11 @@ export function finishPreview(interview: InitiativeInterview) {
   return {
     /** Between two interviews only the rework of the last one is left. */
     onlyWaits: run.state === "rework" && current.length === 0 && released.length === 0,
+    /** What the user can answer now. */
+    toAnswer: current,
     changed,
     required: required.length,
-    unanswered: required.filter(({ answer }) => answer === null).length,
+    unanswered: required.filter(({ answer }) => answer === null),
     released,
     kept: held.filter((pr) => blocking.has(pullRequestKey(pr))),
     canAnswer: run.state === "ended" || run.state === "rework",

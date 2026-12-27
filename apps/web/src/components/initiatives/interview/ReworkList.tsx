@@ -129,7 +129,8 @@ function KeepAfterAll({
             <AlertDialogDescription>
               <T>
                 The proposed rework is canceled. Pull requests that no other answer holds back are
-                marked ready.
+                marked ready. If they weren't checked as they are now, or a worker isn't done yet,
+                they stay drafts until you finish the interview again.
               </T>
             </AlertDialogDescription>
           </AlertDialogHeader>

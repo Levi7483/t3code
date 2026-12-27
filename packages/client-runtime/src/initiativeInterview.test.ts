@@ -140,7 +140,7 @@ describe("the order of an interview", () => {
       important: ["important", "small, reworked"],
       small: ["small"],
       waiting: ["changed"],
-      settled: ["kept"],
+      settled: ["seen problem", "kept"],
       leftForYou: ["yours"],
     });
   });
@@ -154,11 +154,15 @@ describe("changing a decision", () => {
     pullRequest(4, { state: "released" }),
     pullRequest(5, { state: "before" }),
     pullRequest(6, { seenState: "closed" }),
+    pullRequest(7, { seenState: "merged", mergedIntoNumber: 3 }),
+    pullRequest(8, { seenState: "merged", mergedIntoNumber: 4 }),
   ];
   it.each([
     ["one pull request", [1], [1], [], false],
     ["one with another on top", [1, 2], [1, 2], [], true],
-    ["one that was merged into another", [1, 3], [1], [3], true],
+    ["one that was merged into another", [1, 3], [1, 3], [], true],
+    ["one that got there over a third", [7], [7], [], false],
+    ["one that was merged into one that is out", [8], [], [8], false],
     ["one that is already out", [4], [], [4], false],
     ["none", [], [], [], false],
     ["only one from before the run", [5], [], [], false],
@@ -167,7 +171,7 @@ describe("changing a decision", () => {
     const effect = changeEffect(decision("a", { on }), prs);
     expect(numbers(effect.reworked)).toEqual(reworked);
     expect(numbers(effect.out)).toEqual(out);
-    expect(effect.holdsNothing).toBe(reworked.length === 0);
+    expect(effect.holdsNothing).toBe(reworked.length + out.length === 0);
     expect(effect.needsConfirmation).toBe(needsConfirmation);
   });
 
@@ -190,7 +194,8 @@ it("previews what finishing releases", () => {
       2,
     ),
   );
-  expect(preview).toMatchObject({ required: 3, unanswered: 1, canAnswer: true });
+  expect(preview).toMatchObject({ required: 3, canAnswer: true });
+  expect(ids(preview.unanswered)).toEqual(["open"]);
   expect(ids(preview.changed)).toEqual(["changed"]);
   expect(numbers(preview.released)).toEqual([1]);
   expect(numbers(preview.kept)).toEqual([2, 3]);

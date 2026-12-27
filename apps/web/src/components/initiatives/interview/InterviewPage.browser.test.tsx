@@ -117,6 +117,62 @@ it("names every pull request a change reworks, asks first, and starts nothing", 
   expect(opened.server.planCalls).toEqual([]);
 });
 
+it("shows the options, and lets a change pick one of them", async () => {
+  const question = "Which page comes first?";
+  await using opened = await openInterview("interview-options", {
+    decisions: [
+      decision(question, [11], {
+        choice: "Home",
+        options: [
+          { label: "Home", description: "What most visitors open" },
+          { label: "Pricing", description: "Where visitors decide" },
+          { label: "Blog", description: "" },
+        ],
+      }),
+    ],
+    pullRequests: [heldPullRequest(11)],
+  });
+  await expect.element(card(question).getByText("Where visitors decide")).toBeVisible();
+  await expect.element(card(question).getByText("What most visitors open")).not.toBeInTheDocument();
+  await button(question, "Change").click();
+  expect(card(question).getByRole("radio").elements()).toHaveLength(2);
+  await card(question).getByRole("radio", { name: "Pricing" }).click();
+  await expect.element(page.getByLabelText("Or in your own words")).toHaveValue("Pricing");
+  await page.getByLabelText("Or in your own words").fill("Pricing, but shorter");
+  await expect.element(card(question).getByRole("radio", { name: "Pricing" })).not.toBeChecked();
+  await card(question).getByRole("radio", { name: "Blog" }).click();
+  await button(question, "Save answer").click();
+  await expect.element(card(question).getByText("Saved")).toBeVisible();
+  expect(opened.server.calls).toMatchObject([
+    // With what the page showed as the agent's choice.
+    { input: { answer: "change", text: "Blog", choice: "Home" } },
+  ]);
+});
+
+it("says why the run ended, what is still going on, and what became of earlier answers", async () => {
+  await using _ = await openInterview("interview-standing", {
+    run: {
+      round: 2,
+      ended: { at: "2026-03-17T19:12:28.000Z", reason: "nothing-left", detail: "The host is down" },
+    },
+    workersWorking: 2,
+    decisions: [
+      decision(FRAMEWORK, [11], { round: 2, source: "reviewer" }),
+      decision(COLORS, [11], { answer: "change", changedTo: "Blue", reworkState: "kept" }),
+      decision(HOSTING, [11], { answer: "keep" }),
+      decision("A worker failed", [], { kind: "problem", choice: null }),
+    ],
+    pullRequests: [heldPullRequest(11)],
+  });
+  await expect.element(page.getByText(/the agents could do nothing more/)).toBeVisible();
+  await expect.element(page.getByText("The host is down")).toBeVisible();
+  await expect.element(page.getByText(/2 workers are still working/)).toBeVisible();
+  await expect.element(card(FRAMEWORK).getByText("Found by the independent check")).toBeVisible();
+  await expect.element(card(COLORS).getByText(/after all/)).toBeVisible();
+  await expect.element(card(HOSTING).getByText("You kept this.")).toBeVisible();
+  await expect.element(card("A worker failed")).toBeVisible();
+});
+
 it.for([
   { why: "one pull request, easy to undo", undoable: true, asks: false },
   { why: "one that is hard to undo", undoable: false, asks: true },
@@ -192,6 +248,31 @@ it("lists the changed answers before it finishes, and lets a slip be put back", 
     // What the user saw after the change of their own.
     { method: WS_METHODS.initiativeRunFinish, input: { fingerprint: "seen-2" } },
   ]);
+});
+
+it("doesn't finish once an answered question is put back, and leads to it", async () => {
+  await using _ = await openInterview("interview-put-back", {
+    decisions: [
+      decision(FRAMEWORK, [11], { answer: "keep" }),
+      decision(HOSTING, [11], {
+        kind: "fundamental",
+        choice: null,
+        answer: "change",
+        answerText: "Here",
+      }),
+    ],
+    pullRequests: [heldPullRequest(11)],
+  });
+  await finish().click();
+  await dialog()
+    .getByRole("button", { name: `Put back “${HOSTING}”` })
+    .click();
+  await expect.element(dialog().getByText(/A question has no answer now/)).toBeVisible();
+  await expect.element(dialog().getByRole("button", { name: "Finish interview" })).toBeDisabled();
+  await dialog().getByRole("button", { name: "Back to the interview" }).click();
+  await expect.element(finish()).toBeDisabled();
+  await page.getByRole("button", { name: "Next without an answer" }).click();
+  await expect.element(card(HOSTING)).toHaveFocus();
 });
 
 it("doesn't finish what the user hasn't seen", async () => {
@@ -318,6 +399,9 @@ it("can be closed from the board and reopened", async () => {
   await expect.element(run.getByText("Interview closed")).toBeVisible();
   await run.getByRole("button", { name: "Reopen interview" }).click();
   await expect.element(run.getByText("Interview ready")).toBeVisible();
+  // Its rework ended without anything new to decide.
+  opened.server.setRun({ state: "rework" });
+  await expect.element(run.getByText("Interview ready")).toBeVisible();
   await run.getByRole("link", { name: "Open interview" }).click();
   await expect.element(card(FRAMEWORK)).toBeVisible();
   expect(methods(opened.server)).toEqual([
@@ -363,6 +447,12 @@ it("works with the keyboard alone, and keeps the focus on the page after finishi
   await focus("Save answer");
   await userEvent.keyboard("{Enter}");
   await expect.element(card("Keyboard question?").getByText("Saved")).toBeVisible();
+  await expect.element(button("Keyboard question?", "Change")).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(page.getByLabelText("What do you want instead?")).toHaveFocus();
+  await focus("Cancel");
+  await userEvent.keyboard("{Enter}");
+  await expect.element(button("Keyboard question?", "Change")).toHaveFocus();
   await focus("Finish…");
   await userEvent.keyboard("{Enter}");
   await expect.element(dialog()).toBeVisible();

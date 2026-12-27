@@ -4,6 +4,7 @@ import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   InitiativeRunAnswer,
+  InitiativeRunDecision,
   InitiativeRunDecisionId,
   InitiativeRunId,
   InitiativeRunPullRequest,
@@ -62,14 +63,20 @@ export function useInterviewActions(threadRef: ScopedThreadRef, runId: Initiativ
     canAnswer,
     canFinish,
     answer: (
-      decisionId: InitiativeRunDecisionId,
+      { id: decisionId, choice }: InitiativeRunDecision,
       value: InitiativeRunAnswer | null,
       text?: string,
     ) =>
       outcomeOf(
         answer({
           environmentId,
-          input: { ...run, decisionId, answer: value, ...(text === undefined ? {} : { text }) },
+          input: {
+            ...run,
+            decisionId,
+            choice,
+            answer: value,
+            ...(text === undefined ? {} : { text }),
+          },
         }),
       ),
     finish: (fingerprint: string) =>

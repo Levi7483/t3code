@@ -1,14 +1,22 @@
 import { finishPreview, interviewSections } from "@t3tools/client-runtime/initiative-interview";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type { InitiativeInterview, InitiativeRunDecision } from "@t3tools/contracts/initiativeRun";
+import type {
+  InitiativeInterview,
+  InitiativeRunDecision,
+  InitiativeRunEndReason,
+} from "@t3tools/contracts/initiativeRun";
 import { Link } from "@tanstack/react-router";
-import { part, plural, T, useGT } from "gt-react";
+import { msg, part, plural, T, useGT, useMessages } from "gt-react";
 import { MessagesSquareIcon } from "lucide-react";
 import { type ReactNode, useId, useRef, useState } from "react";
 
 import { isElectron } from "~/env";
 import { workspaceAreaProps } from "~/lib/workspaceFocus";
-import { useInitiativeInterview, useInitiativeRunsSupported } from "~/state/initiativeRuns";
+import {
+  useInitiativeInterview,
+  useInitiativeRunsSupported,
+  useInitiativeRunStatus,
+} from "~/state/initiativeRuns";
 import { useInitiative } from "~/state/initiatives";
 import { textDirection } from "~/textDirection";
 import { PageEmptyState } from "../../PageEmptyState";
@@ -22,7 +30,7 @@ import {
 import { WorkspacePageHeader } from "../../WorkspacePageHeader";
 import { NotLoaded, UpdatesStopped } from "../PanelMessage";
 import { useDisconnected } from "../useDisconnected";
-import { DecisionCard, Fact, UserText } from "./DecisionCard";
+import { DecisionCard, Fact, focusDecision, UserText } from "./DecisionCard";
 import { FinishDialog } from "./FinishDialog";
 import { ReworkList } from "./ReworkList";
 import { RunPullRequests } from "./RunPullRequests";
@@ -157,7 +165,7 @@ function Interview({
             <Fact label={<T>Goal</T>}>
               <UserText>{run.goal}</UserText>
             </Fact>
-            <Standing interview={interview} actions={actions} />
+            <Standing threadRef={threadRef} interview={interview} actions={actions} />
           </div>
           {sections.problems.length === 0 ? null : (
             <Section title={<T>Problems</T>}>{cards(sections.problems, null)}</Section>
@@ -235,16 +243,34 @@ function Section({ title, children }: { readonly title: ReactNode; readonly chil
   );
 }
 
+const END_REASONS: Record<InitiativeRunEndReason, string> = {
+  "goal-reached": msg("The run ended because the goal was reached."),
+  "nothing-left": msg("The run ended because the agents could do nothing more."),
+  "end-time": msg("The run ended at the time you set."),
+  user: msg("You stopped the run."),
+  archived: msg("The run ended because its chat was archived."),
+  "workers-failed": msg("The run ended because workers kept failing."),
+  bypassed: msg(
+    "The run ended because a pull request was marked ready or merged before the interview.",
+  ),
+  fundamental: msg("The run ended because it couldn't go on without your answer."),
+};
+
 /** What is going on with the run, and what the user should know before answering. */
 function Standing({
+  threadRef,
   interview,
   actions,
 }: {
+  readonly threadRef: ScopedThreadRef;
   readonly interview: InitiativeInterview;
   readonly actions: InterviewActions;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const { run, answersUnsent } = interview;
-  const { onlyWaits } = finishPreview(interview);
+  const { onlyWaits, canAnswer } = finishPreview(interview);
+  const working = useInitiativeRunStatus(threadRef)?.workersWorking ?? 0;
   const [isBusy, setIsBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const review = run.review?.state ?? null;
@@ -255,6 +281,14 @@ function Standing({
   };
   return (
     <div className="flex flex-col items-start gap-2 text-muted-foreground">
+      {run.ended === null ? null : (
+        <>
+          {run.ended.reason === null ? null : <p>{m(END_REASONS[run.ended.reason])}</p>}
+          {run.ended.detail === null || run.ended.detail === "" ? null : (
+            <UserText>{run.ended.detail}</UserText>
+          )}
+        </>
+      )}
       {run.state === "first-questions" || run.state === "running" ? (
         <p>
           <T>This run is still going. You can answer here once it has ended.</T>
@@ -303,6 +337,17 @@ function Standing({
           ) : null}
         </>
       )}
+      {canAnswer && !onlyWaits && working > 0 ? (
+        <p role="status">
+          {gt`${plural(
+            { count: working },
+            {
+              one: part`${{ count: working }} worker is still working. You can finish once it is done.`,
+              other: part`${{ count: working }} workers are still working. You can finish once they are done.`,
+            },
+          )}`}
+        </p>
+      ) : null}
       {answersUnsent === true ? (
         <p role="status">
           <T>The coordinator hasn't been told about your changes yet. It is told once it can be.</T>
@@ -329,22 +374,28 @@ function FinishBar({
   const gt = useGT();
   const [isOpen, setIsOpen] = useState(false);
   const { required, unanswered } = finishPreview(interview);
+  const next = unanswered[0];
   return (
-    <div className="flex shrink-0 items-center justify-between gap-3 border-t border-border px-4 py-3 text-sm">
-      <p role="status">
+    <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-t border-border px-4 py-3 text-sm">
+      <p role="status" className="flex-1">
         {required === 0 ? (
           <T>Nothing needs your answer.</T>
         ) : (
           gt`${plural(
             { count: required },
             {
-              one: part`${{ answered: required - unanswered }} of ${{ count: required }} decision answered`,
-              other: part`${{ answered: required - unanswered }} of ${{ count: required }} decisions answered`,
+              one: part`${{ answered: required - unanswered.length }} of ${{ count: required }} decision answered`,
+              other: part`${{ answered: required - unanswered.length }} of ${{ count: required }} decisions answered`,
             },
           )}`
         )}
       </p>
-      <Button disabled={unanswered > 0 || !actions.canFinish} onClick={() => setIsOpen(true)}>
+      {next === undefined ? null : (
+        <Button variant="outline" onClick={() => focusDecision(next.id)}>
+          <T>Next without an answer</T>
+        </Button>
+      )}
+      <Button disabled={next !== undefined || !actions.canFinish} onClick={() => setIsOpen(true)}>
         <T context="verb, ends the interview">Finish…</T>
       </Button>
       <FinishDialog

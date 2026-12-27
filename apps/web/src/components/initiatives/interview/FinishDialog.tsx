@@ -2,6 +2,7 @@ import {
   changeEffect,
   finishPreview,
   isOpenQuestion,
+  pullRequestKey,
 } from "@t3tools/client-runtime/initiative-interview";
 import type { InitiativeInterview, InitiativeRunDecision } from "@t3tools/contracts/initiativeRun";
 import { T, useGT } from "gt-react";
@@ -54,6 +55,10 @@ export function FinishDialog({
   );
 }
 
+/** What the interview lists, whatever was answered. */
+const shownItems = ({ decisions, pullRequests }: InitiativeInterview) =>
+  JSON.stringify([decisions.map(({ id }) => id), pullRequests.map(pullRequestKey)]);
+
 function FinishForm({
   interview,
   actions,
@@ -65,16 +70,18 @@ function FinishForm({
 }) {
   const { fingerprint, pullRequests } = interview;
   const [seen, setSeen] = useState(fingerprint);
+  const items = shownItems(interview);
+  const [seenItems] = useState(items);
   const [putsBack, setPutsBack] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // The user's own change is on screen, so finishing with it hides nothing.
   if (putsBack && seen !== fingerprint) {
-    setSeen(fingerprint);
+    if (items === seenItems) setSeen(fingerprint);
     setPutsBack(false);
   }
-  const { changed, released, kept, unanswered } = finishPreview(interview);
-  const hasUnsaved = useHasUnsavedAnswer(interview.decisions);
+  const { changed, released, kept, unanswered, toAnswer } = finishPreview(interview);
+  const hasUnsaved = useHasUnsavedAnswer(toAnswer);
   const isStale = seen !== fingerprint && !putsBack;
 
   const run = async (request: Promise<string | null>) => {
@@ -87,7 +94,7 @@ function FinishForm({
   };
   const putBack = async (decision: InitiativeRunDecision) => {
     setPutsBack(true);
-    const isDone = await run(actions.answer(decision.id, isOpenQuestion(decision) ? null : "keep"));
+    const isDone = await run(actions.answer(decision, isOpenQuestion(decision) ? null : "keep"));
     if (!isDone) setPutsBack(false);
   };
   return (
@@ -147,6 +154,11 @@ function FinishForm({
             <T>You typed an answer and haven't saved it. Go back and save or cancel it first.</T>
           </p>
         ) : null}
+        {unanswered.length > 0 && !isStale ? (
+          <p className="text-warning-foreground" role="alert">
+            <T>A question has no answer now. Go back and answer it, then finish.</T>
+          </p>
+        ) : null}
         {isStale ? (
           <p className="text-warning-foreground" role="alert">
             <T>Something was added. Go back and look at it, then finish.</T>
@@ -163,7 +175,7 @@ function FinishForm({
           <T>Back to the interview</T>
         </DialogClose>
         <Button
-          disabled={isBusy || isStale || putsBack || hasUnsaved || unanswered > 0}
+          disabled={isBusy || isStale || putsBack || hasUnsaved || unanswered.length > 0}
           onClick={() =>
             void run(actions.finish(seen)).then((isDone) => {
               if (isDone) onFinished();

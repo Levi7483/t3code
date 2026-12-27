@@ -43,7 +43,7 @@ export function RunCard({
 function ShownCard({
   threadRef,
   run,
-  status: { heldPullRequests, unanswered, notReadied },
+  status: { heldPullRequests, unanswered, awaitingRework, notReadied },
   className,
 }: {
   readonly threadRef: ScopedThreadRef;
@@ -58,7 +58,8 @@ function ShownCard({
   const [error, setError] = useState<string | null>(null);
   const { environmentId, threadId } = threadRef;
   const isOpen = run.state === "ended" || run.state === "rework";
-  const isReady = run.state === "ended" || (run.state === "rework" && unanswered > 0);
+  const isReady =
+    run.state === "ended" || (run.state === "rework" && (unanswered > 0 || awaitingRework === 0));
   const change = async (request: Promise<string | null>) => {
     setIsBusy(true);
     setError(await request);
