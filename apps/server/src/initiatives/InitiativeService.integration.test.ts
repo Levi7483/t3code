@@ -14,6 +14,7 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
+import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@t3tools/contracts/chatAttachment";
 import { InitiativeError, type InitiativeChangeStatusInput } from "@t3tools/contracts/initiative";
 import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
 import type {
@@ -686,14 +687,20 @@ const useServer = Effect.fn("useServer")(function* (turns: ReadonlyArray<Started
       commandId: CommandId.make(`stop:${threadId}:${++stops}`),
       threadId,
     });
-  const queueAndCancel = Effect.fn("queueAndCancel")(function* (started: StartedTurn) {
-    const runId = yield* queue(started, "Also update the docs");
+  /** Removes the message queued last, as a person can. */
+  const cancelQueued = Effect.fn("cancelQueued")(function* (threadId: ThreadId) {
+    const { runs } = yield* orchestrator.getThreadProjection(threadId);
+    const runId = runs.findLast((run) => run.status === "queued")!.id;
     yield* orchestrator.dispatch({
       type: "queued-run.cancel",
       commandId: CommandId.make(`cancel:${runId}`),
-      threadId: started.turn.threadId,
+      threadId,
       runId,
     });
+  });
+  const queueAndCancel = Effect.fn("queueAndCancel")(function* (started: StartedTurn) {
+    yield* queue(started, "Also update the docs");
+    yield* cancelQueued(started.turn.threadId);
   });
   /** A delegation the server takes as is, unlike `delegate`, which first makes a worktree. */
   const requestWorker = (
@@ -962,6 +969,7 @@ const useServer = Effect.fn("useServer")(function* (turns: ReadonlyArray<Started
     createIdle,
     send,
     queue,
+    cancelQueued,
     queueAndCancel,
     compact,
     stop,
@@ -1087,6 +1095,11 @@ const section = (started: StartedTurn, heading: string) => {
   return rest.slice(0, end).join("\n").trimEnd();
 };
 const INSTRUCTIONS = "Instructions for this initiative";
+/** Whether a coordinator is told to start workers right away, and whether to propose new work. */
+const startsOrProposes = (started: StartedTurn) =>
+  ["start them right away", "`initiative_task_propose`"].map((rule) =>
+    initiativeText(started).includes(rule),
+  );
 
 const scenario = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   effect.pipe(
@@ -6085,8 +6098,28 @@ it.effect(
           expect(yield* plans.told).toEqual([["A", "B"], ["F"], ["H"]]);
           yield* plans.sendBack(["A"]);
           yield* t3.finish(third);
-          yield* t3.turnOf(id, 7);
+          const fourth = yield* t3.turnOf(id, 7);
           expect(yield* plans.told).toEqual([["A", "B"], ["F"], ["H"], ["A"]]);
+
+          // So does removing a message that a turn begun just before it left in the queue.
+          const { dispatch } = t3.threads;
+          using _dispatch = vi.spyOn(t3.threads, "dispatch").mockImplementationOnce((command) =>
+            t3.send(id, "Just before").pipe(
+              Effect.andThen(dispatch(command)),
+              Effect.tap(() => t3.cancelQueued(id)),
+              Effect.orDie,
+            ),
+          );
+          yield* plans.sendBack(["Removed"]);
+          yield* t3.finish(fourth);
+          yield* t3.recorded(
+            ({ type, payload }) =>
+              type === "run.updated" && payload.threadId === id && payload.status === "cancelled",
+          );
+          yield* plans.sendBack(["Next"]);
+          yield* t3.finish(yield* t3.turnOf(id, 8));
+          expect((yield* t3.turnOf(id, 9)).turn.message.text).toContain('- "Next" (Next)');
+          expect((yield* plans.told).slice(4)).toEqual([["Removed"], ["Next"]]);
         }).pipe(Effect.provide(install.server({ restarted: false, planApproval: true })));
       }),
     ),
@@ -6153,6 +6186,7 @@ it.effect("nothing is said about a send-back until the switch is on, then once o
         const coordinator = yield* t3.createIdle("Todo cleanup");
         const { threadId: id, runtimePolicy } = coordinator.turn;
         expect(runtimePolicy.initiative).not.toHaveProperty("noNativeAgents");
+        expect(startsOrProposes(coordinator)).toEqual([true, false]);
         const plans = yield* usePlans(id);
         yield* plans.sendBack(["Early"]);
         yield* plans.sendBack(["Late"]);
@@ -6169,6 +6203,7 @@ it.effect("nothing is said about a send-back until the switch is on, then once o
         const t3 = yield* useServer(install.turns);
         const plans = yield* usePlans(id);
         const early = yield* t3.turnOf(id, 3);
+        expect(startsOrProposes(early)).toEqual([false, true]);
         expect(yield* plans.told).toEqual([["Early"]]);
         yield* t3.finish(early);
         yield* t3.finish(yield* t3.turnOf(id, 4));
@@ -6187,16 +6222,17 @@ it.effect("nothing is said about a send-back until the switch is on, then once o
   ),
 );
 
-it.effect("a send-back a crash kept from the coordinator is sent again, as things are now", () =>
+it.effect("a send-back that never reached the coordinator is sent again after a restart", () =>
   scenario(
     Effect.gen(function* () {
       const install = yield* makeInstall();
-      const [lost, settled] = yield* Effect.gen(function* () {
+      const [lost, settled, refused] = yield* Effect.gen(function* () {
         const t3 = yield* useServer(install.turns);
         yield* t3.addProject(install.checkout);
         return [
           (yield* t3.createIdle("Lost")).turn.threadId,
           (yield* t3.createIdle("Settled")).turn.threadId,
+          (yield* t3.createIdle("Refused")).turn.threadId,
         ] as const;
       }).pipe(Effect.provide(install.server({ restarted: false, planApproval: true })));
 
@@ -6213,6 +6249,16 @@ it.effect("a send-back a crash kept from the coordinator is sent again, as thing
           );
           yield* plans.propose(id === lost ? ["A"] : ["A", "B"]);
         }
+        const { dispatch } = t3.threads;
+        const answered = yield* Deferred.make<void>();
+        using _dispatch = vi.spyOn(t3.threads, "dispatch").mockImplementationOnce((command) => {
+          const tooLong = "x".repeat(PROVIDER_SEND_TURN_MAX_INPUT_CHARS + 1);
+          return dispatch({ ...command, text: tooLong } as typeof command).pipe(
+            Effect.ensuring(Deferred.succeed(answered, undefined)),
+          );
+        });
+        yield* (yield* usePlans(refused)).sendBack(["A"]);
+        yield* Deferred.await(answered);
       }).pipe(
         Effect.provide(install.server({ restarted: false, stalled: true, planApproval: true })),
       );
@@ -6230,6 +6276,10 @@ it.effect("a send-back a crash kept from the coordinator is sent again, as thing
           [["A", "B"], ["B"]],
           [["A", "B"], ["C"]],
         ]);
+        const refusedPlans = yield* usePlans(refused);
+        yield* refusedPlans.sendBack(["B"]);
+        const oldest = yield* t3.turnOf(refused, 2);
+        expect(oldest.turn.message.text).toContain('- "A" (A)');
       }).pipe(Effect.provide(install.server({ restarted: true, planApproval: true })));
     }),
   ),

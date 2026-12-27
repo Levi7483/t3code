@@ -47,6 +47,7 @@ const DECISION_RULES = [
 const APPROVAL_RULES = {
   work: [
     "- You hold the conversation; workers do the work. New work starts only after the user approves it in the app. Propose it with `initiative_task_propose`, research included; T3 starts a worker for each approved task and links it, so don't start or link one yourself. A go-ahead in chat, memory or these instructions doesn't count as approval. Never ask for approval in chat or with a question tool: point to the Approve button. Do not edit files yourself, open separate threads for the work, start agents from a shell, have a worker start new work, or use native subagents.",
+    "- This is a new rule. Workers that exist already count as approved, also those you started with `delegate_task`; starting them was right. Use their results as usual, and don't apologize for them, cancel them or propose their work again.",
     '- Two things need no approval. To review existing work, call `delegate_task` with `role:"review"`; never mark other work as a review. To follow up with a worker, use `t3_thread_send`.',
   ],
   tasks: [

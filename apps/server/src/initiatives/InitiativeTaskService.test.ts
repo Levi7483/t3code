@@ -1378,6 +1378,32 @@ it.effect("a coordinator proposes several tasks in one call, which starts none o
         ["C", "Release v2", "proposed", ["B", "A"], [], coordinators],
       ]);
       expect((yield* website.details("A")).description).toBe("Parse times too");
+
+      // Proposing an approved task again unchanged leaves it approved, and the answer says so.
+      const plans = yield* InitiativePlanService.InitiativePlanService;
+      yield* plans.approve({
+        initiativeId: website.initiativeId,
+        tasks: (yield* saved).flatMap(({ id, plan }) =>
+          id === "B" ? [] : [{ id, fingerprint: plan!.fingerprint! }],
+        ),
+      });
+      const docs = { id: "D", title: "Docs", description: "Explain --json" };
+      const mixed = yield* lead.call(proposeTool, {
+        tasks: [changes[0], docs, { id: "A" }, { id: "B" }],
+      });
+      const approved = yield* lead.call(proposeTool, { tasks: [changes[0], { id: "A" }] });
+      const release = { ...row("C", "Release v2", ["B", "A"]), approval: "approved" };
+      const parse = { ...row("A", "Parser"), approval: "approved" };
+      expect([mixed, approved]).toEqual([
+        {
+          tasks: [release, row("D", "Docs"), parse, row("B", "Export")],
+          note: "Saved. Waiting for the user's approval in the app: D, B. Already approved, so don't ask again: C, A. Tell the user what waits for them, then end your turn.",
+        },
+        {
+          tasks: [release, parse],
+          note: "Saved. The user has already approved these, so don't ask again. T3 starts each one when its turn comes. End your turn.",
+        },
+      ]);
       expect(yield* threads).toBe(before);
     }),
   ),
@@ -1409,6 +1435,16 @@ it.effect("a coordinator that proposes something invalid hears why, and nothing 
         [[task("Busy")], `"Busy" already has a worker.`],
         [[task("Finished")], `"Finished" is already finished.`],
         [[task("A"), task("A")], `Task "A" is in the proposal more than once.`],
+        [[{ id: "New", description: "Parse dates" }], `Task "New": Enter a title for the task.`],
+        [
+          [{ id: "New", title: "Parser" }],
+          `"Parser" needs a description: it is the worker's whole brief.`,
+        ],
+        [
+          [{ id: "New", title: "Parser", description: " \n" }],
+          `"Parser" needs a description: it is the worker's whole brief.`,
+        ],
+        [[{ id: "New" }], `"New" needs a description: it is the worker's whole brief.`],
       ] as const;
       const refused = yield* Effect.forEach(invalid, ([proposed]) =>
         lead.call(proposeTool, { tasks: [task("Valid"), ...proposed] }),
