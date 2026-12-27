@@ -442,7 +442,11 @@ describe("runMigrations", () => {
       assert.deepStrictEqual([yield* threads, yield* tasks], before);
       assert.deepStrictEqual(yield* initiativeTasks, savedTasks);
       assert.deepStrictEqual(yield* linear, savedLinear);
-      assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_queues`, savedQueues);
+      assert.deepStrictEqual(
+        yield* sql`SELECT * FROM initiative_queues`,
+        savedQueues.map((queue) => ({ ...queue, stops_seen: null, stop_notice: null })),
+      );
+      assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_worker_starts`, []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM initiatives`, [
         { ...savedInitiative, goal_check: 0, goal_check_model_json: null },
       ]);

@@ -30,6 +30,11 @@ import {
 } from "../../threadAccess.ts";
 import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedTaskModes.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
+import {
+  scheduledStartGuard,
+  scheduledStartRefusal,
+} from "../../../initiatives/coordinatorStartGate.ts";
+import * as InitiativeStore from "../../../initiatives/InitiativeStore.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
@@ -184,42 +189,53 @@ const threadGroupsOn = McpInvocationContext.McpInvocationContext.pipe(
 );
 
 export const layer = McpToolAccess.toLayer(ThreadToolkit, {
-  run_scheduled_task_now: McpToolAccess.writesEnvironment((input) =>
-    Effect.gen(function* () {
-      const scheduler = yield* ScheduledTasks.ScheduledTaskService;
-      const { tasks } = yield* scheduler.list().pipe(Effect.mapError(unavailable));
-      if (!tasks.some((task) => task.id === input.taskId))
-        return yield* new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message: "The scheduled task was not found.",
-        });
-      const { task, threadId } = yield* scheduler
-        .runNow({ id: input.taskId })
-        .pipe(
-          Effect.mapError(
-            (error) =>
-              new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message }),
+  run_scheduled_task_now: McpToolAccess.needsApproval(
+    // The scheduler decides here. What a task there would start can't be known.
+    (_input, remote) => remote,
+    McpToolAccess.writesEnvironment((input) =>
+      Effect.gen(function* () {
+        const scheduler = yield* ScheduledTasks.ScheduledTaskService;
+        const { tasks } = yield* scheduler.list().pipe(Effect.mapError(unavailable));
+        if (!tasks.some((task) => task.id === input.taskId))
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "The scheduled task was not found.",
+          });
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const beforeNewThread = scheduledStartGuard(scope.thread?.threadId).pipe(
+          Effect.provideService(
+            InitiativeStore.InitiativeStore,
+            yield* InitiativeStore.InitiativeStore,
           ),
         );
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      return {
-        taskId: task.id,
-        threadId,
-        ...(threadId === null
-          ? {}
-          : {
-              link: McpInvocationContext.threadLinkFor(scope, threadId),
-            }),
-        lastRunStatus:
-          task.lastRunStatus === "succeeded" && (task.lastRunQueued || task.lastRunInProgress)
-            ? "running"
-            : task.lastRunStatus,
-        ...(task.lastRunQueued ? { lastRunQueued: true } : {}),
-        lastRunError: task.lastRunError,
-        runCount: task.runCount,
-        nextRunAt: task.nextRunAt,
-      };
-    }),
+        const { task, threadId } = yield* scheduler
+          .runNow({ id: input.taskId }, { beforeNewThread })
+          .pipe(
+            Effect.mapError(
+              (error) =>
+                scheduledStartRefusal(error) ??
+                new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message }),
+            ),
+          );
+        return {
+          taskId: task.id,
+          threadId,
+          ...(threadId === null
+            ? {}
+            : {
+                link: McpInvocationContext.threadLinkFor(scope, threadId),
+              }),
+          lastRunStatus:
+            task.lastRunStatus === "succeeded" && (task.lastRunQueued || task.lastRunInProgress)
+              ? "running"
+              : task.lastRunStatus,
+          ...(task.lastRunQueued ? { lastRunQueued: true } : {}),
+          lastRunError: task.lastRunError,
+          runCount: task.runCount,
+          nextRunAt: task.nextRunAt,
+        };
+      }),
+    ),
   ),
   t3_thread_search: McpToolAccess.readsHistory((input) =>
     Effect.gen(function* () {
@@ -238,62 +254,65 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       };
     }),
   ),
-  t3_thread_transfer: McpToolAccess.either(
-    (input) => input.action === "status",
-    McpToolAccess.reads((input) =>
-      Effect.gen(function* () {
-        const { projection } = yield* readThread(input.threadId, ["contextTransfers"]);
-        return {
-          transfers: projection.contextTransfers.map(
-            ({ id, sourceThreadId, targetThreadId, status }) => ({
-              id,
-              sourceThreadId,
-              targetThreadId,
-              status,
-            }),
-          ),
-        };
-      }),
-    ),
-    McpToolAccess.writesThreads(
-      (input) => [input.threadId, input.targetThreadId],
-      (input) =>
+  t3_thread_transfer: McpToolAccess.needsApproval(
+    (input) => input.action === "fork",
+    McpToolAccess.either(
+      (input) => input.action === "status",
+      McpToolAccess.reads((input) =>
         Effect.gen(function* () {
-          const sourcePoint = input.sourcePoint ?? { type: "latest_stable" as const };
-          const { threads, projection } = yield* readThread(input.threadId);
-          const commandId = yield* newCommandId();
-          if (input.action === "merge_back") {
-            const targetThreadId = yield* required(input.targetThreadId, "targetThreadId");
-            yield* readThread(targetThreadId);
+          const { projection } = yield* readThread(input.threadId, ["contextTransfers"]);
+          return {
+            transfers: projection.contextTransfers.map(
+              ({ id, sourceThreadId, targetThreadId, status }) => ({
+                id,
+                sourceThreadId,
+                targetThreadId,
+                status,
+              }),
+            ),
+          };
+        }),
+      ),
+      McpToolAccess.writesThreads(
+        (input) => [input.threadId, input.targetThreadId],
+        (input) =>
+          Effect.gen(function* () {
+            const sourcePoint = input.sourcePoint ?? { type: "latest_stable" as const };
+            const { threads, projection } = yield* readThread(input.threadId);
+            const commandId = yield* newCommandId();
+            if (input.action === "merge_back") {
+              const targetThreadId = yield* required(input.targetThreadId, "targetThreadId");
+              yield* readThread(targetThreadId);
+              const result = yield* threads
+                .dispatch({
+                  type: "thread.merge_back",
+                  commandId,
+                  sourceThreadId: projection.thread.id,
+                  targetThreadId,
+                  sourcePoint,
+                  createdBy: "agent",
+                  creationSource: "mcp",
+                })
+                .pipe(Effect.mapError(dispatchFailure));
+              return { sequence: result.sequence, targetThreadId };
+            }
+            const targetThreadId = ThreadId.make(`${commandId}:fork`);
+            const title = firstLineTitle(input.title);
             const result = yield* threads
               .dispatch({
-                type: "thread.merge_back",
+                type: "thread.fork",
                 commandId,
                 sourceThreadId: projection.thread.id,
                 targetThreadId,
                 sourcePoint,
+                ...(title === undefined ? {} : { title }),
                 createdBy: "agent",
                 creationSource: "mcp",
               })
               .pipe(Effect.mapError(dispatchFailure));
             return { sequence: result.sequence, targetThreadId };
-          }
-          const targetThreadId = ThreadId.make(`${commandId}:fork`);
-          const title = firstLineTitle(input.title);
-          const result = yield* threads
-            .dispatch({
-              type: "thread.fork",
-              commandId,
-              sourceThreadId: projection.thread.id,
-              targetThreadId,
-              sourcePoint,
-              ...(title === undefined ? {} : { title }),
-              createdBy: "agent",
-              creationSource: "mcp",
-            })
-            .pipe(Effect.mapError(dispatchFailure));
-          return { sequence: result.sequence, targetThreadId };
-        }),
+          }),
+      ),
     ),
   ),
   t3_thread_configure: McpToolAccess.either(

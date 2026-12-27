@@ -31,6 +31,10 @@ const COMMAND_ID_PREFIX = "initiative-worker-start:";
 export const initiativeWorkerCommandId = (commandId: CommandId) =>
   CommandId.make(`${COMMAND_ID_PREFIX}${commandId}`);
 
+/** The thread of the worker that a start with this ID saves. */
+export const initiativeWorkerThreadId = (commandId: CommandId) =>
+  derive.delegatedTaskThread({ commandId: initiativeWorkerCommandId(commandId) });
+
 const ID_SOURCE = { commandId: CommandId.make(COMMAND_ID_PREFIX) };
 const THREAD_ID_PREFIX = derive.delegatedTaskThread(ID_SOURCE);
 const TASK_ID_PREFIX = derive.delegatedTaskNode(ID_SOURCE);

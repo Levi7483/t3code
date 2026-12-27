@@ -26,6 +26,7 @@ import { readAgentActivityPublishingActive } from "../cloud/config.ts";
 import { resolveServerSelfUpdateCapability } from "../cloud/selfUpdate.ts";
 import { resolveServiceLauncherMode } from "../cloud/serviceLauncherClient.ts";
 import * as ServerConfig from "../config.ts";
+import { InitiativePlanApproval } from "../initiatives/InitiativePlanApproval.ts";
 import * as InitiativeRuns from "../initiatives/InitiativeRuns.ts";
 import { databaseMigrationHead } from "../persistence/databaseMigrationHead.ts";
 import * as ProcessRunner from "../processRunner.ts";
@@ -207,6 +208,8 @@ export const make = Effect.gen(function* () {
     { concurrency: "unbounded" },
   ).pipe(Effect.forkScoped);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const planApproval = yield* InitiativePlanApproval;
+  const runs = yield* InitiativeRuns.InitiativeRuns;
   const launcher = yield* resolveServiceLauncherMode();
   const serverSelfUpdate = resolveServerSelfUpdateCapability({
     desktopManaged: serverConfig.mode === "desktop",
@@ -310,7 +313,9 @@ export const make = Effect.gen(function* () {
       initiativeTasks: true,
       initiativeLinear: true,
       initiativeLinearSuggestions: true,
-      ...((yield* InitiativeRuns.InitiativeRuns) ? { initiativeRuns: true } : {}),
+      ...(planApproval ? { initiativePlanApproval: true } : {}),
+      // A run approves plans itself, so it needs the approvals.
+      ...(planApproval && runs ? { initiativeRuns: true } : {}),
       npmReleaseLookup: true,
       voiceTranscription: isSpeechPlatformSupported(hostPlatform, hostArchitecture, hostLibc),
       cloudVoiceTranscription: true,
