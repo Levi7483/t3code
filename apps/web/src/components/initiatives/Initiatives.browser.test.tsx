@@ -1443,6 +1443,39 @@ it("Explain opens a tab beside the Overview, which then shows the same question 
   await expect.element(panel).not.toMatchTextContent(/no longer needs your answer/);
 });
 
+it("comes back to the question opened after the explained one was answered", async () => {
+  const asks = (id: string, title: string, question: string, minutes: number) =>
+    askingWorker(id, title, [{ ...zoneQuestion, question }], minutes);
+  const first = asks("back-first", "Publish the package", "Which registry?", 0);
+  const other = asks("back-other", "Write the docs", "Which language?", 5);
+  const explained = asks("back-explained", "Fix due dates", "Which time zone?", 9);
+  using _environment = installInitiatives([coordinator, first, other, explained]);
+  using _server = serveInitiatives([cleanup]);
+  const { app, panel } = await openOverview();
+  await using _app = app;
+  const open = (title: string) =>
+    panel.getByRole("button", { name: `Answer: ${title}`, exact: true }).click();
+  const pane = page.getByTestId("side-thread-pane");
+  const overview = async () => {
+    await page.getByRole("button", { name: "Overview", exact: true }).click();
+    await expect.element(pane).not.toBeInTheDocument();
+  };
+  await open(explained.title);
+  await panel.getByRole("button", { name: "Explain", exact: true }).click();
+  await expect.element(pane).toBeVisible();
+  await overview();
+  await expect.element(panel.getByText("Which time zone?")).toBeVisible();
+  addThread(runningWorker(explained));
+  await expect.element(panel.getByText("Which time zone?")).not.toBeInTheDocument();
+
+  await open(other.title);
+  await expect.element(panel.getByText("Which language?")).toBeVisible();
+  await page.getByRole("button", { name: /^Explain: Time zone/ }).click();
+  await expect.element(pane).toBeVisible();
+  await overview();
+  await expect.element(panel.getByText("Which language?")).toBeVisible();
+});
+
 const composerText = () => page.getByTestId("composer-editor").element().textContent;
 
 /** The worker once its request is over and its run goes on. */

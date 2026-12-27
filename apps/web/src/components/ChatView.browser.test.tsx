@@ -13,6 +13,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import {
   ORCHESTRATION_V2_WS_METHODS,
+  type OrchestrationV2Command,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ThreadLaunchInput,
 } from "@t3tools/contracts/orchestrationV2";
@@ -1465,6 +1466,42 @@ it("an Explain that fails says why, starts again, and leaves the question to be 
     expect(sentAnswers()).toMatchObject([{ threadId: thread.id, answers: { storage: "Browser" } }]),
   );
 });
+
+it.each(["thread.runtime-mode.set", "message.dispatch"] as const)(
+  "an Explain cut off at %s by a lost connection says why, and sends once when clicked again",
+  async (stage) => {
+    await page.viewport(1400, 900);
+    const thread = asking(
+      threadWithHistory(`explain-cut-${stage}`, 1),
+      draftQuestions.slice(0, 1),
+      0,
+    );
+    using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+    let cut = 0;
+    using _dispatch = answerRpc(
+      ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+      ({ type }: OrchestrationV2Command, accept) => {
+        if (type !== stage || cut > 0) return accept();
+        cut += 1;
+        // A session that closes interrupts its open requests.
+        return Effect.interrupt;
+      },
+    );
+    await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+    await explainButton().click();
+    await vi.waitFor(() => expect(cut).toBe(1));
+    await expect.element(explainButton()).toBeEnabled();
+    await expect.element(page.getByRole("alert")).toMatchTextContent(/\S/);
+    await expect.element(page.getByText("Where should drafts live?")).toBeVisible();
+    const messages = () => changes().filter(({ type }) => type === "message.dispatch");
+    expect(messages()).toEqual([]);
+
+    await explainButton().click();
+    await expect.element(page.getByTestId("side-thread-pane")).toBeVisible();
+    expect(messages()).toHaveLength(1);
+    await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
+  },
+);
 
 it("Explain in plan mode leaves plan mode before it sends, and sends nothing when it cannot", async () => {
   await page.viewport(1400, 900);

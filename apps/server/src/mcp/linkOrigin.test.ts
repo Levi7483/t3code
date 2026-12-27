@@ -40,6 +40,7 @@ import * as McpServer from "effect/ai/McpServer";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
+import * as AssetSigner from "../assets/AssetSigner.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -215,10 +216,12 @@ const makeTestLayer = () => {
     }),
   );
   return Layer.mergeAll(
+    McpHttpServer.layerAttachmentToolkit,
     McpHttpServer.layerOrchestratorToolkit,
     McpHttpServer.layerThreadToolkit,
     McpHttpServer.layerProjectRegistration,
   ).pipe(
+    Layer.provide(AssetSigner.layer),
     Layer.provide(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provide(layerSeed),
@@ -1048,6 +1051,18 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
         ["worker", "coordinator", answered],
         ["coordinator", "worker", answered],
       ];
+      const scopeOf = (caller: string): McpInvocationContext.McpInvocationScope => ({
+        environmentId: boxEnvironmentId,
+        requestNamespace: `session:${id(caller)}`,
+        thread: {
+          threadId: id(caller),
+          providerSessionId: "session",
+          providerInstanceId: instanceId,
+        },
+        client: undefined,
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 0,
+      });
       const use = Effect.fn("test.use")(function* (
         caller: string,
         target: string,
@@ -1055,19 +1070,7 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
         tool: string,
         args: Record<string, unknown>,
       ) {
-        const scope: McpInvocationContext.McpInvocationScope = {
-          environmentId: boxEnvironmentId,
-          requestNamespace: `session:${id(caller)}`,
-          thread: {
-            threadId: id(caller),
-            providerSessionId: "session",
-            providerInstanceId: instanceId,
-          },
-          client: undefined,
-          capabilities: new Set(["orchestration"]),
-          issuedAt: 0,
-        };
-        const result = yield* call(scope, tool, args);
+        const result = yield* call(scopeOf(caller), tool, args);
         const { runtimeRequests } = yield* projections.getThreadProjection(id(target));
         const text = result.content[0];
         return {
@@ -1109,6 +1112,7 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       assert.deepInclude(yield* respond(self, self, ownRequest, {}), answered);
 
       // A restart ends the question and goes on with the side chat's text as if the user had answered.
+      // Where the provider takes no messages during a turn, so does a steer.
       yield* addThread("quiet chat", supervised);
       yield* addThread("its side chat", supervised, ["quiet chat", "side chat"]);
       const { thread, providerThreads } = yield* projections.getThreadProjection(id("worker"));
@@ -1123,44 +1127,99 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       // The provider ends the question when its turn stops, so here it still reads as pending.
       const restarted = { ...sent, restarted: true } as const;
       const unasked = { ...restarted, status: undefined } as const;
+      const steered = { ...sent, status: undefined } as const;
+      const modes = {
+        queue: { mode: "queue" },
+        "restart in a fresh context": { mode: "restart", freshContext: true },
+        "no mode": {},
+        auto: { mode: "auto" },
+        steer: { mode: "steer" },
+        restart: { mode: "restart" },
+      } as const;
+      const above = [
+        ["worker's side chat", "worker"],
+        ["its full side chat", "full access chat"],
+        ["worker's side chat", "coordinator"],
+        ["side chat's worker", "worker"],
+      ] as const;
       const sends: ReadonlyArray<
         readonly [
           caller: string,
           target: string,
-          mode: "queue" | "restart",
-          expected: typeof kept | typeof sent | typeof restarted | typeof unasked,
+          mode: keyof typeof modes | "attachments" | "promote_to_steer",
+          expected: typeof kept | typeof sent | typeof restarted | typeof unasked | typeof steered,
         ]
       > = [
-        ["worker's side chat", "worker", "restart", kept],
-        ["its full side chat", "full access chat", "restart", kept],
-        ["worker's side chat", "coordinator", "restart", kept],
-        ["side chat's worker", "worker", "restart", kept],
+        ...(
+          ["restart", "steer", "auto", "no mode", "attachments", "promote_to_steer"] as const
+        ).flatMap((mode) => above.map(([caller, target]) => [caller, target, mode, kept] as const)),
         ["worker's side chat", "worker", "queue", sent],
+        ["worker's side chat", "worker", "restart in a fresh context", sent],
+        ["its side chat", "quiet chat", "auto", steered],
+        ["its side chat", "quiet chat", "attachments", steered],
+        ["its side chat", "quiet chat", "steer", steered],
+        ["its side chat", "quiet chat", "promote_to_steer", steered],
         ["its side chat", "quiet chat", "restart", unasked],
+        ["fork of the worker", "worker", "auto", sent],
+        ["fork of the worker", "worker", "attachments", sent],
+        ["fork of the worker", "worker", "steer", sent],
+        ["fork of the worker", "worker", "promote_to_steer", sent],
         ["fork of the worker", "worker", "restart", restarted],
         ["worker", "coordinator", "restart", restarted],
       ];
+      const unsaid: Array<readonly [mode: string, phrase: string]> = [];
       const sendOutcomes = yield* Effect.forEach(sends, ([caller, target, mode, expected], index) =>
         Effect.gen(function* () {
+          const threadId = id(target);
           const requestId =
-            expected === unasked ? undefined : yield* askLiveQuestion(id(target), `send-${index}`);
-          const { runs, thread } = yield* projections.getThreadProjection(id(target));
-          const { code, status, message } = yield* use(
-            caller,
-            target,
-            requestId,
-            "t3_thread_send",
-            {
-              threadId: id(target),
-              message: "The user chose Green.",
-              mode,
-            },
-          );
+            expected.status === undefined
+              ? undefined
+              : yield* askLiveQuestion(threadId, `send-${index}`);
+          const { runs, thread } = yield* projections.getThreadProjection(threadId);
+          const message = "The user chose Green.";
+          const send = (sendMode: keyof typeof modes) =>
+            use(caller, target, requestId, "t3_thread_send", {
+              threadId,
+              message,
+              ...modes[sendMode],
+            });
+          const sendAttachments = Effect.gen(function* () {
+            const upload = { name: "green.png", mimeType: "image/png", sizeBytes: 4 };
+            const prepared = yield* call(scopeOf(caller), "t3_attachment_prepare_upload", {
+              upload,
+            });
+            const { attachmentId } = prepared.structuredContent as { attachmentId: string };
+            const { attachmentsDir } = yield* ServerConfig.ServerConfig;
+            const file = `${attachmentsDir}/${attachmentId}.png`;
+            yield* (yield* FileSystem.FileSystem).writeFile(file, new Uint8Array(4));
+            return yield* use(caller, target, requestId, "t3_thread_send_attachments", {
+              threadId,
+              message,
+              attachments: [{ ...upload, type: "image", id: attachmentId }],
+            });
+          });
+          const promote = Effect.gen(function* () {
+            assert.isUndefined((yield* send("queue")).code);
+            const queued = (yield* projections.getThreadProjection(threadId)).runs.at(-1)!;
+            assert.equal(queued.status, "queued");
+            return yield* use(caller, target, requestId, "t3_queue", {
+              action: "promote_to_steer",
+              threadId,
+              queuedRunId: queued.id,
+              targetRunId: runs[0]!.id,
+            });
+          });
+          const result = yield* mode === "promote_to_steer"
+            ? promote
+            : mode === "attachments"
+              ? sendAttachments
+              : send(mode);
+          const { code, status } = result;
           if (code === "capability_denied") {
-            assert.match(message ?? "", /user answers/i);
-            assert.match(message ?? "", /still open/i);
+            for (const phrase of [/user answers/i, /still open/i, /queue/i])
+              if (!phrase.test(result.message ?? "")) unsaid.push([mode, phrase.source]);
           }
-          const after = yield* projections.getThreadProjection(id(target));
+          const after = yield* projections.getThreadProjection(threadId);
           const restarted = after.runs[0]!.activeAttemptId !== runs[0]!.activeAttemptId;
           if (restarted) yield* takeTurn(thread.id, thread.runtimeMode);
           return [caller, target, mode, { code, status, restarted }];
@@ -1170,6 +1229,7 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
         sendOutcomes,
         sends.map((send) => [...send]),
       );
+      assert.deepEqual(unsaid, []);
     }),
   );
 });
