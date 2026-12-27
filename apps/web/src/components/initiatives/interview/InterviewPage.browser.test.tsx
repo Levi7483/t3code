@@ -14,6 +14,7 @@ import { plannedTask, proposed } from "../../../../test/initiativePlanFixtures";
 import {
   decision,
   heldPullRequest,
+  keyOf,
   refusedInterview,
   serveInterview,
   type ServeInterviewOptions,
@@ -266,15 +267,107 @@ it.for([
   await expect.element(button(question, "Change")).toHaveFocus();
 });
 
-it("warns that a changed decision without a pull request holds nothing back", async () => {
-  await using _ = await openInterview("interview-no-pr", {
-    decisions: [decision(HOSTING, [], { answer: "change", answerText: "On our own server" })],
-    pullRequests: [heldPullRequest(11)],
+it("asks which pull requests a change holds when none waited for it, before it finishes", async () => {
+  const undecided = [11, 12, 13].map(keyOf);
+  await using opened = await openInterview("interview-pick", {
+    decisions: [
+      decision(HOSTING, [], {
+        answer: "change",
+        answerText: "On our own server",
+        pick: { hold: [], letGo: [], undecided },
+      }),
+    ],
+    pullRequests: [
+      heldPullRequest(11, { taskId: InitiativeTaskId.make("header") }),
+      heldPullRequest(12, { belowNumber: 11 }),
+      heldPullRequest(13),
+    ],
+    plan: { tasks: [plannedTask("header", "Build the header")] },
   });
-  const warning = /this change holds none back/;
-  await expect.element(card(HOSTING).getByText(warning)).toBeVisible();
+  const hold = (name: string) => card(HOSTING).getByRole("checkbox", { name });
+  await expect.element(hold("Hold #11: Build the header")).toBeVisible();
+  await expect.element(finish()).toBeDisabled();
+  await page.getByRole("button", { name: "Pick what to hold" }).click();
+  await expect.element(card(HOSTING)).toHaveFocus();
+  await expect.element(button(HOSTING, "Hold the selected ones")).toBeDisabled();
+
+  await hold("Hold #11: Build the header").click();
+  // It can't go ahead without the one below it.
+  await expect.element(hold("Hold #12")).toBeChecked();
+  await expect.element(hold("Hold #12")).toBeDisabled();
+  await expect.element(hold("Hold #13")).not.toBeChecked();
+  await expect.element(button(HOSTING, "Hold none of them")).toBeDisabled();
+  await button(HOSTING, "Hold the selected ones").click();
+  await expect.element(card(HOSTING).getByText(/They stay drafts until then/)).toBeVisible();
+  await expect.element(card(HOSTING)).toHaveFocus();
+  expect(opened.server.calls).toMatchObject([
+    {
+      method: WS_METHODS.initiativeRunAnswer,
+      input: {
+        answer: "change",
+        text: "On our own server",
+        pick: { hold: [keyOf(11), keyOf(12)], letGo: [keyOf(13)] },
+      },
+    },
+  ]);
+
+  // What was picked and not saved isn't finished over.
+  await button(HOSTING, "Change which ones to hold").click();
+  await hold("Hold #11: Build the header").click();
+  await hold("Hold #12").click();
   await finish().click();
-  await expect.element(dialog().getByText(warning)).toBeVisible();
+  await expect.element(dialog().getByText(/haven't saved it/)).toBeVisible();
+  await dialog().getByRole("button", { name: "Back to the interview" }).click();
+  await button(HOSTING, "Hold none of them").click();
+  await expect
+    .element(card(HOSTING).getByText("You hold no pull request for this change."))
+    .toBeVisible();
+  expect(opened.server.calls.at(-1)).toMatchObject({
+    input: { pick: { hold: [], letGo: undecided } },
+  });
+  await finish().click();
+  await expect.element(dialog().getByRole("button", { name: "Finish interview" })).toBeEnabled();
+});
+
+it("drops an unsaved pick once the change was answered somewhere else", async () => {
+  await using opened = await openInterview("interview-stale-pick", {
+    decisions: [
+      decision(HOSTING, [], {
+        answer: "change",
+        answerText: "On our own server",
+        pick: { hold: [], letGo: [], undecided: [11, 13].map(keyOf) },
+      }),
+    ],
+    pullRequests: [heldPullRequest(11), heldPullRequest(13)],
+  });
+  const hold = (name: string) => card(HOSTING).getByRole("checkbox", { name });
+  await hold("Hold #13").click();
+  opened.server.setDecision(HOSTING, {
+    answeredAt: "2026-12-27T10:00:00.000Z",
+    pick: { hold: [keyOf(11)], letGo: [keyOf(13)], undecided: [] },
+    pullRequests: [keyOf(11)],
+  });
+  await button(HOSTING, "Change which ones to hold").click();
+  await expect.element(hold("Hold #11")).toBeChecked();
+  await expect.element(hold("Hold #13")).not.toBeChecked();
+});
+
+it("names what waits because nobody can tell whether it rests on a changed answer", async () => {
+  await using _ = await openInterview("interview-unsure", {
+    run: { state: "rework", round: 2 },
+    decisions: [
+      decision(HOSTING, [11], {
+        answer: "change",
+        changedTo: "On our own server",
+        reworkState: "waiting",
+        pick: { hold: [keyOf(11)], letGo: [], undecided: [keyOf(12)] },
+      }),
+    ],
+    pullRequests: [heldPullRequest(11), heldPullRequest(12)],
+  });
+  await expect.element(card(HOSTING).getByText(/so they wait too/)).toBeVisible();
+  await expect.element(card(HOSTING).getByRole("link", { name: "#12" })).toBeVisible();
+  await expect.element(finish()).not.toBeInTheDocument();
 });
 
 it("names both pull requests when one was merged into the one below it", async () => {

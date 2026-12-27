@@ -508,6 +508,7 @@ describe("runMigrations", () => {
       );
 
       // A server that is updated while a run is going.
+      yield* runMigrations({ toMigrationInclusive: 191 });
       const going = sql`SELECT * FROM initiative_runs WHERE run_id = 'run-3'`;
       const held = sql`SELECT * FROM initiative_run_pull_requests`;
       const [[run], [pullRequest]] = [yield* going, yield* held];

@@ -10393,10 +10393,18 @@ it.effect(
               | { readonly answer: "keep" }
               | { readonly answer: "change"; readonly text: string },
           ) {
-            const { decisionId, choice } = (yield* runs.decisions(runId)).find(
+            const { decisionId, round, answeredAt, choice } = (yield* runs.decisions(runId)).find(
               (saved) => saved.question === question,
             )!;
-            yield* interview.answer({ initiativeId: id, runId, decisionId, choice, ...reply });
+            yield* interview.answer({
+              initiativeId: id,
+              runId,
+              decisionId,
+              round,
+              answeredAt,
+              choice,
+              ...reply,
+            });
             return decisionId;
           });
           const finishInterview = Effect.gen(function* () {

@@ -106,7 +106,7 @@ function FinishForm({
     }
     setPutsBack(null);
   }
-  const { changed, released, kept, unanswered, toAnswer } = finishPreview(interview);
+  const { changed, released, kept, unanswered, unpicked, toAnswer } = finishPreview(interview);
   const toReady = released.filter((pr) => !isReadyAlready(pr));
   const drafts = kept.filter((pr) => !isReadyAlready(pr));
   const hasUnsaved = useHasUnsavedAnswer(toAnswer);
@@ -185,12 +185,20 @@ function FinishForm({
       <div className="flex flex-col gap-2 px-6 text-sm not-empty:py-3">
         {hasUnsaved ? (
           <p className="text-warning-foreground" role="alert">
-            <T>You typed an answer and haven't saved it. Go back and save or cancel it first.</T>
+            <T>You changed an answer and haven't saved it. Go back and save or cancel it first.</T>
           </p>
         ) : null}
         {unanswered.length > 0 && !isStale ? (
           <p className="text-warning-foreground" role="alert">
             <T>A question has no answer now. Go back and answer it, then finish.</T>
+          </p>
+        ) : null}
+        {unpicked.length > 0 && !isStale ? (
+          <p className="text-warning-foreground" role="alert">
+            <T>
+              A changed answer doesn't say yet which pull requests to hold. Go back and pick them,
+              then finish.
+            </T>
           </p>
         ) : null}
         {isStale ? (
@@ -209,7 +217,13 @@ function FinishForm({
           <T>Back to the interview</T>
         </DialogClose>
         <Button
-          disabled={isBusy || isStale || putsBack !== null || hasUnsaved || unanswered.length > 0}
+          disabled={
+            isBusy ||
+            isStale ||
+            putsBack !== null ||
+            hasUnsaved ||
+            unanswered.length + unpicked.length > 0
+          }
           onClick={() =>
             void run(actions.finish(seen)).then((isDone) => {
               if (isDone) onFinished();

@@ -35,6 +35,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
+import { readDueEnd } from "./runEnd.ts";
 import { decisionId } from "./runInterview.ts";
 import {
   ANSWER_COMMAND_PREFIX,
@@ -75,9 +76,8 @@ const make = Effect.gen(function* () {
   /** The run that answers this thread's questions now, or null. */
   const answeringRun = Effect.fnUntraced(function* (threadId: ThreadId) {
     const member = yield* runs.forThread(threadId);
-    return member !== null && member.run.state === "running" && member.halt === null
-      ? member.run
-      : null;
+    if (member === null || member.run.state !== "running" || member.halt !== null) return null;
+    return (yield* readDueEnd(runs, member.run)) === null ? member.run : null;
   });
 
   const hasReceipt = Effect.fnUntraced(function* (

@@ -10,6 +10,7 @@ import {
   InitiativeRunError,
   InitiativeRunId,
   InitiativeRunOption,
+  InitiativeRunPick,
   InitiativeRunPullRequestState,
   InitiativeRunReviewState,
   InitiativeRunReworkState,
@@ -86,6 +87,14 @@ const PullRequestKey = Schema.Struct({
 
 const QuestionState = Schema.Literals(["saved", "answered", "not-answered"]);
 
+const StoredPick = Schema.Struct({
+  /** After Finish also what T3 found, which stays held whatever happens to the links. */
+  hold: InitiativeRunPick.fields.hold,
+  /** Null when T3 found some by itself, so that nobody was asked. */
+  letGo: Schema.NullOr(InitiativeRunPick.fields.letGo),
+});
+export type StoredPick = typeof StoredPick.Type;
+
 const StoredDecision = Schema.Struct({
   runId: InitiativeRunId,
   decisionId: InitiativeRunDecisionId,
@@ -115,6 +124,7 @@ const StoredDecision = Schema.Struct({
   answeredAt: Text,
   changedTo: Text,
   reworkState: Schema.NullOr(InitiativeRunReworkState),
+  pick: Schema.NullOr(Schema.fromJsonString(StoredPick)),
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });
@@ -244,7 +254,7 @@ interface RecordInput {
 type UpdateDecisionValues = Partial<
   Pick<
     StoredDecision,
-    "round" | "answer" | "answerText" | "answeredAt" | "changedTo" | "reworkState"
+    "round" | "answer" | "answerText" | "answeredAt" | "changedTo" | "reworkState" | "pick"
   >
 >;
 
@@ -392,7 +402,7 @@ const PULL_REQUEST_BOOKKEEPING = [
   "seenAt",
 ];
 
-const JSON_FIELDS = ["taskIds", "workerIds", "belowNumbers", "earlierHeads", "options"];
+const JSON_FIELDS = ["taskIds", "workerIds", "belowNumbers", "earlierHeads", "options", "pick"];
 const columnOf = (field: string) =>
   field.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`) +
   (JSON_FIELDS.includes(field) ? "_json" : "");
@@ -1135,6 +1145,7 @@ const make = Effect.gen(function* () {
             answeredAt: null,
             changedTo: null,
             reworkState: null,
+            pick: null,
             createdAt: at,
             updatedAt: at,
             ...passed,

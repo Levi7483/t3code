@@ -13,7 +13,9 @@ import {
   finishPreview,
   interviewSections,
   nextUnanswered,
+  pullRequestKey,
   pullRequestStanding,
+  withStacked,
 } from "./initiativeInterview.ts";
 
 const AT = "2026-03-17T19:12:28.000Z";
@@ -49,6 +51,7 @@ const decision = (
     reworkState: null,
     reworkTaskIds: [],
     pullRequests: on.map(key),
+    pick: null,
     createdAt: AT,
     updatedAt: AT,
     ...rest,
@@ -65,6 +68,7 @@ const pullRequest = (
   taskId: null,
   threadId: null,
   belowNumber: null,
+  belowNumbers: fields.belowNumber == null ? [] : [fields.belowNumber],
   mergedIntoNumber: null,
   state: "held",
   headSha: null,
@@ -174,7 +178,6 @@ describe("changing a decision", () => {
     const effect = changeEffect(decision("a", { on }), prs);
     expect(numbers(effect.reworked)).toEqual(reworked);
     expect(numbers(effect.out)).toEqual(out);
-    expect(effect.holdsNothing).toBe(reworked.length + out.length === 0);
     expect(effect.needsConfirmation).toBe(needsConfirmation);
   });
 
@@ -202,6 +205,43 @@ it("previews what finishing releases", () => {
   expect(ids(preview.changed)).toEqual(["changed"]);
   expect(numbers(preview.released)).toEqual([1]);
   expect(numbers(preview.kept)).toEqual([2, 3]);
+});
+
+it("counts what a change without a pick holds, and leads to it", () => {
+  const pick = { hold: [key(1)], letGo: [], undecided: [key(3)] };
+  const unpicked = decision("unpicked", { answer: "change", on: [1], pick });
+  const prs = [1, 2, 3].map((number) => pullRequest(number));
+  const page = interview([decision("kept", { answer: "keep" }), unpicked], prs, 1);
+  expect(changeEffect(unpicked, prs)).toMatchObject({ needsPick: true, pickedNone: false });
+  const preview = finishPreview(page);
+  expect(ids(preview.unanswered)).toEqual([]);
+  expect(ids(preview.unpicked)).toEqual(["unpicked"]);
+  expect(numbers(preview.kept)).toEqual([1, 3]);
+  expect(nextUnanswered(page, null)?.id).toBe("unpicked");
+  const none = decision("none", {
+    answer: "change",
+    pick: { hold: [], letGo: [key(1)], undecided: [] },
+  });
+  expect(changeEffect(none, prs)).toMatchObject({ needsPick: false, pickedNone: true });
+  // Changing it once more asks again.
+  expect(changeEffect({ ...none, answer: null }, prs)).toMatchObject({
+    needsPick: true,
+    pickedNone: false,
+  });
+});
+
+it("holds what is stacked on a picked pull request", () => {
+  const prs = [pullRequest(3, { belowNumber: 2 }), pullRequest(2, { belowNumber: 1 })].concat(
+    pullRequest(1),
+    pullRequest(4),
+    pullRequest(5, { seenState: "merged", mergedIntoNumber: 1 }),
+    // Moved to another base since, so that only its history says so.
+    pullRequest(6, { belowNumber: 4, belowNumbers: [1, 4] }),
+  );
+  const held = withStacked(new Set([pullRequestKey(key(1))]), prs);
+  expect(numbers(prs.filter((pr) => held.has(pullRequestKey(pr))))).toEqual([3, 2, 1, 6]);
+  const merged = withStacked(new Set([pullRequestKey(key(5))]), prs);
+  expect(merged.size).toBe(5);
 });
 
 it("goes from one missing answer to the next, and back to the first", () => {

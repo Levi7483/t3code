@@ -65,14 +65,17 @@ const isNamedBy =
 const isCoveredBy = (pr: StoredRunPullRequest) => (task: ReworkFacts) =>
   isNamedBy(pr)(task) || pr.taskId === task.task.id;
 
-/** The open pull requests of a changed answer that no rework task of this round covers. */
+/** The held, open pull requests of a changed answer that no rework task of this round covers. */
 export const reworkGaps = (
   decision: ReworkedDecision,
   tasks: ReadonlyArray<ReworkFacts>,
   round: number,
 ) => {
   const reworks = reworkTasks(decision.decisionId, tasks, round).filter(isReworkApproved);
-  return decision.pullRequests.filter((pr) => isOpen(pr) && !reworks.some(isCoveredBy(pr)));
+  // One that is out already is followed by a new one, and can't be named by any task.
+  return decision.pullRequests.filter(
+    (pr) => pr.state === "held" && isOpen(pr) && !reworks.some(isCoveredBy(pr)),
+  );
 };
 
 /** Whether an agent may tell the worker of this pull request to go on with it. */

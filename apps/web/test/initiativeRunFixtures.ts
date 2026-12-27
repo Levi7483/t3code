@@ -39,6 +39,7 @@ export const heldPullRequest = (
   taskId: null,
   threadId: null,
   belowNumber: null,
+  belowNumbers: fields.belowNumber == null ? [] : [fields.belowNumber],
   mergedIntoNumber: null,
   state: "held",
   headSha: null,
@@ -51,6 +52,8 @@ export const heldPullRequest = (
   seenDraft: true,
   ...fields,
 });
+
+export const keyOf = (number: number) => ({ ...REPOSITORY, number });
 
 /** An important decision, easy to undo and made with high confidence, that touches `numbers`. */
 export const decision = (
@@ -79,7 +82,8 @@ export const decision = (
   changedTo: null,
   reworkState: null,
   reworkTaskIds: [],
-  pullRequests: numbers.map((number) => ({ ...REPOSITORY, number })),
+  pullRequests: numbers.map(keyOf),
+  pick: null,
   createdAt: AT,
   updatedAt: AT,
   ...fields,
@@ -173,7 +177,13 @@ export function serveInterview(id: string, options: ServeInterviewOptions) {
       ),
     );
   answer(WS_METHODS.initiativeRunAnswer, (sent: InitiativeRunAnswerInput) =>
-    setDecision(sent.decisionId, { answer: sent.answer, answerText: sent.text ?? null }),
+    setDecision(sent.decisionId, {
+      answer: sent.answer,
+      answerText: sent.text ?? null,
+      ...(sent.pick === undefined
+        ? {}
+        : { pick: { ...sent.pick, undecided: [] }, pullRequests: sent.pick.hold }),
+    }),
   );
   answer(WS_METHODS.initiativeRunFinish, (_sent: InitiativeRunFinishInput) =>
     setRun({ state: "finished" }),

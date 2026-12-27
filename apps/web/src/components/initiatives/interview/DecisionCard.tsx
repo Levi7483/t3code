@@ -36,6 +36,7 @@ import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { Radio, RadioGroup } from "../../ui/radio-group";
 import { Textarea } from "../../ui/textarea";
+import { HoldPicker, useHasUnsavedPick } from "./HoldPicker";
 import { PullRequestNames } from "./PullRequestNames";
 import type { InterviewActions } from "./useInterviewActions";
 
@@ -54,9 +55,14 @@ interface AnswerDraft {
 /** What the user entered and hasn't saved, by decision, so that leaving the page loses none of it. */
 const useAnswerDrafts = create<Readonly<Record<string, AnswerDraft | undefined>>>(() => ({}));
 
-/** Whether the user typed an answer to one of these and hasn't saved it. */
-export const useHasUnsavedAnswer = (decisions: ReadonlyArray<InitiativeRunDecision>) =>
-  useAnswerDrafts((drafts) => decisions.some(({ id }) => drafts[id] !== undefined));
+/** Whether the user typed or picked something for one of these and hasn't saved it. */
+export function useHasUnsavedAnswer(decisions: ReadonlyArray<InitiativeRunDecision>) {
+  const hasPick = useHasUnsavedPick(decisions);
+  const hasAnswer = useAnswerDrafts((drafts) =>
+    decisions.some(({ id }) => drafts[id] !== undefined),
+  );
+  return hasPick || hasAnswer;
+}
 
 const CONFIDENCE: Record<InitiativeRunConfidence, string> = {
   low: msg("Low confidence"),
@@ -116,6 +122,8 @@ export function DecisionCard({
   const touched = pullRequests.filter(
     (pr) => pr.state !== "before" && keys.has(pullRequestKey(pr)),
   );
+  const undecided = new Set(decision.pick?.undecided.map(pullRequestKey));
+  const unsure = pullRequests.filter((pr) => undecided.has(pullRequestKey(pr)));
   const explained = decisionToExplain(decision);
   const isTyping = useAnswerDrafts((drafts) => drafts[decision.id] !== undefined);
   // What a change does names them too.
@@ -215,9 +223,19 @@ export function DecisionCard({
             <PullRequestNames shown={touched} all={pullRequests} />
           </Fact>
         )}
+        {decision.reworkState !== "waiting" || unsure.length === 0 ? null : (
+          <Fact label={<T>T3 can't tell whether these rest on it, so they wait too:</T>}>
+            <PullRequestNames shown={unsure} all={pullRequests} />
+          </Fact>
+        )}
         {children}
         {actions === undefined || actions === null ? null : (
-          <Answer decision={decision} pullRequests={pullRequests} actions={actions} />
+          <Answer
+            threadRef={threadRef}
+            decision={decision}
+            pullRequests={pullRequests}
+            actions={actions}
+          />
         )}
         <div className="flex flex-wrap items-center gap-2">
           {explained === null ? null : (
@@ -271,10 +289,12 @@ export function Fact({
 }
 
 function Answer({
+  threadRef,
   decision,
   pullRequests,
   actions,
 }: {
+  readonly threadRef: ScopedThreadRef;
   readonly decision: InitiativeRunDecision;
   readonly pullRequests: PullRequests;
   readonly actions: InterviewActions;
@@ -496,6 +516,13 @@ function Answer({
             <UserText>{answerText}</UserText>
           </Fact>
           <ChangeEffect effect={effect} pullRequests={pullRequests} />
+          <HoldPicker
+            threadRef={threadRef}
+            decision={decision}
+            pullRequests={pullRequests}
+            actions={actions}
+            onSaved={() => focusDecision(id)}
+          />
         </>
       ) : null}
       {error === null ? null : (
@@ -559,13 +586,13 @@ export function ReadyAlready({
 
 /** What asking for something else does to the pull requests. It never starts work by itself. */
 export function ChangeEffect({
-  effect: { reworked, out, holdsNothing },
+  effect: { reworked, out, needsPick, pickedNone },
   pullRequests,
 }: {
   readonly effect: ReturnType<typeof changeEffect>;
   readonly pullRequests: PullRequests;
 }) {
-  if (reworked.length === 0 && out.length === 0 && !holdsNothing) return null;
+  if (reworked.length === 0 && out.length === 0 && !needsPick && !pickedNone) return null;
   const drafts = reworked.filter((pr) => !isReadyAlready(pr));
   return (
     <div className="flex flex-col gap-2">
@@ -584,12 +611,13 @@ export function ChangeEffect({
           <PullRequestNames shown={out} all={pullRequests} />
         </Fact>
       )}
-      {holdsNothing ? (
+      {needsPick ? (
         <p className="text-warning-foreground">
-          <T>
-            No open pull request is linked to this decision, so this change holds none back. Work
-            built on it would still be marked ready when you finish. Check for that first.
-          </T>
+          <T>T3 found no pull request that waited for this, so you pick which ones to hold.</T>
+        </p>
+      ) : pickedNone ? (
+        <p>
+          <T>You hold no pull request for this change.</T>
         </p>
       ) : null}
     </div>
