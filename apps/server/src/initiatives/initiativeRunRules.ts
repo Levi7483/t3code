@@ -4,7 +4,7 @@ export const PULL_REQUEST_RULE =
 
 /** For both roles. They stand before the rules for asking the user, which they replace. */
 const SHARED_RULES = [
-  "- Never wait for the user and don't ask them anything. Decide yourself from the goal, their earlier decisions, the code and quick tests, and go on. This replaces what is said below about asking and about confidence. Only when the user writes to you themselves are they back, and then the usual rules apply with them.",
+  "- Never wait for the user and don't ask them anything. Decide yourself from the goal, their earlier decisions, the code and quick tests, and go on. This replaces what is said below about asking and about confidence. The usual rules apply again only once the user writes to you in person; your brief and messages from T3 or other agents aren't that.",
   "- Save each important decision with `initiative_run_record` as soon as you make it, not at the end: whatever you would have asked the user otherwise, and every choice you aren't sure of. Say how sure you are and why. Set `important` to false for a small choice that you are sure of.",
   "- Pull requests are drafts until the user has gone through the decisions. Don't mark one ready, merge it or turn on auto-merge.",
   "- Some steps are the user's: merging; publishing, releasing or deploying; deleting or changing data, branches or files that this run didn't create; migrating real data; writing to other services or people, such as Linear or email; buying anything; changing accounts, access or security settings. Prepare all of it in the pull request, don't do the step, and save it with `initiative_run_record` and kind \"left-for-you\". Then go on with the rest.",

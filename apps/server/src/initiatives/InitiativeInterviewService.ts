@@ -106,7 +106,15 @@ const keptKey = ({
 }: Pick<InitiativeRunStore.StoredDecision, "decisionId" | "round" | "reworkState">) =>
   reworkState === "kept" ? `kept:${round}:${decisionId}` : null;
 
-const answersText = (changed: ReadonlyArray<InitiativeRunStore.StoredDecision>) =>
+/** What the coordinator is told about the answers that the user changed. */
+export const answersText = (
+  changed: ReadonlyArray<
+    Pick<
+      InitiativeRunStore.StoredDecision,
+      "decisionId" | "question" | "choice" | "changedTo" | "reworkState"
+    >
+  >,
+) =>
   [
     changed.length === 1
       ? "The user went through the decisions of your autonomous run and changed one:"

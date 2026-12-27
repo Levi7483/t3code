@@ -170,6 +170,29 @@ export const InitiativeTaskToolkit = Toolkit.make(
 export const PROPOSED_NOTE =
   "Saved, and waiting for the user's approval in the app. Nothing has started. Tell the user what waits for them, then end your turn.";
 
+/** What T3 and the user each decide while an autonomous run goes on without the user. */
+export const runNote = (
+  tasks: ReadonlyArray<{
+    readonly id: string;
+    readonly approval: string;
+    readonly isJudged: boolean;
+  }>,
+) => {
+  const list = (some: typeof tasks) => some.map(({ id }) => id).join(", ");
+  const judged = tasks.filter(({ approval, isJudged }) => approval === "approved" || isJudged);
+  const waiting = tasks.filter((task) => !judged.includes(task));
+  return [
+    "Saved.",
+    ...(judged.length === 0
+      ? []
+      : [
+          `T3 approves these itself, unless a second model finds them outside the goal, and starts each one when its turn comes: ${list(judged)}.`,
+        ]),
+    ...(waiting.length === 0 ? [] : [`These wait until the user is back: ${list(waiting)}.`]),
+    "Don't wait for the user. Go on with what else the goal needs, or end your turn.",
+  ].join(" ");
+};
+
 const TaskProposeTool = Tool.make("initiative_task_propose", {
   ...shared,
   description:
