@@ -19,6 +19,8 @@ import {
   RELAY_URL_SECRET,
 } from "../cloud/config.ts";
 import * as ServerConfig from "../config.ts";
+import { InitiativePlanApproval } from "../initiatives/InitiativePlanApproval.ts";
+import * as InitiativeRuns from "../initiatives/InitiativeRuns.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ServerEnvironment from "./ServerEnvironment.ts";
 
@@ -170,6 +172,43 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
           serverSelfUpdateProgress: advertised,
         });
       }),
+  );
+  it.effect("announces plan approval only once it is switched on", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const capabilitiesWith = Effect.fn("capabilitiesWith")(function* (
+        switched: Layer.Layer<never>,
+      ) {
+        const baseDir = yield* fs.makeTempDirectoryScoped();
+        const { capabilities } = yield* Effect.flatMap(
+          ServerEnvironment.ServerEnvironment,
+          (environment) => environment.getDescriptor,
+        ).pipe(
+          Effect.provide(
+            layerServerEnvironment(baseDir).pipe(Layer.provide(switched), Layer.fresh),
+          ),
+        );
+        return capabilities;
+      });
+      expect(yield* capabilitiesWith(Layer.empty)).not.toHaveProperty("initiativePlanApproval");
+      expect(yield* capabilitiesWith(Layer.succeed(InitiativePlanApproval, true))).toHaveProperty(
+        "initiativePlanApproval",
+        true,
+      );
+      // Runs need plan approval, so their own switch isn't enough.
+      const layerRuns = Layer.succeed(InitiativeRuns.InitiativeRuns, true);
+      const offered = yield* Effect.forEach(
+        [
+          Layer.empty,
+          layerRuns,
+          Layer.succeed(InitiativePlanApproval, true),
+          Layer.merge(layerRuns, Layer.succeed(InitiativePlanApproval, true)),
+        ],
+        (switched) =>
+          Effect.map(capabilitiesWith(switched), ({ initiativeRuns }) => initiativeRuns),
+      );
+      expect(offered).toEqual([undefined, undefined, undefined, true]);
+    }),
   );
   it.effect.each([
     { platform: "darwin", architecture: "arm64", supported: true },

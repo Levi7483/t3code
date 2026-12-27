@@ -6,6 +6,7 @@ import {
   INITIATIVE_WORKER_LIMIT_MAX,
   type InitiativePlanApproveInput,
   type InitiativePlanApproveResult,
+  type InitiativePlanContinueInput,
   type InitiativePlanProposeInput,
   type InitiativePlanRefusal,
   type InitiativePlanSendBackInput,
@@ -28,7 +29,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 
-import { INITIATIVE_HALT_MESSAGES } from "./InitiativeStore.ts";
+import * as InitiativeStore from "./InitiativeStore.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
 import { findWaitLoop, hasLiveWorker } from "./taskPlans.ts";
 
@@ -51,6 +52,10 @@ export class InitiativePlanService extends Context.Service<
     ) => Effect.Effect<void, InitiativeTaskError>;
     readonly setWorkerLimit: (
       input: InitiativePlanSetWorkerLimitInput,
+    ) => Effect.Effect<void, InitiativeTaskError>;
+    /** Lets the queue start tasks again after the stop the user saw. */
+    readonly continueQueue: (
+      input: InitiativePlanContinueInput,
     ) => Effect.Effect<void, InitiativeTaskError>;
   }
 >()("t3/initiatives/InitiativePlanService") {}
@@ -93,6 +98,7 @@ const checkExpectedFiles = Effect.fnUntraced(function* (
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const tasks = yield* InitiativeTaskService.InitiativeTaskService;
+  const { planApproval } = yield* InitiativeStore.InitiativeStore;
   const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 
   const requireOpen = Effect.fnUntraced(function* (id: ThreadId) {
@@ -104,7 +110,7 @@ const make = Effect.gen(function* () {
     `;
     if (row === undefined) return yield* refuse("not-found", "Initiative not found.");
     if (row.archived === 1) {
-      return yield* refuse("wrong-status", INITIATIVE_HALT_MESSAGES.archived);
+      return yield* refuse("wrong-status", InitiativeStore.INITIATIVE_HALT_MESSAGES.archived);
     }
   });
 
@@ -430,7 +436,55 @@ const make = Effect.gen(function* () {
     );
   });
 
-  return InitiativePlanService.of({ propose, approve, withdraw, sendBack, setWorkerLimit });
+  const continueQueue: InitiativePlanService["Service"]["continueQueue"] = Effect.fn(
+    "InitiativePlanService.continueQueue",
+  )(function* ({ initiativeId, stoppedAt }) {
+    const isOlderStop = yield* changing(
+      initiativeId,
+      "T3 Code couldn't continue the queue. Try again.",
+      Effect.gen(function* () {
+        const [queue] = yield* sql<{ readonly stoppedAt: string }>`
+          SELECT stopped_at AS "stoppedAt" FROM initiative_queues
+          WHERE coordinator_thread_id = ${initiativeId} AND stopped_at IS NOT NULL
+        `;
+        if (!planApproval || queue === undefined) return false;
+        if (queue.stoppedAt !== stoppedAt) return true;
+        const now = yield* nowIso;
+        yield* sql`
+          UPDATE initiative_queues SET ${sql.update({
+            stopped_reason: null,
+            stopped_at: null,
+            stop_notice: null,
+            updated_at: now,
+          })}
+          WHERE coordinator_thread_id = ${initiativeId}
+        `;
+        // What workers did before this never counts again, also when one fails only later.
+        yield* sql`
+          UPDATE initiative_worker_starts
+          SET first_turn = 'ended', first_turn_at = COALESCE(first_turn_at, ${now})
+          WHERE coordinator_thread_id = ${initiativeId}
+        `;
+        return false;
+      }),
+    );
+    // Refused only now, because a newer stop may have been found and saved by the same change.
+    if (isOlderStop) {
+      return yield* refuse(
+        "wrong-status",
+        "The queue stopped again since you last looked. Check the new reason, then continue.",
+      );
+    }
+  });
+
+  return InitiativePlanService.of({
+    propose,
+    approve,
+    withdraw,
+    sendBack,
+    setWorkerLimit,
+    continueQueue,
+  });
 });
 
 export const layer = Layer.effect(InitiativePlanService, make);

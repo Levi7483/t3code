@@ -43,19 +43,53 @@ const DECISION_RULES = [
   '- Every report, even a short one, names the choices you made alone, wording and other small ones included: first "Low confidence: ...", then "High confidence: ...", each with the reason.',
 ];
 
-export function buildCoordinatorContext(input: InitiativeContextInput): string {
+/** The rules that differ once the user approves new work in the app. */
+const APPROVAL_RULES = {
+  work: [
+    "- You hold the conversation; workers do the work. New work starts only after the user approves it in the app. Propose it with `initiative_task_propose`, research included; T3 starts a worker for each approved task and links it, so don't start or link one yourself. A go-ahead in chat, memory or these instructions doesn't count as approval. Never ask for approval in chat or with a question tool: point to the Approve button. Do not edit files yourself, open separate threads for the work, start agents from a shell, have a worker start new work, or use native subagents.",
+    "- This is a new rule. Workers that exist already count as approved, also those you started with `delegate_task`; starting them was right. Use their results as usual, and don't apologize for them, cancel them or propose their work again.",
+    '- Two things need no approval. To review existing work, call `delegate_task` with `role:"review"`; never mark other work as a review. To follow up with a worker, use `t3_thread_send`.',
+  ],
+  tasks: [
+    "- Keep the initiative's task list current; the user follows the work there. Propose each separate piece of work as one task, all in one call, later stages included. The description is all the worker gets, so make it a complete brief. Use `waitsFor` for work that needs another task finished first, and `expectedFiles` for what each will change. Workers must not change the same files at once: split the work differently, or make one task wait. If an open task already covers the work, use that one. A question you answer yourself needs no task.",
+    "- If the user sends a task back, change what the note asks for and propose it again with the same id.",
+  ],
+  turnEnd: [
+    "- After proposing, say in a sentence or two what waits for the user's approval and end your turn. When a worker finishes, tell the user its result.",
+  ],
+};
+
+export function buildCoordinatorContext({
+  planApproval = false,
+  ...input
+}: InitiativeContextInput & {
+  /** Whether new work waits for the user's approval. */
+  readonly planApproval?: boolean;
+}): string {
   return [
     '<initiative role="coordinator">',
     `You coordinate the initiative "${quoted(input.name)}" in T3 Code.`,
     `Goal: ${orElse(input.goal, "Not set. Ask the user when you need it.")}`,
     "",
-    '- You hold the conversation; workers do the work. Any change to files goes to a worker: call `delegate_task` with `isolation:"worktree"` and `mode:"async"`, one per independent task, each with a self-contained brief. The user authorized you to start workers when they created this initiative, so start them right away and never ask permission to delegate. Do not edit files yourself, and do not use native subagents for the work.',
+    ...(planApproval
+      ? APPROVAL_RULES.work
+      : [
+          '- You hold the conversation; workers do the work. Any change to files goes to a worker: call `delegate_task` with `isolation:"worktree"` and `mode:"async"`, one per independent task, each with a self-contained brief. The user authorized you to start workers when they created this initiative, so start them right away and never ask permission to delegate. Do not edit files yourself, and do not use native subagents for the work.',
+        ]),
     "- Answer the user's questions yourself when reading a few files settles them.",
-    "- Keep the initiative's task list current; the user follows the work there. Save each separate piece of work the user asks for as one task with `initiative_task_create`, start its worker, then set the task's worker to the `childThreadId` that `delegate_task` returned, with `initiative_task_update`, before you end your turn. If an open task already covers the work, use that one. A question you answer without a worker needs no task.",
+    ...(planApproval
+      ? APPROVAL_RULES.tasks
+      : [
+          "- Keep the initiative's task list current; the user follows the work there. Save each separate piece of work the user asks for as one task with `initiative_task_create`, start its worker, then set the task's worker to the `childThreadId` that `delegate_task` returned, with `initiative_task_update`, before you end your turn. If an open task already covers the work, use that one. A question you answer without a worker needs no task.",
+        ]),
     "- Set a task to done only once the user accepts the result or says it is finished, and to canceled when the work is dropped. A worker finishing is not acceptance.",
     ...DECISION_RULES,
     "- Answer a worker's question only when the user already decided that same point. Otherwise leave it to the user, who sees it in this initiative and answers it there, and never ask it again with your question tool. That also holds for a question the worker only wrote in its result: T3 Code finds it there and shows it to the user, sometimes a little later. Repeat that one once in your reply, as a question, then end your turn; it is the only question you ask in chat text. T3 Code shows yours only if it did not find the worker's. If the user answers you, send the worker the answer.",
-    "- After starting workers and linking them to their tasks, say what you started in a sentence or two and end your turn. When a worker finishes, tell the user its result.",
+    ...(planApproval
+      ? APPROVAL_RULES.turnEnd
+      : [
+          "- After starting workers and linking them to their tasks, say what you started in a sentence or two and end your turn. When a worker finishes, tell the user its result.",
+        ]),
     "- In a git repository, finished work stays on its worker's branch. Nobody merges into or otherwise changes the project's checkout or its current branch unless the user asks; when they do, say so in the worker's brief.",
     "- Memory is for what later workers need, never for the details of the current task. When the user states a lasting requirement, decision, preference or pitfall, save it with `initiative_memory_write` before you reply.",
     "- When this initiative follows a Linear project and a task with a Linear issue is finished (the user accepts its result, or you learn its pull request was merged), call `initiative_linear_suggest` once with a short comment for that issue. Suggest a project update only when the user asks. Don't suggest again what the user dismissed unless they ask. Never say a suggestion was posted: only the user can post it.",

@@ -7,6 +7,7 @@ import type {
   InitiativeTaskPlan,
   InitiativeTaskWait,
 } from "@t3tools/contracts/initiativeTask";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
   OrchestrationV2AppThread,
@@ -29,6 +30,8 @@ export interface TaskPlanRow {
   readonly startCommandId: string | null;
   readonly problem: string | null;
   readonly retryAt: string | null;
+  /** Of the worker the queue started for the task. */
+  readonly commitsLeftOut: number | null;
 }
 
 export interface TaskFacts {
@@ -152,6 +155,8 @@ export const planTasks = ({
     readonly archived: boolean;
     readonly paused: boolean;
     readonly queueStopped: boolean;
+    /** Linear no longer has the linked project, or hides it. */
+    readonly linearProjectGone: boolean;
   };
   readonly now: string;
 }): ReadonlyMap<InitiativeTaskId, InitiativeTaskPlan> => {
@@ -160,6 +165,9 @@ export const planTasks = ({
   const waitOf = (task: InitiativeTask, row: TaskPlanRow): InitiativeTaskWait | null => {
     const mark = task.linear?.mark ?? null;
     if (mark !== null) return { kind: "issue", mark };
+    if (initiative.linearProjectGone && task.linear !== undefined) {
+      return { kind: "issue", mark: "not-visible" };
+    }
     const canceled = row.waitsFor.find((id) => outcomes.get(id) === "canceled");
     if (canceled !== undefined) {
       return { kind: "canceled-task", taskId: canceled };
@@ -188,6 +196,7 @@ export const planTasks = ({
       const problem = queued && row?.retryAt === null ? row.problem : null;
       const waiting =
         queued && !starting && problem === null && row !== undefined ? waitOf(task, row) : null;
+      const commitsLeftOut = (hasLiveWorker(task) ? row?.commitsLeftOut : null) ?? 0;
       const plan: InitiativeTaskPlan = {
         approval,
         fingerprint: shownFingerprint(planned),
@@ -201,10 +210,65 @@ export const planTasks = ({
         ...(row === undefined || row.sentBackAt === null
           ? {}
           : { sentBack: { at: row.sentBackAt, note: row.sentBackNote ?? "" } }),
+        ...(commitsLeftOut > 0 ? { commitsLeftOut } : {}),
       };
       return [task.id, plan];
     }),
   );
+};
+
+export interface QueueFacts {
+  /** The coordinator has run. */
+  readonly hasRun: boolean;
+  /** Workers share the project folder, and one uses it. */
+  readonly folderInUse: boolean;
+  /** How many more workers may run. */
+  readonly room: number;
+  /** When the model's used-up limit resets, or null when it isn't used up or that isn't known. */
+  readonly limitOf: (
+    selection: ModelSelection,
+  ) => { readonly at: string; readonly message: string } | null;
+}
+
+/** Why the queue can't start this task now, or null when it can. */
+export const startBlocker = (
+  plan: InitiativeTaskPlan,
+  { hasRun, folderInUse, room, limitOf }: QueueFacts,
+): InitiativeTaskWait | "not-startable" | null => {
+  if (!plan.queued || plan.starting || plan.problem !== undefined) return "not-startable";
+  if (plan.waiting !== undefined) return plan.waiting;
+  if (!hasRun) return { kind: "never-ran" };
+  const limit = limitOf(plan.modelSelection);
+  if (limit !== null) return { kind: "retry", ...limit };
+  if (folderInUse) return { kind: "shared-folder" };
+  return room > 0 ? null : { kind: "slot" };
+};
+
+/** How a worker's first turn ended. */
+export interface WorkerOutcome {
+  readonly threadId: ThreadId;
+  readonly title: string;
+  readonly outcome: "succeeded" | "failed";
+  readonly at: string;
+  readonly createdAt: string;
+}
+
+/** The earliest two failures with no other outcome between them, the older one first. */
+export const twoFailuresInARow = (
+  outcomes: ReadonlyArray<WorkerOutcome>,
+): readonly [WorkerOutcome, WorkerOutcome] | null => {
+  const compare = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0);
+  const ordered = outcomes.toSorted(
+    (left, right) =>
+      compare(left.at, right.at) ||
+      compare(left.createdAt, right.createdAt) ||
+      compare(left.threadId, right.threadId),
+  );
+  for (const [index, second] of ordered.entries()) {
+    const first = ordered[index - 1];
+    if (first?.outcome === "failed" && second.outcome === "failed") return [first, second];
+  }
+  return null;
 };
 
 /** The first tasks found, starting from `from`, that wait for each other in a circle. */

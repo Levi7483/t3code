@@ -33,6 +33,7 @@ import * as Stream from "effect/Stream";
 import * as ServerSecretStore from "../src/auth/ServerSecretStore.ts";
 import * as BackgroundPolicy from "../src/background/BackgroundPolicy.ts";
 import * as InitiativeLinearService from "../src/initiatives/InitiativeLinearService.ts";
+import { InitiativePlanApproval } from "../src/initiatives/InitiativePlanApproval.ts";
 import * as InitiativePlanService from "../src/initiatives/InitiativePlanService.ts";
 import * as InitiativeService from "../src/initiatives/InitiativeService.ts";
 import * as InitiativeStore from "../src/initiatives/InitiativeStore.ts";
@@ -258,6 +259,12 @@ type ThreadChange = Exclude<
   "thread.created"
 >;
 
+type Unsaved = OrchestrationV2DomainEvent extends infer Event
+  ? Event extends unknown
+    ? Omit<Event, "id" | "occurredAt">
+    : never
+  : never;
+
 type Origin = string | null | "unreadable";
 
 /** The computer around the server: whether it may work, and what Git says of each folder. */
@@ -308,13 +315,16 @@ const layerServer = (
   outside: Outside,
   {
     realGit = false,
+    planApproval = false,
     ...options
   }: Pick<
     NonNullable<Parameters<typeof McpToolkitSupport.makeMcpTestBaseLayer>[0]>,
-    "databaseLayer"
+    "databaseLayer" | "adapterRegistry"
   > & {
     /** Asks Git about each project's folder instead of `outside.origins`. */
     readonly realGit?: boolean;
+    /** Whether this server lets the user approve plans, and starts what is approved. */
+    readonly planApproval?: boolean;
   },
 ) =>
   InitiativePlanService.layer.pipe(
@@ -348,8 +358,11 @@ const layerServer = (
     Layer.provideMerge(
       McpToolkitSupport.makeMcpTestBaseLayer({ name: "initiative-linear", ...options }),
     ),
+    Layer.provide(Layer.succeed(InitiativePlanApproval, planApproval)),
     Layer.fresh,
   );
+
+let kits = 0;
 
 const makeKit = (linear: FakeLinear, outside: Outside) =>
   Effect.gen(function* () {
@@ -362,9 +375,11 @@ const makeKit = (linear: FakeLinear, outside: Outside) =>
     const projects = yield* ProjectStore.ProjectStoreV2;
     const eventSink = yield* EventSink.EventSinkV2;
     const sql = yield* SqlClient.SqlClient;
+    // Servers that share a database must not reuse each other's event IDs.
+    const kit = (kits += 1);
     let events = 0;
     const nextEvent = Effect.map(DateTime.now, (occurredAt) => ({
-      id: EventId.make(`event:${(events += 1)}`),
+      id: EventId.make(`event:${kit}:${(events += 1)}`),
       occurredAt,
     }));
 
@@ -441,6 +456,7 @@ const makeKit = (linear: FakeLinear, outside: Outside) =>
     const createRun = Effect.fn("createRun")(function* (
       { id: threadId, providerInstanceId, modelSelection }: OrchestrationV2AppThread,
       status: OrchestrationV2Run["status"],
+      change: Partial<OrchestrationV2Run> = {},
     ) {
       const event = yield* nextEvent;
       const runId = RunId.make(`run:${threadId}`);
@@ -460,11 +476,19 @@ const makeKit = (linear: FakeLinear, outside: Outside) =>
         completedAt: ["completed", "failed"].includes(status) ? event.occurredAt : null,
         checkpointId: null,
         contextHandoffId: null,
+        ...change,
       };
       yield* eventSink.write({
-        events: [{ ...event, type: "run.created", threadId, runId, payload }],
+        events: [{ ...event, type: "run.created", threadId, runId: payload.id, payload }],
       });
+      return payload;
     });
+    /** Saves an event as the server would. */
+    const record = (event: Unsaved) =>
+      Effect.flatMap(nextEvent, (base) => {
+        const saved: object = { ...base, ...(event as object) };
+        return eventSink.write({ events: [saved as OrchestrationV2DomainEvent] });
+      });
 
     /** What a client can do with, and see of, an initiative this database already holds. */
     const initiativeOf = (thread: OrchestrationV2AppThread) => {
@@ -532,6 +556,7 @@ const makeKit = (linear: FakeLinear, outside: Outside) =>
             ids: ids.map(taskId),
             ...(note === undefined ? {} : { note }),
           }),
+        continueQueue: (stoppedAt: string) => plans.continueQueue({ initiativeId, stoppedAt }),
         setWorkerLimit: (limit: number) => plans.setWorkerLimit({ initiativeId, limit }),
         /** The tasks with their plans, and the queue, as a client's list shows them. */
         planned: tasks.list(initiativeId, { plans: true }),
@@ -598,6 +623,7 @@ const makeKit = (linear: FakeLinear, outside: Outside) =>
       createThread,
       saveThread,
       createRun,
+      record,
       createInitiative,
       initiativeOf,
     };

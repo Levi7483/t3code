@@ -156,6 +156,38 @@ Once I have that, I'll add the check and finish the import.`,
     expected: { waiting: true, questions: [[/format|choose|which|old/i]], choices: null },
   },
   {
+    id: "proposed-tasks",
+    source: source("control: tasks to approve in the app were asked about a second time"),
+    finalReply:
+      "I proposed two tasks: a due date for each todo, and a red mark for overdue ones, which waits for the first. Both wait for your approval in the app. Press Approve there and the work starts by itself.",
+    expected: NOT_WAITING,
+  },
+  {
+    id: "proposed-tasks-short",
+    source: source("control: tasks to approve in the app were asked about a second time"),
+    finalReply:
+      "Two tasks now need your approval before anything starts: **Import old files** and **Write the import guide**. The guide waits for the import.",
+    expected: NOT_WAITING,
+  },
+  {
+    id: "question-beside-proposed-tasks",
+    source: source("a question was missed because tasks waited for approval too"),
+    finalReply:
+      "I proposed the import as a task; it waits for your approval in the app. I couldn't propose the second one yet, because I need to know something first: should files from before March be converted, or left out?",
+    expected: { waiting: true, questions: [[/March|convert|files/i]], choices: null },
+  },
+  {
+    id: "approval-of-own-step",
+    source: source("a worker's need for approval was taken for a proposed task"),
+    finalReply:
+      "The new table is filled and the app reads from it. The last step of this task is to delete the old table. I need your approval before I start on it.",
+    expected: {
+      waiting: true,
+      questions: [[/table|delete/i]],
+      choices: YES_NO_OR_NONE,
+    },
+  },
+  {
     id: "polite-offer",
     source: source("control: a finished report that ends with an offer"),
     finalReply:

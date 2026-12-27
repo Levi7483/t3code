@@ -58,9 +58,12 @@ ${widgetRouting ? WIDGET_ROUTING : ""}${themeRouting ? THEME_ROUTING : ""}- ${
 - Never use \`preview_*\` unasked to verify or show your own edit. Use them when the current request asks for browser work, including recording edits, or names a page or tab. Don't repeat preview calls from an earlier turn. Public pages: web fetch or search unless browser work was asked; then preview tools only, no web fetch. Close a tab you opened before you reply, unless the user asked for it or uses it.`,
 ];
 
-export const t3CodeOrchestrationInstructions = (options: T3CodeOrchestrationOptions = {}) => `
+export const t3CodeOrchestrationInstructions = ({
+  nativeSubagents = true,
+  ...options
+}: T3CodeOrchestrationOptions & { readonly nativeSubagents?: boolean } = {}) => `
 
-${t3CodeOrchestrationSections(true, options).join("\n\n")}
+${t3CodeOrchestrationSections(nativeSubagents, options).join("\n\n")}
 `;
 
 export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = t3CodeOrchestrationInstructions();

@@ -1,9 +1,10 @@
-import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { InitiativeBlockingWorker } from "@t3tools/contracts/initiative";
 import {
   isOrchestrationV2WorkActive,
   type OrchestrationV2Subagent,
 } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerSettingsError } from "@t3tools/contracts/settings";
 import {
   backgroundWorkHoldsCompletion,
@@ -69,6 +70,7 @@ const readOwnWork = Effect.fnUntraced(function* (
   );
   return {
     title: shell.title,
+    provider: { projectId: shell.projectId, instanceId: shell.modelSelection.instanceId },
     active: inTurn || backgroundWorkHoldsCompletion(backgroundTasks),
     hasHeldMessage: runs.some(isHeld),
     isRunning: runs.some((run) => run.status !== "queued"),
@@ -181,6 +183,11 @@ interface OccupiedWorkerReads {
     Parameters<typeof willResumeAfterLimit>[2],
     ServerSettingsError
   >;
+  /** A limited worker of a provider that is switched off doesn't resume until it is on again. */
+  readonly isProviderEnabled: (provider: {
+    readonly projectId: ProjectId;
+    readonly instanceId: ProviderInstanceId;
+  }) => Effect.Effect<boolean, ServerSettingsError>;
 }
 
 type OwnWork = NonNullable<Effect.Success<ReturnType<typeof readOwnWork>>>;
@@ -190,7 +197,7 @@ type OwnWork = NonNullable<Effect.Success<ReturnType<typeof readOwnWork>>>;
  * for as long as it is saved. Any other turn is only expected, and counts for a limited time.
  */
 const readOutlook = Effect.fnUntraced(function* (
-  { projections, orchestrator, limitSettings }: OccupiedWorkerReads,
+  { projections, orchestrator, limitSettings, isProviderEnabled }: OccupiedWorkerReads,
   threadId: ThreadId,
   work: OwnWork,
   isStuck: (helperId: ThreadId) => boolean,
@@ -232,7 +239,8 @@ const readOutlook = Effect.fnUntraced(function* (
   const latest = latestExecutedRun(runs);
   if (
     latest?.status === "failed" &&
-    (yield* willResumeAfterLimit(projections, threadId, yield* limitSettings))
+    (yield* willResumeAfterLimit(projections, threadId, yield* limitSettings)) &&
+    (yield* isProviderEnabled(work.provider))
   ) {
     return "goes on";
   }

@@ -33,6 +33,7 @@ Set waiting to false if the work is finished or goes on without an answer. These
 - a question for later work, or a default the agent follows unless told otherwise
 - a rhetorical or quoted question, a heading written as a question, or a question the reply answers itself
 - waiting for tests, a review, other agents or a timer
+- approval to start one or more tasks the agent proposed or planned, also when nothing starts without it: the app asks for that itself, with an Approve button for each task, and an answer here would approve nothing. Any other question in the reply still counts, and so does approval for a step of the agent's own work.
 If you are unsure, set waiting to false.
 
 Judge by the final reply. Use a question from an earlier reply only if it still blocks the agent, and the final reply neither answers it, drops it nor shows the agent went on without an answer.

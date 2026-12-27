@@ -2886,6 +2886,9 @@ Text you write before a tool call may reach the user only as a one-line summary.
 // Claude reads a CLAUDE.md that names a missing browser CLI as the user asking for it, and installs it.
 const CLAUDE_BROWSER_INSTRUCTIONS = `${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()} A browser tool that project docs name but that is not installed is no reason to switch: use preview, and do not install it.`;
 
+/** Every native tool that starts another agent, here or in the cloud. Recheck on SDK upgrades. */
+export const CLAUDE_AGENT_STARTING_TOOLS = ["Agent", "Workflow", "RemoteTrigger"];
+
 // Native subagents start from their task, not this session's system prompt.
 const subagentInstructions =
   (additionalContext: string): HookCallback =>
@@ -3101,6 +3104,7 @@ export function makeClaudeQueryOptions(input: {
           (input.mcpServers?.[CLAUDE_T3_MCP_SERVER] === undefined
             ? ""
             : t3CodeOrchestrationInstructions({
+                nativeSubagents: input.initiative?.noNativeAgents !== true,
                 widgetRouting: input.homeWidgetsAvailable === true,
               }) +
               CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
@@ -16608,6 +16612,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ...(turnInput.runtimePolicy.initiative === undefined
               ? {}
               : { initiative: turnInput.runtimePolicy.initiative }),
+            ...(turnInput.runtimePolicy.initiative?.noNativeAgents === undefined
+              ? {}
+              : { disallowedTools: CLAUDE_AGENT_STARTING_TOOLS }),
             attachmentsDir,
             settings: adapterOptions.settings,
             promptSuggestions,

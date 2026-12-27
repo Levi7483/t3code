@@ -137,7 +137,9 @@ import {
   hasRunningDelegatedTasks,
   threadIdsBelow,
 } from "./DelegatedWork.ts";
+import { SaveWithCommand } from "./SaveWithCommand.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
+import { NEEDS_APPROVAL_MESSAGE } from "../initiatives/coordinatorStartGate.ts";
 import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import { ServerActivation, withoutParentSpan } from "../serverActivation.ts";
@@ -498,6 +500,16 @@ export class OrchestratorInitiativeHaltedError extends Schema.TaggedError<Orches
   }
 }
 
+/** Not recorded as a rejection, so the same command can be sent again as a review. */
+export class OrchestratorNeedsApprovalError extends Schema.TaggedError<OrchestratorNeedsApprovalError>()(
+  "OrchestratorNeedsApprovalError",
+  { commandId: CommandId, threadId: ThreadId },
+) {
+  override get message(): string {
+    return NEEDS_APPROVAL_MESSAGE;
+  }
+}
+
 /**
  * Its modes or model changed, or it was deleted, while its worker was starting. Not recorded as a
  * rejection, so the worker can be worked out again and sent with the same command.
@@ -554,6 +566,7 @@ export const OrchestratorV2Error = Schema.Union([
   OrchestratorRuntimeModeAboveCeilingError,
   OrchestratorSteerBlockedByQuestionError,
   OrchestratorInitiativeHaltedError,
+  OrchestratorNeedsApprovalError,
   OrchestratorCoordinatorChangedError,
 ]);
 export type OrchestratorV2Error = typeof OrchestratorV2Error.Type;
@@ -2146,13 +2159,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
   const refuseWhileInitiativeHalted = Effect.fn("Orchestrator.refuseWhileInitiativeHalted")(
     function* (command: { readonly commandId: CommandId; readonly threadId: ThreadId }) {
-      const halt = yield* initiativeHalt(command.threadId);
-      if (halt === null) return;
-      return yield* new OrchestratorInitiativeHaltedError({
-        commandId: command.commandId,
-        threadId: command.threadId,
-        halt,
-      });
+      const { commandId, threadId } = command;
+      const membership = yield* initiatives
+        .membershipOf(threadId)
+        .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+      const halt = membership?.halt ?? null;
+      if (halt === null) return membership;
+      return yield* new OrchestratorInitiativeHaltedError({ commandId, threadId, halt });
     },
   );
   const runtimePolicy = yield* RuntimePolicyV2;
@@ -20361,10 +20374,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     // Under the thread lock, so work accepted before a pause is there for the pause to stop.
     if (STARTS_WORK_COMMANDS.has(command.type)) {
-      yield* refuseWhileInitiativeHalted({
+      const membership = yield* refuseWhileInitiativeHalted({
         commandId: command.commandId,
         threadId: commandThreadId(command),
       });
+      if (
+        initiatives.planApproval &&
+        membership?.role === "coordinator" &&
+        command.type === "delegated_task.request" &&
+        command.role !== "review" &&
+        (yield* InitiativeWorkerStartDispatch)?.id !== command.parentThreadId
+      ) {
+        return yield* new OrchestratorNeedsApprovalError({
+          commandId: command.commandId,
+          threadId: command.parentThreadId,
+        });
+      }
     }
 
     // Recheck under the lock; the user may have raised modes since sender preflight.
@@ -20553,6 +20578,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       } satisfies OrchestratorV2DispatchResult;
     }
     const acceptedAt = plan.events.at(-1)?.occurredAt ?? (yield* DateTime.now);
+    const saveWithCommand = yield* SaveWithCommand;
     const committed = yield* eventSink
       .commitCommand({
         commandId: command.commandId,
@@ -20579,6 +20605,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(plan.updateDelegatedCompletionOnlyRunId === undefined
           ? {}
           : { updateDelegatedCompletionOnlyRunId: plan.updateDelegatedCompletionOnlyRunId }),
+        ...(saveWithCommand?.commandId === command.commandId
+          ? // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- What is saved may fail with anything.
+            { alongside: saveWithCommand.save }
+          : {}),
       })
       .pipe(
         Effect.mapError(

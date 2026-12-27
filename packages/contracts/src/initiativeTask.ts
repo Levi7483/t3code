@@ -90,7 +90,18 @@ export const InitiativeTaskWait = Schema.Union([
   /** Not done yet, or no longer in the initiative. */
   Schema.Struct({ kind: Schema.Literal("tasks"), taskIds: Schema.Array(InitiativeTaskId) }),
   Schema.Struct({ kind: Schema.Literal("retry"), at: IsoDateTime, message: Schema.String }),
-  Schema.Struct({ kind: Schema.Literals(["archived", "paused", "queue-stopped", "slot"]) }),
+  Schema.Struct({
+    kind: Schema.Literals([
+      "archived",
+      "paused",
+      "queue-stopped",
+      "slot",
+      /** The coordinator has never run. */
+      "never-ran",
+      /** Workers share the project folder, and another one uses it. */
+      "shared-folder",
+    ]),
+  }),
 ]);
 export type InitiativeTaskWait = typeof InitiativeTaskWait.Type;
 
@@ -113,6 +124,8 @@ export const InitiativeTaskPlan = Schema.Struct({
   /** Why a queued task without a problem can't start yet. */
   waiting: ForwardCompatibleOptional(InitiativeTaskWait),
   sentBack: Schema.optionalKey(Schema.Struct({ at: IsoDateTime, note: Schema.String })),
+  /** Local commits its worker doesn't have. Absent when there are none, or it isn't known. */
+  commitsLeftOut: Schema.optionalKey(Schema.Int),
 });
 export type InitiativeTaskPlan = typeof InitiativeTaskPlan.Type;
 

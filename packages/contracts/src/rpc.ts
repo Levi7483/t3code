@@ -554,10 +554,17 @@ import {
 import {
   InitiativePlanApproveInput,
   InitiativePlanApproveResult,
+  InitiativePlanContinueInput,
   InitiativePlanSendBackInput,
   InitiativePlanSetWorkerLimitInput,
   InitiativePlanWithdrawInput,
 } from "./initiativePlan.ts";
+import {
+  InitiativeInterview,
+  InitiativeRunError,
+  InitiativeRunInput,
+  InitiativeRunStatus,
+} from "./initiativeRun.ts";
 import {
   InitiativeTask,
   InitiativeTaskCreateInput,
@@ -796,6 +803,8 @@ export const WS_METHODS = {
   initiativesDelete: "initiatives.delete",
   initiativeLastSeenSubscribe: "initiativeLastSeen.subscribe",
   initiativeLastSeenMark: "initiativeLastSeen.mark",
+  initiativeRunSubscribe: "initiativeRun.subscribe",
+  initiativeRunSubscribeInterview: "initiativeRun.subscribeInterview",
   initiativeTasksSubscribe: "initiativeTasks.subscribe",
   initiativeTasksSubscribeDetails: "initiativeTasks.subscribeDetails",
   initiativeTasksCreate: "initiativeTasks.create",
@@ -804,6 +813,7 @@ export const WS_METHODS = {
   initiativePlanWithdraw: "initiativePlan.withdraw",
   initiativePlanSendBack: "initiativePlan.sendBack",
   initiativePlanSetWorkerLimit: "initiativePlan.setWorkerLimit",
+  initiativePlanContinue: "initiativePlan.continue",
   initiativeLinearSubscribe: "initiativeLinear.subscribe",
   initiativeLinearSetAgentWrites: "initiativeLinear.setAgentWrites",
   initiativeLinearListProjects: "initiativeLinear.listProjects",
@@ -2887,6 +2897,20 @@ const WsInitiativeLastSeenMarkRpc = Rpc.make(WS_METHODS.initiativeLastSeenMark, 
   error: Schema.Union([InitiativeTaskError, EnvironmentAuthorizationError]),
 });
 
+const WsInitiativeRunSubscribeRpc = Rpc.make(WS_METHODS.initiativeRunSubscribe, {
+  payload: InitiativeRunInput,
+  success: InitiativeRunStatus,
+  error: Schema.Union([InitiativeRunError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsInitiativeRunSubscribeInterviewRpc = Rpc.make(WS_METHODS.initiativeRunSubscribeInterview, {
+  payload: InitiativeRunInput,
+  success: Schema.NullOr(InitiativeInterview),
+  error: Schema.Union([InitiativeRunError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
 const WsInitiativeTasksSubscribeRpc = Rpc.make(WS_METHODS.initiativeTasksSubscribe, {
   payload: InitiativeTaskListInput,
   success: InitiativeTaskListResult,
@@ -2933,6 +2957,12 @@ const WsInitiativePlanSendBackRpc = Rpc.make(WS_METHODS.initiativePlanSendBack, 
 
 const WsInitiativePlanSetWorkerLimitRpc = Rpc.make(WS_METHODS.initiativePlanSetWorkerLimit, {
   payload: InitiativePlanSetWorkerLimitInput,
+  success: Schema.Struct({}),
+  error: Schema.Union([InitiativeTaskError, EnvironmentAuthorizationError]),
+});
+
+const WsInitiativePlanContinueRpc = Rpc.make(WS_METHODS.initiativePlanContinue, {
+  payload: InitiativePlanContinueInput,
   success: Schema.Struct({}),
   error: Schema.Union([InitiativeTaskError, EnvironmentAuthorizationError]),
 });
@@ -3213,6 +3243,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsInitiativesDeleteRpc,
   WsInitiativeLastSeenSubscribeRpc,
   WsInitiativeLastSeenMarkRpc,
+  WsInitiativeRunSubscribeRpc,
+  WsInitiativeRunSubscribeInterviewRpc,
   WsInitiativeTasksSubscribeRpc,
   WsInitiativeTasksSubscribeDetailsRpc,
   WsInitiativeTasksCreateRpc,
@@ -3221,6 +3253,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsInitiativePlanWithdrawRpc,
   WsInitiativePlanSendBackRpc,
   WsInitiativePlanSetWorkerLimitRpc,
+  WsInitiativePlanContinueRpc,
   WsInitiativeLinearSubscribeRpc,
   WsInitiativeLinearSetAgentWritesRpc,
   WsInitiativeLinearListProjectsRpc,

@@ -1,7 +1,10 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
+import { CommandId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as SecretResolverCore from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
@@ -9,7 +12,9 @@ import * as SourceControlRateLimit from "@t3tools/source-control-core/server/Sou
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 import * as McpSchema from "effect/ai/McpSchema";
@@ -18,6 +23,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import { makeLinearWritePolicyFake } from "../../testkit/LinearWritePolicyFake.ts";
+import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as AssetSigner from "../assets/AssetSigner.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
@@ -31,6 +37,10 @@ import * as EnvironmentThemeService from "../environmentTheme.ts";
 import * as HomeWidgets from "../homeWidgets.ts";
 import * as GitManager from "../git/GitManager.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import { InitiativePlanApproval } from "../initiatives/InitiativePlanApproval.ts";
+import * as InitiativePlanService from "../initiatives/InitiativePlanService.ts";
+import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
+import * as InitiativeRuns from "../initiatives/InitiativeRuns.ts";
 import * as IssueService from "../issue/IssueService.ts";
 import * as IssueTrackerConnections from "../issue/IssueTrackerConnections.ts";
 import * as IssueTrackerRegistry from "../issue/IssueTrackerRegistry.ts";
@@ -41,8 +51,10 @@ import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import {
   CLAUDE_PROVIDER,
+  ClaudeProviderCapabilities,
   makeClaudeQueryOptions,
 } from "../orchestration-v2/Adapters/ClaudeAdapter.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as PendingSettleScripts from "../orchestration-v2/PendingSettleScripts.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectionStoreV2 from "../orchestration-v2/ProjectionStore.ts";
@@ -74,6 +86,7 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
+import * as ProjectService from "../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as T3ProjectFileLoader from "../project/T3ProjectFileLoader.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
@@ -117,16 +130,14 @@ const layerOfflineHttpClient = Layer.succeed(
   ),
 );
 
-const layerEmptyProviderInstanceRegistry = Layer.succeed(
-  ProviderInstanceRegistry.ProviderInstanceRegistry,
-  {
-    getInstance: () => Effect.undefined,
-    listInstances: Effect.succeed([]),
+const layerProviderInstances = (...instances: ReadonlyArray<ProviderInstance>) =>
+  Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+    getInstance: (id) => Effect.succeed(instances.find(({ instanceId }) => instanceId === id)),
+    listInstances: Effect.succeed(instances),
     listUnavailable: Effect.succeed([]),
     streamChanges: Stream.empty,
     subscribeChanges: Effect.flatMap(PubSub.unbounded<void>(), PubSub.subscribe),
-  },
-);
+  });
 
 const layerHostPowerMonitor = Layer.succeed(
   HostPowerMonitor.HostPowerMonitor,
@@ -172,7 +183,7 @@ const layerRoot = Layer.mergeAll(
   ServerSettings.layerTest(),
   ModelManifest.layerTest,
   ProviderRegistry.layerEmpty,
-  layerEmptyProviderInstanceRegistry,
+  layerProviderInstances(),
   ProviderInstallationGate.layer,
   ThreadViewers.layer,
   MilestoneHub.layer,
@@ -340,6 +351,24 @@ const codexAdditionalContext = () =>
     .map((entry) => entry.value)
     .join("");
 
+const scriptedClaude: ProviderInstance = {
+  instanceId: ProviderInstanceId.make(CLAUDE_PROVIDER),
+  driverKind: CLAUDE_PROVIDER,
+  continuationIdentity: { driverKind: CLAUDE_PROVIDER, continuationKey: "claude:test" },
+  displayName: undefined,
+  enabled: true,
+  snapshot: { getSnapshot: Effect.succeed({}) } as unknown as ProviderInstance["snapshot"],
+  orchestrationAdapter: McpToolkitSupport.makeScriptedProviderAdapter({
+    instanceId: ProviderInstanceId.make(CLAUDE_PROVIDER),
+    driver: CLAUDE_PROVIDER,
+    model: "claude-test",
+    cwd: process.cwd(),
+    capabilities: ClaudeProviderCapabilities,
+    turns: [],
+  }),
+  textGeneration: {} as ProviderInstance["textGeneration"],
+};
+
 it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
   // Claude Code loads these tools up front instead of behind ToolSearch, outside this budget.
   it.effect(
@@ -367,6 +396,110 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
         "initiative_linear_suggest",
       ]);
     }),
+  );
+
+  it.effect("agents can save an autonomous run's decisions only while runs are switched on", () =>
+    Effect.gen(function* () {
+      const recorders = Effect.map(McpServer.McpServer, ({ tools }) =>
+        tools.map(({ tool }) => tool.name).filter((name) => name.startsWith("initiative_run")),
+      );
+      expect(yield* recorders).toEqual([]);
+      const layerSwitchedOn = Layer.fresh(layerAdvertisedTools).pipe(
+        Layer.provide(Layer.succeed(InitiativeRuns.InitiativeRuns, true)),
+      );
+      expect(yield* recorders.pipe(Effect.provide(layerSwitchedOn))).toEqual([
+        "initiative_run_record",
+      ]);
+    }),
+  );
+
+  // Only a user's click may approve, send back or reorder, or change the queue or its limit.
+  it.effect("with plan approval on, the only new tool proposes tasks for the user to approve", () =>
+    Effect.gen(function* () {
+      const definitions = Effect.map(
+        McpServer.McpServer,
+        ({ tools }) =>
+          new Map(
+            tools.map(({ tool }) => [
+              tool.name,
+              JSON.stringify([tool.description, tool.inputSchema]),
+            ]),
+          ),
+      );
+      const off = yield* definitions;
+      const on = yield* definitions.pipe(
+        Effect.provide(
+          layerAdvertisedTools.pipe(
+            Layer.provide(Layer.succeed(InitiativePlanApproval, true)),
+            Layer.fresh,
+          ),
+        ),
+      );
+      const different = [...on].filter(([name, definition]) => off.get(name) !== definition);
+      expect(different.map(([name]) => name).toSorted()).toEqual([
+        "initiative_task_create",
+        "initiative_task_list",
+        "initiative_task_propose",
+        "initiative_task_update",
+      ]);
+      expect([...off.keys()].filter((name) => !on.has(name))).toEqual([]);
+      expect(off.has("initiative_task_propose")).toBe(false);
+    }),
+  );
+
+  // This file is the only one that builds the runtime as the real server does.
+  it.effect("with plan approval on, the server tells a coordinator what the user sent back", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projects = yield* ProjectService.ProjectService;
+      const initiatives = yield* InitiativeStore.InitiativeStore;
+      const plans = yield* InitiativePlanService.InitiativePlanService;
+      const fs = yield* FileSystem.FileSystem;
+      const projectId = ProjectId.make("project:todo-cli");
+      const initiativeId = ThreadId.make("thread:coordinator");
+      yield* projects.create({
+        commandId: CommandId.make("create-project"),
+        projectId,
+        title: "todo-cli",
+        workspaceRoot: yield* fs.makeTempDirectoryScoped({ prefix: "t3-sent-back-" }),
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-coordinator"),
+        threadId: initiativeId,
+        projectId,
+        title: "Todo cleanup",
+        modelSelection: { instanceId: scriptedClaude.instanceId, model: "claude-test" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* initiatives.insert({ id: initiativeId, goal: "" });
+      const id = InitiativeTaskId.make("A");
+      yield* plans.propose({ initiativeId, tasks: [{ id, title: "Parser" }] });
+      yield* plans.sendBack({ initiativeId, ids: [id], note: "Split it" });
+      const told = yield* orchestrator.streamDomainEventsFrom(0).pipe(
+        Stream.filter((event) => event.type === "message.updated"),
+        Stream.runHead,
+      );
+      expect(Option.getOrThrow(told).payload).toMatchObject({
+        threadId: initiativeId,
+        creationSource: "server",
+        text: expect.stringContaining('- "Parser" (A)'),
+      });
+    }).pipe(
+      Effect.provide(
+        RuntimeLayer.layerProduction.pipe(
+          Layer.provide(Layer.succeed(InitiativePlanApproval, true)),
+          Layer.provide(layerProviderInstances(scriptedClaude)),
+          Layer.provideMerge(layerVcsStatusAndTasks),
+          Layer.fresh,
+        ),
+      ),
+    ),
   );
 
   // CI rejects a PR that raises any value above main's agentContextBudget.json, so growth

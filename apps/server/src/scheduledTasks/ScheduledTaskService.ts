@@ -320,6 +320,12 @@ interface WebhookDeliveryRow extends WebhookDeliverySummaryRow {
   readonly rendered_prompt: string | null;
 }
 
+/** For a caller that may not start new work by itself. */
+interface NewThreadCheck {
+  /** Decides on the task as it is saved or run: whether its runs may open a new thread. */
+  readonly beforeNewThread?: Effect.Effect<void, ScheduledTaskError>;
+}
+
 export class ScheduledTaskService extends Context.Service<
   ScheduledTaskService,
   {
@@ -332,6 +338,7 @@ export class ScheduledTaskService extends Context.Service<
     readonly subscribeList: () => Stream.Stream<ScheduledTaskListResult, ScheduledTaskError>;
     readonly upsert: (
       input: ScheduledTaskUpsertInput,
+      options?: NewThreadCheck,
     ) => Effect.Effect<ScheduledTaskMutationResult, ScheduledTaskError>;
     readonly setEnabled: (
       input: ScheduledTaskSetEnabledInput,
@@ -349,6 +356,7 @@ export class ScheduledTaskService extends Context.Service<
     /** The dispatched thread, or null if dispatch failed; leaves the task's binding unchanged. */
     readonly runNow: (
       input: ScheduledTaskRunNowInput,
+      options?: NewThreadCheck,
     ) => Effect.Effect<
       ScheduledTaskRunNowResult & { readonly threadId: ThreadId | null },
       ScheduledTaskError
@@ -1507,6 +1515,7 @@ export const layer = Layer.effect(
         readonly dispatched: Ref.Ref<boolean>;
       },
       slot?: DateTime.DateTime,
+      beforeNewThread: Effect.Effect<void, ScheduledTaskError> = Effect.void,
     ) {
       // Read before reserving: nothing between the reservation and its release may fail.
       const startedAt = yield* localNow;
@@ -1527,6 +1536,7 @@ export const layer = Layer.effect(
           return { task, threadId: null, dispatchFailed: false };
         }
         const { task: active, pendingMessageId } = found;
+        if (active.threadId === null) yield* beforeNewThread;
         if (
           webhook !== undefined &&
           (yield* sql`SELECT 1 FROM scheduled_task_webhook_pending WHERE delivery_id = ${webhook.deliveryId} AND state = 'completed'`.pipe(
@@ -2291,7 +2301,7 @@ export const layer = Layer.effect(
 
     const upsert: ScheduledTaskService["Service"]["upsert"] = Effect.fn(
       "ScheduledTaskService.upsert",
-    )(function* (input) {
+    )(function* (input, options) {
       // A webhook task the policy blocks can still be edited while it is off.
       if (input.enabled && input.schedule.type === "webhook" && webhookPolicyBlock !== undefined) {
         return yield* taskError(
@@ -2331,7 +2341,13 @@ export const layer = Layer.effect(
       const origin = yield* readWebhookOrigin;
       const saved = yield* sql
         .withTransaction(
-          saveTaskInTx(id, { ...input, threadId, workspaceStrategy }, initial, origin),
+          saveTaskInTx(
+            id,
+            { ...input, threadId, workspaceStrategy },
+            initial,
+            origin,
+            options?.beforeNewThread,
+          ),
         )
         .pipe(
           Effect.mapError((cause) =>
@@ -2349,6 +2365,7 @@ export const layer = Layer.effect(
       input: ScheduledTaskUpsertInput,
       initial: ScheduledTask | null,
       origin: WebhookOrigin,
+      beforeNewThread: Effect.Effect<void, ScheduledTaskError> = Effect.void,
     ) {
       const now = yield* localNow;
       const existingTask = yield* findTask(id, origin);
@@ -2381,6 +2398,7 @@ export const layer = Layer.effect(
           ? managedRuntimeModeDenial(managedPolicy.summary, input.runtimeMode)
           : undefined;
       if (modeDenial !== undefined) return yield* taskError(modeDenial, { taskId: id });
+      if (threadId === null && (enabled || existingTask?.threadId !== null)) yield* beforeNewThread;
       // Keep the existing next_run_at when the schedule itself is untouched:
       // editing a title or prompt must not postpone (or resurrect) a due
       // run — only schedule/enabled changes restart the clock.
@@ -2655,14 +2673,14 @@ export const layer = Layer.effect(
 
     const runNow: ScheduledTaskService["Service"]["runNow"] = Effect.fn(
       "ScheduledTaskService.runNow",
-    )(function* (input: ScheduledTaskRunNowInput) {
+    )(function* (input: ScheduledTaskRunNowInput, options) {
       const task = yield* loadTask(input.id);
       if (task.schedule.type === "webhook") {
         return yield* taskError("Webhook tasks run when their URL receives a request.", {
           taskId: input.id,
         });
       }
-      return yield* runTask(task, "manual").pipe(
+      return yield* runTask(task, "manual", undefined, undefined, options?.beforeNewThread).pipe(
         Effect.mapError((cause) =>
           isScheduledTaskError(cause)
             ? cause

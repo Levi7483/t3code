@@ -1,5 +1,6 @@
 import type { ProjectId, RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import { subagentResultForRun } from "@t3tools/provider-core/server/subagentProjection";
 import { timeoutResponse } from "@t3tools/provider-core/server/textGenerationOperations";
@@ -275,6 +276,14 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const isProviderEnabled: Parameters<typeof hasThreadStopped>[0]["isProviderEnabled"] = ({
+    projectId,
+    instanceId,
+  }) =>
+    Effect.map(serverSettings.getSettings, (settings) =>
+      resolveProjectProviderInstanceEnabled(settings, projectId, instanceId),
+    );
+
   /** The unread replies of a thread that has stopped, or null when it isn't to be checked now. */
   const readStopped = Effect.fn("PlainTextQuestionReactor.readStopped")(function* (
     threadId: ThreadId,
@@ -343,9 +352,12 @@ const make = Effect.gen(function* () {
     const candidates = runsToRead(runs, messages);
     const receipts = yield* acceptedReceipts(candidates.map((candidate) => candidate.id));
     if (receipts.has(plainTextQuestionIds(run.id).commandId)) return null;
-    if (!(yield* hasThreadStopped({ projections, orchestrator, limitSettings }, threadId, role))) {
-      return null;
-    }
+    const hasStopped = yield* hasThreadStopped(
+      { projections, orchestrator, limitSettings, isProviderEnabled },
+      threadId,
+      role,
+    );
+    if (!hasStopped) return null;
 
     const runIds = candidates.map((candidate) => candidate.id);
     const spoken = {

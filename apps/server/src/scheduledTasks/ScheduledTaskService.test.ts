@@ -1969,3 +1969,253 @@ it.effect(
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
+
+it.effect("a caller that may not open a new thread is refused on what is saved or run", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const projectId = ProjectId.make("project:test");
+    const chat = ThreadId.make("thread:chat");
+    const launched = yield* Ref.make<ReadonlyArray<string>>([]);
+    const consumed = yield* Ref.make(0);
+    /** What the user does once the scheduler has read the task, before it saves or runs it. */
+    const meanwhile = yield* Ref.make<Effect.Effect<unknown>>(Effect.void);
+    const layer = makeScheduledTaskServiceLayer({
+      sql,
+      scheduler: { register: () => Effect.void },
+      decorateLaunch: (real) => ({
+        ...real,
+        launch: (input) =>
+          Ref.update(launched, (all) => [...all, input.title]).pipe(
+            Effect.as(makeStubLaunchResult(ThreadId.make(`thread:new:${input.title}`), input)),
+          ),
+      }),
+      decorateSecretRequests: (real) => ({
+        ...real,
+        consume: (ref) =>
+          Ref.update(consumed, (count) => count + 1).pipe(Effect.andThen(real.consume(ref))),
+      }),
+    }).pipe(
+      Layer.provide(
+        Layer.succeed(
+          ScheduledTaskService.ScheduledTaskWebhookOrigin,
+          Ref.getAndSet(meanwhile, Effect.void).pipe(
+            Effect.flatten,
+            Effect.as({ relayHookBaseUrl: null }),
+          ),
+        ),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      yield* seedThread(chat, projectId);
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const refusal = new ScheduledTaskError({
+        message: "Not saved or run.",
+        cause: "needs approval",
+      });
+      const guarded = { beforeNewThread: Effect.fail(refusal) };
+
+      type Fields = Partial<ScheduledTaskUpsertInput>;
+      const inputOf = (name: string, fields: Fields): ScheduledTaskUpsertInput => ({
+        id: ScheduledTaskId.make(name),
+        title: name,
+        prompt: "Check the build",
+        enabled: true,
+        schedule: { type: "interval", everyMs: 60_000 },
+        projectId,
+        workspaceStrategy: { type: "root" },
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        ...fields,
+      });
+      const row = (name: string) =>
+        sql<{
+          readonly prompt: string;
+          readonly enabled: number;
+          readonly thread_id: string | null;
+          readonly last_run_status: string;
+          readonly run_count: number;
+        }>`SELECT * FROM scheduled_tasks WHERE title = ${name}`.pipe(
+          Effect.map((rows) => rows[0]),
+          Effect.orDie,
+        );
+      /** Does this as the user while the next call has read the task, and says how it was then. */
+      const interrupt = Effect.fn("interrupt")(function* (name: string, change: Fields) {
+        const changed = yield* Deferred.make<Effect.Success<ReturnType<typeof row>>>();
+        yield* Ref.set(
+          meanwhile,
+          service.upsert(inputOf(name, change)).pipe(
+            Effect.andThen(row(name)),
+            Effect.flatMap((after) => Deferred.succeed(changed, after)),
+            Effect.orDie,
+          ),
+        );
+        return Deferred.await(changed);
+      });
+
+      const opens = { threadMode: "new_thread" } as const;
+      const bound = { threadId: chat, threadMode: "continue" } as const;
+      const off = { enabled: false } as const;
+      const edit = { prompt: "Check the tests" } as const;
+      const unbind = { threadMode: "continue", unbindThread: true } as const;
+      const saves: ReadonlyArray<{
+        readonly when: string;
+        readonly before?: Fields;
+        readonly meanwhile?: Fields;
+        readonly save: Fields;
+        readonly saved?: { readonly thread: string | null; readonly enabled: boolean };
+      }> = [
+        { when: "new, new threads", save: opens },
+        { when: "new, fresh session, no thread", save: { threadMode: "fresh_session" } },
+        { when: "new, continue, no thread", save: { threadMode: "continue" } },
+        { when: "new, off", save: { ...opens, ...off } },
+        { when: "new, in a thread", save: bound, saved: { thread: chat, enabled: true } },
+        {
+          when: "new, fresh session in a thread",
+          save: { ...bound, threadMode: "fresh_session" },
+          saved: { thread: chat, enabled: true },
+        },
+        { when: "take off its thread", before: bound, save: opens },
+        {
+          when: "take off its thread while off",
+          before: { ...bound, ...off },
+          save: { ...opens, ...off },
+        },
+        {
+          when: "edit in its thread",
+          before: bound,
+          save: { ...bound, ...edit },
+          saved: { thread: chat, enabled: true },
+        },
+        ...(["new_thread", "fresh_session", "continue"] as const).flatMap((threadMode) => [
+          { when: `${threadMode}: edit`, before: { threadMode }, save: { threadMode, ...edit } },
+          {
+            when: `${threadMode}: turn on`,
+            before: { threadMode, ...off },
+            save: { threadMode },
+          },
+          {
+            when: `${threadMode}: turn off`,
+            before: { threadMode },
+            save: { threadMode, ...off },
+            saved: { thread: null, enabled: false },
+          },
+          {
+            when: `${threadMode}: edit while off`,
+            before: { threadMode, ...off },
+            save: { threadMode, ...off, ...edit },
+            saved: { thread: null, enabled: false },
+          },
+          {
+            when: `${threadMode}: put in a thread`,
+            before: { threadMode },
+            save: bound,
+            saved: { thread: chat, enabled: true },
+          },
+        ]),
+        {
+          when: "taken off its thread during the edit",
+          before: bound,
+          meanwhile: unbind,
+          save: { ...bound, ...edit },
+        },
+        {
+          when: "put in a thread during the edit",
+          before: { threadMode: "fresh_session" },
+          meanwhile: { ...bound, threadMode: "fresh_session" },
+          save: { threadMode: "fresh_session", ...edit },
+          saved: { thread: chat, enabled: true },
+        },
+        {
+          when: "paused during the edit",
+          before: opens,
+          meanwhile: { ...opens, ...off },
+          save: { ...opens, ...edit },
+          saved: { thread: null, enabled: false },
+        },
+      ];
+      /** Refused with nothing changed, or how the task is after the call. */
+      const outcomeOf = Effect.fn("outcomeOf")(function* (
+        name: string,
+        change: Fields | undefined,
+        call: Effect.Effect<unknown, ScheduledTaskError>,
+      ) {
+        const unchanged =
+          change === undefined ? Effect.succeed(yield* row(name)) : yield* interrupt(name, change);
+        const refused = yield* call.pipe(
+          Effect.match({ onSuccess: () => false, onFailure: (error) => error === refusal }),
+        );
+        const after = yield* row(name);
+        if (refused && NodeUtil.isDeepStrictEqual(after, yield* unchanged)) return "refused";
+        return {
+          thread: after?.thread_id,
+          enabled: after?.enabled === 1,
+          prompt: after?.prompt,
+          status: after?.last_run_status,
+        };
+      });
+      const saveOutcomes = yield* Effect.forEach(
+        saves,
+        Effect.fnUntraced(function* ({ when, before, meanwhile: change, save }) {
+          if (before !== undefined) yield* service.upsert(inputOf(when, before));
+          return [
+            when,
+            yield* outcomeOf(when, change, service.upsert(inputOf(when, save), guarded)),
+          ];
+        }),
+      );
+      assert.deepEqual(
+        saveOutcomes,
+        saves.map(({ when, save, saved }) => [
+          when,
+          saved === undefined
+            ? "refused"
+            : { ...saved, prompt: save.prompt ?? "Check the build", status: "never" },
+        ]),
+      );
+
+      // The same create again is an edit of the task as it is by then.
+      const create = inputOf("created twice", {
+        ...opens,
+        commandId: CommandId.make("create-twice"),
+        id: undefined,
+      });
+      yield* service.upsert(create);
+      assert.strictEqual(yield* service.upsert(create, guarded).pipe(Effect.flip), refusal);
+
+      const signature = {
+        header: "x-signature",
+        encoding: "hex",
+        prefix: "",
+        secretRef: SecretRef.make("secret-ref:00000000000000000000000000000001"),
+      } as const;
+      const webhook = { ...opens, schedule: { type: "webhook", signature } } as const;
+      assert.strictEqual(
+        yield* service.upsert(inputOf("webhook", webhook), guarded).pipe(Effect.flip),
+        refusal,
+      );
+      assert.equal(yield* Ref.get(consumed), 0);
+
+      const runs: ReadonlyArray<readonly [string, before: Fields, meanwhile?: Fields]> = [
+        ["run: new threads", opens],
+        ["run: fresh session", { threadMode: "fresh_session" }],
+        ["run: continue", { threadMode: "continue" }],
+        ["run: taken off its thread meanwhile", bound, unbind],
+        ["run: in a thread", bound],
+      ];
+      const runOutcomes = yield* Effect.forEach(
+        runs,
+        Effect.fnUntraced(function* ([when, before, change]) {
+          const { task } = yield* service.upsert(inputOf(when, before));
+          return yield* outcomeOf(when, change, service.runNow({ id: task.id }, guarded));
+        }),
+      );
+      const ran = { thread: chat, enabled: true, prompt: "Check the build", status: "succeeded" };
+      assert.deepEqual(runOutcomes, ["refused", "refused", "refused", "refused", ran]);
+      assert.deepEqual(yield* Ref.get(launched), []);
+      // Everyone else runs it as before.
+      yield* service.runNow({ id: ScheduledTaskId.make("run: new threads") });
+      assert.deepEqual(yield* Ref.get(launched), ["run: new threads"]);
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
