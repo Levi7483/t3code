@@ -4722,7 +4722,7 @@ it.effect("only the user may land what a run holds, through whichever pull reque
       host.pullRequests.set(18, {
         ...opened,
         get headSha() {
-          return host.reads > reads + 1 ? expectedHeadSha : checked;
+          return host.reads > reads + 1 ? expectedHeadSha : (checked ?? null);
         },
       });
       const moved = { ...ref(18), action: "merge", expectedHeadSha } as const;
