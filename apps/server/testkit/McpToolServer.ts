@@ -23,6 +23,8 @@ const capabilities = new Set(["orchestration"] as const);
 const decodeFailure = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Struct({ code: Schema.String, message: Schema.String })),
 );
+/** A tool's own refusal, or the server's plain text when the arguments don't fit the tool. */
+const failureOf = (text: string) => (text.startsWith("{") ? decodeFailure(text) : text);
 
 /** The run a thread needs before its agent's tools may change anything. */
 export const runningRun = (threadId: ThreadId, requestedAt: DateTime.Utc): OrchestrationV2Run => ({
@@ -118,7 +120,7 @@ export const serve = Effect.fn("serve")(function* <EX, RX>(
           error !== undefined
             ? error.message
             : result.isError === true
-              ? decodeFailure(result.content[0]!.text)
+              ? failureOf(result.content[0]!.text)
               : result.structuredContent,
         ),
     };
