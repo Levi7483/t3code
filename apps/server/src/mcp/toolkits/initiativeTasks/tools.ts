@@ -182,7 +182,7 @@ const TaskProposeTool = Tool.make("initiative_task_propose", {
         expectedFiles: Schema.optionalKey(
           Schema.Array(Schema.String).annotate({
             description:
-              "Files or folders the worker will probably change. Tasks that share files should wait for each other.",
+              "Files or folders the worker will probably change. If two tasks share files, make one wait for the other.",
           }),
         ),
         modelSelection: Schema.optionalKey(

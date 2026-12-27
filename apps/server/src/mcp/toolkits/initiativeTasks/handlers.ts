@@ -125,6 +125,18 @@ const agentPlan = (plan: InitiativeTaskPlan) => ({
   ...(plan.sentBack === undefined ? {} : { sentBack: plan.sentBack }),
 });
 
+/** A task proposed again without a change keeps the user's approval. */
+const proposedNote = (tasks: ReadonlyArray<{ readonly id: string; readonly approval: string }>) => {
+  const ids = (approved: boolean) =>
+    tasks.filter(({ approval }) => (approval === "approved") === approved).map(({ id }) => id);
+  const approved = ids(true);
+  const waiting = ids(false);
+  if (approved.length === 0) return PROPOSED_NOTE;
+  return waiting.length === 0
+    ? "Saved. The user has already approved these, so don't ask again. T3 starts each one when its turn comes. End your turn."
+    : `Saved. Waiting for the user's approval in the app: ${waiting.join(", ")}. Already approved, so don't ask again: ${approved.join(", ")}. Tell the user what waits for them, then end your turn.`;
+};
+
 export const layerPlanned = McpToolAccess.toLayer(InitiativePlannedTaskToolkit, {
   initiative_task_list: McpToolAccess.reads(({ offset = 0 }) =>
     Effect.gen(function* () {
@@ -144,18 +156,29 @@ export const layerPlanned = McpToolAccess.toLayer(InitiativePlannedTaskToolkit, 
   initiative_task_propose: McpToolAccess.writes(
     ({ tasks: proposals }) =>
       Effect.gen(function* () {
-        const { initiativeId } = yield* writable;
+        const { tasks, initiativeId } = yield* writable;
         const plans = yield* InitiativePlanService.InitiativePlanService;
-        const proposed = yield* orFailure(plans.propose({ initiativeId, tasks: proposals }));
-        return {
-          tasks: proposed.map(({ id, title, plan }) => ({
+        const known = new Set(
+          (yield* orFailure(tasks.list(initiativeId))).tasks.map(({ id }) => id),
+        );
+        const empty = proposals.find(
+          ({ id, description }) => !known.has(id) && !description?.trim(),
+        );
+        if (empty !== undefined) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: `"${empty.title?.trim() || empty.id}" needs a description: it is the worker's whole brief.`,
+          });
+        }
+        const proposed = (yield* orFailure(plans.propose({ initiativeId, tasks: proposals }))).map(
+          ({ id, title, plan }) => ({
             id,
             title,
-            approval: plan?.approval ?? "none",
+            approval: plan?.approval ?? ("none" as const),
             waitsFor: plan?.waitsFor ?? [],
-          })),
-          note: PROPOSED_NOTE,
-        };
+          }),
+        );
+        return { tasks: proposed, note: proposedNote(proposed) };
       }),
     { linkedCallers },
   ),
