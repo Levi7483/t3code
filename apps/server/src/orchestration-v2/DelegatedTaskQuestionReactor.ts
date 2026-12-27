@@ -45,9 +45,11 @@ const make = Effect.gen(function* () {
     if (task.childThreadId === null) return;
     const key = `${task.threadId}:${request.id}`;
     const label = reportLabel(task.title?.trim() || task.prompt);
-    const membership = yield* initiatives
-      .membershipOf(task.threadId)
-      .pipe(Effect.orElseSucceed(() => null));
+    const coordinator = yield* initiatives.membershipOf(task.threadId).pipe(
+      Effect.map((membership) => membership?.role === "coordinator"),
+      Effect.retry({ times: 2 }),
+      Effect.orElseSucceed(() => null),
+    );
     yield* engine.dispatch({
       type: "message.dispatch",
       commandId: CommandId.make(`server:delegated-task-question:${key}`),
@@ -58,7 +60,7 @@ const make = Effect.gen(function* () {
         childThreadId: task.childThreadId,
         requestId: request.id,
         stillWorking: request.responseCapability.type === "message",
-        coordinator: membership?.role === "coordinator",
+        coordinator,
       }),
       notification: {
         source: { kind: "delegated_task", taskIds: [task.id], childThreadId: task.childThreadId },

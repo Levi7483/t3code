@@ -200,19 +200,12 @@ const atOrAfter = (at: DateTime.Utc | null | undefined, since: DateTime.Utc) =>
 // The server wakes an idle parent for its child's question in a later commit, and again when a
 // blocking wait on the child ends, unless the user stopped it. Until a run requested after the
 // question ends, or a stop after it, the coordinator is still about to answer.
-// An initiative's coordinator can also hear of it inside the run it is in, and leaves it to the user.
-const wakeIsPending = (
-  parent: OrchestrationV2ThreadShell,
-  askedAt: DateTime.Utc,
-  coordinatesInitiative: CoordinatesInitiative,
-) =>
+const wakeIsPending = (parent: OrchestrationV2ThreadShell, askedAt: DateTime.Utc) =>
   parent.status === "queued" ||
   !(
     atOrAfter(parent.latestRunRequestedAt, askedAt) ||
-    (atOrAfter(parent.latestRunCompletedAt, askedAt) &&
-      (parent.status === "interrupted" ||
-        parent.status === "cancelled" ||
-        coordinatesInitiative(parent.id)))
+    ((parent.status === "interrupted" || parent.status === "cancelled") &&
+      atOrAfter(parent.latestRunCompletedAt, askedAt))
   );
 
 const rolledUpRequest = (
@@ -231,13 +224,13 @@ function sideChatRequest(thread: OrchestrationV2ThreadShell): PendingSubagentReq
 }
 
 /**
- * An initiative's worker leaves its question to the user, so one it did not wait for stays open. A
- * question found in a reply does at any depth.
+ * A question of an initiative's worker is the user's to answer, so it stays flagged whatever the
+ * worker and the coordinator do meanwhile. So does one found in a reply, at any depth.
  */
-const stoppedWorkerRequest = (
+const initiativeWorkerQuestion = (
   thread: OrchestrationV2ThreadShell,
   coordinatesInitiative: CoordinatesInitiative,
-): PendingSubagentRequest | null =>
+): "user_only_input" | null =>
   requestOf(thread) === "user_input" &&
   thread.lineage.relationshipToParent === "subagent" &&
   thread.lineage.parentThreadId !== null &&
@@ -246,7 +239,7 @@ const stoppedWorkerRequest = (
   ((thread.pendingRuntimeRequest !== null &&
     isPlainTextQuestionId(thread.pendingRuntimeRequest.id)) ||
     coordinatesInitiative(thread.lineage.parentThreadId))
-    ? "user_input"
+    ? "user_only_input"
     : null;
 
 const asksParent = (
@@ -255,7 +248,7 @@ const asksParent = (
 ) =>
   subagentRequest(thread) !== null ||
   sideChatRequest(thread) !== null ||
-  stoppedWorkerRequest(thread, coordinatesInitiative) !== null;
+  initiativeWorkerQuestion(thread, coordinatesInitiative) !== null;
 
 /**
  * The threads to flag for a subagent's live approval, up its
@@ -299,20 +292,17 @@ export function pendingSubagentRequestsByThread(
       continue;
     }
     if (child.lineage.relationshipToParent !== "subagent") continue;
-    const request = rolledUpRequest(
-      child,
-      subagentRequest(child) ?? stoppedWorkerRequest(child, coordinatesInitiative),
-    );
+    const request =
+      initiativeWorkerQuestion(child, coordinatesInitiative) ??
+      rolledUpRequest(child, subagentRequest(child));
     if (request === null) continue;
     const parent = parentId === null ? undefined : threadOf(parentId);
-    const asked = child.pendingRuntimeRequest;
+    const askedAt = child.pendingRuntimeRequest?.createdAt;
     if (
       request === "user_input" &&
       parent !== undefined &&
-      asked != null &&
-      // The server wakes nobody for a question it found in a reply.
-      !isPlainTextQuestionId(asked.id) &&
-      wakeIsPending(parent, asked.createdAt, coordinatesInitiative)
+      askedAt !== undefined &&
+      wakeIsPending(parent, askedAt)
     ) {
       continue;
     }

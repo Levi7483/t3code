@@ -446,7 +446,7 @@ describe("v2 thread shell lists", () => {
     registry.dispose();
   });
 
-  it("keeps an initiative flagged for a question its worker did not wait for", () => {
+  it("keeps an initiative flagged for its worker's open question, whatever either does meanwhile", () => {
     const { registry, threads, snapshotAtom, initiativeIdsAtom } = makeHarness();
     const askedAt = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
     const root = { ...v2ThreadShell, latestRunRequestedAt: askedAt };
@@ -479,25 +479,20 @@ describe("v2 thread shell lists", () => {
     registry.set(initiativeIdsAtom(environmentId), new Set([root.id]));
     expect(show(root, worker)).toBe("user_input");
     expect(registry.get(inputs).map((thread) => thread.id)).toEqual([worker.id]);
-    // It heard of the question inside the run it was in, so no later run was requested.
+    // No run followed the question: its wake is late, failed or joined the run before it.
     const before = DateTime.makeUnsafe("2026-06-19T23:00:00.000Z");
-    const heardMidRun = { ...root, latestRunRequestedAt: before, status: "completed" as const };
-    expect(show({ ...heardMidRun, latestRunCompletedAt: before }, worker)).toBeNull();
-    expect(show({ ...heardMidRun, latestRunCompletedAt: askedAt }, worker)).toBe("user_input");
-    // Nobody tells the coordinator of a question found in a reply, so no run of its own follows.
+    expect(show({ ...root, latestRunRequestedAt: before }, worker)).toBe("user_input");
+    for (const status of ["queued", "running"] as const) {
+      expect(
+        show({ ...root, status, activityRunStatus: status === "queued" ? null : status }, worker),
+      ).toBe("user_input");
+    }
+    expect(show(root, { ...worker, archivedAt: askedAt })).toBeNull();
+    // A worker's own worker: nobody but the user answers a found question, at any depth.
     const found = {
       ...worker.pendingRuntimeRequest,
       id: RuntimeRequestId.make("runtime-request:plain-text-question:run:1"),
     };
-    expect(
-      show(
-        { ...heardMidRun, latestRunCompletedAt: before },
-        { ...worker, pendingRuntimeRequest: found },
-      ),
-    ).toBe("user_input");
-    expect(show({ ...root, status: "running", activityRunStatus: "running" }, worker)).toBeNull();
-    expect(show(root, { ...worker, archivedAt: askedAt })).toBeNull();
-    // A worker's own worker: nobody but the user answers a found question, at any depth.
     const between = { ...worker, latestRunRequestedAt: askedAt, pendingRuntimeRequest: null };
     const nested = {
       ...worker,
@@ -512,7 +507,7 @@ describe("v2 thread shell lists", () => {
     expect(showNested(between, worker.pendingRuntimeRequest)).toEqual([null, null]);
     expect(showNested(between, found)).toEqual(["user_input", "user_input"]);
     const running = { status: "running", activityRunStatus: "running" } as const;
-    expect(showNested({ ...between, ...running }, found)).toEqual([null, null]);
+    expect(showNested({ ...between, ...running }, found)).toEqual(["user_input", "user_input"]);
     expect(show(root, { ...worker, pendingRuntimeRequest: null })).toBeNull();
     dispose();
     registry.dispose();
