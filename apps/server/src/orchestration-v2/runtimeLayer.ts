@@ -400,7 +400,8 @@ const layerInitiativeWorkerStartProvided = InitiativeWorkerStart.layer.pipe(
     ).pipe(Layer.provideMerge(Layer.merge(layerProjectService, ProjectionStore.layer))),
   ),
 );
-const layerInitiativeRunStoreProvided = InitiativeRunStore.layer.pipe(
+/** One instance, so that the interview hears what any other part saves. */
+export const layerInitiativeRunStoreProvided = InitiativeRunStore.layer.pipe(
   Layer.provide(InitiativeStore.layer),
 );
 const layerInitiativeRunFeedProvided = InitiativeRunFeed.layer.pipe(

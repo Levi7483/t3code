@@ -122,6 +122,7 @@ import * as TaskFolderStore from "../src/workspace/TaskFolderStore.ts";
 import * as WorkspaceEntries from "../src/workspace/WorkspaceEntries.ts";
 import * as WorkspacePaths from "../src/workspace/WorkspacePaths.ts";
 import * as ProviderReplayHarness from "../testkit/ProviderReplayHarness.ts";
+import { layerRunPullRequestPolicy } from "../testkit/PullRequestServiceHarness.ts";
 import { FLEET_PROJECT_IDENTITY } from "./TransferBudgetV2Fixture.integration.ts";
 import type { WireTransportMode } from "./WireTransferBenchmarkReport.integration.ts";
 
@@ -644,7 +645,7 @@ export function makeWireBenchmarkServicesLayer(input: WireBenchmarkServicesInput
           ),
         }),
       ),
-    ).pipe(Layer.provide(PullRequestService.layer)),
+    ).pipe(Layer.provide(PullRequestService.layer), Layer.provide(layerRunPullRequestPolicy())),
     Layer.effect(
       ReviewService.ReviewService,
       Effect.map(ReviewService.ReviewService, (base) =>

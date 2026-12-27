@@ -112,6 +112,7 @@ describe("RPC authorization scopes", () => {
       WS_METHODS.initiativeLastSeenSubscribe,
       WS_METHODS.initiativeTasksSubscribe,
       WS_METHODS.initiativeTasksSubscribeDetails,
+      WS_METHODS.initiativeRunHeldPullRequest,
       WS_METHODS.initiativeRunSubscribe,
       WS_METHODS.initiativeRunSubscribeInterview,
     ]) {

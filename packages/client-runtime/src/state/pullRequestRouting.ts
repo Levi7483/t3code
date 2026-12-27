@@ -397,6 +397,10 @@ export function createPullRequestRouter(options?: PullRequestRouterOptions) {
       tag === WS_METHODS.pullRequestsSetFilesViewed
         ? operation.pipe(Effect.ensuring(invalidateReaders))
         : operation.pipe(Effect.tap(() => invalidateReaders));
+    // Only the origin knows the run that holds it, and saves there that the user wanted this.
+    if (tag === WS_METHODS.pullRequestsRunAction && "confirmHeld" in input && input.confirmHeld) {
+      return yield* finish(fallbackSource);
+    }
     const alternatives = [];
     for (const [id, entry] of entries) {
       if (id === origin.target.environmentId) continue;

@@ -18,8 +18,12 @@ import * as Effect from "effect/Effect";
 import * as KeyValueStore from "effect/persistence/KeyValueStore";
 import * as Layer from "effect/Layer";
 import type * as Scope from "effect/Scope";
+import type * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../src/config.ts";
+import * as InitiativeRunStore from "../src/initiatives/InitiativeRunStore.ts";
+import * as InitiativeStore from "../src/initiatives/InitiativeStore.ts";
+import * as RunPullRequestPolicy from "../src/initiatives/RunPullRequestPolicy.ts";
 import * as CommandReceiptStore from "../src/orchestration-v2/CommandReceiptStore.ts";
 import * as EffectOutbox from "../src/orchestration-v2/EffectOutbox.ts";
 import * as EventSink from "../src/orchestration-v2/EventSink.ts";
@@ -41,9 +45,41 @@ import * as PullRequestReadCache from "../src/pullRequest/PullRequestReadCache.t
 import * as PullRequestService from "../src/pullRequest/PullRequestService.ts";
 import * as ServerSettingsService from "../src/serverSettings.ts";
 import * as SourceControlProviderRegistry from "../src/sourceControl/SourceControlProviderRegistry.ts";
+import * as GitVcsDriver from "../src/vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../src/vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../src/vcs/VcsProcess.ts";
 import * as WorkspacePaths from "../src/workspace/WorkspacePaths.ts";
+
+const layerTestConfig = ServerConfig.layerTest("/repo", "/tmp").pipe(
+  Layer.provide(NodeServices.layer),
+);
+const layerNoInitiatives = InitiativeRunStore.layer.pipe(
+  Layer.provideMerge(InitiativeStore.layer),
+  Layer.provideMerge(SqlitePersistence.layerMemory),
+  Layer.provide(layerTestConfig),
+  Layer.provide(NodeServices.layer),
+  Layer.provide(NodeCrypto.layer),
+  Layer.orDie,
+);
+type InitiativesLayer = Layer.Layer<
+  SqlClient.SqlClient | InitiativeStore.InitiativeStore | InitiativeRunStore.InitiativeRunStore
+>;
+
+/** The real policy, on a server without a run unless it is given one. */
+export const layerRunPullRequestPolicy = (initiatives: InitiativesLayer = layerNoInitiatives) =>
+  RunPullRequestPolicy.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        initiatives,
+        GitVcsDriver.layer.pipe(
+          Layer.provide(VcsProcess.layer),
+          Layer.provide(layerTestConfig),
+          Layer.provide(NodeServices.layer),
+          Layer.provide(NodeCrypto.layer),
+        ),
+      ),
+    ),
+  );
 
 export interface PullRequestServiceHarnessOptions {
   readonly settings?: ServerSettings;
@@ -55,11 +91,14 @@ export interface PullRequestServiceHarnessOptions {
   readonly onProjectRead?: () => void;
   readonly onListShells?: () => void;
   readonly onReadCacheInvalidate?: (scope: string) => Effect.Effect<void>;
+  /** The database and stores of a test with initiatives, instead of empty ones. */
+  readonly initiatives?: InitiativesLayer;
 }
 
 export interface PullRequestServiceHarness {
   readonly service: PullRequestService.PullRequestService["Service"];
   readonly layer: Layer.Layer<PullRequestService.PullRequestService>;
+  readonly policy: RunPullRequestPolicy.RunPullRequestPolicy["Service"];
   readonly projectService: ProjectService.ProjectService["Service"];
   readonly seedProject: (project: OrchestrationProjectShell) => Effect.Effect<void>;
   readonly bumpProjectTopology: (project: OrchestrationProjectShell) => Effect.Effect<void>;
@@ -104,11 +143,11 @@ export function makePullRequestServiceHarness(
   return Effect.gen(function* () {
     const seededIdentities = new Map<string, RepositoryIdentity | null>();
 
-    const layerDatabase = SqlitePersistence.layerMemory;
     const layerServerSettings = ServerSettingsService.layerTest(input.settings);
-    const layerServerConfig = ServerConfig.layerTest("/repo", "/tmp").pipe(
-      Layer.provide(NodeServices.layer),
-    );
+    const layerServerConfig = layerTestConfig;
+
+    const layerInitiatives = input.initiatives ?? layerNoInitiatives;
+    const layerDatabase: Layer.Layer<SqlClient.SqlClient> = layerInitiatives;
 
     const layerIdentityResolver = Layer.succeed(
       RepositoryIdentityResolver.RepositoryIdentityResolver,
@@ -252,13 +291,17 @@ export function makePullRequestServiceHarness(
       PullRequestFilesViewed.layer.pipe(Layer.provide(layerDatabase)),
     ).pipe(Layer.provideMerge(NodeCrypto.layer));
 
-    const layerAll = PullRequestService.layer.pipe(Layer.provideMerge(layerDeps));
+    const layerAll = PullRequestService.layer.pipe(
+      Layer.provideMerge(layerRunPullRequestPolicy(layerInitiatives)),
+      Layer.provideMerge(layerDeps),
+    );
     const context = yield* Layer.build(layerAll).pipe(Effect.orDie);
 
     const projectStore = Context.get(context, ProjectStore.ProjectStoreV2);
     const enrichment = Context.get(context, ProjectEnrichmentService.ProjectEnrichmentService);
     const projectService = Context.get(context, ProjectService.ProjectService);
     const service = Context.get(context, PullRequestService.PullRequestService);
+    const policy = Context.get(context, RunPullRequestPolicy.RunPullRequestPolicy);
     let eventCounter = 0;
 
     const seedProject = (project: OrchestrationProjectShell) =>
@@ -346,6 +389,7 @@ export function makePullRequestServiceHarness(
     return {
       service,
       layer: Layer.succeed(PullRequestService.PullRequestService, service),
+      policy,
       projectService,
       seedProject,
       bumpProjectTopology,

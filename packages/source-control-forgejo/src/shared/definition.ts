@@ -32,6 +32,9 @@ const REPOSITORY_PAGE_PATH = /^\/([^/]+(?:\/[^/]+)+?)\/src\/(?:branch|tag|commit
 const CODEBERG_PAGE_PATH =
   /^\/(?!(?:org|user|-)\/)([^/]+\/[^/]+)\/(?:src|raw|blame|commits?|issues|pulls|compare|releases|tags|branches|labels|milestones|activity|actions|wiki)(?:\/|$)/u;
 
+/** Forgejo marks a draft by its title; these are its default `WORK_IN_PROGRESS_PREFIXES`. */
+export const WIP_TITLE = /^\s*(?:\[WIP\]|WIP:)\s*/iu;
+
 const KIND = SourceControlProviderKind.make("forgejo");
 
 function isForgejoHost(hostname: string): boolean {
@@ -136,6 +139,7 @@ export const definition = defineSourceControl({
       : null,
   // The archived tea also took `pull` for `pulls` and `m` for `merge`.
   changeRequestCloseCommand: /\b(?:tea\s+(?:pr|pulls?)|(?:fj|gt)\s+pr)\s+(?:merge|m|close)\b/u,
+  draftTitle: { prefix: "WIP:", pattern: WIP_TITLE },
   authorProfileUrl: () => null,
   hardLineBreaks: true,
   githubEmoji: true,

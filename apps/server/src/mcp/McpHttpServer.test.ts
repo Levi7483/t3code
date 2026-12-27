@@ -35,6 +35,7 @@ import * as HttpServer from "effect/http/HttpServer";
 import * as NetAddress from "effect/net/NetAddress";
 
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+import { layerRunPullRequestPolicy } from "../../testkit/PullRequestServiceHarness.ts";
 import * as AssetSigner from "../assets/AssetSigner.ts";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as McpOAuth from "../auth/McpOAuth.ts";
@@ -127,6 +128,7 @@ const makeLayerPullRequestsSupport = (
     Layer.provide(PullRequestFilesViewed.layer),
     Layer.provide(PullRequestReadCache.layer),
     Layer.provide(SourceControlRateLimit.layer),
+    Layer.provide(layerRunPullRequestPolicy()),
   );
   const layerPullRequestsOverride = Layer.effect(
     PullRequestService.PullRequestService,
@@ -150,6 +152,7 @@ const makeLayerPullRequestsSupport = (
       Layer.provide(layerPullRequestsOverride),
     ),
     WorkspaceFolders.layer,
+    layerRunPullRequestPolicy(),
   ).pipe(Layer.provideMerge(layerSupport));
 };
 

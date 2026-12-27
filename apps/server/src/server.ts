@@ -76,6 +76,7 @@ import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderR
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as InitiativeLinearService from "./initiatives/InitiativeLinearService.ts";
 import * as InitiativeStore from "./initiatives/InitiativeStore.ts";
+import * as RunPullRequestPolicy from "./initiatives/RunPullRequestPolicy.ts";
 import * as LinearWritePolicy from "./initiatives/LinearWritePolicy.ts";
 import * as RepositoryOrigin from "./initiatives/RepositoryOrigin.ts";
 import * as IssueService from "./issue/IssueService.ts";
@@ -521,6 +522,11 @@ const layerPullRequestService = PullRequestService.layer.pipe(
   Layer.provide(PullRequestReadCache.layer),
   Layer.provide(layerSourceControlProviderRegistry),
   Layer.provide(SourceControlRateLimit.layer),
+  Layer.provideMerge(
+    RunPullRequestPolicy.layer.pipe(
+      Layer.provide(Layer.merge(RuntimeLayer.layerInitiativeRunStoreProvided, GitVcsDriver.layer)),
+    ),
+  ),
 );
 
 // Both read the one registry, so a standalone tracker connected in Settings is the same

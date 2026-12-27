@@ -1,13 +1,15 @@
-import type { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { CommandId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { RepositoryIdentity } from "@t3tools/contracts/environment";
 import type { GitRunStackedActionResult } from "@t3tools/contracts/git";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
+import * as RunPullRequestPolicy from "../initiatives/RunPullRequestPolicy.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
+import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 
 export interface CreatedPullRequestKey {
@@ -52,6 +54,36 @@ export function createdPullRequestKey(
 }
 
 /**
+ * Saves the user's own pull request with the thread's open run. T3 can't tell who marks one ready
+ * on the host, so what the user opens ready counts as theirs.
+ */
+const joinRun = Effect.fn("linkCreatedPullRequest.joinRun")(
+  function* (threadId: ThreadId, projectId: ProjectId, key: CreatedPullRequestKey) {
+    const policy = yield* RunPullRequestPolicy.RunPullRequestPolicy;
+    if (!(yield* policy.hasOpenRun(threadId))) return;
+    const pullRequests = yield* PullRequestService.PullRequestService;
+    const { headBranch, baseBranch, isDraft } = yield* pullRequests.detail({
+      projectId,
+      host: key.host,
+      repository: key.repository,
+      number: key.number,
+      allowStale: false,
+    });
+    yield* policy.join({
+      ...key,
+      threadId,
+      projectId,
+      headBranch,
+      baseBranch,
+      userReadied: isDraft === false,
+    });
+  },
+  Effect.catch((error) =>
+    Effect.logWarning("failed to save a created pull request with its autonomous run", { error }),
+  ),
+);
+
+/**
  * Never fails: the git action already succeeded and its result is on its way to the client, so
  * a link that cannot be made is logged and dropped.
  */
@@ -66,6 +98,8 @@ export const linkCreatedPullRequest: <E>(input: {
   never,
   | Orchestrator.OrchestratorV2
   | ProjectService.ProjectService
+  | PullRequestService.PullRequestService
+  | RunPullRequestPolicy.RunPullRequestPolicy
   | RepositoryIdentityResolver.RepositoryIdentityResolver
 > = Effect.fn("linkCreatedPullRequest")(
   function* <E>(input: {
@@ -90,6 +124,7 @@ export const linkCreatedPullRequest: <E>(input: {
       key = createdPullRequestKey(input.result, identity);
     }
     if (key === null) return;
+    yield* joinRun(input.threadId, thread.value.projectId, key);
     const commandId = yield* input.commandId;
     yield* engine
       .dispatch({

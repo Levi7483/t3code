@@ -1,0 +1,145 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+
+import { makeRepository, type TestRepository } from "../../testkit/HeldPullRequestHarness.ts";
+import * as ServerConfig from "../config.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
+import { containsHeld } from "./heldCommits.ts";
+
+const layerGit = GitVcsDriver.layer.pipe(
+  Layer.provide(VcsProcess.layer),
+  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "held-commits-" })),
+  Layer.provideMerge(NodeServices.layer),
+  Layer.provide(NodeCrypto.layer),
+);
+const withRepository = <A, E, R>(body: (repository: TestRepository) => Effect.Effect<A, E, R>) =>
+  makeRepository().pipe(Effect.flatMap(body), Effect.scoped, Effect.provide(layerGit));
+
+const held = (number: number, headBranch: string, rest: Record<string, string | null> = {}) => ({
+  number,
+  headBranch,
+  baseBranch: "main" as string | null,
+  headSha: null as string | null,
+  ...rest,
+});
+type Held = ReturnType<typeof held>;
+
+const landing = (
+  { checkout }: TestRepository,
+  branch: string,
+  rows: ReadonlyArray<Held>,
+  accepted: ReadonlyArray<string> = [],
+) =>
+  containsHeld({
+    cwd: checkout,
+    remote: "origin",
+    head: { ref: `refs/heads/${branch}` },
+    defaultBranch: "main",
+    held: rows,
+    accepted,
+  });
+const numbers = (rows: ReadonlyArray<{ readonly number: number }>) =>
+  rows.map(({ number }) => number);
+
+it.effect("finds the held pull requests whose own commits a branch would land", () =>
+  withRepository((repository) =>
+    Effect.gen(function* () {
+      const { branch, commit, merge, git, checkout } = repository;
+      yield* branch("lower");
+      // Two commits, so that a branch can have the first without the head.
+      const first = yield* branch("held", "lower");
+      yield* commit("held");
+      yield* branch("whole", "held");
+      yield* branch("part", first);
+      yield* branch("beside", "lower");
+      yield* branch("apart");
+      // Both have this, and neither brought it. T3's own checkout has never seen it.
+      yield* commit("main");
+      yield* merge("held", "main");
+      yield* merge("apart", "main");
+      yield* branch("other");
+
+      const everything = git(checkout, "for-each-ref");
+      const before = [yield* everything, yield* git(checkout, "status", "--branch", "--porcelain")];
+      const rows = [held(12, "held", { baseBranch: "lower" }), held(14, "other")];
+      for (const [name, expected] of [
+        ["whole", [12]],
+        ["part", [12]],
+        // The commits of a pull request below it, which nothing holds, are not its own.
+        ["beside", []],
+        ["lower", []],
+        ["apart", []],
+        ["other", [14]],
+      ] as const) {
+        expect([name, numbers(yield* landing(repository, name, rows))]).toEqual([name, expected]);
+      }
+      // The user's branches, remote-tracking refs and checkout stay as they were.
+      expect([
+        yield* everything,
+        yield* git(checkout, "status", "--branch", "--porcelain"),
+      ]).toEqual(before);
+    }),
+  ),
+);
+
+it.effect(
+  "commits the user has accepted land nothing, and a merge into the branch below does",
+  () =>
+    withRepository((repository) =>
+      Effect.gen(function* () {
+        const { branch, inClone, merge } = repository;
+        const released = yield* branch("released");
+        yield* branch("held", "released");
+        yield* branch("beside", "released");
+        yield* branch("above", "held");
+        // The host moved it to the default branch once the one below was squashed into that.
+        const rows = [held(12, "held")];
+        expect(numbers(yield* landing(repository, "beside", rows))).toEqual([12]);
+        expect(numbers(yield* landing(repository, "beside", rows, [released]))).toEqual([]);
+        expect(numbers(yield* landing(repository, "above", rows, [released]))).toEqual([12]);
+
+        // Its base now has all of it, so that no longer says whose the commits are.
+        yield* branch("lower");
+        yield* branch("merged", "lower");
+        yield* merge("lower", "merged");
+        yield* inClone("branch", "upper", "lower");
+        yield* repository.push("upper");
+        const merged = [held(14, "merged", { baseBranch: "lower" })];
+        expect(numbers(yield* landing(repository, "upper", merged))).toEqual([14]);
+      }),
+    ),
+);
+
+it.effect("a branch that is gone counts with its last head, and anything unreadable fails", () =>
+  withRepository((repository) =>
+    Effect.gen(function* () {
+      const { branch, commit, push } = repository;
+      yield* branch("lower");
+      yield* branch("held", "lower");
+      const headSha = yield* commit("held");
+      yield* branch("upper", "held");
+      yield* branch("apart");
+      yield* push(":held");
+      const gone = held(12, "held", { baseBranch: "lower", headSha });
+      expect(numbers(yield* landing(repository, "upper", [gone]))).toEqual([12]);
+      expect(numbers(yield* landing(repository, "apart", [gone]))).toEqual([]);
+      // Its base was merged and deleted.
+      yield* push(":lower");
+      expect(numbers(yield* landing(repository, "upper", [gone]))).toEqual([12]);
+
+      const unknown = [
+        landing(repository, "apart", [{ ...gone, headSha: null }]),
+        landing(repository, "apart", [{ ...gone, headSha: "1".repeat(40) }]),
+        landing(repository, "missing", [gone]),
+      ];
+      for (const read of unknown) yield* Effect.flip(read);
+      // Not reached is not the same as gone.
+      yield* repository.disconnect;
+      yield* Effect.flip(landing(repository, "apart", [gone]));
+    }),
+  ),
+);
