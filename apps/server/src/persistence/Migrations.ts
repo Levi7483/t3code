@@ -531,6 +531,7 @@ const migrationEntries = [
   ],
   [189, "InitiativeQueueStarts", () => import("./Migrations/189_InitiativeQueueStarts.ts")],
   [190, "InitiativeRuns", () => import("./Migrations/190_InitiativeRuns.ts")],
+  [191, "InitiativeRunPicks", () => import("./Migrations/191_InitiativeRunPicks.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

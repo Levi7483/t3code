@@ -338,6 +338,7 @@ it.effect("the interview has the run's decisions with their pull requests and re
         reworkState: null,
         reworkTaskIds: ["rework"],
         pullRequests: [key(1), key(2)],
+        pick: null,
         createdAt: at,
         updatedAt: at,
       };

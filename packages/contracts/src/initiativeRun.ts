@@ -98,6 +98,13 @@ const PullRequestKey = Schema.Struct({
   number: Schema.Int,
 });
 
+/** Which of the run's pull requests a changed answer holds, where T3 found none by itself. */
+export const InitiativeRunPick = Schema.Struct({
+  hold: Schema.Array(PullRequestKey),
+  letGo: Schema.Array(PullRequestKey),
+});
+export type InitiativeRunPick = typeof InitiativeRunPick.Type;
+
 export const InitiativeRunDecision = Schema.Struct({
   id: InitiativeRunDecisionId,
   /** The interview it belongs to. */
@@ -128,6 +135,14 @@ export const InitiativeRunDecision = Schema.Struct({
   reworkTaskIds: Schema.Array(InitiativeTaskId),
   /** What a changed answer would touch, stacked pull requests included, also from before the run. */
   pullRequests: Schema.Array(PullRequestKey),
+  /** Null when there is nothing to pick. The three lists have no pull request in common. */
+  pick: Schema.NullOr(
+    Schema.Struct({
+      ...InitiativeRunPick.fields,
+      /** Held as well, until the user picks. */
+      undecided: Schema.Array(PullRequestKey),
+    }),
+  ),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });
@@ -242,6 +257,8 @@ export const InitiativeRunAnswerInput = Schema.Struct({
   choice: Schema.NullOr(Schema.String),
   /** What to do instead. Unchecked here so the server can refuse it with a message. */
   text: Schema.optionalKey(Schema.String),
+  /** Only for a changed answer. Without it, an earlier pick for the same answer stays. */
+  pick: Schema.optionalKey(InitiativeRunPick),
 });
 export type InitiativeRunAnswerInput = typeof InitiativeRunAnswerInput.Type;
 

@@ -10,6 +10,7 @@ import {
   isBlocking,
   isInterviewReady,
   isReviewNeeded,
+  pullRequestsOf,
   pullRequestsTouched,
   releaseKept,
   releaseOf,
@@ -72,6 +73,7 @@ describe("pullRequestsTouched", () => {
       repository,
       number: Number(number),
       threadId: thread(first),
+      taskId: null,
       workerIds: (from.workers ?? [first]).map(thread),
       taskIds: tasks(from.tasks ?? [name]),
       belowNumbers: from.below === undefined ? [] : [from.below],
@@ -227,6 +229,142 @@ describe("pullRequestsTouched", () => {
   });
 });
 
+describe("pullRequestsOf", () => {
+  const task = (id: string) => InitiativeTaskId.make(id);
+  const pr = (number: number, name: string | null, more: Record<string, unknown> = {}) => ({
+    host: "github.com",
+    repository: "acme/web",
+    number,
+    threadId: thread(name ?? "lead"),
+    workerIds: name === null ? [] : [thread(name)],
+    taskId: name === null ? null : task(name),
+    taskIds: name === null ? [] : [task(name)],
+    belowNumbers: [] as ReadonlyArray<number>,
+    state: "held" as "before" | "held" | "released",
+    headBranch: `branch-${number}` as string | null,
+    baseBranch: "main" as string | null,
+    seenState: "open" as "open" | "merged" | "closed",
+    ...more,
+  });
+  const waits = (links: Record<string, ReadonlyArray<string>>) =>
+    Object.entries(links).map(([id, waitsFor]) => ({
+      id: task(id),
+      waitsFor: waitsFor.map(task),
+    }));
+  const numbers = (list: ReadonlyArray<{ readonly number: number }>) =>
+    list.map(({ number }) => number);
+  const touch = (
+    prs: ReadonlyArray<ReturnType<typeof pr>>,
+    links: Record<string, ReadonlyArray<string>>,
+    more: Partial<Parameters<typeof pullRequestsOf>[0]> & {
+      readonly reworks?: ReadonlyArray<string>;
+    } = {},
+  ) => {
+    const { reworks = [], ...fields } = more;
+    const { pullRequests, pick } = pullRequestsOf(
+      {
+        kind: "decision",
+        choice: "Moment",
+        reworkState: null,
+        workerThreadId: thread("research"),
+        taskIds: [task("research")],
+        pick: null,
+        ...fields,
+      },
+      reworks.map(task),
+      waits(links),
+      prs,
+    );
+    return pick === null
+      ? { on: numbers(pullRequests) }
+      : {
+          on: numbers(pullRequests),
+          hold: numbers(pick.hold),
+          letGo: numbers(pick.letGo),
+          undecided: numbers(pick.undecided),
+        };
+  };
+  const key = (number: number) => ({ host: "github.com", repository: "acme/web", number });
+  const pick = (hold: ReadonlyArray<number>, letGo: ReadonlyArray<number>) => ({
+    pick: { hold: hold.map(key), letGo: letGo.map(key) },
+  });
+
+  const other = pr(9, "other");
+  const chain = { research: [], second: ["research"], build: ["second"], other: [] };
+
+  it("follows who waited, through tasks without a pull request, and takes the stack along", () => {
+    const stack = pr(2, "top", { belowNumbers: [1] });
+    expect(touch([pr(1, "build"), stack, other], chain)).toEqual({ on: [1, 2] });
+    expect(touch([pr(1, "build"), other], { ...chain, second: ["build", "research"] })).toEqual({
+      on: [1],
+    });
+  });
+
+  it("stops at a task whose own pull request is still held", () => {
+    const links = { ...chain, after: ["build"] };
+    const after = pr(3, "after");
+    expect(touch([pr(1, "build"), after], links)).toEqual({ on: [1] });
+    for (const unsure of [
+      { seenState: "merged" as const },
+      { seenState: "closed" as const },
+      // Its worker had more tasks, so this can be the work of any of them.
+      { taskId: null },
+    ]) {
+      expect(touch([pr(1, "build", unsure), after], links)).toEqual({ on: [1, 3] });
+    }
+  });
+
+  it("follows who waited for research that was done again", () => {
+    const links = { research: [], again: [], built: ["again"] };
+    const reworked = { reworks: ["again"], ...pick([], [9]) };
+    expect(touch([pr(4, "built"), other], links, reworked)).toMatchObject({ on: [4] });
+  });
+
+  it("asks about every pull request that is still held when nobody waited", () => {
+    const unknown = pr(5, null);
+    const prs = [
+      pr(1, "a"),
+      pr(2, "b", { seenState: "closed" }),
+      pr(3, "c", { state: "released" }),
+      pr(4, "d", { state: "before" }),
+    ];
+    expect(touch(prs, chain)).toEqual({ on: [], hold: [], letGo: [], undecided: [1] });
+    // One that nobody can place is held in any case, but says nothing about who waited.
+    expect(touch([...prs, unknown], chain)).toMatchObject({ on: [5], undecided: [1] });
+    // What came out already is an answer: the rework follows it as a new change.
+    expect(touch([pr(1, "build", { state: "released" }), other], chain)).toEqual({ on: [1] });
+    expect(touch([pr(1, "build", { seenState: "closed" }), other], chain)).toMatchObject({
+      undecided: [9],
+    });
+  });
+
+  it("asks nothing about an open question or an item without an answer", () => {
+    expect(touch([other], chain, { kind: "fundamental", choice: null })).toEqual({ on: [] });
+    expect(touch([other], chain, { kind: "problem" })).toEqual({ on: [] });
+    expect(touch([other], chain, { kind: "fundamental" })).toMatchObject({ undecided: [9] });
+  });
+
+  it("goes by the pick, and holds what came after it", () => {
+    const top = pr(2, "b", { belowNumbers: [1] });
+    const prs = [pr(1, "a"), top, pr(3, "c")];
+    expect(touch(prs, chain, pick([1], [2, 3]))).toEqual({
+      on: [1, 2],
+      hold: [1, 2],
+      letGo: [3],
+      undecided: [],
+    });
+    expect(touch(prs, chain, pick([], [1, 2, 3]))).toMatchObject({ on: [], undecided: [] });
+    expect(touch(prs, chain, pick([], [2, 3]))).toMatchObject({ letGo: [3], undecided: [1, 2] });
+    // A task that waited wins over a pick that let its pull request go.
+    expect(touch([...prs, pr(4, "build")], chain, pick([1], [2, 3, 4]))).toMatchObject({
+      on: [1, 2, 4],
+      letGo: [3],
+    });
+    const merged = pr(1, "a", { seenState: "merged", baseBranch: "branch-3" });
+    expect(touch([merged, pr(3, "c")], chain, pick([1], [3]))).toMatchObject({ on: [1, 3] });
+  });
+});
+
 const key = (number: number) => ({ host: "github.com", repository: "acme/web", number });
 
 const held = (
@@ -253,6 +391,7 @@ const decided = (more: Partial<Answered> = {}): Answered => ({
   answerText: null,
   reworkState: null,
   pullRequests: [key(1)],
+  pick: null,
   ...more,
 });
 
@@ -267,6 +406,7 @@ describe("what a decision holds back", () => {
     ["reworked and kept", { round: 0, reworkState: "done" }, false],
     ["kept after all", { round: 0, reworkState: "kept" }, false],
     ["that is only a problem", { kind: "problem" }, false],
+    ["without a pick", { pullRequests: [], pick: { undecided: [key(1)] } }, true],
   ])("a decision %s", (_, more, holds) => {
     expect(isBlocking(decided(more), 1)).toBe(holds);
     expect(
@@ -374,6 +514,16 @@ describe("what Finish needs", () => {
     ["every answer", { decisions: [{ answer: "keep" }, { answer: "change" }] }, null],
     ["a small choice left alone", { decisions: [{ important: false }] }, null],
     ["a problem, which has no answer", { decisions: [{ kind: "problem" }] }, null],
+    [
+      "a changed answer without a pick",
+      { decisions: [{ answer: "change", important: false, pick: { undecided: [key(1)] } }] },
+      "Say which pull requests 1 changed answer holds back.",
+    ],
+    [
+      "a pick to make for a kept answer",
+      { decisions: [{ answer: "keep", pick: { undecided: [key(1)] } }] },
+      null,
+    ],
     ["one missing answer", { decisions: [{}] }, "1 decision still needs your answer."],
     [
       "two missing answers",
@@ -483,12 +633,14 @@ it.each<
 });
 
 it("tells apart what a user saw, also when only a decision's pull requests changed", () => {
-  const decision = (numbers: ReadonlyArray<number>) => ({
+  const decision = (numbers: ReadonlyArray<number>, undecided: ReadonlyArray<number> = []) => ({
     decisionId: InitiativeRunDecisionId.make("a"),
     pullRequests: numbers.map(key),
+    pick: undecided.length === 0 ? null : { undecided: undecided.map(key) },
   });
   const seen = interviewFingerprint(4, [decision([1])]);
   expect(interviewFingerprint(4, [decision([1])])).toBe(seen);
   expect(interviewFingerprint(4, [decision([1, 2])])).not.toBe(seen);
+  expect(interviewFingerprint(4, [decision([1], [2])])).not.toBe(seen);
   expect(interviewFingerprint(5, [decision([1])])).not.toBe(seen);
 });

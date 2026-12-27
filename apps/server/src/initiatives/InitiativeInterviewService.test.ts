@@ -84,18 +84,35 @@ const makeInterviewKit = Effect.fn("makeInterviewKit")(function* (kit: HeldPullR
       ...input,
     });
 
-  /** A run with an idle worker for each name, each with a task and a pull request of that name. */
+  /** A run with an idle worker for each name, each with a task of that name, and a pull request. */
   const start = Effect.fn("start")(function* (
-    stack: Readonly<Record<string, { readonly number: number; readonly on?: number }>>,
+    stack: Readonly<
+      Record<
+        string,
+        {
+          readonly number?: number;
+          readonly on?: number;
+          readonly waitsFor?: ReadonlyArray<string>;
+        }
+      >
+    >,
   ) {
     const run = yield* kit.running("cleanup", "lead");
     const { initiativeId, runId } = run;
     const ref = { initiativeId, runId };
     const workers = new Map<string, ThreadId>();
-    for (const [name, { number, on }] of Object.entries(stack)) {
+    for (const [name, { number, on, waitsFor }] of Object.entries(stack)) {
       const { id } = yield* kit.worker(name, initiativeId);
       workers.set(name, id);
       yield* tasks.create({ initiativeId, id: taskId(name), title: name, worker: id });
+      if (waitsFor !== undefined) {
+        yield* sql`INSERT INTO initiative_task_plans ${sql.insert(
+          taskPlanRow({ initiativeId, at: "1970-01-01T00:00:00.000Z" }, name, {
+            waits_for_json: `[${waitsFor.map((id) => `"${id}"`).join(",")}]`,
+          }),
+        )}`;
+      }
+      if (number === undefined) continue;
       yield* kit.hosted(number, on === undefined ? {} : { baseBranch: `feature-${on}` });
       yield* join(id, number);
     }
@@ -181,6 +198,130 @@ const withInterview = <A, E, R>(
   body: (kit: InterviewKit) => Effect.Effect<A, E, R>,
   options?: Parameters<typeof withoutGit>[2],
 ) => withoutGit((kit) => Effect.flatMap(makeInterviewKit(kit), body), "github", options);
+
+const prKey = (number: number) => ({ host: "github.com", repository: "acme/web", number });
+
+it.effect("a changed research answer holds what waited for it, and what is stacked on that", () =>
+  withInterview(({ start, service, writes, coordinator }) =>
+    Effect.gen(function* () {
+      const run = yield* start({
+        research: {},
+        more: { waitsFor: ["research"] },
+        build: { number: 1, waitsFor: ["more"] },
+        top: { number: 2, on: 1 },
+        other: { number: 3 },
+      });
+      const decisionId = yield* run.decide("research", "Which provider?");
+      yield* run.end;
+      yield* service.answer({ ...run.ref, decisionId, answer: "change", text: "The other one" });
+      expect((yield* run.interview).decisions[0]!.pick).toBeNull();
+      yield* run.finish;
+      expect(writes()).toEqual(["ready #3"]);
+      expect(coordinator.told[0]!.text).toContain("rest on it: #1, #2");
+      expect(yield* run.state).toBe("rework");
+
+      yield* service.keepAfterAll({ ...run.ref, decisionId, round: 1 });
+      yield* run.settle;
+      expect(writes()).toEqual(["ready #1", "ready #2"]);
+      expect(yield* run.state).toBe("finished");
+    }),
+  ),
+);
+
+it.effect(
+  "when nobody waited, Finish waits for the user's pick, which holds until it is over",
+  () =>
+    withInterview((kit) =>
+      Effect.gen(function* () {
+        const { service, writes, runs } = kit;
+        const run = yield* kit.start({
+          research: {},
+          a: { number: 1 },
+          b: { number: 2, on: 1 },
+          c: { number: 3 },
+        });
+        const decisionId = yield* run.decide("research", "Which provider?", { important: false });
+        yield* run.end;
+        const change = { ...run.ref, decisionId, answer: "change", text: "The other one" } as const;
+        const pickOf = Effect.map(run.interview, ({ decisions }) => decisions[0]!.pick);
+        yield* service.answer(change);
+        expect(yield* refusal(run.finish)).toEqual({
+          reason: "wrong-status",
+          message: "Say which pull requests 1 changed answer holds back.",
+        });
+        expect(writes()).toEqual([]);
+        expect(
+          yield* refusal(
+            service.answer({ ...change, answer: "keep", pick: { hold: [], letGo: [] } }),
+          ),
+        ).toMatchObject({ reason: "invalid" });
+
+        const letGo = [1, 2, 3].map(prKey);
+        yield* service.answer({ ...change, pick: { hold: [], letGo } });
+        expect(yield* pickOf).toEqual({ hold: [], letGo, undecided: [] });
+        // Another change has to be looked at again, but new words for the same one don't.
+        yield* service.answer({ ...change, text: "The third one" });
+        expect((yield* pickOf)!.undecided).toEqual([]);
+        yield* service.answer({ ...run.ref, decisionId, answer: null });
+        yield* service.answer(change);
+        expect((yield* pickOf)!.undecided).toEqual(letGo);
+
+        yield* service.answer({
+          ...change,
+          pick: { hold: [prKey(1), prKey(99)], letGo: [prKey(2), prKey(3)] },
+        });
+        expect(yield* pickOf).toEqual({
+          hold: [prKey(1), prKey(2)],
+          letGo: [prKey(3)],
+          undecided: [],
+        });
+        // One that came after the pick has to be decided as well.
+        yield* kit.hosted(4);
+        yield* kit.join(run.worker("c"), 4);
+        yield* run.review;
+        expect(yield* refusal(run.finish)).toMatchObject({
+          message: expect.stringContaining("Say which pull requests"),
+        });
+        yield* service.answer({
+          ...change,
+          pick: { hold: [prKey(1), prKey(2)], letGo: [prKey(3), prKey(4)] },
+        });
+        yield* run.finish;
+        expect(writes().filter((write) => write.startsWith("ready"))).toEqual([
+          "ready #3",
+          "ready #4",
+        ]);
+        expect(kit.coordinator.told[0]!.text).toContain("rest on it: #1, #2");
+
+        // After a restart too, and with what nobody can link to it.
+        yield* kit.hosted(5);
+        yield* kit.join(run.worker("c"), 5);
+        yield* run.review;
+        const restarted = yield* kit.serve;
+        yield* restarted.service.start();
+        yield* run.settle;
+        yield* run.finish;
+        expect(writes().filter((write) => write.startsWith("ready"))).toEqual([]);
+        expect(yield* pickOf).toEqual({
+          hold: [prKey(1), prKey(2)],
+          letGo: [],
+          undecided: [prKey(5)],
+        });
+
+        yield* service.keepAfterAll({ ...run.ref, decisionId, round: 1 });
+        yield* run.settle;
+        expect(writes().filter((write) => write.startsWith("ready"))).toEqual([
+          "ready #1",
+          "ready #2",
+        ]);
+        // It was in no interview yet, so it waits for the next one.
+        expect((yield* runs.pullRequests(run.runId)).at(-1)).toMatchObject({
+          number: 5,
+          state: "held",
+        });
+      }),
+    ),
+);
 
 const none = { answer: null, changedTo: null, reworkState: null };
 const missing = (number: number) =>

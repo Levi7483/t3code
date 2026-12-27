@@ -7,6 +7,7 @@ import {
   InitiativeRunError,
   type InitiativeRunFinishInput,
   InitiativeRunId,
+  type InitiativeRunPick,
   type InitiativeRunKeepAfterAllInput,
   type InitiativeRunRetryReadyInput,
 } from "@t3tools/contracts/initiativeRun";
@@ -451,6 +452,9 @@ const make = Effect.gen(function* () {
     if (text !== null && text.length > INITIATIVE_RUN_TEXT_MAX_CHARS) {
       return yield* refuse("invalid", "Your answer can be at most 2,000 characters.");
     }
+    if (input.pick !== undefined && text === null) {
+      return yield* refuse("invalid", "Only a changed answer holds pull requests back.");
+    }
     yield* sql.withTransaction(
       Effect.gen(function* () {
         const run = yield* readRun(input);
@@ -480,11 +484,35 @@ const make = Effect.gen(function* () {
         if (input.answer !== null && input.choice !== decision.choice) {
           return yield* refuse("changed", "The agent changed what it chose. Look at it again.");
         }
-        if (decision.answer === input.answer && decision.answerText === text) return;
+        const rows = input.pick === undefined ? [] : yield* runs.pullRequests(run.runId);
+        const known = (keys: InitiativeRunPick["hold"]) =>
+          rows.flatMap(({ host, repository, number }) =>
+            keys.some(
+              (key) => key.host === host && key.repository === repository && key.number === number,
+            )
+              ? [{ host, repository, number }]
+              : [],
+          );
+        // Another answer can touch other work, so what the user let go has to be looked at again.
+        const isNewChange = input.answer === "change" && decision.answer !== "change";
+        const pick =
+          input.pick !== undefined
+            ? { hold: known(input.pick.hold), letGo: known(input.pick.letGo) }
+            : isNewChange && decision.pick !== null
+              ? { ...decision.pick, letGo: [] }
+              : decision.pick;
+        if (
+          decision.answer === input.answer &&
+          decision.answerText === text &&
+          input.pick === undefined
+        ) {
+          return;
+        }
         yield* runs.updateDecision(run.runId, input.decisionId, {
           answer: input.answer,
           answerText: text,
           answeredAt: input.answer === null ? null : yield* nowIso,
+          pick,
         });
       }),
     );

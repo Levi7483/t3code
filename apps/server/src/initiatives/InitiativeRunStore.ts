@@ -10,6 +10,7 @@ import {
   InitiativeRunError,
   InitiativeRunId,
   InitiativeRunOption,
+  InitiativeRunPick,
   InitiativeRunPullRequestState,
   InitiativeRunReviewState,
   InitiativeRunReworkState,
@@ -111,6 +112,7 @@ const StoredDecision = Schema.Struct({
   answeredAt: Text,
   changedTo: Text,
   reworkState: Schema.NullOr(InitiativeRunReworkState),
+  pick: Schema.NullOr(Schema.fromJsonString(InitiativeRunPick)),
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });
@@ -236,7 +238,7 @@ interface RecordInput {
 type UpdateDecisionValues = Partial<
   Pick<
     StoredDecision,
-    "round" | "answer" | "answerText" | "answeredAt" | "changedTo" | "reworkState"
+    "round" | "answer" | "answerText" | "answeredAt" | "changedTo" | "reworkState" | "pick"
   >
 >;
 
@@ -375,7 +377,7 @@ const RUN_BOOKKEEPING = [
 ];
 const PULL_REQUEST_BOOKKEEPING = ["headBranch", "baseBranch", "headSha", "seenDraft", "seenAt"];
 
-const JSON_FIELDS = ["taskIds", "workerIds", "belowNumbers", "options"];
+const JSON_FIELDS = ["taskIds", "workerIds", "belowNumbers", "options", "pick"];
 const columnOf = (field: string) =>
   field.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`) +
   (JSON_FIELDS.includes(field) ? "_json" : "");
@@ -1112,6 +1114,7 @@ const make = Effect.gen(function* () {
             answeredAt: null,
             changedTo: null,
             reworkState: null,
+            pick: null,
             createdAt: at,
             updatedAt: at,
             ...passed,
