@@ -27,6 +27,7 @@ import { asking, marked, sentAnswers, settled, workedBy } from "../../../test/in
 import {
   CHANGED_MESSAGE,
   HAS_WORKER_MESSAGE,
+  holdLists,
   plannedTask,
   proposed,
   queued,
@@ -107,9 +108,18 @@ async function openBoard(id: string, options: ServePlanOptions, search = "") {
   await using stack = new AsyncDisposableStack();
   const server = stack.use(servePlan(id, options));
   await page.viewport(2_200, 900);
-  stack.use(await openApp(`/initiatives/${ENVIRONMENT_ID}/${id}${search}`));
+  const path = `/initiatives/${ENVIRONMENT_ID}/${id}${search}`;
+  const { router } = stack.use(await openApp(path));
   const opened = stack.move();
-  return { server, [Symbol.asyncDispose]: () => opened.disposeAsync() };
+  return {
+    server,
+    /** Leaves for a page that shows none of the tasks. */
+    close: async () => {
+      await router.navigate({ to: "/initiatives" });
+      await eventually(() => expect(column("To do").elements()).toEqual([]));
+    },
+    [Symbol.asyncDispose]: () => opened.disposeAsync(),
+  };
 }
 
 async function act(task: string, action: string) {
@@ -197,25 +207,6 @@ const isBusy = (target: Locator) =>
     }).toEqual({ spinner: 1, controls: 0 }),
   );
 
-/** Lets a test keep changed lists from the app, while replies still arrive. */
-function holdLists() {
-  const gate: { closed?: Deferred.Deferred<void> } = {};
-  return {
-    readTasks: (live: Stream.Stream<unknown>) =>
-      live.pipe(
-        Stream.mapEffect((value) =>
-          Effect.suspend(() =>
-            gate.closed === undefined ? Effect.void : Deferred.await(gate.closed),
-          ).pipe(Effect.as(value)),
-        ),
-      ),
-    hold: () => void (gate.closed = Deferred.makeUnsafe<void>()),
-    release: () => {
-      if (gate.closed !== undefined) Deferred.doneUnsafe(gate.closed, Effect.void);
-      delete gate.closed;
-    },
-  };
-}
 /** Pauses and resumes. Sent after a reply, so once both have shown, the reply has arrived too. */
 async function pauseBriefly(server: ReturnType<typeof servePlan>) {
   const paused = () => main().getByText("This initiative is paused.").elements().length;
@@ -224,6 +215,24 @@ async function pauseBriefly(server: ReturnType<typeof servePlan>) {
   server.setStatus("active");
   await eventually(() => expect(paused()).toBe(0));
 }
+
+/** These failures show, and no other. */
+const showsOnly = (messages: ReadonlyArray<readonly [title: string, message: string]>) =>
+  eventually(() => {
+    const shown = page
+      .getByRole("dialog")
+      .elements()
+      .map((dialog) => dialog.textContent ?? "");
+    const missing = messages.filter(
+      (words) => !shown.some((text) => words.every((word) => text.includes(word))),
+    );
+    expect({ missing, count: shown.length }).toEqual({ missing: [], count: messages.length });
+  });
+/** How many failures show, and how many cards say why theirs was refused. */
+const reasons = () => ({
+  messages: page.getByRole("dialog").elements().length,
+  onCards: main().getByRole("alert").elements().length,
+});
 
 /** Two queued tasks, then one that waits for approval and one that nobody suggested. */
 const planTasks = () => [
@@ -601,6 +610,453 @@ it.each<{
   await eventually(() => expect(titles("Queued")).not.toContain(NOTES));
   // What was drawn at the press, whatever came after it.
   expect(opened.server.calls).toEqual([approve("notes", "csv")]);
+});
+
+const ELSEWHERE = workedBy(ThreadId.make("elsewhere"));
+const reverseQueue = (server: Server) =>
+  server.setTasks((tasks) =>
+    ["node", "speed", "csv", "notes", "docs"].flatMap(
+      (id) => tasks.find((task) => task.id === id) ?? [],
+    ),
+  );
+const withdrawn = { approval: "none", queued: false } as const;
+const onDocs = () => card("To do", "docs");
+it.each<{
+  readonly when: string;
+  readonly title: string;
+  readonly meanwhile?: (server: Server) => void;
+  /** Whether that comes between the press and the start of the drag. */
+  readonly beforeDrag?: true;
+  readonly over: () => Locator;
+  readonly calls?: ReadonlyArray<object>;
+  readonly refusal?: string;
+  readonly message?: readonly [title: string, message: string];
+}>([
+  {
+    when: "To do, and dropped there",
+    title: NOTES,
+    over: onDocs,
+    calls: [move("notes", "docs")],
+  },
+  {
+    when: "To do, approved before the drag, and dropped on To do",
+    title: NOTES,
+    meanwhile: (server) => server.change("notes", queued),
+    beforeDrag: true,
+    over: onDocs,
+  },
+  {
+    when: "To do, approved during the drag, and dropped on To do",
+    title: NOTES,
+    meanwhile: (server) => server.change("notes", queued),
+    over: onDocs,
+  },
+  {
+    when: "To do, approved before the drag, and dropped on Queued",
+    title: NOTES,
+    meanwhile: (server) => server.change("notes", queued),
+    beforeDrag: true,
+    over: () => column("Queued"),
+    message: ["Already approved", APPROVED_ELSEWHERE],
+  },
+  {
+    when: "To do, started, and dropped on To do",
+    title: NOTES,
+    meanwhile: (server) => server.change("notes", { starting: true }),
+    over: onDocs,
+  },
+  {
+    when: "To do, approved while the queue changed",
+    title: NOTES,
+    meanwhile: (server) => {
+      server.change("notes", queued);
+      reverseQueue(server);
+    },
+    over: () => column("Queued"),
+    message: ["Already approved", APPROVED_ELSEWHERE],
+  },
+  {
+    when: "To do, given a worker while the queue changed",
+    title: NOTES,
+    meanwhile: (server) => {
+      server.change("notes", { fingerprint: null }, ELSEWHERE);
+      reverseQueue(server);
+    },
+    over: () => column("Queued"),
+    calls: [approve("notes")],
+    message: [NOT_APPROVED, HAS_WORKER_MESSAGE],
+  },
+  {
+    when: "Queued, withdrawn before the drag, and dropped on Queued",
+    title: CSV,
+    meanwhile: (server) => server.change("csv", withdrawn),
+    beforeDrag: true,
+    over: () => column("Queued"),
+  },
+  {
+    when: "Queued, withdrawn before the drag, and dropped on To do",
+    title: CSV,
+    meanwhile: (server) => server.change("csv", withdrawn),
+    beforeDrag: true,
+    over: onDocs,
+  },
+  {
+    when: "Queued, withdrawn during the drag, and dropped on To do",
+    title: CSV,
+    meanwhile: (server) => server.change("csv", withdrawn),
+    over: onDocs,
+  },
+  {
+    when: "Queued, withdrawn during the drag, and dropped on Queued",
+    title: CSV,
+    meanwhile: (server) => server.change("csv", withdrawn),
+    over: () => card("Queued", SPEED),
+  },
+  {
+    when: "Queued, changed, and dropped on To do",
+    title: CSV,
+    meanwhile: (server) =>
+      server.change("csv", { approval: "changed", queued: false, fingerprint: "csv-2" }),
+    over: onDocs,
+  },
+  {
+    when: "Queued, without a worker that could start, and dropped on To do",
+    title: CSV,
+    meanwhile: (server) => server.change("csv", { problem: SIGNED_OUT }),
+    over: onDocs,
+  },
+  {
+    when: "Queued, finished, and dropped on To do",
+    title: CSV,
+    meanwhile: (server) =>
+      server.change("csv", { ...withdrawn, fingerprint: null }, marked("done")),
+    over: onDocs,
+  },
+  {
+    when: "Queued, given a worker, and dropped on To do",
+    title: CSV,
+    meanwhile: (server) => server.change("csv", { ...withdrawn, fingerprint: null }, ELSEWHERE),
+    over: onDocs,
+    calls: [withdraw("csv")],
+    refusal: HAS_WORKER_MESSAGE,
+    message: ["Could not take it out of the queue", HAS_WORKER_MESSAGE],
+  },
+  {
+    when: "Queued, removed, and dropped on To do",
+    title: CSV,
+    meanwhile: remove("csv"),
+    over: onDocs,
+    calls: [withdraw("csv")],
+    refusal: "Task not found.",
+    message: ["Could not take it out of the queue", "Task not found."],
+  },
+])("a drop goes by where the card was pressed: $when", async (given) => {
+  const { title, meanwhile, beforeDrag, calls = [], refusal, message } = given;
+  await using opened = await openBoard(`pressed-${given.when.replaceAll(/\W+/g, "-")}`, {
+    tasks: planTasks(),
+    reply: (save, index) => (refusal !== undefined && index === 0 ? refusedChange(refusal) : save),
+  });
+  const { server } = opened;
+  await shows({ "To do": TODO, Queued: QUEUED });
+  {
+    await using held = await hold(title);
+    if (!beforeDrag) await held.over(given.over());
+    if (meanwhile !== undefined) {
+      meanwhile(server);
+      server.change("docs", {}, { title: "Write all the docs" });
+      await expect.element(card("To do", "Write all the docs")).toBeVisible();
+    }
+    await held.over(given.over());
+  }
+
+  // Sent last, so once it is there, nothing else was sent.
+  await act(SPEED, "Mark done");
+  await eventually(() => expect(server.calls.at(-1)).toMatchObject({ input: { id: "speed" } }));
+  expect(server.calls.slice(0, -1)).toEqual(calls);
+  await showsOnly(message === undefined ? [] : [message]);
+  await says(calls.length === 0 ? `Put ${title} back.` : /^Dropped /);
+});
+
+it("a card pressed before it changed column moves by keyboard in its new one", async () => {
+  await using opened = await openBoard("pressed-earlier", { tasks: planTasks() });
+  const { server } = opened;
+  await shows({ "To do": TODO, Queued: QUEUED });
+  await button(`Reorder ${CSV}`).click();
+  server.change("csv", withdrawn);
+  await shows({ "To do": [CSV, ...TODO], Queued: [SPEED] });
+  button(`Reorder ${CSV}`).element().focus();
+  await userEvent.keyboard(" ");
+  await says(new RegExp(`^(Picked up ${CSV}\\.|${CSV} is back in its place\\.)$`));
+  await userEvent.keyboard("{ArrowDown}");
+  await says(`${CSV} is over ${NOTES}.`);
+  await userEvent.keyboard(" ");
+  await shows({ "To do": [NOTES, CSV, DOCS], Queued: [SPEED] });
+  await eventually(() => expect(server.calls).toEqual([move("csv", "notes")]));
+});
+
+const DOCS_FIRST = move("docs", "speed");
+it.each<{
+  readonly when: string;
+  /** What another window does while the drop waits for the move before it. */
+  readonly meanwhile?: (server: Server) => void;
+  readonly closed?: true;
+  readonly moveFails?: true;
+  readonly sent?: object;
+  readonly messages: ReadonlyArray<readonly [title: string, message: string]>;
+  /** What can be done with the task at once. */
+  readonly next?: readonly [action: string, call: object];
+}>([
+  {
+    when: "the queue is reordered",
+    meanwhile: reverseQueue,
+    messages: [[NOT_APPROVED, QUEUE_CHANGED]],
+    next: ["Approve", approve("notes")],
+  },
+  {
+    when: "the queue is reordered and the board closed",
+    meanwhile: reverseQueue,
+    closed: true,
+    messages: [[NOT_APPROVED, QUEUE_CHANGED]],
+  },
+  { when: "the board is closed", closed: true, sent: approve("notes", "speed"), messages: [] },
+  {
+    when: "the task above it is finished",
+    meanwhile: (server) =>
+      server.change("speed", { ...withdrawn, fingerprint: null }, marked("done")),
+    sent: approve("notes", "csv"),
+    messages: [],
+  },
+  {
+    when: "it gets a worker and the queue is reordered",
+    meanwhile: (server) => {
+      server.change("notes", { fingerprint: null }, ELSEWHERE);
+      reverseQueue(server);
+    },
+    sent: approve("notes"),
+    messages: [[NOT_APPROVED, HAS_WORKER_MESSAGE]],
+  },
+  {
+    when: "it is approved elsewhere and the queue is reordered",
+    meanwhile: (server) => {
+      server.change("notes", queued);
+      reverseQueue(server);
+    },
+    messages: [["Already approved", APPROVED_ELSEWHERE]],
+    next: ["Withdraw", withdraw("notes")],
+  },
+  {
+    when: "that move fails",
+    moveFails: true,
+    messages: [
+      [NOT_MOVED, FULL_DISK],
+      [NOT_APPROVED, EARLIER_FAILED],
+    ],
+    next: ["Approve", approve("notes")],
+  },
+])("a drop that waits for a move is checked again when $when", async (given) => {
+  const answered = Deferred.makeUnsafe<void>();
+  const lists = holdLists();
+  await using opened = await openBoard(`waiting-${given.when.replaceAll(" ", "-")}`, {
+    tasks: planTasks(),
+    reply: (save, index) =>
+      index > 0
+        ? save
+        : Deferred.await(answered).pipe(
+            Effect.andThen(given.moveFails ? refusedChange(FULL_DISK) : save),
+          ),
+    readTasks: lists.readTasks,
+  });
+  const { server, close } = opened;
+  await shows({ "To do": TODO, Queued: QUEUED });
+  await act(DOCS, "Move to top");
+  await shows({ "To do": [DOCS, NOTES] });
+  await drag(NOTES, card("Queued", SPEED), "bottom");
+  await shows({ "To do": [DOCS], Queued: [...QUEUED, NOTES] });
+  given.meanwhile?.(server);
+  server.change("docs", {}, { title: "Write all the docs" });
+  await expect.element(card("To do", "Write all the docs")).toBeVisible();
+  if (given.closed) await close();
+  expect(server.calls).toEqual([DOCS_FIRST]);
+  Deferred.doneUnsafe(answered, Effect.void);
+  await showsOnly(given.messages);
+  const calls = [DOCS_FIRST, ...(given.sent === undefined ? [] : [given.sent])];
+  await eventually(() => expect(server.calls).toEqual(calls));
+  if (given.closed) await eventually(() => expect(lists.count.open).toBe(0));
+  if (given.next !== undefined) {
+    await act(NOTES, given.next[0]);
+    await eventually(() => expect(server.calls).toEqual([...calls, given.next?.[1]]));
+  }
+  await showsOnly(given.messages);
+});
+
+it("the user's own moves in Queued, before and after a drop that waits, do not refuse it", async () => {
+  const answered = Deferred.makeUnsafe<void>();
+  const lists = holdLists();
+  await using opened = await openBoard("own-moves", {
+    tasks: planTasks(),
+    reply: (save, index) =>
+      index === 0 ? Deferred.await(answered).pipe(Effect.andThen(save)) : save,
+    readTasks: lists.readTasks,
+  });
+  const { calls } = opened.server;
+  await shows({ "To do": TODO, Queued: QUEUED });
+  await act(SPEED, "Move to top");
+  await shows({ Queued: [SPEED, CSV] });
+  await drag(NOTES, card("Queued", CSV), "bottom");
+  await act(CSV, "Move to top");
+  const shown = { "To do": [DOCS], Queued: [CSV, SPEED, NOTES] };
+  await shows(shown);
+  lists.hold();
+  Deferred.doneUnsafe(answered, Effect.void);
+  const sent = [move("speed", "node"), approve("notes", "csv"), move("csv", "node")];
+  await eventually(() => expect(calls).toEqual(sent));
+  lists.release();
+  await expect.element(button(`Reorder ${NOTES}`)).toBeVisible();
+  await shows(shown);
+  expect(reasons().messages).toBe(0);
+});
+
+it.each(
+  [
+    {
+      when: "the task got a worker",
+      message: HAS_WORKER_MESSAGE,
+      meanwhile: (server: Server) => server.change("notes", { fingerprint: null }, ELSEWHERE),
+      staysOnCard: false,
+    },
+    {
+      when: "the task was finished",
+      message: "This task is already finished.",
+      meanwhile: (server: Server) => server.change("notes", { fingerprint: null }, marked("done")),
+      staysOnCard: false,
+    },
+    {
+      when: "the task was removed",
+      message: "This task no longer exists.",
+      meanwhile: remove("notes"),
+      staysOnCard: false,
+    },
+    {
+      when: "the task changed",
+      message: CHANGED_MESSAGE,
+      meanwhile: (server: Server) => server.change("notes", { fingerprint: "notes-2" }),
+      staysOnCard: true,
+    },
+    {
+      when: "the task above was removed",
+      message: "The task to place this one after no longer exists.",
+      meanwhile: remove("csv"),
+      staysOnCard: true,
+    },
+  ].flatMap((reason) => [
+    { ...reason, first: "reply" },
+    { ...reason, first: "list" },
+  ]),
+)("the board says once why when $when and the $first comes first", async (given) => {
+  const answered = Deferred.makeUnsafe<void>();
+  const lists = holdLists();
+  await using opened = await openBoard(`why-${given.first}-${given.when.replaceAll(" ", "-")}`, {
+    tasks: planTasks(),
+    reply: (save) => Deferred.await(answered).pipe(Effect.andThen(save)),
+    readTasks: lists.readTasks,
+  });
+  const { server } = opened;
+  await shows({ "To do": TODO, Queued: QUEUED });
+  await drag(NOTES, card("Queued", SPEED), "top");
+  await eventually(() => expect(server.calls).toEqual([approve("notes", "csv")]));
+  const isReplyFirst = given.first === "reply";
+  if (isReplyFirst) lists.hold();
+  given.meanwhile(server);
+  server.change("docs", {}, { title: "Write all the docs" });
+  if (!isReplyFirst) await expect.element(card("To do", "Write all the docs")).toBeVisible();
+  Deferred.doneUnsafe(answered, Effect.void);
+  if (isReplyFirst) {
+    await eventually(() => expect(reasons()).toEqual({ messages: 0, onCards: 1 }));
+    lists.release();
+    await expect.element(card("To do", "Write all the docs")).toBeVisible();
+  }
+  const atRest = given.staysOnCard ? { messages: 0, onCards: 1 } : { messages: 1, onCards: 0 };
+  await eventually(() => expect(reasons()).toEqual(atRest));
+  await expect.element(page.getByText(given.message)).toBeVisible();
+  await pauseBriefly(server);
+  expect(reasons()).toEqual(atRest);
+  if (!given.staysOnCard) return;
+  server.change("notes", queued);
+  await eventually(() => expect(titles("Queued")).toContain(NOTES));
+  await pauseBriefly(server);
+  expect(reasons()).toEqual({ messages: 0, onCards: 0 });
+});
+
+it.each([
+  { how: "dropped", asks: () => drag(NOTES, column("Queued")) },
+  { how: "approved from its card", asks: () => button(`Approve: ${NOTES}`).click() },
+])("a task $how and refused after the board closed says why in a message", async (given) => {
+  const answered = Deferred.makeUnsafe<void>();
+  await using opened = await openBoard(`closed-${given.how.replaceAll(" ", "-")}`, {
+    tasks: planTasks(),
+    reply: (save) => Deferred.await(answered).pipe(Effect.andThen(save)),
+  });
+  const { server, close } = opened;
+  await shows({ "To do": TODO, Queued: QUEUED });
+  await given.asks();
+  await eventually(() => expect(server.calls).toHaveLength(1));
+  server.change("notes", { fingerprint: "notes-2" });
+  await close();
+  Deferred.doneUnsafe(answered, Effect.void);
+  await showsOnly([[NOT_APPROVED, CHANGED_MESSAGE]]);
+});
+
+it.each([
+  { what: "a drop", asks: () => drag(NOTES, column("Queued")), on: "Queued", endsIn: "Queued" },
+  {
+    what: "an approval from the card",
+    asks: () => button(`Approve: ${NOTES}`).click(),
+    on: "To do",
+    endsIn: "Queued",
+  },
+  {
+    what: "a withdrawal",
+    title: CSV,
+    asks: () => act(CSV, "Withdraw"),
+    on: "Queued",
+    endsIn: "To do",
+  },
+  {
+    what: "a send back",
+    asks: async () => {
+      await button("Review: Plan").click();
+      await button("Send back").click();
+      await button("Send back (1)").click();
+    },
+    on: "To do",
+    endsIn: "To do",
+  },
+])("$what locks its task until the list was read again, once", async (given) => {
+  const { title = NOTES } = given;
+  const lists = holdLists();
+  await using opened = await openBoard(`locked-${given.what.replaceAll(" ", "-")}`, {
+    tasks: planTasks(),
+    readTasks: lists.readTasks,
+  });
+  const { server } = opened;
+  await shows({ "To do": TODO, Queued: QUEUED });
+  const before = lists.count.read;
+  lists.hold();
+  await given.asks();
+  await eventually(() => expect(server.calls).toHaveLength(1));
+  await pauseBriefly(server);
+  await isBusy(card(given.on, title));
+  const usable = card(given.on, title)
+    .getByRole("button", { name: /^Approve/ })
+    .elements()
+    .filter((element) => !element.matches(":disabled"));
+  expect(usable).toEqual([]);
+  expect(lists.count.read - before).toBe(1);
+  lists.release();
+  await expect
+    .element(card(given.endsIn, title).getByRole("button", { name: `Actions for ${title}` }))
+    .toBeVisible();
+  expect(server.calls).toHaveLength(1);
 });
 
 it("without a connection, a dropped card goes back and the board says so", async () => {
