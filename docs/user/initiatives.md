@@ -44,6 +44,41 @@ The board shows the same tasks in columns: **To do**, **Working**, **Needs you**
 - Workers without a task are otherwise not on the board. The line above the columns says how many there are and opens them in the **Overview** panel.
 - Select **Mark as seen**, and the board says above the columns what has changed since then, such as "2 finished, 3 new", until you select it again. Select a count to see its tasks. Everyone who is signed in to the same server shares this, on all their devices.
 
+## Autonomous mode
+
+In autonomous mode an initiative works toward a goal while you are away. T3 Code approves the tasks that belong to the goal and starts them, and the agents decide what they would otherwise ask you. Everything they decide is written down, and every pull request stays a draft until you have gone through those decisions.
+
+### Turn it on
+
+1. Turn on **Autonomous mode** in the **Overview** panel, or select **Turn on autonomous mode** in the command palette.
+2. Check the goal. Only tasks that belong to it start by themselves, so say what should be done and what shouldn't. You can also set an end time, and have a second model agree before a task is approved.
+3. Tick the waiting tasks you approve now, then select **Turn on**.
+4. Stay for the first questions. The coordinator asks what it has to know before it starts, and nothing starts until you have answered. After 15 minutes without an answer, or when you select **Skip questions**, it goes on without you.
+
+The server has to keep running, so leave the computer on. An agent whose [permission mode](./permission-modes.md) asks before it acts still waits for you: T3 Code never gives a permission for you.
+
+### While you are away
+
+- When an agent asks something, T3 Code tells it to decide by itself and saves the question for you.
+- A task that doesn't clearly belong to the goal waits for your approval, and the rest goes on.
+- A task that needs the work of another one starts on that task's branch, and its pull request is stacked on top.
+- Steps such as releases, changes to real data and messages to other people are prepared and left for you.
+
+The run ends when the goal is reached, when there is nothing more to do, at the end time, when workers keep failing, or when a question comes up that most of the remaining work depends on. You can turn it off at any time. Workers that are running then finish, and no new task starts.
+
+### Go through the decisions
+
+When the run has ended, select **Open interview**. An agent that built nothing first checks the pull requests for decisions nobody wrote down. For each important decision, keep what the agent chose or say what you want instead, then select **Finish interview**.
+
+- Pull requests that no changed answer affects are marked ready. T3 Code doesn't merge them.
+- Pull requests that a changed answer affects, and those stacked on them, stay drafts. The coordinator proposes the rework, and it starts only once you approve it. A short interview about it follows.
+
+You can stop halfway and come back; saved answers stay.
+
+### What T3 Code can't stop
+
+T3 Code refuses when an agent uses its tools to merge a run's pull request, turn on auto-merge or mark it ready. An agent with full access can still do these things in a terminal, for example with `gh` or `git push`. If T3 Code notices, it ends the run and shows you what happened. To rule it out, protect your default branch on your Git host so that changes need your approval.
+
 ## Instructions and memory
 
 - **Instructions** are your rules for the initiative, up to 16,000 characters. Only you change them.
