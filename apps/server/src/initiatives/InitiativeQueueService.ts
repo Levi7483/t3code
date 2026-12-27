@@ -14,7 +14,10 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import type { PullRequestState } from "@t3tools/contracts/pullRequest";
 import { isProviderAvailable } from "@t3tools/contracts/server";
-import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
+import {
+  resolveProjectProviderInstanceEnabled,
+  type ServerSettings as ServerSettingsData,
+} from "@t3tools/contracts/settings";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
@@ -32,10 +35,7 @@ import * as Stream from "effect/Stream";
 
 import { hasActiveDelegatedWork } from "../orchestration-v2/DelegatedWork.ts";
 import { initiativeWorkerThreadId } from "../orchestration-v2/InitiativeWorkerStartDispatch.ts";
-import {
-  OrchestratorCommandPreviouslyRejectedError,
-  OrchestratorV2,
-} from "../orchestration-v2/Orchestrator.ts";
+import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { SaveWithCommand } from "../orchestration-v2/SaveWithCommand.ts";
 import { willResumeAfterLimit } from "../orchestration-v2/usageLimitRecovery.ts";
@@ -99,7 +99,10 @@ interface Claim {
 }
 
 const isFailure = <E>(cause: Cause.Cause<E>) => !Cause.hasInterruptsOnly(cause);
-const isPreviouslyRejected = Schema.is(OrchestratorCommandPreviouslyRejectedError);
+/** Whether saved data was read but can't be decoded, unlike a read that failed. */
+const isUndecodable = (error: unknown): boolean =>
+  Schema.isSchemaError(error) ||
+  (error instanceof Error && error.cause !== undefined && isUndecodable(error.cause));
 const isStartError = Schema.is(InitiativeWorkerStart.InitiativeWorkerStartError);
 
 /** Whether an event can free a slot, let a task start, or tell of a Stop. */
@@ -147,6 +150,8 @@ const make = Effect.gen(function* () {
   const ownClaims = new Set<string>();
   /** When each pull request may be asked about again. Infinity while it is being asked about. */
   const lookups = new Map<string, number>();
+  /** When a coordinator may be sent its notice again after an attempt that failed. */
+  const noticeRetries = new Map<ThreadId, number>();
   const passing = new Set<ThreadId>();
   const passAgain = new Set<ThreadId>();
   const dueAt = new Map<ThreadId, number>();
@@ -248,16 +253,19 @@ const make = Effect.gen(function* () {
    * How a worker's first turn ended, or null while that is open. A Stop, pause or restart cuts a
    * turn short without ending it, so the worker counts by its next one.
    */
-  const readFirstTurn = Effect.fnUntraced(function* (row: {
-    readonly id: string;
-    readonly isGone: number;
-    readonly finishedAt: string | null;
-    readonly lastRunId: OrchestrationV2Run["id"] | null;
-    readonly lastStatus: OrchestrationV2Run["status"] | null;
-    readonly lastEndedAt: string | null;
-    readonly limitedRunId: string | null;
-    readonly limitResumes: number | null;
-  }) {
+  const readFirstTurn = Effect.fnUntraced(function* (
+    settings: ServerSettingsData,
+    row: {
+      readonly id: string;
+      readonly isGone: number;
+      readonly finishedAt: string | null;
+      readonly lastRunId: OrchestrationV2Run["id"] | null;
+      readonly lastStatus: OrchestrationV2Run["status"] | null;
+      readonly lastEndedAt: string | null;
+      readonly limitedRunId: string | null;
+      readonly limitResumes: number | null;
+    },
+  ) {
     const now = yield* nowIso;
     if (row.finishedAt !== null) return { outcome: "succeeded", at: row.finishedAt } as const;
     if (row.isGone === 1) return { outcome: "ended", at: now } as const;
@@ -270,7 +278,7 @@ const make = Effect.gen(function* () {
     ) {
       return { outcome: "ended", at: now } as const;
     }
-    if (yield* willResumeAfterLimit(projections, threadId, yield* serverSettings.getSettings)) {
+    if (yield* willResumeAfterLimit(projections, threadId, settings)) {
       return null;
     }
     const { runs } = yield* projections.getThreadRecords(threadId, ["runs"], {
@@ -284,7 +292,7 @@ const make = Effect.gen(function* () {
 
   const saveFirstTurns = Effect.fnUntraced(function* (initiativeId: ThreadId) {
     const { lastTurnRunId } = ProjectionStore.shellRunSql(sql);
-    const open = yield* sql<Parameters<typeof readFirstTurn>[0]>`
+    const open = yield* sql<Parameters<typeof readFirstTurn>[1]>`
       SELECT s.worker_thread_id AS "id",
         t.thread_id IS NULL OR t.archived_at IS NOT NULL OR t.deleted_at IS NOT NULL
           OR COALESCE(json_extract(t.payload_json, '$.settledOverride') = 'settled', 0) AS "isGone",
@@ -310,8 +318,21 @@ const make = Effect.gen(function* () {
         ON last_turn.run_id = ${lastTurnRunId(sql.literal("s.worker_thread_id"))}
       WHERE s.coordinator_thread_id = ${initiativeId} AND s.first_turn IS NULL
     `;
+    if (open.length === 0) return;
+    const settings = yield* serverSettings.getSettings;
     for (const row of open) {
-      const firstTurn = yield* readFirstTurn(row);
+      const firstTurn = yield* readFirstTurn(settings, row).pipe(
+        Effect.catchIf(isUndecodable, (cause) =>
+          Effect.logWarning("Could not decode how a worker's first turn ended", {
+            initiativeId,
+            workerThreadId: row.id,
+            cause,
+          }).pipe(
+            Effect.andThen(nowIso),
+            Effect.map((at) => ({ outcome: "ended", at }) as const),
+          ),
+        ),
+      );
       if (firstTurn === null) continue;
       yield* sql`
         UPDATE initiative_worker_starts
@@ -371,20 +392,26 @@ const make = Effect.gen(function* () {
     yield* stopAfterTwoFailures(initiativeId);
   });
 
-  /** Tells the coordinator, once, that its queue stopped. Returns whether to try again. */
+  /** Tells the coordinator, once, that its queue stopped. Returns when to try again. */
   const sendNotice = Effect.fnUntraced(function* (initiativeId: ThreadId) {
     const [stop] = yield* sql<{ readonly at: string; readonly notice: string }>`
       SELECT stopped_at AS "at", stop_notice AS "notice" FROM initiative_queues
       WHERE coordinator_thread_id = ${initiativeId}
         AND stopped_at IS NOT NULL AND stop_notice IS NOT NULL
     `;
-    if (stop === undefined) return false;
+    if (stop === undefined) {
+      noticeRetries.delete(initiativeId);
+      return Infinity;
+    }
     const membership = yield* store.membershipOf(initiativeId);
-    if (membership === null || membership.halt !== null) return false;
+    if (membership === null || membership.halt !== null) return Infinity;
+    const nowMs = yield* Clock.currentTimeMillis;
+    const retryAt = noticeRetries.get(initiativeId) ?? nowMs;
+    if (retryAt > nowMs) return retryAt;
     const { modelSelection, projectId } = yield* projections.getThread(initiativeId);
     const settings = yield* serverSettings.getSettings;
     if (!resolveProjectProviderInstanceEnabled(settings, projectId, modelSelection.instanceId)) {
-      return true;
+      return nowMs + RECHECK_MS;
     }
     const markSent = sql`
       UPDATE initiative_queues SET stop_notice = NULL
@@ -392,7 +419,11 @@ const make = Effect.gen(function* () {
         AND stop_notice IS NOT NULL
       RETURNING coordinator_thread_id
     `;
-    const commandId = CommandId.make(`initiative-queue-stopped:${initiativeId}:${stop.at}`);
+    // A refused command's ID stays refused. The notice is marked as sent with the message, so a new
+    // ID for each attempt can't send it twice.
+    const commandId = CommandId.make(
+      `initiative-queue-stopped:${initiativeId}:${stop.at}:${yield* randomUuidV4}`,
+    );
     return yield* orchestrator
       .dispatch({
         type: "message.dispatch",
@@ -427,17 +458,18 @@ const make = Effect.gen(function* () {
             ),
           ),
         }),
-        Effect.as(false),
+        Effect.as(Infinity),
         Effect.catchCauseIf(isFailure, (cause) =>
           Effect.gen(function* () {
-            const isRejected = isPreviouslyRejected(Cause.squash(cause));
             // Undone with the message, so what stopped the queue instead is saved here.
-            yield* tasks.transact(isRejected ? markSent : Effect.void);
+            yield* tasks.transact(Effect.void);
             yield* Effect.logWarning("Could not tell a coordinator that its queue stopped", {
               initiativeId,
               cause,
             });
-            return !isRejected;
+            const nextAttempt = (yield* Clock.currentTimeMillis) + RECHECK_MS;
+            noticeRetries.set(initiativeId, nextAttempt);
+            return nextAttempt;
           }),
         ),
       );
@@ -637,12 +669,12 @@ const make = Effect.gen(function* () {
     /** Returns when the initiative needs a pass again without anything telling of it. */
     const pass = Effect.fn("InitiativeQueueService.pass")(function* (initiativeId: ThreadId) {
       yield* tasks.transact(catchUp(initiativeId));
-      const sendAgain = yield* sendNotice(initiativeId);
+      const sendAt = yield* sendNotice(initiativeId);
       const list = yield* tasks.list(initiativeId, { plans: true });
       const lookUpAt = yield* lookUpAwaited(list);
       const nowMs = yield* Clock.currentTimeMillis;
       const recheckAt = nowMs + RECHECK_MS;
-      let next = Math.min(lookUpAt, sendAgain ? recheckAt : Infinity);
+      let next = Math.min(lookUpAt, sendAt);
       const ready = { hasRun: true, folderInUse: false, room: 1, limitOf: () => null };
       const mayStart = list.tasks.some(({ plan }) => startBlocker(plan!, ready) === null);
       const inspection = mayStart

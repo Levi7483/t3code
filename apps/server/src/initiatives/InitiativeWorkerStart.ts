@@ -1,4 +1,5 @@
 import { CommandId, type ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { GitCommandError } from "@t3tools/contracts/git";
 import { PROVIDER_DISPLAY_NAMES, type ProviderOptionSelection } from "@t3tools/contracts/model";
 import type {
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
@@ -161,6 +162,10 @@ const noStartingPoint = refuse(
   "workspace",
   "Git could not read a commit in the project folder, so there is nothing for a worker to start from. Check the folder and make a first commit if it has none.",
 );
+const gitUnanswered = refuse(
+  "failed",
+  "Git didn't answer in the project folder, so no worker was started. Try again.",
+);
 const notWanted = refuse("not-wanted", "This start is no longer wanted, so no worker was started.");
 const gitFailed = refuse(
   "failed",
@@ -284,13 +289,39 @@ const make = Effect.gen(function* () {
     return repositories === undefined ? {} : { repositories, discoveredOptional: true as const };
   });
 
+  /** Why Git gave no commit: something the user has to fix, or a failure that may pass by itself. */
+  const noCommit = Effect.fnUntraced(function* (cwd: string, error: GitCommandError) {
+    if (!(yield* fileSystem.exists(cwd).pipe(Effect.orElseSucceed(() => true)))) {
+      return yield* noStartingPoint(error);
+    }
+    const check = (...args: ReadonlyArray<string>) =>
+      git
+        .execute({
+          operation: "InitiativeWorkerStart.noCommit",
+          cwd,
+          args: ["rev-parse", ...args],
+          allowNonZeroExit: true,
+        })
+        .pipe(
+          Effect.map(({ exitCode }) => exitCode),
+          Effect.mapError(gitUnanswered),
+        );
+    // With --quiet, 1 means only that HEAD has no commit. Other failures give another code.
+    const isMissing =
+      (yield* check("--git-dir")) !== 0 ||
+      (yield* check("--verify", "--quiet", "HEAD^{commit}")) === 1;
+    return yield* isMissing ? noStartingPoint(error) : gitUnanswered(error);
+  });
+
   /** The newer of the project's own branch and the same branch on origin. */
   const newestBase = Effect.fn("InitiativeWorkerStart.newestBase")(function* (cwd: string) {
     // The commit comes from the branch that was read, since another one can be checked out meanwhile.
-    const branch = yield* git.readCurrentBranch(cwd).pipe(Effect.mapError(noStartingPoint));
+    const branch = yield* git
+      .readCurrentBranch(cwd)
+      .pipe(Effect.catch((error) => noCommit(cwd, error)));
     const head = yield* git
       .resolveCommit({ cwd, revision: branch === null ? "HEAD" : `refs/heads/${branch}` })
-      .pipe(Effect.mapError(noStartingPoint));
+      .pipe(Effect.catch((error) => noCommit(cwd, error)));
     if (branch === null) return { baseRef: head.commitSha, commitsLeftOut: 0 };
     const local = {
       baseRef: pinnedBase(`refs/heads/${branch}`, head.commitSha),

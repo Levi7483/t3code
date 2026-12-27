@@ -1213,8 +1213,6 @@ const layerBase: Layer.Layer<
             const existing = yield* existingCommandResult(input.commandId);
             return { ...existing, committed: false as const, cancelledEffectIds: [] };
           }
-          if (input.alongside !== undefined) yield* input.alongside;
-
           // Maintenance can purge a deleted source. Only a fork can reuse a run
           // still shown by another live fork. A merge-back needs a live source.
           if (input.commandType === "thread.fork" || input.commandType === "thread.merge_back") {
@@ -1265,6 +1263,8 @@ const layerBase: Layer.Layer<
               }
             }
           }
+
+          if (input.alongside !== undefined) yield* input.alongside;
 
           const runId = input.updateDelegatedCompletionOnlyRunId;
           const events =

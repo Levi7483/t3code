@@ -4,14 +4,15 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
 
 /**
- * The accepted commands that stopped a coordinator. A new way for T3 Code itself to stop one, as
- * a pause does, needs a command ID that starts with `initiative:`, or it holds the queue.
+ * The accepted commands that stopped a coordinator. Only a pause's own stop is left out, because
+ * resuming goes on by itself. Any other way for T3 Code itself to stop one holds the queue, as an
+ * archive does even when it is refused.
  */
 const stopReceipts = (sql: SqlClient.SqlClient, threadId: Statement.Fragment) => sql`
   FROM orchestration_command_receipts r
   WHERE r.aggregate_kind = 'thread' AND r.aggregate_id = ${threadId} AND r.status = 'accepted'
     AND (
-      (r.command_type IN ('thread.stop', 'run.interrupt') AND r.command_id NOT GLOB 'initiative:*')
+      (r.command_type IN ('thread.stop', 'run.interrupt') AND r.command_id NOT GLOB 'initiative:pause*')
       OR (
         r.command_type = 'thread.background-work.settle' AND r.command_id GLOB 'server:force-stop:*'
       )
@@ -23,6 +24,9 @@ const HOW_TO_CONTINUE = "Queued tasks start again once you continue the queue.";
 
 const reasonOf = ({ type, commandId }: { readonly type: string; readonly commandId: string }) => {
   if (type === "thread.archive") return `The initiative was archived. ${HOW_TO_CONTINUE}`;
+  if (commandId.startsWith("initiative:archive")) {
+    return `Archiving the initiative stopped its work. ${HOW_TO_CONTINUE}`;
+  }
   return commandId.startsWith("command:mcp:") || commandId.startsWith("workflow:")
     ? `Another agent stopped the coordinator. ${HOW_TO_CONTINUE}`
     : `Stop was pressed on the coordinator. ${HOW_TO_CONTINUE}`;
