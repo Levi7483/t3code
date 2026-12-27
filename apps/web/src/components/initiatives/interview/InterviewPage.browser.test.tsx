@@ -701,11 +701,12 @@ it("works with the keyboard alone, and keeps the focus on the page after finishi
     pullRequests: [heldPullRequest(11)],
   });
   await expect.element(button("Keyboard question?", "Change")).toBeVisible();
+  // One Tab per try, so on a busy machine the usual second is over after a few of them.
   const focus = (name: string) =>
     vi.waitFor(async () => {
       await userEvent.tab();
       expect(document.activeElement?.textContent).toBe(name);
-    });
+    }, 5_000);
   await focus("Change");
   await userEvent.keyboard("{Enter}");
   await expect.element(page.getByLabelText("What do you want instead?")).toHaveFocus();

@@ -85,6 +85,7 @@ vi.mock("../state/threadHandoff", () => ({
 }));
 vi.mock("../state/environments", () => ({ usePrimaryEnvironmentId: () => "primary" }));
 vi.mock("../state/initiatives", () => ({ readInitiatives: async () => [] }));
+vi.mock("../state/initiativeRuns", () => ({ readInitiativeInterview: async () => null }));
 vi.mock("../state/threads", () => ({ threadEnvironment: { updateMetadata: "metadata" } }));
 vi.mock("../state/use-atom-command", () => ({
   useAtomCommand: () => async () => {
