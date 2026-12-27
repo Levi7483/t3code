@@ -187,6 +187,18 @@ const make = Effect.gen(function* () {
       WHERE t.project_id = ${projectId}
     `;
     if (coordinators.some(({ claims }) => claims > 0)) return true;
+    // A question found in a reply comes after the worker's turn, with its changes half finished.
+    const asking = yield* sql`
+      SELECT 1 FROM initiatives i
+      JOIN orchestration_v2_projection_subagents task ON task.thread_id = i.coordinator_thread_id
+      JOIN orchestration_v2_projection_threads t ON t.thread_id = task.child_thread_id
+      JOIN orchestration_v2_projection_runtime_requests request ON request.thread_id = t.thread_id
+      WHERE t.project_id = ${projectId} AND task.origin = 'app_owned'
+        AND t.archived_at IS NULL AND t.deleted_at IS NULL
+        AND request.status = 'pending' AND request.kind = 'user_input'
+      LIMIT 1
+    `;
+    if (asking.length > 0) return true;
     for (const { id } of coordinators) {
       const coordinatorId = ThreadId.make(id);
       if (yield* hasActiveDelegatedWork(projections, coordinatorId)) return true;

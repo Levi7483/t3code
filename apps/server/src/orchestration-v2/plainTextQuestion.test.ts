@@ -299,20 +299,18 @@ it.each<{
     expected: onlyLatest,
   },
   {
-    when: "the question is the eleventh turn back",
+    when: "many long reports came after the question",
     turns: [
       asked,
-      ...Array.from({ length: 10 }, (_, index) => ({
+      ...Array.from({ length: 20 }, (_, index) => ({
         sent: 6 + index,
         ended: 7 + index,
-        reply: `Check ${index + 1}`,
+        reply: `Task ${index + 1} is done. ${"It works. ".repeat(30)}`,
         message: automatic,
       })),
+      { sent: 30, ended: 31, reply: "Noted.", message: automatic },
     ],
-    expected: {
-      finalReply: "Check 10",
-      earlierReplies: Array.from({ length: 9 }, (_, index) => `Check ${index + 1}`),
-    },
+    expected: both,
   },
 ])("the replies to read when $when", ({ turns, expected }) => {
   const { runs, messages, replies, checked } = thread(turns);

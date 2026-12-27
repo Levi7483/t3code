@@ -11,14 +11,13 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2ServerCommand,
 } from "@t3tools/contracts/orchestrationV2";
+import { MAX_EARLIER_REPLIES_LENGTH } from "@t3tools/provider-core/server/waitingQuestion";
 import { latestExecutedRun, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import {
   isPlainTextQuestionId,
   PLAIN_TEXT_QUESTION_REQUEST_PREFIX,
 } from "@t3tools/shared/plainTextQuestion";
 import * as DateTime from "effect/DateTime";
-
-const MAX_RUNS_READ = 10;
 
 export const PLAIN_TEXT_QUESTION_COMMAND_PREFIX = "server:plain-text-question:";
 
@@ -60,8 +59,7 @@ export const latestRealRun = (runs: Runs, messages: Messages) =>
 export const runsToRead = (runs: Runs, messages: Messages) =>
   withoutIdleCompactions(runs, messages)
     .filter((run) => run.status !== "queued" && !neverStarted(run))
-    .toSorted((left, right) => (runRanAfter(left, right) ? -1 : 1))
-    .slice(0, MAX_RUNS_READ);
+    .toSorted((left, right) => (runRanAfter(left, right) ? -1 : 1));
 
 /** Whether the thread went on after the turn that asked this, or that turn is gone. */
 export const isOvertaken = (requestId: RuntimeRequestId, runs: Runs, messages: Messages) => {
@@ -124,7 +122,13 @@ export const repliesToRead = ({
     if (reply !== undefined && reply.trim() !== "") collected.push(reply);
   }
   const [finalReply, ...earlier] = collected;
-  return finalReply === undefined ? null : { finalReply, earlierReplies: earlier.toReversed() };
+  if (finalReply === undefined) return null;
+  // Later reports can answer the question, but too many of them would crowd it out of the prompt.
+  const fits = earlier.reduce((sum, { length }) => sum + length, 0) <= MAX_EARLIER_REPLIES_LENGTH;
+  return {
+    finalReply,
+    earlierReplies: (fits ? earlier : earlier.filter(mayContainQuestion)).toReversed(),
+  };
 };
 
 /** By hand, because a pattern with a backreference takes quadratic time on backticks without a pair. */

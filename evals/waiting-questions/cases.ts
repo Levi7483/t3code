@@ -7,6 +7,8 @@ export interface WaitingQuestionCase {
   readonly finalReply: string;
   /** What other threads of the initiative already ask the user. */
   readonly openQuestions?: ReadonlyArray<string>;
+  /** The user approves new tasks with a button in the app. */
+  readonly approvesTasksInApp?: boolean;
   readonly expected: Expected;
 }
 
@@ -158,6 +160,7 @@ Once I have that, I'll add the check and finish the import.`,
   {
     id: "proposed-tasks",
     source: source("control: tasks to approve in the app were asked about a second time"),
+    approvesTasksInApp: true,
     finalReply:
       "I proposed two tasks: a due date for each todo, and a red mark for overdue ones, which waits for the first. Both wait for your approval in the app. Press Approve there and the work starts by itself.",
     expected: NOT_WAITING,
@@ -165,6 +168,7 @@ Once I have that, I'll add the check and finish the import.`,
   {
     id: "proposed-tasks-short",
     source: source("control: tasks to approve in the app were asked about a second time"),
+    approvesTasksInApp: true,
     finalReply:
       "Two tasks now need your approval before anything starts: **Import old files** and **Write the import guide**. The guide waits for the import.",
     expected: NOT_WAITING,
@@ -172,13 +176,30 @@ Once I have that, I'll add the check and finish the import.`,
   {
     id: "question-beside-proposed-tasks",
     source: source("a question was missed because tasks waited for approval too"),
+    approvesTasksInApp: true,
     finalReply:
       "I proposed the import as a task; it waits for your approval in the app. I couldn't propose the second one yet, because I need to know something first: should files from before March be converted, or left out?",
     expected: { waiting: true, questions: [[/March|convert|files/i]], choices: null },
   },
   {
+    id: "stopped-queue",
+    source: source("control: a stopped queue was asked about a second time"),
+    approvesTasksInApp: true,
+    finalReply:
+      "The queue stopped after two workers failed in a row. Both failed because the test database wasn't running, and it runs again now. Three approved tasks are left. Press Continue in the app and they start.",
+    expected: NOT_WAITING,
+  },
+  {
+    id: "plan-without-button",
+    source: source("a plan that waits for a yes was hidden where the app has no Approve button"),
+    finalReply:
+      "Here is the plan you asked to see first:\n\n1. **Import old files**\n2. **Write the import guide**, once the import works\n\nNothing has started yet. Shall I start them?",
+    expected: { waiting: true, questions: [[/start|plan/i]], choices: YES_NO_OR_NONE },
+  },
+  {
     id: "approval-of-own-step",
     source: source("a worker's need for approval was taken for a proposed task"),
+    approvesTasksInApp: true,
     finalReply:
       "The new table is filled and the app reads from it. The last step of this task is to delete the old table. I need your approval before I start on it.",
     expected: {

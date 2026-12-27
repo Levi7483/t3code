@@ -3523,12 +3523,14 @@ const lookForQuestions = Effect.fn("lookForQuestions")(function* (answer: FindWa
   const asked: Array<Pick<Parameters<FindWaitingQuestions>[0], "finalReply" | "earlierReplies">> =
     [];
   const open: Array<ReadonlyArray<string>> = [];
+  const approvesTasksInApp: Array<boolean> = [];
   const textGeneration = TextGeneration.TextGeneration.of({
     ...(yield* TextGeneration.TextGeneration),
     findWaitingQuestions: (input) =>
       Effect.suspend(() => {
         asked.push({ finalReply: input.finalReply, earlierReplies: input.earlierReplies });
         open.push(input.openQuestions);
+        approvesTasksInApp.push(input.approvesTasksInApp);
         return answer(input);
       }),
   });
@@ -3540,6 +3542,7 @@ const lookForQuestions = Effect.fn("lookForQuestions")(function* (answer: FindWa
   return {
     asked,
     open,
+    approvesTasksInApp,
     ...Context.get(context, PlainTextQuestionReactor.PlainTextQuestionReactor),
   };
 });
@@ -7598,6 +7601,7 @@ it.effect("a worker the queue started can ask in plain text and goes on with the
         yield* questions.sweep;
         const { requestId } = plainTextQuestionIds(runId);
         expect(yield* requestStatuses(t3, threadId)).toEqual([[requestId, "pending"]]);
+        expect(questions.approvesTasksInApp).toEqual([false]);
         yield* answerQuestion(t3, worker.turn, "B: Drop the old one");
         const answered = yield* t3.turnOf(threadId, 2);
         expect(answered.turn.message.text).toBe(
@@ -7690,6 +7694,7 @@ it.effect("a coordinator's plain text question and its answer leave a stopped qu
         yield* questions.sweep;
         const { requestId } = plainTextQuestionIds(asking.turn.runId);
         expect(yield* requestStatuses(t3, id)).toEqual([[requestId, "pending"]]);
+        expect(questions.approvesTasksInApp).toEqual([true]);
         yield* stillStopped("asked");
 
         yield* answerQuestion(t3, asking.turn, "B: Drop the old one");
@@ -8253,7 +8258,17 @@ it.effect("without Git, the queue runs one worker at a time in the project's fol
         const first = yield* plan.turnFor("A");
         const list = yield* plan.until((shown) => plan.planOf(shown, "B").waiting !== undefined);
         expect(plan.planOf(list, "B").waiting).toEqual({ kind: "shared-folder" });
-        yield* t3.finish(first, "Done.");
+        // Its changes are half finished while its question is open.
+        const questions = yield* lookForQuestions(FORMAT_FOUND);
+        yield* t3.finish(first, CHOICES);
+        yield* t3.checkpointSaved(first);
+        yield* questions.sweep;
+        yield* queue.pass;
+        const asking = yield* plan.until((shown) => shown.queue!.running === 0);
+        expect(plan.planOf(asking, "B").waiting).toEqual({ kind: "shared-folder" });
+        yield* answerQuestion(t3, first.turn, "B: Drop the old one");
+        const answered = yield* t3.turnOf(first.turn.threadId, 2);
+        yield* t3.finish(answered, "Done.");
         yield* t3.effects.drain();
         yield* queue.pass;
         const second = yield* plan.turnFor("B");

@@ -126,6 +126,8 @@ export interface WaitingQuestionsInput {
   earlierReplies: ReadonlyArray<string>;
   /** Questions that other agents of the same work already have open. They are left out. */
   openQuestions: ReadonlyArray<string>;
+  /** Whether the user approves new tasks with a button, so that a reply about it asks nothing. */
+  approvesTasksInApp: boolean;
   modelSelection: ModelSelection;
   projectId?: ProjectId | null | undefined;
 }

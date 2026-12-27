@@ -9,6 +9,7 @@ const find = (
   finalReply = "Which one?",
   earlierReplies: Array<string> = [],
   openQuestions: Array<string> = [],
+  approvesTasksInApp = false,
 ) => {
   const prompts: Array<string> = [];
   const textGeneration = fromRunner("test", (request) => {
@@ -21,6 +22,7 @@ const find = (
       finalReply,
       earlierReplies,
       openQuestions,
+      approvesTasksInApp,
       modelSelection: { instanceId: ProviderInstanceId.make("test"), model: "test" },
     })
     .pipe(
@@ -214,4 +216,11 @@ it("open questions get their own part of the prompt, within its limits", async (
   expect(sizes[0]).toBeGreaterThan(900);
   expect(sizes[0]).toBeLessThanOrEqual(2_000);
   expect(sizes[1]).toBeLessThanOrEqual(8_000);
+});
+
+it("speaks of the Approve button only where there is one", async () => {
+  const read = async (approvesTasksInApp: boolean) =>
+    (await find(NOT_WAITING, "Shall I start them?", [], [], approvesTasksInApp)).prompt;
+  expect(await read(true)).toContain("Approve button");
+  expect(await read(false)).not.toContain("Approve button");
 });

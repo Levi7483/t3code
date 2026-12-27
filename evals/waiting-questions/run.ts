@@ -69,6 +69,7 @@ const command = Command.make(
             finalReply: test.finalReply,
             earlierReplies: test.earlierReplies ?? [],
             openQuestions: test.openQuestions ?? [],
+            approvesTasksInApp: test.approvesTasksInApp ?? false,
             modelSelection: { instanceId: ProviderInstanceId.make(driver), model },
           })
           .pipe(

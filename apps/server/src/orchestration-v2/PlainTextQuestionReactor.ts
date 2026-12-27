@@ -394,6 +394,7 @@ const make = Effect.gen(function* () {
       latestRunId: runs.reduce((latest, next) => (next.ordinal > latest.ordinal ? next : latest))
         .id,
       projectId: shell.projectId,
+      approvesTasksInApp: initiatives.planApproval && role === "coordinator",
       worktreePath: shell.worktreePath,
       replies: repliesToRead({ runs, messages, replies, checked }),
       ...(yield* readFamily(threadId)),
@@ -491,7 +492,7 @@ const make = Effect.gen(function* () {
       // The thread can have moved on while this waited for its place.
       const current = yield* readForCheck(threadId);
       if (current?.runId !== runId) return null;
-      const { projectId, openQuestions } = current;
+      const { projectId, openQuestions, approvesTasksInApp } = current;
       below = current.below;
       if (current.replies === null) return { questions: [], openQuestions };
       const busy = new Set(yield* threadLock.activeKeys);
@@ -502,6 +503,7 @@ const make = Effect.gen(function* () {
           cwd,
           ...current.replies,
           openQuestions: openQuestions.flatMap(({ texts }) => texts),
+          approvesTasksInApp,
           modelSelection,
           projectId,
         })
