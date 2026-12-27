@@ -56,6 +56,9 @@ function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environment
   const threadFamilyAtom = (familyEnvironmentId: EnvironmentId, threadId: ThreadId) =>
     familyAtom(JSON.stringify([familyEnvironmentId, threadId]));
   const threadGroupsEnabledAtom = Atom.family((_environmentId: EnvironmentId) => Atom.make(true));
+  const initiativeIdsAtom = Atom.family((_environmentId: EnvironmentId) =>
+    Atom.make<ReadonlySet<ThreadId>>(new Set<ThreadId>()),
+  );
   const catalogValueAtom = Atom.make({
     isReady: true,
     entries: new Map(
@@ -82,6 +85,7 @@ function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environment
     shellStateAtom,
     threadFamilyAtom,
     threadGroupsEnabledAtom,
+    initiativeIdsAtom,
     threads: createEnvironmentThreadShellAtoms({
       catalogValueAtom,
       snapshotAtom,
@@ -90,6 +94,7 @@ function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environment
       threadFamilyAtom,
       hiddenThreadTagsAtom: () => Atom.make(null),
       threadGroupsEnabledAtom,
+      initiativeIdsAtom,
     }),
   };
 }
@@ -438,6 +443,51 @@ describe("v2 thread shell lists", () => {
       registry.get(threads.threadShellAtom({ environmentId, threadId: root.id }))
         ?.pendingSubagentRequest,
     ).toBe("user_input");
+    registry.dispose();
+  });
+
+  it("keeps an initiative flagged for a question its worker did not wait for", () => {
+    const { registry, threads, snapshotAtom, initiativeIdsAtom } = makeHarness();
+    const askedAt = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
+    const root = { ...v2ThreadShell, latestRunRequestedAt: askedAt };
+    const worker = {
+      ...v2ThreadShell,
+      id: ThreadId.make("worker"),
+      status: "completed" as const,
+      activityRunStatus: null,
+      lineage: {
+        ...root.lineage,
+        parentThreadId: root.id,
+        relationshipToParent: "subagent" as const,
+      },
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("question"),
+        kind: "user_input" as const,
+        createdAt: askedAt,
+      },
+    };
+    const parent = threads.threadShellAtom({ environmentId, threadId: root.id });
+    const inputs = threads.childThreadInputsAtom({ environmentId, threadId: root.id });
+    const dispose = registry.mount(parent);
+    const show = (...shown: ReadonlyArray<OrchestrationV2ThreadShell>) => {
+      registry.set(snapshotAtom(environmentId), { ...v2ShellSnapshot, threads: shown });
+      return registry.get(parent)?.pendingSubagentRequest ?? null;
+    };
+    expect(show(root, worker)).toBeNull();
+    expect(registry.get(inputs)).toEqual([]);
+
+    registry.set(initiativeIdsAtom(environmentId), new Set([root.id]));
+    expect(show(root, worker)).toBe("user_input");
+    expect(registry.get(inputs).map((thread) => thread.id)).toEqual([worker.id]);
+    // It heard of the question inside the run it was in, so no later run was requested.
+    const before = DateTime.makeUnsafe("2026-06-19T23:00:00.000Z");
+    const heardMidRun = { ...root, latestRunRequestedAt: before, status: "completed" as const };
+    expect(show({ ...heardMidRun, latestRunCompletedAt: before }, worker)).toBeNull();
+    expect(show({ ...heardMidRun, latestRunCompletedAt: askedAt }, worker)).toBe("user_input");
+    expect(show({ ...root, status: "running", activityRunStatus: "running" }, worker)).toBeNull();
+    expect(show(root, { ...worker, archivedAt: askedAt })).toBeNull();
+    expect(show(root, { ...worker, pendingRuntimeRequest: null })).toBeNull();
+    dispose();
     registry.dispose();
   });
 
