@@ -183,3 +183,140 @@ export const containsHeld = Effect.fn("containsHeld")(function* <Held extends He
     }),
   );
 });
+
+interface WatchedBranch {
+  readonly key: string;
+  readonly branch: string | null;
+  readonly base: string | null;
+  /** Null for one that wasn't there at the last look. */
+  readonly lastHead: string | null;
+  /** A worker may not have pushed its branch, so its own checkout is asked first. */
+  readonly inCheckout: boolean;
+  /** Whether anyone should be told when its commits land. */
+  readonly watched: boolean;
+}
+
+/** What one look at the default branch saw, by the keys of the branches. */
+export interface DefaultBranchLook {
+  /** On the remote, or in the folder when there is none. */
+  readonly mainline: string;
+  readonly localMainline: string | null;
+  /** The commit that the project's folder is on. */
+  readonly checkedOut: string | null;
+  readonly heads: ReadonlyMap<string, string>;
+  readonly bases: ReadonlyMap<string, string>;
+}
+
+/**
+ * Looks at the default branch, and finds the commits of watched branches that came to it since the
+ * last look, whether merged, pushed or cherry-picked. In doubt, a commit is left out: one that was
+ * on the default branch, the branch below or the project's folder before, or is older than the run.
+ */
+export const landedCommits = Effect.fn("landedCommits")(function* (input: {
+  readonly cwd: string;
+  readonly remote: string | null;
+  readonly defaultBranch: string;
+  readonly startedAt: string;
+  readonly branches: ReadonlyArray<WatchedBranch>;
+  /** The default branch at the last look. */
+  readonly lastMainline: string | null;
+  /** The rest of that look, unless T3 has restarted since. */
+  readonly last: DefaultBranchLook | undefined;
+}) {
+  const { remote, defaultBranch, branches, last } = input;
+  const git = yield* gitIn(input.cwd);
+  const fetched =
+    remote === null
+      ? new Map<string, string>()
+      : yield* git.fetch(
+          remote,
+          [defaultBranch, ...branches.flatMap(({ branch, base }) => [branch, base])].flatMap(
+            (branch) => (branch === null ? [] : branchRef(branch)),
+          ),
+        );
+  const localMainline = yield* git.commit(branchRef(defaultBranch));
+  const mainline =
+    remote === null ? localMainline : (fetched.get(branchRef(defaultBranch)) ?? null);
+  if (mainline === null) {
+    return yield* new HeldCommitsError({ message: `T3 couldn't read ${defaultBranch}.` });
+  }
+  const heads = new Map<string, string>();
+  const bases = new Map<string, string>();
+  for (const { key, branch, base, lastHead, inCheckout } of branches) {
+    const published = branch === null ? undefined : fetched.get(branchRef(branch));
+    const local = inCheckout && branch !== null ? yield* git.commit(branchRef(branch)) : null;
+    // A branch that is gone still has the commits it had.
+    const saved = lastHead === null ? null : yield* git.commit(lastHead);
+    const head = local ?? published ?? saved;
+    if (head !== null) heads.set(key, head);
+    const below = base === null ? undefined : fetched.get(branchRef(base));
+    if (below !== undefined) bases.set(key, below);
+  }
+  const look: DefaultBranchLook = {
+    mainline,
+    localMainline,
+    checkedOut: yield* git.commit("HEAD"),
+    heads,
+    bases,
+  };
+  const lastMainline = input.lastMainline === null ? null : yield* git.commit(input.lastMainline);
+  if (lastMainline === null) return { look, landed: [] };
+
+  const before = last ?? look;
+  const startedAt = Math.floor(Date.parse(input.startedAt) / 1_000);
+  const mainlines = [mainline, ...(localMainline === null ? [] : [localMainline])];
+  const without = (...commits: ReadonlyArray<string | null | undefined>) =>
+    commits.flatMap((commit) => (commit == null ? [] : `^${commit}`));
+  const commitsOf = (...revisions: ReadonlyArray<string>) =>
+    Effect.map(git.run(["rev-list", ...revisions]), lines);
+  /** The commits of `head` that `other` has a copy of, made since the last look. */
+  const copiedTo = (other: string, head: string) =>
+    Effect.map(
+      commitsOf(
+        "--no-merges",
+        "--cherry-mark",
+        "--right-only",
+        `${other}...${head}`,
+        ...without(lastMainline, before.localMainline),
+      ),
+      (marked) => marked.flatMap((line) => (line.startsWith("=") ? line.slice(1) : [])),
+    );
+
+  const landed: Array<{ readonly head: string; readonly commits: ReadonlySet<string> }> = [];
+  for (const { key, lastHead, watched } of branches) {
+    const head = watched && lastHead !== null ? yield* git.commit(lastHead) : null;
+    if (head === null) continue;
+    const own = (yield* commitsOf(
+      "--no-merges",
+      "--timestamp",
+      head,
+      ...without(lastMainline, before.localMainline, before.checkedOut, before.bases.get(key)),
+    )).flatMap((line) => {
+      const [time, commit] = line.split(" ");
+      return Number(time) >= startedAt ? commit! : [];
+    });
+    if (own.length === 0) continue;
+    const missing = new Set(yield* commitsOf(head, ...without(...mainlines)));
+    const copied = new Set((yield* Effect.forEach(mainlines, (to) => copiedTo(to, head))).flat());
+    const commits = own.filter((commit) => !missing.has(commit) || copied.has(commit));
+    if (commits.length > 0) landed.push({ head, commits: new Set(commits) });
+  }
+  if (landed.length === 0) return { look, landed: [] };
+
+  const holders = new Map<string, Array<{ readonly key: string; readonly left: number }>>();
+  for (const [key, head] of heads) {
+    const left = (yield* commitsOf(head, ...without(...mainlines))).length;
+    const contained = new Set(yield* commitsOf(head, ...without(lastMainline)));
+    const held = new Set<string>();
+    for (const source of landed) {
+      const copied = new Set(yield* copiedTo(head, source.head));
+      for (const commit of source.commits) {
+        if (contained.has(commit) || copied.has(commit)) held.add(commit);
+      }
+    }
+    for (const commit of held) {
+      holders.set(commit, [...(holders.get(commit) ?? []), { key, left }]);
+    }
+  }
+  return { look, landed: [...holders.values()] };
+});

@@ -75,6 +75,7 @@ import * as SpeechSynthesisStreams from "./speech/synthesisStreams.ts";
 import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderRegistry.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as InitiativeLinearService from "./initiatives/InitiativeLinearService.ts";
+import * as InitiativeRunWatch from "./initiatives/InitiativeRunWatch.ts";
 import * as InitiativeStore from "./initiatives/InitiativeStore.ts";
 import * as RunPullRequestPolicy from "./initiatives/RunPullRequestPolicy.ts";
 import * as LinearWritePolicy from "./initiatives/LinearWritePolicy.ts";
@@ -758,6 +759,14 @@ const layerInitiativeLinearWorker = Layer.effectDiscard(
   ),
 );
 
+const layerInitiativeRunWatchWorker = Layer.effectDiscard(
+  InitiativeRunWatch.InitiativeRunWatch.pipe(Effect.flatMap((watch) => watch.start())),
+).pipe(
+  Layer.provide(InitiativeRunWatch.layer),
+  Layer.provide(layerPullRequestService),
+  Layer.provide(RuntimeLayer.layerInitiativeRunStoreProvided),
+);
+
 const layerIdleCompactionWorker = Layer.effectDiscard(
   IdleCompactionService.make.pipe(Effect.flatMap((service) => service.start())),
 ).pipe(Layer.provide(ProjectionStoreV2.layer));
@@ -827,6 +836,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   layerThreadSettlementWorker,
   layerIdleCompactionWorker,
   layerInitiativeLinearWorker,
+  layerInitiativeRunWatchWorker,
   StorageCleanup.layer.pipe(
     Layer.provide(Layer.merge(ProjectionStoreV2.layer, ThreadCommandExecutor.layer)),
   ),

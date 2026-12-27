@@ -35,6 +35,11 @@ type HeldAction = InitiativeHeldPullRequestInput["action"];
 type Row = InitiativeRunStore.StoredRunPullRequest;
 type Marks = Partial<Pick<Row, "userReadied" | "userMerged">>;
 
+export const nameOf = ({ host, repository, number }: Pick<Row, "host" | "repository" | "number">) =>
+  `${host}/${repository}#${number}`;
+/** The key of the problem that a held pull request may still merge itself. */
+export const autoMergeLeftOnKey = (row: Row) => `auto-merge-on:${nameOf(row)}`;
+
 const heldAction = (action: PullRequestAction): HeldAction | null =>
   action === "ready" || action === "merge" || action === "enable-auto-merge" ? action : null;
 
@@ -146,7 +151,9 @@ export const readRunThreads = Effect.fnUntraced(function* (sql: SqlClient.SqlCli
 });
 
 export const isFromFork = (
-  { headRepositoryNameWithOwner: head }: { readonly headRepositoryNameWithOwner?: string | null },
+  {
+    headRepositoryNameWithOwner: head,
+  }: { readonly headRepositoryNameWithOwner?: string | null | undefined },
   repository: string,
 ) => head != null && head.toLowerCase() !== repository.toLowerCase();
 
@@ -323,7 +330,6 @@ const make = Effect.gen(function* () {
   const marksLock = yield* Semaphore.make(1);
   const acting = new Map<string, number>();
   const changedAt = new Map<string, number>();
-  const nameOf = ({ host, repository, number }: Row) => `${host}/${repository}#${number}`;
   const keyOf = ({ runId, host, repository, number, url }: Row) => ({
     runId,
     host,
@@ -829,7 +835,7 @@ const make = Effect.gen(function* () {
       runId: row.runId,
       source: "t3",
       kind: "problem",
-      key: `auto-merge-on:${nameOf(row)}`,
+      key: autoMergeLeftOnKey(row),
       question: `T3 couldn't turn off auto-merge for pull request #${row.number}`,
       reason: "It may merge itself before you have finished the interview.",
       important: false,
