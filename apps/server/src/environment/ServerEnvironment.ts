@@ -207,6 +207,7 @@ export const make = Effect.gen(function* () {
     { concurrency: "unbounded" },
   ).pipe(Effect.forkScoped);
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const planApproval = yield* InitiativePlanApproval;
   const launcher = yield* resolveServiceLauncherMode();
   const serverSelfUpdate = resolveServerSelfUpdateCapability({
     desktopManaged: serverConfig.mode === "desktop",
@@ -220,7 +221,6 @@ export const make = Effect.gen(function* () {
     serverConfig.desktopTelemetryControlFd !== undefined;
 
   const databaseMigration = databaseMigrationHead(serverConfig.dbPath);
-  const initiativePlanApproval = yield* InitiativePlanApproval;
   const windowsDrivePaths = yield* opensWindowsDrivePaths();
   const baseDescriptor: Omit<ExecutionEnvironmentDescriptor, "label" | "platform"> = {
     environmentId,
@@ -311,7 +311,7 @@ export const make = Effect.gen(function* () {
       initiativeTasks: true,
       initiativeLinear: true,
       initiativeLinearSuggestions: true,
-      ...(initiativePlanApproval ? { initiativePlanApproval: true } : {}),
+      ...(planApproval ? { initiativePlanApproval: true } : {}),
       npmReleaseLookup: true,
       voiceTranscription: isSpeechPlatformSupported(hostPlatform, hostArchitecture, hostLibc),
       cloudVoiceTranscription: true,

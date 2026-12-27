@@ -28,6 +28,7 @@ import { isWindowsPlatform } from "../lib/utils";
 import { selectActiveRightPanelSurface, useRightPanelStore } from "../rightPanelStore";
 import { environmentSummaries } from "../state/presentation";
 import { environmentShell } from "../state/shell";
+import { initiativeIdsAtom } from "../state/initiatives";
 import { environmentThreadShells } from "../state/threads";
 import {
   hasDesktopNotifications,
@@ -64,7 +65,15 @@ interface NotificationState extends ThreadNotificationObservation {
   readonly subagentRequest: PendingSubagentRequest | null;
   readonly thread: EnvironmentThreadShell;
   readonly status: ThreadListStatus;
+  /** A worker's question, which stays on screen when its coordinator's next run ends. */
+  readonly workerQuestion?: boolean;
 }
+
+/** A thread's own notifications replace each other, and never one of a worker's question. */
+const notificationTags = (environmentId: EnvironmentId, threadId: ThreadId) => {
+  const own = threadNotificationTag(environmentId, threadId);
+  return { own, workerQuestion: `${own}-question` };
+};
 
 type ToastId = ReturnType<typeof toastManager.add>;
 
@@ -85,6 +94,8 @@ interface WatchedEnvironment {
   unsubscribe: () => void;
   previous: Map<ThreadId, NotificationState>;
   reconnecting: boolean;
+  /** Workers' questions already alerted, or open when the environment's threads were first seen. */
+  seenQuestions: Set<string> | null;
   readonly gate: ReturnType<typeof createThreadNotificationGate<ThreadId>>;
 }
 
@@ -142,9 +153,9 @@ export function startThreadNotifications(
   const trackNotification = (
     environmentId: EnvironmentId,
     thread: EnvironmentThreadShell,
+    tag: string,
     notification: Notification,
   ) => {
-    const tag = threadNotificationTag(environmentId, thread.id);
     pending.get(tag)?.notification.close();
     pending.set(tag, {
       environmentId,
@@ -159,19 +170,20 @@ export function startThreadNotifications(
     }
   };
   const closeVisitedPending = (environmentId: EnvironmentId, thread: EnvironmentThreadShell) => {
-    const tag = threadNotificationTag(environmentId, thread.id);
-    const entry = pending.get(tag);
-    if (entry === undefined || !(visitedAtMs(thread) > entry.visitedAtMs)) return;
-    // Refocusing the already-open thread also marks it visited.
-    if (macDesktop) {
-      if (
-        (document.hasFocus() && isOnScreen(environmentId, thread)) ||
-        isThreadPopoutFocused(entry)
-      )
-        return;
+    for (const tag of Object.values(notificationTags(environmentId, thread.id))) {
+      const entry = pending.get(tag);
+      if (entry === undefined || !(visitedAtMs(thread) > entry.visitedAtMs)) continue;
+      // Refocusing the already-open thread also marks it visited.
+      if (macDesktop) {
+        if (
+          (document.hasFocus() && isOnScreen(environmentId, thread)) ||
+          isThreadPopoutFocused(entry)
+        )
+          continue;
+      }
+      entry.notification.close();
+      forgetNotification(tag, entry.notification);
     }
-    entry.notification.close();
-    forgetNotification(tag, entry.notification);
   };
   // Toast ids by thread key, so hiding or opening a thread, or removing its environment, closes them.
   const openToasts = new Map<string, Array<ToastId>>();
@@ -204,11 +216,12 @@ export function startThreadNotifications(
     const opened = threadKey({ environmentId, threadId });
     closeToasts((key) => key === opened);
     if (macDesktop) {
-      const tag = threadNotificationTag(environmentId, threadId);
-      const entry = pending.get(tag);
-      if (entry && !badged.has(tag)) {
-        entry.notification.close();
-        forgetNotification(tag, entry.notification);
+      for (const tag of Object.values(notificationTags(environmentId, threadId))) {
+        const entry = pending.get(tag);
+        if (entry && !badged.has(tag)) {
+          entry.notification.close();
+          forgetNotification(tag, entry.notification);
+        }
       }
     }
   };
@@ -338,7 +351,8 @@ export function startThreadNotifications(
     )
       return;
     const windows = isWindowsPlatform(navigator.platform);
-    const tag = threadNotificationTag(environmentId, thread.id);
+    const tags = notificationTags(environmentId, thread.id);
+    const tag = state.workerQuestion ? tags.workerQuestion : tags.own;
     try {
       const notification = new Notification(title, {
         body: thread.title,
@@ -348,7 +362,7 @@ export function startThreadNotifications(
         // Windows drops clicks after a toast moves into Notification Center.
         requireInteraction: kind === "completion" && windows,
       });
-      trackNotification(environmentId, thread, notification);
+      trackNotification(environmentId, thread, tag, notification);
       notification.addEventListener("click", () => {
         notification.close();
         forgetNotification(tag, notification);
@@ -362,6 +376,20 @@ export function startThreadNotifications(
     }
   };
 
+  const announce = (
+    environmentId: EnvironmentId,
+    entry: WatchedEnvironment,
+    state: NotificationState,
+    kind: ThreadNotificationKind,
+  ) =>
+    void getMessages().then((m) => {
+      if (watched.get(environmentId) !== entry) return;
+      const current = entry.previous.get(state.thread.id);
+      if (current && visitedAtMs(current.thread) <= visitedAtMs(state.thread)) {
+        present(environmentId, state, kind, m);
+      }
+    });
+
   const observeThreads = (
     environmentId: EnvironmentId,
     entry: WatchedEnvironment,
@@ -374,6 +402,21 @@ export function startThreadNotifications(
       environmentThreadShells.pendingSubagentRequestsAtom(environmentId),
     );
     const delegatedUnderParent = registry.get(environmentThreadShells.delegatedUnderParentAtom);
+    const seenQuestions = (entry.seenQuestions ??= new Set(
+      threads.flatMap(({ pendingRuntimeRequest }) => pendingRuntimeRequest?.id ?? []),
+    ));
+    const workerQuestionIds = (threadId: ThreadId) =>
+      registry.get(initiativeIdsAtom(environmentId)).has(threadId)
+        ? registry
+            .get(environmentThreadShells.childThreadInputsAtom({ environmentId, threadId }))
+            .flatMap(({ source }) =>
+              source.lineage.parentThreadId === threadId &&
+              source.pendingRuntimeRequest?.kind === "user_input"
+                ? [source.pendingRuntimeRequest.id]
+                : [],
+            )
+        : [];
+    const asked: Array<NotificationState> = [];
     const changed: Array<[NotificationState | undefined, NotificationState]> = [];
     for (const rawThread of threads) {
       const sideChat = rawThread.lineage.sideChat === true;
@@ -399,7 +442,14 @@ export function startThreadNotifications(
         next.set(rawThread.id, prior);
         continue;
       }
-      const thread = presentThreadShell(environmentId, rawThread, subagentRequest);
+      const questionIds = subagentRequest === "user_input" ? workerQuestionIds(rawThread.id) : [];
+      // A worker's question can stay open across many of its coordinator's runs, so it alerts
+      // by its own id and the coordinator's runs alert as if it weren't there.
+      const thread = presentThreadShell(
+        environmentId,
+        rawThread,
+        questionIds.length > 0 ? null : subagentRequest,
+      );
       let status = resolveThreadListStatus(thread);
       if (status === "ready" && thread.latestRun?.status === "failed") status = "failed";
       // A side chat's requests notify through its parent.
@@ -436,6 +486,11 @@ export function startThreadNotifications(
       };
       next.set(thread.id, state);
       changed.push([prior, state]);
+      const unseen = questionIds.filter((id) => !seenQuestions.has(id));
+      for (const id of unseen) seenQuestions.add(id);
+      if (unseen.length > 0 && prior !== undefined && thread.archivedAt === null) {
+        asked.push({ ...state, status: "input", workerQuestion: true });
+      }
       closeVisitedPending(environmentId, thread);
     }
     entry.reconnecting = false;
@@ -452,23 +507,18 @@ export function startThreadNotifications(
         snoozed: isSnoozedForNotification(state.thread, state.completedAt, now),
       });
     }
+    for (const state of asked) announce(environmentId, entry, state, "input");
   };
 
   const watchEnvironment = (environmentId: EnvironmentId): WatchedEnvironment => {
     const entry: WatchedEnvironment = {
       previous: new Map(),
       reconnecting: false,
+      seenQuestions: null,
       unsubscribe: () => {},
       gate: createThreadNotificationGate<ThreadId>((threadId, kind) => {
         const state = entry.previous.get(threadId);
-        if (!state) return;
-        void getMessages().then((m) => {
-          if (watched.get(environmentId) !== entry) return;
-          const current = entry.previous.get(threadId);
-          if (current && visitedAtMs(current.thread) <= visitedAtMs(state.thread)) {
-            present(environmentId, state, kind, m);
-          }
-        });
+        if (state) announce(environmentId, entry, state, kind);
       }),
     };
     let threads: ReadonlyArray<OrchestrationV2ThreadShell> | null = null;

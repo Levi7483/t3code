@@ -172,6 +172,30 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
         });
       }),
   );
+  it.effect("announces plan approval only once it is switched on", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const capabilitiesWith = Effect.fn("capabilitiesWith")(function* (
+        switched: Layer.Layer<never>,
+      ) {
+        const baseDir = yield* fs.makeTempDirectoryScoped();
+        const { capabilities } = yield* Effect.flatMap(
+          ServerEnvironment.ServerEnvironment,
+          (environment) => environment.getDescriptor,
+        ).pipe(
+          Effect.provide(
+            layerServerEnvironment(baseDir).pipe(Layer.provide(switched), Layer.fresh),
+          ),
+        );
+        return capabilities;
+      });
+      expect(yield* capabilitiesWith(Layer.empty)).not.toHaveProperty("initiativePlanApproval");
+      expect(yield* capabilitiesWith(Layer.succeed(InitiativePlanApproval, true))).toHaveProperty(
+        "initiativePlanApproval",
+        true,
+      );
+    }),
+  );
   it.effect.each([
     { platform: "darwin", architecture: "arm64", supported: true },
     { platform: "linux", architecture: "x64", libc: "musl", supported: false },
@@ -301,30 +325,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
       expect(second.capabilities.projectProviderInstanceOverrides).toBe(true);
       expect(second.capabilities.wsAckWindow).toBe(4);
       expect(second.capabilities.agentActivityPublishing).toBe(false);
-    }),
-  );
-
-  it.effect("announces plan approval only when it is switched on", () =>
-    Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      const announced = (layer: (baseDir: string) => ReturnType<typeof layerServerEnvironment>) =>
-        Effect.gen(function* () {
-          const baseDir = yield* fileSystem.makeTempDirectoryScoped({
-            prefix: "t3-server-environment-plan-approval-test-",
-          });
-          const { capabilities } = yield* Effect.flatMap(
-            ServerEnvironment.ServerEnvironment,
-            ({ getDescriptor }) => getDescriptor,
-          ).pipe(Effect.provide(layer(baseDir)));
-          return "initiativePlanApproval" in capabilities && capabilities.initiativePlanApproval;
-        });
-      const switched = (on: boolean) => (baseDir: string) =>
-        layerServerEnvironment(baseDir).pipe(
-          Layer.provide(Layer.succeed(InitiativePlanApproval, on)),
-        );
-      expect(yield* announced(layerServerEnvironment)).toBe(false);
-      expect(yield* announced(switched(false))).toBe(false);
-      expect(yield* announced(switched(true))).toBe(true);
     }),
   );
 

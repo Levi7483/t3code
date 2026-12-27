@@ -20,6 +20,7 @@ import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.
 import * as AgentSessionImporter from "../project/AgentSessionImporter.ts";
 import * as AgentSessionScanner from "../project/AgentSessionScanner.ts";
 import * as InitiativeService from "../initiatives/InitiativeService.ts";
+import * as InitiativeSentBackNotifier from "../initiatives/InitiativeSentBackNotifier.ts";
 import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
 import * as InitiativeLastSeenService from "../initiatives/InitiativeLastSeenService.ts";
 import * as IssueTrackerHostLive from "../issue/IssueTrackerHostLive.ts";
@@ -399,6 +400,18 @@ const layerInitiativeWorkerStartProvided = InitiativeWorkerStart.layer.pipe(
     ).pipe(Layer.provideMerge(Layer.merge(layerProjectService, ProjectionStore.layer))),
   ),
 );
+const layerInitiativeSentBackNotifierProvided = InitiativeSentBackNotifier.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      InitiativeStore.layer,
+      layerInitiativeTaskServiceProvided,
+      layerThreadManagementProvided,
+      layerOrchestratorProvided,
+      layerCommandReceiptStoreProvided,
+      layerEventSink,
+    ).pipe(Layer.provideMerge(ProjectionStore.layer)),
+  ),
+);
 const layerInitiativeQueueServiceProvided = InitiativeQueueService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -546,6 +559,7 @@ export const layerProduction = Layer.mergeAll(
   layerInitiativeLinearSuggestionPosterProvided,
   layerInitiativePlanServiceProvided,
   layerInitiativeWorkerStartProvided,
+  layerInitiativeSentBackNotifierProvided,
   layerInitiativeQueueServiceProvided,
   layerWorkflowsProvided,
   layerThreadWorkspaceServiceProvided,

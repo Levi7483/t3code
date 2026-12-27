@@ -1,8 +1,8 @@
 import * as Context from "effect/Context";
 
 /**
- * Whether the user can approve tasks, and T3 Code then starts them. Read when a layer is built,
- * so it can't change while the server runs.
+ * Whether only the user can approve new work in an initiative. Read it while building a layer, not
+ * per request: a request's fiber may not carry an override.
  */
 export const InitiativePlanApproval = Context.Reference<boolean>(
   "t3/initiatives/InitiativePlanApproval",

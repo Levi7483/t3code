@@ -43,15 +43,19 @@ export const INITIATIVE_HALT_MESSAGES = {
 export class InitiativeStore extends Context.Service<
   InitiativeStore,
   {
+    /** Whether a coordinator's new work waits for the user's approval, and then starts by itself. */
+    readonly planApproval: boolean;
     /** The initiative a thread belongs to, through any chain of delegated parents. */
     readonly membershipOf: (
       threadId: ThreadId,
     ) => Effect.Effect<InitiativeMembership | null, InitiativeError>;
     /** What a session of this thread is told. A worker keeps the text of its first call. */
-    readonly contextFor: (
-      threadId: ThreadId,
-    ) => Effect.Effect<
-      { readonly role: "coordinator" | "worker"; readonly text: string } | null,
+    readonly contextFor: (threadId: ThreadId) => Effect.Effect<
+      {
+        readonly role: "coordinator" | "worker";
+        readonly text: string;
+        readonly noNativeAgents?: true;
+      } | null,
       InitiativeError
     >;
     readonly list: () => Effect.Effect<InitiativeListResult, InitiativeError>;
@@ -84,8 +88,6 @@ export class InitiativeStore extends Context.Service<
     readonly deleteForThread: (threadId: ThreadId) => Effect.Effect<void, InitiativeError>;
     /** Signals every change from when this is run, so read after it and nothing is missed. */
     readonly subscribeChanges: Effect.Effect<Stream.Stream<void>, never, Scope.Scope>;
-    /** Whether approved tasks start by themselves. */
-    readonly planApproval: boolean;
   }
 >()("t3/initiatives/InitiativeStore") {}
 
@@ -228,7 +230,10 @@ const make = Effect.gen(function* () {
     const input = Effect.all([readRow(initiativeId), readMemory(initiativeId)]).pipe(
       Effect.map(([row, memory]) => ({ ...row, memory })),
     );
-    if (role === "coordinator") return { role, text: buildCoordinatorContext(yield* input) };
+    if (role === "coordinator") {
+      const text = buildCoordinatorContext({ ...(yield* input), planApproval });
+      return planApproval ? { role, text, noNativeAgents: true } : { role, text };
+    }
     const saved = sql<{ readonly context: string }>`
       SELECT context FROM initiative_workers WHERE thread_id = ${threadId}
     `.pipe(Effect.mapError(readFailed));
@@ -414,6 +419,7 @@ const make = Effect.gen(function* () {
   });
 
   return InitiativeStore.of({
+    planApproval,
     membershipOf,
     contextFor,
     list,
@@ -426,7 +432,6 @@ const make = Effect.gen(function* () {
     writeMemory,
     deleteForThread,
     subscribeChanges: Effect.map(PubSub.subscribe(changes), Stream.fromSubscription),
-    planApproval,
   });
 });
 
