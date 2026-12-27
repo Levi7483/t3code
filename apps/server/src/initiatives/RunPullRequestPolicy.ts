@@ -363,8 +363,11 @@ export class RunPullRequestPolicy extends Context.Service<
       access: PullRequestAccess,
       input: Pick<InitiativeHeldPullRequestInput, "action" | "stackNumbers">,
     ) => Effect.Effect<InitiativeHeldPullRequestResult, PullRequestOperationError>;
-    /** Whether the user's last merge was of this one, and not of another that lands it too. */
-    readonly wasClickedItself: (row: Row) => boolean;
+    /**
+     * The pull request that the user's last merge was of: this one, or another that lands it too.
+     * Undefined once T3 has restarted.
+     */
+    readonly mergeClickedOn: (row: Row) => number | undefined;
     /** Saves what a read says, unless the user has acted since it began. False when they had. */
     readonly unlessChanged: <A, E, R>(
       row: Row,
@@ -383,7 +386,7 @@ const make = Effect.gen(function* () {
   const marksLock = yield* Semaphore.make(1);
   const acting = new Map<string, number>();
   const changedAt = new Map<string, number>();
-  const mergeClicked = new Set<string>();
+  const mergeClicks = new Map<string, number>();
   const keyOf = ({ runId, host, repository, number, url }: Row) => ({
     runId,
     host,
@@ -690,14 +693,13 @@ const make = Effect.gen(function* () {
         else acting.delete(name);
       }
     };
+    const clicksBefore = new Map(rows.map((row) => [nameOf(row), mergeClicks.get(nameOf(row))]));
     const begin = saveMarks(changes).pipe(
       Effect.andThen(
         Effect.sync(() => {
           count(1);
           for (const { row, marks } of changes) {
-            if (marks.userMerged == null) continue;
-            if (row.number === access.number) mergeClicked.add(nameOf(row));
-            else mergeClicked.delete(nameOf(row));
+            if (marks.userMerged != null) mergeClicks.set(nameOf(row), access.number);
           }
         }),
       ),
@@ -723,6 +725,10 @@ const make = Effect.gen(function* () {
           marks: { userReadied: row.userReadied, userMerged: row.userMerged },
         })),
       ).pipe(marksLock.withPermits(1));
+      for (const [name, clicked] of clicksBefore) {
+        if (clicked === undefined) mergeClicks.delete(name);
+        else mergeClicks.set(name, clicked);
+      }
     });
     const finish = (exit: Exit.Exit<A, E>) =>
       (Exit.isFailure(exit) && !lostContact(exit.cause) ? putBack : Effect.void).pipe(
@@ -998,7 +1004,7 @@ const make = Effect.gen(function* () {
     join,
     recordAutoMergeLeftOn,
     heldPullRequest,
-    wasClickedItself: (row) => mergeClicked.has(nameOf(row)),
+    mergeClickedOn: (row) => mergeClicks.get(nameOf(row)),
     unlessChanged,
   });
 });
