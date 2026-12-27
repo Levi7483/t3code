@@ -105,6 +105,7 @@ import {
   CHILD_PULL_REQUEST_REPORT_NEXT,
 } from "./tools.ts";
 import { INLINE_PATCH_MAX_CHARS, patchFileName, patchFiles, savePatch } from "./patchFile.ts";
+import { baseOfStartedWork } from "./startedWork.ts";
 import { shortenStatusComment } from "./shortenStatusComment.ts";
 
 const ReadCursor = Schema.Union([
@@ -1603,6 +1604,13 @@ const make = Effect.gen(function* () {
                 .pipe(Effect.map((found) => (found?.state === "open" ? found : null))),
           })
           .pipe(Effect.mapError(forgeFailure));
+        const base = yield* baseOfStartedWork({
+          threadId: thread.id,
+          base: input.base,
+          startedFrom: runPolicy.startedFrom,
+          read: (ref) =>
+            pullRequests.summary({ projectId: project.id, ...ref }, { bypassCache: true }),
+        });
         const isHeld = opening === "held";
         const create = (
           pushHooks?: Parameters<
@@ -1616,7 +1624,7 @@ const make = Effect.gen(function* () {
               projectId: project.id,
               title: input.title,
               body: input.body,
-              baseBranch: input.base,
+              baseBranch: base,
               draft: opening === "as-it-is" ? false : isHeld || input.draft,
               private: input.private,
               labels: input.labels,
@@ -1715,6 +1723,9 @@ const make = Effect.gen(function* () {
         const notes = [
           ...(stacked !== null && Result.isFailure(stacked)
             ? [`It is open, but not in a native stack: ${stacked.failure.message}`]
+            : []),
+          ...(created.status === "created" && input.base !== undefined && input.base !== base
+            ? [`It targets ${base}, the branch this work was started from.`]
             : []),
           ...(hooksSkipped ? [PUSH_HOOKS_SKIPPED] : []),
           ...(created.labelsAdded === false ? [LABELS_NOT_ADDED] : []),

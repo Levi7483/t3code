@@ -29,12 +29,7 @@ import { threadPullRequestKeysEqual } from "../sourceControl/threadPullRequests.
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
-import {
-  type AwaitedPullRequest,
-  type AwaitedTask,
-  baseOf,
-  type StackBase,
-} from "./stackBase.ts";
+import { type AwaitedPullRequest, type AwaitedTask, baseOf, type StackBase } from "./stackBase.ts";
 
 const REMOTE = "origin";
 const RESOLVE_LIMIT = "2 minutes";
