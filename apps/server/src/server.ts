@@ -80,6 +80,7 @@ import * as InitiativeInterviewService from "./initiatives/InitiativeInterviewSe
 import * as InitiativeRunWatch from "./initiatives/InitiativeRunWatch.ts";
 import * as InitiativeQueueService from "./initiatives/InitiativeQueueService.ts";
 import * as InitiativeStore from "./initiatives/InitiativeStore.ts";
+import * as RunQuestionReactor from "./initiatives/RunQuestionReactor.ts";
 import * as RunPullRequestPolicy from "./initiatives/RunPullRequestPolicy.ts";
 import * as LinearWritePolicy from "./initiatives/LinearWritePolicy.ts";
 import * as RepositoryOrigin from "./initiatives/RepositoryOrigin.ts";
@@ -927,6 +928,14 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     }),
   ).pipe(
     Layer.provide(PlainTextQuestionReactor.layer),
+    Layer.provide(Layer.merge(InitiativeStore.layer, ProjectionStoreV2.layer)),
+  ),
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      yield* (yield* RunQuestionReactor.RunQuestionReactor).start();
+    }),
+  ).pipe(
+    Layer.provide(RunQuestionReactor.layer),
     Layer.provide(Layer.merge(InitiativeStore.layer, ProjectionStoreV2.layer)),
   ),
   Layer.effectDiscard(

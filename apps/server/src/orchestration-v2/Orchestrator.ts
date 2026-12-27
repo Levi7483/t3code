@@ -14598,7 +14598,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           messageId: MessageId.make(`async-answer:${command.requestId}`),
           text: replies.join("\n\n"),
           attachments: Object.values(command.attachmentsByQuestionId ?? {}).flat(),
-          createdBy: "user" as const,
+          // An autonomous run's answer comes from T3 Code itself, so it isn't the user's reply.
+          createdBy:
+            command.createdBy === "agent" && command.creationSource === "server"
+              ? ("agent" as const)
+              : ("user" as const),
           // A person's answer keeps their client so it counts like a typed reply.
           creationSource:
             command.createdBy === "user" ? (command.creationSource ?? "server") : "server",

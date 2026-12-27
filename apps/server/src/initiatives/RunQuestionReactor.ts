@@ -1,0 +1,405 @@
+import { type RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { InitiativeRunId } from "@t3tools/contracts/initiativeRun";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { isPlainTextQuestionId } from "@t3tools/shared/plainTextQuestion";
+import { getQuestionAnswerText } from "@t3tools/shared/questionAnswers";
+import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as FiberSet from "effect/FiberSet";
+import * as Layer from "effect/Layer";
+import type * as Scope from "effect/Scope";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
+
+import { DispatchCondition } from "../orchestration-v2/DispatchCondition.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import { forkParked } from "../serverActivation.ts";
+import * as InitiativeRunStore from "./InitiativeRunStore.ts";
+import * as InitiativeStore from "./InitiativeStore.ts";
+import { decisionId } from "./runInterview.ts";
+import {
+  answerFor,
+  answerMessageId,
+  deliveryFailureItemId,
+  runAnswerCommandId,
+  waitsForUser,
+} from "./runQuestions.ts";
+
+const SWEEP_INTERVAL = "1 minute";
+
+/** Answers the questions that agents ask during an autonomous run, so that no work waits for them. */
+export class RunQuestionReactor extends Context.Service<
+  RunQuestionReactor,
+  {
+    readonly start: () => Effect.Effect<void, never, Scope.Scope>;
+    readonly handle: (event: OrchestrationV2DomainEvent) => Effect.Effect<void>;
+    /** Looks at every question that is open or half answered, for what no event tells. */
+    readonly sweep: Effect.Effect<void>;
+  }
+>()("t3/initiatives/RunQuestionReactor") {}
+
+type QuestionItem = Extract<OrchestrationV2TurnItem, { readonly type: "user_input_request" }>;
+
+const PICKED_REASON =
+  "This question only takes one of its options, so T3 Code picked for you: the recommended one, or else the first.";
+
+const make = Effect.gen(function* () {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const store = yield* InitiativeStore.InitiativeStore;
+  const runs = yield* InitiativeRunStore.InitiativeRunStore;
+  const sql = yield* SqlClient.SqlClient;
+  const threadLock = yield* KeyedLock.make<ThreadId>();
+  const { isIdleCompactionMessage } = ProjectionStore.shellRunSql(sql);
+
+  /** The run that answers this thread's questions now, or null. */
+  const answeringRun = Effect.fnUntraced(function* (threadId: ThreadId) {
+    const member = yield* runs.forThread(threadId);
+    return member !== null && member.run.state === "running" && member.halt === null
+      ? member.run
+      : null;
+  });
+
+  const receiptOf = Effect.fnUntraced(function* (requestId: RuntimeRequestId) {
+    const ids = (["live", "message"] as const).map((type) =>
+      runAnswerCommandId({ id: requestId }, type),
+    );
+    const receipts = yield* sql<{ readonly status: "accepted" | "rejected" }>`
+      SELECT status FROM orchestration_command_receipts WHERE ${sql.in("command_id", ids)}
+    `;
+    return receipts.some(({ status }) => status === "accepted")
+      ? "accepted"
+      : (receipts[0]?.status ?? null);
+  });
+
+  const deliveryFailed = Effect.fnUntraced(function* (requestId: RuntimeRequestId) {
+    const [failure] = yield* sql`
+      SELECT 1 FROM orchestration_v2_projection_turn_items
+      WHERE turn_item_id = ${deliveryFailureItemId(requestId)}
+    `;
+    return failure !== undefined;
+  });
+
+  const countAnswered = Effect.fnUntraced(function* (runId: InitiativeRunId, threadId: ThreadId) {
+    const [row] = yield* sql<{ readonly count: number }>`
+      SELECT COUNT(DISTINCT request_id) AS "count" FROM initiative_run_decisions
+      WHERE run_id = ${runId} AND thread_id = ${threadId} AND question_state = 'answered'
+        AND created_at > COALESCE((
+          SELECT MAX(message.created_at) FROM orchestration_v2_projection_messages message
+          WHERE message.thread_id = ${threadId} AND message.role = 'user'
+            AND message.message_id NOT IN (
+              SELECT ${answerMessageId("")} || request_id FROM initiative_run_decisions
+              WHERE run_id = ${runId} AND thread_id = ${threadId} AND request_id IS NOT NULL
+            )
+        ), '')
+    `;
+    return row!.count;
+  });
+
+  /** Whether the two turns before this one also ended with a plain text question T3 answered. */
+  const repeatsInText = Effect.fnUntraced(function* (
+    runId: InitiativeRunId,
+    threadId: ThreadId,
+    askedRunId: RunId,
+  ) {
+    const [row] = yield* sql<{ readonly count: number }>`
+      SELECT COUNT(*) AS "count" FROM (
+        SELECT run.run_id FROM orchestration_v2_projection_runs run
+        WHERE run.thread_id = ${threadId} AND run.status <> 'queued'
+          AND run.ordinal < (
+            SELECT ordinal FROM orchestration_v2_projection_runs WHERE run_id = ${askedRunId}
+          )
+          AND NOT (
+            run.status = 'cancelled' AND json_extract(run.payload_json, '$.startedAt') IS NULL
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_messages prompt
+            WHERE prompt.message_id = json_extract(run.payload_json, '$.userMessageId')
+              AND ${isIdleCompactionMessage("prompt")}
+          )
+        ORDER BY run.ordinal DESC LIMIT 2
+      ) earlier
+      WHERE EXISTS (
+        SELECT 1 FROM initiative_run_decisions decision
+        WHERE decision.run_id = ${runId} AND decision.asked_run_id = earlier.run_id
+          AND decision.plain_text = 1 AND decision.question_state = 'answered'
+      )
+    `;
+    return row!.count === 2;
+  });
+
+  const requestOf = (item: QuestionItem, questionId: string) => ({
+    requestId: item.requestId,
+    questionId,
+    runId: item.runId!,
+    plainText: isPlainTextQuestionId(item.requestId),
+  });
+
+  const mark = Effect.fnUntraced(function* (
+    runId: InitiativeRunId,
+    item: QuestionItem,
+    questionState: "answered" | "not-answered",
+    /** Another agent's, when it was first. */
+    answers?: Record<string, unknown>,
+  ) {
+    const saved = yield* runs.decisions(runId);
+    const marked = item.questions.filter(({ id }) =>
+      saved.some(
+        (row) =>
+          row.decisionId === decisionId(runId, { requestId: item.requestId, questionId: id }) &&
+          // The user has decided the rest.
+          row.answer === null &&
+          row.questionState !== questionState,
+      ),
+    );
+    // Every save makes the next sweep, so saving nothing has to stay quiet.
+    if (marked.length === 0) return;
+    yield* runs.transact(
+      runId,
+      Effect.forEach(
+        marked,
+        (question) =>
+          runs.record({
+            threadId: item.threadId,
+            source: "question",
+            request: requestOf(item, question.id),
+            questionState,
+            ...(answers === undefined
+              ? {}
+              : {
+                  choice: getQuestionAnswerText(answers[question.id], question),
+                  reason: "Another agent answered this question.",
+                }),
+          }),
+        { discard: true },
+      ),
+    );
+  });
+
+  /** Brings the saved questions of a request that is no longer open in line with what became of it. */
+  const settle = Effect.fnUntraced(function* (
+    runId: InitiativeRunId,
+    saved: ReadonlyArray<InitiativeRunStore.StoredDecision>,
+    status: "resolved" | "expired" | "cancelled",
+    item: QuestionItem,
+  ) {
+    if ((yield* receiptOf(item.requestId)) === "accepted") {
+      // An agent that saved its choice did get the answer.
+      const isMissing =
+        (yield* deliveryFailed(item.requestId)) &&
+        saved.every(({ confidence }) => confidence === null);
+      yield* mark(runId, item, isMissing ? "not-answered" : "answered");
+    } else if (saved.every(({ questionState }) => questionState === "answered")) {
+      return;
+    } else if (status !== "resolved") {
+      yield* mark(runId, item, "not-answered");
+    } else if (item.answeredBy === undefined) {
+      yield* runs.removeQuestion(runId, item.requestId);
+    } else {
+      yield* mark(runId, item, "answered", item.questionAnswer?.answers ?? {});
+    }
+  });
+
+  const process = Effect.fn("RunQuestionReactor.process")(function* (
+    threadId: ThreadId,
+    requestId: RuntimeRequestId,
+  ) {
+    const member = yield* runs.forThread(threadId);
+    if (member === null || member.run.state === "finished") return;
+    const { runId } = member.run;
+    const { request, item } = yield* projections.getRuntimeResponseContext(threadId, requestId);
+    if (request?.kind !== "user_input" || item?.type !== "user_input_request") return;
+    if (item.runId === null) return;
+    const askedRunId = item.runId;
+    const readSaved = Effect.map(runs.decisions(runId), (all) =>
+      all.filter((decision) => decision.requestId === requestId),
+    );
+    const saved = yield* readSaved;
+    if (request.status !== "pending") {
+      if (saved.length > 0) yield* settle(runId, saved, request.status, item);
+      return;
+    }
+    if ((yield* answeringRun(threadId))?.runId !== runId) return;
+    if (saved.some(({ questionState }) => questionState !== "saved")) return;
+    const { type } = request.responseCapability;
+    if (saved.length === 0) {
+      const reason = waitsForUser({
+        request,
+        questions: item.questions,
+        answeredSinceMessage: yield* countAnswered(runId, threadId),
+        repeatsInText:
+          isPlainTextQuestionId(requestId) && (yield* repeatsInText(runId, threadId, askedRunId)),
+      });
+      if (reason !== null) {
+        yield* Effect.logInfo("A question waits for the user during an autonomous run", {
+          threadId,
+          requestId,
+          reason,
+        });
+        return;
+      }
+    } else if (type === "not_resumable") return;
+
+    const answers = item.questions.map((question) => {
+      const id = decisionId(runId, { requestId, questionId: question.id });
+      return { question, ...answerFor(question, id) };
+    });
+    if (saved.length === 0) {
+      const isSaved = yield* runs.transact(
+        runId,
+        Effect.gen(function* () {
+          // The run can have ended or been paused since it was read.
+          if ((yield* answeringRun(threadId))?.runId !== runId) return false;
+          yield* Effect.forEach(
+            answers,
+            ({ question, choice }) =>
+              runs.record({
+                threadId,
+                source: "question",
+                request: requestOf(item, question.id),
+                questionState: "saved",
+                header: question.header,
+                question: question.question,
+                options: question.options.map(({ label, description }) => ({ label, description })),
+                ...(choice === undefined ? {} : { choice, reason: PICKED_REASON }),
+              }),
+            { discard: true },
+          );
+          return true;
+        }),
+      );
+      if (!isSaved) return;
+    }
+
+    const commandId = runAnswerCommandId(request, type === "live" ? "live" : "message");
+    yield* orchestrator
+      .dispatch({
+        type: "runtime-request.respond",
+        commandId,
+        threadId,
+        requestId,
+        answers: Object.fromEntries(answers.map(({ question, answer }) => [question.id, answer])),
+        createdBy: "agent",
+        creationSource: "server",
+      })
+      .pipe(
+        Effect.provideService(DispatchCondition, {
+          commandId,
+          holds: answeringRun(threadId).pipe(
+            Effect.map((run) => run?.runId === runId),
+            Effect.orElseSucceed(() => false),
+          ),
+        }),
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.logInfo("Could not answer a question for the user", {
+                threadId,
+                requestId,
+                cause,
+              }),
+        ),
+      );
+    // What is true now decides, because a failure can also come after the answer was saved.
+    const after = yield* projections.getRuntimeResponseContext(threadId, requestId);
+    if (after.request === undefined || after.item?.type !== "user_input_request") return;
+    if (after.request.status !== "pending") {
+      yield* settle(runId, yield* readSaved, after.request.status, after.item);
+      return;
+    }
+    // Without a receipt nothing was decided, so the next sweep tries again.
+    if ((yield* receiptOf(requestId)) === "rejected") yield* mark(runId, item, "not-answered");
+  });
+
+  const react = (threadId: ThreadId, requestId: RuntimeRequestId) =>
+    threadLock.withLock(threadId, process(threadId, requestId)).pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.interrupt
+          : Effect.logWarning("Could not look at a question of an autonomous run", {
+              threadId,
+              requestId,
+              cause,
+            }),
+      ),
+    );
+
+  const handle: RunQuestionReactor["Service"]["handle"] = (event) =>
+    event.type === "runtime-request.updated" && event.payload.kind === "user_input"
+      ? react(event.threadId, event.payload.id)
+      : Effect.void;
+
+  const candidates = sql<{ readonly threadId: string; readonly requestId: string }>`
+    SELECT thread_id AS "threadId", runtime_request_id AS "requestId"
+    FROM orchestration_v2_projection_runtime_requests
+    WHERE status = 'pending' AND kind = 'user_input'
+      AND EXISTS (SELECT 1 FROM initiative_runs WHERE state = 'running')
+    UNION
+    SELECT decision.thread_id, decision.request_id
+    FROM initiative_run_decisions decision
+    JOIN initiative_runs run ON run.run_id = decision.run_id AND run.state <> 'finished'
+    WHERE decision.request_id IS NOT NULL AND decision.thread_id IS NOT NULL
+      AND (
+        decision.question_state IN ('saved', 'not-answered')
+        OR EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_turn_items failure
+          WHERE failure.turn_item_id = ${deliveryFailureItemId("")} || decision.request_id
+        )
+      )
+  `.pipe(NodeSqliteClient.readOnly);
+
+  const sweep: RunQuestionReactor["Service"]["sweep"] = Effect.gen(function* () {
+    yield* Effect.forEach(
+      yield* candidates,
+      ({ threadId, requestId }) => react(ThreadId.make(threadId), RuntimeRequestId.make(requestId)),
+      { concurrency: 8, discard: true },
+    );
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.interrupt
+        : Effect.logWarning("Could not look for questions of autonomous runs", { cause }),
+    ),
+    Effect.withSpan("RunQuestionReactor.sweep"),
+  );
+
+  const start: RunQuestionReactor["Service"]["start"] = Effect.fn("RunQuestionReactor.start")(
+    function* () {
+      const running = yield* FiberSet.make<void>();
+      yield* forkParked(
+        Stream.runForEach(orchestrator.streamReactorEvents("lifecycle"), (event) =>
+          event.type === "runtime-request.updated"
+            ? Effect.asVoid(FiberSet.run(running, handle(event)))
+            : Effect.void,
+        ).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Questions of autonomous runs are now only looked at once a minute", {
+              cause,
+            }),
+          ),
+        ),
+      );
+      // A run that goes on by itself, or is resumed, can have questions from before.
+      const sweepOn = (changes: Effect.Effect<Stream.Stream<void>, never, Scope.Scope>) =>
+        forkParked(
+          Effect.scoped(
+            Effect.flatMap(changes, (stream) => Stream.runForEach(stream, () => sweep)),
+          ),
+        );
+      yield* sweepOn(runs.changes);
+      yield* sweepOn(store.subscribeChanges);
+      yield* forkParked(sweep.pipe(Effect.andThen(Effect.sleep(SWEEP_INTERVAL)), Effect.forever));
+    },
+  );
+
+  return RunQuestionReactor.of({ start, handle, sweep });
+});
+
+export const layer = Layer.effect(RunQuestionReactor, make);

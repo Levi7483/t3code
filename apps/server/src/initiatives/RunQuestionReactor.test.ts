@@ -1,0 +1,490 @@
+import {
+  CommandId,
+  EventId,
+  MessageId,
+  NodeId,
+  ProviderSessionId,
+  RunId,
+  RuntimeRequestId,
+  type ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2RuntimeRequest,
+  OrchestrationV2UserInputQuestion,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { PLAIN_TEXT_QUESTION_REQUEST_PREFIX } from "@t3tools/shared/plainTextQuestion";
+import { expect, it } from "@effect/vitest";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as TestClock from "effect/testing/TestClock";
+
+import * as InitiativeRunHarness from "../../testkit/InitiativeRunHarness.ts";
+import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as DelegatedTaskQuestionReactor from "../orchestration-v2/DelegatedTaskQuestionReactor.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import { decisionId } from "./runInterview.ts";
+import * as RunQuestionReactor from "./RunQuestionReactor.ts";
+
+const codex = ProviderDriverKind.make("codex");
+const QUESTION: OrchestrationV2UserInputQuestion = {
+  id: "format",
+  header: "Files",
+  question: "Which format?",
+  options: [
+    { label: "JSON", description: "Text", value: "json" },
+    { label: "SQLite (Recommended)", description: "A database", value: "sqlite" },
+    { label: "CSV", description: "A table", value: "csv" },
+  ],
+};
+const OPTIONS_ONLY = { ...QUESTION, id: "pick", allowCustomAnswer: false };
+
+interface Asking {
+  readonly questions?: ReadonlyArray<OrchestrationV2UserInputQuestion>;
+  readonly kind?: OrchestrationV2RuntimeRequest["kind"];
+  readonly capability?: "live" | "message" | "not_resumable";
+  readonly sessionGone?: true;
+  readonly plainText?: true;
+}
+
+const makeWorld = Effect.fn("makeWorld")(function* (kit: InitiativeRunHarness.InitiativeRunKit) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const reactor = yield* RunQuestionReactor.RunQuestionReactor;
+  yield* kit.createProject("web", null);
+  const team = yield* kit.openRun("team");
+  const start = kit.runs.move({
+    runId: team.runId,
+    from: ["first-questions", "ended"],
+    to: "running",
+  });
+  yield* start;
+  const worker = yield* kit.worker("worker", team.initiativeId);
+
+  /** A turn of `thread` in which its agent asks, as the provider reports it. */
+  const ask = Effect.fn("ask")(function* (thread: OrchestrationV2AppThread, input: Asking = {}) {
+    const now = yield* DateTime.now;
+    const latest = (yield* orchestrator.getThreadProjection(thread.id)).runs.at(-1);
+    // An answer has started the turn that asks next.
+    const started = latest !== undefined && latest.completedAt === null ? latest : undefined;
+    const ordinal = started?.ordinal ?? (latest?.ordinal ?? 0) + 1;
+    const runId = started?.id ?? RunId.make(`run:${thread.id}:${ordinal}`);
+    const requestId = RuntimeRequestId.make(
+      `${input.plainText ? PLAIN_TEXT_QUESTION_REQUEST_PREFIX : "request:"}${runId}`,
+    );
+    const nodeId = NodeId.make(`node:${requestId}`);
+    const sessionId = ProviderSessionId.make(`session:${thread.id}`);
+    yield* kit.createRun(thread, "completed", {
+      ...started,
+      id: runId,
+      ordinal,
+      status: "completed",
+      completedAt: now,
+      delegatedTaskId: NodeId.make(`task:${thread.id}`),
+    });
+    if (input.capability === "live" && !input.sessionGone) {
+      yield* kit.record({
+        type: "provider-session.attached",
+        threadId: thread.id,
+        payload: {
+          id: sessionId,
+          driver: codex,
+          providerInstanceId: thread.providerInstanceId,
+          status: "running",
+          cwd: "/w/web",
+          model: null,
+          capabilities: CodexProviderCapabilities,
+          extensionStatuses: [],
+          createdAt: now,
+          updatedAt: now,
+          lastError: null,
+        },
+      });
+    }
+    const scope = { threadId: thread.id, runId, nodeId };
+    yield* kit.record({
+      type: "node.updated",
+      ...scope,
+      payload: {
+        id: nodeId,
+        threadId: thread.id,
+        runId,
+        parentNodeId: null,
+        rootNodeId: nodeId,
+        kind: "user_input_request",
+        status: "waiting",
+        countsForRun: false,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        runtimeRequestId: requestId,
+        checkpointScopeId: null,
+        startedAt: now,
+        completedAt: null,
+      },
+    });
+    yield* kit.record({
+      type: "turn-item.updated",
+      ...scope,
+      payload: {
+        ...scope,
+        id: TurnItemId.make(`item:${requestId}`),
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: ordinal * 100,
+        status: "waiting",
+        title: null,
+        startedAt: now,
+        completedAt: null,
+        updatedAt: now,
+        type: "user_input_request",
+        requestId,
+        questions: [...(input.questions ?? [QUESTION])],
+      },
+    });
+    const capability = input.capability ?? "message";
+    const payload: OrchestrationV2RuntimeRequest = {
+      id: requestId,
+      nodeId,
+      providerTurnId: null,
+      nativeRequestRef: null,
+      kind: input.kind ?? "user_input",
+      status: "pending",
+      responseCapability:
+        capability === "live"
+          ? { type: "live", providerSessionId: sessionId }
+          : capability === "message"
+            ? { type: "message" }
+            : { type: "not_resumable", reason: "Its session ended." },
+      createdAt: now,
+      resolvedAt: null,
+    };
+    yield* kit.record({ type: "runtime-request.updated", ...scope, payload });
+    return {
+      requestId,
+      threadId: thread.id,
+      event: {
+        ...scope,
+        id: EventId.make(`event:${requestId}`),
+        occurredAt: now,
+        type: "runtime-request.updated" as const,
+        payload,
+      },
+    };
+  });
+  type Asked = Effect.Success<ReturnType<typeof ask>>;
+  const requestOf = ({ threadId, requestId }: Asked) =>
+    Effect.map(orchestrator.getThreadProjection(threadId), ({ runtimeRequests }) =>
+      runtimeRequests.find(({ id }) => id === requestId)!,
+    );
+  const rows = Effect.map(kit.runs.decisions(team.runId), (decisions) =>
+    decisions.map(({ question, choice, questionState }) => ({ question, choice, questionState })),
+  );
+  let replies = 0;
+  return {
+    ...team,
+    worker,
+    orchestrator,
+    reactor,
+    start,
+    end: kit.runs.move({
+      runId: team.runId,
+      from: ["running"],
+      to: "ended",
+      values: { ended: { reason: "user" } },
+    }),
+    ask,
+    requestOf,
+    rows,
+    states: Effect.map(rows, (all) => all.map(({ questionState }) => questionState)),
+    /** Asks, and lets T3 Code look at it. Returns whether the question is still open. */
+    isLeftOpen: Effect.fn("isLeftOpen")(function* (
+      input: Asking = {},
+      thread: OrchestrationV2AppThread = worker,
+    ) {
+      const asked = yield* ask(thread, input);
+      yield* reactor.sweep;
+      return (yield* requestOf(asked)).status === "pending";
+    }),
+    respond: ({ threadId, requestId }: Asked, answeredBy?: ThreadId) =>
+      orchestrator.dispatch({
+        type: "runtime-request.respond",
+        commandId: CommandId.make(`respond:${(replies += 1)}`),
+        threadId,
+        requestId,
+        answers: { format: "csv" },
+        ...(answeredBy === undefined
+          ? { createdBy: "user", creationSource: "web" }
+          : {
+              createdBy: "agent",
+              creationSource: "mcp",
+              answeredBy: { threadId: answeredBy, title: "Another" },
+            }),
+      }),
+    say: Effect.fn("say")(function* (threadId: ThreadId, text: string) {
+      const id = MessageId.make(`said:${text}`);
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(id),
+        threadId,
+        messageId: id,
+        text,
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+    }),
+  };
+});
+
+const withRun = <A, E, R>(
+  body: (
+    world: Effect.Success<ReturnType<typeof makeWorld>>,
+    kit: InitiativeRunHarness.InitiativeRunKit,
+  ) => Effect.Effect<A, E, R>,
+) =>
+  InitiativeRunHarness.withRuns(
+    (kit) =>
+      makeWorld(kit).pipe(
+        Effect.flatMap((world) => body(world, kit)),
+        Effect.provide(Layer.merge(RunQuestionReactor.layer, DelegatedTaskQuestionReactor.layer)),
+      ),
+    {
+      adapterRegistry: ProviderAdapterRegistry.layerFromAdapters([
+        McpToolkitSupport.makeScriptedProviderAdapter({
+          instanceId: ProviderInstanceId.make("codex"),
+          driver: codex,
+          model: "gpt-test",
+          cwd: "/w/web",
+          capabilities: CodexProviderCapabilities,
+          turns: [],
+        }),
+      ]),
+    },
+  );
+
+it.effect(
+  "a question is answered for the user, and the coordinator hears of it only outside a run",
+  () =>
+    withRun(({ worker, initiativeId, runId, ask, requestOf, rows, reactor, orchestrator, end }) =>
+      Effect.gen(function* () {
+        const wakes = yield* DelegatedTaskQuestionReactor.DelegatedTaskQuestionReactor;
+        const heard = Effect.map(
+          orchestrator.getThreadProjection(initiativeId),
+          ({ messages }) => messages.length,
+        );
+        const asked = yield* ask(worker);
+        yield* wakes.handle(asked.event);
+        expect(yield* heard).toBe(0);
+        yield* reactor.handle(asked.event);
+
+        expect(yield* rows).toEqual([
+          { question: "Which format?", choice: null, questionState: "answered" },
+        ]);
+        expect((yield* requestOf(asked)).status).toBe("resolved");
+        const { messages } = yield* orchestrator.getThreadProjection(worker.id);
+        const answer = messages.find(({ id }) => id === `async-answer:${asked.requestId}`)!;
+        expect(answer).toMatchObject({ createdBy: "agent", creationSource: "server" });
+        const id = decisionId(runId, { requestId: asked.requestId, questionId: "format" });
+        expect(answer.text).toContain(`id "${id}"`);
+
+        yield* end;
+        yield* wakes.handle((yield* ask(worker)).event);
+        expect(yield* heard).toBe(1);
+      }),
+    ),
+);
+
+it.effect("a question that only takes options gets the recommended ones, by their value", () =>
+  withRun(({ worker, ask, requestOf, reactor, rows }) =>
+    Effect.gen(function* () {
+      const some = { ...OPTIONS_ONLY, multiSelect: true, required: true, minSelections: 2 };
+      const asked = yield* ask(worker, {
+        capability: "live",
+        questions: [
+          OPTIONS_ONLY,
+          { ...OPTIONS_ONLY, id: "first", options: [QUESTION.options[2]!, QUESTION.options[0]!] },
+          { ...some, id: "several" },
+          { ...some, id: "typing-does-not-count", allowCustomAnswer: true },
+          { ...QUESTION, id: "typed", multiSelect: true },
+        ],
+      });
+      yield* reactor.sweep;
+      expect((yield* requestOf(asked)).answers).toEqual({
+        pick: "sqlite",
+        first: "csv",
+        several: ["json", "sqlite"],
+        "typing-does-not-count": ["json", "sqlite"],
+        typed: expect.stringContaining("decide this yourself"),
+      });
+      expect((yield* rows).map(({ choice }) => choice)).toEqual([
+        "SQLite (Recommended)",
+        "CSV",
+        "JSON, SQLite (Recommended)",
+        "JSON, SQLite (Recommended)",
+        null,
+      ]);
+    }),
+  ),
+);
+
+it.effect("what T3 Code can't or shouldn't answer waits for the user, unsaved", () =>
+  withRun(({ isLeftOpen, rows }, kit) =>
+    Effect.gen(function* () {
+      const noOptions = { ...OPTIONS_ONLY, id: "none", options: [] };
+      const tooFew = { ...OPTIONS_ONLY, multiSelect: true, required: true, minSelections: 4 };
+      const outside = yield* kit.createThread("outside", InitiativeRunHarness.projectId);
+      const left = {
+        approval: yield* isLeftOpen({ kind: "command" }),
+        outside: yield* isLeftOpen({}, outside),
+        "not resumable": yield* isLeftOpen({ capability: "not_resumable" }),
+        "maybe secret": yield* isLeftOpen({ questions: [{ ...QUESTION, maybeSecret: true }] }),
+        "one part without an answer": yield* isLeftOpen({ questions: [QUESTION, noOptions] }),
+        "too few options": yield* isLeftOpen({ questions: [tooFew] }),
+      };
+      expect(Object.entries(left).filter(([, isOpen]) => !isOpen)).toEqual([]);
+      expect(yield* rows).toEqual([]);
+    }),
+  ),
+);
+
+it.effect("the user is asked after ten answers without a word from anybody else", () =>
+  withRun(({ worker, isLeftOpen, say }) =>
+    Effect.gen(function* () {
+      const answered = yield* Effect.forEach(Array.from({ length: 10 }), () => isLeftOpen());
+      expect(answered).toEqual(answered.map(() => false));
+      expect(yield* isLeftOpen(), "the eleventh").toBe(true);
+      yield* TestClock.adjust("1 second");
+      yield* say(worker.id, "Go on");
+      expect(yield* isLeftOpen(), "after a message").toBe(false);
+    }),
+  ),
+);
+
+it.effect("a third plain text question in a row waits for the user", () =>
+  withRun(({ isLeftOpen }) =>
+    Effect.gen(function* () {
+      const asks = [{ plainText: true }, { plainText: true }, { plainText: true }, {}] as const;
+      expect(yield* Effect.forEach(asks, (input) => isLeftOpen(input))).toEqual([
+        false,
+        false,
+        true,
+        false,
+      ]);
+    }),
+  ),
+);
+
+it.effect("nothing is answered while the run is paused or over, and it is caught up after", () =>
+  withRun(({ worker, ask, requestOf, reactor, states, pause, resume, end, start }) =>
+    Effect.gen(function* () {
+      const asked = yield* ask(worker);
+      const status = Effect.map(requestOf(asked), (request) => request.status);
+      yield* pause;
+      yield* reactor.sweep;
+      expect(yield* status, "paused").toBe("pending");
+      yield* resume;
+      yield* end;
+      yield* reactor.sweep;
+      expect([yield* status, yield* states], "over").toEqual(["pending", []]);
+      yield* start;
+      yield* reactor.sweep;
+      expect([yield* status, yield* states]).toEqual(["resolved", ["answered"]]);
+    }),
+  ),
+);
+
+it.effect("a pause between saving and answering leaves the question for after the resume", () =>
+  withRun((world, kit) =>
+    Effect.gen(function* () {
+      const { worker, ask, requestOf, states, pause, resume, reactor, orchestrator } = world;
+      const asked = yield* ask(worker, { capability: "live" });
+      let isFirst = true;
+      const context = yield* Layer.build(
+        Layer.fresh(RunQuestionReactor.layer).pipe(
+          Layer.provide(
+            Layer.succeed(Orchestrator.OrchestratorV2, {
+              ...orchestrator,
+              dispatch: (command) =>
+                Effect.gen(function* () {
+                  if (isFirst) yield* pause.pipe(Effect.orDie);
+                  isFirst = false;
+                  return yield* orchestrator.dispatch(command);
+                }),
+            }),
+          ),
+        ),
+      );
+      yield* Context.get(context, RunQuestionReactor.RunQuestionReactor).sweep;
+      expect([(yield* requestOf(asked)).status, yield* states]).toEqual(["pending", ["saved"]]);
+
+      yield* resume;
+      yield* reactor.sweep;
+      expect([(yield* requestOf(asked)).status, yield* states]).toEqual(["resolved", ["answered"]]);
+      const revision = yield* kit.revision(world.runId);
+      yield* reactor.sweep;
+      expect(yield* kit.revision(world.runId), "nothing left to save").toBe(revision);
+    }),
+  ),
+);
+
+it.effect("who answers first decides, and only the user's own answer is forgotten", () =>
+  withRun((world) =>
+    Effect.gen(function* () {
+      const { worker, ask, respond, rows, orchestrator, initiativeId } = world;
+      const answeredFirst = Effect.fn("answeredFirst")(function* (by?: ThreadId) {
+        const asked = yield* ask(worker, { capability: "live" });
+        const context = yield* Layer.build(
+          Layer.fresh(RunQuestionReactor.layer).pipe(
+            Layer.provide(
+              Layer.succeed(Orchestrator.OrchestratorV2, {
+                ...orchestrator,
+                dispatch: (command) =>
+                  respond(asked, by).pipe(Effect.andThen(orchestrator.dispatch(command))),
+              }),
+            ),
+          ),
+        );
+        yield* Context.get(context, RunQuestionReactor.RunQuestionReactor).sweep;
+      });
+      yield* answeredFirst();
+      expect(yield* rows).toEqual([]);
+      yield* answeredFirst(initiativeId);
+      expect(yield* rows).toEqual([
+        { question: "Which format?", choice: "CSV", questionState: "answered" },
+      ]);
+    }),
+  ),
+);
+
+it.effect("an answer that T3 Code couldn't give is the user's again, and isn't tried twice", () =>
+  withRun(({ worker, initiativeId, ask, requestOf, reactor, states, orchestrator }, kit) =>
+    Effect.gen(function* () {
+      const other = yield* kit.worker("other", initiativeId);
+      const lost = yield* ask(worker, { capability: "live" });
+      yield* reactor.sweep;
+      yield* orchestrator.dispatch({
+        type: "runtime-request.delivery.fail",
+        commandId: CommandId.make("fail"),
+        threadId: worker.id,
+        requestId: lost.requestId,
+      });
+      yield* reactor.sweep;
+      expect(yield* states).toEqual(["not-answered"]);
+
+      const refused = yield* ask(other, { capability: "live", sessionGone: true });
+      yield* reactor.sweep;
+      yield* reactor.sweep;
+      expect((yield* requestOf(refused)).status).toBe("pending");
+      expect(yield* states).toEqual(["not-answered", "not-answered"]);
+    }),
+  ),
+);

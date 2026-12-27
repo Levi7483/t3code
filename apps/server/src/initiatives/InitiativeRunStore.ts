@@ -314,6 +314,11 @@ export class InitiativeRunStore extends Context.Service<
       id: InitiativeRunDecisionId,
       values: UpdateDecisionValues,
     ) => Effect.Effect<StoredDecision | null, InitiativeRunError>;
+    /** Forgets a question T3 caught, because the user answered it after all. */
+    readonly removeQuestion: (
+      runId: InitiativeRunId,
+      requestId: string,
+    ) => Effect.Effect<void, InitiativeRunError>;
     /** Null when the thread has no open run. */
     readonly joinPullRequest: (
       input: JoinPullRequestInput,
@@ -1136,6 +1141,22 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const removeQuestion: InitiativeRunStore["Service"]["removeQuestion"] = Effect.fn(
+    "InitiativeRunStore.removeQuestion",
+  )(function* (runId, requestId) {
+    yield* changing(
+      Effect.gen(function* () {
+        const removed = yield* sql`
+          DELETE FROM initiative_run_decisions
+          WHERE run_id = ${runId} AND request_id = ${requestId} AND source = 'question'
+            AND answer IS NULL AND rework_state IS NULL
+          RETURNING decision_id
+        `;
+        yield* noteChange(runId, removed.length > 0 ? true : null);
+      }),
+    );
+  });
+
   const joinPullRequest: InitiativeRunStore["Service"]["joinPullRequest"] = Effect.fn(
     "InitiativeRunStore.joinPullRequest",
   )(function* ({ threadId, url, ...input }) {
@@ -1265,6 +1286,7 @@ const make = Effect.gen(function* () {
     move,
     record,
     updateDecision,
+    removeQuestion,
     joinPullRequest,
     updatePullRequest,
     held,

@@ -9343,7 +9343,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   : parsedForm === undefined
                     ? undefined
                     : {
-                        questions: parsedForm.questions,
+                        // Any MCP server can send this form, and it doesn't say what is a secret.
+                        questions: parsedForm.questions.map((question) => ({
+                          ...question,
+                          maybeSecret: true,
+                        })),
                         respond: (answers) => {
                           const content = parsedForm.content(answers);
                           return content === undefined
