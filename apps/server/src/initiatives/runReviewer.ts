@@ -1,0 +1,170 @@
+import { CommandId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
+import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
+import type * as Scope from "effect/Scope";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import { initiativeWorkerThreadId } from "../orchestration-v2/InitiativeWorkerStartDispatch.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as InitiativeRunStore from "./InitiativeRunStore.ts";
+import * as InitiativeWorkerStart from "./InitiativeWorkerStart.ts";
+import { readInterviewFacts } from "./interviewFacts.ts";
+import { isAnswerable, isReviewed, isReviewNeeded, reviewCovers } from "./runInterview.ts";
+
+type StoredRun = InitiativeRunStore.StoredRun;
+type Facts = Effect.Success<ReturnType<typeof readInterviewFacts>>;
+
+const MAX_TRIES = 3;
+const RETRY_MS = 60_000;
+
+const isOpen = ({ state, seenState }: InitiativeRunStore.StoredRunPullRequest) =>
+  state === "held" && seenState !== "merged" && seenState !== "closed";
+
+const briefOf = (run: StoredRun, { decisions, pullRequests }: Facts) =>
+  [
+    "An autonomous run of this initiative has ended. While the user was away, agents decided things for them. The user now goes through the saved decisions and trusts that list, so check that it is complete and right. You are independent: don't take the word of the coordinator or of the workers.",
+    `The goal of the run:\n${run.goal}`,
+    `The pull requests to check, all drafts:\n${pullRequests
+      .filter(isOpen)
+      .map(({ url, headSha }) => `- ${url}${headSha === null ? "" : ` at ${headSha}`}`)
+      .join("\n")}`,
+    `The decisions that are saved:\n${
+      decisions
+        .filter(isAnswerable)
+        .map(({ decisionId, question, choice, reason, evidence, confidence }) =>
+          [
+            `- ${decisionId}: ${question}`,
+            `  Choice: ${choice ?? "not recorded"}`,
+            ...(reason === null ? [] : [`  Reason: ${reason}`]),
+            ...(evidence === null ? [] : [`  Evidence: ${evidence}`]),
+            ...(confidence === null ? [] : [`  Confidence: ${confidence}`]),
+          ].join("\n"),
+        )
+        .join("\n") || "None."
+    }`,
+    "Read the diff of each pull request, and compare it with the goal and with the list. Look for important decisions that nobody saved, for choices that the code doesn't follow, and for reasons or evidence that don't hold. Important is what changes behavior, data, security, cost or a method, and what is hard to undo.",
+    "Save each finding with initiative_run_record: the decision as a question, what was chosen, your reason and how sure you are, and in tasks the ids of the tasks it affects. Don't save again what the list already has right.",
+    "Change nothing: no code, commits, comments or pull requests. Don't ask the user anything. End with one short paragraph on what you checked and what you couldn't.",
+  ].join("\n\n");
+
+/** Has an agent that built nothing look at the work of a run that ended, before its interview. */
+export const makeRunReviewer = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const runs = yield* InitiativeRunStore.InitiativeRunStore;
+  const workerStart = yield* InitiativeWorkerStart.InitiativeWorkerStart;
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  /** The starts this process works on, and when those that failed may be followed by another. */
+  const starts = new Map<CommandId, "going" | number>();
+
+  /** Returns when to look again, if nothing will tell of it. */
+  const review = Effect.fn("runReviewer.review")(function* (
+    run: StoredRun,
+    unfinished: ReadonlyArray<ThreadId>,
+    refresh: Effect.Effect<void>,
+    scope: Scope.Scope,
+  ) {
+    const { runId } = run;
+    const { covers, facts } = yield* sql
+      .withTransaction(
+        Effect.map(readInterviewFacts(sql, runs, run), (read) => ({
+          facts: read,
+          covers: reviewCovers(read.pullRequests, read.decisions),
+        })),
+      )
+      .pipe(NodeSqliteClient.readOnly);
+    if (!isReviewNeeded(run.state, facts.decisions, facts.pullRequests)) return Infinity;
+    if (isReviewed(run, covers)) return Infinity;
+    if (unfinished.some((id) => id !== run.reviewThreadId)) return Infinity;
+
+    const save = (
+      values: Partial<
+        Pick<StoredRun, "reviewState" | "reviewThreadId" | "reviewTries" | "reviewCovers">
+      >,
+    ) => runs.move({ runId, from: [run.state], to: run.state, values });
+    const commandOf = (hash: string, tries: number) =>
+      CommandId.make(`initiative-run-review:${runId}:${hash.slice(0, 16)}:${tries}`);
+
+    const launch = (commandId: CommandId) =>
+      Effect.sync(() => starts.set(commandId, "going")).pipe(
+        Effect.andThen(
+          workerStart.start({
+            coordinatorThreadId: run.coordinatorThreadId,
+            commandId,
+            title: "Check the run's decisions",
+            brief: briefOf(run, facts),
+          }),
+        ),
+        Effect.tap(() => Effect.sync(() => starts.delete(commandId))),
+        Effect.catchCause((cause) => {
+          if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt;
+          return Effect.logWarning("Could not start the check of an autonomous run", {
+            runId,
+            cause,
+          }).pipe(
+            Effect.andThen(Clock.currentTimeMillis),
+            Effect.map((now) => void starts.set(commandId, now + RETRY_MS)),
+          );
+        }),
+        Effect.forkIn(scope),
+      );
+
+    const begin = Effect.fnUntraced(function* (tries: number) {
+      if (!facts.pullRequests.some(isOpen)) {
+        yield* save({ reviewState: "skipped", reviewThreadId: null, reviewCovers: covers });
+        return Infinity;
+      }
+      const commandId = commandOf(covers, tries);
+      const isSaved = yield* save({
+        reviewState: "running",
+        reviewTries: tries,
+        reviewCovers: covers,
+        reviewThreadId: initiativeWorkerThreadId(commandId),
+      });
+      if (isSaved) yield* launch(commandId);
+      return Infinity;
+    });
+
+    const { reviewThreadId, reviewTries } = run;
+    if (run.reviewState !== "running" || reviewThreadId === null) {
+      // What was pushed since the last look would need another check at once.
+      yield* refresh;
+      const now = yield* runs.pullRequests(runId);
+      return reviewCovers(now, facts.decisions) === covers ? yield* begin(1) : 0;
+    }
+    if (unfinished.includes(reviewThreadId)) return Infinity;
+    const failed = Effect.fnUntraced(function* () {
+      if (run.reviewCovers !== covers) return yield* begin(1);
+      if (reviewTries < MAX_TRIES) return yield* begin(reviewTries + 1);
+      yield* save({ reviewState: "failed" });
+      return Infinity;
+    });
+
+    const shell = yield* projections.getThreadShell(reviewThreadId);
+    if (shell === null) {
+      const commandId = commandOf(run.reviewCovers ?? covers, reviewTries);
+      const start = starts.get(commandId);
+      if (start === "going") return Infinity;
+      if (start === undefined) {
+        // T3 stopped before it was started.
+        if (run.reviewCovers !== covers) return yield* begin(1);
+        yield* launch(commandId);
+        return Infinity;
+      }
+      if (start > (yield* Clock.currentTimeMillis)) return start;
+      starts.delete(commandId);
+      return yield* failed();
+    }
+    const { runs: turns } = yield* projections.getThreadRecords(reviewThreadId, ["runs"], {
+      runStatuses: [],
+      includeLatestExecutedRun: true,
+    });
+    if (latestExecutedRun(turns)?.status !== "completed") return yield* failed();
+    yield* save({ reviewState: "done" });
+    return Infinity;
+  });
+
+  return { review };
+});

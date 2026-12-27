@@ -541,6 +541,11 @@ describe("Antigravity permissions and questions", () => {
       action: "accept",
       content: { q2: ["1", "3"], q2_other: fileRef },
     });
+
+    const isSecret = (asked: typeof form) => asked?.questions.map(({ maybeSecret }) => maybeSecret);
+    expect(isSecret(form)).toEqual([undefined, undefined, undefined]);
+    const fromMcpServer = askQuestion({ q1: singleChoiceField, api_key: { type: "string" } });
+    expect(isSecret(fromMcpServer)).toEqual([true, true]);
   });
 });
 

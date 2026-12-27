@@ -71,6 +71,7 @@ const readOwnWork = Effect.fnUntraced(function* (
   return {
     title: shell.title,
     provider: { projectId: shell.projectId, instanceId: shell.modelSelection.instanceId },
+    inTurn,
     active: inTurn || backgroundWorkHoldsCompletion(backgroundTasks),
     hasHeldMessage: runs.some(isHeld),
     isRunning: runs.some((run) => run.status !== "queued"),
@@ -264,12 +265,8 @@ interface WorkerState {
   readonly over: boolean;
 }
 
-/**
- * The direct workers in which something goes on without the user. A question that a worker can't
- * go on without frees its slot even while its helpers run, so it doesn't stop everything else.
- * Run it in one read transaction: a worker that changes between two reads can look idle in both.
- */
-export const countOccupiedWorkers = Effect.fn("DelegatedWork.countOccupiedWorkers")(function* (
+/** Run it in one read transaction: a worker that changes between two reads can look idle in both. */
+const readWorkerStates = Effect.fnUntraced(function* (
   reads: OccupiedWorkerReads,
   threadId: ThreadId,
 ) {
@@ -323,8 +320,32 @@ export const countOccupiedWorkers = Effect.fn("DelegatedWork.countOccupiedWorker
     }
     return states;
   });
-  const workers = yield* readWorkers(threadId);
-  return [...workers.values()].filter((worker) => worker.busy && !worker.blocked).length;
+  return yield* readWorkers(threadId);
+});
+
+/**
+ * The direct workers in which something goes on without the user. A question that a worker can't
+ * go on without frees its slot even while its helpers run, so it doesn't stop everything else.
+ * Run it in one read transaction.
+ */
+export const countOccupiedWorkers = Effect.fn("DelegatedWork.countOccupiedWorkers")(function* (
+  reads: OccupiedWorkerReads,
+  threadId: ThreadId,
+  except: ThreadId | null = null,
+) {
+  const workers = yield* readWorkerStates(reads, threadId);
+  return [...workers].filter(([id, { busy, blocked }]) => id !== except && busy && !blocked).length;
+});
+
+/** Adds the workers that wait for the user, in themselves or below. Run it in one read transaction. */
+export const listUnfinishedWorkers = Effect.fn("DelegatedWork.listUnfinishedWorkers")(function* (
+  reads: OccupiedWorkerReads,
+  threadId: ThreadId,
+) {
+  const workers = yield* readWorkerStates(reads, threadId);
+  return [...workers].flatMap(([id, { busy, blocked, stalled }]) =>
+    busy || blocked || stalled ? [id] : [],
+  );
 });
 
 /**
@@ -335,16 +356,45 @@ export const hasThreadStopped = Effect.fn("DelegatedWork.hasThreadStopped")(func
   reads: OccupiedWorkerReads,
   threadId: ThreadId,
   role: "coordinator" | "worker",
+  options: {
+    /** Workers that wait for the user, in themselves or below, count as stopped. */
+    readonly ignoresWaiting?: boolean;
+    /** Only what the thread does itself counts, also while its workers go on. */
+    readonly ignoresWorkers?: boolean;
+  } = {},
 ) {
   const { projections } = reads;
   const work = yield* readOwnWork(projections, threadId);
-  if (work === null || work.active || work.hasHeldMessage) return false;
-  if (role === "coordinator") {
-    // Unlike a worker's, a coordinator's pull request watch wakes it.
+  if (work === null || work.inTurn || work.hasHeldMessage) return false;
+  if (options.ignoresWorkers === true) {
     const shell = yield* projections.getThreadShell(threadId);
-    if (backgroundWorkHoldsCompletion(shell?.pendingBackgroundTasks ?? [])) return false;
+    const { subagents } = yield* projections.getThreadRecords(threadId, ["subagents"], {
+      omitSettledSubagents: true,
+    });
+    const workerTasks = new Set<string>(
+      subagents.flatMap((task) => (task.origin === "app_owned" ? [task.id] : [])),
+    );
+    const own = (shell?.pendingBackgroundTasks ?? []).filter(
+      ({ taskId }) => !workerTasks.has(taskId),
+    );
+    if (backgroundWorkHoldsCompletion(own)) return false;
+    return (yield* readOutlook(reads, threadId, work, () => true)) !== "goes on";
   }
-  if ((yield* countOccupiedWorkers(reads, threadId)) > 0) return false;
-  if (yield* hasActiveDelegatedWork(projections, threadId)) return false;
-  return (yield* readOutlook(reads, threadId, work, () => false)) !== "goes on";
+  const workers = yield* readWorkerStates(reads, threadId);
+  if ([...workers.values()].some(({ busy, blocked }) => busy && !blocked)) return false;
+  const waiting = new Set(
+    [...workers].flatMap(([id, { blocked, stalled }]) =>
+      options.ignoresWaiting === true && (blocked || stalled) ? [id] : [],
+    ),
+  );
+  // Unlike a worker's, a coordinator's pull request watch wakes it.
+  const pending =
+    role === "coordinator"
+      ? ((yield* projections.getThreadShell(threadId))?.pendingBackgroundTasks ?? [])
+      : work.backgroundTasks;
+  const isWaiting = (task: (typeof pending)[number]) =>
+    task.kind === "subagent" && task.childThreadId != null && waiting.has(task.childThreadId);
+  if (backgroundWorkHoldsCompletion(pending.filter((task) => !isWaiting(task)))) return false;
+  if (waiting.size === 0 && (yield* hasActiveDelegatedWork(projections, threadId))) return false;
+  return (yield* readOutlook(reads, threadId, work, (id) => waiting.has(id))) !== "goes on";
 });

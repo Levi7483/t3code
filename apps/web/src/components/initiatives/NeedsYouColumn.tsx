@@ -31,6 +31,8 @@ import { STAGE_LABELS, useTaskWorkerNames } from "./InitiativeTaskInfo";
 import { TASKS_PAGE_COUNT } from "./InitiativeTaskList";
 import { InitiativeTaskMenu } from "./InitiativeTaskMenu";
 import { NotStartedCard, PlanCard } from "./NeedsYouPlan";
+import { RetrySetupButton, SetupProblem } from "./RetrySetupButton";
+import { InterviewCard } from "./RunCard";
 import { ShowMoreButton } from "./ShowMoreButton";
 import { useArrivalOrder } from "./useArrivalOrder";
 import type { InitiativeTaskDecision } from "./useInitiativeTaskChanges";
@@ -39,8 +41,8 @@ import { usePlanHeights } from "./usePlanHeights";
 import { ignoreHeldEnter, useOpenRequest } from "./useOpenRequest";
 import { WorkerRequests } from "./WorkerRequests";
 
-/** Why a thread waits. The plan and a task that could not start have cards of their own. */
-type ThreadReason = Exclude<NeedsYouReason, "not-started" | "plan">;
+/** Why a thread waits. What no thread asks has a card of its own. */
+type ThreadReason = Exclude<NeedsYouReason, "not-started" | "plan" | "interview">;
 
 const REASON_LABELS: Record<ThreadReason, string | Msg> = {
   approval: msg("Needs approval"),
@@ -143,7 +145,10 @@ export function NeedsYouColumn({
     // With its place, so that a card that comes between others counts and one at the end doesn't.
     onScreen: (openId) => [
       `above:${layoutAbove}`,
-      ...shownWith(openId).map(({ key, canAnswer }, index) => `${index}:${canAnswer}:${key}`),
+      ...shownWith(openId).map(
+        ({ key, canAnswer, failedSetup }, index) =>
+          `${index}:${canAnswer}:${JSON.stringify(failedSetup)}:${key}`,
+      ),
     ],
   });
   const shown = shownWith(request.openId);
@@ -195,6 +200,9 @@ export function NeedsYouColumn({
                 onOpen={onOpen}
               />
             );
+          }
+          if (reason === "interview") {
+            return <InterviewCard key={key} threadRef={threadRef} guarded={planClicks.moved} />;
           }
           if (reason === "not-started") {
             if (row === null) return null;
@@ -250,7 +258,7 @@ export function NeedsYouColumn({
 /** Memoized, so that a change to one worker redraws only its own card. */
 const NeedsYouCard = memo(function NeedsYouCard({
   threadRef,
-  entry: { key, row, since, canAnswer },
+  entry: { key, row, since, canAnswer, failedSetup },
   threadId,
   reason,
   title,
@@ -344,6 +352,20 @@ const NeedsYouCard = memo(function NeedsYouCard({
               <T context="verb, opens a question to answer it">Answer</T>
             )}
           </Button>
+        </div>
+      ) : null}
+      {failedSetup === null ? null : (
+        <div className="text-xs">
+          <SetupProblem failedSetup={failedSetup} />
+        </div>
+      )}
+      {canChange && failedSetup !== null ? (
+        <div>
+          <RetrySetupButton
+            workerRef={scopeThreadRef(threadRef.environmentId, threadId)}
+            runId={failedSetup.runId}
+            title={title}
+          />
         </div>
       ) : null}
       {request === null ? null : (

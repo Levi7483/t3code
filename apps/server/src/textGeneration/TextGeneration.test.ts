@@ -176,7 +176,7 @@ it.effect.each(PREFLIGHT_PRIMARY_STATES)("text generation preflight: %s", (prima
         orchestrationAdapter: makeTestOrchestrationAdapter(instanceId, driver),
         textGeneration: makeRecordingTextGeneration(
           calls,
-          JSON.stringify({ title: "Generated title" }),
+          JSON.stringify({ title: "Generated title", inside: true, reason: "Named" }),
         ),
       };
     });
@@ -215,6 +215,20 @@ it.effect.each(PREFLIGHT_PRIMARY_STATES)("text generation preflight: %s", (prima
         ).pipe(Layer.provideMerge(settingsLayer)),
       ),
     );
+    // Only the model that the user chose may check the coordinator.
+    const judged = yield* service
+      .judgeGoalFit({
+        cwd: "/tmp",
+        goal: "Ship it",
+        title: "Ship",
+        description: "",
+        modelSelection: selection,
+        projectId,
+      })
+      .pipe(Effect.exit);
+    const isUsable = primaryState === "ready" || primaryState === "pending";
+    expect(Exit.isSuccess(judged)).toBe(isUsable);
+    expect(calls.splice(0)).toEqual(isUsable ? [selection] : []);
     const generated = yield* service
       .generateThreadTitle({
         cwd: "/tmp",

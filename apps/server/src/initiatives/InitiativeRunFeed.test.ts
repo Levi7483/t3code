@@ -1,11 +1,13 @@
 import { expect, it } from "@effect/vitest";
 import {
+  EventId,
   NodeId,
   ProviderThreadId,
   RunId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -59,7 +61,10 @@ it.effect("a client follows the run's status, and its working workers only while
       const idle = {
         run: null,
         heldPullRequests: 0,
+        notReadied: 0,
         unanswered: 0,
+        awaitingRework: 0,
+        interviewReady: false,
         workersWorking: 0,
         goalCheck: { enabled: true, modelSelection: { instanceId: "codex", model: "gpt-5" } },
       };
@@ -81,13 +86,21 @@ it.effect("a client follows the run's status, and its working workers only while
         review: null,
       };
       expect(yield* client.next).toEqual({ ...idle, run, workersWorking: 1 });
-      yield* kit.startTurn(yield* kit.worker("second", initiativeId));
+      const second = yield* kit.worker("second", initiativeId);
+      yield* kit.startTurn(second);
       expect(yield* client.next).toEqual({ ...idle, run, workersWorking: 2 });
 
       const answered = yield* decide(initiativeId, { question: "Answered?" });
       expect(yield* client.next).toMatchObject({ unanswered: 1, run: { revision: 1 } });
       const move = (from: "first-questions" | "running" | "ended", input: object) =>
         runs.move({ runId: id, from: [from], to: "running", ...input });
+      const change = (number: number, values: Parameters<typeof runs.updatePullRequest>[1]) =>
+        Effect.flatMap(runs.pullRequests(id), (rows) =>
+          runs.updatePullRequest(
+            rows.find((row) => row.number === number)!,
+            values,
+          ),
+        );
       // The user's answer comes with whatever is sent next.
       yield* kit.setDecision(answered.decision.decisionId, { answer: "keep" });
       const steps = [
@@ -107,11 +120,17 @@ it.effect("a client follows the run's status, and its working workers only while
         ],
         [kit.join(initiativeId, 1), { heldPullRequests: 1 }],
         [kit.join(initiativeId, 2, { state: "before" }), { heldPullRequests: 1 }],
+        [change(1, { userReadied: true }), { heldPullRequests: 0 }],
+        [
+          change(1, { state: "released", readyError: "Refused", seenState: "open" }),
+          { notReadied: 1 },
+        ],
+        [change(1, { seenState: "closed" }), { notReadied: 0 }],
         [move("first-questions", { values: { round: 2 } }), { unanswered: 0 }],
         [decide(initiativeId, { question: "Next?" }), { unanswered: 1 }],
       ] as const;
-      for (const [change, status] of steps) {
-        yield* change;
+      for (const [step, status] of steps) {
+        yield* step;
         expect(yield* client.next).toMatchObject(status);
       }
       // This tells no one by itself. A task that changes does.
@@ -123,7 +142,16 @@ it.effect("a client follows the run's status, and its working workers only while
       yield* move("running", { to: "ended", values: { ended: { reason: "user" } } });
       expect(yield* client.next).toMatchObject({
         run: { state: "ended", ended: { at, reason: "user", detail: null } },
+        interviewReady: true,
         workersWorking: 2,
+      });
+      yield* move("ended", {
+        to: "ended",
+        values: { reviewThreadId: second.id, reviewState: "running" },
+      });
+      expect(yield* client.next).toMatchObject({
+        run: { review: { state: "running" } },
+        workersWorking: 1,
       });
       yield* move("ended", { to: "finished" });
       expect(yield* client.next).toMatchObject({ run: { state: "finished" }, workersWorking: 0 });
@@ -136,68 +164,129 @@ it.effect("a client follows the run's status, and its working workers only while
   ),
 );
 
-it.effect.each(["asks for a secret", "ends its background work", "is deleted"] as const)(
-  "a worker that %s no longer counts as working",
-  (change) =>
-    withFeed((kit, feed) =>
-      Effect.gen(function* () {
-        const { initiativeId } = yield* kit.openRun("cleanup");
-        const { initiativeId: elsewhere } = yield* kit.openRun("release");
-        const worker = yield* kit.worker("worker", initiativeId);
-        yield* kit.startTurn(yield* kit.worker("other", elsewhere));
-        const now = yield* DateTime.now;
-        let events = 0;
-        const background = (...taskIds: ReadonlyArray<string>) =>
-          kit.eventSink.write({
-            events: [
-              providerThreadUpdatedEvent(
-                `background:${(events += 1)}`,
-                makeProviderThread(worker.id, ProviderThreadId.make("worker-session"), now, {
-                  pendingBackgroundTasks: taskIds.map((taskId) => ({
-                    taskId,
-                    kind: "background_task",
-                  })),
-                }),
-              ),
-            ],
-          });
-        const secret = (status: "waiting" | "completed") =>
-          kit.eventSink.write({
-            events: [
-              turnItemUpdatedEvent(
-                `secret:${status}`,
-                makeTurnItem(worker.id, TurnItemId.make("secret"), now, {
-                  type: "secret_request",
-                  runId: RunId.make(`run:${worker.id}`),
-                  nodeId: NodeId.make("secret"),
-                  status,
-                  label: "Test credential",
-                  reason: "To sign in",
-                  secretStatus: status === "waiting" ? "pending" : "saved",
-                }),
-              ),
-            ],
-          });
-        // Each stops the worker, and starts it again if that is possible.
-        const steps = {
-          "asks for a secret": [secret("waiting"), secret("completed")],
-          "ends its background work": [background(), background("build")],
-          "is deleted": [kit.saveThread("thread.deleted", { ...worker, deletedAt: now })],
-        }[change];
-        if (change === "ends its background work") {
-          yield* background("build");
-          yield* kit.createRun(worker, "completed");
-        } else {
-          yield* kit.startTurn(worker);
-        }
-        const client = yield* follow(feed.subscribe(initiativeId));
-        expect(yield* client.next).toMatchObject({ workersWorking: 1 });
-        for (const [index, step] of steps.entries()) {
-          yield* step;
-          expect(yield* client.next).toMatchObject({ workersWorking: index });
-        }
-      }),
-    ),
+it.effect.each([
+  "asks for a secret",
+  "ends its background work",
+  "ends a tool that outlived its turn",
+  "has only a helper that failed",
+  "is deleted",
+] as const)("a worker that %s no longer counts as working", (change) =>
+  withFeed((kit, feed) =>
+    Effect.gen(function* () {
+      const { initiativeId } = yield* kit.openRun("cleanup");
+      const { initiativeId: elsewhere } = yield* kit.openRun("release");
+      const worker = yield* kit.worker("worker", initiativeId);
+      yield* kit.startTurn(yield* kit.worker("other", elsewhere));
+      const now = yield* DateTime.now;
+      let events = 0;
+      const background = (...taskIds: ReadonlyArray<string>) =>
+        kit.eventSink.write({
+          events: [
+            providerThreadUpdatedEvent(
+              `background:${(events += 1)}`,
+              makeProviderThread(worker.id, ProviderThreadId.make("worker-session"), now, {
+                pendingBackgroundTasks: taskIds.map((taskId) => ({
+                  taskId,
+                  kind: "background_task",
+                })),
+              }),
+            ),
+          ],
+        });
+      const helperFailed = Effect.gen(function* () {
+        const helper = yield* kit.worker("helper", worker.id);
+        return kit.eventSink.write({
+          events: [
+            {
+              id: EventId.make("helper-failed"),
+              type: "subagent.updated",
+              threadId: worker.id,
+              occurredAt: now,
+              payload: {
+                id: NodeId.make("task:helper"),
+                threadId: worker.id,
+                runId: null,
+                parentNodeId: NodeId.make(`node:${worker.id}`),
+                origin: "app_owned",
+                createdBy: "agent",
+                driver: ProviderDriverKind.make("codex"),
+                providerInstanceId: helper.providerInstanceId,
+                providerThreadId: null,
+                childThreadId: helper.id,
+                nativeTaskRef: null,
+                prompt: "Help",
+                title: "Helper",
+                model: null,
+                status: "failed",
+                result: null,
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+              },
+            },
+          ],
+        });
+      });
+      const secret = (status: "waiting" | "completed") =>
+        kit.eventSink.write({
+          events: [
+            turnItemUpdatedEvent(
+              `secret:${status}`,
+              makeTurnItem(worker.id, TurnItemId.make("secret"), now, {
+                type: "secret_request",
+                runId: RunId.make(`run:${worker.id}`),
+                nodeId: NodeId.make("secret"),
+                status,
+                label: "Test credential",
+                reason: "To sign in",
+                secretStatus: status === "waiting" ? "pending" : "saved",
+              }),
+            ),
+          ],
+        });
+      const tool = (status: "running" | "completed") =>
+        kit.eventSink.write({
+          events: [
+            turnItemUpdatedEvent(
+              `tool:${status}`,
+              makeTurnItem(worker.id, TurnItemId.make("tool"), now, {
+                type: "dynamic_tool",
+                runId: RunId.make(`run:${worker.id}`),
+                status,
+                toolName: "build",
+                input: {},
+              }),
+            ),
+          ],
+        });
+      // Each stops the worker, and starts it again if that is possible.
+      const steps = {
+        "asks for a secret": [secret("waiting"), secret("completed")],
+        "ends its background work": [background(), background("build")],
+        "ends a tool that outlived its turn": [tool("completed")],
+        "has only a helper that failed": change.includes("helper") ? [yield* helperFailed] : [],
+        "is deleted": [kit.saveThread("thread.deleted", { ...worker, deletedAt: now })],
+      }[change];
+      if (change === "ends its background work") {
+        yield* background("build");
+        yield* kit.createRun(worker, "completed");
+      } else if (change === "ends a tool that outlived its turn") {
+        yield* kit.createRun(worker, "completed");
+        yield* tool("running");
+      } else if (change === "has only a helper that failed") {
+        yield* background("task:helper");
+        yield* kit.createRun(worker, "completed");
+      } else {
+        yield* kit.startTurn(worker);
+      }
+      const client = yield* follow(feed.subscribe(initiativeId));
+      expect(yield* client.next).toMatchObject({ workersWorking: 1 });
+      for (const [index, step] of steps.entries()) {
+        yield* step;
+        expect(yield* client.next).toMatchObject({ workersWorking: index });
+      }
+    }),
+  ),
 );
 
 it.effect("the interview has the run's decisions with their pull requests and rework", () =>
@@ -238,13 +327,17 @@ it.effect("the interview has the run's decisions with their pull requests and re
         taskId: null,
         threadId: initiativeId,
         belowNumber: null,
+        belowNumbers: [],
+        mergedIntoNumber: null,
         state: "held",
         notDraft: false,
         userReadied: false,
         userMerged: null,
         readyAt: null,
         readyError: null,
+        headSha: null,
         seenState: null,
+        seenDraft: null,
         ...facts,
       });
       const shown = {
@@ -266,15 +359,17 @@ it.effect("the interview has the run's decisions with their pull requests and re
         reworkState: null,
         reworkTaskIds: ["rework"],
         pullRequests: [key(1), key(2)],
+        pick: null,
         createdAt: at,
         updatedAt: at,
       };
       const interview = {
         run: expect.objectContaining({ id, state: "first-questions", revision: 4 }),
+        fingerprint: expect.any(String),
         decisions: [shown],
         pullRequests: [
           pullRequest(1, { taskId: "dates", threadId: worker }),
-          pullRequest(2, { belowNumber: 1 }),
+          pullRequest(2, { belowNumber: 1, belowNumbers: [1] }),
           pullRequest(3, { threadId: other }),
         ],
         approvedTasks: [

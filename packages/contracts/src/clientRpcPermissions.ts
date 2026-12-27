@@ -98,6 +98,16 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.initiativesChangeStatus]: AuthOrchestrationOperateScope,
   [WS_METHODS.initiativesDelete]: AuthOrchestrationOperateScope,
   [WS_METHODS.initiativeLastSeenMark]: AuthOrchestrationOperateScope,
+  [WS_METHODS.initiativeRunAnswer]: AuthOrchestrationOperateScope,
+  [WS_METHODS.initiativeRunClose]: AuthOrchestrationOperateScope,
+  [WS_METHODS.initiativeRunReopen]: AuthOrchestrationOperateScope,
+  [WS_METHODS.initiativeRunStart]: AuthOrchestrationOperateScope,
+  [WS_METHODS.initiativeRunStop]: AuthOrchestrationOperateScope,
+  [WS_METHODS.initiativeRunSkipQuestions]: AuthOrchestrationOperateScope,
+  // These mark pull requests ready, and also need the operate scope: see below.
+  [WS_METHODS.initiativeRunFinish]: AuthSourceControlWriteScope,
+  [WS_METHODS.initiativeRunKeepAfterAll]: AuthSourceControlWriteScope,
+  [WS_METHODS.initiativeRunRetryReady]: AuthSourceControlWriteScope,
   [WS_METHODS.initiativeTasksCreate]: AuthOrchestrationOperateScope,
   [WS_METHODS.initiativeTasksUpdate]: AuthOrchestrationOperateScope,
   [WS_METHODS.initiativePlanApprove]: AuthOrchestrationOperateScope,
@@ -171,6 +181,14 @@ export function clientRpcRequiredScopes(
   }
   if (method === WS_METHODS.guestShareCreate) {
     return [AuthAccessWriteScope, AuthOrchestrationReadScope];
+  }
+  // They decide what a run's workers did, and then mark its pull requests ready.
+  if (
+    method === WS_METHODS.initiativeRunFinish ||
+    method === WS_METHODS.initiativeRunKeepAfterAll ||
+    method === WS_METHODS.initiativeRunRetryReady
+  ) {
+    return [AuthSourceControlWriteScope, AuthOrchestrationOperateScope];
   }
   // Checking a secret source resolves a caller-named reference and applies it to providers.
   if (method === WS_METHODS.serverCheckSecretSource) {

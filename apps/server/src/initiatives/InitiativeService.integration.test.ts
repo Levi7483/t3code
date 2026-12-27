@@ -35,6 +35,8 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import { InitiativeRunId } from "@t3tools/contracts/initiativeRun";
 import { InitiativeTaskId, type InitiativeTaskListResult } from "@t3tools/contracts/initiativeTask";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
+import * as Quiescence from "@t3tools/shared/Quiescence";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as NodeUtil from "node:util";
 import * as Clock from "effect/Clock";
@@ -62,8 +64,10 @@ import { vi } from "vite-plus/test";
 
 import { initiativeWorkerPlacement } from "../../../../packages/client-runtime/src/initiativeOverview.ts";
 import { initiativeTaskStage } from "../../../../packages/client-runtime/src/initiativeTaskStage.ts";
+import { makeFakeHost } from "../../testkit/HeldPullRequestHarness.ts";
 import { decisionRow } from "../../testkit/InitiativeRunRows.ts";
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+import { makePullRequestServiceHarness } from "../../testkit/PullRequestServiceHarness.ts";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
@@ -94,6 +98,7 @@ import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecuto
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as UsageLimitRecoveryWorker from "../orchestration-v2/UsageLimitRecoveryWorker.ts";
+import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -108,7 +113,12 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { InitiativePlanApproval } from "./InitiativePlanApproval.ts";
 import * as InitiativePlanService from "./InitiativePlanService.ts";
 import * as InitiativeQueueService from "./InitiativeQueueService.ts";
+import * as InitiativeInterviewService from "./InitiativeInterviewService.ts";
+import * as InitiativeRunFeed from "./InitiativeRunFeed.ts";
+import * as InitiativeRunService from "./InitiativeRunService.ts";
+import { InitiativeRuns } from "./InitiativeRuns.ts";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
+import * as InitiativeRunWatch from "./InitiativeRunWatch.ts";
 import * as InitiativeSentBackNotifier from "./InitiativeSentBackNotifier.ts";
 import * as InitiativeService from "./InitiativeService.ts";
 import * as InitiativeStackBase from "./InitiativeStackBase.ts";
@@ -116,6 +126,8 @@ import * as InitiativeStore from "./InitiativeStore.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
 import * as InitiativeWorkerStart from "./InitiativeWorkerStart.ts";
 import * as RunMessages from "./runMessages.ts";
+import * as RunPullRequestPolicy from "./RunPullRequestPolicy.ts";
+import * as RunQuestionReactor from "./RunQuestionReactor.ts";
 
 const codex = ProviderDriverKind.make("codex");
 const claude = ProviderDriverKind.make("claudeAgent");
@@ -3514,7 +3526,19 @@ it.effect("work waiting on a usage limit when paused does not start itself after
   ),
 );
 
-type FindWaitingQuestions = TextGeneration.TextGeneration["Service"]["findWaitingQuestions"];
+type WaitingQuestionsInput = Parameters<
+  TextGeneration.TextGeneration["Service"]["findWaitingQuestions"]
+>[0];
+type WaitingQuestions = Effect.Success<
+  ReturnType<TextGeneration.TextGeneration["Service"]["findWaitingQuestions"]>
+>;
+/** Settles no shown question unless it says so. */
+type FindWaitingQuestions = (
+  input: WaitingQuestionsInput,
+) => Effect.Effect<
+  Pick<WaitingQuestions, "questions"> & Partial<WaitingQuestions>,
+  TextGenerationError
+>;
 type TestServer = Effect.Success<ReturnType<typeof useServer>>;
 
 const NOTHING_FOUND: FindWaitingQuestions = () => Effect.succeed({ questions: [] });
@@ -3531,11 +3555,14 @@ const FORMAT_QUESTION = {
 };
 const FORMAT_FOUND: FindWaitingQuestions = () => Effect.succeed({ questions: [FORMAT_QUESTION] });
 
-/** Looks for questions with a text model that answers like this. It was given `asked` and `open`. */
+/**
+ * Looks for questions with a text model that answers like this. It was given `asked`, `open` and
+ * `shown`.
+ */
 const lookForQuestions = Effect.fn("lookForQuestions")(function* (answer: FindWaitingQuestions) {
-  const asked: Array<Pick<Parameters<FindWaitingQuestions>[0], "finalReply" | "earlierReplies">> =
-    [];
+  const asked: Array<Pick<WaitingQuestionsInput, "finalReply" | "earlierReplies">> = [];
   const open: Array<ReadonlyArray<string>> = [];
+  const shown: Array<ReadonlyArray<string>> = [];
   const approvesTasksInApp: Array<boolean> = [];
   const textGeneration = TextGeneration.TextGeneration.of({
     ...(yield* TextGeneration.TextGeneration),
@@ -3543,8 +3570,9 @@ const lookForQuestions = Effect.fn("lookForQuestions")(function* (answer: FindWa
       Effect.suspend(() => {
         asked.push({ finalReply: input.finalReply, earlierReplies: input.earlierReplies });
         open.push(input.openQuestions);
+        shown.push(input.shownQuestions);
         approvesTasksInApp.push(input.approvesTasksInApp);
-        return answer(input);
+        return Effect.map(answer(input), (found) => ({ settled: [], ...found }));
       }),
   });
   const context = yield* Layer.build(
@@ -3555,6 +3583,7 @@ const lookForQuestions = Effect.fn("lookForQuestions")(function* (answer: FindWa
   return {
     asked,
     open,
+    shown,
     approvesTasksInApp,
     ...Context.get(context, PlainTextQuestionReactor.PlainTextQuestionReactor),
   };
@@ -3742,7 +3771,277 @@ it.effect(
     ),
 );
 
-it.effect("a coordinator is checked only once nothing of its own is running", () =>
+it.effect(
+  "a coordinator's question shows while its workers run, and stays until it is settled",
+  () =>
+    scenario(
+      Effect.gen(function* () {
+        const install = yield* makeInstall();
+        yield* Effect.gen(function* () {
+          const t3 = yield* useServer(install.turns);
+          yield* t3.addProject(install.checkout);
+          const question = "Do you want a PR opened?";
+          const found = { header: "PR", question, options: [] };
+          const answers: Array<FindWaitingQuestions> = [
+            () => Effect.succeed({ questions: [found] }),
+            NOTHING_FOUND,
+            () => Effect.succeed({ questions: [], settled: [0] }),
+          ];
+          const questions = yield* lookForQuestions((input) => answers.shift()!(input));
+          const { id } = yield* t3.create("Todo cleanup");
+          yield* t3.send(id, "Go");
+          const first = yield* t3.turnOf(id, 1);
+          const workers = [
+            yield* t3.delegate(first, "Fix time zones"),
+            yield* t3.delegate(first, "Add --json"),
+          ];
+          yield* t3.finish(first, question);
+          yield* t3.effects.drain();
+          yield* questions.sweep;
+          const { requestId } = plainTextQuestionIds(first.turn.runId);
+          const open = [[requestId, "pending"]];
+          expect(yield* t3.countRunning(id)).toBe(2);
+          expect(yield* requestStatuses(t3, id), "while both workers run").toEqual(open);
+
+          yield* t3.finish(workers[0]!, "Fixed.");
+          const second = yield* t3.turnOf(id, 2);
+          yield* questions.sweep;
+          expect(yield* requestStatuses(t3, id), "during a report").toEqual(open);
+          yield* t3.finish(second, "The time zones are fixed.");
+          yield* t3.effects.drain();
+          yield* questions.sweep;
+          expect(yield* requestStatuses(t3, id), "after a report").toEqual(open);
+
+          yield* t3.finish(workers[1]!, "Added.");
+          const last = yield* t3.turnOf(id, 3);
+          const watching = { taskId: "pull-request-watch:github.com/acme/todo#1", kind: "monitor" };
+          yield* reportAwaitedCommand(last, { ...watching, kind: "monitor" });
+          yield* t3.finish(last, "I opened the PR myself.");
+          // Until this is saved, the coordinator counts as about to be told.
+          yield* t3.recorded(
+            ({ type, payload }) =>
+              type === "subagent.updated" &&
+              payload.result === "Added." &&
+              payload.completionDelivery?.state === "delivered",
+          );
+          yield* questions.sweep;
+          expect(questions.asked, "while it watches a pull request").toHaveLength(2);
+
+          yield* Queue.offer(last.events, {
+            type: "provider_thread.updated",
+            driver: last.turn.providerThread.driver,
+            providerThread: { ...last.turn.providerThread, pendingBackgroundTasks: [] },
+          });
+          // It had no such work before the watch either.
+          let hasWatched = false;
+          yield* t3.recorded(({ type, payload }) => {
+            if (type !== "provider-thread.updated" || payload.id !== last.turn.providerThread.id)
+              return false;
+            const isWatching = (payload.pendingBackgroundTasks?.length ?? 0) > 0;
+            hasWatched ||= isWatching;
+            return hasWatched && !isWatching;
+          });
+          yield* questions.sweep;
+          yield* questions.sweep;
+          expect(questions.asked).toEqual([
+            { finalReply: question, earlierReplies: [] },
+            { finalReply: "The time zones are fixed.", earlierReplies: [] },
+            { finalReply: "I opened the PR myself.", earlierReplies: [] },
+          ]);
+          expect(questions.shown).toEqual([[], [question], [question]]);
+          expect(yield* requestStatuses(t3, id)).toEqual([[requestId, "decline"]]);
+        }).pipe(Effect.provide(install.server({ restarted: false })));
+      }),
+    ),
+);
+
+it.effect.each([
+  { what: "another agent writes", expected: "stays" },
+  { what: "a schedule's turn fails", expected: "stays" },
+  { what: "a schedule's turn is stopped", expected: "stays" },
+  { what: "a schedule's turn asks something else", expected: "is joined" },
+  { what: "a schedule's turn settles one of two", expected: "loses the settled part" },
+  { what: "the user writes", expected: "goes" },
+  { what: "the user dismisses it during the next check", expected: "is left out" },
+] as const)("a coordinator's open question $expected when $what", ({ what, expected }) =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { id } = yield* t3.create("Todo cleanup");
+        yield* t3.send(id, "Go");
+        const first = yield* t3.turnOf(id, 1);
+        yield* TestClock.adjust("1 second");
+        yield* t3.finish(first, CHOICES);
+        yield* t3.checkpointSaved(first);
+        const version = { header: "Version", question: "Is it 2.0 or 1.9?", options: [] };
+        const dismiss = dismissQuestion(t3, id, first.turn.runId).pipe(Effect.orDie);
+        const next = {
+          "another agent writes": NOTHING_FOUND,
+          "a schedule's turn fails": NOTHING_FOUND,
+          "a schedule's turn is stopped": NOTHING_FOUND,
+          "a schedule's turn asks something else": () => Effect.succeed({ questions: [version] }),
+          "a schedule's turn settles one of two": () =>
+            Effect.succeed({ questions: [], settled: [0] }),
+          "the user writes": NOTHING_FOUND,
+          "the user dismisses it during the next check": () =>
+            Effect.as(dismiss, { questions: [version] }),
+        }[what];
+        const isOneOfTwo = what === "a schedule's turn settles one of two";
+        const questions = yield* lookForQuestions((input) =>
+          input.finalReply !== CHOICES
+            ? next(input)
+            : Effect.succeed({
+                questions: isOneOfTwo ? [FORMAT_QUESTION, version] : [FORMAT_QUESTION],
+              }),
+        );
+        yield* questions.sweep;
+        const requestOf = ({ turn }: StartedTurn) => plainTextQuestionIds(turn.runId).requestId;
+        expect(yield* requestStatuses(t3, id)).toEqual([[requestOf(first), "pending"]]);
+
+        const byAgent = what === "another agent writes";
+        const byUser = what === "the user writes";
+        yield* t3.send(id, "Go on", byAgent ? "agent" : byUser ? "user" : "schedule");
+        const second = yield* t3.turnOf(id, 2);
+        yield* questions.react(id);
+        expect(yield* requestStatuses(t3, id), "during the turn").toEqual([
+          [requestOf(first), byUser ? "cancel" : "pending"],
+        ]);
+        if (what === "a schedule's turn is stopped") yield* t3.stop(id);
+        else if (what === "a schedule's turn fails") {
+          yield* hitUsageLimit(second, "provider_error");
+          yield* t3.runEnds(second, "failed");
+        } else {
+          yield* t3.finish(second, "Noted. Shall I go on?");
+          yield* t3.checkpointSaved(second);
+        }
+        yield* t3.effects.drain();
+        yield* questions.sweep;
+        yield* questions.sweep;
+
+        expect(yield* requestStatuses(t3, id)).toEqual(
+          {
+            stays: [[requestOf(first), "pending"]],
+            "is joined": [
+              [requestOf(first), "decline"],
+              [requestOf(second), "pending"],
+            ],
+            "loses the settled part": [[requestOf(first), "pending"]],
+            "is left out": [
+              [requestOf(first), "cancel"],
+              [requestOf(second), "pending"],
+            ],
+            goes: [[requestOf(first), "cancel"]],
+          }[expected],
+        );
+        if (expected === "is left out") {
+          expect(questions.shown.at(-1), "dismissed, so not to be found again").toEqual([
+            FORMAT_QUESTION.question,
+          ]);
+        }
+        const { turnItems } = yield* t3.orchestrator.getThreadProjection(id);
+        const latest = turnItems.findLast((item) => item.type === "user_input_request");
+        expect(latest?.questions.map(({ id, question }) => [id, question])).toEqual(
+          (expected === "is joined"
+            ? [FORMAT_QUESTION, version]
+            : isOneOfTwo || expected === "is left out"
+              ? [version]
+              : [FORMAT_QUESTION]
+          ).map(({ question }, index) => [`question-${index + (isOneOfTwo ? 2 : 1)}`, question]),
+        );
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("the user's message closes an open question while a later reply is still read", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { id } = yield* t3.create("Todo cleanup");
+        yield* t3.send(id, "Go");
+        const first = yield* t3.turnOf(id, 1);
+        yield* t3.finish(first, CHOICES);
+        yield* t3.checkpointSaved(first);
+        const slow = yield* slowModel;
+        const questions = yield* lookForQuestions((input) =>
+          input.finalReply === CHOICES ? FORMAT_FOUND(input) : slow.answer(input),
+        );
+        yield* questions.sweep;
+        yield* t3.send(id, "Run the nightly check", "schedule");
+        const second = yield* t3.turnOf(id, 2);
+        yield* t3.finish(second, "It passed.");
+        yield* t3.checkpointSaved(second);
+        const checking = yield* Effect.forkScoped(questions.react(id));
+        yield* slow.reading;
+        yield* t3.send(id, "B, please");
+        yield* t3.turnOf(id, 3);
+        const reacting = yield* Effect.forkScoped(questions.react(id));
+        const { requestId } = plainTextQuestionIds(first.turn.runId);
+        yield* t3.recorded(
+          ({ type, payload }) =>
+            type === "runtime-request.updated" &&
+            payload.id === requestId &&
+            payload.status === "resolved",
+        );
+        yield* slow.release;
+        yield* Fiber.join(checking);
+        yield* Fiber.join(reacting);
+        expect(yield* requestStatuses(t3, id)).toEqual([[requestId, "cancel"]]);
+      }).pipe(Effect.scoped, Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("a message sent into a running turn closes the coordinator's open question at once", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { id } = yield* t3.create("Todo cleanup");
+        yield* t3.send(id, "Go");
+        const first = yield* t3.turnOf(id, 1);
+        yield* t3.finish(first, CHOICES);
+        yield* t3.checkpointSaved(first);
+        const questions = yield* lookForQuestions(FORMAT_FOUND);
+        yield* questions.sweep;
+        yield* t3.send(id, "Run the nightly check", "schedule");
+        const second = yield* t3.turnOf(id, 2);
+        yield* t3.effects.drain();
+        yield* questions.start();
+        yield* questions.react(id);
+        const { requestId } = plainTextQuestionIds(first.turn.runId);
+        expect(yield* requestStatuses(t3, id)).toEqual([[requestId, "pending"]]);
+        yield* t3.orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("steer"),
+          threadId: id,
+          messageId: MessageId.make("steer"),
+          text: "B, please",
+          attachments: [],
+          dispatchMode: { type: "steer_active", targetRunId: second.turn.runId },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* t3.recorded(
+          ({ type, payload }) =>
+            type === "runtime-request.updated" &&
+            payload.id === requestId &&
+            payload.status === "resolved",
+        );
+      }).pipe(Effect.scoped, Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("a coordinator resumes after its usage limit although its question is still open", () =>
   scenario(
     Effect.gen(function* () {
       const install = yield* makeInstall({ settings: { autoResumeLimitedThreads: true } });
@@ -3750,68 +4049,28 @@ it.effect("a coordinator is checked only once nothing of its own is running", ()
         const t3 = yield* useServer(install.turns);
         const resumeLimited = yield* startUsageLimitRecovery;
         yield* t3.addProject(install.checkout);
-        const question = "Do you want a PR opened?";
-        const questions = yield* lookForQuestions(() =>
-          Effect.succeed({ questions: [{ header: "PR", question, options: [] }] }),
-        );
         const { id } = yield* t3.create("Todo cleanup");
         yield* t3.send(id, "Go");
         const first = yield* t3.turnOf(id, 1);
-        // On another provider, so that its limit doesn't hold back the coordinator.
-        const worker = yield* t3.delegate(first, "Fix time zones", codex);
-        yield* t3.finish(first, question);
-        yield* t3.effects.drain();
+        yield* t3.finish(first, CHOICES);
+        yield* t3.checkpointSaved(first);
+        const questions = yield* lookForQuestions(FORMAT_FOUND);
         yield* questions.sweep;
-        expect(questions.asked, "while its worker runs").toEqual([]);
 
-        yield* hitUsageLimit(worker);
-        yield* t3.runEnds(worker, "failed");
-        yield* t3.finish(yield* t3.turnOf(id, 2));
+        yield* t3.send(id, "Run the nightly check", "schedule");
+        const limited = yield* t3.turnOf(id, 2);
+        yield* hitUsageLimit(limited);
+        yield* t3.runEnds(limited, "failed");
         yield* t3.effects.drain();
         yield* resumeLimited;
-        yield* questions.sweep;
-        expect(questions.asked, "while its worker waits for a limit to reset").toEqual([]);
-
         yield* TestClock.adjust("1 minute");
         yield* resumeLimited;
-        yield* t3.finish(yield* t3.turnOf(worker.turn.threadId, 2), "Fixed.");
-        const last = yield* t3.turnOf(id, 3);
-        const watching = { taskId: "pull-request-watch:github.com/acme/todo#1", kind: "monitor" };
-        yield* reportAwaitedCommand(last, { ...watching, kind: "monitor" });
-        yield* t3.finish(last, "The time zones are fixed.");
-        // Until this is saved, the coordinator counts as about to be told.
-        yield* t3.recorded(
-          ({ type, payload }) =>
-            type === "subagent.updated" &&
-            payload.result === "Fixed." &&
-            payload.completionDelivery?.state === "delivered",
-        );
+        const resumed = yield* t3.turnOf(id, 3);
+        expect(resumed.turn.message.text).toBe("Continue where you left off.");
         yield* questions.sweep;
-        expect(questions.asked, "while it watches a pull request").toEqual([]);
-
-        yield* Queue.offer(last.events, {
-          type: "provider_thread.updated",
-          driver: last.turn.providerThread.driver,
-          providerThread: { ...last.turn.providerThread, pendingBackgroundTasks: [] },
-        });
-        // It had no such work before the watch either.
-        let hasWatched = false;
-        yield* t3.recorded(({ type, payload }) => {
-          if (type !== "provider-thread.updated" || payload.id !== last.turn.providerThread.id)
-            return false;
-          const isWatching = (payload.pendingBackgroundTasks?.length ?? 0) > 0;
-          hasWatched ||= isWatching;
-          return hasWatched && !isWatching;
-        });
-        yield* questions.sweep;
-        expect(questions.asked).toEqual([
-          { finalReply: "The time zones are fixed.", earlierReplies: [question] },
-        ]);
         expect(yield* requestStatuses(t3, id)).toEqual([
-          [plainTextQuestionIds(last.turn.runId).requestId, "pending"],
+          [plainTextQuestionIds(first.turn.runId).requestId, "pending"],
         ]);
-        yield* answerQuestion(t3, last.turn, "Yes, as a draft");
-        expect((yield* t3.turnOf(id, 4)).turn.message.text).toBe(`${question}\nYes, as a draft`);
       }).pipe(Effect.provide(install.server({ restarted: false })));
     }),
   ),
@@ -4223,13 +4482,20 @@ it.effect("a refused or failed check can be repeated", () =>
             WHERE command_type IN ('plain_text_question.record', 'thread.user-input.dismiss')
             ORDER BY rowid`;
         }).pipe(Effect.provide(install.databaseLayer));
-        const record = (expectedLatestRunId: RunId, { threadId, runId } = checked) =>
+        const record = (
+          expectedLatestRunId: RunId,
+          { threadId, runId } = checked,
+          openRequestIds: ReadonlyArray<RuntimeRequestId> = [],
+        ) =>
           t3.orchestrator.dispatch({
             type: "plain_text_question.record",
             commandId: plainTextQuestionIds(runId).commandId,
             threadId,
             runId,
             expectedLatestRunId,
+            whileWorkersRun: false,
+            openRequestIds,
+            closesOpenRequests: false,
             questions: [{ id: "question-1", ...FORMAT_QUESTION, allowCustomAnswer: true }],
           });
         const clearId = plainTextQuestionClearId(requestId);
@@ -4241,6 +4507,7 @@ it.effect("a refused or failed check can be repeated", () =>
         });
 
         yield* Effect.flip(record(RunId.make("run:newer")));
+        yield* Effect.flip(record(runId, checked, [RuntimeRequestId.make("dismissed")]));
         yield* Effect.flip(clear);
         const asking = yield* team.start("Asks with the question tool");
         yield* t3.updateRequest(asking, "user_input", "pending", false);
@@ -4383,7 +4650,9 @@ it.effect("a new message clears a plain text question but not one from the quest
           payload: { ...runs[0]!, status: "rolled_back" },
         });
         const compacting = yield* t3.compact(compacted.threadId);
-        yield* t3.queueAndCancel(compacting);
+        yield* t3.queue(compacting, "Never mind");
+        yield* questions.react(compacted.threadId);
+        yield* t3.cancelQueued(compacted.threadId);
         yield* t3.finish(compacting);
         yield* t3.orchestrator.dispatch({
           type: "thread.snooze",
@@ -4412,7 +4681,6 @@ it.effect.each([
   { overtaking: "the user writes", again: null },
   { overtaking: "the initiative is paused", again: "resume" },
   { overtaking: "the initiative is archived", again: null },
-  { overtaking: "T3 Code starts a worker", again: null },
   { overtaking: "the user writes just before it is saved", again: null },
   { overtaking: "it is paused just before the save", again: "resume" },
 ] as const)("a check is thrown away when $overtaking meanwhile", ({ overtaking, again }) =>
@@ -4452,7 +4720,6 @@ it.effect.each([
           "the initiative is paused": pause,
           "it is paused just before the save": justBeforeTheSave(pause),
           "the initiative is archived": t3.initiatives.changeStatus({ id, action: "archive" }),
-          "T3 Code starts a worker": t3.startWorker(id, "Fix time zones"),
         }[overtaking];
         yield* slow.release;
         yield* Fiber.join(checking);
@@ -7489,7 +7756,13 @@ const startQueueWith = Effect.fn("startQueue")(function* (
   const look = withoutPause(yield* sweep);
   // However little it has heard, it looks at everything after 10 minutes.
   const pass = Effect.andThen(TestClock.adjust("11 minutes"), look);
+  const useBases = Effect.fnUntraced(function* (count: number) {
+    yield* Queue.takeN(resolved, count);
+    yield* TestClock.adjust("10 seconds");
+    yield* look;
+  });
   return {
+    service: queue,
     subscribeList: queue.subscribeList,
     look,
     pass,
@@ -7497,10 +7770,10 @@ const startQueueWith = Effect.fn("startQueue")(function* (
     passWithBases: Effect.fn("passWithBases")(function* (count = 1) {
       yield* Queue.clear(resolved);
       yield* pass;
-      yield* Queue.takeN(resolved, count);
-      yield* TestClock.adjust("10 seconds");
-      yield* look;
+      yield* useBases(count);
     }),
+    /** The same for one task that was approved just now, whose base may be looked for already. */
+    lookWithBase: Effect.andThen(look, useBases(1)),
   };
 });
 const startQueue = startQueueWith();
@@ -7749,30 +8022,89 @@ it.effect("a coordinator's plain text question and its answer leave a stopped qu
   ),
 );
 
-it.effect("a limited worker holds back its coordinator's check only while its provider is on", () =>
+it.effect("a coordinator can ask while the queue works, and knows of the buttons there are", () =>
   scenario(
     Effect.gen(function* () {
-      const install = yield* makeInstall({
-        planApproval: true,
-        settings: { autoResumeLimitedThreads: true },
-      });
+      const install = yield* makeInstall({ planApproval: true });
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        const plans = yield* InitiativePlanService.InitiativePlanService;
+        yield* t3.addProject(install.checkout);
+        const { threadId: id } = (yield* t3.createIdle("Todo cleanup")).turn;
+        const queue = yield* startQueue;
+        const plan = yield* usePlan(t3, queue, id);
+        yield* plan.approve("A");
+        yield* queue.pass;
+        yield* plan.turnFor("A");
+        const questions = yield* lookForQuestions(FORMAT_FOUND);
+        const ask = Effect.fnUntraced(function* (
+          ordinal: number,
+          during: Effect.Effect<unknown, Error> = Effect.void,
+        ) {
+          yield* t3.send(id, `Go on ${ordinal}`);
+          const asking = yield* t3.turnOf(id, ordinal);
+          yield* TestClock.adjust("1 second");
+          yield* during;
+          yield* TestClock.adjust("1 second");
+          yield* t3.finish(asking, CHOICES);
+          yield* t3.checkpointSaved(asking);
+          return plainTextQuestionIds(asking.turn.runId).requestId;
+        });
+
+        const first = yield* ask(2);
+        yield* questions.sweep;
+        expect(yield* t3.countRunning(id)).toBe(1);
+        expect(yield* requestStatuses(t3, id)).toEqual([[first, "pending"]]);
+
+        yield* plans.propose({ initiativeId: id, tasks: [{ id: taskId("B"), title: "B" }] });
+        yield* ask(3);
+        yield* questions.sweep;
+        yield* ask(4, plan.approve("B"));
+        yield* questions.sweep;
+        yield* plans.propose({ initiativeId: id, tasks: [{ id: taskId("C"), title: "C" }] });
+        yield* ask(
+          5,
+          plans.sendBack({
+            initiativeId: id,
+            ids: [taskId("C")],
+            note: "No",
+          }),
+        );
+        // T3 Code tells it of the note, so both replies are unread.
+        const told = yield* t3.turnOf(id, 6);
+        yield* TestClock.adjust("1 second");
+        yield* t3.finish(told, "I'll leave it out.");
+        yield* t3.checkpointSaved(told);
+        yield* questions.sweep;
+        expect(
+          questions.approvesTasksInApp,
+          "none, proposed, approved in the turn, sent back in the turn",
+        ).toEqual([false, true, true, true]);
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("a limited helper holds back its worker's check only while its provider is on", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall({ settings: { autoResumeLimitedThreads: true } });
       yield* Effect.gen(function* () {
         const t3 = yield* useServer(install.turns);
         const settings = yield* ServerSettings.ServerSettingsService;
         const resumeLimited = yield* startUsageLimitRecovery;
         yield* t3.addProject(install.checkout);
-        const { threadId: id } = (yield* t3.createIdle("Todo cleanup")).turn;
-        const queue = yield* startQueue;
-        const plan = yield* usePlan(t3, queue, id);
-        yield* plan.approve({ id: "A", title: "A", modelSelection: modelOf(codex) });
-        yield* queue.pass;
-        const worker = yield* plan.turnFor("A");
-        yield* hitUsageLimit(worker);
-        yield* t3.runEnds(worker, "failed");
-        const told = yield* t3.turnOf(id, 2);
+        const team = yield* startTeam(t3);
+        const worker = yield* team.start("Has a helper");
+        const { threadId } = worker.turn;
+        const helper = yield* t3.delegate(worker, "Helps", codex);
+        yield* t3.finish(worker, "Started a helper.");
+        yield* hitUsageLimit(helper);
+        yield* t3.runEnds(helper, "failed");
+        const told = yield* t3.turnOf(threadId, 2);
         yield* t3.finish(told, CHOICES);
         yield* t3.checkpointSaved(told);
-        yield* t3.resultDelivered(worker.turn.threadId);
+        yield* t3.resultDelivered(helper.turn.threadId);
         yield* t3.effects.drain();
         yield* resumeLimited;
         const questions = yield* lookForQuestions(FORMAT_FOUND);
@@ -7783,7 +8115,7 @@ it.effect("a limited worker holds back its coordinator's check only while its pr
           providerInstances: { [codex]: { driver: codex, enabled: false } },
         });
         yield* questions.sweep;
-        expect(yield* requestStatuses(t3, id)).toEqual([
+        expect(yield* requestStatuses(t3, threadId)).toEqual([
           [plainTextQuestionIds(told.turn.runId).requestId, "pending"],
         ]);
       }).pipe(Effect.provide(install.server({ restarted: false })));
@@ -8318,6 +8650,8 @@ it.effect("reworks of stacked pull requests start from the bottom, also without 
         yield* run.openPullRequest(1, id, "lower");
         yield* run.openPullRequest(2, id, "upper", "lower");
         yield* run.end;
+        // The user approves the rework later than that.
+        yield* TestClock.adjust("1 second");
         const sql = yield* SqlClient.SqlClient;
         const owner = { runId: run.runId, initiativeId: id, at: "1970-01-01T00:00:00.000Z" };
         const decision = {
@@ -9078,6 +9412,78 @@ it.effect("without Git, the queue runs one worker at a time in the project's fol
   ),
 );
 
+it.effect.each([
+  { asked: "a paused initiative's worker asked", isHeld: false },
+  { asked: "a worker asked with the question tool and was answered in the chat", isHeld: false },
+  { asked: "a worker's helper asks", isHeld: true },
+  { asked: "a worker asked with the question tool and its helper reported", isHeld: true },
+] as const)("without Git, the folder is held: $isHeld, after $asked", ({ asked, isHeld }) =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall({ git: false, planApproval: true });
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { threadId: id } = (yield* t3.createIdle("One")).turn;
+        const { threadId: otherId } = (yield* t3.createIdle("Two")).turn;
+        const queue = yield* startQueue;
+        const plan = yield* usePlan(t3, queue, id);
+        const other = yield* usePlan(t3, queue, otherId);
+        yield* plan.approve("A");
+        yield* queue.pass;
+        const worker = yield* plan.turnFor("A");
+        yield* other.approve("B");
+        yield* queue.pass;
+        const held = yield* other.until((shown) => other.planOf(shown, "B").waiting !== undefined);
+        expect(other.planOf(held, "B").waiting).toEqual({ kind: "shared-folder" });
+
+        const { threadId } = worker.turn;
+        const questions = yield* lookForQuestions(FORMAT_FOUND);
+        const end = Effect.fnUntraced(function* (started: StartedTurn, reply: string) {
+          yield* t3.finish(started, reply);
+          yield* t3.checkpointSaved(started);
+        });
+        let asking = threadId;
+        if (asked === "a worker's helper asks") {
+          yield* t3.requestWorker(worker, "Helps");
+          const [task] = yield* t3.workers(threadId);
+          asking = task!.childThreadId!;
+          const helper = yield* t3.turnOf(asking, 1);
+          yield* end(worker, "Started a helper.");
+          yield* end(helper, CHOICES);
+          yield* questions.react(asking);
+          yield* end(yield* t3.turnOf(threadId, 2), "The helper is waiting.");
+        } else if (asked === "a worker asked with the question tool and its helper reported") {
+          yield* t3.requestWorker(worker, "Helps");
+          const [task] = yield* t3.workers(threadId);
+          const helper = yield* t3.turnOf(task!.childThreadId!, 1);
+          yield* t3.updateRequest(worker, "user_input", "pending", false);
+          yield* end(worker, "Which one?");
+          yield* end(helper, "Found the dates.");
+          yield* end(yield* t3.turnOf(threadId, 2), "Noted.");
+        } else if (asked === "a paused initiative's worker asked") {
+          yield* end(worker, CHOICES);
+          yield* questions.react(threadId);
+          yield* t3.initiatives.changeStatus({ id, action: "pause" });
+        } else {
+          yield* t3.updateRequest(worker, "user_input", "pending", false);
+          yield* end(worker, "Which one?");
+          yield* t3.send(threadId, "B, please");
+          yield* end(yield* t3.turnOf(threadId, 2), "Done.");
+        }
+        yield* t3.effects.drain();
+        expect((yield* requestStatuses(t3, asking)).map(([, status]) => status)).toEqual([
+          "pending",
+        ]);
+        yield* queue.pass;
+        const waiting = yield* other.until(() => true);
+        if (isHeld) expect(other.planOf(waiting, "B").waiting).toEqual({ kind: "shared-folder" });
+        else yield* other.turnFor("B");
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
 it.effect("a delegation command needs approval, unless it is a review or T3 Code's own start", () =>
   scenario(
     Effect.gen(function* () {
@@ -9154,6 +9560,92 @@ it.effect("a delegation command needs approval, unless it is a review or T3 Code
           "From the queue",
         ]);
       }).pipe(Effect.provide(install.server({ restarted: false, planApproval: true })));
+    }),
+  ),
+);
+
+it.effect("a coordinator that needs approval runs only on Claude or Codex", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      const setModel = Effect.fn("setModel")(function* (threadId: ThreadId, name: string) {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        yield* orchestrator.dispatch({
+          type: "thread.model-selection.set",
+          commandId: CommandId.make(`model:${name}`),
+          threadId,
+          modelSelection: modelOf(ProviderDriverKind.make(name.split(" ")[0]!)),
+        });
+      });
+      const onlyClaudeOrCodex =
+        "An initiative's coordinator can only run on Claude or Codex: with other providers, T3 Code can't keep work from starting without your approval. Choose a Claude or Codex model.";
+      const id = yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { threadId } = (yield* t3.createIdle("Todo cleanup")).turn;
+        yield* setModel(threadId, "cursor before the rule");
+        return threadId;
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        const { getThreadProjection } = yield* Orchestrator.OrchestratorV2;
+        // The message is kept, but nothing runs on a provider whose own agents can't be held back.
+        yield* t3.send(id, "Add --json");
+        yield* t3.effects.drain();
+        const { runs, turnItems } = yield* getThreadProjection(id);
+        expect(runs.at(-1)?.status).toBe("failed");
+        expect(
+          turnItems.flatMap((item) => (item.type === "error" ? [item.failure.message] : [])),
+        ).toEqual([onlyClaudeOrCodex]);
+        expect(install.turns).toHaveLength(1);
+
+        yield* setModel(id, "codex");
+        const refused = yield* Effect.flip(setModel(id, "cursor"));
+        expect(userFacingDispatchErrorMessage(refused)).toBe(onlyClaudeOrCodex);
+        const ordinary = ThreadId.make("thread:ordinary");
+        yield* t3.createOrdinaryThread(ordinary);
+        yield* setModel(ordinary, "cursor for an ordinary thread");
+        yield* t3.send(id, "Now on Codex");
+        yield* t3.effects.drain();
+        const onCodex = install.turns.at(-1)!;
+        expect(onCodex.turn.providerThread.driver).toBe(codex);
+
+        // An answer and an edited message carry a model too. Refusing them uses neither up.
+        const { dispatch } = yield* Orchestrator.OrchestratorV2;
+        const queuedRun = yield* t3.queue(onCodex, "Cover leap years");
+        yield* t3.updateRequest(onCodex, "user_input", "pending", false);
+        const requestId = RuntimeRequestId.make(`request:${onCodex.turn.attemptId}`);
+        const edit = (name: string) =>
+          dispatch({
+            type: "queued-run.edit",
+            commandId: CommandId.make(`edit:${name}`),
+            threadId: id,
+            runId: queuedRun,
+            text: `Edited for ${name}`,
+            modelSelection: modelOf(ProviderDriverKind.make(name)),
+          });
+        const answer = dispatch({
+          type: "runtime-request.respond",
+          commandId: CommandId.make("answer:cursor"),
+          threadId: id,
+          requestId,
+          answers: { zone: "UTC" },
+          modelSelection: modelOf(ProviderDriverKind.make("cursor")),
+        });
+        const asked = Effect.map(getThreadProjection(id), ({ messages, runtimeRequests }) => ({
+          edited: messages.flatMap(({ text }) => (text.startsWith("Edited") ? [text] : [])),
+          question: runtimeRequests.find((request) => request.id === requestId)?.status,
+        }));
+        for (const command of [edit("cursor"), answer]) {
+          expect(userFacingDispatchErrorMessage(yield* Effect.flip(command))).toBe(
+            onlyClaudeOrCodex,
+          );
+        }
+        expect(yield* asked).toEqual({ edited: [], question: "pending" });
+        yield* edit("codex");
+        expect(yield* asked).toEqual({ edited: ["Edited for codex"], question: "pending" });
+      }).pipe(Effect.provide(install.server({ restarted: true, planApproval: true })));
     }),
   ),
 );
@@ -9244,7 +9736,7 @@ it.effect("a coordinator is told which tasks the user sent back, and their note"
         expect(rest).toEqual([
           '- "Alone" (Alone)',
           "",
-          "They left no note. Ask the user what should change before proposing again. Skip any task you have already proposed again.",
+          "They left no note. Ask the user what should change before proposing again; during an autonomous run, leave these to them and go on. Skip any task you have already proposed again.",
         ]);
         expect(all!.split("\n").slice(0, 33)).toEqual([
           "The user sent back 32 proposed tasks in the app; they were not approved:",
@@ -9785,4 +10277,286 @@ it.effect("a coordinator finishes the turn a restart cut off before it hears of 
       }).pipe(Effect.provide(install.server({ restarted: true, planApproval: true })));
     }),
   ),
+);
+
+it.effect(
+  "a run goes from its goal to pull requests that are ready once the user has decided",
+  () =>
+    scenario(
+      Effect.gen(function* () {
+        const install = yield* makeInstall({ planApproval: true });
+        const git = yield* makeHost();
+        yield* Effect.gen(function* () {
+          const t3 = yield* useServer(install.turns);
+          const plans = yield* InitiativePlanService.InitiativePlanService;
+          const tasks = yield* InitiativeTaskService.InitiativeTaskService;
+          yield* t3.addProject(install.checkout);
+          const { threadId: id } = (yield* t3.createIdle("Todo cleanup")).turn;
+          const { runs, runId, ...run } = yield* useRun(t3, install.checkout, git, id);
+          yield* run.connect;
+          const queue = yield* startQueueWith(run.readPullRequest);
+          const plan = yield* usePlan(t3, queue, id);
+
+          const host = makeFakeHost();
+          const projects = yield* ProjectService.ProjectService;
+          const project = Option.getOrThrow(yield* projects.getShell(projectId));
+          const { layer: layerPullRequests, policy } = yield* makePullRequestServiceHarness({
+            projects: [
+              {
+                ...project,
+                repositoryIdentity: {
+                  canonicalKey: `github.com/${REPOSITORY}`,
+                  locator: {
+                    source: "git-remote",
+                    remoteName: "origin",
+                    remoteUrl: `https://github.com/${REPOSITORY}.git`,
+                  },
+                  provider: SourceControlProviderKind.make("github"),
+                  owner: "acme",
+                  name: "todo-cli",
+                },
+              },
+            ],
+            providers: [host.api],
+            initiatives: Layer.mergeAll(
+              Layer.succeed(SqlClient.SqlClient, yield* SqlClient.SqlClient),
+              Layer.succeed(
+                InitiativeStore.InitiativeStore,
+                yield* InitiativeStore.InitiativeStore,
+              ),
+              Layer.succeed(InitiativeRunStore.InitiativeRunStore, runs),
+            ),
+          });
+          const background = Quiescence.makeController();
+          const context = yield* Layer.build(
+            Layer.mergeAll(
+              InitiativeRunService.layer,
+              InitiativeInterviewService.layer.pipe(Layer.provide(InitiativeRunFeed.layer)),
+              RunQuestionReactor.layer,
+            ).pipe(
+              Layer.provide(InitiativeRunWatch.layer),
+              Layer.provide(
+                Layer.mergeAll(
+                  layerPullRequests,
+                  Layer.succeed(RunPullRequestPolicy.RunPullRequestPolicy, policy),
+                  Layer.succeed(InitiativeQueueService.InitiativeQueueService, queue.service),
+                  Layer.succeed(InitiativeRuns, true),
+                  Layer.succeed(Quiescence.Quiescence, background.tracker),
+                ),
+              ),
+            ),
+          );
+          const service = Context.get(context, InitiativeRunService.InitiativeRunService);
+          const interview = Context.get(
+            context,
+            InitiativeInterviewService.InitiativeInterviewService,
+          );
+          const questions = Context.get(context, RunQuestionReactor.RunQuestionReactor);
+          const plainText = yield* lookForQuestions(FORMAT_FOUND);
+
+          let ordinal = 1;
+          const coordinator = Effect.suspend(() => t3.turnOf(id, ++ordinal));
+          const isInRun = (started: StartedTurn) =>
+            initiativeText(started).includes("## Autonomous run");
+          const state = Effect.map(runs.current(id), (now) => now!.state);
+          /** Pushes the worker's work to this pull request, as the host then shows it. */
+          const pushTo = Effect.fn("pushTo")(function* (
+            number: number,
+            worker: StartedTurn,
+            headBranch: string,
+            baseBranch = "main",
+          ) {
+            yield* run.push(worker, headBranch);
+            host.set(number, {
+              url: `https://github.com/${REPOSITORY}/pull/${number}`,
+              headRepositoryNameWithOwner: REPOSITORY,
+              headBranch,
+              baseBranch,
+              headSha: yield* run.headOf(headBranch),
+            });
+          });
+          /** An agent that built nothing looks at what there is now. */
+          const review = Effect.gen(function* () {
+            // The first look can find that something was pushed, and then it looks again.
+            const { reviewThreadId } = yield* Effect.andThen(service.sweep, runs.current(id)).pipe(
+              Effect.map((now) => now!),
+              Effect.repeat({ until: ({ reviewState }) => reviewState === "running", times: 3 }),
+            );
+            const reviewer = yield* t3.turnOf(reviewThreadId!, 1);
+            yield* run.finish(reviewer);
+            yield* t3.finish(yield* coordinator);
+            yield* t3.effects.drain();
+            yield* service.sweep;
+            expect((yield* runs.current(id))!.reviewState).toBe("done");
+          });
+          const page = Effect.map(interview.subscribe(id).pipe(Stream.runHead), (head) =>
+            Option.getOrThrow(head)!,
+          );
+          const answer = Effect.fn("answer")(function* (
+            question: string,
+            reply:
+              | { readonly answer: "keep" }
+              | { readonly answer: "change"; readonly text: string },
+          ) {
+            const { decisionId, round, answeredAt, choice } = (yield* runs.decisions(runId)).find(
+              (saved) => saved.question === question,
+            )!;
+            yield* interview.answer({
+              initiativeId: id,
+              runId,
+              decisionId,
+              round,
+              answeredAt,
+              choice,
+              ...reply,
+            });
+            return decisionId;
+          });
+          const finishInterview = Effect.gen(function* () {
+            const { fingerprint } = yield* page;
+            yield* interview.finish({ initiativeId: id, runId, fingerprint });
+            yield* background.awaitIdle;
+          });
+
+          yield* service.start({
+            initiativeId: id,
+            runId,
+            goal: "Read old files",
+            endsAt: null,
+            goalCheck: { enabled: false, modelSelection: null },
+            approve: [],
+            leave: [],
+          });
+          yield* service.sweep;
+          const starting = yield* coordinator;
+          expect(starting.turn.message.text).toContain("The goal:\nRead old files");
+          expect(isInRun(starting)).toBe(true);
+          const inside = { insideGoal: true, goalReason: "The goal names it." };
+          yield* plans.propose({
+            initiativeId: id,
+            tasks: [
+              { id: taskId("Import"), title: "Import", ...inside },
+              { id: taskId("Export"), title: "Export", waitsFor: [taskId("Import")], ...inside },
+              {
+                id: taskId("Rename"),
+                title: "Rename",
+                insideGoal: false,
+                goalReason: "Not named.",
+              },
+            ],
+          });
+          yield* t3.finish(starting);
+          yield* t3.checkpointSaved(starting);
+          yield* TestClock.adjust("31 seconds");
+          yield* service.sweep;
+          expect(yield* state).toBe("running");
+          yield* service.sweep;
+
+          yield* queue.pass;
+          const importing = yield* plan.turnFor("Import");
+          expect(isInRun(importing)).toBe(true);
+          const importBranch = yield* run.branchOf(importing);
+          yield* run.commit(importing, "import.txt");
+          yield* pushTo(1, importing, importBranch);
+          yield* run.openPullRequest(1, importing.turn.threadId, importBranch);
+          yield* t3.finish(importing, CHOICES);
+          yield* t3.checkpointSaved(importing);
+          yield* plainText.sweep;
+          yield* questions.sweep;
+          const answered = yield* t3.turnOf(importing.turn.threadId, 2);
+          yield* run.finish(answered);
+          yield* t3.finish(yield* coordinator);
+
+          yield* queue.passWithBases();
+          const exporting = yield* plan.turnFor("Export");
+          const exportBranch = yield* run.branchOf(exporting);
+          yield* run.commit(exporting, "export.txt");
+          yield* pushTo(2, exporting, exportBranch, importBranch);
+          yield* run.openPullRequest(2, exporting.turn.threadId, exportBranch, importBranch);
+          yield* runs.record({
+            threadId: exporting.turn.threadId,
+            source: "agent",
+            kind: "decision",
+            question: "Which encoding?",
+            choice: "UTF-16",
+            reason: "The old files have it.",
+            confidence: "low",
+            undoable: true,
+            important: true,
+          });
+          yield* run.finish(exporting);
+          const reached = yield* coordinator;
+          yield* service.report(id, { report: "goal-reached" });
+          yield* t3.finish(reached);
+          yield* t3.effects.drain();
+          expect(yield* state).toBe("ended");
+          yield* review;
+
+          yield* answer(FORMAT_QUESTION.question, { answer: "keep" });
+          const encoding = yield* answer("Which encoding?", { answer: "change", text: "UTF-8" });
+          yield* finishInterview;
+          expect(host.writes).toEqual(["ready #1"]);
+          expect(yield* state).toBe("rework");
+          const told = yield* coordinator;
+          expect(told.turn.message.text).toContain("The user wants: UTF-8");
+          expect(isInRun(told)).toBe(false);
+
+          const rework = taskId("Rework");
+          yield* plans.propose({
+            initiativeId: id,
+            tasks: [
+              {
+                id: rework,
+                title: "Rework",
+                reworks: encoding,
+                reworksPullRequest: { repository: REPOSITORY, number: 2 },
+              },
+            ],
+          });
+          yield* t3.finish(told);
+          yield* service.sweep;
+          yield* queue.pass;
+          const before = yield* tasks.list(id, { plans: true });
+          const workersOf = ({ tasks }: typeof before) =>
+            tasks.flatMap(({ id, worker }) => (worker === null ? [] : [id]));
+          expect(workersOf(before)).toEqual(["Import", "Export"]);
+          const { fingerprint } = plan.planOf(before, "Rework");
+          yield* plans.approve({
+            initiativeId: id,
+            tasks: [{ id: rework, fingerprint: fingerprint! }],
+          });
+          yield* queue.lookWithBase;
+          const reworking = yield* plan.turnFor("Rework");
+          yield* run.commit(reworking, "rework.txt");
+          yield* pushTo(2, reworking, exportBranch, importBranch);
+          yield* runs.record({
+            threadId: reworking.turn.threadId,
+            source: "agent",
+            kind: "decision",
+            question: "Which name for the option?",
+            choice: "encoding",
+            reason: "It says what it is.",
+            confidence: "high",
+            undoable: true,
+            important: false,
+          });
+          yield* run.finish(reworking);
+          const reviewed = yield* coordinator;
+          yield* service.report(id, { report: "rework-reviewed", decision: encoding });
+          yield* t3.finish(reviewed);
+          yield* t3.effects.drain();
+          yield* review;
+
+          yield* answer("Which encoding?", { answer: "keep" });
+          yield* finishInterview;
+          expect(yield* state).toBe("finished");
+          expect(host.writes).toEqual(["ready #1", "ready #2"]);
+          expect(workersOf(yield* tasks.list(id, { plans: true }))).toEqual([
+            "Import",
+            "Export",
+            "Rework",
+          ]);
+        }).pipe(Effect.provide(install.server({ restarted: false })));
+      }),
+    ),
 );

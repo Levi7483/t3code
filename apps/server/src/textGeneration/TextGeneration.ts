@@ -27,6 +27,8 @@ export type {
   BranchNameGenerationResult,
   CommitMessageGenerationInput,
   CommitMessageGenerationResult,
+  GoalFitInput,
+  GoalFitResult,
   PrContentGenerationInput,
   PrContentGenerationResult,
   ReviewGuideGenerationInput,
@@ -50,7 +52,8 @@ type TextGenerationOp =
   | "generateThreadTitle"
   | "generateReviewGuide"
   | "generateTranscriptionPostProcessing"
-  | "findWaitingQuestions";
+  | "findWaitingQuestions"
+  | "judgeGoalFit";
 
 const resolveInstance = (
   registry: ProviderInstanceRegistry.ProviderInstanceRegistry["Service"],
@@ -118,7 +121,26 @@ export const make = Effect.gen(function* () {
             ?.supportsTextGeneration === false ||
           (selected.status === "error" &&
             (!selected.installed || selected.auth.status === "unauthenticated"))));
-    if (unusable || exhaustedUsageWindow(selected, now, selection.model)) {
+    // The user chose who checks the coordinator, so another model's answer wouldn't be that check.
+    if (operation === "judgeGoalFit") {
+      const isUsable =
+        selected !== undefined &&
+        isProviderAvailable(selected) &&
+        !unusable &&
+        !exhaustedUsageWindow(selected, now, selection.model) &&
+        (yield* serverSettings.getSettings.pipe(
+          Effect.map((settings) =>
+            resolveProjectProviderInstanceEnabled(settings, projectId ?? null, rejectedId),
+          ),
+          Effect.orElseSucceed(() => false),
+        ));
+      if (!isUsable) {
+        return yield* new TextGenerationError({
+          operation,
+          detail: `${selection.model} can't be used now, and no other model may answer instead.`,
+        });
+      }
+    } else if (unusable || exhaustedUsageWindow(selected, now, selection.model)) {
       const settings = yield* serverSettings.getSettings.pipe(
         Effect.mapError(
           (cause) =>
@@ -239,6 +261,14 @@ export const make = Effect.gen(function* () {
         input.modelSelection,
         input.projectId,
         (service, modelSelection) => service.findWaitingQuestions({ ...input, modelSelection }),
+      );
+    }),
+    judgeGoalFit: Effect.fn("TextGeneration.judgeGoalFit")(function (input) {
+      return generate(
+        "judgeGoalFit",
+        input.modelSelection,
+        input.projectId,
+        (service, modelSelection) => service.judgeGoalFit({ ...input, modelSelection }),
       );
     }),
     generateThreadTitle: Effect.fn("TextGeneration.generateThreadTitle")(function (input) {

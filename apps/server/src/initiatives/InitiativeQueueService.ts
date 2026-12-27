@@ -51,6 +51,7 @@ import * as InitiativeTaskService from "./InitiativeTaskService.ts";
 import * as InitiativeWorkerStart from "./InitiativeWorkerStart.ts";
 import { makeQueueBases } from "./queueBases.ts";
 import { stopTime, trackStops } from "./queueStop.ts";
+import { isRunWorking, readDueEnd } from "./runEnd.ts";
 import type { StackHead } from "./stackBase.ts";
 import {
   type QueueFacts,
@@ -58,6 +59,9 @@ import {
   twoFailuresInARow,
   type WorkerOutcome,
 } from "./taskPlans.ts";
+
+/** Begins the reason of the stop after two failed workers, which also ends an autonomous run. */
+export const TWO_FAILURES = "Two workers in a row failed";
 
 /** A worker that just ended can still go on by itself, so its slot is counted again after this. */
 const RECOUNT_WAIT_MS = 3_000;
@@ -197,6 +201,8 @@ const make = Effect.gen(function* () {
     return row?.projectId ?? null;
   });
 
+  const { isIdleCompactionMessage } = ProjectionStore.shellRunSql(sql);
+
   /** Whether a worker of any initiative in the project uses the folder, or is about to. */
   const isFolderInUse = Effect.fnUntraced(function* (projectId: ProjectId | null) {
     const coordinators = yield* sql<{ readonly id: string; readonly claims: number }>`
@@ -211,15 +217,38 @@ const make = Effect.gen(function* () {
     if (coordinators.some(({ claims }) => claims > 0)) return true;
     // A question found in a reply comes after the worker's turn, with its changes half finished.
     const asking = yield* sql`
-      SELECT 1 FROM initiatives i
-      JOIN orchestration_v2_projection_threads c ON c.thread_id = i.coordinator_thread_id
-      JOIN orchestration_v2_projection_subagents task ON task.thread_id = i.coordinator_thread_id
-      JOIN orchestration_v2_projection_threads t ON t.thread_id = task.child_thread_id
+      WITH RECURSIVE worker(thread_id) AS (
+        SELECT task.child_thread_id FROM initiatives i
+        JOIN orchestration_v2_projection_threads c ON c.thread_id = i.coordinator_thread_id
+        JOIN orchestration_v2_projection_subagents task ON task.thread_id = c.thread_id
+        WHERE c.project_id = ${projectId} AND task.origin = 'app_owned'
+          AND task.child_thread_id IS NOT NULL
+          -- Nobody can answer in a paused or archived initiative.
+          AND i.paused_at IS NULL AND i.archive_started_at IS NULL AND c.archived_at IS NULL
+        UNION
+        SELECT task.child_thread_id FROM worker
+        JOIN orchestration_v2_projection_subagents task ON task.thread_id = worker.thread_id
+        WHERE task.origin = 'app_owned' AND task.child_thread_id IS NOT NULL
+      )
+      SELECT 1 FROM worker
+      JOIN orchestration_v2_projection_threads t ON t.thread_id = worker.thread_id
       JOIN orchestration_v2_projection_runtime_requests request ON request.thread_id = t.thread_id
-      WHERE t.project_id = ${projectId} AND task.origin = 'app_owned'
-        -- Nobody can answer in an archived initiative.
-        AND c.archived_at IS NULL AND t.archived_at IS NULL AND t.deleted_at IS NULL
+      WHERE t.project_id = ${projectId} AND t.archived_at IS NULL AND t.deleted_at IS NULL
         AND request.status = 'pending' AND request.kind = 'user_input'
+        -- One from the question tool stays open when the user answers it in the chat.
+        AND NOT EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_nodes node
+          JOIN orchestration_v2_projection_runs asked ON asked.run_id = node.run_id
+          JOIN orchestration_v2_projection_runs later ON later.thread_id = asked.thread_id
+          JOIN orchestration_v2_projection_messages message
+            ON message.run_id = later.run_id AND message.role = 'user'
+          WHERE node.node_id = request.node_id AND later.ordinal > asked.ordinal
+            AND later.status = 'completed'
+            AND json_extract(message.payload_json, '$.notification') IS NULL
+            AND json_extract(message.payload_json, '$.delegatedCompletion') IS NULL
+            AND json_extract(message.payload_json, '$.scheduledTaskId') IS NULL
+            AND NOT ${isIdleCompactionMessage("message")}
+        )
       LIMIT 1
     `;
     if (asking.length > 0) return true;
@@ -409,7 +438,7 @@ const make = Effect.gen(function* () {
     const names = failures.map(({ title }) => `"${title}"`).join(" and ");
     const now = yield* nowIso;
     const stop = {
-      stopped_reason: `Two workers in a row failed before finishing their first turn: ${names}. Check what went wrong before you continue.`,
+      stopped_reason: `${TWO_FAILURES} before finishing their first turn: ${names}. Check what went wrong before you continue.`,
       stopped_at: stopTime(failures[1].at, null),
       stop_notice: `T3 Code stopped starting approved tasks: two workers in a row failed before finishing their first turn (${names}). The user can start the queue again with Continue. Find out why they failed and tell the user what to fix. Don't start workers for the queued tasks yourself.`,
       updated_at: now,
@@ -528,6 +557,17 @@ const make = Effect.gen(function* () {
     return yield* tasks.transact(
       Effect.gen(function* () {
         yield* catchUp(initiativeId);
+        const run = yield* runs.current(initiativeId);
+        if (run !== null && isRunWorking(run)) {
+          if ((yield* readDueEnd(runs, run)) !== null) return { claims: [], judged: [] };
+        } else if (run !== null && run.endedAt !== null) {
+          // Of a start that was under way when the run ended, and gave no worker.
+          yield* InitiativeTaskService.endUnstarted(sql, {
+            initiativeId,
+            until: run.endedAt,
+            now: yield* nowIso,
+          });
+        }
         const list = yield* bases.list(initiativeId);
         const facts = yield* readFacts(initiativeId, list, inspection);
         const judged = judge(list, facts, inspection.sharesFolder);

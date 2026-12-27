@@ -88,6 +88,13 @@ describe("OpenCode ACP question form", () => {
     });
   });
 
+  it("treats a form without a companion as one that can ask for a secret", () => {
+    const form = extractOpenCodeElicitationForm(
+      request({ q0: colorQuestion, q1: { type: "string", title: "API token" } }),
+    );
+    expect(form?.questions.map(({ maybeSecret }) => maybeSecret)).toEqual([true, true]);
+  });
+
   it.each([
     ["a text-only form", { q0: { type: "string", title: "Name", description: "Who?" } }],
     ["a multi-select choice", { q0: multiColorQuestion, q0_custom: multiColorCompanion }],

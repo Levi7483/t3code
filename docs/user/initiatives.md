@@ -1,18 +1,18 @@
 # Initiatives
 
-An initiative gives one big effort its own coordinator chat. You talk to the coordinator, and it hands the work to other threads, called workers, that share the initiative's instructions and memory.
+An initiative gives one big effort its own coordinator chat. You talk to the coordinator, it proposes how to split the work, and you approve what should run. Other threads, called workers, do the work and share the initiative's instructions and memory.
 
 Use an ordinary thread for a single task. Start an initiative when the work splits into several tasks that follow the same rules.
 
 ## Start one
 
 1. Open **Initiatives** from the sidebar footer or the command palette, on web or desktop.
-2. Select **New initiative**, then choose a project, a name, a goal and a model. The coordinator runs on Claude or Codex; workers can use any provider you have set up.
+2. Select **New initiative**, then choose a project, a name, a goal and a model. The coordinator runs only on Claude or Codex, because T3 Code can't make other providers wait for your approval; workers can use any provider you have set up.
 3. Send the coordinator its first message. Nothing runs until you do.
 
 If the project's repository is still being cloned, wait for it to finish. If the clone failed or was cancelled, select **Retry clone** in the dialog.
 
-The coordinator starts workers without asking you first. In a Git repository, each worker is meant to get its own worktree and branch. In a folder without Git, workers share the folder.
+The coordinator can't start new work by itself. It [proposes tasks for you to approve](#approve-work), and T3 Code starts a worker for each one you approve.
 
 In the mobile app, the coordinator and its workers open as ordinary threads. Create and manage initiatives on web or desktop.
 
@@ -22,27 +22,93 @@ The **Overview** panel beside the coordinator chat groups the workers by what th
 
 When a worker asks a question or needs an approval, answer it right in the panel or on the [board](#board). Requests are queued with the longest waiting first. Once your answer is accepted, the next one opens by itself. Requests that arrive in the meantime join the end of the queue. Drag the panel's left edge to make room for long questions. To attach a file to an answer, open the worker's thread; anything you typed in the panel is there too. An answer with files attached is sent from there. If a question doesn't give you enough to decide, select **Explain**: a [side chat](./thread-sidebar.md#side-chats) with a recommendation opens as a tab next to **Overview**.
 
-If an agent stops with a question it only wrote in the chat, it shows up here too. T3 Code uses your [text generation model](./text-generation.md) to notice it, so it can miss one or show one that isn't needed; dismiss it if so. A question a worker asked before its pull requests were merged or closed goes away by itself once they all are.
+If an agent stops with a question it only wrote in the chat, it shows up here too. T3 Code uses your [text generation model](./text-generation.md) to notice it, so it can miss one or show one that isn't needed; dismiss it if so. A coordinator's question shows while its workers go on. It stays until you answer or dismiss it, write to the coordinator, or T3 Code notices that a later reply has settled it. A question a worker asked before its pull requests were merged or closed goes away by itself once they all are.
 
 In the sidebar, the target icon marks coordinator chats, so you can tell them from ordinary threads.
 
 A worker counts as settled once all its pull requests are merged, or when you select **Settle**. **Reopen** undoes either one. A pull request that T3 Code added only because it is in the same stack counts only if the worker has none of its own.
 
+## Approve work
+
+The coordinator proposes tasks, and nothing starts until you approve them, except in [autonomous mode](#autonomous-mode). They wait under **Waiting for your approval** above the coordinator's message box, in the **Tasks** tab and under **Needs you** on the [board](#board). Each one shows its description, the model, what it waits for, the files it is expected to change and any other task that is expected to change the same ones.
+
+- **Approve** one task, or select **Approve all**. The tasks become **Queued**. You approve exactly what is on your screen: if a task changed in the meantime, it shows the new text and waits for your approval again.
+- **Send back** declines a proposal. You can add a note that tells the coordinator what to change.
+- **Withdraw** takes a task out of the queue, as long as its worker hasn't started.
+
+You can also approve a task that nobody proposed, such as one you added or one from Linear, from its menu, its page, or by dragging it to **Queued** on the board. If an agent or Linear changes an approved task, it needs approval again. Your own edits don't.
+
+**A go-ahead in chat doesn't count.** Neither does one saved in the instructions or in memory, such as "work through all the stages without asking". The coordinator can still propose the tasks, but it can't approve them. You do that in the app, or T3 Code does it for the goal you set in autonomous mode. Without approval, the coordinator can write to workers it already has, for example to have one merge its pull request, and start workers that review existing work. A review worker that belongs to no task is marked **Not in the plan**.
+
+### The queue
+
+T3 Code starts queued tasks in order, also while you're away, as long as the server runs. **Workers at once** in the **Tasks** tab sets how many may run: 3 at first, and up to 10. At 0, nothing new starts. Lowering it stops no one. A worker that waits for your answer doesn't count, and your own messages and reviews always go through.
+
+In a Git repository, each worker gets its own worktree and branch. It starts from the newest code on `origin` or in your project folder. If the two have gone separate ways, it starts from `origin`, and the task says how many of your commits aren't in it. In a folder without Git, one queued task at a time runs in the folder.
+
+A queued task says what it waits for. A task that waits for another one starts once that one is done, which usually means that its pull request is merged; in autonomous mode it starts earlier. If the other task is canceled, the task keeps waiting until you or the coordinator change it.
+
+If something goes wrong:
+
+- **A task could not start**, for example because its provider is signed out. The task says why. Fix the cause, then select **Try again**. T3 Code never switches to another model. Usage limits that reset and failed downloads from `origin` are tried again by themselves.
+- **A worker's workspace could not be set up.** Select **Try again** on its task.
+- **The queue stopped.** This happens when two workers in a row fail right after they start, when you stop the coordinator, or when you archive the initiative. The **Tasks** tab and the board say why. Select **Continue** to let queued tasks start again.
+
+When you update from a version without approvals, running workers carry on and count as workers at once. No task is approved, so nothing starts until you approve it.
+
 ## Tasks
 
-The **Tasks** tab lists the pieces of work in the initiative, in the order you want them done. Each task shows where it stands, taken from its worker and that worker's pull requests. The coordinator adds a task for each change you ask for, links it to the worker it starts, and marks it done once you accept the result. You can also add, edit, reorder, finish and cancel tasks yourself. The open issues of a [linked Linear project](#link-a-linear-project) are tasks here too. Marking a task done or canceling it does not stop its worker.
+The **Tasks** tab lists the pieces of work in the initiative, in the order you want them done. Each task shows where it stands, taken from its worker and that worker's pull requests. The coordinator proposes a task for each change you ask for, and marks it done once you accept the result. You can also add, edit, reorder, finish and cancel tasks yourself. The open issues of a [linked Linear project](#link-a-linear-project) are tasks here too. Marking a task done or canceling it does not stop its worker.
 
-A task also counts as done once its worker is settled, which includes having all its pull requests merged. To put such a task back on the list, select **Unlink worker**. If its Linear issue is closed too, also select **Reopen**.
+A task also counts as done once its worker is settled, which includes having all its pull requests merged. To put such a task back on the list, select **Unlink worker**. If its Linear issue is closed too, also select **Reopen**. It needs your approval again before another worker starts.
 
 ## Board
 
-The board shows the same tasks in columns: **To do**, **Working**, **Needs you**, **In review** and **Done**. Open it from the top of the **Overview** panel, from the **Initiatives** page, or with **Open initiative board** in the command palette while you are in the coordinator's chat.
+The board shows the same tasks in columns: **To do**, **Queued**, **Working**, **Needs you**, **In review** and **Done**. Open it from the top of the **Overview** panel, from the **Initiatives** page, or with **Open initiative board** in the command palette while you are in the coordinator's chat.
 
-- Cards move by themselves as their workers, pull requests and linked Linear issues change, so you can't drag one to another column. Drag a card inside **To do** to change the order of the work. A card's menu can move it too, and marks its task done or cancels it.
+- Drag a card from **To do** to **Queued** to approve it at that place, and back to withdraw it. Before you let go, **Queued** says whether it would start now or what it would wait for. Drag inside either column to change the order of the work. The other columns fill by themselves as workers, pull requests and linked Linear issues change, so you can't drag a card there. A card's menu can move it too, and marks its task done or cancels it.
 - Select a card's title to open its task beside the board, where you can edit it, mark it done or cancel it. **New task** adds one. What you type is also there in the **Tasks** tab until you save it. Back closes the task first, and then leaves the board.
 - **Needs you** holds everything that waits for you, longest wait first: tasks, workers without a task, and the coordinator. Answer questions and approvals there without opening a thread. **Explain** on a question takes you to the worker's chat, with the explanation beside it; Back returns to the board.
 - Workers without a task are otherwise not on the board. The line above the columns says how many there are and opens them in the **Overview** panel.
 - Select **Mark as seen**, and the board says above the columns what has changed since then, such as "2 finished, 3 new", until you select it again. Select a count to see its tasks. Everyone who is signed in to the same server shares this, on all their devices.
+
+## Autonomous mode
+
+In autonomous mode an initiative works toward a goal while you are away. T3 Code approves the tasks that belong to the goal and starts them, and the agents decide what they would otherwise ask you. They save what they decide, and every pull request stays a draft until you have gone through those decisions.
+
+### Turn it on
+
+1. Turn on **Autonomous mode** in the **Overview** panel, or select **Turn on autonomous mode** in the command palette.
+2. Check the goal. Only tasks that belong to it start by themselves, so say what should be done and what shouldn't. You can also set an end time, and have a second model agree before a task is approved.
+3. Tick the waiting tasks you approve now, then select **Turn on**.
+4. Stay for the first questions. The coordinator asks what it has to know before it starts, and nothing starts until you have answered. After 15 minutes without an answer, or when you select **Skip questions**, it goes on without you.
+
+The server has to keep running, so leave the computer on. An agent whose [permission mode](./permission-modes.md) asks before it acts still waits for you: T3 Code never gives a permission for you.
+
+### While you are away
+
+- When an agent asks something, T3 Code tells it to decide by itself and saves the question for you. A question that may be about a password or key waits for you, and so does the next one after an agent has asked many in a row.
+- A task that doesn't clearly belong to the goal waits for your approval, and the rest goes on.
+- A task that needs the work of another one starts on that task's branch, and its pull request is stacked on top.
+- Agents are told to prepare steps such as releases, changes to real data and messages to other people, and to leave the step itself to you.
+
+The run ends when the goal is reached, when there is nothing more to do, at the end time, when workers keep failing, when a question comes up that most of the remaining work depends on, or when you archive the initiative. T3 Code notifies you when it ends by itself. You can turn it off at any time. Workers that are running then finish, and no new task starts. If you press Stop on the coordinator instead, the run waits until you write to it or continue the queue.
+
+### Go through the decisions
+
+When the run has ended, select **Open interview**. An agent that built nothing first checks the pull requests for decisions nobody wrote down. For each important decision, keep what the agent chose or say what you want instead, then select **Finish interview**.
+
+- Pull requests that no changed answer affects are marked ready. T3 Code doesn't merge them.
+- Pull requests that a changed answer affects, and those stacked on them, stay drafts. The coordinator proposes the rework, and it starts only once you approve it. A short interview about it follows.
+- If you change a decision of a task without a pull request, such as research, the pull requests of the tasks that waited for it stay drafts too. If no task waited for it, you pick which pull requests to hold, or that you hold none, before you can finish.
+
+You can stop halfway and come back; saved answers stay.
+
+### What T3 Code can't stop
+
+What agents leave to you, and which decisions they save, are instructions and not a lock.
+
+T3 Code refuses when an agent uses its tools to merge a run's pull request, turn on auto-merge or mark it ready. An agent with full access can still do these things in a terminal, for example with `gh` or `git push`. If T3 Code notices, it ends the run and shows you what happened. To rule it out, protect your default branch on your Git host so that changes need your approval.
 
 ## Instructions and memory
 
@@ -104,12 +170,12 @@ What you do yourself in T3 Code, such as commenting on the **Issues** screen, is
 
 ## Pause, archive or delete
 
-- **Pause** stops the coordinator and its workers. New messages are refused and scheduled tasks that come due are skipped. After **Resume**, stopped work stays stopped until you or the coordinator start it again. A linked Linear project keeps refreshing.
-- **Archive** also stops the work, and moves the initiative to the **Archived** list. **Unarchive** brings back its chat, workers, tasks, instructions, memory and scheduled tasks. A linked Linear project isn't refreshed while the initiative is archived.
+- **Pause** stops the coordinator and its workers. New messages are refused and scheduled tasks that come due are skipped. You can still approve tasks. After **Resume**, queued tasks start again, but stopped workers stay stopped until you or the coordinator write to them. A linked Linear project keeps refreshing.
+- **Archive** also stops the work, and moves the initiative to the **Archived** list. **Unarchive** brings back its chat, workers, tasks, instructions, memory and scheduled tasks. Queued tasks then wait until you select **Continue**. A linked Linear project isn't refreshed while the initiative is archived.
 - **Delete** permanently removes the chat, workers, tasks, instructions, memory, scheduled tasks, suggested updates and the link to a Linear project. Nothing changes in Linear. Git branches and pull requests stay. Worktrees stay too, unless your [storage cleanup](./project-settings.md#storage-cleanup) settings remove them.
 
 If a pause or archive does not finish, the **Overview** panel says what state the initiative is in and links the workers that are in the way. An archive waits up to 30 seconds for workers to stop. A worker that keeps running blocks it, and a message queued for a worker can block it too: T3 Code never deletes your messages, so remove it yourself. Then select **Try again**.
 
 ## What T3 Code does not enforce
 
-The coordinator is told to leave file changes to workers, to use worktrees and to save lasting rules, but these are instructions to a model, not limits. To restrict what it can do, choose a stricter [permission mode](./permission-modes.md); workers never get more permissions than their coordinator.
+The coordinator is told to leave file changes to workers, to split work so that workers don't change the same files, and to save lasting rules, but these are instructions to a model, not limits. The approval holds for T3 Code's own tools and for the coordinator's built-in helpers. It is not a lock: an agent with full access to your computer could still get around it in a terminal, call a building job a review, or send work to an existing thread outside the initiative. To restrict what it can do, choose a stricter [permission mode](./permission-modes.md); workers never get more permissions than their coordinator.

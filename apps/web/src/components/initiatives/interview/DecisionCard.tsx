@@ -1,0 +1,625 @@
+import {
+  changeEffect,
+  decisionToExplain,
+  isOpenQuestion,
+  isReadyAlready,
+  pullRequestKey,
+} from "@t3tools/client-runtime/initiative-interview";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import {
+  INITIATIVE_RUN_TEXT_MAX_CHARS,
+  type InitiativeRunConfidence,
+  type InitiativeRunDecision,
+  type InitiativeRunDecisionId,
+  type InitiativeRunPullRequest,
+} from "@t3tools/contracts/initiativeRun";
+import { Link } from "@tanstack/react-router";
+import { msg, T, useGT, useLocale, useMessages } from "gt-react";
+import { type ReactNode, useId, useRef, useState } from "react";
+import { flushSync } from "react-dom";
+import { create } from "zustand";
+
+import { textDirection } from "~/textDirection";
+import { buildThreadRouteParams } from "~/threadRoutes";
+import {
+  AlertDialog,
+  AlertDialogClose,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogPopup,
+  AlertDialogTitle,
+} from "../../ui/alert-dialog";
+import { ExplainQuestionButton } from "../../chat/ExplainQuestionButton";
+import { Badge } from "../../ui/badge";
+import { Button } from "../../ui/button";
+import { Radio, RadioGroup } from "../../ui/radio-group";
+import { Textarea } from "../../ui/textarea";
+import { HoldPicker, useHasUnsavedPick } from "./HoldPicker";
+import { PullRequestNames } from "./PullRequestNames";
+import type { InterviewActions } from "./useInterviewActions";
+
+type PullRequests = ReadonlyArray<InitiativeRunPullRequest>;
+
+/** Stands for the user's own words among the options. */
+const OWN_WORDS = "";
+
+interface AnswerDraft {
+  /** The label of an option, `OWN_WORDS`, or null before the first pick. */
+  readonly picked: string | null;
+  /** Kept while an option is picked, so that a stray click loses none of it. */
+  readonly text: string;
+}
+
+/** What the user entered and hasn't saved, by decision, so that leaving the page loses none of it. */
+const useAnswerDrafts = create<Readonly<Record<string, AnswerDraft | undefined>>>(() => ({}));
+
+/** Whether the user typed or picked something for one of these and hasn't saved it. */
+export function useHasUnsavedAnswer(decisions: ReadonlyArray<InitiativeRunDecision>) {
+  const hasPick = useHasUnsavedPick(decisions);
+  const hasAnswer = useAnswerDrafts((drafts) =>
+    decisions.some(({ id }) => drafts[id] !== undefined),
+  );
+  return hasPick || hasAnswer;
+}
+
+const CONFIDENCE: Record<InitiativeRunConfidence, string> = {
+  low: msg("Low confidence"),
+  medium: msg("Medium confidence"),
+  high: msg("High confidence"),
+};
+
+const cardId = (id: InitiativeRunDecisionId) => `interview-decision-${id}`;
+
+/** Which of these has the card that `element` is in. */
+export const decisionAround = (
+  element: Element,
+  decisions: ReadonlyArray<InitiativeRunDecision>,
+) => {
+  const card = element.closest("article")?.id;
+  return decisions.find(({ id }) => cardId(id) === card)?.id ?? null;
+};
+
+/** Leads to the card of a decision, also for a keyboard and a screen reader. */
+export function focusDecision(id: InitiativeRunDecisionId) {
+  const card = document.getElementById(cardId(id));
+  card?.scrollIntoView({ block: "start" });
+  card?.focus({ preventScroll: true });
+}
+
+export function UserText({ children }: { readonly children: string }) {
+  return (
+    <p className="whitespace-pre-wrap wrap-anywhere" dir={textDirection(children)}>
+      {children}
+    </p>
+  );
+}
+
+/** One item of the interview. Without `actions` it is only shown. */
+export function DecisionCard({
+  threadRef,
+  decision,
+  pullRequests,
+  actions,
+  children,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly decision: InitiativeRunDecision;
+  readonly pullRequests: PullRequests;
+  readonly actions?: InterviewActions | null;
+  readonly children?: ReactNode;
+}) {
+  const m = useMessages();
+  const headingId = useId();
+  const { kind, question, choice, reason, evidence, confidence, undoable } = decision;
+  const isDecision = kind === "decision";
+  const isFromReviewer = decision.source === "reviewer";
+  const otherOptions = otherOptionsOf(decision);
+  // Without a match, what the agent chose may be among them under another name.
+  const isChoiceLeftOut = otherOptions.length < decision.options.length;
+  const keys = new Set(decision.pullRequests.map(pullRequestKey));
+  const touched = pullRequests.filter(
+    (pr) => pr.state !== "before" && keys.has(pullRequestKey(pr)),
+  );
+  const undecided = new Set(decision.pick?.undecided.map(pullRequestKey));
+  const unsure = pullRequests.filter((pr) => undecided.has(pullRequestKey(pr)));
+  const explained = decisionToExplain(decision);
+  const isTyping = useAnswerDrafts((drafts) => drafts[decision.id] !== undefined);
+  // What a change does names them too.
+  const showsEffect = actions != null && (isTyping || decision.answer === "change");
+  return (
+    <li>
+      <article
+        id={cardId(decision.id)}
+        tabIndex={-1}
+        aria-labelledby={headingId}
+        className="flex scroll-mt-4 outline-none focus-visible:border-ring flex-col gap-3 rounded-lg border border-border bg-background p-3 text-sm sm:p-4"
+      >
+        <div className="flex flex-col gap-1.5">
+          <h3 id={headingId} className="font-medium wrap-anywhere" dir={textDirection(question)}>
+            {question}
+          </h3>
+          {isDecision || isFromReviewer ? (
+            <div className="flex flex-wrap gap-1.5">
+              {isFromReviewer ? (
+                <Badge variant="outline">
+                  <T>Found by the independent check</T>
+                </Badge>
+              ) : null}
+              {!isDecision || undoable === true ? null : (
+                <Badge variant="warning">
+                  {undoable === false ? <T>Hard to undo</T> : <T>May be hard to undo</T>}
+                </Badge>
+              )}
+              {!isDecision || confidence === null ? null : (
+                <Badge variant={confidence === "low" ? "warning" : "outline"}>
+                  {m(CONFIDENCE[confidence])}
+                </Badge>
+              )}
+            </div>
+          ) : null}
+        </div>
+        {choice !== null ? (
+          <Fact label={<T>The agent chose</T>}>
+            <UserText>{choice}</UserText>
+          </Fact>
+        ) : isDecision ? (
+          <p className="text-muted-foreground">
+            <T>The agent didn't record what it chose.</T>
+          </p>
+        ) : null}
+        {otherOptions.length === 0 || (isTyping && actions != null) ? null : (
+          <Fact label={isChoiceLeftOut ? <T>The other options were</T> : <T>The options were</T>}>
+            <ul className="list-disc ps-5">
+              {otherOptions.map(({ label, description }) => (
+                <li key={label} dir={textDirection(label)}>
+                  {label}
+                  {description === "" || description === label ? null : (
+                    <span className="block text-muted-foreground">{description}</span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </Fact>
+        )}
+        {reason === null ? null : (
+          <Fact label={<T>Why</T>}>
+            <UserText>{reason}</UserText>
+          </Fact>
+        )}
+        {evidence === null || evidence === "" ? null : (
+          <Fact label={<T>Based on</T>}>
+            <UserText>{evidence}</UserText>
+          </Fact>
+        )}
+        {decision.changedTo === null ? null : (
+          <Fact label={<T>You asked for</T>}>
+            <UserText>{decision.changedTo}</UserText>
+          </Fact>
+        )}
+        {actions != null ? null : decision.reworkState === "kept" ? (
+          <p>
+            <T>You kept what the agent chose after all.</T>
+          </p>
+        ) : decision.answer === "keep" ? (
+          <p>
+            <T>You kept this.</T>
+          </p>
+        ) : decision.answer === "change" &&
+          decision.answerText !== null &&
+          decision.answerText !== decision.changedTo ? (
+          <Fact label={<T>You want</T>}>
+            <UserText>{decision.answerText}</UserText>
+          </Fact>
+        ) : null}
+        {decision.reworkState === "ready" ? (
+          <p>
+            <T>The rework is done. Look at it, then keep it or ask for something else.</T>
+          </p>
+        ) : null}
+        {touched.length === 0 || showsEffect ? null : (
+          <Fact label={<T>Pull requests it may affect</T>}>
+            <PullRequestNames shown={touched} all={pullRequests} />
+          </Fact>
+        )}
+        {decision.reworkState !== "waiting" || unsure.length === 0 ? null : (
+          <Fact label={<T>T3 can't tell whether these rest on it, so they wait too:</T>}>
+            <PullRequestNames shown={unsure} all={pullRequests} />
+          </Fact>
+        )}
+        {children}
+        {actions === undefined || actions === null ? null : (
+          <Answer
+            threadRef={threadRef}
+            decision={decision}
+            pullRequests={pullRequests}
+            actions={actions}
+          />
+        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {explained === null ? null : (
+            <ExplainQuestionButton threadRef={threadRef} panelRef={null} {...explained} />
+          )}
+          {decision.threadId === null ? null : (
+            <Button
+              size="xs"
+              variant="ghost-muted"
+              render={
+                <Link
+                  to="/$environmentId/$threadId"
+                  params={buildThreadRouteParams(
+                    scopeThreadRef(threadRef.environmentId, decision.threadId),
+                  )}
+                />
+              }
+            >
+              <T>Open its chat</T>
+            </Button>
+          )}
+        </div>
+      </article>
+    </li>
+  );
+}
+
+/** Agents mark an option as recommended, and leave that out when they say what they chose. */
+const plainLabel = (label: string) =>
+  label
+    .trim()
+    .replace(/\s*\(recommended\)$/i, "")
+    .toLowerCase();
+
+const otherOptionsOf = ({ options, choice }: InitiativeRunDecision) =>
+  options.filter(({ label }) => choice === null || plainLabel(label) !== plainLabel(choice));
+
+export function Fact({
+  label,
+  children,
+}: {
+  readonly label: ReactNode;
+  readonly children: ReactNode;
+}) {
+  return (
+    <div className="flex flex-col gap-0.5">
+      <p className="text-xs text-muted-foreground">{label}</p>
+      {children}
+    </div>
+  );
+}
+
+function Answer({
+  threadRef,
+  decision,
+  pullRequests,
+  actions,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly decision: InitiativeRunDecision;
+  readonly pullRequests: PullRequests;
+  readonly actions: InterviewActions;
+}) {
+  const gt = useGT();
+  const locale = useLocale();
+  const formId = useId();
+  const { id, answer, answerText, question } = decision;
+  const draft = useAnswerDrafts((drafts) => drafts[id]);
+  const [isSaving, setIsSaving] = useState(false);
+  const [isAsking, setIsAsking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const effect = changeEffect(decision, pullRequests);
+  // Nothing was chosen that could be kept.
+  const canKeep = !isOpenQuestion(decision);
+  const isEditing = draft !== undefined;
+  const setDraft = (next: AnswerDraft | undefined) => useAnswerDrafts.setState({ [id]: next });
+  const otherOptions = otherOptionsOf(decision);
+  const isOption = (label: string) => otherOptions.some((option) => option.label === label);
+  const pickedOption = draft?.picked != null && isOption(draft.picked) ? draft.picked : null;
+  const text = (pickedOption ?? draft?.text ?? "").trim();
+  const isTooLong = text.length > INITIATIVE_RUN_TEXT_MAX_CHARS;
+  const startEditing = () => {
+    if (answerText === null) setDraft({ picked: null, text: "" });
+    else if (isOption(answerText)) setDraft({ picked: answerText, text: "" });
+    else setDraft({ picked: OWN_WORDS, text: answerText });
+  };
+
+  const rootRef = useRef<HTMLDivElement>(null);
+  const keepRef = useRef<HTMLButtonElement>(null);
+  const changeRef = useRef<HTMLButtonElement>(null);
+  const submitRef = useRef<HTMLButtonElement>(null);
+  const confirmationRef = useRef<HTMLDivElement>(null);
+  /** Puts the focus on `button` when `update` takes away or disabled what had it. */
+  const refocus = (button: HTMLButtonElement | null, update: () => void) => {
+    const focused = document.activeElement;
+    const isHere =
+      focused === null ||
+      focused === document.body ||
+      rootRef.current?.contains(focused) === true ||
+      confirmationRef.current?.contains(focused) === true;
+    flushSync(update);
+    const now = document.activeElement;
+    const isKept = rootRef.current?.contains(now) === true && now?.matches(":disabled") === false;
+    if (isHere && !isKept) button?.focus({ preventScroll: true });
+  };
+  const save = async (
+    request: ReturnType<InterviewActions["answer"]>,
+    button: HTMLButtonElement | null,
+    /** Has the focus after a refusal. */
+    retryButton = button,
+  ) => {
+    setIsSaving(true);
+    setError(null);
+    const failure = await request;
+    refocus(failure === null ? button : retryButton, () => {
+      setIsSaving(false);
+      setError(failure);
+      if (failure === null) setDraft(undefined);
+    });
+  };
+  const saveChange = () => {
+    setIsAsking(false);
+    void save(actions.answer(decision, "change", text), changeRef.current, submitRef.current);
+  };
+  const ownWords = (
+    <Textarea
+      id={`${formId}-text`}
+      rows={3}
+      aria-labelledby={otherOptions.length === 0 ? undefined : `${formId}-own`}
+      autoFocus={otherOptions.length === 0}
+      aria-invalid={isTooLong}
+      readOnly={isSaving}
+      value={draft?.text ?? ""}
+      onChange={(event) => setDraft({ picked: OWN_WORDS, text: event.target.value })}
+    />
+  );
+  return (
+    <div ref={rootRef} className="flex flex-col gap-2 border-t border-border/60 pt-3">
+      <div
+        role="group"
+        aria-label={gt`Your answer to “${{ question }}”`}
+        className="flex flex-wrap items-center gap-2"
+      >
+        {canKeep ? (
+          <Button
+            ref={keepRef}
+            size="sm"
+            variant={answer === "keep" && !isEditing ? "default" : "outline"}
+            aria-pressed={answer === "keep"}
+            disabled={isSaving}
+            onClick={() => {
+              if (answer === "keep") setDraft(undefined);
+              else void save(actions.answer(decision, "keep"), keepRef.current);
+            }}
+          >
+            <T context="verb, accepts what an agent decided">Keep</T>
+          </Button>
+        ) : null}
+        <Button
+          ref={changeRef}
+          size="sm"
+          variant={answer === "change" || isEditing ? "default" : "outline"}
+          aria-pressed={answer === "change"}
+          aria-expanded={isEditing}
+          aria-controls={isEditing ? formId : undefined}
+          disabled={isSaving}
+          onClick={() => (isEditing ? setDraft(undefined) : startEditing())}
+        >
+          {canKeep ? (
+            <T context="verb, asks for something else than an agent decided">Change</T>
+          ) : (
+            <T context="verb, answers a question">Answer</T>
+          )}
+        </Button>
+        <span className="text-xs text-muted-foreground" role="status">
+          {isSaving ? <T>Saving…</T> : answer !== null && !isEditing ? <T>Saved</T> : null}
+        </span>
+        {answer === null || isEditing ? null : (
+          <Button
+            size="xs"
+            variant="ghost-muted"
+            disabled={isSaving}
+            onClick={() => void save(actions.answer(decision, null), changeRef.current)}
+          >
+            <T>Clear answer</T>
+          </Button>
+        )}
+      </div>
+      {draft !== undefined ? (
+        <form
+          id={formId}
+          className="flex flex-col gap-3 rounded-md bg-muted/50 p-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (text === "" || isTooLong || isSaving) return;
+            if (effect.needsConfirmation) setIsAsking(true);
+            else saveChange();
+          }}
+        >
+          {otherOptions.length === 0 ? (
+            <div className="flex flex-col gap-1">
+              <label htmlFor={`${formId}-text`}>
+                <T>What do you want instead?</T>
+              </label>
+              {ownWords}
+            </div>
+          ) : (
+            <div className="flex flex-col gap-2">
+              <p id={`${formId}-options`}>
+                <T>What do you want instead?</T>
+              </p>
+              <RadioGroup
+                aria-labelledby={`${formId}-options`}
+                value={pickedOption ?? (draft.picked === null ? null : OWN_WORDS)}
+                disabled={isSaving}
+                onValueChange={(picked) => setDraft({ ...draft, picked })}
+              >
+                {otherOptions.map(({ label, description }, index) => (
+                  <label key={label} className="flex items-start gap-2">
+                    <Radio
+                      value={label}
+                      aria-label={label}
+                      aria-describedby={
+                        description === "" ? undefined : `${formId}-option-${index}`
+                      }
+                    />
+                    <span className="min-w-0 wrap-anywhere" dir={textDirection(label)}>
+                      {label}
+                      {description === "" || description === label ? null : (
+                        <span
+                          id={`${formId}-option-${index}`}
+                          className="block text-muted-foreground"
+                        >
+                          {description}
+                        </span>
+                      )}
+                    </span>
+                  </label>
+                ))}
+                <label className="flex items-start gap-2">
+                  <Radio value={OWN_WORDS} />
+                  <span id={`${formId}-own`}>
+                    <T>Or in your own words</T>
+                  </span>
+                </label>
+              </RadioGroup>
+              {ownWords}
+            </div>
+          )}
+          {isTooLong ? (
+            <p className="text-destructive" role="alert">
+              {gt`Your answer can be at most ${{ max: INITIATIVE_RUN_TEXT_MAX_CHARS.toLocaleString(locale) }} characters. It has ${{ length: text.length.toLocaleString(locale) }}.`}
+            </p>
+          ) : null}
+          <ChangeEffect effect={effect} pullRequests={pullRequests} />
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={isSaving}
+              onClick={() => refocus(changeRef.current, () => setDraft(undefined))}
+            >
+              <T>Cancel</T>
+            </Button>
+            <Button
+              ref={submitRef}
+              size="sm"
+              type="submit"
+              disabled={text === "" || isTooLong || isSaving}
+            >
+              <T>Save answer</T>
+            </Button>
+          </div>
+        </form>
+      ) : answer === "change" && answerText !== null ? (
+        <>
+          <Fact label={<T>You want</T>}>
+            <UserText>{answerText}</UserText>
+          </Fact>
+          <ChangeEffect effect={effect} pullRequests={pullRequests} />
+          <HoldPicker
+            threadRef={threadRef}
+            decision={decision}
+            pullRequests={pullRequests}
+            actions={actions}
+            onSaved={() => focusDecision(id)}
+          />
+        </>
+      ) : null}
+      {error === null ? null : (
+        <p className="text-destructive" role="alert">
+          {error}
+        </p>
+      )}
+      <AlertDialog open={isAsking} onOpenChange={setIsAsking}>
+        <AlertDialogPopup
+          // Once the answer is saved, the form that led here is gone.
+          finalFocus={() => submitRef.current ?? changeRef.current}
+        >
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              <T>Ask for this change?</T>
+            </AlertDialogTitle>
+            <AlertDialogDescription render={<div />} className="space-y-3 text-start">
+              {decision.undoable === true || !canKeep ? null : (
+                <p>
+                  {decision.undoable === false ? (
+                    <T>What the agent chose is hard to undo.</T>
+                  ) : (
+                    <T>The agent didn't say whether its choice can be undone.</T>
+                  )}
+                </p>
+              )}
+              <ChangeEffect effect={effect} pullRequests={pullRequests} />
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter ref={confirmationRef}>
+            <AlertDialogClose render={<Button variant="outline" />}>
+              <T>Cancel</T>
+            </AlertDialogClose>
+            <Button onClick={saveChange}>
+              <T>Save answer</T>
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogPopup>
+      </AlertDialog>
+    </div>
+  );
+}
+
+/** Names those of `shown` that T3 can't keep or make a draft any more. */
+export function ReadyAlready({
+  shown,
+  all,
+  label,
+}: {
+  readonly shown: PullRequests;
+  readonly all: PullRequests;
+  readonly label: ReactNode;
+}) {
+  const ready = shown.filter(isReadyAlready);
+  return ready.length === 0 ? null : (
+    <Fact label={label}>
+      <PullRequestNames shown={ready} all={all} />
+    </Fact>
+  );
+}
+
+/** What asking for something else does to the pull requests. It never starts work by itself. */
+export function ChangeEffect({
+  effect: { reworked, out, needsPick, pickedNone },
+  pullRequests,
+}: {
+  readonly effect: ReturnType<typeof changeEffect>;
+  readonly pullRequests: PullRequests;
+}) {
+  if (reworked.length === 0 && out.length === 0 && !needsPick && !pickedNone) return null;
+  const drafts = reworked.filter((pr) => !isReadyAlready(pr));
+  return (
+    <div className="flex flex-col gap-2">
+      {drafts.length === 0 ? null : (
+        <Fact label={<T>These may be reworked. They stay drafts until then:</T>}>
+          <PullRequestNames shown={drafts} all={pullRequests} />
+        </Fact>
+      )}
+      <ReadyAlready
+        shown={reworked}
+        all={pullRequests}
+        label={<T>These may be reworked, but are already marked ready:</T>}
+      />
+      {out.length === 0 ? null : (
+        <Fact label={<T>Already merged or released, so the rework follows as a new change:</T>}>
+          <PullRequestNames shown={out} all={pullRequests} />
+        </Fact>
+      )}
+      {needsPick ? (
+        <p className="text-warning-foreground">
+          <T>T3 found no pull request that waited for this, so you pick which ones to hold.</T>
+        </p>
+      ) : pickedNone ? (
+        <p>
+          <T>You hold no pull request for this change.</T>
+        </p>
+      ) : null}
+    </div>
+  );
+}

@@ -60,6 +60,7 @@ const row = (
   finished: stage === "done" || stage === "canceled",
   doneBy: null,
   canAnswer: false,
+  failedSetup: null,
   workerTitle: null,
 });
 const ids = (rows: ReadonlyArray<InitiativeTaskRow>) => rows.map(({ task }) => task.id).join(" ");
@@ -258,11 +259,13 @@ describe("initiativeNeedsYou", () => {
     tasks = [],
     below = new Map(),
     coordinatorAsking = [],
+    interviewSince = null,
   }: {
     readonly shells?: ReadonlyArray<OrchestrationV2ThreadShell>;
     readonly tasks?: ReadonlyArray<InitiativeTask>;
     readonly below?: ReadonlyMap<ThreadId, readonly [PendingSubagentRequest, Shell]>;
     readonly coordinatorAsking?: ReadonlyArray<OrchestrationV2ThreadShell>;
+    readonly interviewSince?: string | null;
   }) => {
     const present = (shell: OrchestrationV2ThreadShell) =>
       presentThreadShell(EnvironmentId.make("environment"), shell);
@@ -287,6 +290,7 @@ describe("initiativeNeedsYou", () => {
         workers,
         coordinator: { id: coordinatorId, title: "Coordinator" },
         coordinatorAsking: coordinatorAsking.map(present),
+        interviewSince,
       }),
     };
   };
@@ -314,6 +318,7 @@ describe("initiativeNeedsYou", () => {
         row: isTask ? rows.find((entry) => entry.task.id === id) : null,
         reason,
         canAnswer: answer === "answer",
+        failedSetup: null,
         since: iso(at),
       };
     });
@@ -333,6 +338,7 @@ describe("initiativeNeedsYou", () => {
       workers: [],
       coordinator: { id: coordinatorId, title: "Coordinator" },
       coordinatorAsking: [],
+      interviewSince: null,
     });
     expect(entries).toEqual([
       {
@@ -342,6 +348,7 @@ describe("initiativeNeedsYou", () => {
         row: kept,
         reason: null,
         canAnswer: false,
+        failedSetup: null,
         since: iso(0),
       },
       {
@@ -351,6 +358,7 @@ describe("initiativeNeedsYou", () => {
         row: notRestarted,
         reason: "not-started",
         canAnswer: false,
+        failedSetup: null,
         since: iso(0),
       },
     ]);
@@ -367,9 +375,11 @@ describe("initiativeNeedsYou", () => {
       row: null,
       reason: "plan",
       canAnswer: false,
+      failedSetup: null,
       since: iso(since),
     });
     const { entries, rows, workersWithoutTask } = needsYou({
+      interviewSince: iso(7),
       tasks: [
         task("late", { ...proposed, ...at(8) }),
         task("asks", { ...workedBy("asks"), ...at(9) }),
@@ -395,6 +405,7 @@ describe("initiativeNeedsYou", () => {
       plan(4),
       expect.objectContaining({ key: "task:asks", since: iso(5) }),
       start("stuck", 6),
+      { ...plan(7), key: "interview", reason: "interview" },
     ]);
     expect(workersWithoutTask).toBe(0);
     // Only an entry whose worker is being read again is kept.
@@ -425,6 +436,7 @@ describe("initiativeNeedsYou", () => {
         row: null,
         reason: shows.reason,
         canAnswer: true,
+        failedSetup: null,
         since: iso(shows.at),
       },
     ]);

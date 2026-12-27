@@ -45,6 +45,7 @@ import * as Quiescence from "@t3tools/shared/Quiescence";
 import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
+import * as InitiativeRunStore from "../initiatives/InitiativeRunStore.ts";
 import * as DelegatedTaskQuestionReactor from "./DelegatedTaskQuestionReactor.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EffectWorker from "./EffectWorker.ts";
@@ -1542,6 +1543,8 @@ it.effect.each([false, true])("one wake per question, coordinator %s", (coordina
       parentRunId: parentRun.id,
       parentNodeId: parentRun.rootNodeId!,
       task: "Research the sources",
+      // Other work of a coordinator needs the user's approval.
+      ...(coordinator ? { role: "review" as const } : {}),
       completionWake: "settled_only",
       modelSelection,
       runtimeMode: "full-access",
@@ -1842,7 +1845,14 @@ it.effect.each([false, true])("one wake per question, coordinator %s", (coordina
       taskIds: [followup.delegatedTaskId],
       childThreadId: task.childThreadId!,
     });
-  }).pipe(Effect.provide(DelegatedTaskQuestionReactor.layer.pipe(Layer.provideMerge(layerTest)))),
+  }).pipe(
+    Effect.provide(
+      DelegatedTaskQuestionReactor.layer.pipe(
+        Layer.provide(InitiativeRunStore.layer),
+        Layer.provideMerge(layerTest),
+      ),
+    ),
+  ),
 );
 
 it.effect("an interrupted task dismisses only its own question, without reading old records", () =>
@@ -2137,7 +2147,14 @@ it.effect("drops a stale question wake", () =>
       )?.status,
       "starting",
     );
-  }).pipe(Effect.provide(DelegatedTaskQuestionReactor.layer.pipe(Layer.provideMerge(layerTest)))),
+  }).pipe(
+    Effect.provide(
+      DelegatedTaskQuestionReactor.layer.pipe(
+        Layer.provide(InitiativeRunStore.layer),
+        Layer.provideMerge(layerTest),
+      ),
+    ),
+  ),
 );
 
 it.effect("a delegated question reads neither the parent's nor the task's old records", () => {
@@ -2280,7 +2297,14 @@ it.effect("a delegated question reads neither the parent's nor the task's old re
     yield* eventSink.write({ events: [settled] });
     yield* reactor.handle(settled);
     assert.equal(yield* wakeStatus, "cancelled");
-  }).pipe(Effect.provide(DelegatedTaskQuestionReactor.layer.pipe(Layer.provideMerge(layer))));
+  }).pipe(
+    Effect.provide(
+      DelegatedTaskQuestionReactor.layer.pipe(
+        Layer.provide(InitiativeRunStore.layer),
+        Layer.provideMerge(layer),
+      ),
+    ),
+  );
 });
 
 it.effect("ending a wait on or stopping a subagent does not read old records", () =>

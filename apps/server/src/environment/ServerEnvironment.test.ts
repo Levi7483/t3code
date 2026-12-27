@@ -173,7 +173,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
         });
       }),
   );
-  it.effect("announces plan approval only once it is switched on", () =>
+  it.effect("announces plan approval unless it is switched off", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const capabilitiesWith = Effect.fn("capabilitiesWith")(function* (
@@ -190,24 +190,19 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
         );
         return capabilities;
       });
-      expect(yield* capabilitiesWith(Layer.empty)).not.toHaveProperty("initiativePlanApproval");
-      expect(yield* capabilitiesWith(Layer.succeed(InitiativePlanApproval, true))).toHaveProperty(
-        "initiativePlanApproval",
-        true,
-      );
+      expect(yield* capabilitiesWith(Layer.empty)).toHaveProperty("initiativePlanApproval", true);
+      expect(
+        yield* capabilitiesWith(Layer.succeed(InitiativePlanApproval, false)),
+      ).not.toHaveProperty("initiativePlanApproval");
       // Runs need plan approval, so their own switch isn't enough.
-      const layerRuns = Layer.succeed(InitiativeRuns.InitiativeRuns, true);
+      const layerNoRuns = Layer.succeed(InitiativeRuns.InitiativeRuns, false);
+      const layerNoApproval = Layer.succeed(InitiativePlanApproval, false);
       const offered = yield* Effect.forEach(
-        [
-          Layer.empty,
-          layerRuns,
-          Layer.succeed(InitiativePlanApproval, true),
-          Layer.merge(layerRuns, Layer.succeed(InitiativePlanApproval, true)),
-        ],
+        [Layer.empty, layerNoApproval, layerNoRuns],
         (switched) =>
           Effect.map(capabilitiesWith(switched), ({ initiativeRuns }) => initiativeRuns),
       );
-      expect(offered).toEqual([undefined, undefined, undefined, true]);
+      expect(offered).toEqual([true, undefined, undefined]);
     }),
   );
   it.effect.each([

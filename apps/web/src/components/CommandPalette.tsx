@@ -315,6 +315,7 @@ import { IssueGlyph } from "~/components/issue/issuePresentation";
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import { threadRecentUse } from "@t3tools/shared/paletteSearch";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
+import { openRunForm } from "./initiatives/runForm";
 import { openInitiativeBoard } from "./initiatives/openInitiative";
 
 const EMPTY_BROWSE_ENTRIES: FilesystemBrowseResult["entries"] = [];
@@ -2148,6 +2149,22 @@ function OpenCommandPaletteDialog(props: {
         useRightPanelStore.getState().open(threadRef, "initiative");
       },
     });
+    if (
+      activeThreadServerConfig?.environment.capabilities.initiativeRuns === true &&
+      activeInitiative.status !== "archived"
+    ) {
+      actionItems.push({
+        kind: "action",
+        value: "action:autonomous-mode",
+        searchTerms: ["autonomous mode", "run", "goal", "unattended", "overnight"],
+        title: gt`Turn on autonomous mode`,
+        icon: <TargetIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          useRightPanelStore.getState().open(threadRef, "initiative");
+          openRunForm(threadRef);
+        },
+      });
+    }
     if (activeThreadServerConfig?.environment.capabilities.initiativeTasks === true) {
       actionItems.push({
         kind: "action",

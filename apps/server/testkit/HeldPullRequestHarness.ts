@@ -155,7 +155,7 @@ const hostedPullRequest = (kind: FakeHostKind, number: number): ProviderChangeRe
 });
 
 /** A host that remembers its pull requests and every write it received. */
-const makeFakeHost = (kind: FakeHostKind = "github") => {
+export const makeFakeHost = (kind: FakeHostKind = "github") => {
   const provider = SourceControlProviderKind.make(kind);
   const failed = (operation: string) =>
     new PullRequestProviderError({ provider, operation, reason: "failed", detail: "HTTP 504" });
@@ -175,8 +175,17 @@ const makeFakeHost = (kind: FakeHostKind = "github") => {
     /** Whether a merge has to name the stack, instead of always landing what is below. */
     namesStack: true,
     down: false,
-    /** `refuses` changes nothing; `loses-answer` acts and then fails; `hangs` never answers. */
-    action: "works" as "works" | "refuses" | "loses-answer" | "hangs",
+    /** Goes on while the host is being read. */
+    onRead: Effect.void,
+    /** Goes on while the host carries out an action. */
+    onWrite: Effect.void,
+    /**
+     * `refuses` changes nothing, and `ignores` neither but says that it did; `loses-answer` acts
+     * and then fails; `hangs` never answers.
+     */
+    action: "works" as "works" | "refuses" | "ignores" | "loses-answer" | "hangs",
+    /** The pull requests that it refuses to change, whatever `action` is. */
+    refusing: new Set<number>(),
     acting: Deferred.makeUnsafe<void>(),
     /** The head each action was pinned to. */
     pinned: [] as Array<string | undefined>,
@@ -191,7 +200,7 @@ const makeFakeHost = (kind: FakeHostKind = "github") => {
   const read = <A>(operation: string, answer: () => A) =>
     Effect.suspend(() => {
       host.reads += 1;
-      return host.down ? Effect.fail(failed(operation)) : Effect.succeed(answer());
+      return host.down ? Effect.fail(failed(operation)) : Effect.as(host.onRead, answer());
     });
   const readPullRequest = ({ number }: { readonly number: number }) =>
     read("getChangeRequest", () => pullRequests.get(number)!);
@@ -247,8 +256,11 @@ const makeFakeHost = (kind: FakeHostKind = "github") => {
         host.pinned.push(input.expectedHeadSha);
         yield* write(input.action, input);
         yield* Deferred.succeed(host.acting, undefined);
+        yield* host.onWrite;
         if (host.action === "hangs") return yield* Effect.never;
-        if (host.action === "refuses") return yield* failed("runAction");
+        if (host.action === "ignores") return;
+        if (host.action === "refuses" || host.refusing.has(input.number))
+          return yield* failed("runAction");
         const change = {
           merge: { state: "merged" as const, mergedAt: at },
           ready: { isDraft: false },
@@ -405,4 +417,5 @@ export const withHeldPullRequests = <A, E, R>(
 export const withoutGit = <A, E, R>(
   body: (kit: HeldPullRequestKit) => Effect.Effect<A, E, R>,
   kind: FakeHostKind = "github",
-) => withRuns((kit) => Effect.flatMap(makeHeldKit(kit, kind, false), body));
+  options?: Parameters<typeof withRuns>[1],
+) => withRuns((kit) => Effect.flatMap(makeHeldKit(kit, kind, false), body), options);

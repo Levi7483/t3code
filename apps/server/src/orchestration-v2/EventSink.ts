@@ -543,7 +543,11 @@ const layerBase: Layer.Layer<
         ) {
           return {
             ...event,
-            payload: { ...event.payload, questionAnswer: current.questionAnswer },
+            payload: {
+              ...event.payload,
+              questionAnswer: current.questionAnswer,
+              ...(current.answeredBy === undefined ? {} : { answeredBy: current.answeredBy }),
+            },
           };
         }
       }

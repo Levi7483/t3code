@@ -437,7 +437,7 @@ describe("runMigrations", () => {
       const [savedPlan] = yield* sql`SELECT * FROM initiative_task_plans`;
       const savedQueues = yield* sql`SELECT * FROM initiative_queues`;
 
-      yield* runMigrations();
+      yield* runMigrations({ toMigrationInclusive: 190 });
 
       assert.deepStrictEqual([yield* threads, yield* tasks], before);
       assert.deepStrictEqual(yield* initiativeTasks, savedTasks);
@@ -506,6 +506,17 @@ describe("runMigrations", () => {
         yield* sql`SELECT worker_ids_json, task_ids_json, below_numbers_json FROM initiative_run_pull_requests`,
         [{ worker_ids_json: "[]", task_ids_json: "[]", below_numbers_json: "[]" }],
       );
+
+      // A server that is updated while a run is going.
+      yield* runMigrations({ toMigrationInclusive: 191 });
+      const going = sql`SELECT * FROM initiative_runs WHERE run_id = 'run-3'`;
+      const held = sql`SELECT * FROM initiative_run_pull_requests`;
+      const [[run], [pullRequest]] = [yield* going, yield* held];
+      yield* runMigrations();
+      assert.deepStrictEqual(yield* going, [
+        { ...run, checked_local_commit: null, checked_out_commit: null },
+      ]);
+      assert.deepStrictEqual(yield* held, [{ ...pullRequest, earlier_heads_json: "[]" }]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 });

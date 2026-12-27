@@ -128,6 +128,8 @@ export interface WaitingQuestionsInput {
   openQuestions: ReadonlyArray<string>;
   /** Whether the user approves new tasks with a button, so that a reply about it asks nothing. */
   approvesTasksInApp: boolean;
+  /** What this thread already asks the user, found in its earlier replies. */
+  shownQuestions: ReadonlyArray<string>;
   modelSelection: ModelSelection;
   projectId?: ProjectId | null | undefined;
 }
@@ -139,6 +141,24 @@ export interface WaitingQuestionsResult {
     question: string;
     options: ReadonlyArray<{ label: string; description: string }>;
   }>;
+  /** The positions in `shownQuestions` of those the agent no longer needs answered. */
+  settled: ReadonlyArray<number>;
+}
+
+export interface GoalFitInput {
+  cwd: string;
+  /** Of an initiative's autonomous run. */
+  goal: string;
+  /** Of a task that its coordinator proposed. */
+  title: string;
+  description: string;
+  modelSelection: ModelSelection;
+  projectId?: ProjectId | null | undefined;
+}
+
+export interface GoalFitResult {
+  inside: boolean;
+  reason: string;
 }
 
 export interface ProviderTextGeneration {
@@ -169,4 +189,7 @@ export interface ProviderTextGeneration {
   readonly findWaitingQuestions: (
     input: WaitingQuestionsInput,
   ) => Effect.Effect<WaitingQuestionsResult, TextGenerationError>;
+
+  /** Never answered by another model than the one asked for. */
+  readonly judgeGoalFit: (input: GoalFitInput) => Effect.Effect<GoalFitResult, TextGenerationError>;
 }

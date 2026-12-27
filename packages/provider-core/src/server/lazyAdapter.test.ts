@@ -296,6 +296,7 @@ it.effect(
             generateTranscriptionPostProcessing: () =>
               unsupported("generateTranscriptionPostProcessing"),
             findWaitingQuestions: () => unsupported("findWaitingQuestions"),
+            judgeGoalFit: () => unsupported("judgeGoalFit"),
           } satisfies ProviderTextGeneration;
         }),
       }).pipe(

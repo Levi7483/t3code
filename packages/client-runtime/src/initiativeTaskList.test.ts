@@ -129,7 +129,8 @@ describe("initiativeTaskRows", () => {
     },
   } as const;
   /**
-   * The stage, `finished` for that section, what made it done, and `answer` when that is offered.
+   * The stage, `finished` for that section, what made it done, and `answer` when that is offered, and
+   * the run whose setup can be tried again.
    * The saved order mixes open and finished tasks, and `?` is a worker not known yet.
    */
   const cases: ReadonlyArray<readonly [string, Partial<InitiativeTask>, string]> = [
@@ -155,6 +156,15 @@ describe("initiativeTaskRows", () => {
     ["question", loaded("d", asks("user_input")), "needs-you answer"],
     ["a thread below it asks", loaded("parent", running), "needs-you answer"],
     ["failed", loaded("e", { status: "failed" }), "needs-you"],
+    [
+      "failed before it had a workspace",
+      loaded("setup", {
+        status: "failed",
+        latestRunId: RunId.make("run-setup"),
+        lastErrorCode: "workspace_preparation_failed",
+      }),
+      "needs-you run-setup",
+    ],
     ["stopped", loaded("f", stopped, undefined, { unfinished: true }), "needs-you"],
     ["one open", loaded("g", {}, "open"), "in-review"],
     ["no pull request", loaded("h"), "in-review"],
@@ -203,9 +213,15 @@ describe("initiativeTaskRows", () => {
       workersPending,
       readPullRequestState: () => null,
     });
-    const shown = rows.map(({ task, stage, finished, doneBy, canAnswer }) => [
+    const shown = rows.map(({ task, stage, finished, doneBy, canAnswer, failedSetup }) => [
       task.id,
-      [stage, finished ? "finished" : null, doneBy, canAnswer ? "answer" : null]
+      [
+        stage,
+        finished ? "finished" : null,
+        doneBy,
+        canAnswer ? "answer" : null,
+        failedSetup?.runId ?? null,
+      ]
         .filter((word) => word !== null)
         .join(" "),
     ]);

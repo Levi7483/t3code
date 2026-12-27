@@ -4523,7 +4523,7 @@ it("a task that only Linear closed can be reopened, and its page says what becam
   ]);
   await finished.getByRole("button", { name: CSV, exact: true }).click();
   const form = panel.getByRole("form");
-  await expect.element(form).toMatchTextContent(/WEB-12\s*Archived in Linear/);
+  await expect.element(form).toMatchTextContent(/WEB-12\s*Closed in Linear\s*Archived in Linear/);
   await expect.element(button("Unlink worker")).not.toBeInTheDocument();
   await button("Reopen").click();
   await expect.element(button("Mark done")).toBeVisible();

@@ -10,6 +10,7 @@ import {
   InitiativeRunError,
   InitiativeRunId,
   InitiativeRunOption,
+  InitiativeRunPick,
   InitiativeRunPullRequestState,
   InitiativeRunReviewState,
   InitiativeRunReworkState,
@@ -25,6 +26,7 @@ import { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import { PullRequestState } from "@t3tools/contracts/pullRequest";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -63,7 +65,10 @@ const StoredRun = Schema.Struct({
   endDetail: Text,
   defaultBranch: Text,
   startCommit: Text,
+  /** At the last look: the remote's default branch, this computer's, and what its folder was on. */
   checkedCommit: Text,
+  checkedLocalCommit: Text,
+  checkedOutCommit: Text,
   idleAskedAt: Text,
   reviewThreadId: Schema.NullOr(ThreadId),
   reviewState: Schema.NullOr(InitiativeRunReviewState),
@@ -81,6 +86,14 @@ const PullRequestKey = Schema.Struct({
 });
 
 const QuestionState = Schema.Literals(["saved", "answered", "not-answered"]);
+
+const StoredPick = Schema.Struct({
+  /** After Finish also what T3 found, which stays held whatever happens to the links. */
+  hold: InitiativeRunPick.fields.hold,
+  /** Null when T3 found some by itself, so that nobody was asked. */
+  letGo: Schema.NullOr(InitiativeRunPick.fields.letGo),
+});
+export type StoredPick = typeof StoredPick.Type;
 
 const StoredDecision = Schema.Struct({
   runId: InitiativeRunId,
@@ -111,6 +124,7 @@ const StoredDecision = Schema.Struct({
   answeredAt: Text,
   changedTo: Text,
   reworkState: Schema.NullOr(InitiativeRunReworkState),
+  pick: Schema.NullOr(Schema.fromJsonString(StoredPick)),
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });
@@ -127,6 +141,8 @@ const StoredRunPullRequest = Schema.Struct({
   headBranch: Text,
   baseBranch: Text,
   headSha: Text,
+  /** What was saved as its head before. A force-push takes these off the branch, not off the run. */
+  earlierHeads: Schema.fromJsonString(Schema.Array(Schema.String)),
   belowNumber: Schema.NullOr(Schema.Int),
   /** Every one it ever stood on, whose work it can still have. */
   belowNumbers: Schema.fromJsonString(Schema.Array(Schema.Int)),
@@ -183,6 +199,8 @@ interface MoveInput {
           | "defaultBranch"
           | "startCommit"
           | "checkedCommit"
+          | "checkedLocalCommit"
+          | "checkedOutCommit"
           | "idleAskedAt"
           | "reviewThreadId"
           | "reviewState"
@@ -231,6 +249,14 @@ interface RecordInput {
   readonly pullRequestKey?: PullRequestKeyInput | undefined;
   readonly questionState?: typeof QuestionState.Type | undefined;
 }
+
+/** What the user decided, and what became of it. */
+type UpdateDecisionValues = Partial<
+  Pick<
+    StoredDecision,
+    "round" | "answer" | "answerText" | "answeredAt" | "changedTo" | "reworkState" | "pick"
+  >
+>;
 
 interface JoinPullRequestInput {
   readonly threadId: ThreadId;
@@ -300,6 +326,17 @@ export class InitiativeRunStore extends Context.Service<
       },
       InitiativeRunError
     >;
+    /** Null when the run doesn't have this decision. Checks nothing about the answer. */
+    readonly updateDecision: (
+      runId: InitiativeRunId,
+      id: InitiativeRunDecisionId,
+      values: UpdateDecisionValues,
+    ) => Effect.Effect<StoredDecision | null, InitiativeRunError>;
+    /** Forgets a question T3 caught, because the user answered it after all. */
+    readonly removeQuestion: (
+      runId: InitiativeRunId,
+      requestId: string,
+    ) => Effect.Effect<void, InitiativeRunError>;
     /** Null when the thread has no open run. */
     readonly joinPullRequest: (
       input: JoinPullRequestInput,
@@ -350,13 +387,22 @@ const RUN_BOOKKEEPING = [
   "defaultBranch",
   "startCommit",
   "checkedCommit",
+  "checkedLocalCommit",
+  "checkedOutCommit",
   "idleAskedAt",
   "reviewTries",
   "reviewCovers",
 ];
-const PULL_REQUEST_BOOKKEEPING = ["headBranch", "baseBranch", "headSha", "seenDraft", "seenAt"];
+const PULL_REQUEST_BOOKKEEPING = [
+  "headBranch",
+  "baseBranch",
+  "headSha",
+  "earlierHeads",
+  "seenDraft",
+  "seenAt",
+];
 
-const JSON_FIELDS = ["taskIds", "workerIds", "belowNumbers", "options"];
+const JSON_FIELDS = ["taskIds", "workerIds", "belowNumbers", "earlierHeads", "options", "pick"];
 const columnOf = (field: string) =>
   field.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`) +
   (JSON_FIELDS.includes(field) ? "_json" : "");
@@ -674,12 +720,16 @@ const make = Effect.gen(function* () {
     before: StoredRunPullRequest,
     after: StoredRunPullRequest,
   ) {
+    const isReplaced = before.headSha !== null && before.headSha !== after.headSha;
+    const earlierHeads = isReplaced
+      ? union(before.earlierHeads, [before.headSha])
+      : before.earlierHeads;
     return yield* saveRow(
       (columns) => sql`
         UPDATE initiative_run_pull_requests SET ${columns} WHERE ${isPullRequest(before)}
       `,
       yield* encodePullRequest(before),
-      yield* encodePullRequest(after),
+      yield* encodePullRequest({ ...after, earlierHeads }),
       PULL_REQUEST_BOOKKEEPING,
     );
   });
@@ -833,6 +883,8 @@ const make = Effect.gen(function* () {
             defaultBranch: input.defaultBranch ?? null,
             startCommit: input.startCommit ?? null,
             checkedCommit: null,
+            checkedLocalCommit: null,
+            checkedOutCommit: null,
             idleAskedAt: null,
             reviewThreadId: null,
             reviewState: null,
@@ -945,6 +997,13 @@ const make = Effect.gen(function* () {
             };
           }
           const answersCaught = byAgent && existing?.source === "question";
+          // T3 Code tells the agent to do this when the question needs the user after all.
+          const leavesCaught =
+            answersCaught &&
+            input.id !== undefined &&
+            input.kind === "left-for-you" &&
+            input.choice === undefined &&
+            existing.choice === null;
           // What the user was asked stays as it was asked.
           const saying: RecordInput = answersCaught
             ? {
@@ -952,7 +1011,7 @@ const make = Effect.gen(function* () {
                 question: undefined,
                 header: undefined,
                 options: undefined,
-                kind: undefined,
+                kind: leavesCaught ? "left-for-you" : undefined,
                 important: undefined,
               }
             : input;
@@ -967,7 +1026,12 @@ const make = Effect.gen(function* () {
               "Only T3 Code can save or change a problem or a fundamental question.",
             );
           }
-          if (byAgent && existing?.kind === "decision" && saying.kind === "left-for-you") {
+          if (
+            byAgent &&
+            !leavesCaught &&
+            existing?.kind === "decision" &&
+            saying.kind === "left-for-you"
+          ) {
             return yield* refuse(
               "invalid",
               "A decision can't become something left for the user. Save that as a new item with a differently worded question.",
@@ -1081,6 +1145,7 @@ const make = Effect.gen(function* () {
             answeredAt: null,
             changedTo: null,
             reworkState: null,
+            pick: null,
             createdAt: at,
             updatedAt: at,
             ...passed,
@@ -1097,6 +1162,46 @@ const make = Effect.gen(function* () {
       );
     },
   );
+
+  const updateDecision: InitiativeRunStore["Service"]["updateDecision"] = Effect.fn(
+    "InitiativeRunStore.updateDecision",
+  )(function* (runId, id, values) {
+    return yield* changing(
+      Effect.gen(function* () {
+        const existing = yield* readDecision(runId, id);
+        if (existing === undefined) return null;
+        yield* noteChange(
+          runId,
+          yield* saveRow(
+            (columns) => sql`
+              UPDATE initiative_run_decisions SET ${columns}
+              WHERE run_id = ${runId} AND decision_id = ${id}
+            `,
+            yield* encodeDecision(existing),
+            yield* encodeDecision({ ...existing, ...values }),
+          ),
+        );
+        const updated = yield* readDecision(runId, id);
+        return withWorkersTasks(updated!, yield* readTasks(existing.coordinatorThreadId));
+      }),
+    );
+  });
+
+  const removeQuestion: InitiativeRunStore["Service"]["removeQuestion"] = Effect.fn(
+    "InitiativeRunStore.removeQuestion",
+  )(function* (runId, requestId) {
+    yield* changing(
+      Effect.gen(function* () {
+        const removed = yield* sql`
+          DELETE FROM initiative_run_decisions
+          WHERE run_id = ${runId} AND request_id = ${requestId} AND source = 'question'
+            AND answer IS NULL AND rework_state IS NULL
+          RETURNING decision_id
+        `;
+        yield* noteChange(runId, removed.length > 0 ? true : null);
+      }),
+    );
+  });
 
   const joinPullRequest: InitiativeRunStore["Service"]["joinPullRequest"] = Effect.fn(
     "InitiativeRunStore.joinPullRequest",
@@ -1128,6 +1233,7 @@ const make = Effect.gen(function* () {
             headBranch: input.headBranch ?? null,
             baseBranch: input.baseBranch ?? null,
             headSha: input.headSha ?? null,
+            earlierHeads: [],
             belowNumber: null,
             belowNumbers: [],
             threadId: directWorker ?? threadId,
@@ -1213,6 +1319,18 @@ const make = Effect.gen(function* () {
         }),
       )
       .pipe(
+        // SQLite ends the whole transaction itself on a full disk, and with it any savepoint.
+        Effect.catchCause((cause) => {
+          const isDefect = cause.reasons.some(Cause.isDieReason);
+          const isDatabase = cause.reasons.every(
+            (reason) =>
+              (Cause.isDieReason(reason) && SqlError.isSqlError(reason.defect)) ||
+              (Cause.isFailReason(reason) && SqlError.isSqlError(reason.error)),
+          );
+          return isDefect && isDatabase
+            ? Effect.fail(saveFailed(Cause.squash(cause)))
+            : Effect.failCause(cause);
+        }),
         Effect.catchIf(SqlError.isSqlError, (error) => Effect.fail(saveFailed(error))),
         Effect.uninterruptible,
       );
@@ -1226,6 +1344,8 @@ const make = Effect.gen(function* () {
     open,
     move,
     record,
+    updateDecision,
+    removeQuestion,
     joinPullRequest,
     updatePullRequest,
     held,

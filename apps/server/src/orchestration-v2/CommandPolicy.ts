@@ -1,4 +1,5 @@
 import { CommandId, ThreadId, type RunId } from "@t3tools/contracts/baseSchemas";
+import { waitsForRequest } from "@t3tools/shared/plainTextQuestion";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
@@ -249,7 +250,7 @@ export function unattendedSteerAllowed(
     projection.providerTurns.some(
       (turn) => turn.runAttemptId === target.activeAttemptId && turn.status === "running",
     ) &&
-    !projection.runtimeRequests.some((request) => request.status === "pending") &&
+    !waitsForRequest(projection.runtimeRequests) &&
     !projection.runs.some((run) => run.status === "queued" && run.queueHeld === true) &&
     turns?.supportsActiveSteering === true &&
     turns.activeSteeringInterruptsTools !== true &&

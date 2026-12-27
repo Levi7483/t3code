@@ -407,6 +407,20 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
           )
         ) : null}
         {children}
+        {canResume && !isEditingQueuedMessage ? (
+          <Button
+            size="icon-sm"
+            variant="outline"
+            {...pointerFocusProps}
+            onClick={() => {
+              if (stopPhase !== "landed") onResume?.();
+            }}
+            disabled={isSendBusy || isSendHeld || isSendDisabled || isEnvironmentUnavailable}
+            aria-label={gt`Resume thread`}
+          >
+            <PlayIcon className="size-3.5 fill-current" aria-hidden="true" />
+          </Button>
+        ) : null}
         <button
           type="submit"
           className={cn(messageActionPillClassName, "h-8 sm:h-7", compact ? "px-3" : "px-4")}

@@ -2,12 +2,22 @@
 import * as NodeCrypto from "node:crypto";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
+  type InitiativeRunAnswer,
+  type InitiativeRunConfidence,
   InitiativeRunDecisionId,
   type InitiativeRunDecisionKind,
+  type InitiativeRunDecisionSource,
   type InitiativeRunId,
+  type InitiativeRunOption,
   type InitiativeRunPullRequestState,
+  type InitiativeRunReviewState,
+  type InitiativeRunReworkState,
+  type InitiativeRunState,
 } from "@t3tools/contracts/initiativeRun";
 import type { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
+import type { PullRequestState } from "@t3tools/contracts/pullRequest";
+
+import type { StoredPick } from "./InitiativeRunStore.ts";
 
 type DecisionSource =
   | { readonly requestId: string; readonly questionId: string }
@@ -20,6 +30,14 @@ type DecisionSource =
     }
   /** T3's own, such as one problem per pull request and kind. */
   | { readonly key: string };
+
+const hashOf = (value: unknown) =>
+  NodeCrypto.createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 32);
+
+const byText = (left: unknown, right: unknown) => {
+  const [one, other] = [JSON.stringify(left), JSON.stringify(right)];
+  return one < other ? -1 : one > other ? 1 : 0;
+};
 
 const normalizedQuestion = (question: string) => question.trim().toLowerCase().replace(/\s+/g, " ");
 
@@ -37,12 +55,7 @@ export const decisionId = (runId: InitiativeRunId, from: DecisionSource) => {
             from.copy ?? 0,
           ]
         : ["key", from.key];
-  return InitiativeRunDecisionId.make(
-    NodeCrypto.createHash("sha256")
-      .update(JSON.stringify([runId, ...source]))
-      .digest("hex")
-      .slice(0, 32),
-  );
+  return InitiativeRunDecisionId.make(hashOf([runId, ...source]));
 };
 
 type NamedTasks = ReadonlyArray<InitiativeTaskId> | null;
@@ -86,16 +99,36 @@ interface PullRequestKey {
 
 interface TouchablePullRequest extends PullRequestKey {
   readonly threadId: ThreadId | null;
+  /** The one task it was made for, or null when there were several or none. */
+  readonly taskId: InitiativeTaskId | null;
   readonly workerIds: ReadonlyArray<ThreadId>;
   readonly taskIds: ReadonlyArray<InitiativeTaskId>;
   /** Every one it ever stood on. */
   readonly belowNumbers: ReadonlyArray<number>;
   readonly state: InitiativeRunPullRequestState;
+  readonly headBranch: string | null;
+  readonly baseBranch: string | null;
+  readonly seenState: PullRequestState | null;
 }
 
+/** Whether `lower` got the work of `pr` when that was merged into its branch. */
+export const wasMergedInto = (pr: TouchablePullRequest, lower: TouchablePullRequest) =>
+  pr !== lower &&
+  pr.host === lower.host &&
+  pr.repository === lower.repository &&
+  pr.seenState === "merged" &&
+  (pr.baseBranch === null || lower.headBranch === null
+    ? pr.belowNumbers.includes(lower.number)
+    : pr.baseBranch === lower.headBranch);
+
+/** Joined first by the coordinator or the reviewer, whatever came later: anyone's work can be in it. */
+const isUnclear = (pr: TouchablePullRequest) =>
+  pr.state !== "before" && (pr.threadId === null || !pr.workerIds.includes(pr.threadId));
+
 /**
- * The pull requests that changing a decision could change: its own, and all stacked on those. An
- * unclear link counts, since holding too many pull requests is better than too few.
+ * The pull requests that changing a decision could change: its own, those these were merged into,
+ * and all stacked on them. An unclear link counts, since holding too many pull requests is better
+ * than too few.
  */
 export const pullRequestsTouched = <PullRequest extends TouchablePullRequest>(
   {
@@ -108,12 +141,11 @@ export const pullRequestsTouched = <PullRequest extends TouchablePullRequest>(
     readonly prKey?: PullRequestKey | null | undefined;
   },
   prs: ReadonlyArray<PullRequest>,
+  { withUnclear = true }: { readonly withUnclear?: boolean } = {},
 ): ReadonlyArray<PullRequest> => {
   const isOfWorker = (pr: PullRequest) =>
     worker !== null && (pr.threadId === worker || pr.workerIds.includes(worker));
-  // Joined first by the coordinator or the reviewer, whatever came later: anyone's work can be in it.
-  const isUnclear = (pr: PullRequest) =>
-    pr.state !== "before" && (pr.threadId === null || !pr.workerIds.includes(pr.threadId));
+  const counts = (pr: PullRequest) => withUnclear && isUnclear(pr);
   let own: ReadonlyArray<PullRequest>;
   if (prKey != null && taskIds?.length !== 0) {
     const named = prs.filter(
@@ -123,25 +155,469 @@ export const pullRequestsTouched = <PullRequest extends TouchablePullRequest>(
     own = named.length > 0 ? named : prs;
   } else if (taskIds !== null && taskIds.length > 0) {
     own = prs.filter(
-      (pr) => isOfWorker(pr) || isUnclear(pr) || pr.taskIds.some((id) => taskIds.includes(id)),
+      (pr) => isOfWorker(pr) || counts(pr) || pr.taskIds.some((id) => taskIds.includes(id)),
     );
   } else if (worker !== null) {
-    own = prs.some(isOfWorker) ? prs.filter((pr) => isOfWorker(pr) || isUnclear(pr)) : prs;
+    own = prs.some(isOfWorker) ? prs.filter((pr) => isOfWorker(pr) || counts(pr)) : prs;
   } else {
     own = taskIds === null ? prs : [];
   }
+  return withStacks(own, prs);
+};
+
+/** These, those they were merged into, and all stacked on them. */
+const withStacks = <PullRequest extends TouchablePullRequest>(
+  own: ReadonlyArray<PullRequest>,
+  prs: ReadonlyArray<PullRequest>,
+): ReadonlyArray<PullRequest> => {
   const touched = new Set(own);
   // A set also visits what is added while it is read, so this climbs the whole stack.
-  for (const below of touched) {
+  for (const next of touched) {
     for (const pr of prs) {
       if (
-        pr.belowNumbers.includes(below.number) &&
-        pr.host === below.host &&
-        pr.repository === below.repository
+        pr.host === next.host &&
+        pr.repository === next.repository &&
+        (pr.belowNumbers.includes(next.number) || wasMergedInto(next, pr))
       ) {
         touched.add(pr);
       }
     }
   }
   return prs.filter((pr) => touched.has(pr));
+};
+
+/** These tasks and all that waited for them, directly or through others. */
+const withWaiting = (
+  taskIds: ReadonlyArray<InitiativeTaskId>,
+  tasks: ReadonlyArray<WaitingTask>,
+): ReadonlyArray<InitiativeTaskId> => {
+  const found = new Set(taskIds);
+  // A set also visits what is added while it is read, so this climbs through every wait.
+  for (const id of found) {
+    for (const task of tasks) if (task.waitsFor.includes(id)) found.add(task.id);
+  }
+  return [...found];
+};
+
+interface WaitingTask {
+  readonly id: InitiativeTaskId;
+  readonly waitsFor: ReadonlyArray<InitiativeTaskId>;
+}
+
+/** What changing a decision could change, and what the user has to say about it. */
+export const pullRequestsOf = <PullRequest extends TouchablePullRequest>(
+  decision: Parameters<typeof pullRequestsTouched>[0] & {
+    readonly kind: InitiativeRunDecisionKind;
+    readonly choice: string | null;
+    readonly reworkState: InitiativeRunReworkState | null;
+    readonly pick: StoredPick | null;
+  },
+  reworkTaskIds: ReadonlyArray<InitiativeTaskId>,
+  tasks: ReadonlyArray<WaitingTask>,
+  prs: ReadonlyArray<PullRequest>,
+): {
+  readonly pullRequests: ReadonlyArray<PullRequest>;
+  /** What Finish saves, so that no later change to the links lets go of any. */
+  readonly pickToSave: StoredPick;
+  /** Null when there is nothing to pick. */
+  readonly pick: {
+    readonly hold: ReadonlyArray<PullRequest>;
+    readonly letGo: ReadonlyArray<PullRequest>;
+    /** Held as well: too many is better than too few. */
+    readonly undecided: ReadonlyArray<PullRequest>;
+  } | null;
+} => {
+  const { taskIds, pick } = decision;
+  const own = { ...decision, taskIds: taskIds === null ? null : withWaiting(taskIds, tasks) };
+  const linked = new Set([
+    ...pullRequestsTouched(own, prs),
+    // A pull request that only its rework changes has to wait for the answer as well.
+    ...(reworkTaskIds.length === 0
+      ? []
+      : pullRequestsTouched(
+          { workerThreadId: null, taskIds: withWaiting(reworkTaskIds, tasks) },
+          prs,
+        )),
+  ]);
+  const holdsWork = (pr: PullRequest) => withStacks([pr], prs).some(isOpenHeld);
+  // Its worker's other work says nothing about who built on this task.
+  const isFoundFor = (id: InitiativeTaskId) => {
+    const waiting = withWaiting([id], tasks);
+    return prs.some(
+      (pr) =>
+        holdsWork(pr) &&
+        !isUnclear(pr) &&
+        (pr.taskId === null
+          ? pr.taskIds.length > 0 && pr.taskIds.every((other) => waiting.includes(other))
+          : waiting.includes(pr.taskId)),
+    );
+  };
+  const isFound =
+    decision.prKey == null && taskIds !== null && taskIds.length > 0
+      ? taskIds.every(isFoundFor)
+      : pullRequestsTouched(own, prs, { withUnclear: false }).some(holdsWork);
+  const isOpenQuestion =
+    decision.kind === "fundamental" && decision.choice === null && decision.reworkState !== "ready";
+  const asks = isAnswerable(decision) && (pick?.letGo != null || (!isFound && !isOpenQuestion));
+  const isIn =
+    (keys: ReadonlyArray<PullRequestKey> | null = null) =>
+    (pr: PullRequest) =>
+      keys?.some((key) => isSame(key, pr)) === true;
+  const isPicked = isIn(pick?.hold);
+  const isLetGo = isIn(pick?.letGo);
+  const held = new Set(withStacks(prs.filter(isPicked), prs));
+  const touched = prs.filter((pr) => linked.has(pr) || held.has(pr));
+  const saved = {
+    hold: touched
+      .filter(({ state }) => state === "held")
+      .map(({ host, repository, number }) => ({ host, repository, number })),
+    letGo: asks ? (pick?.letGo ?? []) : null,
+  };
+  // One that is closed or merged still counts while open work stands on it or came to have it.
+  const others = asks
+    ? prs.filter(
+        (pr) =>
+          pr.state === "held" &&
+          !linked.has(pr) &&
+          withStacks([pr], prs).some((other) => isOpenHeld(other) && !linked.has(other)),
+      )
+    : [];
+  const unknown = new Set(
+    withStacks(
+      others.filter((pr) => !isPicked(pr) && !isLetGo(pr)),
+      prs,
+    ),
+  );
+  return {
+    pullRequests: touched,
+    pickToSave: saved,
+    pick:
+      others.length === 0
+        ? null
+        : {
+            hold: others.filter((pr) => held.has(pr)),
+            letGo: others.filter((pr) => !held.has(pr) && !unknown.has(pr)),
+            undecided: others.filter((pr) => !held.has(pr) && unknown.has(pr)),
+          },
+  };
+};
+
+interface AnsweredDecision {
+  readonly kind: InitiativeRunDecisionKind;
+  readonly round: number;
+  readonly important: boolean;
+  readonly answer: InitiativeRunAnswer | null;
+  readonly reworkState: InitiativeRunReworkState | null;
+  /** What changing it would touch. */
+  readonly pullRequests: ReadonlyArray<PullRequestKey>;
+  readonly pick: { readonly undecided: ReadonlyArray<PullRequestKey> } | null;
+}
+
+/** All that wait for a decision, also those of which nobody said yet whether they rest on it. */
+const heldBy = ({ pullRequests, pick }: Pick<AnsweredDecision, "pullRequests" | "pick">) =>
+  pick === null ? pullRequests : [...pullRequests, ...pick.undecided];
+
+interface HeldPullRequest extends PullRequestKey {
+  readonly belowNumber: number | null;
+  readonly state: InitiativeRunPullRequestState;
+  readonly notDraft: boolean;
+  readonly userReadied: boolean;
+  readonly seenState: PullRequestState | null;
+}
+
+const isSame = (left: PullRequestKey, right: PullRequestKey) =>
+  left.host === right.host && left.repository === right.repository && left.number === right.number;
+
+/** Whether the user can answer it in an interview. The other kinds are only shown. */
+export const isAnswerable = ({ kind }: Pick<AnsweredDecision, "kind">) =>
+  kind === "decision" || kind === "fundamental";
+
+/** Unlike its answer, a rework that isn't over says for sure that the work may still change. */
+const isReworking = ({ reworkState }: Pick<AnsweredDecision, "reworkState">) =>
+  reworkState === "waiting" || reworkState === "ready";
+
+/** Whether the pull requests it touches have to wait: no interview has settled it yet. */
+export const isBlocking = (
+  decision: Pick<AnsweredDecision, "kind" | "round" | "reworkState">,
+  round: number,
+) => isReworking(decision) || (isAnswerable(decision) && decision.round === round);
+
+const isClosed = ({ seenState }: Pick<HeldPullRequest, "seenState">) =>
+  seenState === "merged" || seenState === "closed";
+const isOpenHeld = (pr: Pick<HeldPullRequest, "state" | "seenState">) =>
+  pr.state === "held" && !isClosed(pr);
+
+/** The held pull requests that no decision holds back, lowest of each stack first. */
+export const releaseOf = <PullRequest extends HeldPullRequest>(
+  prs: ReadonlyArray<PullRequest>,
+  decisions: ReadonlyArray<AnsweredDecision>,
+  round: number,
+): ReadonlyArray<{
+  readonly pullRequest: PullRequest;
+  /** False when there is nothing left to mark ready, nor to check. */
+  readonly marksReady: boolean;
+}> => {
+  const blocked = decisions.filter((decision) => isBlocking(decision, round)).flatMap(heldBy);
+  return lowestFirst(prs)
+    .filter((pr) => pr.state === "held" && !blocked.some((key) => isSame(key, pr)))
+    .map((pullRequest) => ({
+      pullRequest,
+      marksReady: !isClosed(pullRequest) && !pullRequest.userReadied,
+    }));
+};
+
+/**
+ * What keeping `decision` after all releases: its own pull requests and those they stand on, which
+ * an earlier Keep after all may have left. None goes ahead of one below it that stays held.
+ */
+export const releaseKept = <PullRequest extends HeldPullRequest & { readonly createdAt: string }>(
+  prs: ReadonlyArray<PullRequest>,
+  decisions: ReadonlyArray<AnsweredDecision>,
+  decision: AnsweredDecision & { readonly updatedAt: string },
+  round: number,
+) => {
+  const belowOf = (pr: PullRequest) =>
+    prs.find((below) => isSame(below, { ...pr, number: pr.belowNumber ?? 0 }));
+  const free = new Map<PullRequest, ReturnType<typeof releaseOf<PullRequest>>[number]>();
+  const others = decisions.filter((other) => other !== decision);
+  for (const entry of releaseOf(prs, others, round)) {
+    const { pullRequest } = entry;
+    const below = belowOf(pullRequest);
+    const waitsForBelow =
+      below !== undefined && below.state === "held" && !isClosed(below) && !free.has(below);
+    // One that came later has been in no interview yet.
+    if (pullRequest.createdAt <= decision.updatedAt && !waitsForBelow) free.set(pullRequest, entry);
+  }
+  const kept = new Set(
+    [...free.keys()].filter((pr) => heldBy(decision).some((key) => isSame(key, pr))),
+  );
+  // A set also visits what is added while it is read, so this goes down the whole stack.
+  for (const pr of kept) {
+    const below = belowOf(pr);
+    if (below !== undefined && free.has(below)) kept.add(below);
+  }
+  return [...free].flatMap(([pr, entry]) => (kept.has(pr) ? [entry] : []));
+};
+
+/** In an order in which none comes before one it stands on. Give it the whole stack. */
+export const lowestFirst = <
+  PullRequest extends PullRequestKey & { readonly belowNumber: number | null },
+>(
+  prs: ReadonlyArray<PullRequest>,
+): ReadonlyArray<PullRequest> => {
+  const depthOf = (pr: PullRequest) => {
+    const passed = new Set<PullRequest>();
+    for (let next: PullRequest | undefined = pr; next !== undefined && !passed.has(next);) {
+      const above: PullRequest = next;
+      passed.add(above);
+      next = prs.find((below) => isSame(below, { ...above, number: above.belowNumber ?? 0 }));
+    }
+    return passed.size;
+  };
+  return prs
+    .map((pr) => ({ pr, depth: depthOf(pr) }))
+    .toSorted((left, right) => left.depth - right.depth)
+    .map(({ pr }) => pr);
+};
+
+interface ReviewedDecision {
+  readonly decisionId: InitiativeRunDecisionId;
+  readonly kind: InitiativeRunDecisionKind;
+  readonly source: InitiativeRunDecisionSource;
+  readonly question: string;
+  readonly options: ReadonlyArray<InitiativeRunOption>;
+  readonly choice: string | null;
+  readonly reason: string | null;
+  readonly evidence: string | null;
+  readonly confidence: InitiativeRunConfidence | null;
+  readonly undoable: boolean | null;
+}
+
+/** Another value means that the independent check looked at something else than there is now. */
+export const reviewCovers = (
+  prs: ReadonlyArray<
+    Pick<HeldPullRequest, keyof PullRequestKey | "state"> & {
+      readonly headSha: string | null;
+    }
+  >,
+  decisions: ReadonlyArray<ReviewedDecision>,
+) =>
+  hashOf([
+    prs
+      // One that was merged or closed since keeps its place: that is no new work to check.
+      .filter(({ state }) => state === "held")
+      .map(({ host, repository, number, headSha }) => [host, repository, number, headSha])
+      .toSorted(byText),
+    decisions
+      .filter((decision) => isAnswerable(decision) && decision.source !== "reviewer")
+      // An agent can still change its own decision. What the user answers changes none of these.
+      .map((decision) => [
+        decision.decisionId,
+        decision.question,
+        decision.options,
+        decision.choice,
+        decision.reason,
+        decision.evidence,
+        decision.confidence,
+        decision.undoable,
+      ])
+      .toSorted(byText),
+  ]);
+
+/** What the user looks at, so that nothing else is finished. The revision alone misses some of it. */
+export const interviewFingerprint = (
+  revision: number,
+  decisions: ReadonlyArray<
+    Pick<AnsweredDecision, "pullRequests" | "pick"> & {
+      readonly decisionId: InitiativeRunDecisionId;
+    }
+  >,
+) =>
+  hashOf([
+    revision,
+    decisions.map(({ decisionId: id, pullRequests, pick }) => [
+      id,
+      ...[pullRequests, pick?.undecided ?? []].map((keys) =>
+        keys.map(({ host, repository, number }) => [host, repository, number]),
+      ),
+    ]),
+  ]);
+
+/**
+ * Whether the interview needs the independent check: always the first one, and a later one when
+ * reworked or new pull requests could come out of it. Whoever starts that check goes by this and
+ * `isReviewed`, or an interview could wait for one that never comes.
+ */
+export const isReviewNeeded = (
+  state: InitiativeRunState,
+  decisions: ReadonlyArray<AnsweredDecision>,
+  prs: ReadonlyArray<HeldPullRequest>,
+) =>
+  state === "ended" ||
+  decisions.some(({ reworkState }) => reworkState === "ready") ||
+  releaseOf(
+    prs,
+    decisions.filter(({ reworkState }) => reworkState === "waiting"),
+    0,
+  ).some(({ pullRequest }) => !isClosed(pullRequest));
+
+/**
+ * Whether the user can go on with the interview, and not only wait for rework. The page decides
+ * the same for itself, as `onlyWaits` of `finishPreview`.
+ */
+export const isInterviewReady = (
+  { state, round }: { readonly state: InitiativeRunState; readonly round: number },
+  decisions: ReadonlyArray<AnsweredDecision>,
+  prs: ReadonlyArray<HeldPullRequest>,
+) => {
+  if (state !== "rework") return state === "ended";
+  const waiting = decisions.filter(({ reworkState }) => reworkState === "waiting");
+  return (
+    waiting.length === 0 ||
+    decisions.some(
+      (decision) =>
+        isAnswerable(decision) && decision.round === round && decision.reworkState !== "waiting",
+    ) ||
+    releaseOf(prs, waiting, 0).some(({ pullRequest }) => !isClosed(pullRequest))
+  );
+};
+
+/** Whether the independent check is over and looked at what there is now. */
+export const isReviewed = (
+  run: {
+    readonly reviewState: InitiativeRunReviewState | null;
+    readonly reviewCovers: string | null;
+  },
+  covers: string,
+) => run.reviewState !== null && run.reviewState !== "running" && run.reviewCovers === covers;
+
+/** Why the interview can't be finished yet: the first that applies, or null when it can. */
+export const finishBlocker = ({
+  run,
+  decisions,
+  pullRequests,
+  covers,
+  unfinishedWorkers,
+}: {
+  readonly run: {
+    readonly state: InitiativeRunState;
+    readonly round: number;
+    readonly reviewState: InitiativeRunReviewState | null;
+    readonly reviewCovers: string | null;
+  };
+  readonly decisions: ReadonlyArray<AnsweredDecision>;
+  readonly pullRequests: ReadonlyArray<HeldPullRequest>;
+  /** `reviewCovers` of what there is now. */
+  readonly covers: string;
+  /** The titles of the workers that aren't done, tasks that are being started included. */
+  readonly unfinishedWorkers: ReadonlyArray<string>;
+}): string | null => {
+  if (run.state !== "ended" && run.state !== "rework") {
+    return "This run isn't waiting for an interview.";
+  }
+  const unanswered = decisions.filter((decision) => needsAnswer(decision, run.round)).length;
+  if (unanswered > 0) {
+    return unanswered === 1
+      ? "1 decision still needs your answer."
+      : `${unanswered} decisions still need your answer.`;
+  }
+  const unpicked = decisions.filter((decision) => needsPick(decision, run.round)).length;
+  if (unpicked > 0) {
+    return unpicked === 1
+      ? "Say which pull requests 1 changed answer holds back."
+      : `Say which pull requests ${unpicked} changed answers hold back.`;
+  }
+  if (unfinishedWorkers.length > 0) {
+    const names = unfinishedWorkers.map((title) => `"${title}"`).join(", ");
+    return unfinishedWorkers.length === 1
+      ? `${names} isn't done yet. Wait for it, answer it, or stop it.`
+      : `These workers aren't done yet: ${names}. Wait for them, answer them, or stop them.`;
+  }
+  if (isReviewed(run, covers) || !isReviewNeeded(run.state, decisions, pullRequests)) return null;
+  return run.reviewState === "running"
+    ? "The check of the pull requests is still running. Try again when it is done."
+    : "The pull requests haven't been checked as they are now. Try again when that is done.";
+};
+
+/** Whether the interview can't be finished without an answer to it. */
+const needsAnswer = (decision: AnsweredDecision, round: number) =>
+  isAnswerable(decision) &&
+  // A small choice was changed by the user, so its rework needs a look like any other.
+  (decision.important || decision.reworkState === "ready") &&
+  decision.round === round &&
+  decision.reworkState !== "waiting" &&
+  decision.answer === null;
+
+/** Whether the user still has to say which pull requests their changed answer holds. */
+const needsPick = ({ answer, pick, ...decision }: AnsweredDecision, round: number) =>
+  answer === "change" &&
+  decision.round === round &&
+  decision.reworkState !== "waiting" &&
+  pick !== null &&
+  pick.undecided.length > 0;
+
+/** What finishing the interview makes of a decision, or null when it stays as it is. */
+export const settleAnswer = (
+  decision: AnsweredDecision & { readonly answerText: string | null },
+  round: number,
+  prs: ReadonlyArray<HeldPullRequest>,
+): {
+  readonly reworkState: InitiativeRunReworkState;
+  readonly changedTo?: string | null;
+} | null => {
+  if (!isAnswerable(decision) || decision.round !== round || decision.reworkState === "waiting") {
+    return null;
+  }
+  if (decision.answer === "change") {
+    const touchesOpen = prs.some(
+      (pr) =>
+        pr.state !== "before" && !isClosed(pr) && heldBy(decision).some((key) => isSame(key, pr)),
+    );
+    // An answered question that no open pull request rests on is only something to know.
+    const reworkState = decision.kind === "fundamental" && !touchesOpen ? "done" : "waiting";
+    return { reworkState, changedTo: decision.answerText };
+  }
+  return decision.answer === "keep" && decision.reworkState === "ready"
+    ? { reworkState: "done" }
+    : null;
 };

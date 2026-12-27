@@ -1,11 +1,15 @@
 import { INITIATIVE_MEMORY_CONTEXT_CHARS } from "@t3tools/contracts/initiative";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 
+import { PULL_REQUEST_RULE, runSection } from "./initiativeRunRules.ts";
+
 interface InitiativeContextInput {
   readonly name: string;
   readonly goal: string;
   readonly instructions: string;
   readonly memory: string;
+  /** What an autonomous run is to reach. Null or absent while none is on. */
+  readonly runGoal?: string | null;
 }
 
 /** What users and agents wrote must not close the block it is quoted in. */
@@ -57,7 +61,15 @@ const APPROVAL_RULES = {
   turnEnd: [
     "- After proposing, say in a sentence or two what waits for the user's approval and end your turn. When a worker finishes, tell the user its result.",
   ],
+  merge: [
+    "- When the user asks to merge finished work, that is a follow-up: tell the worker whose branch it is with `t3_thread_send`, and say in the message that the user asked for the merge and, after an autonomous run, that the run is over. Propose a task for it only if that worker is gone.",
+  ],
 };
+
+const openRunSection = (
+  role: "coordinator" | "worker",
+  { runGoal = null }: InitiativeContextInput,
+): ReadonlyArray<string> => (runGoal === null ? [] : runSection(role, quoted(runGoal)));
 
 export function buildCoordinatorContext({
   planApproval = false,
@@ -71,6 +83,7 @@ export function buildCoordinatorContext({
     `You coordinate the initiative "${quoted(input.name)}" in T3 Code.`,
     `Goal: ${orElse(input.goal, "Not set. Ask the user when you need it.")}`,
     "",
+    ...openRunSection("coordinator", input),
     ...(planApproval
       ? APPROVAL_RULES.work
       : [
@@ -91,6 +104,8 @@ export function buildCoordinatorContext({
           "- After starting workers and linking them to their tasks, say what you started in a sentence or two and end your turn. When a worker finishes, tell the user its result.",
         ]),
     "- In a git repository, finished work stays on its worker's branch. Nobody merges into or otherwise changes the project's checkout or its current branch unless the user asks; when they do, say so in the worker's brief.",
+    PULL_REQUEST_RULE,
+    ...(planApproval ? APPROVAL_RULES.merge : []),
     "- Memory is for what later workers need, never for the details of the current task. When the user states a lasting requirement, decision, preference or pitfall, save it with `initiative_memory_write` before you reply.",
     "- When this initiative follows a Linear project and a task with a Linear issue is finished (the user accepts its result, or you learn its pull request was merged), call `initiative_linear_suggest` once with a short comment for that issue. Suggest a project update only when the user asks. Don't suggest again what the user dismissed unless they ask. Never say a suggestion was posted: only the user can post it.",
     "",
@@ -104,7 +119,9 @@ export function buildWorkerContext(input: InitiativeContextInput): string {
     `You are a worker on the initiative "${quoted(input.name)}" in T3 Code.`,
     `Goal: ${orElse(input.goal, "Not set.")}`,
     "",
+    ...openRunSection("worker", input),
     "- If you work in a worktree, finished work stays on its branch. Never merge into or otherwise change the project's checkout or its current branch unless the user asked for it.",
+    PULL_REQUEST_RULE,
     "- Follow the instructions and memory below. Save only lasting facts that later workers need, with `initiative_memory_write`; never the details of your own task.",
     ...DECISION_RULES,
     "",

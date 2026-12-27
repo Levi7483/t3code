@@ -40,6 +40,7 @@ import { BoardWorkers } from "./BoardWorkers";
 import { InitiativeBoard, NewTaskButton } from "./InitiativeBoard";
 import { openInitiativeChat } from "./openInitiative";
 import { type BoardSearch, useBoardTasks } from "./useBoardTasks";
+import { RunCard } from "./RunCard";
 import { useDisconnected } from "./useDisconnected";
 
 type BoardInitiative =
@@ -188,6 +189,7 @@ function LoadedInitiative({
       }
     >
       <div ref={contentRef} tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none">
+        <RunCard threadRef={threadRef} className="mx-4 mt-3 shrink-0" />
         {rows !== null ? (
           <InitiativeBoard
             threadRef={threadRef}

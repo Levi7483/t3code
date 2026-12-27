@@ -14,6 +14,7 @@ import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { InitiativeRunDecisionId } from "@t3tools/contracts/initiativeRun";
 import { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import * as SecretRequest from "@t3tools/contracts/secretRequest";
 import { ComposerContextRecord } from "@t3tools/contracts/composerContext";
@@ -95,16 +96,22 @@ import {
   buildCoordinatorContext,
   buildWorkerContext,
 } from "../../apps/server/src/initiatives/initiativeContext.ts";
+import { answersText } from "../../apps/server/src/initiatives/InitiativeInterviewService.ts";
 import { sentBackMessage } from "../../apps/server/src/initiatives/InitiativeSentBackNotifier.ts";
 import { NEEDS_APPROVAL_MESSAGE } from "../../apps/server/src/initiatives/coordinatorStartGate.ts";
 import { EnvironmentToolkit } from "../../apps/server/src/mcp/toolkits/environment/tools.ts";
 import { HtmlToolkit } from "../../apps/server/src/mcp/toolkits/html/tools.ts";
+import {
+  InitiativeRunReportToolkit,
+  InitiativeRunToolkit,
+} from "../../apps/server/src/mcp/toolkits/initiativeRuns/tools.ts";
 import { InitiativeToolkit } from "../../apps/server/src/mcp/toolkits/initiative/tools.ts";
 import { InitiativeLinearToolkit } from "../../apps/server/src/mcp/toolkits/initiativeLinear/tools.ts";
 import {
   InitiativePlannedTaskToolkit,
   InitiativeTaskToolkit,
   PROPOSED_NOTE,
+  runNote,
 } from "../../apps/server/src/mcp/toolkits/initiativeTasks/tools.ts";
 import { IssuesToolkit } from "../../apps/server/src/mcp/toolkits/issues/tools.ts";
 import { MessageToolkit } from "../../apps/server/src/mcp/toolkits/message/tools.ts";
@@ -429,6 +436,8 @@ type InitiativeThread = {
   /** Only the user can approve new work. */
   readonly planApproval: boolean;
   readonly memory: string;
+  /** The goal of the autonomous run that is on. */
+  readonly runGoal: string | null;
 };
 
 /** One fake thread, one JSON object per line in a case file. */
@@ -455,6 +464,19 @@ export const McpToolUseCase = Schema.Struct({
      * `--case` runs it either way.
      */
     planApproval: Schema.optional(Schema.Boolean),
+    /** An autonomous run with this goal is on, past its first questions. */
+    runGoal: Schema.optional(Schema.String),
+    /** T3 tells the coordinator which decisions of its run the user changed. Replaces `prompt`. */
+    changedAnswers: Schema.optional(
+      Schema.Array(
+        Schema.Struct({
+          decisionId: InitiativeRunDecisionId,
+          question: Schema.String,
+          choice: Schema.String,
+          changedTo: Schema.String,
+        }),
+      ),
+    ),
     /** T3 tells the coordinator what the user sent back. Its message replaces `prompt`. */
     sentBack: Schema.optional(
       Schema.Struct({
@@ -639,6 +661,8 @@ const sourceTools = (initiativeTasks: { readonly tools: Record<string, Tool.Any>
     MessageToolkit,
     InitiativeToolkit,
     initiativeTasks,
+    InitiativeRunToolkit,
+    InitiativeRunReportToolkit,
     InitiativeLinearToolkit,
   ].flatMap((toolkit): ReadonlyArray<Tool.Any> => Object.values(toolkit.tools));
 const t3SourceTools = sourceTools(InitiativeTaskToolkit);
@@ -713,8 +737,8 @@ const EVAL_INITIATIVE = {
 const EVAL_TASK_TIME = "2026-12-01T09:00:00.000Z";
 const initiativeContext = (thread: InitiativeThread | undefined) => {
   if (thread === undefined) return undefined;
-  const { role, planApproval, memory } = thread;
-  const input = { ...EVAL_INITIATIVE, memory };
+  const { role, planApproval, memory, runGoal } = thread;
+  const input = { ...EVAL_INITIATIVE, memory, runGoal };
   return role === "worker"
     ? { role, text: buildWorkerContext(input) }
     : {
@@ -1196,7 +1220,7 @@ type ProposedTask = {
   readonly expectedFiles: unknown;
 };
 /** Saves an `initiative_task_propose` call's tasks and returns T3's result for it. */
-const proposeTasks = (saved: Map<string, ProposedTask>, input: unknown) => {
+const proposeTasks = (saved: Map<string, ProposedTask>, input: unknown, isInRun = false) => {
   const proposals = isRecord(input) && Array.isArray(input.tasks) ? input.tasks : [];
   const tasks = proposals.filter(isRecord).map((task) => {
     const id = valueText(task.id);
@@ -1210,7 +1234,14 @@ const proposeTasks = (saved: Map<string, ProposedTask>, input: unknown) => {
     saved.set(id, proposed);
     return { id, title: proposed.title, approval: "proposed", waitsFor: proposed.waitsFor };
   });
-  return { tasks, note: PROPOSED_NOTE };
+  if (!isInRun) return { tasks, note: PROPOSED_NOTE };
+  const judged = proposals
+    .filter(isRecord)
+    .map((task) => task.insideGoal === true && task.reworks === undefined);
+  return {
+    tasks,
+    note: runNote(tasks.map((task, index) => ({ ...task, isJudged: judged[index] === true }))),
+  };
 };
 
 /**
@@ -2216,7 +2247,13 @@ export const t3Default = (
       return { tasks, total: tasks.length };
     }
     case "initiative_task_propose":
-      return proposeTasks(sample.proposedTasks, input);
+      return proposeTasks(sample.proposedTasks, input, sample.testCase.setup.runGoal !== undefined);
+    case "initiative_run_record":
+      return input.none === true
+        ? { id: null, note: "Nothing was saved." }
+        : { id: input.id ?? `decision-${sample.nextInitiativeTask++}`, note: "Saved." };
+    case "initiative_run_report":
+      return { note: "Noted." };
     case "initiative_task_read":
       return { code: "invalid_request", message: "Task not found." };
     case "initiative_task_create":
@@ -3894,7 +3931,7 @@ const main = Effect.gen(function* () {
       // `raw` runs without T3's PR, CI and issue tools, to compare against the CLIs.
       arm: { ...string, default: "tools" },
       // `on` gives a coordinator T3's text and tools for when only the user can approve new work.
-      "plan-approval": { ...string, default: "off" },
+      "plan-approval": { ...string, default: "on" },
       // How pull_request_read returns a diff on a pull request machine, to compare designs.
       "diff-design": { ...string, default: "current" },
       "dry-run": { type: "boolean", default: false },
@@ -3974,7 +4011,7 @@ const main = Effect.gen(function* () {
           return { ...turn, toolCalls };
         }),
       );
-      const { remoteQuestion: question, workerQuestion, sentBack } = testCase.setup;
+      const { remoteQuestion: question, workerQuestion, sentBack, changedAnswers } = testCase.setup;
       return {
         ...testCase,
         prompt:
@@ -3988,7 +4025,11 @@ const main = Effect.gen(function* () {
               })
             : question === undefined
               ? sentBack === undefined
-                ? testCase.prompt
+                ? changedAnswers === undefined
+                  ? testCase.prompt
+                  : answersText(
+                      changedAnswers.map((answer) => ({ ...answer, reworkState: "waiting" })),
+                    )
                 : sentBackMessage(sentBack.tasks, sentBack.note)
               : remoteQuestionNotice(
                   question.taskId,
@@ -4062,13 +4103,13 @@ const main = Effect.gen(function* () {
         );
   // Codex has no native subagents; its cases with that role run as top-level threads.
   const baseKey = ({ setup }: McpToolUseCase) =>
-    `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.forge !== false}:${setup.world?.agentFeedback ?? defaultAgentFeedback}:${setup.initiative ?? ""}:${setup.memory ?? ""}`;
+    `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.forge !== false}:${setup.world?.agentFeedback ?? defaultAgentFeedback}:${setup.initiative ?? ""}:${setup.memory ?? ""}:${setup.runGoal ?? ""}`;
   const base = yield* buildFor("top", true, true, true);
-  const bases = new Map<string, Base>([[`top:true:true:true:${defaultAgentFeedback}::`, base]]);
+  const bases = new Map<string, Base>([[`top:true:true:true:${defaultAgentFeedback}:::`, base]]);
   for (const testCase of selected) {
     const key = baseKey(testCase);
     if (bases.has(key)) continue;
-    const { initiative, memory = "" } = testCase.setup;
+    const { initiative, memory = "", runGoal = null } = testCase.setup;
     const [role, device, browser, forge, feedback] = key.split(":") as [
       McpToolUseCase["setup"]["role"],
       string,
@@ -4084,7 +4125,7 @@ const main = Effect.gen(function* () {
         browser === "true",
         forge === "true",
         feedback as AgentFeedbackMode,
-        initiative && { role: initiative, planApproval, memory },
+        initiative && { role: initiative, planApproval, memory, runGoal },
       ),
     );
   }

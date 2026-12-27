@@ -2478,6 +2478,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
                     question: "Which option?",
                     options: [{ label: "A", description: "Option A" }],
                   },
+                  { id: "key", header: "Key", question: "Which key?", isSecret: true },
                 ],
               });
               yield* controller.completeTurn({ threadId, turnId, status: "completed" });
@@ -2488,8 +2489,12 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       const request = yield* turn.awaitRequest();
       const questionItem = harness.turnItems().find((item) => item.type === "user_input_request");
       assert.equal(questionItem?.type, "user_input_request");
-      const publishedId =
-        questionItem?.type === "user_input_request" ? questionItem.questions[0]!.id : "";
+      const questions = questionItem?.type === "user_input_request" ? questionItem.questions : [];
+      assert.deepEqual(
+        questions.map(({ maybeSecret }) => maybeSecret),
+        [undefined, true],
+      );
+      const publishedId = questions[0]!.id;
       yield* turn.respond({ requestId: request.id, answers: { [publishedId]: ["A"] } });
       yield* turn.awaitTerminal();
       assert.deepEqual(answerPayload, { answers: { " choice ": { answers: ["A"] } } });

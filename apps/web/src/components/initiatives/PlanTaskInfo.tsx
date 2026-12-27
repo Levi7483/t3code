@@ -15,14 +15,16 @@ import { formatModelSlugName } from "@t3tools/shared/model";
 import { msg, part, plural, T, useGT, useMessages } from "gt-react";
 import { type RefCallback, useEffect, useRef } from "react";
 
+import { cn } from "~/lib/utils";
 import { useClientSettings } from "~/hooks/useSettings";
 import { useNowMinute } from "~/hooks/useNowMinute";
+import { initiativeQueueAtom } from "~/state/initiativeTasks";
 import { providersIgnoringCheckedAtAtom } from "~/state/server";
 import { textDirection } from "~/textDirection";
 import { formatDateTimeTimestamp } from "~/timestampFormat";
 import { getTriggerDisplayModelName } from "../chat/providerIconUtils";
 import type { UnsavedPlace } from "./initiativeTaskDrafts";
-import { addRefusalLine } from "./usePlanActions";
+import { addRefusalLine, useWorkerLimit } from "./usePlanActions";
 
 const FILES_SHOWN = 3;
 const NAMES_SHOWN = 2;
@@ -99,6 +101,7 @@ export const factsLayout = (
     plan.approval,
     plan.modelSelection,
     plan.expectedFiles,
+    plan.run,
     titlesOf(titles, plan.waitsFor),
     titlesOf(titles, overlaps),
   ];
@@ -138,6 +141,34 @@ export function UnsavedLine({ place }: { readonly place: UnsavedPlace }) {
         <T>It has unsaved changes on its page in the Tasks tab.</T>
       ) : (
         <T>It has unsaved changes in the New task form.</T>
+      )}
+    </p>
+  );
+}
+
+/** What an autonomous run made of a task: why it approved it, or why the user has to. */
+function PlanRun({ run, all }: { readonly run: InitiativeTaskPlan["run"]; readonly all: boolean }) {
+  const gt = useGT();
+  if (run === undefined) return null;
+  const [text, note] = run.approved
+    ? [gt`Approved by the run`, run.reason]
+    : run.reworks
+      ? [gt`Carries out an answer you changed`, null]
+      : run.check === "outside"
+        ? [gt`The second model finds it outside the goal`, run.checkNote]
+        : run.check === "failed"
+          ? [gt`The second model's check failed, so you decide`, run.checkNote]
+          : run.fit === "outside"
+            ? [gt`Outside the run's goal`, run.reason]
+            : [null, null];
+  return text === null ? null : (
+    <p className={cn("wrap-anywhere", !all && "line-clamp-2")}>
+      {text}
+      {note === null || note === "" ? null : (
+        <>
+          <span aria-hidden> · </span>
+          <span dir={textDirection(note)}>{note}</span>
+        </>
       )}
     </p>
   );
@@ -200,6 +231,7 @@ export function PlanFacts({
         </p>
       )}
       <PlanOverlap titles={titles} overlaps={overlaps} all={all} />
+      <PlanRun run={plan.run} all={all} />
     </>
   );
 }
@@ -216,7 +248,7 @@ const PLAIN_WAITS = {
   paused: msg("Starts after you resume the initiative"),
   archived: msg("Nothing starts until you unarchive the initiative"),
   "queue-stopped": msg("The queue stopped"),
-  slot: msg("Waits for a free worker"),
+  "first-questions": msg("Starts once the coordinator's first questions are over"),
   "never-ran": msg("Starts after the coordinator has run at least once"),
   "shared-folder": msg("Waits until no other worker uses the project folder"),
   unknown: msg("Waiting to start"),
@@ -238,11 +270,23 @@ function RetryWait({ at, message }: { readonly at: string; readonly message: str
   );
 }
 
+function SlotWait({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
+  const queue = useAtomValue(initiativeQueueAtom(threadKey(threadRef)));
+  const { limit } = useWorkerLimit(threadRef, queue?.limit ?? 0);
+  return queue !== null && limit === 0 ? (
+    <T>Nothing starts while the worker limit is 0</T>
+  ) : (
+    <T>Waits for a free worker</T>
+  );
+}
+
 /** Why a queued task has not started, or that it is starting. */
 export function PlanWait({
+  threadRef,
   task,
   tasks,
 }: {
+  readonly threadRef: ScopedThreadRef;
   readonly task: InitiativeTask;
   readonly tasks: ReadonlyArray<InitiativeTask>;
 }) {
@@ -296,6 +340,8 @@ export function PlanWait({
       return m(ISSUE_WAITS[wait.mark]);
     case "retry":
       return <RetryWait at={wait.at} message={wait.message} />;
+    case "slot":
+      return <SlotWait threadRef={threadRef} />;
     default:
       return m(PLAIN_WAITS[wait.kind]);
   }

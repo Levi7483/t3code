@@ -156,13 +156,14 @@ interface HeldBranch {
   readonly headBranch: string | null;
   readonly baseBranch: string | null;
   readonly headSha: string | null;
+  readonly earlierHeads: ReadonlyArray<string>;
   readonly seenState?: string | null;
 }
 
 /**
  * The rule: a held branch is in `head` if they share a commit, or an identical copy of one, with
- * any version of it that Git recorded here. What is already on the remote's default branch, let
- * go, or only of the branch below doesn't count. If that can't be told, it fails.
+ * any version of it that Git recorded here or T3 saved. What is already on the remote's default
+ * branch, let go, or only of the branch below doesn't count. If that can't be told, it fails.
  */
 export const containsHeld = Effect.fn("containsHeld")(function* <Held extends HeldBranch>(input: {
   readonly cwd: string;
@@ -204,18 +205,19 @@ export const containsHeld = Effect.fn("containsHeld")(function* <Held extends He
   const base = input.base === undefined ? undefined : fetched.get(branchRef(input.base));
   const elsewhere = [mainline, base, ...known].flatMap((sha) => sha ?? []);
 
+  const readSaved = Effect.fnUntraced(function* (sha: string, what: string) {
+    const local = yield* git.commit(sha);
+    if (local !== null) return local;
+    yield* git.fetchCommit(remote, sha).pipe(Effect.mapError(() => unreadable(what)));
+    return (yield* git.commit(sha)) ?? (yield* unreadable(what));
+  });
   const readHead = Effect.fnUntraced(function* ({ number, headBranch, headSha }: Held) {
     const current =
       (headBranch === null ? undefined : fetched.get(branchRef(headBranch))) ??
       (headRefOf === undefined ? undefined : fetched.get(headRefOf(number)));
     if (current !== undefined) return current;
     if (headSha === null) return yield* unreadable(`the head of #${number}`);
-    const local = yield* git.commit(headSha);
-    if (local !== null) return local;
-    yield* git
-      .fetchCommit(remote, headSha)
-      .pipe(Effect.mapError(() => unreadable(`the head of #${number}`)));
-    return (yield* git.commit(headSha)) ?? (yield* unreadable(`the head of #${number}`));
+    return yield* readSaved(headSha, `the head of #${number}`);
   });
 
   return yield* Effect.filter(
@@ -223,39 +225,49 @@ export const containsHeld = Effect.fn("containsHeld")(function* <Held extends He
     Effect.fnUntraced(function* (row) {
       const own = yield* readHead(row);
       const below = row.baseBranch === null ? undefined : fetched.get(branchRef(row.baseBranch));
-      const excluded =
-        below === undefined || (yield* git.isAncestor(own, below))
-          ? elsewhere
-          : [...elsewhere, below];
+      const isInBelow = (version: string) =>
+        below === undefined ? Effect.succeed(false) : git.isAncestor(version, below);
+      const withBelow =
+        below === undefined || (yield* isInBelow(own)) ? elsewhere : [...elsewhere, below];
       const log = row.headBranch === null ? null : yield* git.branchLog(row.headBranch);
       const fetchedHere =
         row.headBranch === null ? [] : yield* git.fetchedVersions(remote, row.headBranch);
-      const versions = [...new Set([own, ...(log?.versions ?? []), ...fetchedHere])];
+      const saved = yield* Effect.forEach(
+        [...row.earlierHeads, ...(row.headSha === null ? [] : [row.headSha])],
+        (sha) => readSaved(sha, `an earlier version of #${row.number}`),
+      );
+      const versions = [...new Set([own, ...saved, ...(log?.versions ?? []), ...fetchedHere])];
       if (versions.length > VERSIONS_READ) {
         return yield* new HeldCommitsError({
           message: `The branch of #${row.number} has had too many versions to compare.`,
         });
       }
-      const exclude = excluded.map((commit) => `^${commit}`);
       const landing = new Set(
         yield* git.commitsOf(head, ...elsewhere.map((commit) => `^${commit}`)),
       );
-      // The branch below may have some of what was written on this one.
-      const ownCommits = [
-        ...(yield* git.commitsOf(...versions, ...exclude)),
-        ...(log?.written ?? []),
-      ];
-      if (ownCommits.some((commit) => landing.has(commit))) return true;
-      const copies = yield* Effect.forEach(yield* git.tipsOf(versions), (version) =>
-        git.commitsOf(
-          "--no-merges",
-          "--cherry-mark",
-          "--right-only",
-          `${head}...${version}`,
-          ...exclude,
-        ),
-      );
-      return copies.flat().some((line) => line.startsWith("="));
+      if (log?.written.some((commit) => landing.has(commit))) return true;
+      const isShared = Effect.fnUntraced(function* (
+        compared: ReadonlyArray<string>,
+        excluded: ReadonlyArray<string>,
+      ) {
+        if (compared.length === 0) return false;
+        const exclude = excluded.map((commit) => `^${commit}`);
+        const commits = yield* git.commitsOf(...compared, ...exclude);
+        if (commits.some((commit) => landing.has(commit))) return true;
+        const copies = yield* Effect.forEach(yield* git.tipsOf(compared), (version) =>
+          git.commitsOf(
+            "--no-merges",
+            "--cherry-mark",
+            "--right-only",
+            `${head}...${version}`,
+            ...exclude,
+          ),
+        );
+        return copies.flat().some((line) => line.startsWith("="));
+      });
+      // The branch below may have got one of these since, which makes it no less held.
+      const heldBelow = yield* Effect.filter([...new Set(saved)], isInBelow);
+      return (yield* isShared(versions, withBelow)) || (yield* isShared(heldBelow, elsewhere));
     }),
   );
 });
@@ -295,7 +307,8 @@ export interface DefaultBranchLook {
 /**
  * The rule: a watched branch landed if a commit of its own, or an identical copy, is on the default
  * branch, here or on the remote, and was on neither at the last look. Its own are those Git recorded
- * as written on it; for a branch from elsewhere, also what it had then. In doubt it says nothing.
+ * as written on it; for one from elsewhere, also what it had then and hadn't merged in. In doubt it
+ * says nothing.
  */
 export const landedCommits = Effect.fn("landedCommits")(function* (input: {
   readonly cwd: string;
@@ -305,6 +318,8 @@ export const landedCommits = Effect.fn("landedCommits")(function* (input: {
   readonly branches: ReadonlyArray<WatchedBranch>;
   /** The default branch at the last look. */
   readonly lastMainline: string | null;
+  readonly lastLocalMainline: string | null;
+  readonly lastCheckedOut: string | null;
   /** The rest of that look, unless T3 has restarted since. */
   readonly last: DefaultBranchLook | undefined;
 }) {
@@ -358,7 +373,14 @@ export const landedCommits = Effect.fn("landedCommits")(function* (input: {
   const lastMainline = input.lastMainline === null ? null : yield* git.commit(input.lastMainline);
   if (lastMainline === null) return { look, landed: [] };
 
-  const before = last ?? look;
+  // Null in a run that was saved before T3 kept these.
+  const savedOr = (sha: string | null, now: string | null) =>
+    sha === null ? Effect.succeed(now) : Effect.map(git.commit(sha), (commit) => commit ?? now);
+  const before = last ?? {
+    ...look,
+    localMainline: yield* savedOr(input.lastLocalMainline, localMainline),
+    checkedOut: yield* savedOr(input.lastCheckedOut, look.checkedOut),
+  };
   const startedAt = Math.floor(Date.parse(input.startedAt) / 1_000);
   const mainlines = [mainline, ...(localMainline === null ? [] : [localMainline])];
   const without = (...commits: ReadonlyArray<string | null | undefined>) =>
@@ -376,6 +398,7 @@ export const landedCommits = Effect.fn("landedCommits")(function* (input: {
     readonly key: string;
     readonly head: string;
     readonly isOwn: (commit: string) => boolean;
+    readonly walk: ReadonlyArray<string>;
     /** Excludes what was known before. */
     readonly before: ReadonlyArray<string>;
   }
@@ -392,6 +415,7 @@ export const landedCommits = Effect.fn("landedCommits")(function* (input: {
         key,
         head,
         isOwn: (commit: string) => isOwn.has(commit),
+        walk: [],
         before: known,
       }));
       if (own?.isCopy === false) return recorded;
@@ -404,6 +428,8 @@ export const landedCommits = Effect.fn("landedCommits")(function* (input: {
           head,
           // It may have started from a branch on which the user goes on working.
           isOwn: (commit) => !others.has(commit),
+          // What it merged in was written on another branch.
+          walk: ["--first-parent"],
           before: [
             ...known,
             ...without(
@@ -419,12 +445,16 @@ export const landedCommits = Effect.fn("landedCommits")(function* (input: {
   const landed: Array<Source & { readonly commits: ReadonlySet<string> }> = [];
   for (const source of sources.flat()) {
     const { head, isOwn } = source;
-    const own = (yield* commitsOf("--no-merges", "--timestamp", head, ...source.before)).flatMap(
-      (line) => {
-        const [time, commit] = line.split(" ");
-        return isOwn(commit!) && Number(time) >= startedAt ? commit! : [];
-      },
-    );
+    const own = (yield* commitsOf(
+      "--no-merges",
+      "--timestamp",
+      ...source.walk,
+      head,
+      ...source.before,
+    )).flatMap((line) => {
+      const [time, commit] = line.split(" ");
+      return isOwn(commit!) && Number(time) >= startedAt ? commit! : [];
+    });
     if (own.length === 0) continue;
     const missing = new Set(yield* commitsOf(head, ...without(...mainlines)));
     const copied = new Set((yield* Effect.forEach(mainlines, (to) => copiedTo(to, head))).flat());

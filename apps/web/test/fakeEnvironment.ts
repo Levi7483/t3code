@@ -800,6 +800,8 @@ export function installFakeEnvironment(
     readonly initiativeLinear?: boolean;
     /** Coordinators can suggest Linear updates. */
     readonly initiativeLinearSuggestions?: boolean;
+    /** Initiatives can run on their own. */
+    readonly initiativeRuns?: boolean;
     /** The server can show issues, also when no thread has one. */
     readonly issues?: boolean;
     /** False for a server that has side chats, but not of workers. */
@@ -813,6 +815,7 @@ export function installFakeEnvironment(
     ...(options?.initiativePlanApproval ? { initiativePlanApproval: true } : {}),
     ...(options?.initiativeLinear ? { initiativeLinear: true } : {}),
     ...(options?.initiativeLinearSuggestions ? { initiativeLinearSuggestions: true } : {}),
+    ...(options?.initiativeRuns ? { initiativeRuns: true } : {}),
     ...(options?.issues ? { issues: true } : {}),
     ...(options?.workerSideChats === false ? { workerSideChats: false } : {}),
   };

@@ -7,6 +7,7 @@ import {
   InitiativeTaskPlan,
   InitiativeTaskWait,
 } from "@t3tools/contracts/initiativeTask";
+import { InitiativeRunDecisionId } from "@t3tools/contracts/initiativeRun";
 import { InitiativeTaskProposal } from "@t3tools/contracts/initiativePlan";
 import {
   OrchestratorMcpClientRequestId,
@@ -22,6 +23,7 @@ import * as Toolkit from "effect/ai/Toolkit";
 
 import * as InitiativePlanService from "../../../initiatives/InitiativePlanService.ts";
 import * as InitiativeQueueService from "../../../initiatives/InitiativeQueueService.ts";
+import * as InitiativeRunStore from "../../../initiatives/InitiativeRunStore.ts";
 import * as InitiativeStore from "../../../initiatives/InitiativeStore.ts";
 import * as InitiativeTaskService from "../../../initiatives/InitiativeTaskService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -67,6 +69,7 @@ const PlannedAgentTask = Schema.Struct({
       waiting: Schema.optionalKey(InitiativeTaskWait),
       problem: InitiativeTaskPlan.fields.problem,
       sentBack: InitiativeTaskPlan.fields.sentBack,
+      run: InitiativeTaskPlan.fields.run,
     }),
   ),
 });
@@ -167,6 +170,29 @@ export const InitiativeTaskToolkit = Toolkit.make(
 export const PROPOSED_NOTE =
   "Saved, and waiting for the user's approval in the app. Nothing has started. Tell the user what waits for them, then end your turn.";
 
+/** What T3 and the user each decide while an autonomous run goes on without the user. */
+export const runNote = (
+  tasks: ReadonlyArray<{
+    readonly id: string;
+    readonly approval: string;
+    readonly isJudged: boolean;
+  }>,
+) => {
+  const list = (some: typeof tasks) => some.map(({ id }) => id).join(", ");
+  const judged = tasks.filter(({ approval, isJudged }) => approval === "approved" || isJudged);
+  const waiting = tasks.filter((task) => !judged.includes(task));
+  return [
+    "Saved.",
+    ...(judged.length === 0
+      ? []
+      : [
+          `T3 approves these itself, unless a second model finds them outside the goal, and starts each one when its turn comes: ${list(judged)}.`,
+        ]),
+    ...(waiting.length === 0 ? [] : [`These wait until the user is back: ${list(waiting)}.`]),
+    "Don't wait for the user. Go on with what else the goal needs, or end your turn.",
+  ].join(" ");
+};
+
 const TaskProposeTool = Tool.make("initiative_task_propose", {
   ...shared,
   description:
@@ -191,6 +217,26 @@ const TaskProposeTool = Tool.make("initiative_task_propose", {
             description: "Leave out to use your own model.",
           }),
         ),
+        insideGoal: Schema.optionalKey(
+          Schema.Boolean.annotate({
+            description:
+              "Only in an autonomous run, for every task: whether the run's goal covers it. T3 approves those inside. When unsure, false.",
+          }),
+        ),
+        goalReason: Schema.optionalKey(
+          Schema.String.annotate({ description: "Why, in one or two sentences." }),
+        ),
+        reworks: Schema.optionalKey(
+          InitiativeRunDecisionId.annotate({
+            description:
+              "Only for rework: the decision whose answer the user changed. The user approves it.",
+          }),
+        ),
+        reworksPullRequest: Schema.optionalKey(
+          InitiativeTaskProposal.fields.reworksPullRequest.schema.annotate({
+            description: "The run's pull request this rework updates. Leave out to open a new one.",
+          }),
+        ),
       }),
     ).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
   }),
@@ -205,7 +251,11 @@ const TaskProposeTool = Tool.make("initiative_task_propose", {
     ),
     note: Schema.String,
   }),
-  dependencies: [...shared.dependencies, InitiativePlanService.InitiativePlanService],
+  dependencies: [
+    ...shared.dependencies,
+    InitiativePlanService.InitiativePlanService,
+    InitiativeRunStore.InitiativeRunStore,
+  ],
 })
   .annotate(Tool.Title, "Propose initiative tasks")
   .annotate(Tool.Destructive, false)

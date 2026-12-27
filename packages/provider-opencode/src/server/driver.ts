@@ -252,6 +252,8 @@ function selectOpenCodeRuntimeTextGeneration(
         v1: v1.findWaitingQuestions(input),
         v2: v2.findWaitingQuestions(input),
       }),
+    judgeGoalFit: (input) =>
+      byOpenCodeRuntime(resolve, { v1: v1.judgeGoalFit(input), v2: v2.judgeGoalFit(input) }),
   };
 }
 

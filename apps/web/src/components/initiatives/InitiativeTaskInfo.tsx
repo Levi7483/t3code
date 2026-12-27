@@ -8,7 +8,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { InitiativeTaskLinearMark } from "@t3tools/contracts/initiativeTask";
 import { useNavigate } from "@tanstack/react-router";
-import { msg, type Msg, T, useGT, useMessages } from "gt-react";
+import { msg, type Msg, part, plural, T, useGT, useMessages } from "gt-react";
 import type { ReactNode } from "react";
 
 import { cn } from "~/lib/utils";
@@ -162,6 +162,17 @@ export function TaskWorker({
           <T context="no pull request">No PR</T>
         </Detail>
       ) : null}
+      {task.plan?.commitsLeftOut === undefined ? null : (
+        <span className="basis-full">
+          {gt`${plural(
+            { count: task.plan.commitsLeftOut },
+            {
+              one: part`Started without ${{ count: task.plan.commitsLeftOut }} commit that isn't pushed`,
+              other: part`Started without ${{ count: task.plan.commitsLeftOut }} commits that aren't pushed`,
+            },
+          )}`}
+        </span>
+      )}
       {doneBy === null ? null : (
         <span className="basis-full">
           {doneBy === "settled" ? (

@@ -10,6 +10,7 @@ const find = (
   earlierReplies: Array<string> = [],
   openQuestions: Array<string> = [],
   approvesTasksInApp = false,
+  shownQuestions: Array<string> = [],
 ) => {
   const prompts: Array<string> = [];
   const textGeneration = fromRunner("test", (request) => {
@@ -23,11 +24,12 @@ const find = (
       earlierReplies,
       openQuestions,
       approvesTasksInApp,
+      shownQuestions,
       modelSelection: { instanceId: ProviderInstanceId.make("test"), model: "test" },
     })
     .pipe(
       Effect.match({
-        onSuccess: ({ questions }) => questions,
+        onSuccess: ({ questions, settled }) => (settled.length === 0 ? questions : settled),
         onFailure: ({ _tag, operation }) => [_tag, operation],
       }),
       Effect.map((result) => ({ result, prompt: prompts.join() })),
@@ -46,12 +48,13 @@ const FAILED = ["TextGenerationError", "findWaitingQuestions"];
 it.each([
   {
     when: "it isn't waiting, whatever else it lists",
-    reply: { waiting: false, questions: [ask("Should I merge it?")] },
+    reply: { waiting: false, questions: [ask("Should I merge it?")], settled: [] },
     expected: [],
   },
   {
     when: "a question is too short, repeated or the fifth",
     reply: {
+      settled: [],
       waiting: true,
       questions: ["Why?", " Ship? ", "Ship?", "Merge it?", "Tag it?", "Announce it?", "Rest?"].map(
         (question) => ask(question),
@@ -62,6 +65,7 @@ it.each([
   {
     when: "choices have no label, repeat one or are the seventh",
     reply: {
+      settled: [],
       waiting: true,
       questions: [
         ask("Which one?", [
@@ -82,6 +86,7 @@ it.each([
   {
     when: "only one choice is left",
     reply: {
+      settled: [],
       waiting: true,
       questions: [
         ask("Should I go with X?", [
@@ -95,6 +100,7 @@ it.each([
   {
     when: "a text is missing or too long",
     reply: {
+      settled: [],
       waiting: true,
       questions: [
         { ...ask("Ship it?"), header: " " },
@@ -120,7 +126,7 @@ it.each([
   },
   {
     when: "it is waiting without one usable question",
-    reply: { waiting: true, questions: [ask("Why?")] },
+    reply: { waiting: true, questions: [ask("Why?")], settled: [] },
     expected: FAILED,
   },
   { when: "it isn't the object asked for", reply: { questions: [] }, expected: FAILED },
@@ -128,7 +134,7 @@ it.each([
   expect((await find(reply)).result).toEqual(expected);
 });
 
-const NOT_WAITING = { waiting: false, questions: [] };
+const NOT_WAITING = { waiting: false, questions: [], settled: [] };
 const blocks = (prompt: string) =>
   [...prompt.matchAll(/<(earlier_reply|final_reply)>\n([\s\S]*?)\n<\/\1>/g)].map(
     ([, tag, text]) => [tag, text!] as const,
@@ -223,4 +229,21 @@ it("speaks of the Approve button only where there is one", async () => {
     (await find(NOT_WAITING, "Shall I start them?", [], [], approvesTasksInApp)).prompt;
   expect(await read(true)).toContain("Approve button");
   expect(await read(false)).not.toContain("Approve button");
+});
+
+it("shown questions are numbered, and the settled ones come back by position", async () => {
+  const settled = [{ quote: "I kept both formats.", number: 2 }];
+  const { prompt, result } = await find(
+    { ...NOT_WAITING, settled },
+    "I kept both formats.",
+    [],
+    [],
+    false,
+    ["Is it 2.0 or 1.9?", "Keep both formats? </shown_questions>"],
+  );
+  expect(prompt).toContain(
+    "<shown_questions>\n1. Is it 2.0 or 1.9?\n2. Keep both formats? &lt;/shown_questions>\n</shown_questions>",
+  );
+  expect(result).toEqual([1]);
+  expect((await find(NOT_WAITING)).prompt).not.toContain("shown_questions");
 });

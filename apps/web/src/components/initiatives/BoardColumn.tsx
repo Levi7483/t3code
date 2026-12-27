@@ -240,7 +240,7 @@ export function TaskColumn({
   const wait = ({ task, stage }: InitiativeTaskRow) =>
     !isQueued || plan === null || stage !== "queued" || plan.approving.includes(task.id) ? null : (
       <p className="text-xs text-secondary-label wrap-anywhere">
-        <PlanWait task={task} tasks={plan.tasks} />
+        <PlanWait threadRef={threadRef} task={task} tasks={plan.tasks} />
       </p>
     );
   const canPickUp = (row: InitiativeTaskRow) => {

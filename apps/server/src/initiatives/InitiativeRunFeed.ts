@@ -5,10 +5,14 @@ import {
   InitiativeRunError,
   type InitiativeRunStatus,
 } from "@t3tools/contracts/initiativeRun";
-import { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
+import {
+  isOrchestrationV2WorkActive,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { turnItemUpdateCanEndBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -21,12 +25,18 @@ import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
 import * as InitiativeWorkerStart from "./InitiativeWorkerStart.ts";
-import { pullRequestsTouched } from "./runInterview.ts";
+import { readInterviewFacts } from "./interviewFacts.ts";
+import { interviewFingerprint, isInterviewReady, wasMergedInto } from "./runInterview.ts";
 
 /** The events that can change whether a worker works. */
 const WORK_CHANGES = [
   "run.created",
   "run.updated",
+  "run.background-work-cancelled",
+  "subagent.updated",
+  "thread.metadata-updated",
+  "thread.settled",
+  "thread.unsettled",
   "runtime-request.updated",
   "thread.archived",
   "thread.unarchived",
@@ -39,10 +49,26 @@ const WORK_CHANGES = [
 const makeChangesWork = () => {
   // Of the provider thread that spoke last, which is the one a thread's pending work is read from.
   const pending = new Map<ThreadId, string>();
+  /** The threads in a turn, where the end of a tool changes nothing. */
+  const inTurn = new Set<ThreadId>();
+  const mayEndWork = (threadId: ThreadId, item: OrchestrationV2TurnItem) =>
+    !inTurn.has(threadId) && turnItemUpdateCanEndBackgroundWork(item);
   return (event: OrchestrationV2DomainEvent) => {
     switch (event.type) {
+      case "run.created":
+      case "run.updated":
+        if (["preparing", "starting", "running"].includes(event.payload.status)) {
+          inTurn.add(event.threadId);
+        } else inTurn.delete(event.threadId);
+        return true;
+      case "subagent.updated":
+        return !isOrchestrationV2WorkActive(event.payload.status);
       case "turn-item.updated":
-        return event.payload.type === "secret_request" || event.payload.type === "link_request";
+        return (
+          ["secret_request", "link_request", "run_interrupt_request"].includes(
+            event.payload.type,
+          ) || mayEndWork(event.threadId, event.payload)
+        );
       case "provider-thread.updated": {
         const { id, appThreadId, pendingBackgroundTasks = [] } = event.payload;
         const threadId = appThreadId ?? event.threadId;
@@ -92,6 +118,12 @@ const readFailed = (error: unknown) =>
         message: "Could not read the autonomous run.",
         cause: error,
       });
+
+const keyOf = ({ host, repository, number }: InitiativeRunStore.StoredRunPullRequest) => ({
+  host,
+  repository,
+  number,
+});
 
 const toRun = (run: InitiativeRunStore.StoredRun): InitiativeRun => ({
   id: run.runId,
@@ -147,24 +179,59 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const goalCheck = yield* readGoalCheck(initiativeId);
         const run = yield* runs.current(initiativeId);
-        if (run === null) return { run, goalCheck, heldPullRequests: 0, unanswered: 0 };
-        const [counts] = yield* sql<{ readonly held: number; readonly unanswered: number }>`
+        if (run === null)
+          return {
+            run,
+            goalCheck,
+            heldPullRequests: 0,
+            notReadied: 0,
+            unanswered: 0,
+            awaitingRework: 0,
+            interviewReady: false,
+          };
+        const [counts] = yield* sql<{
+          readonly held: number;
+          readonly notReadied: number;
+          readonly unanswered: number;
+          readonly awaitingRework: number;
+        }>`
           SELECT
             (
               SELECT COUNT(*) FROM initiative_run_pull_requests
               WHERE run_id = ${run.runId} AND state = 'held'
+                AND not_draft = 0 AND user_readied = 0 AND COALESCE(seen_draft, 1) = 1
+                AND COALESCE(seen_state, 'open') = 'open'
             ) AS "held",
             (
+              SELECT COUNT(*) FROM initiative_run_pull_requests
+              WHERE run_id = ${run.runId} AND state = 'released' AND ready_error IS NOT NULL
+                AND COALESCE(seen_state, 'open') = 'open'
+            ) AS "notReadied",
+            (
               SELECT COUNT(*) FROM initiative_run_decisions
-              WHERE run_id = ${run.runId} AND round = ${run.round} AND important = 1
+              WHERE run_id = ${run.runId} AND round = ${run.round}
+                AND (important = 1 OR rework_state = 'ready')
                 AND kind IN ('decision', 'fundamental') AND answer IS NULL
-            ) AS "unanswered"
+            ) AS "unanswered",
+            (
+              SELECT COUNT(*) FROM initiative_run_decisions
+              WHERE run_id = ${run.runId} AND rework_state = 'waiting'
+            ) AS "awaitingRework"
         `;
+        const interviewReady =
+          run.state === "rework"
+            ? yield* Effect.map(readInterviewFacts(sql, runs, run), (facts) =>
+                isInterviewReady(run, facts.decisions, facts.pullRequests),
+              )
+            : run.state === "ended";
         return {
           run: toRun(run),
           goalCheck,
           heldPullRequests: counts!.held,
+          notReadied: counts!.notReadied,
           unanswered: counts!.unanswered,
+          awaitingRework: counts!.awaitingRework,
+          interviewReady,
         };
       }),
     );
@@ -172,7 +239,10 @@ const make = Effect.gen(function* () {
     return {
       ...saved,
       workersWorking: isOpen
-        ? yield* workers.countRunning(initiativeId).pipe(Effect.mapError(readFailed))
+        ? // The independent check has a line of its own.
+          yield* workers
+            .countRunning(initiativeId, { except: saved.run?.review?.threadId ?? null })
+            .pipe(Effect.mapError(readFailed))
         : 0,
     };
   });
@@ -185,23 +255,8 @@ const make = Effect.gen(function* () {
         yield* readGoalCheck(initiativeId);
         const run = yield* runs.current(initiativeId);
         if (run === null) return null;
-        const pullRequests = yield* runs.pullRequests(run.runId);
-        const plans = yield* sql<{
-          readonly id: string;
-          readonly title: string;
-          readonly approvedByRun: string | null;
-          readonly reason: string | null;
-          readonly reworks: string | null;
-        }>`
-          SELECT t.task_id AS "id", t.title, p.approved_by_run AS "approvedByRun",
-            p.goal_reason AS "reason", p.rework_decision_id AS "reworks"
-          FROM initiative_tasks t
-          JOIN initiative_task_plans p
-            ON p.coordinator_thread_id = t.coordinator_thread_id AND p.task_id = t.task_id
-          WHERE t.coordinator_thread_id = ${initiativeId}
-          ORDER BY t.position, t.created_at, t.task_id
-        `;
-        const decisions = (yield* runs.decisions(run.runId)).map((decision) => ({
+        const { pullRequests, tasks, ...facts } = yield* readInterviewFacts(sql, runs, run);
+        const decisions = facts.decisions.map((decision) => ({
           id: decision.decisionId,
           round: decision.round,
           kind: decision.kind,
@@ -222,17 +277,22 @@ const make = Effect.gen(function* () {
           answeredAt: decision.answeredAt,
           changedTo: decision.changedTo,
           reworkState: decision.reworkState,
-          reworkTaskIds: plans.flatMap(({ id, reworks }) =>
-            reworks === decision.decisionId ? InitiativeTaskId.make(id) : [],
-          ),
-          pullRequests: pullRequestsTouched(decision, pullRequests).map(
-            ({ host, repository, number }) => ({ host, repository, number }),
-          ),
+          reworkTaskIds: decision.reworkTaskIds,
+          pullRequests: decision.pullRequests.map(keyOf),
+          pick:
+            decision.pick === null
+              ? null
+              : {
+                  hold: decision.pick.hold.map(keyOf),
+                  letGo: decision.pick.letGo.map(keyOf),
+                  undecided: decision.pick.undecided.map(keyOf),
+                },
           createdAt: decision.createdAt,
           updatedAt: decision.updatedAt,
         }));
         return {
           run: toRun(run),
+          fingerprint: interviewFingerprint(run.revision, facts.decisions),
           decisions,
           pullRequests: pullRequests.map((pr) => ({
             host: pr.host,
@@ -243,16 +303,21 @@ const make = Effect.gen(function* () {
             taskId: pr.taskId,
             threadId: pr.threadId,
             belowNumber: pr.belowNumber,
+            belowNumbers: pr.belowNumbers,
+            mergedIntoNumber:
+              pullRequests.find((lower) => wasMergedInto(pr, lower))?.number ?? null,
             state: pr.state,
+            headSha: pr.headSha,
             notDraft: pr.notDraft,
             userReadied: pr.userReadied,
             userMerged: pr.userMerged,
             readyAt: pr.readyAt,
             readyError: pr.readyError,
             seenState: pr.seenState,
+            seenDraft: pr.seenDraft,
           })),
-          approvedTasks: plans.flatMap(({ id, title, approvedByRun, reason }) =>
-            approvedByRun === run.runId ? { taskId: InitiativeTaskId.make(id), title, reason } : [],
+          approvedTasks: tasks.flatMap(({ id, title, approvedByRun, reason }) =>
+            approvedByRun === run.runId ? { taskId: id, title, reason } : [],
           ),
         };
       }),

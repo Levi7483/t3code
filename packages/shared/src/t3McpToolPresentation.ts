@@ -453,6 +453,10 @@ const T3_MCP_TOOL_DEFINITIONS = {
     "thread-update",
   ),
   initiative_run_record: tool(["Save", "Saving", "Saved", "a decision"], "thread-update"),
+  initiative_run_report: tool(
+    ["Report on", "Reporting on", "Reported on", "the autonomous run"],
+    "thread-update",
+  ),
   initiative_linear_suggest: tool(
     ["Suggest", "Suggesting", "Suggested", "a Linear update"],
     "thread-update",

@@ -7,7 +7,10 @@ import {
   type InitiativeRunId,
 } from "@t3tools/contracts/initiativeRun";
 import * as Arr from "effect/Array";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as SqlError from "effect/sql/SqlError";
 import * as TestClock from "effect/testing/TestClock";
 
 import { fileDatabase, taskId } from "../../testkit/InitiativeLinearHarness.ts";
@@ -131,6 +134,8 @@ it.effect("an initiative has one open run at a time, and opening it again change
         defaultBranch: "main",
         startCommit: "abc",
         checkedCommit: null,
+        checkedLocalCommit: null,
+        checkedOutCommit: null,
         idleAskedAt: null,
         reviewThreadId: null,
         reviewState: null,
@@ -669,6 +674,17 @@ it.effect("the same question for other tasks is another decision", () =>
         expect([left.outcome, left.decision.kind]).toEqual([outcome, "left-for-you"]);
       }
       expect(yield* shownFor("Publish it?")).toEqual(["question, all: null", "agent, all: null"]);
+      // With its id, the question itself becomes the user's.
+      yield* ask(lead, "Which key?", "8");
+      const [secret] = yield* of("Which key?");
+      const needsUser = yield* runs.record({
+        threadId: lead,
+        source: "agent",
+        id: secret!.decisionId,
+        kind: "left-for-you",
+      });
+      expect([needsUser.outcome, needsUser.decision.kind]).toEqual(["updated", "left-for-you"]);
+      expect(yield* shownFor("Which key?")).toEqual(["question, all: null"]);
       // Deciding in the same words means the question, whatever was left to the user before.
       const publish = (choice: string) => decide(lead, { question: "Publish it?", choice });
       expect((yield* publish("A")).decision.source).toBe("question");
@@ -1563,6 +1579,30 @@ it.effect("a save that fails halfway leaves nothing behind", () =>
       expect(yield* saved).toEqual(before);
       yield* sql`DROP TRIGGER refuse_revision`;
       expect((yield* added).outcome).toBe("added");
+    }),
+  ),
+);
+
+it.effect("a disk that fills up during a larger save is an ordinary failure", () =>
+  withRuns(({ runs, sql, openRun, decide }) =>
+    Effect.gen(function* () {
+      const { initiativeId, runId: id } = yield* openRun("cleanup");
+      yield* sql`
+        CREATE TRIGGER disk_full BEFORE INSERT ON initiative_run_decisions
+        BEGIN SELECT RAISE(ROLLBACK, 'disk full'); END
+      `;
+      const save = runs.transact(id, decide(initiativeId));
+      expect((yield* refusal(save)).reason).toBe("failed");
+      yield* sql`DROP TRIGGER disk_full`;
+      expect(yield* runs.decisions(id)).toEqual([]);
+      // Another mistake beside it isn't taken for a full disk.
+      const full = Cause.die(
+        new SqlError.SqlError({ reason: new SqlError.LockTimeoutError({ cause: null }) }),
+      );
+      const both = Cause.combine(full, Cause.die("a mistake"));
+      const mixed = yield* Effect.exit(runs.transact(id, Effect.failCause(both)));
+      expect(Exit.isFailure(mixed) && Cause.hasDies(mixed.cause)).toBe(true);
+      expect((yield* save).outcome).toBe("added");
     }),
   ),
 );

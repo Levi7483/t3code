@@ -9,6 +9,7 @@ import type {
 } from "@t3tools/contracts/initiativeLinearSuggestion";
 import type {
   InitiativePlanApproveInput,
+  InitiativePlanContinueInput,
   InitiativePlanSendBackInput,
   InitiativePlanSetWorkerLimitInput,
   InitiativePlanWithdrawInput,
@@ -155,6 +156,8 @@ export interface ServePlanOptions {
   readonly announced?: boolean;
   /** Whether the server suggests Linear updates. None wait until `setWaitingSuggestions`. */
   readonly suggestions?: boolean;
+  /** Whether initiatives can run on their own. */
+  readonly runs?: boolean;
   /** What the user last saw. Left out, the server is too old to keep it. */
   readonly lastSeen?: InitiativeLastSeen;
   /** The project is a checkout of a known repository, so each worker can have its own. */
@@ -220,6 +223,7 @@ export function servePlan(id: string, options: ServePlanOptions) {
         initiativePlanApproval: options.announced ?? true,
         initiativeLinear: options.suggestions ?? false,
         initiativeLinearSuggestions: options.suggestions ?? false,
+        initiativeRuns: options.runs ?? false,
         initiativeLastSeen: options.lastSeen !== undefined,
         acceptCommands: true,
         ...(options.knowsRepository
@@ -344,6 +348,10 @@ export function servePlan(id: string, options: ServePlanOptions) {
       return {};
     },
   );
+  answer(WS_METHODS.initiativePlanContinue, (_input: InitiativePlanContinueInput) => {
+    list.update((current) => ({ ...current, queue: { ...current.queue, stopped: null } }));
+    return {};
+  });
   // Only the order and whether it is finished, as nothing else is changed in these tests.
   answer(
     WS_METHODS.initiativeTasksUpdate,

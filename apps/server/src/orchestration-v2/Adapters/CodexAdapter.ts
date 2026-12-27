@@ -6296,6 +6296,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 label: nonEmptyText(option.label, `Option ${optionIndex + 1}`),
                 description: nonEmptyText(option.description, option.label),
               })) ?? [],
+            ...(question.isSecret === true ? { maybeSecret: true } : {}),
           }));
           const nodeId = idAllocator.derive.nodeFromProviderItem({
             driver: CODEX_PROVIDER,

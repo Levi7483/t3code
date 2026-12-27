@@ -100,6 +100,8 @@ import { InitiativeNotice } from "./InitiativeNotice";
 import { useInitiativeNotice } from "./initiativeNotices";
 import { InitiativeTasksTab } from "./InitiativeTasksTab";
 import { NotInPlan } from "./NotInPlan";
+import { AutonomousMode } from "./AutonomousMode";
+import { RunCard } from "./RunCard";
 import { OpenBoardButton } from "./OpenBoardButton";
 import { openRequestToReturnTo, pickOpenRequest } from "./openRequestToReturnTo";
 import { PanelMessage } from "./PanelMessage";
@@ -257,6 +259,8 @@ function InitiativeOverview({
             </MenuPopup>
           </Menu>
         </div>
+        <AutonomousMode threadRef={threadRef} initiative={initiative} />
+        <RunCard threadRef={threadRef} />
         <InitiativeNotice
           threadRef={threadRef}
           busy={busy}

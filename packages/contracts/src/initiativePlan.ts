@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 
-import { ForwardCompatibleNullable, IsoDateTime, ThreadId } from "./baseSchemas.ts";
+import { ForwardCompatibleNullable, IsoDateTime, PositiveInt, ThreadId } from "./baseSchemas.ts";
+import { InitiativeRunDecisionId } from "./initiativeRun.ts";
 import { INITIATIVE_TASKS_MAX, InitiativeTaskId } from "./initiativeTask.ts";
 import { ModelSelection } from "./modelSelection.ts";
 
@@ -10,6 +11,7 @@ export const INITIATIVE_WORKER_LIMIT_MAX = 10;
 export const INITIATIVE_SEND_BACK_NOTE_MAX_CHARS = 2_000;
 export const INITIATIVE_EXPECTED_FILES_MAX = 50;
 export const INITIATIVE_EXPECTED_FILE_MAX_CHARS = 500;
+export const INITIATIVE_GOAL_REASON_MAX_CHARS = 500;
 
 /** Adds the task, or proposes one that exists. An absent field stays as it is. */
 export const InitiativeTaskProposal = Schema.Struct({
@@ -22,6 +24,15 @@ export const InitiativeTaskProposal = Schema.Struct({
   expectedFiles: Schema.optionalKey(Schema.Array(Schema.String)),
   /** The coordinator's own when a task never had one. */
   modelSelection: Schema.optionalKey(ModelSelection),
+  /** Whether an autonomous run's goal covers it. Then T3 may approve it for the user. */
+  insideGoal: Schema.optionalKey(Schema.Boolean),
+  goalReason: Schema.optionalKey(Schema.String),
+  /** The decision of the run whose changed answer it carries out. */
+  reworks: Schema.optionalKey(InitiativeRunDecisionId),
+  /** The run's pull request it updates. Left out, it opens a new one. */
+  reworksPullRequest: Schema.optionalKey(
+    Schema.Struct({ repository: Schema.String, number: PositiveInt }),
+  ),
 });
 export type InitiativeTaskProposal = typeof InitiativeTaskProposal.Type;
 

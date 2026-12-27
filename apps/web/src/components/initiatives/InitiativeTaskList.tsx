@@ -14,6 +14,7 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { canApproveUnproposed } from "@t3tools/client-runtime/initiative-plan";
 import type { InitiativeTaskRow } from "@t3tools/client-runtime/initiative-task-list";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -31,6 +32,7 @@ import { Spinner } from "../ui/spinner";
 import { TaskStage, TaskWorker, useTaskWorkerNames } from "./InitiativeTaskInfo";
 import { InitiativeTaskMenu } from "./InitiativeTaskMenu";
 import { PlanOverlap, UnsavedLine } from "./PlanTaskInfo";
+import { RetrySetupButton, SetupProblem } from "./RetrySetupButton";
 import { ShowMoreButton } from "./ShowMoreButton";
 import type { InitiativeTaskDecision } from "./useInitiativeTaskChanges";
 import type { PlanApprovable, PlanVersion } from "./usePlanActions";
@@ -326,6 +328,13 @@ function TaskRow({
             <T context="verb, opens a question to answer it">Answer</T>
           </Button>
         ) : null}
+        {canChange && row.failedSetup !== null && worker !== null ? (
+          <RetrySetupButton
+            workerRef={scopeThreadRef(threadRef.environmentId, worker.threadId)}
+            runId={row.failedSetup.runId}
+            title={title}
+          />
+        ) : null}
         {!canChange ? null : isChanging ? (
           <Spinner size="sm" />
         ) : (
@@ -350,6 +359,7 @@ function TaskRow({
         </div>
       )}
       <div className={cn("pr-1 text-xs", handle ? "pl-8.5" : "pl-1")}>
+        <SetupProblem failedSetup={row.failedSetup} />
         <PlanOverlap titles={titles} overlaps={overlaps} />
         {approval === null || approval.unsaved === null ? null : (
           <UnsavedLine place={approval.unsaved} />

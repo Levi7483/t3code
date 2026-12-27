@@ -1,5 +1,9 @@
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { InitiativeTask, InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
+import {
+  ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+  type OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
 
 import type { groupInitiativeWorkers, ReadBranchPullRequestState } from "./initiativeOverview.ts";
 import { type InitiativeTaskStage, initiativeTaskStage } from "./initiativeTaskStage.ts";
@@ -19,7 +23,31 @@ export interface InitiativeTaskRow {
   readonly canAnswer: boolean;
   /** Null while the worker's thread is not loaded. */
   readonly workerTitle: string | null;
+  readonly failedSetup: FailedSetup | null;
 }
+
+/** A worker's run whose workspace could not be set up, which the user can try again. */
+export interface FailedSetup {
+  readonly runId: RunId;
+  /** What went wrong, as the worker's thread says it. */
+  readonly reason: string | null;
+}
+
+/** A run that failed before it had a workspace. A new message would skip its setup. */
+export const failedSetupOf = ({
+  status,
+  lastError,
+  lastErrorCode,
+  latestRunId,
+}: Pick<
+  OrchestrationV2ThreadShell,
+  "status" | "lastError" | "lastErrorCode" | "latestRunId"
+>): FailedSetup | null =>
+  status === "failed" &&
+  lastErrorCode === ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE &&
+  latestRunId !== null
+    ? { runId: latestRunId, reason: lastError ?? null }
+    : null;
 
 /** Whether the panel can show what the worker asks; other waits have nothing to answer. */
 export const workerAsksHere = ({ shell, reason, pendingSubagentRequest }: InitiativeWorker) =>
@@ -69,6 +97,8 @@ export function initiativeTaskRows(input: {
               : null,
       canAnswer: stage === "needs-you" && worker !== undefined && workerAsksHere(worker),
       workerTitle: worker === undefined ? null : formatSubagentDisplayTitle(worker.shell.title),
+      failedSetup:
+        stage !== "needs-you" || worker === undefined ? null : failedSetupOf(worker.shell),
     };
   });
 }
