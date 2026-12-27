@@ -62,8 +62,11 @@ export function PlanApproval({
   );
   const titles = new Map(tasks.map(({ id, title }) => [id, title]));
   const overlaps = useInitiativeOverlaps(key);
-  const { pending, refused } = plan;
+  const { busy, refused } = plan;
   const form = canChange ? plan.form : null;
+  const chosenIds = ids.filter(
+    (id) => form?.ids.includes(id) && (form.sending || !busy.includes(id)),
+  );
   const rows = awaiting.map((task) => {
     const shown = { fingerprint: details.get(task.id)?.fingerprint ?? null };
     return {
@@ -92,7 +95,9 @@ export function PlanApproval({
 
   if (awaiting.length === 0) return null;
 
-  const all = rows.flatMap(({ approvable }) => approvable.version ?? []);
+  // Approve all leaves out the tasks that something else was just decided about.
+  const undecided = rows.filter(({ task }) => !busy.includes(task.id));
+  const all = undecided.flatMap(({ approvable }) => approvable.version ?? []);
   const canDecide = canChange && form === null;
   /** The button used is about to go or to be disabled, and the next keys must not go elsewhere. */
   const focusHeading = () => headingRef.current?.focus({ preventScroll: true });
@@ -124,7 +129,7 @@ export function PlanApproval({
               <Button
                 size="xs"
                 variant="ghost-muted"
-                disabled={ids.some((id) => pending.includes(id))}
+                disabled={ids.some((id) => busy.includes(id))}
                 onClick={() => {
                   setStartedChoosing(true);
                   plan.setForm({ ids, note: "" });
@@ -134,7 +139,7 @@ export function PlanApproval({
               </Button>
               <ApproveButton
                 size="xs"
-                versions={all.length === rows.length ? all : null}
+                versions={all.length > 0 && all.length === undecided.length ? all : null}
                 onApprove={approve}
               >
                 <T>Approve all</T>
@@ -142,14 +147,14 @@ export function PlanApproval({
             </div>
           ) : null}
         </div>
-        {canDecide && rows.some(({ approvable }) => approvable.unsaved !== null) ? (
+        {canDecide && undecided.some(({ approvable }) => approvable.unsaved !== null) ? (
           <p className="px-2 text-xs text-muted-foreground">
             <T>You can't approve all while a task has unsaved changes.</T>
           </p>
         ) : null}
         {form === null ? null : (
           <SendBackForm
-            count={ids.filter((id) => form.ids.includes(id)).length}
+            count={chosenIds.length}
             note={form.note}
             sending={form.sending}
             autoFocus={startedChoosing}
@@ -162,10 +167,7 @@ export function PlanApproval({
             onSend={() => {
               focusHeading();
               setStartedChoosing(false);
-              void plan.sendBack(
-                ids.filter((id) => form.ids.includes(id)),
-                form.note,
-              );
+              void plan.sendBack(chosenIds, form.note);
             }}
           />
         )}
@@ -191,8 +193,8 @@ export function PlanApproval({
                 returnedRef={returned?.id === id ? returned.ref : undefined}
                 choice={
                   form && {
-                    chosen: form.ids.includes(id),
-                    disabled: form.sending,
+                    chosen: chosenIds.includes(id),
+                    disabled: form.sending || busy.includes(id),
                     onChange: (chosen) =>
                       plan.setForm({
                         ids: chosen ? [...form.ids, id] : form.ids.filter((other) => other !== id),

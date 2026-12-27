@@ -73,13 +73,32 @@ export function initiativeTaskRows(input: {
   });
 }
 
+/** Where a card of To do was dropped in Queued, and the version it had when it was pressed. */
+export interface InitiativeQueueDrop {
+  readonly fingerprint: string;
+  /** What Queued showed at pick-up, without the task. */
+  readonly heldIds: ReadonlyArray<InitiativeTaskId>;
+  /** How many of `heldIds` are above the drop. */
+  readonly gap: number;
+}
+
 export interface InitiativeTaskMove {
   readonly id: InitiativeTaskId;
-  /** The task it goes right behind; null for the top. */
-  readonly after: InitiativeTaskId | null;
+  /** The task it goes right behind; null for the top. Undefined keeps its place. */
+  readonly after: InitiativeTaskId | null | undefined;
   /** The task's `updatedAt` in the reply, null until the server has accepted the move. */
   readonly savedAt: string | null;
+  /** It also approves the task. That reply has no time, so it notes the read on screen by then. */
+  readonly approval?: {
+    readonly accepted: { readonly read: number | undefined } | null;
+    /** Until it is sent, as what it does can still change. */
+    readonly drop?: InitiativeQueueDrop;
+  };
 }
+
+/** Whether the server has accepted the move, so that no later failure undoes it. */
+export const isAnswered = ({ savedAt, approval }: InitiativeTaskMove): boolean =>
+  approval === undefined ? savedAt !== null : approval.accepted !== null;
 
 /** The saved list with the user's own moves on top, in the order they were made. */
 export function applyInitiativeTaskMoves(
@@ -87,6 +106,7 @@ export function applyInitiativeTaskMoves(
   moves: ReadonlyArray<InitiativeTaskMove>,
 ): ReadonlyArray<InitiativeTask> {
   return moves.reduce((current, { id, after }) => {
+    if (after === undefined) return current;
     const moved = current.find((task) => task.id === id);
     const rest = current.filter((task) => task.id !== id);
     const place = rest.findIndex((task) => task.id === after) + 1;
@@ -99,8 +119,13 @@ export function applyInitiativeTaskMoves(
 export function unlandedInitiativeTaskMoves<Move extends InitiativeTaskMove>(
   tasks: ReadonlyArray<InitiativeTask>,
   moves: ReadonlyArray<Move>,
+  /** Which read of the list `tasks` is. */
+  read?: number,
 ): ReadonlyArray<Move> {
-  return moves.filter(({ id, savedAt }) => {
+  return moves.filter(({ id, savedAt, approval }) => {
+    if (approval !== undefined) {
+      return approval.accepted === null || read === undefined || approval.accepted.read === read;
+    }
     if (savedAt === null) return true;
     const task = tasks.find((entry) => entry.id === id);
     return task !== undefined && Date.parse(task.updatedAt) < Date.parse(savedAt);

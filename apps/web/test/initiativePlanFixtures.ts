@@ -2,6 +2,7 @@
 // environment here does not mock the connection driver: each test file does that itself.
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { Initiative } from "@t3tools/contracts/initiative";
+import type { InitiativeLastSeen } from "@t3tools/contracts/initiativeLastSeen";
 import type {
   InitiativeLinearSuggestion,
   InitiativeLinearSuggestionList,
@@ -22,6 +23,8 @@ import {
 } from "@t3tools/contracts/initiativeTask";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 
@@ -73,6 +76,70 @@ export const refusedChange = (message: string) =>
 export const CHANGED_MESSAGE =
   "This task changed since you last saw it. Check it and approve it again.";
 
+export const HAS_WORKER_MESSAGE = "This task already has a worker.";
+export const STARTING_MESSAGE = "A worker is already being started for this task.";
+
+const REPOSITORY = {
+  canonicalKey: "github.com/acme/website",
+  provider: SourceControlProviderKind.make("github"),
+  locator: {
+    source: "git-remote",
+    remoteName: "origin",
+    remoteUrl: "https://github.com/acme/website.git",
+  },
+} as const;
+
+/** Lets a test keep changed lists from the app, while replies still arrive. */
+export function holdLists() {
+  const count = { read: 0, open: 0 };
+  const gate: { closed?: Deferred.Deferred<void> } = {};
+  return {
+    /** How often the app asked for the list, and how many of those it still listens to. */
+    count,
+    readTasks: (live: Stream.Stream<unknown>) =>
+      Stream.suspend(() => {
+        count.read += 1;
+        count.open += 1;
+        return live;
+      }).pipe(
+        Stream.ensuring(Effect.sync(() => void (count.open -= 1))),
+        Stream.mapEffect((value) =>
+          Effect.suspend(() =>
+            gate.closed === undefined ? Effect.void : Deferred.await(gate.closed),
+          ).pipe(Effect.as(value)),
+        ),
+      ),
+    hold: () => void (gate.closed = Deferred.makeUnsafe<void>()),
+    release: () => {
+      if (gate.closed !== undefined) Deferred.doneUnsafe(gate.closed, Effect.void);
+      delete gate.closed;
+    },
+  };
+}
+
+/** Why the server would not approve the task, null when it would. */
+function refusalOf(
+  tasks: ReadonlyArray<InitiativeTask>,
+  { id, fingerprint, after }: InitiativePlanApproveInput["tasks"][number],
+) {
+  const has = (other: string) => tasks.some((entry) => entry.id === other);
+  const saved = tasks.find((entry) => entry.id === id);
+  if (saved === undefined) return { reason: "not-found", message: "This task no longer exists." };
+  if (saved.worker !== null && saved.worker.gone !== "deleted") {
+    return { reason: "has-worker", message: HAS_WORKER_MESSAGE };
+  }
+  if (saved.plan?.starting) return { reason: "has-worker", message: STARTING_MESSAGE };
+  if (saved.plan?.fingerprint === null) {
+    return { reason: "finished", message: "This task is already finished." };
+  }
+  if (saved.plan?.fingerprint !== fingerprint) {
+    return { reason: "changed", message: CHANGED_MESSAGE };
+  }
+  return after == null || has(after)
+    ? null
+    : { reason: "not-found", message: "The task to place this one after no longer exists." };
+}
+
 /** What one task's description says, and which version of the task it belongs to. */
 interface Details {
   readonly description: string;
@@ -88,17 +155,23 @@ export interface ServePlanOptions {
   readonly announced?: boolean;
   /** Whether the server suggests Linear updates. None wait until `setWaitingSuggestions`. */
   readonly suggestions?: boolean;
+  /** What the user last saw. Left out, the server is too old to keep it. */
+  readonly lastSeen?: InitiativeLastSeen;
+  /** The project is a checkout of a known repository, so each worker can have its own. */
+  readonly knowsRepository?: boolean;
   /** Threads beside the coordinator's own. */
   readonly threads?: (initiative: ThreadId) => ReadonlyArray<FakeThread>;
   /** Answers the nth change. `save` does what the server does with it. */
   readonly reply?: (
-    save: Effect.Effect<unknown>,
+    save: Effect.Effect<unknown, InitiativeTaskError>,
     index: number,
   ) => Effect.Effect<unknown, InitiativeTaskError>;
   /** Answers a read of the task list, in place of `live`. */
   readonly readTasks?: (
     live: Stream.Stream<unknown>,
   ) => Stream.Stream<unknown, InitiativeTaskError>;
+  /** Answers a read of the initiatives, in place of `live`. */
+  readonly readInitiatives?: ServePlanOptions["readTasks"];
 }
 
 const waitingSuggestion = (index: number): InitiativeLinearSuggestion => ({
@@ -147,7 +220,15 @@ export function servePlan(id: string, options: ServePlanOptions) {
         initiativePlanApproval: options.announced ?? true,
         initiativeLinear: options.suggestions ?? false,
         initiativeLinearSuggestions: options.suggestions ?? false,
+        initiativeLastSeen: options.lastSeen !== undefined,
         acceptCommands: true,
+        ...(options.knowsRepository
+          ? {
+              withoutProjects: true,
+              // Its own title, so its own folder: the app remembers the repository of a folder.
+              extraProjects: [{ id: PROJECT_ID, title: "website", repositoryIdentity: REPOSITORY }],
+            }
+          : {}),
       },
     ),
   );
@@ -192,6 +273,11 @@ export function servePlan(id: string, options: ServePlanOptions) {
     setDetails(task, { description, fingerprint });
   };
 
+  const isStarting = (sent: object) =>
+    "id" in sent &&
+    list.update((same) => same).tasks.find(({ id: task }) => task === sent.id)?.plan?.starting ===
+      true;
+
   const calls: Array<{ readonly method: string; readonly input: unknown }> = [];
   const answer = <Input extends { readonly initiativeId: ThreadId }>(
     method: string,
@@ -202,23 +288,42 @@ export function servePlan(id: string, options: ServePlanOptions) {
         Effect.suspend(() => {
           const { initiativeId: _, ...sent } = input;
           const index = calls.push({ method, input: sent }) - 1;
-          const saved = Effect.sync(() => save(input));
+          const saved = Effect.suspend(() =>
+            method === WS_METHODS.initiativePlanWithdraw && isStarting(sent)
+              ? refusedChange(STARTING_MESSAGE)
+              : Effect.sync(() => save(input)),
+          );
           return options.reply?.(saved, index) ?? saved;
         }),
       ),
     );
+  const savedNow = () => new Date(Date.parse(AT) + calls.length * 1_000).toISOString();
+  /** Puts the task behind another one, or on top. */
+  const place = (task: string, after: string | null | undefined) => {
+    const moved = {
+      ...list.update((same) => same).tasks.find((entry) => entry.id === task)!,
+      updatedAt: savedNow(),
+    };
+    setTasks((tasks) => {
+      const others = tasks.filter((entry) => entry.id !== task);
+      return others.toSpliced(others.findIndex((entry) => entry.id === after) + 1, 0, moved);
+    });
+    return moved;
+  };
   answer(WS_METHODS.initiativePlanApprove, ({ tasks }: InitiativePlanApproveInput) => ({
-    results: tasks.map(({ id: task, fingerprint }) => {
-      const saved = list.update((same) => same).tasks.find((entry) => entry.id === task);
-      if (saved?.plan?.fingerprint !== fingerprint) {
-        return { id: task, refused: { reason: "changed", message: CHANGED_MESSAGE } };
-      }
-      const { problem: _, ...plan } = saved.plan;
+    results: tasks.map((sent) => {
+      const { id: task, after } = sent;
+      const saved = list.update((same) => same).tasks;
+      const refused = refusalOf(saved, sent);
+      if (refused !== null) return { id: task, refused };
       setTasks((entries) =>
-        entries.map((entry) =>
-          entry.id === task ? { ...entry, plan: { ...plan, ...queued } } : entry,
-        ),
+        entries.map((entry) => {
+          if (entry.id !== task) return entry;
+          const { problem: _, ...plan } = entry.plan!;
+          return { ...entry, plan: { ...plan, ...queued } };
+        }),
       );
+      if (after !== undefined) place(task, after);
       return { id: task, refused: null };
     }),
   }));
@@ -239,20 +344,31 @@ export function servePlan(id: string, options: ServePlanOptions) {
       return {};
     },
   );
-  // Only the order, as nothing else about a task is changed in these tests.
-  answer(WS_METHODS.initiativeTasksUpdate, ({ id: task, after }: InitiativeTaskUpdateInput) => {
-    const updatedAt = new Date(Date.parse(AT) + calls.length * 1_000).toISOString();
-    const moved = {
-      ...list.update((same) => same).tasks.find((entry) => entry.id === task)!,
-      updatedAt,
-    };
-    setTasks((tasks) => {
-      const others = tasks.filter((entry) => entry.id !== task);
-      return others.toSpliced(others.findIndex((entry) => entry.id === after) + 1, 0, moved);
-    });
-    return moved;
-  });
-  stack.use(answerRpc("initiatives.subscribe", initiatives.subscribe));
+  // Only the order and whether it is finished, as nothing else is changed in these tests.
+  answer(
+    WS_METHODS.initiativeTasksUpdate,
+    ({ id: task, after, resolution: outcome }: InitiativeTaskUpdateInput) => {
+      if (outcome === undefined) return place(task, after);
+      decided(task, { approval: "none", queued: false });
+      const resolution = outcome && { outcome, at: AT };
+      change(task, outcome === null ? {} : { fingerprint: null }, {
+        resolution,
+        updatedAt: savedNow(),
+      });
+      return list.update((same) => same).tasks.find((entry) => entry.id === task);
+    },
+  );
+  stack.use(
+    answerRpc(
+      "initiatives.subscribe",
+      () => options.readInitiatives?.(initiatives.subscribe()) ?? initiatives.subscribe(),
+    ),
+  );
+  stack.use(
+    answerRpc(WS_METHODS.initiativeLastSeenSubscribe, () =>
+      Stream.make({ lastSeen: options.lastSeen ?? null }),
+    ),
+  );
   stack.use(
     answerRpc(
       WS_METHODS.initiativeTasksSubscribe,

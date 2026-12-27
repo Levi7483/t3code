@@ -102,20 +102,17 @@ function LoadedTasks({
   const archived = initiative.status === "archived";
   const canChange = canOperate && !archived;
   const { page, change } = useInitiativeTaskDrafts(threadRef);
-  const changes = useInitiativeTaskChanges(
-    threadRef,
-    rows.map(({ task }) => task),
-  );
+  const changes = useInitiativeTaskChanges(threadRef, rows);
   const [openLimit, setOpenLimit] = useState(TASKS_PAGE_COUNT);
   const [finishedLimit, setFinishedLimit] = useState(TASKS_PAGE_COUNT);
   const [finishedExpanded, setFinishedExpanded] = useState(false);
 
   const byId = new Map(rows.map((row) => [row.task.id, row]));
-  const ordered = changes.tasks.flatMap(({ id }) => byId.get(id) ?? []);
+  const ordered = changes.rows;
   const tasks = ordered.map(({ task }) => task);
   const queue = useAtomValue(initiativeQueueAtom(threadKey(threadRef)));
   const plan = usePlanActions(threadRef);
-  useForgetDecided(threadRef, tasks);
+  useForgetDecided(threadRef);
   const { awaiting, problems, queued } = initiativePlanGroups(tasks);
   const planned = [...awaiting, ...problems, ...queued];
   const plannedIds = new Set(planned.map(({ id }) => id));
@@ -240,7 +237,7 @@ function LoadedTasks({
     renderMenu: ({ id }: InitiativeTask, sectionIds: ReadonlyArray<InitiativeTaskId>) => {
       const row = byId.get(id);
       if (!canChange || row === undefined) return null;
-      if (changes.changing.includes(id)) return <Spinner size="sm" />;
+      if (plan.busy.includes(id)) return <Spinner size="sm" />;
       const place = sectionIds.indexOf(id);
       return (
         <InitiativeTaskMenu
@@ -305,7 +302,7 @@ function LoadedTasks({
               threadRef={threadRef}
               row={pageRow}
               canChange={canChange}
-              isChanging={changes.changing.includes(pageRow.task.id)}
+              isChanging={plan.busy.includes(pageRow.task.id)}
               onDecide={(decision) => decide(pageRow.task.id, decision)}
               onBack={() => change(() => ({ page: { kind: "list", from: pageRow.task.id } }))}
             />
@@ -362,7 +359,7 @@ function LoadedTasks({
                     clicks.reset();
                     setFinishedExpanded(!finishedExpanded);
                   }}
-                  changing={[...changes.changing, ...plan.pending]}
+                  changing={plan.busy}
                   canChange={canChange}
                   returnedTo={returnedTo}
                   onOpen={openTask}
