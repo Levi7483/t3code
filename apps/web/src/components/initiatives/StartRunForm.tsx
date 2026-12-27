@@ -96,6 +96,7 @@ export function StartRunForm({
   const earlier = runToContinue(status);
   // Kept while the form is open, so a second try after a lost reply can't start a second run.
   const [runId] = useState(() => earlier?.id ?? InitiativeRunId.make(randomUUID()));
+  const [continues] = useState(() => earlier?.ended?.at);
   const [goal, setGoal] = useState(earlier?.goal ?? initiative.goal);
   const [endsAt, setEndsAt] = useState(() =>
     earlier?.endsAt != null && Date.parse(earlier.endsAt) > Date.now()
@@ -162,6 +163,7 @@ export function StartRunForm({
     setIsBusy(true);
     const problem = await actions.start({
       runId,
+      ...(continues === undefined ? {} : { continues }),
       goal: goal.trim(),
       endsAt: end === null ? null : end.toISOString(),
       goalCheck: { enabled: isChecked, modelSelection: isChecked ? model : null },

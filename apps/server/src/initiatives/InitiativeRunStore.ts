@@ -25,6 +25,7 @@ import { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import { PullRequestState } from "@t3tools/contracts/pullRequest";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -1285,9 +1286,17 @@ const make = Effect.gen(function* () {
       )
       .pipe(
         // SQLite ends the whole transaction itself on a full disk, and with it any savepoint.
-        Effect.catchDefect((defect) =>
-          SqlError.isSqlError(defect) ? Effect.fail(defect) : Effect.die(defect),
-        ),
+        Effect.catchCause((cause) => {
+          const isDefect = cause.reasons.some(Cause.isDieReason);
+          const isDatabase = cause.reasons.every(
+            (reason) =>
+              (Cause.isDieReason(reason) && SqlError.isSqlError(reason.defect)) ||
+              (Cause.isFailReason(reason) && SqlError.isSqlError(reason.error)),
+          );
+          return isDefect && isDatabase
+            ? Effect.fail(saveFailed(Cause.squash(cause)))
+            : Effect.failCause(cause);
+        }),
         Effect.catchIf(SqlError.isSqlError, (error) => Effect.fail(saveFailed(error))),
         Effect.uninterruptible,
       );

@@ -71,6 +71,7 @@ const readOwnWork = Effect.fnUntraced(function* (
   return {
     title: shell.title,
     provider: { projectId: shell.projectId, instanceId: shell.modelSelection.instanceId },
+    inTurn,
     active: inTurn || backgroundWorkHoldsCompletion(backgroundTasks),
     hasHeldMessage: runs.some(isHeld),
     isRunning: runs.some((run) => run.status !== "queued"),
@@ -364,9 +365,8 @@ export const hasThreadStopped = Effect.fn("DelegatedWork.hasThreadStopped")(func
 ) {
   const { projections } = reads;
   const work = yield* readOwnWork(projections, threadId);
-  if (work === null || work.hasHeldMessage) return false;
+  if (work === null || work.inTurn || work.hasHeldMessage) return false;
   if (options.ignoresWorkers === true) {
-    if (work.runIds.size > 0) return false;
     const shell = yield* projections.getThreadShell(threadId);
     const { subagents } = yield* projections.getThreadRecords(threadId, ["subagents"], {
       omitSettledSubagents: true,
@@ -380,12 +380,6 @@ export const hasThreadStopped = Effect.fn("DelegatedWork.hasThreadStopped")(func
     if (backgroundWorkHoldsCompletion(own)) return false;
     return (yield* readOutlook(reads, threadId, work, () => true)) !== "goes on";
   }
-  if (work.active) return false;
-  if (role === "coordinator") {
-    // Unlike a worker's, a coordinator's pull request watch wakes it.
-    const shell = yield* projections.getThreadShell(threadId);
-    if (backgroundWorkHoldsCompletion(shell?.pendingBackgroundTasks ?? [])) return false;
-  }
   const workers = yield* readWorkerStates(reads, threadId);
   if ([...workers.values()].some(({ busy, blocked }) => busy && !blocked)) return false;
   const waiting = new Set(
@@ -393,6 +387,14 @@ export const hasThreadStopped = Effect.fn("DelegatedWork.hasThreadStopped")(func
       options.ignoresWaiting === true && (blocked || stalled) ? [id] : [],
     ),
   );
+  // Unlike a worker's, a coordinator's pull request watch wakes it.
+  const pending =
+    role === "coordinator"
+      ? ((yield* projections.getThreadShell(threadId))?.pendingBackgroundTasks ?? [])
+      : work.backgroundTasks;
+  const isWaiting = (task: (typeof pending)[number]) =>
+    task.kind === "subagent" && task.childThreadId != null && waiting.has(task.childThreadId);
+  if (backgroundWorkHoldsCompletion(pending.filter((task) => !isWaiting(task)))) return false;
   if (waiting.size === 0 && (yield* hasActiveDelegatedWork(projections, threadId))) return false;
   return (yield* readOutlook(reads, threadId, work, (id) => waiting.has(id))) !== "goes on";
 });

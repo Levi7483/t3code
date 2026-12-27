@@ -33,8 +33,8 @@ const makeRunKit = Effect.fn("makeRunKit")(function* (
 
   /** A thread that `parent` delegated to, with the parent's record of it. */
   const worker = Effect.fn("worker")(function* (name: string, parent: ThreadId) {
-    const thread = yield* kit.createThread(name, projectId, parent);
     const now = yield* DateTime.now;
+    const thread = yield* kit.createThread(name, projectId, parent, { createdAt: now });
     yield* kit.eventSink.write({
       events: [
         {
