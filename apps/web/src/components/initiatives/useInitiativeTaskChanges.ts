@@ -5,6 +5,7 @@ import {
 import {
   applyInitiativeTaskMoves,
   type InitiativeTaskMove,
+  isAnswered,
   unlandedInitiativeTaskMoves,
 } from "@t3tools/client-runtime/initiative-task-list";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
@@ -16,11 +17,14 @@ import type {
   InitiativeTaskId,
   InitiativeTaskUpdateInput,
 } from "@t3tools/contracts/initiativeTask";
+import { useAtomValue } from "@effect/atom-react";
 import { getMessages, msg } from "gt-react";
 import { useEffect } from "react";
 import { create } from "zustand";
 
 import { APP_VERSION } from "~/branding";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { initiativeTaskReadAtom, initiativeTaskRowsAtom } from "~/state/initiativeTasks";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { showInitiativeFailure } from "./showInitiativeFailure";
@@ -34,13 +38,14 @@ export const INITIATIVE_TASK_FAILURE_TITLES = {
   withdraw: msg("Could not take it out of the queue"),
   sendBack: msg("Could not send back"),
   limit: msg("Could not save the limit"),
+  seen: msg("Could not mark the board as seen"),
 };
 
 export async function showInitiativeTaskFailure(
   what: keyof typeof INITIATIVE_TASK_FAILURE_TITLES,
   action: Extract<
     InitiativeAction,
-    "create-task" | "save-task" | "change-task" | "change-plan" | "set-worker-limit"
+    "create-task" | "save-task" | "change-task" | "change-plan" | "set-worker-limit" | "mark-seen"
   >,
   initiativeId: ThreadId,
   { cause }: Extract<AtomCommandResult<unknown, unknown>, { readonly _tag: "Failure" }>,
@@ -87,16 +92,59 @@ function setRunningChanges(key: string, next: Partial<RunningChanges>) {
 /** The end of each initiative's queue while something is in it. */
 const queues = new Map<string, Promise<void>>();
 
-function enqueue(key: string, run: () => Promise<void>) {
-  const end = (queues.get(key) ?? Promise.resolve()).then(run).finally(() => {
+/** Rejects when `run` throws, but what waits behind it still runs. */
+async function enqueue<A>(key: string, run: () => Promise<A>): Promise<A> {
+  const result = (queues.get(key) ?? Promise.resolve()).then(run);
+  const leave = () => {
     if (queues.get(key) === end) queues.delete(key);
-  });
+  };
+  const end = result.then(leave, leave);
   queues.set(key, end);
+  return result;
+}
+
+/**
+ * Approves a task and places it as one request, behind the moves made before it. `send` gets those,
+ * or null when one of them failed and nothing may be sent. Gives the reply that `send` gave.
+ */
+export function queueApproval<Reply>(
+  key: string,
+  { id, after }: Pick<InitiativeTaskMove, "id" | "after">,
+  send: (
+    earlier: ReadonlyArray<InitiativeTaskMove> | null,
+  ) => Promise<{ readonly reply: Reply; readonly isApproved: boolean }>,
+): Promise<Reply> {
+  const move: InitiativeTaskMove = { id, after, savedAt: null, approval: { accepted: null } };
+  setRunningChanges(key, { moves: [...runningChanges(key).moves, move] });
+  // Keeps the list read until then, also once nothing shows it.
+  const release = appAtomRegistry.mount(initiativeTaskRowsAtom(key));
+  return enqueue(key, async () => {
+    try {
+      const { moves } = runningChanges(key);
+      const place = moves.indexOf(move);
+      const { reply, isApproved } = await send(place === -1 ? null : moves.slice(0, place));
+      if (isApproved) {
+        const accepted = { read: appAtomRegistry.get(initiativeTaskReadAtom(key)) };
+        setRunningChanges(key, {
+          moves: runningChanges(key).moves.map((entry) =>
+            entry === move ? { ...entry, approval: { accepted } } : entry,
+          ),
+        });
+      }
+      return reply;
+    } finally {
+      const current = runningChanges(key).moves;
+      // Not accepted, so those behind it go too: they were made on an order that never came true.
+      if (current.includes(move)) setRunningChanges(key, { moves: current.filter(isAnswered) });
+      release();
+    }
+  });
 }
 
 /**
  * Moves and decides tasks, one request at a time in the order asked, also once the tab is closed.
- * A move shows at once; `changing` has the tasks whose decision is not in yet.
+ * A move shows at once; `changing` has the tasks whose decision is not in yet, and `approving`
+ * those that `queueApproval` placed where the list does not show them yet.
  */
 export function useInitiativeTaskChanges(
   threadRef: ScopedThreadRef,
@@ -106,13 +154,14 @@ export function useInitiativeTaskChanges(
   const key = threadKey(threadRef);
   const update = useAtomCommand(serverEnvironment.updateInitiativeTask, { reportFailure: false });
   const running = useRunningChanges(({ byThread }) => byThread[key] ?? NO_CHANGES);
-  const moves = unlandedInitiativeTaskMoves(saved, running.moves);
+  const read = useAtomValue(initiativeTaskReadAtom(key));
+  const moves = unlandedInitiativeTaskMoves(saved, running.moves, read);
   const anyLanded = moves.length !== running.moves.length;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- forgets the moves that the server's list now shows
   useEffect(() => {
     if (!anyLanded) return;
     setRunningChanges(key, {
-      moves: unlandedInitiativeTaskMoves(saved, runningChanges(key).moves),
+      moves: unlandedInitiativeTaskMoves(saved, runningChanges(key).moves, read),
     });
   });
 
@@ -122,16 +171,17 @@ export function useInitiativeTaskChanges(
   return {
     tasks: applyInitiativeTaskMoves(saved, moves),
     changing: running.changing,
+    approving: moves.flatMap(({ id, approval }) => (approval === undefined ? [] : [id])),
     move: (id: InitiativeTaskId, after: InitiativeTaskId | null) => {
       const move: InitiativeTaskMove = { id, after, savedAt: null };
       setRunningChanges(key, { moves: [...runningChanges(key).moves, move] });
-      enqueue(key, async () => {
+      void enqueue(key, async () => {
         // Dropped with a failed one before it: it was made on an order that never came true.
         if (!runningChanges(key).moves.includes(move)) return;
         const result = await send({ id, after });
         const current = runningChanges(key).moves;
         if (result._tag === "Failure") {
-          setRunningChanges(key, { moves: current.filter(({ savedAt }) => savedAt !== null) });
+          setRunningChanges(key, { moves: current.filter(isAnswered) });
           void showInitiativeTaskFailure("move", "change-task", threadId, result);
           return;
         }
@@ -143,7 +193,7 @@ export function useInitiativeTaskChanges(
     },
     decide: (id: InitiativeTaskId, decision: InitiativeTaskDecision) => {
       setRunningChanges(key, { changing: [...runningChanges(key).changing, id] });
-      enqueue(key, async () => {
+      void enqueue(key, async () => {
         const result = await send({ id, ...decision });
         const current = runningChanges(key).changing;
         setRunningChanges(key, { changing: current.toSpliced(current.indexOf(id), 1) });

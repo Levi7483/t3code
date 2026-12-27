@@ -112,6 +112,14 @@ export function useOpenRequest({
     }
   }
 
+  const openByHand = (thread: OpenThread | null) => {
+    setAsked(null);
+    setClosedByUser(thread === null);
+    setResolvedElsewhere(null);
+    setOpen(thread);
+    clicks.reset();
+  };
+
   return {
     openId: open?.id ?? null,
     asked,
@@ -123,12 +131,9 @@ export function useOpenRequest({
     /** The title of the thread whose question was open when it was answered somewhere else. */
     answeredElsewhere: resolvedElsewhere,
     dismiss: () => setResolvedElsewhere(null),
-    toggle: (thread: AskingThread, opened: boolean) => {
-      setAsked(null);
-      setClosedByUser(!opened);
-      setResolvedElsewhere(null);
-      setOpen(opened ? openThreadOf(thread, false) : null);
-      clicks.reset();
-    },
+    toggle: (thread: AskingThread, opened: boolean) =>
+      openByHand(opened ? openThreadOf(thread, false) : null),
+    /** For when something else opens. Also with nothing open, no request opens by itself then. */
+    close: () => openByHand(null),
   };
 }
