@@ -320,14 +320,13 @@ it.each([
     app.start();
     // Its value is dropped once nothing reads it, and the registry goes with the test.
     registry.mount(childInputsAtom);
-    registry.set(childInputsAtom, [
-      {
-        source: {
-          lineage: { parentThreadId: "thread" },
-          pendingRuntimeRequest: { id: requestId, kind: "user_input", createdAt: SHELL_NOW },
-        },
+    const question = (id: string) => ({
+      source: {
+        lineage: { parentThreadId: "thread" },
+        pendingRuntimeRequest: { id, kind: "user_input", createdAt: SHELL_NOW },
       },
-    ]);
+    });
+    registry.set(childInputsAtom, [question(requestId)]);
     registry.set(noRequestsAtom, new Map([["thread", "user_input"]]));
     state.shells.set("one", threads("turn-1", { title: "Renamed" }));
     registry.set(
@@ -347,12 +346,25 @@ it.each([
       threads("turn-2", { latestTurn: { turnId: "turn-2", state: "completed", ...later } }),
     );
     await vi.waitFor(() => expect(TestNotification.sent.at(-1)?.title).toBe("Thread completed"));
-    state.shells.set(
-      "one",
-      threads("turn-3", { latestTurn: { turnId: "turn-3", state: "error", ...later } }),
-    );
+    const failed = { latestTurn: { turnId: "turn-3", state: "error", ...later } };
+    state.shells.set("one", threads("turn-3", failed));
     await vi.waitFor(() => expect(TestNotification.sent.at(-1)?.title).toBe("Thread failed"));
     expect(TestNotification.sent).toHaveLength(notified + 3);
+
+    // The answer repeats nothing, and a question asked after the failure is a question.
+    registry.set(childInputsAtom, []);
+    registry.set(noRequestsAtom, new Map([["last", "approval"]]));
+    state.shells.set("one", threads("turn-3", { ...failed, title: "Answered" }));
+    registry.set(childInputsAtom, [question("request-3")]);
+    registry.set(
+      noRequestsAtom,
+      new Map([
+        ["thread", "user_input"],
+        ["last", "approval"],
+      ]),
+    );
+    await vi.waitFor(() => expect(TestNotification.sent.at(-1)?.title).toBe("Input needed"));
+    expect(TestNotification.sent).toHaveLength(notified + 4);
   },
 );
 

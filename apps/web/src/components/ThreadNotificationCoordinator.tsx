@@ -13,7 +13,6 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import type { ClientSettings } from "@t3tools/contracts/settings";
-import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import {
@@ -64,7 +63,6 @@ import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 interface NotificationState extends ThreadNotificationObservation {
   readonly raw: OrchestrationV2ThreadShell;
   readonly subagentRequest: PendingSubagentRequest | null;
-  readonly workerQuestionId: string | null;
   readonly thread: EnvironmentThreadShell;
   readonly status: ThreadListStatus;
 }
@@ -88,8 +86,8 @@ interface WatchedEnvironment {
   unsubscribe: () => void;
   previous: Map<ThreadId, NotificationState>;
   reconnecting: boolean;
-  /** Requests that were open when the environment's threads were first seen. */
-  openAtStart: ReadonlySet<string> | null;
+  /** Workers' questions already alerted, or open when the environment's threads were first seen. */
+  seenQuestions: Set<string> | null;
   readonly gate: ReturnType<typeof createThreadNotificationGate<ThreadId>>;
 }
 
@@ -367,6 +365,20 @@ export function startThreadNotifications(
     }
   };
 
+  const announce = (
+    environmentId: EnvironmentId,
+    entry: WatchedEnvironment,
+    state: NotificationState,
+    kind: ThreadNotificationKind,
+  ) =>
+    void getMessages().then((m) => {
+      if (watched.get(environmentId) !== entry) return;
+      const current = entry.previous.get(state.thread.id);
+      if (current && visitedAtMs(current.thread) <= visitedAtMs(state.thread)) {
+        present(environmentId, state, kind, m);
+      }
+    });
+
   const observeThreads = (
     environmentId: EnvironmentId,
     entry: WatchedEnvironment,
@@ -379,22 +391,21 @@ export function startThreadNotifications(
       environmentThreadShells.pendingSubagentRequestsAtom(environmentId),
     );
     const delegatedUnderParent = registry.get(environmentThreadShells.delegatedUnderParentAtom);
-    const openAtStart = (entry.openAtStart ??= new Set(
+    const seenQuestions = (entry.seenQuestions ??= new Set(
       threads.flatMap(({ pendingRuntimeRequest }) => pendingRuntimeRequest?.id ?? []),
     ));
-    // Workers' questions stay open across their coordinator's runs, so each alerts once by its id.
-    const newestWorkerQuestion = (threadId: ThreadId) =>
+    const workerQuestionIds = (threadId: ThreadId) =>
       registry.get(initiativeIdsAtom(environmentId)).has(threadId)
-        ? (registry
+        ? registry
             .get(environmentThreadShells.childThreadInputsAtom({ environmentId, threadId }))
             .flatMap(({ source }) =>
               source.lineage.parentThreadId === threadId &&
               source.pendingRuntimeRequest?.kind === "user_input"
-                ? [source.pendingRuntimeRequest]
+                ? [source.pendingRuntimeRequest.id]
                 : [],
             )
-            .toSorted((a, b) => DateTime.Order(b.createdAt, a.createdAt))[0]?.id ?? null)
-        : null;
+        : [];
+    const asked: Array<NotificationState> = [];
     const changed: Array<[NotificationState | undefined, NotificationState]> = [];
     for (const rawThread of threads) {
       const sideChat = rawThread.lineage.sideChat === true;
@@ -420,24 +431,16 @@ export function startThreadNotifications(
         next.set(rawThread.id, prior);
         continue;
       }
-      const thread = presentThreadShell(environmentId, rawThread, subagentRequest);
-      const statusOf = (shown: EnvironmentThreadShell) => {
-        const listed = resolveThreadListStatus(shown);
-        return listed === "ready" && shown.latestRun?.status === "failed" ? "failed" : listed;
-      };
-      let status = statusOf(thread);
-      const workerQuestionId =
-        status === "input" &&
-        subagentRequest === "user_input" &&
-        resolveBackgroundThreadRequest(thread).requestId === null
-          ? newestWorkerQuestion(rawThread.id)
-          : null;
-      // A question can stay open for hours, so its coordinator's own runs still report their end.
-      const ownStatus =
-        workerQuestionId === null
-          ? status
-          : statusOf(presentThreadShell(environmentId, rawThread, null));
-      if (ownStatus === "failed" || ownStatus === "limited") status = ownStatus;
+      const questionIds = subagentRequest === "user_input" ? workerQuestionIds(rawThread.id) : [];
+      // A worker's question can stay open across many of its coordinator's runs, so it alerts
+      // by its own id and the coordinator's runs alert as if it weren't there.
+      const thread = presentThreadShell(
+        environmentId,
+        rawThread,
+        questionIds.length > 0 ? null : subagentRequest,
+      );
+      let status = resolveThreadListStatus(thread);
+      if (status === "ready" && thread.latestRun?.status === "failed") status = "failed";
       // A side chat's requests notify through its parent.
       const needsAttention =
         status === "failed" ||
@@ -447,13 +450,7 @@ export function startThreadNotifications(
             status === "action" ||
             status === "request" ||
             status === "approval"));
-      const requestId = !needsAttention
-        ? null
-        : workerQuestionId === null
-          ? resolveBackgroundThreadRequest(thread).requestId
-          : status === "input"
-            ? workerQuestionId
-            : `${workerQuestionId}:${thread.latestRun?.runId ?? ""}`;
+      const requestId = needsAttention ? resolveBackgroundThreadRequest(thread).requestId : null;
       // Queued messages become the latest run while a request stays pending, so a request
       // with an id is keyed by that id alone and announces once.
       const attention = !needsAttention
@@ -461,7 +458,7 @@ export function startThreadNotifications(
         : requestId !== null
           ? `${status}:${requestId}`
           : `${thread.latestRun?.runId ?? ""}:${status}`;
-      const completed = ownStatus === "ready" && thread.latestRun?.status === "completed";
+      const completed = status === "ready" && thread.latestRun?.status === "completed";
       const settled = completed && !monitorHoldsWakeCompletion(rawThread);
       const parsedCompletedAt = Date.parse(thread.latestRun?.completedAt ?? "");
       const completedAt = Number.isFinite(parsedCompletedAt) ? parsedCompletedAt : null;
@@ -472,18 +469,17 @@ export function startThreadNotifications(
         status,
         attention,
         requestId,
-        workerQuestionId,
         settled,
         completedAt: settled ? completedAt : null,
         backgroundWake: rawThread.latestRunBackgroundWake === true,
       };
       next.set(thread.id, state);
-      // An initiative's list can load after its threads, which flags what was already open.
-      const isOldNews =
-        workerQuestionId !== null &&
-        workerQuestionId !== prior?.workerQuestionId &&
-        openAtStart.has(workerQuestionId);
-      changed.push([isOldNews ? undefined : prior, state]);
+      changed.push([prior, state]);
+      const unseen = questionIds.filter((id) => !seenQuestions.has(id));
+      for (const id of unseen) seenQuestions.add(id);
+      if (unseen.length > 0 && prior !== undefined && thread.archivedAt === null) {
+        asked.push({ ...state, status: "input" });
+      }
       closeVisitedPending(environmentId, thread);
     }
     entry.reconnecting = false;
@@ -500,24 +496,18 @@ export function startThreadNotifications(
         snoozed: isSnoozedForNotification(state.thread, state.completedAt, now),
       });
     }
+    for (const state of asked) announce(environmentId, entry, state, "input");
   };
 
   const watchEnvironment = (environmentId: EnvironmentId): WatchedEnvironment => {
     const entry: WatchedEnvironment = {
       previous: new Map(),
       reconnecting: false,
-      openAtStart: null,
+      seenQuestions: null,
       unsubscribe: () => {},
       gate: createThreadNotificationGate<ThreadId>((threadId, kind) => {
         const state = entry.previous.get(threadId);
-        if (!state) return;
-        void getMessages().then((m) => {
-          if (watched.get(environmentId) !== entry) return;
-          const current = entry.previous.get(threadId);
-          if (current && visitedAtMs(current.thread) <= visitedAtMs(state.thread)) {
-            present(environmentId, state, kind, m);
-          }
-        });
+        if (state) announce(environmentId, entry, state, kind);
       }),
     };
     let threads: ReadonlyArray<OrchestrationV2ThreadShell> | null = null;
