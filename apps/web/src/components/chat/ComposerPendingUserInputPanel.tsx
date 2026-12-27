@@ -26,6 +26,7 @@ import { isEditableFocused } from "~/lib/editableFocus";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { isInSideChatPane } from "~/lib/sideChatPane";
 import { ComposerBanner } from "./ComposerBanner";
+import { ExplainQuestionButton } from "./ExplainQuestionButton";
 import ChatMarkdown from "../ChatMarkdown";
 
 interface PendingUserInputPanelProps {
@@ -35,6 +36,9 @@ interface PendingUserInputPanelProps {
   disabled?: boolean;
   /** Shown in full in a scrolling side panel, and without digit keys: the chat beside it owns those. */
   inSidePanel?: boolean;
+  /** The thread whose panel shows a question's explanation: `threadRef` unless given, null for none. */
+  explanationPanelRef?: ScopedThreadRef | null;
+  onExplain?: () => void;
   respondingRequestIds: RuntimeRequestId[];
   answers: Record<string, PendingUserInputDraftAnswer>;
   questionIndex: number;
@@ -50,6 +54,8 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
   threadRef,
   disabled = false,
   inSidePanel = false,
+  explanationPanelRef = threadRef,
+  onExplain,
   respondingRequestIds,
   answers,
   questionIndex,
@@ -69,6 +75,8 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
       threadRef={threadRef}
       disabled={disabled}
       inSidePanel={inSidePanel}
+      explanationPanelRef={explanationPanelRef}
+      onExplain={onExplain}
       isResponding={respondingRequestIds.includes(activePrompt.requestId)}
       answers={answers}
       questionIndex={questionIndex}
@@ -85,6 +93,8 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   threadRef,
   disabled,
   inSidePanel,
+  explanationPanelRef,
+  onExplain,
   isResponding,
   answers,
   questionIndex,
@@ -97,6 +107,8 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   threadRef: ScopedThreadRef;
   disabled: boolean;
   inSidePanel: boolean;
+  explanationPanelRef: ScopedThreadRef | null;
+  onExplain: (() => void) | undefined;
   isResponding: boolean;
   answers: Record<string, PendingUserInputDraftAnswer>;
   questionIndex: number;
@@ -414,6 +426,15 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
                 );
               })}
             </div>
+            {disabled || !canRespond ? null : (
+              <ExplainQuestionButton
+                threadRef={threadRef}
+                question={activeQuestion}
+                panelRef={explanationPanelRef}
+                disabled={isResponding}
+                onExplain={onExplain}
+              />
+            )}
           </ComposerBanner.Body>
         </ComposerBanner.Scroll>
       </CollapsiblePanel>

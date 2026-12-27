@@ -23,6 +23,7 @@ import {
   dispatchFailure,
   newCommandId,
   readThread,
+  refuseSideChatSend,
   unavailable,
 } from "../../threadAccess.ts";
 import { AttachmentToolkit } from "./tools.ts";
@@ -185,6 +186,7 @@ export const layer = McpToolAccess.toLayer(
               status: result.run.status,
             };
           }),
+        (caller, { threadId }) => refuseSideChatSend(caller, threadId),
       ),
     };
   }),
