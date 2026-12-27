@@ -10785,6 +10785,18 @@
   "9fd18e3a1da5b072": "Nieznane",
   "4596f0ebac9ca913": "Wczytywanie stanu",
   "fe1c103d7652bb48": "Wątek roboczy",
+  "4484966daa628b3c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Rozpoczęto bez ", ["count"], " commita, który nie został wypchnięty"],
+        "few": ["Rozpoczęto bez ", ["count"], " commitów, które nie zostały wypchnięte"],
+        "many": ["Rozpoczęto bez ", ["count"], " commitów, które nie zostały wypchnięte"],
+        "other": ["Rozpoczęto bez ", ["count"], " commita, które nie zostały wypchnięte"]
+      }
+    ]
+  ],
   "ad759c2999a40358": "Usunięty wątek roboczy",
   "db599a77ffa6912e": "Zarchiwizowany",
   "b832f05a23d66d56": "Brak PR",
@@ -12141,6 +12153,8 @@
   "0dc07abf1d5d7722": "Wczytywanie inicjatyw…",
   "39c7e274b934adba": "Nie ma jeszcze inicjatyw",
   "1668e7f1e732861f": "Inicjatywa to jeden czat, który prowadzi duże przedsięwzięcie: przekazuje pracę innym wątkom, a one korzystają z jego instrukcji i pamięci.",
+  "68819f15063c630b": "Zamknięte w Linear",
+  "8fb20542ac785669": "Anulowane w Linear",
   "2bc8f34b70898767": ["Od teraz T3 Code odczytuje ", ["name"], " za pomocą tego konta."],
   "5244eca9c292096d": "Konto Linear",
   "a20db2ec4e457672": "Wczytywanie projektów",
@@ -14133,6 +14147,7 @@
   "e9d80673b798e6d7": "Nie udało się usunąć z kolejki",
   "e8ab579e1366d832": "Nie udało się odesłać",
   "74f4a0820a3e1246": "Nie udało się zapisać limitu",
+  "090414f6ebec7b00": "Nie udało się wznowić kolejki",
   "d7037701b07f5a21": "Nie udało się oznaczyć tablicy jako obejrzanej",
   "30c5f7274f6f7561": "Poza planem",
   "f00a43762a006478": ["Czeka na twoje zatwierdzenie (", ["count"], ")"],
@@ -14167,7 +14182,6 @@
   "46f83f7b23a8e6ec": "Ruszy, gdy wznowisz inicjatywę",
   "5733bc52b837c742": "Nic nie ruszy, dopóki nie przywrócisz inicjatywy z archiwum",
   "b9957d6d057521c4": "Kolejka się zatrzymała",
-  "f04b0dd88a42101f": "Czeka na wolny wątek roboczy",
   "cdd72d9570112ece": "Ruszy, gdy koordynator uruchomi się co najmniej raz",
   "02e0c03973ab31f9": "Czeka, aż żaden inny wątek roboczy nie będzie używać folderu projektu",
   "26690e6582440adc": "Czeka na uruchomienie",
@@ -14194,6 +14208,8 @@
   "422fadde184ad023": ["Czeka na zadanie ", ["task"], ", które zostało anulowane"],
   "2722364709a3c8f0": "Ma niezapisane zmiany na swojej stronie na karcie Zadania.",
   "4a951f85c577eb08": "Ma niezapisane zmiany w formularzu Nowe zadanie.",
+  "23109ab09b2d98e2": "Nic nie ruszy, dopóki limit wątków roboczych wynosi 0",
+  "da009839bc4ac5cb": "Czeka na wolny wątek roboczy",
   "d2dee9ccdb070a35": "Zmieniono po twoim zatwierdzeniu",
   "bba1e3a22505b87f": "Uruchamianie…",
   "cadaa5927f2c8202": ["Odeślij: ", ["title"]],
@@ -14201,6 +14217,7 @@
   "642a5191d3952822": ["Opis: ", ["title"]],
   "b5465a7d28d79aff": "Brak opisu",
   "a402fad2410caecc": "Kolejka się zatrzymała",
+  "ecbb011b7ccacc50": "Nie udało się spróbować ponownie",
   "7fd8888fa56324f6": "Nic nowego nie ruszy",
   "b805f2d154d1342b": [["count"], " w toku · Nic nowego nie ruszy"],
   "67ff51d732dce37d": ["Wątki robocze naraz: ", ["limit"]],
@@ -14210,6 +14227,7 @@
   "74500af84b314fb9": [
     ["count", "plural", { "one": ["Działa ", ["running"], " z ", ["count"], " wątku roboczego"], "few": ["Działa ", ["running"], " z ", ["count"], " wątków roboczych"], "many": ["Działa ", ["running"], " z ", ["count"], " wątków roboczych"], "other": ["Działa ", ["running"], " z ", ["count"], " wątku roboczego"] }]
   ],
+  "110386612b04d852": "Kontynuuj",
   "e0381d87799cb0e1": "Mniej wątków roboczych naraz",
   "fd5cb421e5814da2": "Więcej wątków roboczych naraz",
   "46e6a5809bd0c66b": [["count"], " w toku"],
