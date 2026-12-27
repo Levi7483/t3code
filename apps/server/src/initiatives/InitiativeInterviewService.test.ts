@@ -72,12 +72,15 @@ const makeInterviewKit = Effect.fn("makeInterviewKit")(function* (kit: HeldPullR
     ...server,
     /** Answers what the page shows now, unless another choice is given. */
     answer: (
-      input: Omit<AnswerInput, "choice" | "round"> & Partial<Pick<AnswerInput, "choice" | "round">>,
+      input: Omit<AnswerInput, "choice" | "round" | "answeredAt"> &
+        Partial<Pick<AnswerInput, "choice" | "round" | "answeredAt">>,
     ) =>
       Effect.flatMap(runs.decisions(input.runId), (saved) =>
         server.answer({
           choice: saved.find(({ decisionId }) => decisionId === input.decisionId)?.choice ?? null,
           round: saved.find(({ decisionId }) => decisionId === input.decisionId)?.round ?? 1,
+          answeredAt:
+            saved.find(({ decisionId }) => decisionId === input.decisionId)?.answeredAt ?? null,
           ...input,
         }),
       ),
@@ -436,6 +439,49 @@ it.effect("an answer from an earlier interview changes nothing in a later one", 
         { answerText: "The other one", pick: { hold: [prKey(1)] } },
       ]);
     }),
+  ),
+);
+
+it.effect("an answer that was under way doesn't replace a newer one", () =>
+  withResearch({ a: { number: 1 } }, ({ run, change, service, runs, decisionId }) =>
+    Effect.gen(function* () {
+      yield* change();
+      yield* TestClock.adjust("1 second");
+      const { answeredAt } = (yield* runs.decisions(run.runId))[0]!;
+      const send = (hold: ReadonlyArray<number>, letGo: ReadonlyArray<number>) =>
+        service.answer({
+          ...run.ref,
+          decisionId,
+          answeredAt,
+          answer: "change",
+          text: "The other one",
+          pick: { hold: hold.map(prKey), letGo: letGo.map(prKey) },
+        });
+      yield* send([1], []);
+      // Sent again because its reply got lost.
+      yield* send([1], []);
+      expect(yield* refusal(send([], [1]))).toMatchObject({ reason: "changed" });
+      expect(yield* runs.decisions(run.runId)).toMatchObject([{ pick: { hold: [prKey(1)] } }]);
+    }),
+  ),
+);
+
+it.effect("each Finish saves what an answer that still waits holds by then", () =>
+  withResearch(
+    { build: { number: 1, waitsFor: ["research"] }, late: { waitsFor: ["research"] }, other: {} },
+    ({ run, change, open, writes, sql }) =>
+      Effect.gen(function* () {
+        yield* change();
+        yield* run.finish;
+        yield* open("late", 2);
+        yield* open("other", 3);
+        yield* run.finish;
+        expect(readied(writes())).toEqual(["ready #3"]);
+        yield* sql`UPDATE initiative_task_plans SET waits_for_json = '[]' WHERE task_id = 'late'`;
+        yield* run.review;
+        yield* run.finish;
+        expect(readied(writes())).toEqual([]);
+      }),
   ),
 );
 

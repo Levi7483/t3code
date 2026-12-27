@@ -256,6 +256,8 @@ export const InitiativeRunAnswerInput = Schema.Struct({
   decisionId: InitiativeRunDecisionId,
   /** The decision's, as the user saw it: a later question about it isn't meant. */
   round: Schema.Int,
+  /** The decision's, as the user saw it: a newer answer from elsewhere isn't replaced. */
+  answeredAt: Schema.NullOr(IsoDateTime),
   answer: Schema.NullOr(InitiativeRunAnswer),
   /** What the agent had chosen when the user saw it. Another choice since then is refused. */
   choice: Schema.NullOr(Schema.String),

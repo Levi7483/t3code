@@ -507,9 +507,15 @@ const make = Effect.gen(function* () {
         if (
           decision.answer === input.answer &&
           decision.answerText === text &&
-          input.pick === undefined
+          JSON.stringify(pick) === JSON.stringify(decision.pick)
         ) {
           return;
+        }
+        if (input.answeredAt !== decision.answeredAt) {
+          return yield* refuse(
+            "changed",
+            "You answered this somewhere else since. Look at it first.",
+          );
         }
         yield* runs.updateDecision(run.runId, input.decisionId, {
           answer: input.answer,
@@ -554,7 +560,7 @@ const make = Effect.gen(function* () {
           const settled = yield* Effect.forEach(decisions, (decision) => {
             const settled = settleAnswer(decision, run.round, rows);
             const values =
-              settled?.reworkState === "waiting"
+              settled?.reworkState === "waiting" || decision.reworkState === "waiting"
                 ? { ...settled, pick: decision.pickToSave }
                 : settled;
             return values === null

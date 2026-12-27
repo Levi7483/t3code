@@ -63,7 +63,7 @@ export function useInterviewActions(threadRef: ScopedThreadRef, runId: Initiativ
     canAnswer,
     canFinish,
     answer: (
-      { id: decisionId, round, choice }: InitiativeRunDecision,
+      { id: decisionId, round, answeredAt, choice }: InitiativeRunDecision,
       value: InitiativeRunAnswer | null,
       text?: string,
       pick?: InitiativeRunPick,
@@ -75,6 +75,7 @@ export function useInterviewActions(threadRef: ScopedThreadRef, runId: Initiativ
             ...run,
             decisionId,
             round,
+            answeredAt,
             choice,
             answer: value,
             ...(text === undefined ? {} : { text }),
