@@ -2242,6 +2242,30 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:initiative-last-seen:mark",
       tag: WS_METHODS.initiativeLastSeenMark,
     }),
+    answerInitiativeRun: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiative-run:answer",
+      tag: WS_METHODS.initiativeRunAnswer,
+    }),
+    finishInitiativeInterview: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiative-run:finish",
+      tag: WS_METHODS.initiativeRunFinish,
+    }),
+    keepInitiativeAnswer: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiative-run:keep-after-all",
+      tag: WS_METHODS.initiativeRunKeepAfterAll,
+    }),
+    retryInitiativePullRequest: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiative-run:retry-ready",
+      tag: WS_METHODS.initiativeRunRetryReady,
+    }),
+    closeInitiativeInterview: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiative-run:close",
+      tag: WS_METHODS.initiativeRunClose,
+    }),
+    reopenInitiativeInterview: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiative-run:reopen",
+      tag: WS_METHODS.initiativeRunReopen,
+    }),
     createInitiativeTask: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:initiative-tasks:create",
       tag: WS_METHODS.initiativeTasksCreate,

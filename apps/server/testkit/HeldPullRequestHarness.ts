@@ -172,6 +172,8 @@ const makeFakeHost = (kind: FakeHostKind = "github") => {
     down: false,
     /** `refuses` changes nothing; `loses-answer` acts and then fails; `hangs` never answers. */
     action: "works" as "works" | "refuses" | "loses-answer" | "hangs",
+    /** The pull requests that it refuses to change, whatever `action` is. */
+    refusing: new Set<number>(),
     acting: Deferred.makeUnsafe<void>(),
     /** The head each action was pinned to. */
     pinned: [] as Array<string | undefined>,
@@ -243,7 +245,8 @@ const makeFakeHost = (kind: FakeHostKind = "github") => {
         yield* write(input.action, input);
         yield* Deferred.succeed(host.acting, undefined);
         if (host.action === "hangs") return yield* Effect.never;
-        if (host.action === "refuses") return yield* failed("runAction");
+        if (host.action === "refuses" || host.refusing.has(input.number))
+          return yield* failed("runAction");
         const change = {
           merge: { state: "merged" as const, mergedAt: at },
           ready: { isDraft: false },
@@ -400,4 +403,5 @@ export const withHeldPullRequests = <A, E, R>(
 export const withoutGit = <A, E, R>(
   body: (kit: HeldPullRequestKit) => Effect.Effect<A, E, R>,
   kind: FakeHostKind = "github",
-) => withRuns((kit) => Effect.flatMap(makeHeldKit(kit, kind, false), body));
+  options?: Parameters<typeof withRuns>[1],
+) => withRuns((kit) => Effect.flatMap(makeHeldKit(kit, kind, false), body), options);

@@ -5,7 +5,6 @@ import {
   InitiativeRunError,
   type InitiativeRunStatus,
 } from "@t3tools/contracts/initiativeRun";
-import { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -21,7 +20,8 @@ import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
 import * as InitiativeWorkerStart from "./InitiativeWorkerStart.ts";
-import { pullRequestsTouched } from "./runInterview.ts";
+import { readInterviewFacts } from "./interviewFacts.ts";
+import { interviewFingerprint } from "./runInterview.ts";
 
 /** The events that can change whether a worker works. */
 const WORK_CHANGES = [
@@ -185,23 +185,8 @@ const make = Effect.gen(function* () {
         yield* readGoalCheck(initiativeId);
         const run = yield* runs.current(initiativeId);
         if (run === null) return null;
-        const pullRequests = yield* runs.pullRequests(run.runId);
-        const plans = yield* sql<{
-          readonly id: string;
-          readonly title: string;
-          readonly approvedByRun: string | null;
-          readonly reason: string | null;
-          readonly reworks: string | null;
-        }>`
-          SELECT t.task_id AS "id", t.title, p.approved_by_run AS "approvedByRun",
-            p.goal_reason AS "reason", p.rework_decision_id AS "reworks"
-          FROM initiative_tasks t
-          JOIN initiative_task_plans p
-            ON p.coordinator_thread_id = t.coordinator_thread_id AND p.task_id = t.task_id
-          WHERE t.coordinator_thread_id = ${initiativeId}
-          ORDER BY t.position, t.created_at, t.task_id
-        `;
-        const decisions = (yield* runs.decisions(run.runId)).map((decision) => ({
+        const { pullRequests, tasks, ...facts } = yield* readInterviewFacts(sql, runs, run);
+        const decisions = facts.decisions.map((decision) => ({
           id: decision.decisionId,
           round: decision.round,
           kind: decision.kind,
@@ -222,17 +207,18 @@ const make = Effect.gen(function* () {
           answeredAt: decision.answeredAt,
           changedTo: decision.changedTo,
           reworkState: decision.reworkState,
-          reworkTaskIds: plans.flatMap(({ id, reworks }) =>
-            reworks === decision.decisionId ? InitiativeTaskId.make(id) : [],
-          ),
-          pullRequests: pullRequestsTouched(decision, pullRequests).map(
-            ({ host, repository, number }) => ({ host, repository, number }),
-          ),
+          reworkTaskIds: decision.reworkTaskIds,
+          pullRequests: decision.pullRequests.map(({ host, repository, number }) => ({
+            host,
+            repository,
+            number,
+          })),
           createdAt: decision.createdAt,
           updatedAt: decision.updatedAt,
         }));
         return {
           run: toRun(run),
+          fingerprint: interviewFingerprint(run.revision, facts.decisions),
           decisions,
           pullRequests: pullRequests.map((pr) => ({
             host: pr.host,
@@ -251,8 +237,8 @@ const make = Effect.gen(function* () {
             readyError: pr.readyError,
             seenState: pr.seenState,
           })),
-          approvedTasks: plans.flatMap(({ id, title, approvedByRun, reason }) =>
-            approvedByRun === run.runId ? { taskId: InitiativeTaskId.make(id), title, reason } : [],
+          approvedTasks: tasks.flatMap(({ id, title, approvedByRun, reason }) =>
+            approvedByRun === run.runId ? { taskId: id, title, reason } : [],
           ),
         };
       }),

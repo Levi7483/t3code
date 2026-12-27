@@ -12,6 +12,7 @@ import {
   AuthTerminalOperateScope,
   mcpClientScopes,
 } from "@t3tools/contracts/auth";
+import { clientRpcRequiredScopes } from "@t3tools/contracts/clientRpcPermissions";
 import {
   EnvironmentId,
   ProjectId,
@@ -127,9 +128,23 @@ describe("RPC authorization scopes", () => {
       WS_METHODS.initiativePlanSetWorkerLimit,
       WS_METHODS.initiativePlanContinue,
       WS_METHODS.initiativeLastSeenMark,
+      WS_METHODS.initiativeRunAnswer,
+      WS_METHODS.initiativeRunClose,
+      WS_METHODS.initiativeRunReopen,
     ]) {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
     }
+  });
+
+  it.each([
+    WS_METHODS.initiativeRunFinish,
+    WS_METHODS.initiativeRunKeepAfterAll,
+    WS_METHODS.initiativeRunRetryReady,
+  ])("%s, which marks pull requests ready, needs both scopes", (method) => {
+    expect(clientRpcRequiredScopes(method, undefined)).toEqual([
+      AuthSourceControlWriteScope,
+      AuthOrchestrationOperateScope,
+    ]);
   });
 
   it("lets only a session that writes to source control let agents change Linear, or post to it", () => {
