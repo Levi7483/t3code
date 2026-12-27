@@ -4345,6 +4345,7 @@ it.effect.each([
   { overtaking: "the initiative is archived", again: null },
   { overtaking: "T3 Code starts a worker", again: null },
   { overtaking: "the user writes just before it is saved", again: null },
+  { overtaking: "it is paused just before the save", again: "resume" },
 ] as const)("a check is thrown away when $overtaking meanwhile", ({ overtaking, again }) =>
   scenario(
     Effect.gen(function* () {
@@ -4367,16 +4368,20 @@ it.effect.each([
           .react(id)
           .pipe(Effect.provide(Logger.layer([logger])), Effect.forkScoped);
         const write = t3.send(id, "Never mind").pipe(Effect.andThen(t3.turnOf(id, 2)));
+        const pause = t3.initiatives.changeStatus({ id, action: "pause" });
+        const justBeforeTheSave = <A, E>(overtake: Effect.Effect<A, E>) =>
+          Effect.sync(() => {
+            const { dispatch } = t3.orchestrator;
+            vi.spyOn(t3.orchestrator, "dispatch").mockImplementationOnce((command) =>
+              overtake.pipe(Effect.orDie, Effect.andThen(dispatch(command))),
+            );
+          });
         yield* slow.reading;
         yield* {
           "the user writes": write,
-          "the user writes just before it is saved": Effect.sync(() => {
-            const { dispatch } = t3.orchestrator;
-            vi.spyOn(t3.orchestrator, "dispatch").mockImplementationOnce((command) =>
-              write.pipe(Effect.orDie, Effect.andThen(dispatch(command))),
-            );
-          }),
-          "the initiative is paused": t3.initiatives.changeStatus({ id, action: "pause" }),
+          "the user writes just before it is saved": justBeforeTheSave(write),
+          "the initiative is paused": pause,
+          "it is paused just before the save": justBeforeTheSave(pause),
           "the initiative is archived": t3.initiatives.changeStatus({ id, action: "archive" }),
           "T3 Code starts a worker": t3.startWorker(id, "Fix time zones"),
         }[overtaking];

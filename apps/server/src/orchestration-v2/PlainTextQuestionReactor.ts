@@ -1,4 +1,4 @@
-import type { RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProjectId, RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import { subagentResultForRun } from "@t3tools/provider-core/server/subagentProjection";
@@ -71,6 +71,9 @@ interface Attempts {
   readonly runId: RunId;
   readonly byModel: Map<string, { readonly count: number; readonly lastAt: number }>;
 }
+
+/** Whether to leave a turn alone for now because looking at it has failed. */
+type IsHeldBack = (runId: RunId, projectId: ProjectId) => boolean;
 
 const tidyLine = (line: string) =>
   line.length <= MAX_REASON_LINE_LENGTH
@@ -276,6 +279,7 @@ const make = Effect.gen(function* () {
   const readStopped = Effect.fn("PlainTextQuestionReactor.readStopped")(function* (
     threadId: ThreadId,
     limitSettings: Parameters<typeof hasThreadStopped>[0]["limitSettings"],
+    isHeldBack: IsHeldBack,
   ) {
     const membership = yield* initiatives.membershipOf(threadId);
     if (membership === null || membership.halt !== null) return null;
@@ -329,7 +333,10 @@ const make = Effect.gen(function* () {
     if (
       run?.status !== "completed" ||
       run.completedAt === null ||
-      !DateTime.isGreaterThan(run.completedAt, floor)
+      // The save would be refused every time.
+      run.rootNodeId === null ||
+      !DateTime.isGreaterThan(run.completedAt, floor) ||
+      isHeldBack(run.id, shell.projectId)
     ) {
       return null;
     }
@@ -383,6 +390,7 @@ const make = Effect.gen(function* () {
 
   const readForCheck = Effect.fn("PlainTextQuestionReactor.readForCheck")(function* (
     threadId: ThreadId,
+    isHeldBack: IsHeldBack = () => false,
   ) {
     const before = yield* serverSettings.getSettings;
     // As in InitiativeWorkerStart.countRunning: a limit resumes if the setting was on at either read.
@@ -391,7 +399,7 @@ const make = Effect.gen(function* () {
       autoResumeLimitedThreads: before.autoResumeLimitedThreads || after.autoResumeLimitedThreads,
     }));
     return yield* sql
-      .withTransaction(readStopped(threadId, limitSettings))
+      .withTransaction(readStopped(threadId, limitSettings, isHeldBack))
       .pipe(NodeSqliteClient.readOnly);
   });
 
@@ -432,7 +440,20 @@ const make = Effect.gen(function* () {
   });
 
   const check = Effect.fn("PlainTextQuestionReactor.check")(function* (threadId: ThreadId) {
-    const stopped = yield* readForCheck(threadId);
+    const settings = yield* serverSettings.getSettings;
+    const modelFor = (projectId: ProjectId) =>
+      resolveProjectSettings(settings, projectId).settings.textGenerationModelSelection;
+    const now = DateTime.toEpochMillis(yield* DateTime.now);
+    const known = failedAttempts.get(threadId);
+    const stopped = yield* readForCheck(threadId, (runId, projectId) => {
+      if (known?.runId !== runId) return false;
+      const { instanceId, model } = modelFor(projectId);
+      const previous = known.byModel.get(`${instanceId}:${model}`);
+      return (
+        previous !== undefined &&
+        (previous.count >= MAX_ATTEMPTS || now - previous.lastAt < RETRY_AFTER_MS)
+      );
+    });
     if (stopped === null) return;
     const { runId, replies } = stopped;
     if (
@@ -445,30 +466,21 @@ const make = Effect.gen(function* () {
       return;
     }
 
-    const settings = yield* serverSettings.getSettings;
-    const modelSelection = resolveProjectSettings(settings, stopped.projectId).settings
-      .textGenerationModelSelection;
+    const modelSelection = modelFor(stopped.projectId);
     const modelKey = `${modelSelection.instanceId}:${modelSelection.model}`;
-    const known = failedAttempts.get(threadId);
     const attempts: Attempts =
       known?.runId === runId ? known : { runId, byModel: new Map<string, never>() };
-    const previous = attempts.byModel.get(modelKey);
-    if (
-      previous !== undefined &&
-      (previous.count >= MAX_ATTEMPTS ||
-        DateTime.toEpochMillis(yield* DateTime.now) - previous.lastAt < RETRY_AFTER_MS)
-    ) {
-      return;
-    }
     const cwd = yield* workingDirectory(stopped);
     if (cwd === null) return;
 
     let asked = false;
+    let below = stopped.below;
     const askModel = Effect.gen(function* () {
       // The thread can have moved on while this waited for its place.
       const current = yield* readForCheck(threadId);
       if (current?.runId !== runId) return null;
-      const { projectId, below, openQuestions } = current;
+      const { projectId, openQuestions } = current;
+      below = current.below;
       if (current.replies === null) return { questions: [], openQuestions };
       const busy = new Set(yield* threadLock.activeKeys);
       if (below.some((id) => busy.has(id))) return "wait";
@@ -489,7 +501,6 @@ const make = Effect.gen(function* () {
     // The user is asked once, so the threads below go first: what they ask is then known to be open.
     // This only waits downwards and without one of the places, so two checks can't block each other.
     const askAfterThreadsBelow = Effect.gen(function* () {
-      let below = stopped.below;
       while (true) {
         yield* Effect.forEach(below, (id) => threadLock.withLock(id, Effect.void), {
           concurrency: "unbounded",
@@ -497,7 +508,6 @@ const make = Effect.gen(function* () {
         });
         const answer = yield* checks.withPermits(1)(askModel);
         if (answer !== "wait") return answer;
-        below = (yield* readFamily(threadId)).below;
       }
     });
     const checkOnce = Effect.fnUntraced(function* (mayRepeat: boolean) {
@@ -527,9 +537,9 @@ const make = Effect.gen(function* () {
     }).pipe(
       catchFailure(
         Effect.fnUntraced(function* (cause) {
-          if (asked) {
+          if (asked && !isRefusal(cause)) {
             attempts.byModel.set(modelKey, {
-              count: (previous?.count ?? 0) + 1,
+              count: (attempts.byModel.get(modelKey)?.count ?? 0) + 1,
               lastAt: DateTime.toEpochMillis(yield* DateTime.now),
             });
             failedAttempts.set(threadId, attempts);
@@ -600,7 +610,10 @@ const make = Effect.gen(function* () {
           AND request.runtime_request_id GLOB ${`${PLAIN_TEXT_QUESTION_REQUEST_PREFIX}*`}
       )
       OR (
-        NOT family.halted AND t.archived_at IS NULL AND EXISTS (
+        NOT family.halted AND t.archived_at IS NULL
+        AND json_extract(t.payload_json, '$.settledAt') IS NULL
+        AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
+        AND EXISTS (
           SELECT 1 FROM orchestration_v2_projection_runs run
           -- As latestRealRun picks it.
           WHERE run.run_id = (

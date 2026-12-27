@@ -12,6 +12,7 @@ import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entitie
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { isPlainTextQuestionId } from "@t3tools/shared/plainTextQuestion";
 import type { ClientSettings } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
@@ -410,8 +411,9 @@ export function startThreadNotifications(
         ? registry
             .get(environmentThreadShells.childThreadInputsAtom({ environmentId, threadId }))
             .flatMap(({ source }) =>
-              source.lineage.parentThreadId === threadId &&
-              source.pendingRuntimeRequest?.kind === "user_input"
+              source.pendingRuntimeRequest?.kind === "user_input" &&
+              (source.lineage.parentThreadId === threadId ||
+                isPlainTextQuestionId(source.pendingRuntimeRequest.id))
                 ? [source.pendingRuntimeRequest.id]
                 : [],
             )

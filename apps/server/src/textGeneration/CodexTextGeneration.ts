@@ -427,7 +427,9 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
 
       if (exitCode !== 0) {
         // Codex repeats the prompt before its error, and errors end up in logs and traces.
-        const withoutPrompt = (output: string) => output.replaceAll(prompt.trim(), "").trim();
+        const withPlainLineEnds = (text: string) => text.replace(/\r\n?/g, "\n").trim();
+        const withoutPrompt = (output: string) =>
+          withPlainLineEnds(output).replaceAll(withPlainLineEnds(prompt), "").trim();
         const stderrDetail = withoutPrompt(stderr);
         const stdoutDetail = withoutPrompt(stdout);
         const detail = stderrDetail.length > 0 ? stderrDetail : stdoutDetail;

@@ -43,6 +43,7 @@ interface FakeCodexInput {
   requireDaybreakOff?: boolean;
   cliProbeVersion?: string | null | undefined;
   failWith?: string;
+  repeatedLineEnding?: string;
 }
 
 function makeFakeCodexBinary(dir: string, input: FakeCodexInput) {
@@ -57,6 +58,7 @@ function makeFakeCodexBinary(dir: string, input: FakeCodexInput) {
     cliProbeVersion: input.cliProbeVersion === undefined ? "0.174.0" : input.cliProbeVersion,
     output: input.output,
     failWith: input.failWith ?? null,
+    repeatedLineEnding: input.repeatedLineEnding ?? "\n",
   });
   return Effect.gen(function* () {
     const path = yield* Path.Path;
@@ -108,7 +110,10 @@ function makeFakeCodexBinary(dir: string, input: FakeCodexInput) {
         "  process.exit(code);",
         "}",
         "// Like Codex, which repeats the prompt before its error.",
-        'if (check.failWith !== null) fail("user\\n" + prompt + "\\n" + check.failWith, 1);',
+        "if (check.failWith !== null) {",
+        "  const repeated = prompt.split(/\\r?\\n/).join(check.repeatedLineEnding);",
+        '  fail(["user", repeated, check.failWith].join(check.repeatedLineEnding), 1);',
+        "}",
         "// Like Codex: a later mcp_servers={...} override replaces servers earlier -c flags defined.",
         "const servers = new Map();",
         "for (let index = 0; index < args.length; index += 1) {",
@@ -307,25 +312,35 @@ it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
       ),
   );
 
-  it.effect("a failed request tells Codex's error without the prompt it repeats", () =>
-    withFakeCodexEnv(
-      { output: "", failWith: "ERROR: No access to this model." },
-      (textGeneration) =>
-        Effect.gen(function* () {
-          const { detail } = yield* textGeneration
-            .generateThreadTitle({
-              cwd: process.cwd(),
-              message: "Import old files.\n\nWhich format do you want?",
-              modelSelection: DEFAULT_TEST_MODEL_SELECTION,
-            })
-            .pipe(Effect.flip);
-          expect(detail).toContain("ERROR: No access to this model.");
-          expect(detail).not.toContain("Import old files.");
-          expect(detail).not.toContain("Which format do you want?");
-          // Nor the instructions around the message.
-          expect(detail.length).toBeLessThan(200);
-        }),
-    ),
+  it.effect.each([
+    { endings: "\\n", inMessage: "\n", repeated: "\n" },
+    { endings: "\\r\\n in the message", inMessage: "\r\n", repeated: "\n" },
+    { endings: "\\r\\n in Codex's output", inMessage: "\n", repeated: "\r\n" },
+  ])(
+    "a failed request tells Codex's error without the prompt it repeats: $endings",
+    ({ inMessage, repeated }) =>
+      withFakeCodexEnv(
+        {
+          output: "",
+          failWith: "ERROR: No access to this model.",
+          repeatedLineEnding: repeated,
+        },
+        (textGeneration) =>
+          Effect.gen(function* () {
+            const { detail } = yield* textGeneration
+              .generateThreadTitle({
+                cwd: process.cwd(),
+                message: ["Import old files.", "", "Which format do you want?"].join(inMessage),
+                modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+              })
+              .pipe(Effect.flip);
+            expect(detail).toContain("ERROR: No access to this model.");
+            expect(detail).not.toContain("Import old files.");
+            expect(detail).not.toContain("Which format do you want?");
+            // Nor the instructions around the message.
+            expect(detail.length).toBeLessThan(200);
+          }),
+      ),
   );
 
   it.effect("does not generate when Codex cannot list its MCP servers", () =>
