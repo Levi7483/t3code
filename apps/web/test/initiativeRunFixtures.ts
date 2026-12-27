@@ -8,6 +8,7 @@ import type {
   InitiativeRunKeepAfterAllInput,
   InitiativeRunPullRequest,
   InitiativeRunRetryReadyInput,
+  InitiativeRunStartInput,
 } from "@t3tools/contracts/initiativeRun";
 import {
   InitiativeRunDecisionId,
@@ -89,6 +90,8 @@ export interface ServeInterviewOptions extends Partial<
 > {
   readonly run?: Partial<InitiativeInterview["run"]>;
   readonly workersWorking?: number;
+  /** Nothing has run yet, until the user starts it. */
+  readonly neverRan?: boolean;
   readonly plan?: Partial<ServePlanOptions>;
   /** Answers the nth change. `save` does what the server does with it. */
   readonly reply?: (
@@ -179,6 +182,16 @@ export function serveInterview(id: string, options: ServeInterviewOptions) {
   );
   answer(WS_METHODS.initiativeRunClose, () => setRun({ state: "closed" }));
   answer(WS_METHODS.initiativeRunReopen, () => setRun({ state: "ended" }));
+  let hasRun = options.neverRan !== true;
+  answer(WS_METHODS.initiativeRunStart, (sent: InitiativeRunStartInput) => {
+    hasRun = true;
+    const { runId: runningId, goal, endsAt } = sent;
+    return setRun({ id: runningId, goal, endsAt, state: "first-questions", ended: null });
+  });
+  answer(WS_METHODS.initiativeRunSkipQuestions, () => setRun({ state: "running" }));
+  answer(WS_METHODS.initiativeRunStop, () =>
+    setRun({ state: "ended", ended: { at: AT, reason: "user", detail: null } }),
+  );
   stack.use(
     answerRpc(
       WS_METHODS.initiativeRunSubscribeInterview,
@@ -188,7 +201,7 @@ export function serveInterview(id: string, options: ServeInterviewOptions) {
   stack.use(
     answerRpc(WS_METHODS.initiativeRunSubscribe, () =>
       Stream.map(interview.subscribe(), ({ run, decisions, pullRequests }) => ({
-        run,
+        run: hasRun ? run : null,
         heldPullRequests: pullRequests.filter(({ state }) => state === "held").length,
         notReadied: pullRequests.filter(({ readyError }) => readyError !== null).length,
         unanswered: decisions.filter(
@@ -205,6 +218,7 @@ export function serveInterview(id: string, options: ServeInterviewOptions) {
     initiative: server.initiative,
     calls,
     planCalls: server.calls,
+    changeTask: server.change,
     setRun,
     setDecision,
     addDecision: (added: InitiativeRunDecision) =>

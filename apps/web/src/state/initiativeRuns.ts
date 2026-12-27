@@ -4,6 +4,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { InitiativeInterview } from "@t3tools/contracts/initiativeRun";
 import * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentPresentations } from "./presentation";
@@ -52,6 +53,27 @@ export const useInitiativeRunStatus = (threadRef: ScopedThreadRef) =>
   useAtomValue(initiativeRunStatusAtom(threadKey(threadRef)));
 
 const READ_TIMEOUT_MS = 3_000;
+
+/** Whether the initiative answers its questions itself now. False when it can't be told in time. */
+export async function decidesOnItsOwn(
+  registry: AtomRegistry.AtomRegistry,
+  threadRef: ScopedThreadRef,
+): Promise<boolean> {
+  if (!registry.get(initiativeRunsSupportedAtom(threadRef.environmentId))) return false;
+  const status = initiativeRunStatusAtom(threadKey(threadRef));
+  const release = registry.mount(status);
+  try {
+    await waitForAtomValue({
+      registry,
+      atom: status,
+      predicate: (value) => value !== null,
+      timeoutMs: READ_TIMEOUT_MS,
+    });
+    return registry.get(status)?.run?.state === "running";
+  } finally {
+    release();
+  }
+}
 
 /** The interview, loaded if need be. Null without one, undefined when it can't be told in time. */
 export async function readInitiativeInterview(

@@ -29,6 +29,7 @@ import { isWindowsPlatform } from "../lib/utils";
 import { selectActiveRightPanelSurface, useRightPanelStore } from "../rightPanelStore";
 import { environmentSummaries } from "../state/presentation";
 import { environmentShell } from "../state/shell";
+import { decidesOnItsOwn } from "../state/initiativeRuns";
 import { initiativeIdsAtom } from "../state/initiatives";
 import { environmentThreadShells } from "../state/threads";
 import {
@@ -68,6 +69,8 @@ interface NotificationState extends ThreadNotificationObservation {
   readonly status: ThreadListStatus;
   /** A worker's question, which stays on screen when its coordinator's next run ends. */
   readonly workerQuestion?: boolean;
+  /** Its workers' questions that are open now. */
+  readonly questionIds?: ReadonlyArray<string>;
 }
 
 /** A thread's own notifications replace each other, and never one of a worker's question. */
@@ -75,6 +78,9 @@ const notificationTags = (environmentId: EnvironmentId, threadId: ThreadId) => {
   const own = threadNotificationTag(environmentId, threadId);
   return { own, workerQuestion: `${own}-question` };
 };
+
+/** How long an initiative that runs on its own gets to answer a question before the user hears of it. */
+const RUN_ANSWER_GRACE_MS = 4_000;
 
 type ToastId = ReturnType<typeof toastManager.add>;
 
@@ -377,14 +383,32 @@ export function startThreadNotifications(
     }
   };
 
+  /** False for a question that the initiative answered itself in the meantime. */
+  const leftForUser = async (
+    environmentId: EnvironmentId,
+    entry: WatchedEnvironment,
+    state: NotificationState,
+  ) => {
+    const threadId = state.thread.id;
+    const isQuestion = state.status === "input";
+    if (!isQuestion || !registry.get(initiativeIdsAtom(environmentId)).has(threadId)) return true;
+    if (!(await decidesOnItsOwn(registry, { environmentId, threadId }))) return true;
+    await new Promise((resolve) => setTimeout(resolve, RUN_ANSWER_GRACE_MS));
+    const current = entry.previous.get(threadId);
+    return state.workerQuestion
+      ? state.questionIds?.some((id) => current?.questionIds?.includes(id)) === true
+      : current?.attention === state.attention;
+  };
+
   const announce = (
     environmentId: EnvironmentId,
     entry: WatchedEnvironment,
     state: NotificationState,
     kind: ThreadNotificationKind,
   ) =>
-    void getMessages().then((m) => {
-      if (watched.get(environmentId) !== entry) return;
+    void leftForUser(environmentId, entry, state).then(async (isLeft) => {
+      const m = await getMessages();
+      if (!isLeft || watched.get(environmentId) !== entry) return;
       const current = entry.previous.get(state.thread.id);
       if (current && visitedAtMs(current.thread) <= visitedAtMs(state.thread)) {
         present(environmentId, state, kind, m);
@@ -485,13 +509,14 @@ export function startThreadNotifications(
         settled,
         completedAt: settled ? completedAt : null,
         backgroundWake: rawThread.latestRunBackgroundWake === true,
+        questionIds,
       };
       next.set(thread.id, state);
       changed.push([prior, state]);
       const unseen = questionIds.filter((id) => !seenQuestions.has(id));
       for (const id of unseen) seenQuestions.add(id);
       if (unseen.length > 0 && prior !== undefined && thread.archivedAt === null) {
-        asked.push({ ...state, status: "input", workerQuestion: true });
+        asked.push({ ...state, status: "input", workerQuestion: true, questionIds: unseen });
       }
       closeVisitedPending(environmentId, thread);
     }

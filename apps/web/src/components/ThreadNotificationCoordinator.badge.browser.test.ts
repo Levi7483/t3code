@@ -13,6 +13,7 @@ const state = vi.hoisted(() => ({
   mode: "notifications",
   inApp: false,
   onlyWhenNeeded: false,
+  onItsOwn: false,
   toast: vi.fn(),
   closeToast: vi.fn(),
   shells: null as unknown as { set: (id: string, value: unknown) => void },
@@ -75,6 +76,10 @@ vi.mock(import("../state/initiatives"), async (original) => {
   const ids = make(new Set(["thread"]));
   return { ...(await original()), initiativeIdsAtom: (() => ids) as never };
 });
+vi.mock(import("../state/initiativeRuns"), async (original) => ({
+  ...(await original()),
+  decidesOnItsOwn: async () => state.onItsOwn,
+}));
 vi.mock(import("../state/projects"), async (original) => {
   const actual = await original();
   return {
@@ -330,6 +335,7 @@ it.each([
     registry.set(childInputsAtom, [question(requestId)]);
     registry.set(noRequestsAtom, new Map([["thread", "user_input"]]));
     state.shells.set("one", threads("turn-1", { title: "Renamed" }));
+    await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(notified));
     registry.set(
       noRequestsAtom,
       new Map([
@@ -459,6 +465,23 @@ it.each(["hasPendingApprovals"] as const)(
     expect(TestNotification.sent.map(({ title }) => title)).toEqual([title, title]);
   },
 );
+
+it("waits with a question that an initiative on its own may answer", async () => {
+  await using app = setup();
+  using _timers = fakeTimers();
+  using _alone = { [Symbol.dispose]: () => void (state.onItsOwn = false) };
+  state.onItsOwn = true;
+  app.start();
+  const asks = (pendingRequestId: string) => shell({ hasPendingUserInput: true, pendingRequestId });
+  state.shells.set("one", asks("answered"));
+  await vi.advanceTimersByTimeAsync(1_000);
+  state.shells.set("one", shell({}));
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(TestNotification.sent).toEqual([]);
+  state.shells.set("one", asks("left"));
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(TestNotification.sent.map(({ title }) => title)).toEqual(["Input needed"]);
+});
 
 it.each([false])(
   "presents one completion when a monitor ends with a final wake (disconnected: %s)",

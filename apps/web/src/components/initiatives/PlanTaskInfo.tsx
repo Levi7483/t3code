@@ -13,6 +13,7 @@ import { formatModelSlugName } from "@t3tools/shared/model";
 import { msg, part, plural, T, useGT, useMessages } from "gt-react";
 import type { RefCallback } from "react";
 
+import { cn } from "~/lib/utils";
 import { useClientSettings } from "~/hooks/useSettings";
 import { useNowMinute } from "~/hooks/useNowMinute";
 import { providersIgnoringCheckedAtAtom } from "~/state/server";
@@ -96,6 +97,7 @@ export const factsLayout = (
     plan.approval,
     plan.modelSelection,
     plan.expectedFiles,
+    plan.run,
     titlesOf(titles, plan.waitsFor),
     titlesOf(titles, overlaps),
   ];
@@ -135,6 +137,34 @@ export function UnsavedLine({ place }: { readonly place: UnsavedPlace }) {
         <T>It has unsaved changes on its page in the Tasks tab.</T>
       ) : (
         <T>It has unsaved changes in the New task form.</T>
+      )}
+    </p>
+  );
+}
+
+/** What an autonomous run made of a task: why it approved it, or why the user has to. */
+function PlanRun({ run, all }: { readonly run: InitiativeTaskPlan["run"]; readonly all: boolean }) {
+  const gt = useGT();
+  if (run === undefined) return null;
+  const [text, note] = run.approved
+    ? [gt`Approved by the run`, run.reason]
+    : run.reworks
+      ? [gt`Carries out an answer you changed`, null]
+      : run.check === "outside"
+        ? [gt`The second model finds it outside the goal`, run.checkNote]
+        : run.check === "failed"
+          ? [gt`The second model's check failed, so you decide`, run.checkNote]
+          : run.fit === "outside"
+            ? [gt`Outside the run's goal`, run.reason]
+            : [null, null];
+  return text === null ? null : (
+    <p className={cn("wrap-anywhere", !all && "line-clamp-2")}>
+      {text}
+      {note === null || note === "" ? null : (
+        <>
+          <span aria-hidden> · </span>
+          <span dir={textDirection(note)}>{note}</span>
+        </>
       )}
     </p>
   );
@@ -197,6 +227,7 @@ export function PlanFacts({
         </p>
       )}
       <PlanOverlap titles={titles} overlaps={overlaps} all={all} />
+      <PlanRun run={plan.run} all={all} />
     </>
   );
 }
