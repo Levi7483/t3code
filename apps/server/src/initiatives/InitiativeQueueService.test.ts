@@ -27,6 +27,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import * as SqlError from "effect/sql/SqlError";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
@@ -48,6 +49,7 @@ import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts
 import { initiativeWorkerThreadId } from "../orchestration-v2/InitiativeWorkerStartDispatch.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -1314,6 +1316,8 @@ it.effect("only a Stop or an archive of the coordinator holds what was approved 
           "Another agent stopped the coordinator. Queued tasks start again once you continue the queue.";
         const archived =
           "The initiative was archived. Queued tasks start again once you continue the queue.";
+        const archiving =
+          "Archiving the initiative stopped its work. Queued tasks start again once you continue the queue.";
         const rows = [
           ["thread.stop", "6f1f0b7e-0000", user],
           ["run.interrupt", "6f1f0b7e-0001", user],
@@ -1327,6 +1331,7 @@ it.effect("only a Stop or an archive of the coordinator holds what was approved 
           ["thread.archive", "6f1f0b7e-0002", archived],
           ["thread.archive", "command:mcp:3", archived],
           ["thread.archive", "6f1f0b7e-0003", null, "rejected"],
+          ["thread.stop", "initiative:archive:2", archiving],
           ["thread.stop", "initiative:pause:1", null],
           ["thread.background-work.settle", "stop-effect:1", null],
           ["message.dispatch", "6f1f0b7e-0004", null],
@@ -1510,6 +1515,67 @@ it.effect("a failed worker whose thread is gone neither blocks the queue nor cou
   ),
 );
 
+it.effect("a failed worker whose turn can't be decoded neither blocks the queue nor counts", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const website = yield* t3.create();
+      yield* website.setWorkerLimit(1);
+      yield* t3.plan(website, ["A", "B", "C"]);
+      const server = yield* t3.serve;
+      yield* pass;
+      yield* t3.end("A", "failed");
+      const workerId = initiativeWorkerThreadId(t3.starts[0]!.commandId);
+      yield* t3.sql`
+        UPDATE orchestration_v2_projection_runs
+        SET payload_json = json_remove(payload_json, '$.requestedAt') WHERE thread_id = ${workerId}
+      `;
+      yield* pass;
+      expect(t3.started()).toEqual(["A", "B"]);
+      yield* t3.end("B", "failed");
+      yield* pass;
+      expect(t3.started()).toEqual(["A", "B", "C"]);
+      expect((yield* server.shows(website)).queue!.stopped).toBeNull();
+    }),
+  ),
+);
+
+it.effect("while the database can't read a failed worker nothing starts, and it still counts", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const website = yield* t3.create();
+      yield* website.setWorkerLimit(1);
+      yield* t3.plan(website, ["A", "B", "C"]);
+      const server = yield* t3.serve;
+      yield* pass;
+      const workerId = initiativeWorkerThreadId(t3.starts[0]!.commandId);
+      const { getThreadRecords } = projections;
+      const reading = vi
+        .spyOn(projections, "getThreadRecords")
+        .mockImplementation((threadId, ...rest) =>
+          threadId === workerId
+            ? new ProjectionStore.ProjectionStoreReadError({
+                threadId,
+                cause: new SqlError.SqlError({
+                  reason: new SqlError.UnknownError({ cause: "disk I/O error" }),
+                }),
+              })
+            : getThreadRecords(threadId, ...rest),
+        );
+      yield* t3.end("A", "failed");
+      yield* pass;
+      expect(reading).toHaveBeenCalled();
+      expect(t3.started()).toEqual(["A"]);
+      reading.mockRestore();
+      yield* TestClock.adjust("70 seconds");
+      expect(t3.started()).toEqual(["A", "B"]);
+      yield* t3.end("B", "failed");
+      yield* pass;
+      expect((yield* server.shows(website)).queue!.stopped?.reason).toContain('"A" and "B"');
+    }),
+  ),
+);
+
 it.effect("a usage limit that turns into a failure counts, unless Continue came before that", () =>
   withQueue((t3) =>
     Effect.gen(function* () {
@@ -1611,6 +1677,53 @@ it.effect("a Stop beside the second failure wins, and the coordinator isn't woke
         ]);
       }),
     // The coordinator can be sent a message.
+    { adapterRegistry: ProviderAdapterRegistry.layerFromAdapters([coordinators]) },
+  ),
+);
+
+it.effect("a refused message about a stopped queue is sent again a minute later, once", () =>
+  withQueue(
+    (t3) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const adapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
+        const outage = vi
+          .spyOn(adapters, "get")
+          .mockImplementation(
+            (instanceId) =>
+              new ProviderAdapterRegistry.ProviderAdapterRegistryLookupError({ instanceId }),
+          );
+        const server = yield* t3.serve;
+        const initiatives: Array<LinkedInitiative> = [];
+        for (const name of ["waits", "stopped", "continued"]) {
+          const initiative = yield* t3.create(name);
+          yield* t3.plan(initiative, [`${name} 1`, `${name} 2`]);
+          initiatives.push(initiative);
+        }
+        yield* pass;
+        for (const title of t3.started()) yield* t3.end(title, "failed");
+        yield* pass;
+        const [, stopped, continued] = initiatives;
+        expect(outage).toHaveBeenCalled();
+        const { queue } = yield* server.shows(continued!);
+        yield* continued!.continueQueue(queue!.stopped!.at);
+        yield* t3.stop(stopped!);
+        outage.mockRestore();
+        const messages = Effect.forEach(initiatives, ({ initiativeId }) =>
+          Effect.map(orchestrator.getThreadProjection(initiativeId), (projection) =>
+            projection.messages.map(({ text }) => text),
+          ),
+        );
+        // Another change doesn't make it try sooner.
+        yield* initiatives[0]!.create("Something else");
+        yield* TestClock.adjust("40 seconds");
+        expect(yield* messages).toEqual([[], [], []]);
+        yield* TestClock.adjust("30 seconds");
+        const once = [[expect.stringContaining("two workers in a row failed")], [], []];
+        expect(yield* messages).toEqual(once);
+        yield* TestClock.adjust("15 minutes");
+        expect(yield* messages).toEqual(once);
+      }),
     { adapterRegistry: ProviderAdapterRegistry.layerFromAdapters([coordinators]) },
   ),
 );

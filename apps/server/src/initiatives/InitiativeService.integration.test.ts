@@ -14,6 +14,7 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
+import { GitCommandError } from "@t3tools/contracts/git";
 import { InitiativeError, type InitiativeChangeStatusInput } from "@t3tools/contracts/initiative";
 import { IssueTrackerKind } from "@t3tools/contracts/issue";
 import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
@@ -6339,6 +6340,11 @@ it.effect("each way to stop the coordinator holds the queue until the user conti
         "by force": ({ threads }, { turn: { threadId } }) => threads.forceStopThread({ threadId }),
         idle: (t3, coordinator) =>
           Effect.andThen(t3.finish(coordinator), t3.stop(coordinator.turn.threadId)),
+        archived: ({ initiatives }, { turn: { threadId: id } }) =>
+          Effect.andThen(
+            initiatives.changeStatus({ id, action: "archive" }),
+            initiatives.changeStatus({ id, action: "unarchive" }),
+          ),
       };
       const { ids, other } = yield* Effect.gen(function* () {
         const t3 = yield* useServer(install.turns);
@@ -6377,7 +6383,13 @@ it.effect("each way to stop the coordinator holds the queue until the user conti
         yield* queue.pass;
         const running = yield* paused.turnFor("Before");
         const stops = yield* Effect.forEach(plans, ({ stopped }) => stopped);
-        expect(stops.map(({ reason }) => reason)).toEqual(ids.map(() => STOPPED));
+        expect(stops.map(({ reason }) => reason)).toEqual(
+          Object.keys(ways).map((way) =>
+            way === "archived"
+              ? "The initiative was archived. Queued tasks start again once you continue the queue."
+              : STOPPED,
+          ),
+        );
 
         // Stopping one worker only frees its slot.
         yield* t3.stop(running.turn.threadId);
@@ -6399,6 +6411,105 @@ it.effect("each way to stop the coordinator holds the queue until the user conti
           }
         }
       }).pipe(Effect.provide(install.server({ restarted: true })));
+    }),
+  ),
+);
+
+it.effect("an archive that is refused holds the queue until the user continues it", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall({ planApproval: true });
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { threadId: id } = (yield* t3.createIdle("Todo cleanup")).turn;
+        const queue = yield* startQueue;
+        const plan = yield* usePlan(t3, queue, id);
+        yield* plan.setLimit(1);
+        yield* plan.approve("A", "B");
+        yield* queue.pass;
+        const first = yield* plan.turnFor("A");
+        yield* t3.queue(first, "Then translate it");
+        const { message } = yield* t3.archiveUntilRefused(install, id, [first]);
+        expect(message).toContain(
+          "Some workers have a queued message. Remove it, then archive again.",
+        );
+        yield* t3.effects.drain();
+        yield* queue.pass;
+        const { queue: state, tasks } = yield* plan.until(
+          ({ queue, tasks }) =>
+            queue!.stopped !== null ||
+            tasks.some((task) => task.id === "B" && task.worker !== null),
+        );
+        expect(tasks.map(({ worker }) => worker !== null)).toEqual([true, false]);
+        expect(state!.stopped?.reason).toBe(
+          "Archiving the initiative stopped its work. Queued tasks start again once you continue the queue.",
+        );
+        yield* plan.continueQueue(state!.stopped!.at);
+        yield* queue.pass;
+        yield* plan.turnFor("B");
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("a start is tried again when Git doesn't answer, but not without a first commit", () =>
+  scenario(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const install = yield* makeInstall({ planApproval: true });
+      const empty = yield* fs.makeTempDirectoryScoped({ prefix: "t3-initiative-empty-" });
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        yield* t3.git(empty, "init");
+        const projects = yield* ProjectService.ProjectService;
+        const emptyProject = ProjectId.make("project:empty");
+        yield* projects.create({
+          commandId: CommandId.make("create-empty-project"),
+          projectId: emptyProject,
+          title: "empty",
+          workspaceRoot: empty,
+        });
+        const coordinator = yield* t3.createIdle("Empty", { projectId: emptyProject });
+        expect(
+          yield* Effect.flip(t3.startWorker(coordinator.turn.threadId, "No commit")),
+        ).toMatchObject({
+          reason: "workspace",
+          message:
+            "Git could not read a commit in the project folder, so there is nothing for a worker to start from. Check the folder and make a first commit if it has none.",
+        });
+
+        const { threadId: id } = (yield* t3.createIdle("Todo cleanup")).turn;
+        const queue = yield* startQueue;
+        const plan = yield* usePlan(t3, queue, id);
+        const gitDriver = yield* GitVcsDriver.GitVcsDriver;
+        const timedOut = Effect.fail(
+          new GitCommandError({
+            operation: "GitVcsDriver.test",
+            command: "git",
+            cwd: install.checkout,
+            detail: "Git command timed out.",
+          }),
+        );
+        for (const read of ["readCurrentBranch", "resolveCommit"] as const) {
+          const reading = vi.spyOn(gitDriver, read).mockReturnValueOnce(timedOut);
+          yield* plan.approve(read);
+          yield* queue.pass;
+          const list = yield* plan.until((shown) => {
+            const { problem, waiting } = plan.planOf(shown, read);
+            return problem !== undefined || waiting?.kind === "retry";
+          });
+          expect(plan.planOf(list, read).waiting, read).toMatchObject({
+            kind: "retry",
+            message:
+              "Git didn't answer in the project folder, so no worker was started. Try again.",
+          });
+          reading.mockRestore();
+          yield* queue.pass;
+          yield* plan.turnFor(read);
+        }
+      }).pipe(Effect.provide(install.server({ restarted: false })));
     }),
   ),
 );
