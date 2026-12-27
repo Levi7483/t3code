@@ -161,6 +161,30 @@ async function clickBeforeDrawn(id: ThreadId, update: () => void, click: () => v
   return drawn[0]!;
 }
 
+/**
+ * Changes something, then looks once that has given the element another size. That is before the
+ * browser draws it, but after the app has answered the resize, which its older observer hears first.
+ */
+const onceResized = <T,>(target: Locator, change: () => void, look: () => T) =>
+  new Promise<T>((resolve, reject) => {
+    let isChanged = false;
+    const observer = new ResizeObserver(() => {
+      // The first call reports the size it already had.
+      if (!isChanged) {
+        isChanged = true;
+        change();
+        return;
+      }
+      observer.disconnect();
+      try {
+        resolve(look());
+      } catch (error) {
+        reject(error);
+      }
+    });
+    observer.observe(target.element());
+  });
+
 /** Makes the right panel this wide, as dragging its edge does. That can itself move what it shows. */
 async function setPanelWidth(panel: Locator, pixels: number) {
   const host = panel.element().closest<HTMLElement>("[data-preview-panel-mode]");
@@ -967,22 +991,25 @@ it.each<{
     await vi.waitFor(() => expect(buttons.map(takesClicks)).toEqual([true, true, true]));
     const before = { bottom: bottom(), places: places() };
     // The line that names it goes from the first row to the third.
-    server.change("long", { expectedFiles: ["src"], fingerprint: "long-2" });
-    const moved = await vi.waitFor(() => {
-      const now = places();
-      const indexes = before.places.flatMap(({ top }, index) =>
-        now[index]!.top < top ? [index] : [],
-      );
-      expect(indexes).toContain(1);
-      return indexes;
-    });
-    expect(bottom()).toBe(before.bottom);
-    const ready = moved.filter((index) => takesClicks(buttons[index]!));
-    for (const index of moved) {
-      const { x, y, width, height } = before.places[index]!;
-      const hit = document.elementFromPoint(x + width / 2, y + height / 2)?.closest("button");
-      hit?.click();
-    }
+    const ready = await onceResized(
+      rowOf(scope, CSV),
+      () => server.change("long", { expectedFiles: ["src"], fingerprint: "long-2" }),
+      () => {
+        const now = places();
+        const moved = before.places.flatMap(({ top }, index) =>
+          now[index]!.top < top ? [index] : [],
+        );
+        expect(moved).toContain(1);
+        expect(bottom()).toBe(before.bottom);
+        const takingClicks = moved.filter((index) => takesClicks(buttons[index]!));
+        for (const index of moved) {
+          const { x, y, width, height } = before.places[index]!;
+          const hit = document.elementFromPoint(x + width / 2, y + height / 2)?.closest("button");
+          hit?.click();
+        }
+        return takingClicks;
+      },
+    );
     await panel.hover();
     expect(server.calls).toEqual([]);
     expect(ready).toEqual([]);

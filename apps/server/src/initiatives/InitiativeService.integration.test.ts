@@ -994,11 +994,12 @@ const useServer = Effect.fn("useServer")(function* (turns: ReadonlyArray<Started
         payload.completionDelivery !== undefined,
     );
   /** T3 Code has recorded that the parent got the result, which it does after the turn that told it. */
-  const resultDelivered = (workerThreadId: ThreadId) =>
+  const resultDelivered = (workerThreadId: ThreadId, answer?: string) =>
     recorded(
       ({ type, payload }) =>
         type === "subagent.updated" &&
         payload.childThreadId === workerThreadId &&
+        (answer === undefined || payload.result === answer) &&
         payload.completionDelivery?.state === "delivered",
     );
   /** The turn's checkpoint is saved, which `effects.drain` does not wait for once it has begun. */
@@ -7240,7 +7241,11 @@ it.effect.each([{ who: "worker" }, { who: "worker's helper" }])(
           yield* Fiber.join(counting);
           yield* count("resumed");
           yield* t3.finish(resumed, "Sorted.");
-          if (above !== null) yield* t3.finish(yield* t3.turnOf(above.turn.threadId, 3));
+          if (above !== null) {
+            yield* t3.finish(yield* t3.turnOf(above.turn.threadId, 3));
+            // Until then the worker still owes its helper's result a turn, and keeps its slot.
+            yield* t3.resultDelivered(limited.turn.threadId, "Sorted.");
+          }
           yield* t3.effects.drain();
           yield* count("done");
 
