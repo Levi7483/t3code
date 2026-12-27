@@ -721,17 +721,47 @@ it.effect("a held commit still can't be merged after a force-push replaced it", 
   ),
 );
 
-it.effect("commits that landed while T3 was off are noticed, though this computer has them", () =>
+it.effect("after a restart only the run's own commits count, whoever moved main here", () =>
   withWatch((kit) =>
     Effect.gen(function* () {
-      const { pass, questions, repository } = kit;
-      const { runId } = yield* withOpened(kit);
+      const { hosted, join, pass, questions, repository, sql } = kit;
+      const { addFile, checkout, git } = repository;
+      const { worker, runId } = yield* withOpened(kit);
+      const folder = `${checkout}-worker`;
+      yield* git(checkout, "worktree", "add", "--quiet", "-b", "feature-13", folder);
+      yield* addFile(folder);
+      yield* git(folder, "push", "--quiet", "origin", "feature-13");
+      yield* hosted(13);
+      yield* join(worker.id, 13);
       yield* pass(runId);
+      const pull = git(checkout, "pull", "--quiet", "--no-rebase", "--no-edit", "origin", "main");
+      const restart = Effect.flatMap(makeWatchKit(kit), (restarted) => restarted.pass(runId));
+      const userWorks = Effect.gen(function* () {
+        yield* addFile(checkout, "The user's own");
+        yield* repository.commit("main");
+        yield* pull;
+        // The workers keep up with both.
+        yield* git(folder, "merge", "--quiet", "--no-edit", "main");
+        yield* git(folder, "push", "--quiet", "origin", "feature-13");
+        yield* repository.merge("feature-12", "main");
+      });
+
+      yield* userWorks;
+      yield* restart;
+      expect(yield* questions(runId)).toEqual([]);
+      // As a run looks that was saved before T3 kept the local default branch.
+      yield* sql`UPDATE initiative_runs SET checked_local_commit = NULL`;
+      yield* userWorks;
+      yield* restart;
+      expect(yield* questions(runId)).toEqual([]);
+
       yield* land(repository, "feature-12");
-      yield* repository.git(repository.checkout, "pull", "--quiet", "--ff-only", "origin", "main");
-      const restarted = yield* makeWatchKit(kit);
-      yield* restarted.pass(runId);
+      yield* pull;
+      yield* restart;
       expect(yield* questions(runId)).toEqual([landed(12)]);
+      yield* git(checkout, "merge", "--quiet", "--no-edit", "feature-13");
+      yield* restart;
+      expect(yield* questions(runId)).toEqual([landed(12), landed(13)]);
     }),
   ),
 );

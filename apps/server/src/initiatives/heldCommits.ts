@@ -162,8 +162,8 @@ interface HeldBranch {
 
 /**
  * The rule: a held branch is in `head` if they share a commit, or an identical copy of one, with
- * any version of it that Git recorded here or T3 saved. What is already on the remote's default branch, let
- * go, or only of the branch below doesn't count. If that can't be told, it fails.
+ * any version of it that Git recorded here or T3 saved. What is already on the remote's default
+ * branch, let go, or only of the branch below doesn't count. If that can't be told, it fails.
  */
 export const containsHeld = Effect.fn("containsHeld")(function* <Held extends HeldBranch>(input: {
   readonly cwd: string;
