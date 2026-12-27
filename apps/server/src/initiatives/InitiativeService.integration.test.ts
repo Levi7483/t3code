@@ -7914,7 +7914,12 @@ const useRun = Effect.fn("useRun")(function* (
       const commit = yield* t3.git(
         origin,
         ...committing,
-        ...["commit-tree", "-m", branch, "-p", parent, `${parent}^{tree}`],
+        "commit-tree",
+        "-m",
+        branch,
+        "-p",
+        parent,
+        `${parent}^{tree}`,
       );
       yield* t3.git(origin, "update-ref", `refs/heads/${branch}`, commit);
       return commit;
@@ -7965,9 +7970,7 @@ it.effect("in a run, work starts on the branch of what it needs, and other work 
 
         const store = yield* InitiativeStore.InitiativeStore;
         const stackBase = yield* InitiativeStackBase.InitiativeStackBase;
-        const steps: ReadonlyArray<
-          readonly [string, Effect.Effect<unknown, unknown>, ReadonlyArray<string>]
-        > = [
+        const steps = [
           ["no run", Effect.void, []],
           ["first questions", run.open, []],
           ["running", run.start, ["Export"]],
@@ -7975,7 +7978,7 @@ it.effect("in a run, work starts on the branch of what it needs, and other work 
           ["resumed", store.setPaused(id, false), ["Export"]],
           ["ended", run.end, []],
           ["running again", run.start, ["Export"]],
-        ];
+        ] as const;
         for (const [step, change, decided] of steps) {
           yield* change;
           expect([...(yield* stackBase.bases(id)).keys()], step).toEqual(decided);
