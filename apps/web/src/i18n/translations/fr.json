@@ -13380,6 +13380,14 @@
   "5366da5b060ea06e": "Nouvelle tentative sous peu",
   "d5714720c0b204e0": ["Nouvelle tentative : ", ["time"]],
   "76f77359c8d89c64": [["count", "plural", { "=0": ["Attend ", ["tasks"]], "one": ["Attend ", ["tasks"], " et ", ["count"], " autre"], "other": ["Attend ", ["tasks"], " et ", ["count"], " autres"] }]],
+  "8834ca5e33b20be7": ["Les pull requests de ", ["task"], " ne s’appuient pas les unes sur les autres"],
+  "2a8e519ac916288b": ["Attend une pull request de ", ["task"]],
+  "ce493fc0cd054d72": ["Attend que tout le travail de ", ["task"], " soit poussé"],
+  "06cf639108d5aaa0": ["La pull request de ", ["task"], " n’est plus ouverte"],
+  "afca4b3dbb7fa05e": ["La branche de ", ["task"], " n’est pas dans ce dépôt"],
+  "e446437e0455cbc5": [
+    ["count", "plural", { "=0": ["Attend qu’une branche contienne le travail de ", ["tasks"]], "one": ["Attend qu’une branche contienne le travail de ", ["tasks"], " et ", ["count"], " de plus"], "other": ["Attend qu’une branche contienne le travail de ", ["tasks"], " et ", ["count"], " de plus"] }]
+  ],
   "422fadde184ad023": ["Attend ", ["task"], ", qui a été annulée"],
   "2722364709a3c8f0": "Elle a des modifications non enregistrées sur sa page dans l’onglet Tâches.",
   "4a951f85c577eb08": "Elle a des modifications non enregistrées dans le formulaire Nouvelle tâche.",

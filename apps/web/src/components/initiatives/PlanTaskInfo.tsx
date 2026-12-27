@@ -259,6 +259,32 @@ export function PlanWait({
         },
       )}`;
     }
+    case "base": {
+      const task = wait.titles[0]!;
+      switch (wait.reason) {
+        case "several":
+          return gt`The pull requests of ${{ task }} don't build on each other`;
+        case "no-pull-request":
+          return gt`Waits for a pull request from ${{ task }}`;
+        case "not-pushed":
+          return gt`Waits until everything from ${{ task }} is pushed`;
+        case "closed":
+          return gt`The pull request of ${{ task }} is no longer open`;
+        case "no-branch":
+          return gt`The branch of ${{ task }} isn't in this repository`;
+        case "not-in-line": {
+          const { names, count } = shorten(wait.titles, NAMES_SHOWN);
+          return gt`${plural(
+            { count },
+            {
+              "=0": part`Waits until one branch has the work of ${{ tasks: names }}`,
+              one: part`Waits until one branch has the work of ${{ tasks: names }} and ${{ count }} more`,
+              other: part`Waits until one branch has the work of ${{ tasks: names }} and ${{ count }} more`,
+            },
+          )}`;
+        }
+      }
+    }
     case "canceled-task":
       return gt`Waits for ${{ task: wait.title }}, which was canceled`;
     case "issue":

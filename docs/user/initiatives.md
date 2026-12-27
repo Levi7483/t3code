@@ -26,7 +26,7 @@ If an agent stops with a question it only wrote in the chat, it shows up here to
 
 In the sidebar, the target icon marks coordinator chats, so you can tell them from ordinary threads.
 
-A worker counts as settled once all its pull requests are merged, or when you select **Settle**. **Reopen** undoes either one.
+A worker counts as settled once all its pull requests are merged, or when you select **Settle**. **Reopen** undoes either one. A pull request that T3 Code added only because it is in the same stack counts only if the worker has none of its own.
 
 ## Tasks
 
