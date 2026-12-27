@@ -20,8 +20,6 @@ await Promise.all(
     [
       "/_chat",
       "/_chat/",
-      "/_chat/$environmentId/$threadId",
-      "/_chat/draft/$draftId",
       "/_chat/initiatives",
       "/_chat/initiatives_/$environmentId/$initiativeId",
     ] as const
@@ -34,16 +32,17 @@ await Promise.all(
  */
 export async function openApp(path: string, beforeRender?: (router: AppRouter) => void) {
   let isOver = false;
-  const opening = boot(path, (router) => {
-    if (isOver) throw new Error("The test ran out of time before its app had loaded.");
-    beforeRender?.(router);
-  });
+  let opening: ReturnType<typeof boot> | undefined;
   // A test that runs out of time goes on in the background. If its app rendered beside the next
   // test's, their act() calls would interleave, after which React draws nothing more in this file.
   onTestFinished(async () => {
     isOver = true;
-    const app = await opening.catch(() => null);
+    const app = await opening?.catch(() => null);
     await app?.[Symbol.asyncDispose]();
+  });
+  opening = boot(path, (router) => {
+    if (isOver) throw new Error("The test ran out of time before its app had loaded.");
+    beforeRender?.(router);
   });
   return opening;
 }

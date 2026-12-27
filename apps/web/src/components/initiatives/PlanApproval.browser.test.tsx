@@ -160,7 +160,6 @@ async function clickBeforeDrawn(id: ThreadId, update: () => void, click: () => v
   return drawn[0]!;
 }
 
-/** Makes the right panel this wide, as dragging its edge does. That can itself move what it shows. */
 /**
  * Changes something, then looks once that has given the element another size. That is before the
  * browser draws it, but after the app has answered the resize, which its older observer hears first.
@@ -185,6 +184,7 @@ const onceResized = <T,>(target: Locator, change: () => void, look: () => T) =>
     observer.observe(target.element());
   });
 
+/** Makes the right panel this wide, as dragging its edge does. That can itself move what it shows. */
 async function setPanelWidth(panel: Locator, pixels: number) {
   const host = panel.element().closest<HTMLElement>("[data-preview-panel-mode]");
   if (host === null) throw new Error("The right panel is closed");
