@@ -1,4 +1,9 @@
-import { type RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  type CommandId,
+  type RunId,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import type { InitiativeRunId } from "@t3tools/contracts/initiativeRun";
 import type {
   OrchestrationV2DomainEvent,
@@ -16,6 +21,7 @@ import * as Layer from "effect/Layer";
 import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as Statement from "effect/sql/Statement";
 import * as Stream from "effect/Stream";
 
 import { DispatchCondition } from "../orchestration-v2/DispatchCondition.ts";
@@ -69,25 +75,30 @@ const make = Effect.gen(function* () {
       : null;
   });
 
-  const receiptOf = Effect.fnUntraced(function* (requestId: RuntimeRequestId) {
-    const ids = (["live", "message"] as const).map((type) =>
-      runAnswerCommandId({ id: requestId }, type),
-    );
-    const receipts = yield* sql<{ readonly status: "accepted" | "rejected" }>`
-      SELECT status FROM orchestration_command_receipts WHERE ${sql.in("command_id", ids)}
+  const hasReceipt = Effect.fnUntraced(function* (
+    status: "accepted" | "rejected",
+    commandIds: ReadonlyArray<CommandId>,
+  ) {
+    const [receipt] = yield* sql`
+      SELECT 1 FROM orchestration_command_receipts
+      WHERE status = ${status} AND ${sql.in("command_id", commandIds)}
     `;
-    return receipts.some(({ status }) => status === "accepted")
-      ? "accepted"
-      : (receipts[0]?.status ?? null);
+    return receipt !== undefined;
   });
 
-  const deliveryFailed = Effect.fnUntraced(function* (requestId: RuntimeRequestId) {
-    const [failure] = yield* sql`
-      SELECT 1 FROM orchestration_v2_projection_turn_items
-      WHERE turn_item_id = ${deliveryFailureItemId(requestId)}
-    `;
-    return failure !== undefined;
-  });
+  /** Of a query with a `request_id`. A restart drops an answer on its way and reports no failure. */
+  const deliveryFailed = (requestId: Statement.Fragment) => sql`(
+    EXISTS (
+      SELECT 1 FROM orchestration_v2_projection_turn_items failure
+      WHERE failure.turn_item_id = ${deliveryFailureItemId("")} || ${requestId}
+    )
+    OR EXISTS (
+      SELECT 1 FROM orchestration_v2_effect_outbox effect
+      WHERE effect.command_id = ${ANSWER_COMMAND_PREFIX} || ${requestId} || ':live'
+        AND effect.effect_type = 'runtime-request.respond'
+        AND effect.status IN ('cancelled', 'failed')
+    )
+  )`;
 
   const countAnswered = Effect.fnUntraced(function* (runId: InitiativeRunId, threadId: ThreadId) {
     const [row] = yield* sql<{ readonly count: number }>`
@@ -199,11 +210,14 @@ const make = Effect.gen(function* () {
     status: "resolved" | "expired" | "cancelled",
     item: QuestionItem,
   ) {
-    if ((yield* receiptOf(item.requestId)) === "accepted") {
+    const commandIds = (["live", "message"] as const).map((type) =>
+      runAnswerCommandId({ id: item.requestId }, type),
+    );
+    if (yield* hasReceipt("accepted", commandIds)) {
+      const [failure] = yield* sql`SELECT 1 WHERE ${deliveryFailed(sql`${item.requestId}`)}`;
       // An agent that saved its choice did get the answer.
       const isMissing =
-        (yield* deliveryFailed(item.requestId)) &&
-        saved.every(({ confidence }) => confidence === null);
+        failure !== undefined && saved.every(({ confidence }) => confidence === null);
       yield* mark(runId, item, isMissing ? "not-answered" : "answered");
     } else if (saved.every(({ questionState }) => questionState === "answered")) {
       return;
@@ -236,8 +250,15 @@ const make = Effect.gen(function* () {
       return;
     }
     if ((yield* answeringRun(threadId))?.runId !== runId) return;
-    if (saved.some(({ questionState }) => questionState !== "saved")) return;
+    if (saved.some(({ questionState }) => questionState === "answered")) return;
     const { type } = request.responseCapability;
+    const commandId = runAnswerCommandId(request, type === "live" ? "live" : "message");
+    // Refused for good, unless a restart lets it be answered with a message.
+    const isRefused = hasReceipt("rejected", [commandId]);
+    if (saved.length > 0 && (yield* isRefused)) {
+      yield* mark(runId, item, "not-answered");
+      return;
+    }
     if (saved.length === 0) {
       const reason = waitsForUser({
         request,
@@ -287,7 +308,6 @@ const make = Effect.gen(function* () {
       if (!isSaved) return;
     }
 
-    const commandId = runAnswerCommandId(request, type === "live" ? "live" : "message");
     yield* orchestrator
       .dispatch({
         type: "runtime-request.respond",
@@ -324,7 +344,7 @@ const make = Effect.gen(function* () {
       return;
     }
     // Without a receipt nothing was decided, so the next sweep tries again.
-    if ((yield* receiptOf(requestId)) === "rejected") yield* mark(runId, item, "not-answered");
+    if (yield* isRefused) yield* mark(runId, item, "not-answered");
   });
 
   const react = (threadId: ThreadId, requestId: RuntimeRequestId) =>
@@ -374,10 +394,7 @@ const make = Effect.gen(function* () {
     WHERE decision.request_id IS NOT NULL AND decision.thread_id IS NOT NULL
       AND (
         decision.question_state IN ('saved', 'not-answered')
-        OR EXISTS (
-          SELECT 1 FROM orchestration_v2_projection_turn_items failure
-          WHERE failure.turn_item_id = ${deliveryFailureItemId("")} || decision.request_id
-        )
+        OR ${deliveryFailed(sql`decision.request_id`)}
       )
   `.pipe(NodeSqliteClient.readOnly);
 

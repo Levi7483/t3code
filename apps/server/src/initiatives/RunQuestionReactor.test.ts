@@ -458,9 +458,24 @@ it.effect("a pause between saving and answering leaves the question for after th
 );
 
 it.effect("who answers first decides, and only the user's own answer is forgotten", () =>
-  withRun((world) =>
+  withRun((world, kit) =>
     Effect.gen(function* () {
       const { worker, ask, respond, rows, orchestrator, initiativeId } = world;
+      /** The provider ends the question's item without a word about the answer. */
+      const complete = Effect.fnUntraced(function* (requestId: RuntimeRequestId) {
+        const { turnItems } = yield* orchestrator.getThreadProjection(worker.id);
+        for (const item of turnItems) {
+          if (item.type !== "user_input_request" || item.requestId !== requestId) continue;
+          const { questionAnswer: _answer, answeredBy: _by, ...payload } = item;
+          yield* kit.record({
+            type: "turn-item.updated",
+            threadId: worker.id,
+            runId: item.runId!,
+            nodeId: item.nodeId!,
+            payload,
+          });
+        }
+      });
       const answeredFirst = Effect.fn("answeredFirst")(function* (by?: ThreadId) {
         const asked = yield* ask(worker, { capability: "live" });
         const context = yield* Layer.build(
@@ -469,7 +484,10 @@ it.effect("who answers first decides, and only the user's own answer is forgotte
               Layer.succeed(Orchestrator.OrchestratorV2, {
                 ...orchestrator,
                 dispatch: (command) =>
-                  respond(asked, by).pipe(Effect.andThen(orchestrator.dispatch(command))),
+                  respond(asked, by).pipe(
+                    Effect.andThen(Effect.orDie(complete(asked.requestId))),
+                    Effect.andThen(orchestrator.dispatch(command)),
+                  ),
               }),
             ),
           ),
@@ -504,8 +522,34 @@ it.effect("an answer that T3 Code couldn't give is the user's again, and isn't t
       const refused = yield* ask(other, { capability: "live", sessionGone: true });
       yield* reactor.sweep;
       yield* reactor.sweep;
-      expect((yield* requestOf(refused)).status).toBe("pending");
+      const open = yield* requestOf(refused);
+      expect(open.status).toBe("pending");
       expect(yield* states).toEqual(["not-answered", "not-answered"]);
+      // A restart lets it be answered with a message.
+      yield* kit.record({
+        ...refused.event,
+        payload: { ...open, responseCapability: { type: "message" } },
+      });
+      yield* reactor.sweep;
+      expect((yield* requestOf(refused)).status).toBe("resolved");
+      expect(yield* states).toEqual(["not-answered", "answered"]);
+    }),
+  ),
+);
+
+it.effect("an answer that a restart dropped on its way counts as not given", () =>
+  withRun(({ worker, ask, reactor, states }) =>
+    Effect.gen(function* () {
+      yield* ask(worker, { capability: "live" });
+      yield* reactor.sweep;
+      expect(yield* states).toEqual(["answered"]);
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        UPDATE orchestration_v2_effect_outbox SET status = 'cancelled'
+        WHERE effect_type = 'runtime-request.respond'
+      `;
+      yield* reactor.sweep;
+      expect(yield* states).toEqual(["not-answered"]);
     }),
   ),
 );

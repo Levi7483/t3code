@@ -964,6 +964,13 @@ const make = Effect.gen(function* () {
             };
           }
           const answersCaught = byAgent && existing?.source === "question";
+          // T3 Code tells the agent to do this when the question needs the user after all.
+          const leavesCaught =
+            answersCaught &&
+            input.id !== undefined &&
+            input.kind === "left-for-you" &&
+            input.choice === undefined &&
+            existing.choice === null;
           // What the user was asked stays as it was asked.
           const saying: RecordInput = answersCaught
             ? {
@@ -971,7 +978,7 @@ const make = Effect.gen(function* () {
                 question: undefined,
                 header: undefined,
                 options: undefined,
-                kind: undefined,
+                kind: leavesCaught ? "left-for-you" : undefined,
                 important: undefined,
               }
             : input;
@@ -986,7 +993,12 @@ const make = Effect.gen(function* () {
               "Only T3 Code can save or change a problem or a fundamental question.",
             );
           }
-          if (byAgent && existing?.kind === "decision" && saying.kind === "left-for-you") {
+          if (
+            byAgent &&
+            !leavesCaught &&
+            existing?.kind === "decision" &&
+            saying.kind === "left-for-you"
+          ) {
             return yield* refuse(
               "invalid",
               "A decision can't become something left for the user. Save that as a new item with a differently worded question.",

@@ -516,6 +516,8 @@ const formQuestions = (
   | { readonly questions: ReadonlyArray<OrchestrationV2UserInputQuestion> }
   | { readonly unsupported: string } => {
   const questions: Array<OrchestrationV2UserInputQuestion> = [];
+  // An MCP server's form doesn't say what is a secret.
+  const isAgentQuestion = form.metadata?.["kind"] === "question";
   for (const [index, field] of form.fields.entries()) {
     if (field.type === "external") return { unsupported: "a link to open" };
     if (field.type !== "string" && field.type !== "multiselect") {
@@ -538,6 +540,7 @@ const formQuestions = (
       allowCustomAnswer: field.custom === true || options.length === 0,
       ...(field.required === true || minItems > 0 ? { required: true } : {}),
       ...(minItems > 1 ? { minSelections: minItems } : {}),
+      ...(isAgentQuestion ? {} : { maybeSecret: true }),
     });
   }
   return { questions };
