@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 
 import { makeRepository, type TestRepository } from "../../testkit/HeldPullRequestHarness.ts";
@@ -236,6 +237,58 @@ it.effect("held commits that only this computer's default branch has are still h
       yield* git(checkout, "fetch", "--quiet", "origin", "held");
       yield* git(checkout, "merge", "--quiet", "--ff-only", "FETCH_HEAD");
       expect(numbers(yield* landing(repository, "upper", [held(12, "held")]))).toEqual([12]);
+    }),
+  ),
+);
+
+it.effect("finds a version that this computer only fetched", () =>
+  withRepository((repository) =>
+    Effect.gen(function* () {
+      const { branch, checkout, git, inClone, push } = repository;
+      yield* branch("held");
+      yield* branch("other", "held");
+      yield* git(checkout, "fetch", "--quiet", "origin");
+      yield* inClone("checkout", "--quiet", "-B", "held", "main");
+      yield* repository.addFile(repository.clone);
+      yield* push("+held");
+      yield* git(checkout, "fetch", "--quiet", "origin");
+      expect(numbers(yield* landing(repository, "other", [held(12, "held")]))).toEqual([12]);
+    }),
+  ),
+);
+
+it.effect("fails on a branch with more versions than it compares", () =>
+  withRepository((repository) =>
+    Effect.gen(function* () {
+      const { branch, checkout, git } = repository;
+      const fs = yield* FileSystem.FileSystem;
+      const driver = yield* GitVcsDriver.GitVcsDriver;
+      const start = yield* git(checkout, "rev-parse", "main");
+      yield* git(checkout, "branch", "held");
+      yield* git(checkout, "push", "--quiet", "origin", "held");
+      yield* branch("apart");
+      const rows = [held(12, "held")];
+      expect(yield* landing(repository, "apart", rows)).toEqual([]);
+
+      const who = "Test <test@example.com> 1700000000 +0000";
+      const versions = Array.from(
+        { length: 301 },
+        (_, index) =>
+          `commit refs/heads/versions\ncommitter ${who}\ndata <<END\n${index}\nEND\n${index === 0 ? `from ${start}\n` : ""}\n`,
+      );
+      yield* driver.execute({
+        operation: "test",
+        cwd: checkout,
+        args: ["fast-import", "--quiet"],
+        stdin: versions.join(""),
+      });
+      const commits = (yield* git(checkout, "rev-list", "main..versions")).split("\n");
+      yield* fs.writeFileString(
+        `${checkout}/.git/logs/refs/heads/held`,
+        commits.map((commit) => `${start} ${commit} ${who}\tcommit (amend): Held\n`).join(""),
+      );
+      const failure = yield* Effect.flip(landing(repository, "apart", rows));
+      expect(failure.message).toBe("The branch of #12 has had too many versions to compare.");
     }),
   ),
 );
