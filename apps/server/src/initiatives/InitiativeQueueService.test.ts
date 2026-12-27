@@ -15,10 +15,11 @@ import type {
   InitiativeTaskWait,
 } from "@t3tools/contracts/initiativeTask";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type {
-  OrchestrationV2AppThread,
-  OrchestrationV2Run,
-  OrchestrationV2Subagent,
+import {
+  ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+  type OrchestrationV2AppThread,
+  type OrchestrationV2Run,
+  type OrchestrationV2Subagent,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { PullRequestState } from "@t3tools/contracts/pullRequest";
@@ -1678,6 +1679,58 @@ it.effect("a worker's first turn is decided by its runs in order, not by what ca
         expected[id] =
           decides === null ? [null, null] : [decides[0], DateTime.formatIso(ends[decides[1]]!)];
       }
+      // Its setup failed and was retried, and then all of it was rolled back.
+      const again = ThreadId.make("rolled back, then completed");
+      const { thread, run } = yield* t3.saveWorker(website.initiativeId, again, again);
+      const setupAt = yield* DateTime.now;
+      yield* t3.record({
+        type: "turn-item.updated",
+        threadId: again,
+        payload: {
+          id: TurnItemId.make("setup failure"),
+          threadId: again,
+          runId: run.id,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "cancelled",
+          title: null,
+          startedAt: setupAt,
+          completedAt: setupAt,
+          updatedAt: setupAt,
+          type: "error",
+          failure: {
+            class: "unknown",
+            message: "No worktree",
+            code: ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+            retryable: null,
+          },
+        },
+      });
+      yield* t3.record({
+        type: "run.updated",
+        threadId: again,
+        runId: run.id,
+        payload: { ...run, status: "rolled_back", completedAt: setupAt },
+      });
+      yield* TestClock.adjust("1 second");
+      const redoneAt = yield* DateTime.now;
+      yield* t3.createRun(thread, "completed", {
+        id: RunId.make("redone"),
+        ordinal: 2,
+        userMessageId: MessageId.make("redone"),
+        completedAt: redoneAt,
+      });
+      yield* t3.sql`INSERT INTO initiative_worker_starts ${t3.sql.insert({
+        worker_thread_id: again,
+        coordinator_thread_id: website.initiativeId,
+        commits_left_out: 0,
+        created_at: DateTime.formatIso(setupAt),
+      })}`;
+      expected[again] = ["succeeded", DateTime.formatIso(redoneAt)];
       // By now nobody expects T3 Code to try a failed continuation again.
       yield* TestClock.adjust("1 hour");
       yield* t3.serve;
