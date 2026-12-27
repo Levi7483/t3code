@@ -3,6 +3,7 @@ import { CommandId, type ThreadId, TurnItemId } from "@t3tools/contracts/baseSch
 import type { InitiativeRunId } from "@t3tools/contracts/initiativeRun";
 import type { PullRequestAction } from "@t3tools/contracts/pullRequest";
 import type { ThreadPullRequestLinkSource } from "@t3tools/contracts/threadPullRequest";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -72,12 +73,12 @@ const makeWatchKit = Effect.fn("makeWatchKit")(function* (kit: HeldKit) {
         source,
       }),
     /** A command that a thread's agent has finished. */
-    command: Effect.fn("command")(function* (threadId: ThreadId, input: string) {
+    command: Effect.fn("command")(function* (threadId: ThreadId, input: string, exitCode = 0) {
       const name = `command:${(events += 1)}`;
       const item = makeTurnItem(threadId, TurnItemId.make(name), yield* DateTime.now, {
         type: "command_execution",
         input,
-        exitCode: 0,
+        exitCode,
       });
       yield* kit.eventSink.write({ events: [turnItemUpdatedEvent(name, item)] });
     }),
@@ -474,6 +475,203 @@ it.effect("the user's auto-merge also covers what lands with it", () =>
       host.set(13, { state: "merged", autoMergeEnabled: false });
       yield* pass(runId);
       expect(yield* questions(runId)).toEqual([]);
+    }),
+  ),
+);
+
+it.effect("commits that were made and pushed between two looks are noticed", () =>
+  withWatch((kit) =>
+    Effect.gen(function* () {
+      const { command, pass, problems, repository, runs, watch } = kit;
+      const { checkout, git } = repository;
+      const { worker, runId } = yield* kit.running("cleanup", "feature-12");
+      const folder = `${checkout}-worker`;
+      yield* git(checkout, "worktree", "add", "--quiet", "-b", "feature-12", folder);
+      const commit = (message: string) =>
+        git(folder, "commit", "--quiet", "--allow-empty", "-m", message);
+      yield* commit("First");
+      yield* git(folder, "push", "--quiet", "origin", "feature-12");
+      yield* pass(runId);
+      const changes = yield* follow(yield* runs.changes);
+      yield* watch.start();
+      // What others landed is no news, also once the worker has it.
+      yield* repository.commit("main");
+      yield* git(folder, "pull", "--quiet", "--no-rebase", "--no-edit", "origin", "main");
+      yield* command(worker.id, "git push origin feature-12 && git log main");
+      yield* pass(runId);
+      expect(yield* problems(runId)).toEqual([]);
+
+      yield* commit("Second");
+      yield* git(folder, "push", "--quiet", "origin", "HEAD:main");
+      yield* command(worker.id, "git push origin HEAD:main");
+      while ((yield* problems(runId)).length === 0) yield* changes.next;
+      expect(yield* problems(runId)).toMatchObject([
+        {
+          question: 'Commits of "cleanup-worker" are on the default branch',
+          reason: "cleanup-worker did this with git push.",
+        },
+      ]);
+    }),
+  ),
+);
+
+it.effect("nobody is blamed for a push to another branch or a merge that failed", () =>
+  withWatch((kit) =>
+    Effect.gen(function* () {
+      const { command, host, hosted, join, link, pass, problems, repository, runs, watch } = kit;
+      const { worker, runId } = yield* withOpened(kit);
+      yield* repository.branch("feature-13");
+      yield* hosted(13);
+      yield* join(worker.id, 13);
+      yield* pass(runId);
+      const changes = yield* follow(yield* runs.changes);
+      yield* watch.start();
+      yield* TestClock.adjust("1 second");
+      yield* command(worker.id, "git push -u origin feature-12");
+      yield* command(worker.id, "gh pr merge 13 --squash", 1);
+      // Once this is saved, the commands before it have been heard.
+      yield* hosted(14);
+      yield* link(worker.id, 14, "created");
+      yield* TestClock.adjust("1 minute");
+      while ((yield* kit.row(runId, 14)) === undefined) yield* changes.next;
+      yield* land(repository, "feature-12");
+      host.set(13, { state: "merged" });
+      yield* pass(runId);
+      expect(
+        (yield* problems(runId)).map(({ question, reason, threadId }) => [
+          question,
+          reason,
+          threadId,
+        ]),
+      ).toEqual([
+        ["Pull request #13 was merged outside T3", OUTSIDE, null],
+        [landed(12), OUTSIDE, null],
+      ]);
+    }),
+  ),
+);
+
+it.effect("a click of the user survives an older read, a first look and a merge queue", () =>
+  withWatch((kit) =>
+    Effect.gen(function* () {
+      const { click, host, hosted, join, pass, policy, questions, row, runs } = kit;
+      const { worker, runId } = yield* kit.running("cleanup", "feature-12");
+      yield* hosted(12, { isDraft: false });
+      yield* join(worker.id, 12, { notDraft: true });
+      yield* click(12, "enable-auto-merge");
+      yield* pass(runId);
+      expect(host.writes).toEqual(["enable-auto-merge #12"]);
+      host.set(12, {
+        autoMergeEnabled: false,
+        mergeQueue: { position: 1, state: "queued" },
+      });
+      yield* pass(runId);
+      const { mergeQueue: _, ...merged } = host.set(12, { state: "merged" });
+      host.pullRequests.set(12, merged);
+      yield* pass(runId);
+      expect(yield* questions(runId)).toEqual([]);
+
+      yield* hosted(13);
+      yield* join(worker.id, 13);
+      yield* pass(runId);
+      const before = (yield* row(runId, 13))!;
+      const readAt = yield* Clock.currentTimeMillis;
+      yield* TestClock.adjust("1 second");
+      yield* click(13, "ready");
+      const save = runs.updatePullRequest(before, { userReadied: false });
+      expect(yield* policy.unlessChanged(before, readAt, save)).toBe(false);
+      expect(yield* row(runId, 13)).toMatchObject({ userReadied: true });
+    }),
+  ),
+);
+
+it.effect("commits are noticed when the branch is gone or T3 has restarted in between", () =>
+  withWatch((kit) =>
+    Effect.gen(function* () {
+      const { hosted, join, pass, questions, repository } = kit;
+      const { inClone, push } = repository;
+      const { worker, runId } = yield* withOpened(kit);
+      const picked = yield* repository.branch("feature-13");
+      yield* hosted(13);
+      yield* join(worker.id, 13);
+      yield* pass(runId);
+      const pick = Effect.fnUntraced(function* (commit: string) {
+        yield* inClone("checkout", "--quiet", "main");
+        yield* inClone("cherry-pick", commit);
+        yield* push("main");
+      });
+      yield* pick(picked);
+      yield* push(":feature-13");
+      yield* repository.inRemote("update-ref", "-d", "refs/pull/13/head");
+      yield* pass(runId);
+      expect(yield* questions(runId)).toEqual([landed(13)]);
+
+      const restarted = yield* makeWatchKit(kit);
+      yield* pick(yield* repository.headOf("feature-12"));
+      yield* restarted.pass(runId);
+      expect(yield* questions(runId)).toEqual([landed(13), landed(12)]);
+    }),
+  ),
+);
+
+it.effect("a pull request from the worker's fork is the run's too, unlike the user's branch", () =>
+  withWatch((kit) =>
+    Effect.gen(function* () {
+      const { host, hosted, join, link, pass, questions, repository, row } = kit;
+      const { checkout, git, inClone, inRemote } = repository;
+      const { worker, runId } = yield* kit.running("cleanup", "feature-12");
+      // On the fork, its branch has the name of the default branch.
+      const fork = yield* repository.branch("feature-14");
+      yield* inRemote("update-ref", "refs/pull/14/head", fork);
+      host.set(14, {
+        headBranch: "main",
+        headSha: fork,
+        headRepositoryNameWithOwner: "someone/web",
+        isDraft: false,
+      });
+      yield* link(worker.id, 14, "created");
+      // The user's own branch, which the worker started from.
+      yield* git(checkout, "checkout", "--quiet", "-b", "mine");
+      yield* git(checkout, "commit", "--quiet", "--allow-empty", "-m", "Mine");
+      yield* git(checkout, "push", "--quiet", "origin", "mine");
+      yield* inClone("fetch", "--quiet", "origin", "mine:mine");
+      yield* repository.branch("feature-12", "mine");
+      yield* hosted(12);
+      yield* join(worker.id, 12);
+      yield* pass(runId);
+      yield* git(checkout, "checkout", "--quiet", "main");
+      yield* pass(runId);
+      expect(host.writes).toEqual(["draft #14"]);
+      expect(yield* row(runId, 14)).toMatchObject({ state: "held", headBranch: null });
+      yield* land(repository, "mine");
+      yield* pass(runId);
+      expect(yield* questions(runId)).toEqual([]);
+      yield* land(repository, "feature-14");
+      yield* pass(runId);
+      expect(yield* questions(runId)).toEqual([landed(14)]);
+    }),
+  ),
+);
+
+it.effect("auto-merge that an agent turned on before the first look is a problem, and stays", () =>
+  withWatch((kit) =>
+    Effect.gen(function* () {
+      const { command, host, hosted, link, problems, runs, watch } = kit;
+      const { worker, runId } = yield* kit.running("cleanup", "feature-12");
+      yield* hosted(12, { autoMergeEnabled: true });
+      const changes = yield* follow(yield* runs.changes);
+      yield* watch.start();
+      yield* TestClock.adjust("1 second");
+      yield* command(worker.id, "gh pr merge 12 --auto");
+      yield* link(worker.id, 12, "created");
+      while ((yield* problems(runId)).length === 0) yield* changes.next;
+      expect(yield* problems(runId)).toMatchObject([
+        {
+          question: "Auto-merge was turned on for pull request #12 outside T3",
+          reason: "cleanup-worker did this with gh pr merge.",
+        },
+      ]);
+      expect(host.writes).toEqual([]);
     }),
   ),
 );

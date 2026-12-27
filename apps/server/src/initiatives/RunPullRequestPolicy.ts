@@ -21,6 +21,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -29,7 +30,7 @@ import type { PullRequestError } from "../pullRequest/PullRequestService.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import { normalizeThreadPullRequestKey } from "../sourceControl/threadPullRequests.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import { containsHeld } from "./heldCommits.ts";
+import { containsHeld, HeldCommitsError } from "./heldCommits.ts";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 
 type HeldAction = InitiativeHeldPullRequestInput["action"];
@@ -47,6 +48,8 @@ interface PullRequestName {
   readonly number: number;
   readonly url?: string | undefined;
 }
+
+const isHeldCommitsError = Schema.is(HeldCommitsError);
 
 const PORT = /:\d+$/u;
 
@@ -252,6 +255,8 @@ interface Landing {
   readonly into: ReadonlyArray<Row>;
   /** Something couldn't be read, so there may be more. */
   readonly unreadable: boolean;
+  /** What it was, when trying again may not help. */
+  readonly unreadableDetail: string | null;
   readonly seen: ProviderChangeRequestDetail | null;
   /** The commit that was checked, so that nothing else lands. */
   readonly checkedHead: string | undefined;
@@ -297,7 +302,8 @@ type JoinInput = Omit<
   Parameters<InitiativeRunStore.InitiativeRunStore["Service"]["joinPullRequest"]>[0],
   "headSha" | "state" | "headBranch" | "baseBranch"
 > & {
-  readonly headBranch: string;
+  /** Null for a branch of a fork. */
+  readonly headBranch: string | null;
   readonly baseBranch: string;
 };
 
@@ -318,6 +324,13 @@ export class RunPullRequestPolicy extends Context.Service<
       },
       send: (checkedHead: string | undefined) => Effect.Effect<A, E, R>,
     ) => Effect.Effect<A, E | PullRequestOperationError, R>;
+    /** Fails as `authorize` would for this caller. */
+    readonly check: (input: {
+      readonly access: PullRequestAccess;
+      readonly action: PullRequestAction;
+      readonly caller: PullRequestCaller;
+      readonly operation: string;
+    }) => Effect.Effect<void, PullRequestOperationError>;
     /** The same for text, which some hosts carry out commands from. */
     readonly authorizeText: <A, E, R>(
       input: {
@@ -329,10 +342,13 @@ export class RunPullRequestPolicy extends Context.Service<
       },
       send: Effect.Effect<A, E, R>,
     ) => Effect.Effect<A, E | PullRequestOperationError, R>;
-    /** Whether a pull request that this thread opens will be the run's, and so has to be a draft. */
+    /**
+     * Whether a pull request that this thread opens will be the run's, and so has to be a draft.
+     * An open one that the user marked ready or merges stays as it is.
+     */
     readonly opening: (
       input: OpeningInput,
-    ) => Effect.Effect<"held" | "as-asked", PullRequestOperationError>;
+    ) => Effect.Effect<"held" | "as-asked" | "as-it-is", PullRequestOperationError>;
     readonly hasOpenRun: (threadId: ThreadId) => Effect.Effect<boolean, InitiativeRunError>;
     /** Null when the thread has no open run. */
     readonly join: (
@@ -429,7 +445,13 @@ const make = Effect.gen(function* () {
     );
 
   const join: RunPullRequestPolicy["Service"]["join"] = (input) =>
-    runs.joinPullRequest({ ...input, host: withPort(input) }).pipe(Effect.retry({ times: 3 }));
+    runs
+      .joinPullRequest({
+        ...input,
+        headBranch: input.headBranch ?? undefined,
+        host: withPort(input),
+      })
+      .pipe(Effect.retry({ times: 3 }));
 
   /** What runs hold in the repository. */
   const readHeld = ({ host, repository, number, url }: PullRequestAccess) =>
@@ -456,10 +478,12 @@ const make = Effect.gen(function* () {
     },
   ) {
     let unreadable = false;
+    let unreadableDetail: string | null = null;
     const attempt = <A, E>(read: Effect.Effect<A, E>) =>
       read.pipe(
         Effect.catch((error) => {
           unreadable = true;
+          if (isHeldCommitsError(error)) unreadableDetail = error.message;
           return Effect.logWarning("could not check a pull request against autonomous runs", {
             error,
           }).pipe(Effect.as(null));
@@ -476,6 +500,7 @@ const make = Effect.gen(function* () {
       lands: [...lands].toSorted(byNumber),
       into: into.filter((row) => !lands.has(row)).toSorted(byNumber),
       unreadable,
+      unreadableDetail,
       seen,
       checkedHead,
     });
@@ -543,9 +568,8 @@ const make = Effect.gen(function* () {
     const { remoteName } = access;
     const facts =
       remoteName === null ? null : yield* attempt(readGitFacts(access, remoteName, others[0]));
-    const ref = fork
-      ? sourceControlDefinitions.get(access.kind).changeRequestHeadRef?.(access.number)
-      : `refs/heads/${headBranch}`;
+    const headRefOf = sourceControlDefinitions.get(access.kind).changeRequestHeadRef;
+    const ref = fork ? headRefOf?.(access.number) : `refs/heads/${headBranch}`;
     if (remoteName === null || !facts?.defaultBranch || ref === undefined) {
       unreadable = true;
       return landing();
@@ -559,6 +583,7 @@ const make = Effect.gen(function* () {
         accepted: facts.accepted,
         held: others,
         base: into.length > 0 && !landsStack ? baseBranch : undefined,
+        headRefOf,
       }).pipe(Effect.provideService(GitVcsDriver.GitVcsDriver, git)),
     );
     if (found !== null) checkedHead = headSha ?? undefined;
@@ -622,7 +647,9 @@ const make = Effect.gen(function* () {
       case "during-run":
         return `Nothing was changed. Nothing is merged or marked ready while this initiative's autonomous run is going.${ending}`;
       case "unread":
-        return RUN_UNREAD;
+        return landing.unreadableDetail === null
+          ? RUN_UNREAD
+          : `Nothing was changed. ${landing.unreadableDetail} An autonomous run may hold it, so T3 can't tell what this would land. The user can still do it in T3.${ending}`;
       case "confirm-held": {
         const names = yield* Effect.forEach(initiativesOf(touchedBy(landing)), (id) =>
           Effect.map(readName(id).pipe(Effect.orElseSucceed(() => "")), (name) => `"${name}"`),
@@ -776,6 +803,19 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const check: RunPullRequestPolicy["Service"]["check"] = Effect.fnUntraced(function* ({
+    access,
+    caller,
+    operation,
+    ...input
+  }) {
+    const action = heldAction(input.action);
+    if (action === null) return;
+    const landing = yield* landingOf(access, { action, stopEarly: true });
+    const detail = yield* refusalOf({ action, caller, confirmHeld: false }, landing);
+    if (detail !== null) return yield* new PullRequestOperationError({ operation, detail });
+  });
+
   const authorizeText: RunPullRequestPolicy["Service"]["authorizeText"] = Effect.fnUntraced(
     function* (input, send) {
       const { access, caller, title, operation } = input;
@@ -839,7 +879,14 @@ const make = Effect.gen(function* () {
             `Nothing was changed. This PR belongs to an autonomous run and stays a draft, so its title has to keep "${draftTitle!.prefix}".`,
           );
         }
-        if (readied.self.length === 0 && readied.unreadable) return yield* refuse(RUN_UNREAD);
+        if (readied.self.length === 0) {
+          if (readied.unreadable) return yield* refuse(RUN_UNREAD);
+          const detail = yield* refusalOf({ action: "ready", caller, confirmHeld: false }, readied);
+          if (detail !== null) {
+            const now = yield* access.read.pipe(Effect.orElseSucceed(() => null));
+            if (now?.isDraft !== false) return yield* refuse(detail);
+          }
+        }
       }
       return yield* send;
     },
@@ -854,23 +901,26 @@ const make = Effect.gen(function* () {
         detail,
         ...(cause === undefined ? {} : { cause }),
       });
-    const letGo = Effect.gen(function* () {
+    const readAnswer = Effect.gen(function* () {
       const found = yield* runs.forThread(threadId);
-      if (found === null || found.run.state === "finished") return true;
+      if (found === null || found.run.state === "finished") return "as-asked";
       const others = (yield* runs.pullRequests(found.run.runId)).filter(
-        ({ state }) => state !== "held",
+        ({ state, userReadied, userMerged }) =>
+          state !== "held" || userReadied || userMerged !== null,
       );
-      if (others.length === 0) return false;
+      if (others.length === 0) return "held";
       const branch = yield* headBranch;
       const ofBranch = others.filter((row) => row.headBranch !== null && row.headBranch === branch);
-      if (branch === null || ofBranch.length === 0) return false;
+      if (branch === null || ofBranch.length === 0) return "held";
       const open = yield* openPullRequest(branch);
-      return ofBranch.some(
+      const row = ofBranch.find(
         ({ number, url }) =>
           number === open?.number && url.toLowerCase() === open.url.toLowerCase(),
       );
+      if (row === undefined) return "held";
+      return row.state === "held" ? "as-it-is" : "as-asked";
     });
-    const asAsked = yield* letGo.pipe(
+    const answer = yield* readAnswer.pipe(
       Effect.mapError((cause) =>
         refuse(
           "T3 couldn't check whether this belongs to an autonomous run, so the PR wasn't created. Try again.",
@@ -878,7 +928,7 @@ const make = Effect.gen(function* () {
         ),
       ),
     );
-    if (asAsked) return "as-asked";
+    if (answer !== "held") return answer;
     const [found] = textCommandsIn(kind, [body]);
     return found === undefined ? "held" : yield* refuse(refusedText(found.command));
   });
@@ -941,6 +991,7 @@ const make = Effect.gen(function* () {
 
   return RunPullRequestPolicy.of({
     authorize,
+    check,
     authorizeText,
     opening,
     hasOpenRun,

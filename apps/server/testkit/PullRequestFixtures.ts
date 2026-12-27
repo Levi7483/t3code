@@ -151,6 +151,7 @@ export function pullRequestServiceTestLayer(
     setFilesViewed: unused("PullRequestService.setFilesViewed"),
     changeBreakdown: unused("PullRequestService.changeBreakdown"),
     runAction: unused("PullRequestService.runAction"),
+    checkAction: () => Effect.void,
     heldPullRequest: unused("PullRequestService.heldPullRequest"),
     checkLogs: unused("PullRequestService.checkLogs"),
     rerunChecks: unused("PullRequestService.rerunChecks"),

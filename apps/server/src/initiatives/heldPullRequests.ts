@@ -30,7 +30,14 @@ export const turnOffAutoMerge = Effect.fn("turnOffAutoMerge")(
     const policy = yield* RunPullRequestPolicy.RunPullRequestPolicy;
     yield* pullRequests
       .runAction({ ...ref, action: "disable-auto-merge" }, { kind: "server" })
-      .pipe(Effect.catch(() => policy.recordAutoMergeLeftOn(row)));
+      .pipe(
+        Effect.tapError((error) =>
+          Effect.logWarning("could not turn off auto-merge of an autonomous run's pull request", {
+            error,
+          }),
+        ),
+        Effect.catch(() => policy.recordAutoMergeLeftOn(row)),
+      );
   },
   Effect.ignoreCause({ log: true }),
 );

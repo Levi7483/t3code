@@ -1588,23 +1588,22 @@ const make = Effect.gen(function* () {
           return yield* new PullRequestProjectNotFoundError({ repository: "" });
         }
         const cwd = yield* pullRequestCwd(thread, project);
-        const isHeld =
-          (yield* runPolicy
-            .opening({
-              threadId: thread.id,
-              kind:
-                project.repositoryIdentity?.provider ?? SourceControlProviderKind.make("unknown"),
-              body: input.body,
-              headBranch:
-                input.head === undefined
-                  ? git.localStatus({ cwd }).pipe(Effect.map(({ refName }) => refName))
-                  : Effect.succeed(input.head),
-              openPullRequest: (branch) =>
-                git
-                  .branchPullRequest({ cwd, branch }, { refresh: true })
-                  .pipe(Effect.map((found) => (found?.state === "open" ? found : null))),
-            })
-            .pipe(Effect.mapError(forgeFailure))) === "held";
+        const opening = yield* runPolicy
+          .opening({
+            threadId: thread.id,
+            kind: project.repositoryIdentity?.provider ?? SourceControlProviderKind.make("unknown"),
+            body: input.body,
+            headBranch:
+              input.head === undefined
+                ? git.localStatus({ cwd }).pipe(Effect.map(({ refName }) => refName))
+                : Effect.succeed(input.head),
+            openPullRequest: (branch) =>
+              git
+                .branchPullRequest({ cwd, branch }, { refresh: true })
+                .pipe(Effect.map((found) => (found?.state === "open" ? found : null))),
+          })
+          .pipe(Effect.mapError(forgeFailure));
+        const isHeld = opening === "held";
         const create = (
           pushHooks?: Parameters<
             GitManager.GitManager["Service"]["createPullRequest"]
@@ -1618,7 +1617,7 @@ const make = Effect.gen(function* () {
               title: input.title,
               body: input.body,
               baseBranch: input.base,
-              draft: isHeld || input.draft,
+              draft: opening === "as-it-is" ? false : isHeld || input.draft,
               private: input.private,
               labels: input.labels,
               pushHooks,
@@ -1758,11 +1757,11 @@ const make = Effect.gen(function* () {
         }
         const { target, ref } = yield* locate(input);
         const caller = yield* pullRequestCaller;
-        // First, so that a refusal changes nothing. Making it a draft stays last, since a new title
-        // would drop the prefix that some hosts mark a draft with.
+        // So that a refusal changes nothing. The draft state itself comes after the title, whose
+        // prefix some hosts mark a draft with.
         if (input.ready === true) {
           yield* pullRequests
-            .runAction({ ...ref, action: "ready" }, caller)
+            .checkAction({ ...ref, action: "ready" }, caller)
             .pipe(Effect.mapError(forgeFailure));
         }
         if (input.title !== undefined || input.body !== undefined) {
@@ -1795,9 +1794,9 @@ const make = Effect.gen(function* () {
             .requestReviewers({ ...ref, reviewers, requested: true })
             .pipe(Effect.mapError(forgeFailure));
         }
-        if (input.ready === false) {
+        if (input.ready !== undefined) {
           yield* pullRequests
-            .runAction({ ...ref, action: "draft" }, caller)
+            .runAction({ ...ref, action: input.ready ? "ready" : "draft" }, caller)
             .pipe(Effect.mapError(forgeFailure));
         }
         if (input.state !== undefined) {

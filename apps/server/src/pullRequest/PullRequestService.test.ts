@@ -4997,6 +4997,8 @@ it.effect("on GitLab, text that would ready or merge a held pull request isn't s
         for (const body of ["/merge", "/ship", "/ready"]) {
           expect(yield* refusalOf(comment!(body, agent, 18))).toBe(DURING_RUN);
         }
+        const undraft = pullRequests.update({ ...ref(18), title: "Dates" }, agent);
+        expect(yield* refusalOf(undraft)).toBe(DURING_RUN);
         expect(host.writes).toEqual([]);
 
         for (const send of sends) yield* send("Use /merge later.\n/merged", agent);

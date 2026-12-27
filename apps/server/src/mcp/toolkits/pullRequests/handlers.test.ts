@@ -2335,7 +2335,10 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
       return {
         ...tools,
         drafts,
-        create: (number: number, input: { readonly body?: string } = {}) =>
+        create: (
+          number: number,
+          input: { readonly body?: string; readonly draft?: boolean } = {},
+        ) =>
           tools.call("pull_request_create", {
             title: "Parse dates",
             body: "Parses dates.",
@@ -2424,6 +2427,52 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
           expect(yield* tools.create(21)).not.toHaveProperty("note");
           expect(tools.drafts.at(-1)).toBe(false);
           expect(host.writes).toEqual([]);
+        }),
+      ),
+    );
+
+    it.effect("opening it again leaves what the user has confirmed", () =>
+      withoutGit((kit) =>
+        Effect.gen(function* () {
+          const { host, pullRequests, ref } = kit;
+          const { worker, runId } = yield* kit.running("cleanup", "feature-12");
+          const tools = yield* makeRunTools(kit, worker.id);
+          yield* tools.create(12);
+          for (const action of ["ready", "enable-auto-merge"] as const) {
+            yield* pullRequests.runAction(
+              { ...ref(12), action, confirmHeld: true },
+              { kind: "user" },
+            );
+          }
+          // An agent of a run is told to ask for drafts.
+          expect(yield* tools.create(12, { draft: true })).not.toHaveProperty("note");
+          expect(tools.drafts).toEqual([true, false]);
+          expect(host.writes).toEqual(["ready #12", "enable-auto-merge #12"]);
+          expect(yield* kit.row(runId, 12)).toMatchObject({
+            userReadied: true,
+            userMerged: "auto-merge",
+          });
+        }),
+      ),
+    );
+
+    it.effect("without a run, an update marks it ready only after everything else worked", () =>
+      withoutGit((kit) =>
+        Effect.gen(function* () {
+          const { host, hosted } = kit;
+          const { initiativeId } = yield* kit.createInitiative("elsewhere");
+          const tools = yield* makeRunTools(kit, initiativeId);
+          yield* hosted(18);
+          const update = (input: object) =>
+            tools.call("pull_request_update", {
+              number: 18,
+              title: "Dates",
+              ready: true,
+              ...input,
+            });
+          yield* Effect.flip(update({ requestReviewers: ["nobody"] }));
+          yield* update({});
+          expect(host.writes).toEqual(["update #18", "update #18", "ready #18"]);
         }),
       ),
     );

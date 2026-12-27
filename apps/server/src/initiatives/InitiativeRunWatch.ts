@@ -78,6 +78,7 @@ interface HeardCommand {
   readonly merge: ReturnType<typeof landingCommandIn>;
   readonly ready: ReturnType<typeof landingCommandIn>;
   readonly pushes: boolean;
+  readonly pushesToDefault: boolean;
 }
 
 const decodeLinks = Schema.decodeUnknownOption(
@@ -86,6 +87,15 @@ const decodeLinks = Schema.decodeUnknownOption(
 const decodeBranchPullRequest = Schema.decodeUnknownOption(
   Schema.fromJsonString(ThreadLinkedPullRequest),
 );
+
+/** Whether a `git push` in the command names the branch as where to push. */
+const pushesTo = (input: string, branch: string) =>
+  [...input.matchAll(/\bgit\b[^;&|\n]*?\spush\s([^;&|\n]*)/gu)].some(([, words = ""]) =>
+    words.split(/\s+/u).some((word) => {
+      const target = word.replace(/["'+]/gu, "").split(":").at(-1);
+      return target === branch || target === `refs/heads/${branch}`;
+    }),
+  );
 
 const coordinatorOf = (threads: ReadonlyArray<RunThread>) =>
   threads.find(({ threadId, initiativeId }) => threadId === initiativeId);
@@ -131,8 +141,8 @@ const make = Effect.gen(function* () {
     const ref = refOf(row);
     const askedAt = yield* Clock.currentTimeMillis;
     let seen: Seen = yield* pullRequests.summary(ref, { bypassCache: true });
-    // Some hosts tell only in full whether it will merge itself.
-    if (seen.state === "open" && seen.autoMergeEnabled === undefined) {
+    // Some hosts tell only in full whether it will merge itself, or is from a fork.
+    if (seen.state === "open" && (seen.autoMergeEnabled === undefined || row.seenAt === null)) {
       seen = yield* pullRequests.detail({ ...ref, allowStale: false });
     }
     return { seen, observedAt: Math.min(askedAt, seen.observedAt ?? askedAt) };
@@ -143,7 +153,7 @@ const make = Effect.gen(function* () {
     threads: ReadonlyArray<RunThread>,
     number: number | null,
   ) =>
-    commands.flatMap(({ thread, merge, ready, pushes }) => {
+    commands.flatMap(({ thread, merge, ready, pushesToDefault }) => {
       if (!threads.some(({ threadId }) => threadId === thread.threadId)) return [];
       const command = kind === "ready" ? ready : merge;
       if (
@@ -152,7 +162,7 @@ const make = Effect.gen(function* () {
       ) {
         return { thread, name: command.name };
       }
-      return kind === "land" && pushes ? { thread, name: "git push" } : [];
+      return kind === "land" && pushesToDefault ? { thread, name: "git push" } : [];
     });
 
   /** The thread whose command did it, when no other thread's could have. */
@@ -216,7 +226,21 @@ const make = Effect.gen(function* () {
     const isLeftOn = (yield* runs.decisions(runId)).some(({ decisionId: id }) => id === leftOnId);
     const isNew = before.seenAt === null;
     let { seen } = read;
-    if (isNew && before.notDraft && seen.state === "open" && seen.isDraft === false) {
+    const saved = (yield* runs.pullRequests(runId)).find(
+      (row) => RunPullRequestPolicy.nameOf(row) === name,
+    );
+    // What the user has just clicked stays, also when this read is older.
+    const isUnmerged =
+      saved?.userMerged === null &&
+      (yield* policy.unlessChanged(before, read.observedAt, Effect.void));
+    if (
+      isNew &&
+      isUnmerged &&
+      !saved.userReadied &&
+      before.notDraft &&
+      seen.state === "open" &&
+      seen.isDraft === false
+    ) {
       const isDraft = yield* pullRequests
         .runAction({ ...refOf(before), action: "draft" }, { kind: "server" })
         .pipe(
@@ -229,7 +253,9 @@ const make = Effect.gen(function* () {
         );
       seen = { ...seen, isDraft };
     }
-    const wasLeftOn = mergesItself(seen) && before.userMerged === null && (isNew || isLeftOn);
+    // T3 undoes only what was set before the run had it, not what an agent did since.
+    const isAgents = matching("merge", threads, before.number).length > 0;
+    const wasLeftOn = mergesItself(seen) && isUnmerged && (isLeftOn || (isNew && !isAgents));
     if (wasLeftOn) {
       yield* turnOffAutoMerge(before, refOf(before)).pipe(
         Effect.provideService(PullRequestService.PullRequestService, pullRequests),
@@ -273,8 +299,14 @@ const make = Effect.gen(function* () {
           "merge",
         );
       }
+      // A fork's branch isn't one of this repository, which may have another of that name. Only a
+      // full read tells, so a short one leaves it out.
+      const isFork =
+        "headRepositoryNameWithOwner" in seen
+          ? RunPullRequestPolicy.isFromFork(seen, row.repository)
+          : row.headBranch === null;
       yield* runs.updatePullRequest(row, {
-        headBranch: seen.headBranch,
+        headBranch: isFork ? null : seen.headBranch,
         baseBranch: seen.baseBranch,
         seenState: seen.state,
         seenDraft: seen.isDraft ?? null,
@@ -354,11 +386,13 @@ const make = Effect.gen(function* () {
             number,
             allowStale: false,
           });
+          const isFork = RunPullRequestPolicy.isFromFork(seen, repository);
           const isRuns =
             seen.state === "open" &&
-            !RunPullRequestPolicy.isFromFork(seen, repository) &&
-            !shared.includes(seen.headBranch) &&
-            (created || seen.headBranch === thread.branch);
+            (isFork
+              ? created
+              : !shared.includes(seen.headBranch) &&
+                (created || seen.headBranch === thread.branch));
           return isRuns
             ? [{ link, seen, observedAt: Math.min(observedAt, seen.observedAt ?? observedAt) }]
             : [];
@@ -388,7 +422,7 @@ const make = Effect.gen(function* () {
         ...key,
         threadId: thread.threadId,
         projectId: thread.projectId,
-        headBranch,
+        headBranch: RunPullRequestPolicy.isFromFork(read.seen, key.repository) ? null : headBranch,
         baseBranch,
         notDraft: isDraft === false,
       });
@@ -456,6 +490,10 @@ const make = Effect.gen(function* () {
     if (defaultBranch === null) return;
 
     const repository = sourceControlDefinitions.repositorySelector(identity)?.toLowerCase();
+    const headRefOf =
+      identity?.provider == null
+        ? undefined
+        : sourceControlDefinitions.get(identity.provider).changeRequestHeadRef;
     const readRows = Effect.map(runs.pullRequests(runId), (rows) =>
       rows.filter((row) => row.repository.toLowerCase() === repository),
     );
@@ -480,6 +518,7 @@ const make = Effect.gen(function* () {
           key: RunPullRequestPolicy.nameOf(row),
           branch: row.headBranch,
           base: row.baseBranch,
+          headRef: headRefOf?.(row.number) ?? null,
           lastHead: row.headSha,
           inCheckout: false,
           watched: row.state === "held" && row.seenState !== "merged",
@@ -488,6 +527,7 @@ const make = Effect.gen(function* () {
           key: threadId,
           branch,
           base: null,
+          headRef: null,
           lastHead: last?.heads.get(threadId) ?? null,
           inCheckout: true,
           watched: true,
@@ -613,6 +653,7 @@ const make = Effect.gen(function* () {
   ) {
     if (isOrchestrationV2WorkActive(item.status)) return null;
     if (commands.some(({ itemId }) => itemId === item.id)) return null;
+    if (item.status === "failed" || (item.exitCode ?? 0) !== 0) return null;
     const merge = landingCommandIn(item.input, "merge");
     const ready = landingCommandIn(item.input, "ready");
     const pushes = isPushCommand(item.input);
@@ -620,7 +661,17 @@ const make = Effect.gen(function* () {
     const thread = (yield* readThreads).find((candidate) => candidate.threadId === threadId);
     if (thread === undefined) return null;
     const at = yield* Clock.currentTimeMillis;
-    const command: HeardCommand = { itemId: item.id, at, thread, merge, ready, pushes };
+    const { defaultBranch } = thread;
+    const pushesToDefault = pushes && defaultBranch !== null && pushesTo(item.input, defaultBranch);
+    const command: HeardCommand = {
+      itemId: item.id,
+      at,
+      thread,
+      merge,
+      ready,
+      pushes,
+      pushesToDefault,
+    };
     commands = [...commands.filter((earlier) => at - earlier.at < COMMANDS_KEPT), command];
     return command;
   });

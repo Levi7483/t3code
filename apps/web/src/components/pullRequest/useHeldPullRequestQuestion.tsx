@@ -161,7 +161,7 @@ function HeldPullRequestPopup({
                       },
                     )}`}
                   </p>
-                  <ul className="list-disc ps-5">
+                  <ul className="list-disc ps-5 text-start">
                     {unanswered.slice(0, SHOWN_QUESTIONS).map((text, index) => (
                       // oxlint-disable-next-line react/no-array-index-key -- two decisions can have the same text, and the list never changes
                       <li key={`${index}:${text}`}>{text}</li>

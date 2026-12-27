@@ -248,7 +248,8 @@ interface JoinPullRequestInput {
 }
 
 interface UpdatePullRequestValues {
-  readonly headBranch?: string | undefined;
+  /** Null for a branch of a fork. */
+  readonly headBranch?: string | null | undefined;
   readonly baseBranch?: string | undefined;
   readonly headSha?: string | undefined;
   /** Only a held one is released, and nothing holds it again. */

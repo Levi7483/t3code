@@ -349,6 +349,11 @@ export class PullRequestService extends Context.Service<
     readonly rerunChecks: (
       input: PullRequestRef & { readonly check?: string },
     ) => Effect.Effect<ReadonlyArray<ProviderCheckRerun>, PullRequestError>;
+    /** Fails as `runAction` would if an autonomous run forbids it, and changes nothing. */
+    readonly checkAction: (
+      input: PullRequestActionInput,
+      caller: PullRequestCaller,
+    ) => Effect.Effect<void, PullRequestError>;
     /** What an autonomous run holds of what the action would touch. Null when that is nothing. */
     readonly heldPullRequest: (
       input: InitiativeHeldPullRequestInput,
@@ -2836,6 +2841,18 @@ const make = Effect.gen(function* () {
   )(function* (input) {
     const project = yield* requireProject(input);
     return yield* runPolicy.heldPullRequest(policyAccess(project, input.number), input);
+  });
+
+  const checkAction: PullRequestService["Service"]["checkAction"] = Effect.fn(
+    "PullRequestService.checkAction",
+  )(function* (input, caller) {
+    const project = yield* requireProject(input);
+    yield* runPolicy.check({
+      access: policyAccess(project, input.number),
+      action: input.action,
+      caller,
+      operation: "runAction",
+    });
   });
 
   type ActionOutcome = {
@@ -5542,6 +5559,7 @@ const make = Effect.gen(function* () {
     ),
     runAction: runActionAndInvalidate,
     heldPullRequest,
+    checkAction,
     checkLogs,
     rerunChecks,
     update: invalidatedByMutation(update),

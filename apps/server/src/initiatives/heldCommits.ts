@@ -9,6 +9,9 @@ export class HeldCommitsError extends Schema.TaggedError<HeldCommitsError>()("He
   message: Schema.String,
 }) {}
 
+/** The head of a pull request itself, for one from a fork or whose branch is gone. */
+type HeadRefOf = ((number: number) => string) | undefined;
+
 const branchRef = (branch: string) => `refs/heads/${branch}`;
 const lines = (text: string) => text.split("\n").filter((line) => line !== "");
 
@@ -56,6 +59,7 @@ const gitIn = Effect.fnUntraced(function* (cwd: string) {
         "fetch",
         "--quiet",
         "--no-tags",
+        "--no-recurse-submodules",
         "--no-write-fetch-head",
         // Otherwise it would move the user's remote-tracking refs too.
         "--refmap=",
@@ -79,12 +83,27 @@ const gitIn = Effect.fnUntraced(function* (cwd: string) {
         "fetch",
         "--quiet",
         "--no-tags",
+        "--no-recurse-submodules",
         "--no-write-fetch-head",
         "--refmap=",
         "--",
         remote,
         sha,
       ]),
+    commitsOf: (...revisions: ReadonlyArray<string>) =>
+      Effect.map(run(["rev-list", ...revisions]), lines),
+    /**
+     * The commits made on a branch of this computer, or as `HEAD` in this folder, newest first.
+     * That leaves out what was pulled or merged in. Null when Git has no such record.
+     */
+    madeOn: (ref: string) =>
+      Effect.map(answers(["reflog", "show", "--format=%H %gs", ref, "--"]), (log) =>
+        log === null
+          ? null
+          : lines(log).flatMap((line) =>
+              /^\w+ (?:commit|cherry-pick)\b/u.test(line) ? line.split(" ")[0]! : [],
+            ),
+      ),
     isAncestor: (ancestor: string, commit: string) =>
       git
         .execute({
@@ -126,8 +145,9 @@ export const containsHeld = Effect.fn("containsHeld")(function* <Held extends He
   readonly accepted: ReadonlyArray<string>;
   /** The branch `head` is merged into, when that isn't the default branch. */
   readonly base?: string | undefined;
+  readonly headRefOf?: HeadRefOf;
 }) {
-  const { remote, defaultBranch } = input;
+  const { remote, defaultBranch, headRefOf } = input;
   const held = input.held.filter(
     ({ seenState, baseBranch }) => !(seenState === "merged" && baseBranch === defaultBranch),
   );
@@ -138,7 +158,8 @@ export const containsHeld = Effect.fn("containsHeld")(function* <Held extends He
     ...held.flatMap(({ headBranch, baseBranch }) => [headBranch, baseBranch]),
     input.base,
   ].flatMap((branch) => (branch == null ? [] : branchRef(branch)));
-  const fetched = yield* git.fetch(remote, [input.head.ref, ...branches]);
+  const headRefs = headRefOf === undefined ? [] : held.map(({ number }) => headRefOf(number));
+  const fetched = yield* git.fetch(remote, [input.head.ref, ...branches, ...headRefs]);
   const unreadable = (what: string) =>
     new HeldCommitsError({ message: `T3 couldn't read ${what} from ${remote}.` });
 
@@ -154,15 +175,20 @@ export const containsHeld = Effect.fn("containsHeld")(function* <Held extends He
   const elsewhere = [mainline, base, ...known].flatMap((sha) => sha ?? []);
 
   const readHead = Effect.fnUntraced(function* ({ number, headBranch, headSha }: Held) {
-    const current = headBranch === null ? undefined : fetched.get(branchRef(headBranch));
+    const current =
+      (headBranch === null ? undefined : fetched.get(branchRef(headBranch))) ??
+      (headRefOf === undefined ? undefined : fetched.get(headRefOf(number)));
     if (current !== undefined) return current;
     if (headSha === null) return yield* unreadable(`the head of #${number}`);
     const local = yield* git.commit(headSha);
     if (local !== null) return local;
-    yield* git.fetchCommit(remote, headSha);
+    yield* git
+      .fetchCommit(remote, headSha)
+      .pipe(Effect.mapError(() => unreadable(`the head of #${number}`)));
     return (yield* git.commit(headSha)) ?? (yield* unreadable(`the head of #${number}`));
   });
 
+  const madeInFolder = (yield* git.madeOn("HEAD")) ?? [];
   return yield* Effect.filter(
     held,
     Effect.fnUntraced(function* (row) {
@@ -172,14 +198,17 @@ export const containsHeld = Effect.fn("containsHeld")(function* <Held extends He
         below === undefined || (yield* git.isAncestor(own, below))
           ? elsewhere
           : [...elsewhere, below];
-      const count = (more: ReadonlyArray<string>) =>
-        git.run([
-          "rev-list",
-          "--count",
-          own,
-          ...[...excluded, ...more].map((commit) => `^${commit}`),
-        ]);
-      return (yield* count([])) !== (yield* count([head]));
+      // Also what it had before it was amended or rebased.
+      const made = row.headBranch === null ? null : yield* git.madeOn(branchRef(row.headBranch));
+      // It may have started from a branch on which the user goes on working.
+      const others = new Set(
+        made === null ? [] : madeInFolder.filter((commit) => !made.includes(commit)),
+      );
+      const revisions = [own, ...(made ?? []), ...excluded.map((commit) => `^${commit}`)];
+      const missing = new Set(yield* git.commitsOf(...revisions, `^${head}`));
+      return (yield* git.commitsOf(...revisions)).some(
+        (commit) => !missing.has(commit) && !others.has(commit),
+      );
     }),
   );
 });
@@ -188,6 +217,7 @@ interface WatchedBranch {
   readonly key: string;
   readonly branch: string | null;
   readonly base: string | null;
+  readonly headRef: string | null;
   /** Null for one that wasn't there at the last look. */
   readonly lastHead: string | null;
   /** A worker may not have pushed its branch, so its own checkout is asked first. */
@@ -228,12 +258,13 @@ export const landedCommits = Effect.fn("landedCommits")(function* (input: {
   const fetched =
     remote === null
       ? new Map<string, string>()
-      : yield* git.fetch(
-          remote,
-          [defaultBranch, ...branches.flatMap(({ branch, base }) => [branch, base])].flatMap(
-            (branch) => (branch === null ? [] : branchRef(branch)),
-          ),
-        );
+      : yield* git.fetch(remote, [
+          branchRef(defaultBranch),
+          ...branches.flatMap(({ branch, base, headRef }) => [
+            ...[branch, base].flatMap((name) => (name === null ? [] : branchRef(name))),
+            ...(headRef === null ? [] : [headRef]),
+          ]),
+        ]);
   const localMainline = yield* git.commit(branchRef(defaultBranch));
   const mainline =
     remote === null ? localMainline : (fetched.get(branchRef(defaultBranch)) ?? null);
@@ -242,12 +273,18 @@ export const landedCommits = Effect.fn("landedCommits")(function* (input: {
   }
   const heads = new Map<string, string>();
   const bases = new Map<string, string>();
-  for (const { key, branch, base, lastHead, inCheckout } of branches) {
-    const published = branch === null ? undefined : fetched.get(branchRef(branch));
+  /** What was made on each watched branch, for commits that landed before a look saw them. */
+  const madeOn = new Map<string, ReadonlyArray<string>>();
+  for (const { key, branch, base, headRef, lastHead, inCheckout, watched } of branches) {
+    const published =
+      (branch === null ? undefined : fetched.get(branchRef(branch))) ??
+      (headRef === null ? undefined : fetched.get(headRef));
+    const made = watched && branch !== null ? yield* git.madeOn(branchRef(branch)) : null;
+    if (made !== null) madeOn.set(key, made);
     const local = inCheckout && branch !== null ? yield* git.commit(branchRef(branch)) : null;
     // A branch that is gone still has the commits it had.
     const saved = lastHead === null ? null : yield* git.commit(lastHead);
-    const head = local ?? published ?? saved;
+    const head = local ?? published ?? saved ?? made?.[0] ?? null;
     if (head !== null) heads.set(key, head);
     const below = base === null ? undefined : fetched.get(branchRef(base));
     if (below !== undefined) bases.set(key, below);
@@ -267,8 +304,7 @@ export const landedCommits = Effect.fn("landedCommits")(function* (input: {
   const mainlines = [mainline, ...(localMainline === null ? [] : [localMainline])];
   const without = (...commits: ReadonlyArray<string | null | undefined>) =>
     commits.flatMap((commit) => (commit == null ? [] : `^${commit}`));
-  const commitsOf = (...revisions: ReadonlyArray<string>) =>
-    Effect.map(git.run(["rev-list", ...revisions]), lines);
+  const { commitsOf } = git;
   /** The commits of `head` that `other` has a copy of, made since the last look. */
   const copiedTo = (other: string, head: string) =>
     Effect.map(
@@ -282,10 +318,30 @@ export const landedCommits = Effect.fn("landedCommits")(function* (input: {
       (marked) => marked.flatMap((line) => (line.startsWith("=") ? line.slice(1) : [])),
     );
 
-  const landed: Array<{ readonly head: string; readonly commits: ReadonlySet<string> }> = [];
-  for (const { key, lastHead, watched } of branches) {
-    const head = watched && lastHead !== null ? yield* git.commit(lastHead) : null;
-    if (head === null) continue;
+  const landed: Array<{
+    readonly head: string;
+    readonly commits: ReadonlySet<string>;
+    /** The branch they were made on, which may not have been pushed. */
+    readonly madeOn: string | null;
+  }> = [];
+  const madeInFolder = (yield* git.madeOn("HEAD")) ?? [];
+  const sources = yield* Effect.forEach(branches, ({ key, lastHead, watched }) =>
+    Effect.map(lastHead === null ? Effect.succeed(null) : git.commit(lastHead), (seen) => {
+      const [newest] = madeOn.get(key) ?? [];
+      return !watched
+        ? []
+        : [
+            ...(seen === null ? [] : [{ key, head: seen, isSeen: true }]),
+            ...(newest === undefined || newest === seen
+              ? []
+              : [{ key, head: newest, isSeen: false }]),
+          ];
+    }),
+  );
+  for (const { key, head, isSeen } of sources.flat()) {
+    const made = new Set(madeOn.get(key));
+    // It may have started from a branch on which the user goes on working.
+    const others = new Set(madeInFolder.filter((commit) => !made.has(commit)));
     const own = (yield* commitsOf(
       "--no-merges",
       "--timestamp",
@@ -293,13 +349,16 @@ export const landedCommits = Effect.fn("landedCommits")(function* (input: {
       ...without(lastMainline, before.localMainline, before.checkedOut, before.bases.get(key)),
     )).flatMap((line) => {
       const [time, commit] = line.split(" ");
-      return Number(time) >= startedAt ? commit! : [];
+      const isOwn = isSeen ? !others.has(commit!) : made.has(commit!);
+      return isOwn && Number(time) >= startedAt ? commit! : [];
     });
     if (own.length === 0) continue;
     const missing = new Set(yield* commitsOf(head, ...without(...mainlines)));
     const copied = new Set((yield* Effect.forEach(mainlines, (to) => copiedTo(to, head))).flat());
     const commits = own.filter((commit) => !missing.has(commit) || copied.has(commit));
-    if (commits.length > 0) landed.push({ head, commits: new Set(commits) });
+    if (commits.length > 0) {
+      landed.push({ head, commits: new Set(commits), madeOn: isSeen ? null : key });
+    }
   }
   if (landed.length === 0) return { look, landed: [] };
 
@@ -311,7 +370,7 @@ export const landedCommits = Effect.fn("landedCommits")(function* (input: {
     for (const source of landed) {
       const copied = new Set(yield* copiedTo(head, source.head));
       for (const commit of source.commits) {
-        if (contained.has(commit) || copied.has(commit)) held.add(commit);
+        if (source.madeOn === key || contained.has(commit) || copied.has(commit)) held.add(commit);
       }
     }
     for (const commit of held) {

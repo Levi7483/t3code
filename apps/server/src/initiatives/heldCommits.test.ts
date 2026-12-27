@@ -33,6 +33,7 @@ const landing = (
   branch: string,
   rows: ReadonlyArray<Held>,
   accepted: ReadonlyArray<string> = [],
+  headRefOf?: (number: number) => string,
 ) =>
   containsHeld({
     cwd: checkout,
@@ -41,6 +42,7 @@ const landing = (
     defaultBranch: "main",
     held: rows,
     accepted,
+    headRefOf,
   });
 const numbers = (rows: ReadonlyArray<{ readonly number: number }>) =>
   rows.map(({ number }) => number);
@@ -140,6 +142,42 @@ it.effect("a branch that is gone counts with its last head, and anything unreada
       // Not reached is not the same as gone.
       yield* repository.disconnect;
       yield* Effect.flip(landing(repository, "apart", [gone]));
+    }),
+  ),
+);
+
+it.effect("knows what a held branch had before it was amended, and whose the commits are", () =>
+  withRepository((repository) =>
+    Effect.gen(function* () {
+      const { branch, checkout, git, inRemote, push } = repository;
+      const commit = (...args: ReadonlyArray<string>) =>
+        git(checkout, "commit", "--quiet", "--allow-empty", ...args);
+      const publish = (...names: ReadonlyArray<string>) =>
+        git(checkout, "push", "--quiet", "--force", "origin", ...names);
+      yield* git(checkout, "checkout", "--quiet", "-b", "mine");
+      yield* commit("-m", "Mine");
+      yield* git(checkout, "checkout", "--quiet", "-b", "held");
+      yield* commit("-m", "Held");
+      yield* git(checkout, "branch", "above");
+      yield* commit("--amend", "-m", "Held, amended");
+      yield* publish("mine", "held", "above");
+      const rows = [held(12, "held")];
+      expect(numbers(yield* landing(repository, "above", rows))).toEqual([12]);
+      // The user goes on with the branch that the worker started from.
+      expect(numbers(yield* landing(repository, "mine", rows))).toEqual([]);
+
+      // From a fork, or closed with its branch deleted: only the pull request itself is left.
+      const head = yield* branch("gone");
+      yield* branch("upper", "gone");
+      yield* inRemote("update-ref", "refs/pull/14/head", head);
+      yield* push(":gone");
+      for (const headBranch of ["gone", null]) {
+        const row = { ...held(14, "gone"), headBranch } as Held;
+        const read = (name: string) =>
+          landing(repository, name, [row], [], (number) => `refs/pull/${number}/head`);
+        expect(numbers(yield* read("upper"))).toEqual([14]);
+        expect(numbers(yield* read("mine"))).toEqual([]);
+      }
     }),
   ),
 );
