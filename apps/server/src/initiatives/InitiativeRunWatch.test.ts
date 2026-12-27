@@ -469,6 +469,7 @@ it.effect("the user's auto-merge also covers what lands with it", () =>
       yield* pass(runId);
       yield* click(13, "enable-auto-merge");
       yield* pass(runId);
+      yield* TestClock.adjust("25 hours");
       yield* pass(runId);
       expect(yield* row(runId, 12)).toMatchObject({ userMerged: "auto-merge" });
       yield* land(repository, "feature-13");
@@ -497,11 +498,15 @@ it.effect("commits that were made and pushed between two looks are noticed", () 
       // What others landed is no news, also once the worker has it.
       yield* repository.commit("main");
       yield* git(folder, "pull", "--quiet", "--no-rebase", "--no-edit", "origin", "main");
+      const theirs = yield* repository.commit("main");
+      yield* git(folder, "fetch", "--quiet", "origin", "main");
+      yield* git(folder, "cherry-pick", theirs);
       yield* command(worker.id, "git push origin feature-12 && git log main");
       yield* pass(runId);
       expect(yield* problems(runId)).toEqual([]);
 
       yield* commit("Second");
+      yield* git(folder, "pull", "--quiet", "--no-rebase", "--no-edit", "origin", "main");
       yield* git(folder, "push", "--quiet", "origin", "HEAD:main");
       yield* command(worker.id, "git push origin HEAD:main");
       while ((yield* problems(runId)).length === 0) yield* changes.next;
@@ -511,6 +516,26 @@ it.effect("commits that were made and pushed between two looks are noticed", () 
           reason: "cleanup-worker did this with git push.",
         },
       ]);
+    }),
+  ),
+);
+
+it.effect("a worker in the project's own folder is watched like the others", () =>
+  withWatch((kit) =>
+    Effect.gen(function* () {
+      const { hosted, join, pass, questions, repository } = kit;
+      const { checkout, git } = repository;
+      const { worker, runId } = yield* kit.running("cleanup", "feature-12");
+      yield* git(checkout, "checkout", "--quiet", "-b", "scratch");
+      yield* git(checkout, "commit", "--quiet", "--allow-empty", "-m", "Early");
+      yield* git(checkout, "checkout", "--quiet", "-b", "feature-12");
+      yield* git(checkout, "push", "--quiet", "origin", "feature-12");
+      yield* hosted(12);
+      yield* join(worker.id, 12);
+      yield* pass(runId);
+      yield* git(checkout, "push", "--quiet", "origin", "HEAD:main");
+      yield* pass(runId);
+      expect(yield* questions(runId)).toEqual([landed(12)]);
     }),
   ),
 );

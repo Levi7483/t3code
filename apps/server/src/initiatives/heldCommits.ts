@@ -15,6 +15,10 @@ type HeadRefOf = ((number: number) => string) | undefined;
 const branchRef = (branch: string) => `refs/heads/${branch}`;
 const lines = (text: string) => text.split("\n").filter((line) => line !== "");
 
+const OWN_WORK = /^\w+ (?:commit|revert|am)\b/u;
+const ANY_WORK = /^\w+ (?:commit|revert|am|cherry-pick)\b/u;
+const madeBy = (work: RegExp) => (line: string) => (work.test(line) ? line.split(" ")[0]! : []);
+
 /** Runs Git in one folder. A failure is the caller's, unless `allowed` says that it is an answer. */
 const gitIn = Effect.fnUntraced(function* (cwd: string) {
   const git = yield* GitVcsDriver.GitVcsDriver;
@@ -31,6 +35,10 @@ const gitIn = Effect.fnUntraced(function* (cwd: string) {
     git
       .execute({ operation: "heldCommits", cwd, args, allowNonZeroExit: true })
       .pipe(Effect.map(({ exitCode, stdout }) => (exitCode === 0 ? stdout.trim() : null)));
+  const readLog = (ref: string) =>
+    Effect.map(answers(["reflog", "show", "--format=%H %gs", ref, "--"]), (log) =>
+      log === null ? null : lines(log),
+    );
   return {
     run,
     /** The commit's id, or null when this repository doesn't have it. */
@@ -93,17 +101,18 @@ const gitIn = Effect.fnUntraced(function* (cwd: string) {
     commitsOf: (...revisions: ReadonlyArray<string>) =>
       Effect.map(run(["rev-list", ...revisions]), lines),
     /**
-     * The commits made on a branch of this computer, or as `HEAD` in this folder, newest first.
-     * That leaves out what was pulled or merged in. Null when Git has no such record.
+     * The commits written on a branch of this computer, newest first. That leaves out what was
+     * pulled, merged or picked from elsewhere. Null when Git has no such record.
      */
-    madeOn: (ref: string) =>
-      Effect.map(answers(["reflog", "show", "--format=%H %gs", ref, "--"]), (log) =>
-        log === null
-          ? null
-          : lines(log).flatMap((line) =>
-              /^\w+ (?:commit|cherry-pick)\b/u.test(line) ? line.split(" ")[0]! : [],
-            ),
+    madeOn: (branch: string) =>
+      Effect.map(readLog(branchRef(branch)), (log) => log?.flatMap(madeBy(OWN_WORK)) ?? null),
+    /** The commits made in this folder, on whichever branch, and the branches it has been on. */
+    folder: Effect.map(readLog("HEAD"), (log) => ({
+      made: log?.flatMap(madeBy(ANY_WORK)) ?? [],
+      branches: new Set(
+        log?.flatMap((line) => / checkout: moving from \S+ to (\S+)$/u.exec(line)?.[1] ?? []),
       ),
+    })),
     isAncestor: (ancestor: string, commit: string) =>
       git
         .execute({
@@ -188,7 +197,6 @@ export const containsHeld = Effect.fn("containsHeld")(function* <Held extends He
     return (yield* git.commit(headSha)) ?? (yield* unreadable(`the head of #${number}`));
   });
 
-  const madeInFolder = (yield* git.madeOn("HEAD")) ?? [];
   return yield* Effect.filter(
     held,
     Effect.fnUntraced(function* (row) {
@@ -199,16 +207,10 @@ export const containsHeld = Effect.fn("containsHeld")(function* <Held extends He
           ? elsewhere
           : [...elsewhere, below];
       // Also what it had before it was amended or rebased.
-      const made = row.headBranch === null ? null : yield* git.madeOn(branchRef(row.headBranch));
-      // It may have started from a branch on which the user goes on working.
-      const others = new Set(
-        made === null ? [] : madeInFolder.filter((commit) => !made.includes(commit)),
-      );
+      const made = row.headBranch === null ? null : yield* git.madeOn(row.headBranch);
       const revisions = [own, ...(made ?? []), ...excluded.map((commit) => `^${commit}`)];
       const missing = new Set(yield* git.commitsOf(...revisions, `^${head}`));
-      return (yield* git.commitsOf(...revisions)).some(
-        (commit) => !missing.has(commit) && !others.has(commit),
-      );
+      return (yield* git.commitsOf(...revisions)).some((commit) => !missing.has(commit));
     }),
   );
 });
@@ -279,7 +281,7 @@ export const landedCommits = Effect.fn("landedCommits")(function* (input: {
     const published =
       (branch === null ? undefined : fetched.get(branchRef(branch))) ??
       (headRef === null ? undefined : fetched.get(headRef));
-    const made = watched && branch !== null ? yield* git.madeOn(branchRef(branch)) : null;
+    const made = watched && branch !== null ? yield* git.madeOn(branch) : null;
     if (made !== null) madeOn.set(key, made);
     const local = inCheckout && branch !== null ? yield* git.commit(branchRef(branch)) : null;
     // A branch that is gone still has the commits it had.
@@ -324,29 +326,34 @@ export const landedCommits = Effect.fn("landedCommits")(function* (input: {
     /** The branch they were made on, which may not have been pushed. */
     readonly madeOn: string | null;
   }> = [];
-  const madeInFolder = (yield* git.madeOn("HEAD")) ?? [];
-  const sources = yield* Effect.forEach(branches, ({ key, lastHead, watched }) =>
+  const folder = yield* git.folder;
+  const sources = yield* Effect.forEach(branches, ({ key, branch, lastHead, watched }) =>
     Effect.map(lastHead === null ? Effect.succeed(null) : git.commit(lastHead), (seen) => {
       const [newest] = madeOn.get(key) ?? [];
       return !watched
         ? []
         : [
-            ...(seen === null ? [] : [{ key, head: seen, isSeen: true }]),
-            ...(newest === undefined || newest === seen
-              ? []
-              : [{ key, head: newest, isSeen: false }]),
+            ...(seen === null ? [] : [{ key, branch, head: seen, isSeen: true }]),
+            ...(newest === undefined ? [] : [{ key, branch, head: newest, isSeen: false }]),
           ];
     }),
   );
-  for (const { key, head, isSeen } of sources.flat()) {
+  for (const { key, branch, head, isSeen } of sources.flat()) {
     const made = new Set(madeOn.get(key));
-    // It may have started from a branch on which the user goes on working.
-    const others = new Set(madeInFolder.filter((commit) => !made.has(commit)));
+    // It may have started from a branch on which the user goes on working. A worker that has
+    // worked in the folder itself can have made these.
+    const isFolders = branch !== null && folder.branches.has(branch);
+    const others = new Set(isFolders ? [] : folder.made.filter((commit) => !made.has(commit)));
     const own = (yield* commitsOf(
       "--no-merges",
       "--timestamp",
       head,
-      ...without(lastMainline, before.localMainline, before.checkedOut, before.bases.get(key)),
+      ...without(
+        lastMainline,
+        before.localMainline,
+        isSeen && !isFolders ? before.checkedOut : null,
+        before.bases.get(key),
+      ),
     )).flatMap((line) => {
       const [time, commit] = line.split(" ");
       const isOwn = isSeen ? !others.has(commit!) : made.has(commit!);

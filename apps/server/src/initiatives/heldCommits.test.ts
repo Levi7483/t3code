@@ -146,7 +146,7 @@ it.effect("a branch that is gone counts with its last head, and anything unreada
   ),
 );
 
-it.effect("knows what a held branch had before it was amended, and whose the commits are", () =>
+it.effect("finds what a held branch had before it was amended, or without its branch", () =>
   withRepository((repository) =>
     Effect.gen(function* () {
       const { branch, checkout, git, inRemote, push } = repository;
@@ -154,21 +154,23 @@ it.effect("knows what a held branch had before it was amended, and whose the com
         git(checkout, "commit", "--quiet", "--allow-empty", ...args);
       const publish = (...names: ReadonlyArray<string>) =>
         git(checkout, "push", "--quiet", "--force", "origin", ...names);
-      yield* git(checkout, "checkout", "--quiet", "-b", "mine");
-      yield* commit("-m", "Mine");
+      // Made before its branch was, so Git's record of the branch doesn't have it.
+      yield* git(checkout, "checkout", "--quiet", "-b", "scratch");
+      yield* commit("-m", "Early");
+      yield* git(checkout, "branch", "early");
       yield* git(checkout, "checkout", "--quiet", "-b", "held");
       yield* commit("-m", "Held");
       yield* git(checkout, "branch", "above");
       yield* commit("--amend", "-m", "Held, amended");
-      yield* publish("mine", "held", "above");
+      yield* publish("early", "held", "above");
       const rows = [held(12, "held")];
       expect(numbers(yield* landing(repository, "above", rows))).toEqual([12]);
-      // The user goes on with the branch that the worker started from.
-      expect(numbers(yield* landing(repository, "mine", rows))).toEqual([]);
+      expect(numbers(yield* landing(repository, "early", rows))).toEqual([12]);
 
       // From a fork, or closed with its branch deleted: only the pull request itself is left.
       const head = yield* branch("gone");
       yield* branch("upper", "gone");
+      yield* branch("apart");
       yield* inRemote("update-ref", "refs/pull/14/head", head);
       yield* push(":gone");
       for (const headBranch of ["gone", null]) {
@@ -176,7 +178,7 @@ it.effect("knows what a held branch had before it was amended, and whose the com
         const read = (name: string) =>
           landing(repository, name, [row], [], (number) => `refs/pull/${number}/head`);
         expect(numbers(yield* read("upper"))).toEqual([14]);
-        expect(numbers(yield* read("mine"))).toEqual([]);
+        expect(numbers(yield* read("apart"))).toEqual([]);
       }
     }),
   ),
