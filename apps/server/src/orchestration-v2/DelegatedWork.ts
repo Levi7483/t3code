@@ -264,12 +264,8 @@ interface WorkerState {
   readonly over: boolean;
 }
 
-/**
- * The direct workers in which something goes on without the user. A question that a worker can't
- * go on without frees its slot even while its helpers run, so it doesn't stop everything else.
- * Run it in one read transaction: a worker that changes between two reads can look idle in both.
- */
-export const countOccupiedWorkers = Effect.fn("DelegatedWork.countOccupiedWorkers")(function* (
+/** Run it in one read transaction: a worker that changes between two reads can look idle in both. */
+const readWorkerStates = Effect.fnUntraced(function* (
   reads: OccupiedWorkerReads,
   threadId: ThreadId,
 ) {
@@ -323,8 +319,32 @@ export const countOccupiedWorkers = Effect.fn("DelegatedWork.countOccupiedWorker
     }
     return states;
   });
-  const workers = yield* readWorkers(threadId);
-  return [...workers.values()].filter((worker) => worker.busy && !worker.blocked).length;
+  return yield* readWorkers(threadId);
+});
+
+/**
+ * The direct workers in which something goes on without the user. A question that a worker can't
+ * go on without frees its slot even while its helpers run, so it doesn't stop everything else.
+ * Run it in one read transaction.
+ */
+export const countOccupiedWorkers = Effect.fn("DelegatedWork.countOccupiedWorkers")(function* (
+  reads: OccupiedWorkerReads,
+  threadId: ThreadId,
+  except: ThreadId | null = null,
+) {
+  const workers = yield* readWorkerStates(reads, threadId);
+  return [...workers].filter(([id, { busy, blocked }]) => id !== except && busy && !blocked).length;
+});
+
+/** Adds the workers that wait for the user, in themselves or below. Run it in one read transaction. */
+export const listUnfinishedWorkers = Effect.fn("DelegatedWork.listUnfinishedWorkers")(function* (
+  reads: OccupiedWorkerReads,
+  threadId: ThreadId,
+) {
+  const workers = yield* readWorkerStates(reads, threadId);
+  return [...workers].flatMap(([id, { busy, blocked, stalled }]) =>
+    busy || blocked || stalled ? [id] : [],
+  );
 });
 
 /**

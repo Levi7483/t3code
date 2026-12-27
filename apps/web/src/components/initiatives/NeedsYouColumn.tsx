@@ -31,6 +31,7 @@ import { STAGE_LABELS, useTaskWorkerNames } from "./InitiativeTaskInfo";
 import { TASKS_PAGE_COUNT } from "./InitiativeTaskList";
 import { InitiativeTaskMenu } from "./InitiativeTaskMenu";
 import { NotStartedCard, PlanCard } from "./NeedsYouPlan";
+import { InterviewCard } from "./RunCard";
 import { ShowMoreButton } from "./ShowMoreButton";
 import { useArrivalOrder } from "./useArrivalOrder";
 import type { InitiativeTaskDecision } from "./useInitiativeTaskChanges";
@@ -39,8 +40,8 @@ import { usePlanHeights } from "./usePlanHeights";
 import { ignoreHeldEnter, useOpenRequest } from "./useOpenRequest";
 import { WorkerRequests } from "./WorkerRequests";
 
-/** Why a thread waits. The plan and a task that could not start have cards of their own. */
-type ThreadReason = Exclude<NeedsYouReason, "not-started" | "plan">;
+/** Why a thread waits. What no thread asks has a card of its own. */
+type ThreadReason = Exclude<NeedsYouReason, "not-started" | "plan" | "interview">;
 
 const REASON_LABELS: Record<ThreadReason, string | Msg> = {
   approval: msg("Needs approval"),
@@ -195,6 +196,9 @@ export function NeedsYouColumn({
                 onOpen={onOpen}
               />
             );
+          }
+          if (reason === "interview") {
+            return <InterviewCard key={key} threadRef={threadRef} guarded={planClicks.moved} />;
           }
           if (reason === "not-started") {
             if (row === null) return null;

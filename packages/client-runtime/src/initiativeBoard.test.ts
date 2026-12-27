@@ -258,11 +258,13 @@ describe("initiativeNeedsYou", () => {
     tasks = [],
     below = new Map(),
     coordinatorAsking = [],
+    interviewSince = null,
   }: {
     readonly shells?: ReadonlyArray<OrchestrationV2ThreadShell>;
     readonly tasks?: ReadonlyArray<InitiativeTask>;
     readonly below?: ReadonlyMap<ThreadId, readonly [PendingSubagentRequest, Shell]>;
     readonly coordinatorAsking?: ReadonlyArray<OrchestrationV2ThreadShell>;
+    readonly interviewSince?: string | null;
   }) => {
     const present = (shell: OrchestrationV2ThreadShell) =>
       presentThreadShell(EnvironmentId.make("environment"), shell);
@@ -287,6 +289,7 @@ describe("initiativeNeedsYou", () => {
         workers,
         coordinator: { id: coordinatorId, title: "Coordinator" },
         coordinatorAsking: coordinatorAsking.map(present),
+        interviewSince,
       }),
     };
   };
@@ -333,6 +336,7 @@ describe("initiativeNeedsYou", () => {
       workers: [],
       coordinator: { id: coordinatorId, title: "Coordinator" },
       coordinatorAsking: [],
+      interviewSince: null,
     });
     expect(entries).toEqual([
       {
@@ -370,6 +374,7 @@ describe("initiativeNeedsYou", () => {
       since: iso(since),
     });
     const { entries, rows, workersWithoutTask } = needsYou({
+      interviewSince: iso(7),
       tasks: [
         task("late", { ...proposed, ...at(8) }),
         task("asks", { ...workedBy("asks"), ...at(9) }),
@@ -395,6 +400,7 @@ describe("initiativeNeedsYou", () => {
       plan(4),
       expect.objectContaining({ key: "task:asks", since: iso(5) }),
       start("stuck", 6),
+      { ...plan(7), key: "interview", reason: "interview" },
     ]);
     expect(workersWithoutTask).toBe(0);
     // Only an entry whose worker is being read again is kept.

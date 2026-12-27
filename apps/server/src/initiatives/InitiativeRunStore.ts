@@ -232,6 +232,14 @@ interface RecordInput {
   readonly questionState?: typeof QuestionState.Type | undefined;
 }
 
+/** What the user decided, and what became of it. */
+type UpdateDecisionValues = Partial<
+  Pick<
+    StoredDecision,
+    "round" | "answer" | "answerText" | "answeredAt" | "changedTo" | "reworkState"
+  >
+>;
+
 interface JoinPullRequestInput {
   readonly threadId: ThreadId;
   readonly projectId: ProjectId;
@@ -300,6 +308,12 @@ export class InitiativeRunStore extends Context.Service<
       },
       InitiativeRunError
     >;
+    /** Null when the run doesn't have this decision. Checks nothing about the answer. */
+    readonly updateDecision: (
+      runId: InitiativeRunId,
+      id: InitiativeRunDecisionId,
+      values: UpdateDecisionValues,
+    ) => Effect.Effect<StoredDecision | null, InitiativeRunError>;
     /** Null when the thread has no open run. */
     readonly joinPullRequest: (
       input: JoinPullRequestInput,
@@ -1098,6 +1112,30 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const updateDecision: InitiativeRunStore["Service"]["updateDecision"] = Effect.fn(
+    "InitiativeRunStore.updateDecision",
+  )(function* (runId, id, values) {
+    return yield* changing(
+      Effect.gen(function* () {
+        const existing = yield* readDecision(runId, id);
+        if (existing === undefined) return null;
+        yield* noteChange(
+          runId,
+          yield* saveRow(
+            (columns) => sql`
+              UPDATE initiative_run_decisions SET ${columns}
+              WHERE run_id = ${runId} AND decision_id = ${id}
+            `,
+            yield* encodeDecision(existing),
+            yield* encodeDecision({ ...existing, ...values }),
+          ),
+        );
+        const updated = yield* readDecision(runId, id);
+        return withWorkersTasks(updated!, yield* readTasks(existing.coordinatorThreadId));
+      }),
+    );
+  });
+
   const joinPullRequest: InitiativeRunStore["Service"]["joinPullRequest"] = Effect.fn(
     "InitiativeRunStore.joinPullRequest",
   )(function* ({ threadId, url, ...input }) {
@@ -1226,6 +1264,7 @@ const make = Effect.gen(function* () {
     open,
     move,
     record,
+    updateDecision,
     joinPullRequest,
     updatePullRequest,
     held,

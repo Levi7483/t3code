@@ -187,6 +187,7 @@ import * as InitiativeLinearSuggestionPoster from "./initiatives/InitiativeLinea
 import * as InitiativeLinearSuggestions from "./initiatives/InitiativeLinearSuggestions.ts";
 import * as InitiativePlanService from "./initiatives/InitiativePlanService.ts";
 import * as InitiativeQueueService from "./initiatives/InitiativeQueueService.ts";
+import * as InitiativeInterviewService from "./initiatives/InitiativeInterviewService.ts";
 import * as InitiativeRunFeed from "./initiatives/InitiativeRunFeed.ts";
 import * as RunPullRequestPolicy from "./initiatives/RunPullRequestPolicy.ts";
 import * as InitiativeTaskService from "./initiatives/InitiativeTaskService.ts";
@@ -3503,6 +3504,7 @@ const layerWsRpc = (
         const initiatives = yield* InitiativeService.InitiativeService;
         const initiativeLastSeen = yield* InitiativeLastSeenService.InitiativeLastSeenService;
         const initiativeRuns = yield* InitiativeRunFeed.InitiativeRunFeed;
+        const interviews = yield* InitiativeInterviewService.InitiativeInterviewService;
         const initiativeTasks = yield* InitiativeTaskService.InitiativeTaskService;
         const initiativePlans = yield* InitiativePlanService.InitiativePlanService;
         const initiativeQueue = yield* InitiativeQueueService.InitiativeQueueService;
@@ -4153,7 +4155,37 @@ const layerWsRpc = (
           [WS_METHODS.initiativeRunSubscribe]: (input) =>
             initiativeRuns.subscribe(input.initiativeId),
           [WS_METHODS.initiativeRunSubscribeInterview]: (input) =>
-            initiativeRuns.subscribeInterview(input.initiativeId),
+            interviews.subscribe(input.initiativeId),
+          [WS_METHODS.initiativeRunAnswer]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(interviews.answer(input)),
+              Effect.as({}),
+            ),
+          [WS_METHODS.initiativeRunFinish]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(interviews.finish(input)),
+              Effect.as({}),
+            ),
+          [WS_METHODS.initiativeRunKeepAfterAll]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(interviews.keepAfterAll(input)),
+              Effect.as({}),
+            ),
+          [WS_METHODS.initiativeRunRetryReady]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(interviews.retryReady(input)),
+              Effect.as({}),
+            ),
+          [WS_METHODS.initiativeRunClose]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(interviews.close(input)),
+              Effect.as({}),
+            ),
+          [WS_METHODS.initiativeRunReopen]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(interviews.reopen(input)),
+              Effect.as({}),
+            ),
           [WS_METHODS.initiativeTasksSubscribe]: (input) =>
             initiativeQueue.subscribeList(input.initiativeId),
           [WS_METHODS.initiativeTasksSubscribeDetails]: (input) =>

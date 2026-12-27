@@ -124,8 +124,9 @@ export const InitiativeRunDecision = Schema.Struct({
   /** The last changed answer that a finished interview confirmed. */
   changedTo: Schema.NullOr(Schema.String),
   reworkState: ForwardCompatibleNullable(InitiativeRunReworkState),
+  /** What was proposed for the answer as it is now. */
   reworkTaskIds: Schema.Array(InitiativeTaskId),
-  /** What a changed answer would touch, stacked pull requests included. */
+  /** What a changed answer would touch, stacked pull requests included, also from before the run. */
   pullRequests: Schema.Array(PullRequestKey),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
@@ -140,7 +141,11 @@ export const InitiativeRunPullRequest = Schema.Struct({
   threadId: Schema.NullOr(ThreadId),
   /** The run's pull request it stands on, also after that one was merged. */
   belowNumber: Schema.NullOr(Schema.Int),
+  /** The run's pull request that got its work when this one was merged. */
+  mergedIntoNumber: Schema.NullOr(Schema.Int),
   state: ForwardCompatibleNullable(InitiativeRunPullRequestState),
+  /** The commit T3 last saw, or the one it was released with. */
+  headSha: Schema.NullOr(Schema.String),
   /** The host couldn't make it a draft. */
   notDraft: Schema.Boolean,
   userReadied: Schema.Boolean,
@@ -148,6 +153,7 @@ export const InitiativeRunPullRequest = Schema.Struct({
   readyAt: Schema.NullOr(IsoDateTime),
   readyError: Schema.NullOr(Schema.String),
   seenState: ForwardCompatibleNullable(PullRequestState),
+  seenDraft: Schema.NullOr(Schema.Boolean),
 });
 export type InitiativeRunPullRequest = typeof InitiativeRunPullRequest.Type;
 
@@ -188,9 +194,16 @@ export type InitiativeRunInput = typeof InitiativeRunInput.Type;
 export const InitiativeRunStatus = Schema.Struct({
   /** The open run, else the last finished one. */
   run: Schema.NullOr(InitiativeRun),
+  /** Held ones that are still drafts, so not those the user has marked ready already. */
   heldPullRequests: Schema.Int,
+  /** Released, but T3 couldn't mark them ready. */
+  notReadied: Schema.Int,
   /** Important decisions of the current round that wait for the user. */
   unanswered: Schema.Int,
+  /** Changed answers whose rework isn't done. */
+  awaitingRework: Schema.Int,
+  /** The user can go on with the interview, and not only wait for rework. */
+  interviewReady: Schema.Boolean,
   workersWorking: Schema.Int,
   goalCheck: Schema.Struct({
     enabled: Schema.Boolean,
@@ -201,6 +214,10 @@ export type InitiativeRunStatus = typeof InitiativeRunStatus.Type;
 
 export const InitiativeInterview = Schema.Struct({
   run: InitiativeRun,
+  /** Names what is shown here. Finish with it, so that nothing unseen is finished. */
+  fingerprint: Schema.String,
+  /** The coordinator hasn't been told yet what the user changed. */
+  answersUnsent: Schema.optionalKey(Schema.Boolean),
   decisions: Schema.Array(InitiativeRunDecision),
   pullRequests: Schema.Array(InitiativeRunPullRequest),
   /** The tasks T3 approved for the user. */
@@ -213,6 +230,47 @@ export const InitiativeInterview = Schema.Struct({
   ),
 });
 export type InitiativeInterview = typeof InitiativeInterview.Type;
+
+const InitiativeRunRef = { initiativeId: ThreadId, runId: InitiativeRunId };
+
+/** Can be changed, or taken back with null, until the interview is finished. */
+export const InitiativeRunAnswerInput = Schema.Struct({
+  ...InitiativeRunRef,
+  decisionId: InitiativeRunDecisionId,
+  answer: Schema.NullOr(InitiativeRunAnswer),
+  /** What the agent had chosen when the user saw it. Another choice since then is refused. */
+  choice: Schema.NullOr(Schema.String),
+  /** What to do instead. Unchecked here so the server can refuse it with a message. */
+  text: Schema.optionalKey(Schema.String),
+});
+export type InitiativeRunAnswerInput = typeof InitiativeRunAnswerInput.Type;
+
+export const InitiativeRunFinishInput = Schema.Struct({
+  ...InitiativeRunRef,
+  /** The interview's, as the user saw it. */
+  fingerprint: Schema.String,
+});
+export type InitiativeRunFinishInput = typeof InitiativeRunFinishInput.Type;
+
+export const InitiativeRunKeepAfterAllInput = Schema.Struct({
+  ...InitiativeRunRef,
+  decisionId: InitiativeRunDecisionId,
+  /** The decision's, as the user saw it: a later answer to it isn't meant. */
+  round: Schema.Int,
+});
+export type InitiativeRunKeepAfterAllInput = typeof InitiativeRunKeepAfterAllInput.Type;
+
+export const InitiativeRunRetryReadyInput = Schema.Struct({
+  ...InitiativeRunRef,
+  ...PullRequestKey.fields,
+  /** What the user looked at. */
+  headSha: Schema.NullOr(Schema.String),
+});
+export type InitiativeRunRetryReadyInput = typeof InitiativeRunRetryReadyInput.Type;
+
+/** To close the interview unfinished, and to open it again. */
+export const InitiativeRunCloseInput = Schema.Struct(InitiativeRunRef);
+export type InitiativeRunCloseInput = typeof InitiativeRunCloseInput.Type;
 
 /** Asked before the app marks a pull request ready or merges it. */
 export const InitiativeHeldPullRequestInput = Schema.Struct({

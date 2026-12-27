@@ -76,6 +76,7 @@ import * as SpeechSynthesisStreams from "./speech/synthesisStreams.ts";
 import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderRegistry.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as InitiativeLinearService from "./initiatives/InitiativeLinearService.ts";
+import * as InitiativeInterviewService from "./initiatives/InitiativeInterviewService.ts";
 import * as InitiativeRunWatch from "./initiatives/InitiativeRunWatch.ts";
 import * as InitiativeQueueService from "./initiatives/InitiativeQueueService.ts";
 import * as InitiativeStore from "./initiatives/InitiativeStore.ts";
@@ -761,12 +762,23 @@ const layerInitiativeLinearWorker = Layer.effectDiscard(
   ),
 );
 
-const layerInitiativeRunWatchWorker = Layer.effectDiscard(
-  InitiativeRunWatch.InitiativeRunWatch.pipe(Effect.flatMap((watch) => watch.start())),
-).pipe(
-  Layer.provide(InitiativeRunWatch.layer),
+/** One instance, so that the interview and the watch don't look at a run at the same time. */
+const layerInitiativeRunWatch = InitiativeRunWatch.layer.pipe(
   Layer.provide(layerPullRequestService),
   Layer.provide(RuntimeLayer.layerInitiativeRunStoreProvided),
+);
+const layerInitiativeRunWatchWorker = Layer.effectDiscard(
+  InitiativeRunWatch.InitiativeRunWatch.pipe(Effect.flatMap((watch) => watch.start())),
+).pipe(Layer.provide(layerInitiativeRunWatch));
+const layerInitiativeInterviewWorker = Layer.effectDiscard(
+  InitiativeInterviewService.InitiativeInterviewService.pipe(
+    Effect.flatMap((interview) => interview.start()),
+  ),
+).pipe(
+  Layer.provideMerge(InitiativeInterviewService.layer),
+  Layer.provide(layerInitiativeRunWatch),
+  Layer.provide(layerPullRequestService),
+  Layer.provide(ProjectionStoreV2.layer),
 );
 const layerInitiativeQueueWorker = Layer.effectDiscard(
   Effect.gen(function* () {
@@ -871,6 +883,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   layerIdleCompactionWorker,
   layerInitiativeLinearWorker,
   layerInitiativeRunWatchWorker,
+  layerInitiativeInterviewWorker,
   layerInitiativeQueueWorker,
   StorageCleanup.layer.pipe(
     Layer.provide(Layer.merge(ProjectionStoreV2.layer, ThreadCommandExecutor.layer)),

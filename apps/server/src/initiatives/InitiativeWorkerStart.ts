@@ -139,11 +139,12 @@ export class InitiativeWorkerStart extends Context.Service<
     /**
      * The coordinator's direct workers that take a slot. On failure, start nothing. One that
      * waits for its usage limit to reset frees its slot while its provider is switched off,
-     * though its half-finished changes stay; `countSwitchedOff` counts it anyway.
+     * though its half-finished changes stay; `countSwitchedOff` counts it anyway. `except` isn't
+     * counted.
      */
     readonly countRunning: (
       coordinatorThreadId: ThreadId,
-      options?: { readonly countSwitchedOff?: boolean },
+      options?: { readonly countSwitchedOff?: boolean; readonly except?: ThreadId | null },
     ) => Effect.Effect<number, InitiativeWorkerCountError>;
   }
 >()("t3/initiatives/InitiativeWorkerStart") {}
@@ -705,6 +706,7 @@ const make = Effect.gen(function* () {
                     ),
             },
             coordinatorThreadId,
+            options?.except,
           ),
         )
         .pipe(NodeSqliteClient.readOnly);

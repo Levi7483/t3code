@@ -1,0 +1,715 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  INITIATIVE_RUN_TEXT_MAX_CHARS,
+  type InitiativeInterview,
+  type InitiativeRunAnswerInput,
+  type InitiativeRunCloseInput,
+  InitiativeRunError,
+  type InitiativeRunFinishInput,
+  InitiativeRunId,
+  type InitiativeRunKeepAfterAllInput,
+  type InitiativeRunRetryReadyInput,
+} from "@t3tools/contracts/initiativeRun";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import { listUnfinishedWorkers } from "../orchestration-v2/DelegatedWork.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as PullRequestService from "../pullRequest/PullRequestService.ts";
+import { forkParked } from "../serverActivation.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import { mergesItself } from "./heldPullRequests.ts";
+import * as InitiativeRunFeed from "./InitiativeRunFeed.ts";
+import * as InitiativeRunStore from "./InitiativeRunStore.ts";
+import * as InitiativeRunWatch from "./InitiativeRunWatch.ts";
+import * as InitiativeTaskService from "./InitiativeTaskService.ts";
+import { readInterviewFacts } from "./interviewFacts.ts";
+import {
+  finishBlocker,
+  interviewFingerprint,
+  isAnswerable,
+  isBlocking,
+  isReviewed,
+  lowestFirst,
+  releaseKept,
+  releaseOf,
+  reviewCovers,
+  settleAnswer,
+} from "./runInterview.ts";
+import * as RunMessages from "./runMessages.ts";
+import { hasLiveWorker } from "./taskPlans.ts";
+
+type StoredRun = InitiativeRunStore.StoredRun;
+type Row = InitiativeRunStore.StoredRunPullRequest;
+
+/** What the user decides once a run has ended, and what T3 then does with its pull requests. */
+export class InitiativeInterviewService extends Context.Service<
+  InitiativeInterviewService,
+  {
+    readonly start: () => Effect.Effect<void, never, Scope.Scope>;
+    /** Null without a run. Also has T3 look at the pull requests again. */
+    readonly subscribe: (
+      initiativeId: ThreadId,
+    ) => Stream.Stream<InitiativeInterview | null, InitiativeRunError>;
+    readonly answer: (input: InitiativeRunAnswerInput) => Effect.Effect<void, InitiativeRunError>;
+    /** Settles every answer and releases what none of them holds back, or changes nothing. */
+    readonly finish: (input: InitiativeRunFinishInput) => Effect.Effect<void, InitiativeRunError>;
+    /** Gives up a changed answer whose rework hasn't started. */
+    readonly keepAfterAll: (
+      input: InitiativeRunKeepAfterAllInput,
+    ) => Effect.Effect<void, InitiativeRunError>;
+    readonly retryReady: (
+      input: InitiativeRunRetryReadyInput,
+    ) => Effect.Effect<void, InitiativeRunError>;
+    readonly close: (input: InitiativeRunCloseInput) => Effect.Effect<void, InitiativeRunError>;
+    readonly reopen: (input: InitiativeRunCloseInput) => Effect.Effect<void, InitiativeRunError>;
+  }
+>()("t3/initiatives/InitiativeInterviewService") {}
+
+const isInitiativeRunError = Schema.is(InitiativeRunError);
+
+const refuse = (reason: InitiativeRunError["reason"], message: string) =>
+  new InitiativeRunError({ reason, message });
+
+/** Keeps a refusal as it is and gives any other failure `message`. */
+const failed = (message: string) => (error: unknown) =>
+  isInitiativeRunError(error)
+    ? error
+    : new InitiativeRunError({ reason: "failed", message, cause: error });
+const saveFailed = failed("Could not save this. Try again.");
+const checkFailed = failed("Couldn't check. Nothing was changed. Try again.");
+
+const REWORK_STARTED =
+  "The rework has already started. Wait for it, or stop its worker and cancel the task first.";
+
+const NEW_COMMITS =
+  "It got new commits after the interview, so it stays a draft. Look at them, then try again.";
+const READY_WITH_NEW_COMMITS =
+  "It is ready, but with new commits that the interview didn't cover. Look at them.";
+const MERGED_WITH_NEW_COMMITS =
+  "It was merged with new commits that the interview didn't cover. Look at them.";
+const READY_UNCHECKED =
+  "It was marked ready, but T3 couldn't check whether it got new commits. Look at it, then try again.";
+const HEAD_UNKNOWN =
+  "T3 couldn't check its latest commit, so it stays a draft. Look at it, then try again or mark it ready yourself.";
+const AUTO_MERGE_ON =
+  "Auto-merge is on, so marking this ready could merge it at once. Mark it ready yourself.";
+
+type Head = string | null | undefined;
+/** False as well when one of them isn't known. */
+const isSameHead = (now: Head, letGo: Head) =>
+  now != null && letGo != null && PullRequestService.isHeadSha(now, letGo);
+/** The head that is there now, when it is known to be another one than was let go. */
+const otherHead = (now: Head, letGo: Head) =>
+  now == null || letGo == null || isSameHead(now, letGo) ? null : now;
+
+const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
+
+const isPending = (row: Row) =>
+  row.state === "released" && row.readyAt === null && row.readyError === null;
+
+/** Names the message that a changed answer was taken back, or null when it wasn't. */
+const keptKey = ({
+  decisionId,
+  round,
+  reworkState,
+}: Pick<InitiativeRunStore.StoredDecision, "decisionId" | "round" | "reworkState">) =>
+  reworkState === "kept" ? `kept:${round}:${decisionId}` : null;
+
+const answersText = (changed: ReadonlyArray<InitiativeRunStore.StoredDecision>) =>
+  [
+    changed.length === 1
+      ? "The user went through the decisions of your autonomous run and changed one:"
+      : `The user went through the decisions of your autonomous run and changed ${changed.length}:`,
+    ...changed.map((decision) =>
+      [
+        `- Decision ${decision.decisionId}: ${decision.question}`,
+        `  Was: ${decision.choice ?? "not recorded"}`,
+        `  The user wants: ${decision.changedTo}`,
+        ...(decision.reworkState === "done"
+          ? ["  No open pull request rests on this. Go by it from now on."]
+          : []),
+      ].join("\n"),
+    ),
+    ...(changed.some(({ reworkState }) => reworkState === "waiting")
+      ? [
+          "The pull requests that rest on these stay drafts until they are reworked. Propose the rework to the user as tasks. Don't start it or tell a worker to do it before the user approves.",
+        ]
+      : []),
+  ].join("\n");
+
+const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const runs = yield* InitiativeRunStore.InitiativeRunStore;
+  const feed = yield* InitiativeRunFeed.InitiativeRunFeed;
+  const tasks = yield* InitiativeTaskService.InitiativeTaskService;
+  const watch = yield* InitiativeRunWatch.InitiativeRunWatch;
+  const pullRequests = yield* PullRequestService.PullRequestService;
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const messages = yield* RunMessages.RunMessages;
+
+  /** One release at a time for each run, after the save that led to it. */
+  const releases = yield* KeyedLock.makeRunner<InitiativeRunId>();
+  /** The answers the coordinator has, or can never get. */
+  const told = new Set<string>();
+  const unsent = yield* SubscriptionRef.make<ReadonlySet<InitiativeRunId>>(new Set());
+
+  const readRun = Effect.fnUntraced(function* ({ initiativeId, runId }: InitiativeRunCloseInput) {
+    const run = yield* runs.current(initiativeId);
+    return run?.runId === runId
+      ? run
+      : yield* refuse("not-found", "This autonomous run is no longer the current one.");
+  });
+
+  /**
+   * The only way to Ready. Without both the head that was let go of and the host's now, or when they
+   * differ, the pull request stays a draft. Tries once and gives what to save of it, in one go: a
+   * restart must not find half of it.
+   */
+  const markReady = Effect.fnUntraced(function* (row: Row) {
+    const { projectId, host, repository, number } = row;
+    const ref = { projectId, host, repository, number };
+    const act = (action: "ready" | "draft" | "disable-auto-merge", expectedHeadSha?: string) =>
+      pullRequests.runAction(
+        { ...ref, action, ...(expectedHeadSha === undefined ? {} : { expectedHeadSha }) },
+        { kind: "server" },
+      );
+    // `detail` alone can answer from before a change that was made outside T3.
+    const read = Effect.andThen(
+      pullRequests.invalidate({ reference: ref }),
+      pullRequests.detail({ ...ref, allowStale: false }),
+    );
+    let seen = yield* read;
+    if (
+      seen.state === "open" &&
+      seen.isDraft === true &&
+      isSameHead(seen.headSha, row.headSha) &&
+      mergesItself(seen) &&
+      row.userMerged !== "auto-merge"
+    ) {
+      yield* act("disable-auto-merge");
+      seen = yield* read;
+    }
+    const newHead = otherHead(seen.headSha, row.headSha);
+    if (seen.state === "open" && seen.isDraft === true) {
+      if (newHead !== null) return { headSha: newHead, readyError: NEW_COMMITS };
+      if (mergesItself(seen)) return { readyError: AUTO_MERGE_ON };
+      const { headSha } = seen;
+      if (headSha == null || !isSameHead(headSha, row.headSha)) {
+        return { ...(headSha == null ? {} : { headSha }), readyError: HEAD_UNKNOWN };
+      }
+      const attempt = yield* Effect.exit(act("ready", headSha));
+      // A host such as GitHub marks whatever is there by then, so look at what that was.
+      const after = yield* Effect.option(read);
+      if (Option.isNone(after)) {
+        yield* attempt;
+        return { readyError: READY_UNCHECKED };
+      }
+      seen = after.value;
+      const pushed = otherHead(seen.headSha, headSha);
+      if (seen.state === "open" && pushed !== null) {
+        const isDraft =
+          seen.isDraft === true ||
+          (yield* act("draft").pipe(
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
+          ));
+        return { headSha: pushed, readyError: isDraft ? NEW_COMMITS : READY_WITH_NEW_COMMITS };
+      }
+      if (seen.state === "merged" && pushed !== null) {
+        return { headSha: pushed, readyError: MERGED_WITH_NEW_COMMITS };
+      }
+      if (seen.state === "open" && (seen.isDraft === true || seen.headSha == null)) {
+        yield* attempt;
+        // The host may still answer from before, and then with the head from before as well.
+        return { readyError: READY_UNCHECKED };
+      }
+    } else if (
+      seen.state === "open" &&
+      !row.userReadied &&
+      !isSameHead(seen.headSha, row.headSha)
+    ) {
+      return {
+        ...(seen.headSha == null ? {} : { headSha: seen.headSha }),
+        readyError: newHead === null ? READY_UNCHECKED : READY_WITH_NEW_COMMITS,
+      };
+    }
+    return {
+      readyAt: yield* nowIso,
+      seenState: seen.state,
+      seenDraft: seen.state === "open" ? false : (seen.isDraft ?? null),
+    };
+  });
+
+  /** Marks ready what was released and isn't yet. One that fails keeps none of the others back. */
+  const readyReleased = Effect.fn("InitiativeInterviewService.readyReleased")(
+    function* (runId: InitiativeRunId) {
+      for (const row of lowestFirst(yield* runs.pullRequests(runId)).filter(isPending)) {
+        const outcome = yield* markReady(row).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("could not mark an autonomous run's pull request ready", {
+              number: row.number,
+              error,
+            }).pipe(Effect.as({ readyError: "detail" in error ? error.detail : error.message })),
+          ),
+        );
+        yield* runs.updatePullRequest(row, outcome);
+      }
+    },
+    Effect.ignoreCause({ log: true }),
+  );
+
+  /** Tells the coordinator once what each finished interview changed. */
+  const tellAnswers = Effect.fn("InitiativeInterviewService.tellAnswers")(
+    function* (runId: InitiativeRunId) {
+      const [run] = yield* sql<{ readonly round: number }>`
+        SELECT round FROM initiative_runs WHERE run_id = ${runId}
+      `.pipe(NodeSqliteClient.readOnly);
+      if (run === undefined) return;
+      const changed = Map.groupBy(
+        (yield* runs.decisions(runId)).filter(
+          ({ round, answer, changedTo }) =>
+            round < run.round && answer === "change" && changedTo !== null,
+        ),
+        ({ round }) => round,
+      );
+      let waits = false;
+      for (const [round, decisions] of changed) {
+        const key = `answers:${round}`;
+        if (told.has(`${runId} ${key}`)) continue;
+        const outcome = yield* messages.tell({
+          runId,
+          key,
+          threadId: decisions[0]!.coordinatorThreadId,
+          text: answersText(decisions),
+          summary:
+            decisions.length === 1
+              ? "You changed 1 decision of the autonomous run"
+              : `You changed ${decisions.length} decisions of the autonomous run`,
+        });
+        if (outcome === "later") waits = true;
+        else told.add(`${runId} ${key}`);
+      }
+      for (const decision of yield* runs.decisions(runId)) {
+        const key = keptKey(decision);
+        if (key === null || told.has(`${runId} ${key}`)) continue;
+        const outcome = yield* messages.tell({
+          runId,
+          key,
+          threadId: decision.coordinatorThreadId,
+          text: `The user took back a changed answer, so no rework is needed for it. Decision ${decision.decisionId}: ${decision.question}\nIt stays as it was: ${decision.choice ?? "not recorded"}`,
+          summary: "You kept a decision of the autonomous run after all",
+        });
+        if (outcome === "later") waits = true;
+        else told.add(`${runId} ${key}`);
+      }
+      yield* SubscriptionRef.update(unsent, (known) => {
+        if (known.has(runId) === waits) return known;
+        const next = new Set(known);
+        if (waits) next.add(runId);
+        else next.delete(runId);
+        return next;
+      });
+    },
+    Effect.ignoreCause({ log: true }),
+  );
+
+  const carryOut = (runId: InitiativeRunId) =>
+    releases.run(runId, Effect.andThen(tellAnswers(runId), readyReleased(runId)));
+
+  /** The direct workers that aren't done, themselves or below, and tasks that are starting. */
+  const readUnfinished = Effect.fnUntraced(function* (run: StoredRun) {
+    return yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const { tasks: list } = yield* tasks.list(run.coordinatorThreadId, { plans: true });
+          const unfinished = yield* listUnfinishedWorkers(
+            {
+              projections,
+              orchestrator,
+              limitSettings: serverSettings.getSettings,
+              // One of a provider that is off goes on by itself once it is on again.
+              isProviderEnabled: () => Effect.succeed(true),
+            },
+            run.coordinatorThreadId,
+          );
+          // What it checks has its own condition, with its own message.
+          const workerIds = unfinished.filter((id) => id !== run.reviewThreadId);
+          const titles =
+            workerIds.length === 0
+              ? []
+              : yield* sql<{ readonly title: string }>`
+                  SELECT json_extract(payload_json, '$.title') AS "title"
+                  FROM orchestration_v2_projection_threads WHERE ${sql.in("thread_id", workerIds)}
+                  ORDER BY created_at, thread_id
+                `;
+          return {
+            workerIds,
+            titles: [
+              ...titles.map(({ title }) => title),
+              ...list.flatMap(({ title, plan }) => (plan?.starting === true ? [title] : [])),
+            ],
+          };
+        }),
+      )
+      .pipe(NodeSqliteClient.readOnly);
+  });
+
+  /**
+   * Looks at the host for pushes, and at the workers before and after: one that ends in between may
+   * have pushed what was looked at too early.
+   */
+  const readWork = Effect.fnUntraced(function* (run: StoredRun) {
+    const before = yield* readUnfinished(run);
+    yield* watch.check(run.runId);
+    const after = yield* readUnfinished(run);
+    return {
+      workerIds: [...new Set([...before.workerIds, ...after.workerIds])],
+      titles: [...new Set([...before.titles, ...after.titles])],
+    };
+  }, Effect.mapError(checkFailed));
+
+  /** Returns what the independent check covers from now on: what is left of what it looked at. */
+  const release = Effect.fnUntraced(function* (
+    run: StoredRun,
+    facts: {
+      readonly pullRequests: ReadonlyArray<Row>;
+      readonly decisions: ReadonlyArray<InitiativeRunStore.StoredDecision>;
+    },
+    released: ReturnType<typeof releaseOf<Row>>,
+  ) {
+    const at = yield* nowIso;
+    for (const { pullRequest, marksReady } of released) {
+      yield* runs.updatePullRequest(pullRequest, {
+        state: "released",
+        ...(marksReady ? {} : { readyAt: at }),
+      });
+    }
+    return run.reviewCovers === reviewCovers(facts.pullRequests, facts.decisions)
+      ? { reviewCovers: reviewCovers(yield* runs.pullRequests(run.runId), facts.decisions) }
+      : {};
+  });
+
+  /** Whether nothing is left to decide or to rework, nor held for either. */
+  const isOver = Effect.fnUntraced(function* (run: StoredRun, round: number) {
+    const facts = yield* readInterviewFacts(sql, runs, run);
+    return (
+      !facts.pullRequests.some(({ state }) => state === "held") &&
+      !facts.decisions.some((decision) => isBlocking(decision, round))
+    );
+  });
+
+  const answer: InitiativeInterviewService["Service"]["answer"] = Effect.fn(
+    "InitiativeInterviewService.answer",
+  )(function* (input) {
+    const text = input.answer === "change" ? (input.text ?? "").trim() : null;
+    if (text === "") return yield* refuse("invalid", "Say what you want instead.");
+    if (text !== null && text.length > INITIATIVE_RUN_TEXT_MAX_CHARS) {
+      return yield* refuse("invalid", "Your answer can be at most 2,000 characters.");
+    }
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const run = yield* readRun(input);
+        if (run.state !== "ended" && run.state !== "rework") {
+          return yield* refuse("wrong-status", "This run isn't waiting for an interview.");
+        }
+        const decision = (yield* runs.decisions(run.runId)).find(
+          ({ decisionId }) => decisionId === input.decisionId,
+        );
+        if (decision === undefined) {
+          return yield* refuse("not-found", "This decision is no longer in the interview.");
+        }
+        if (!isAnswerable(decision)) {
+          return yield* refuse("invalid", "This item doesn't need an answer.");
+        }
+        if (decision.round !== run.round || decision.reworkState === "waiting") {
+          return yield* refuse("wrong-status", "You already finished the interview with this one.");
+        }
+        if (
+          input.answer === "keep" &&
+          decision.kind === "fundamental" &&
+          decision.choice === null &&
+          decision.reworkState !== "ready"
+        ) {
+          return yield* refuse("invalid", "Nothing was chosen here. Say what you want.");
+        }
+        if (input.answer !== null && input.choice !== decision.choice) {
+          return yield* refuse("changed", "The agent changed what it chose. Look at it again.");
+        }
+        if (decision.answer === input.answer && decision.answerText === text) return;
+        yield* runs.updateDecision(run.runId, input.decisionId, {
+          answer: input.answer,
+          answerText: text,
+          answeredAt: input.answer === null ? null : yield* nowIso,
+        });
+      }),
+    );
+  }, Effect.mapError(saveFailed));
+
+  const finish: InitiativeInterviewService["Service"]["finish"] = Effect.fn(
+    "InitiativeInterviewService.finish",
+  )(function* ({ fingerprint, ...input }) {
+    const { runId } = input;
+    const before = yield* readRun(input);
+    // Finished by an earlier click of the same button.
+    if (before.state === "finished") return;
+    const isOpen = before.state === "ended" || before.state === "rework";
+    const { titles } = isOpen ? yield* readWork(before) : { titles: [] };
+    yield* runs
+      .transact(
+        runId,
+        Effect.gen(function* () {
+          const run = yield* readRun(input);
+          if (run.state === "finished") return;
+          const facts = yield* readInterviewFacts(sql, runs, run);
+          const { decisions, pullRequests: rows } = facts;
+          const isWaiting = run.state === "ended" || run.state === "rework";
+          if (isWaiting && interviewFingerprint(run.revision, decisions) !== fingerprint) {
+            return yield* refuse("changed", "Something was added. Look at it, then finish.");
+          }
+          const blocker = finishBlocker({
+            run,
+            decisions,
+            pullRequests: rows,
+            covers: reviewCovers(rows, decisions),
+            unfinishedWorkers: titles,
+          });
+          if (blocker !== null) return yield* refuse("wrong-status", blocker);
+
+          const settled = yield* Effect.forEach(decisions, (decision) => {
+            const values = settleAnswer(decision, run.round, rows);
+            return values === null
+              ? Effect.succeed(decision)
+              : Effect.as(runs.updateDecision(runId, decision.decisionId, values), {
+                  ...decision,
+                  ...values,
+                });
+          });
+          const round = run.round + 1;
+          // Of an answer that waits for longer, the proposed rework still counts.
+          const waiting = decisions.flatMap(({ decisionId, reworkState }) =>
+            reworkState === "waiting" ? [decisionId] : [],
+          );
+          if (waiting.length > 0) {
+            yield* tasks.transact(sql`
+              UPDATE initiative_task_plans SET rework_round = ${round}
+              WHERE coordinator_thread_id = ${run.coordinatorThreadId}
+                AND rework_round = ${run.round} AND ${sql.in("rework_decision_id", waiting)}
+            `);
+          }
+          const covered = yield* release(run, facts, releaseOf(rows, settled, round));
+          yield* runs.move({
+            runId,
+            from: [run.state],
+            to: (yield* isOver(run, round)) ? "finished" : "rework",
+            values: { round, ...covered },
+          });
+        }),
+      )
+      .pipe(Effect.mapError(saveFailed));
+    yield* carryOut(runId);
+  });
+
+  const keepAfterAll: InitiativeInterviewService["Service"]["keepAfterAll"] = Effect.fn(
+    "InitiativeInterviewService.keepAfterAll",
+  )(function* ({ decisionId, round, ...input }) {
+    const { runId } = input;
+    const { workerIds, titles } = yield* Effect.flatMap(readRun(input), readWork).pipe(
+      Effect.mapError(checkFailed),
+    );
+    const isKept = yield* runs
+      .transact(
+        runId,
+        Effect.gen(function* () {
+          const run = yield* readRun(input);
+          const facts = yield* readInterviewFacts(sql, runs, run);
+          const decision = facts.decisions.find((saved) => saved.decisionId === decisionId);
+          if (decision === undefined) {
+            return yield* refuse("not-found", "This decision is no longer in the interview.");
+          }
+          if (decision.round !== round) {
+            return yield* refuse(
+              "changed",
+              "You changed this answer again since. Look at it first.",
+            );
+          }
+          if (decision.reworkState === "kept") return false;
+          if (run.state === "finished" || run.state === "closed") {
+            return yield* refuse("wrong-status", "This run isn't waiting for an interview.");
+          }
+          if (decision.reworkState !== "waiting") {
+            return yield* refuse("wrong-status", "This answer no longer waits for its rework.");
+          }
+          const { tasks: now } = yield* tasks.list(run.coordinatorThreadId, { plans: true });
+          for (const id of decision.reworkTaskIds) {
+            const task = now.find((listed) => listed.id === id);
+            if (task === undefined) continue;
+            const isCanceled = task.resolution?.outcome === "canceled";
+            const worker = task.worker;
+            if (
+              (!isCanceled && (hasLiveWorker(task) || task.plan?.starting === true)) ||
+              (worker != null && workerIds.includes(worker.threadId))
+            ) {
+              return yield* refuse("wrong-status", REWORK_STARTED);
+            }
+            if (task.resolution === null) {
+              yield* tasks.update(
+                { initiativeId: run.coordinatorThreadId, id, resolution: "canceled" },
+                "user",
+              );
+            }
+          }
+          yield* runs.updateDecision(runId, decisionId, { answer: "keep", reworkState: "kept" });
+          if (run.state !== "ended" && run.state !== "rework") return true;
+          // Stopped rework may have left something half done. Then the next interview releases it.
+          const isSettled =
+            titles.length === 0 &&
+            isReviewed(run, reviewCovers(facts.pullRequests, facts.decisions));
+          const covered = isSettled
+            ? yield* release(
+                run,
+                facts,
+                releaseKept(facts.pullRequests, facts.decisions, decision, run.round),
+              )
+            : {};
+          yield* runs.move({
+            runId,
+            from: [run.state],
+            // A finished run couldn't hold what a worker opens next.
+            to: titles.length === 0 && (yield* isOver(run, run.round)) ? "finished" : run.state,
+            values: covered,
+          });
+          return true;
+        }),
+      )
+      .pipe(
+        Effect.mapError((error) =>
+          error._tag === "InitiativeTaskError" && error.reason === "wrong-status"
+            ? refuse("wrong-status", error.message)
+            : saveFailed(error),
+        ),
+      );
+    if (isKept) yield* carryOut(runId);
+  });
+
+  const retryReady: InitiativeInterviewService["Service"]["retryReady"] = Effect.fn(
+    "InitiativeInterviewService.retryReady",
+  )(function* ({ host, repository, number, headSha, ...input }) {
+    const { runId } = yield* readRun(input);
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const row = (yield* runs.pullRequests(runId)).find(
+          (saved) =>
+            saved.host === host && saved.repository === repository && saved.number === number,
+        );
+        if (row === undefined) {
+          return yield* refuse("not-found", "This pull request isn't one of the run's.");
+        }
+        if (row.state !== "released") {
+          return yield* refuse(
+            "wrong-status",
+            "This pull request still waits for the interview or for rework.",
+          );
+        }
+        if (row.headSha !== headSha) {
+          return yield* refuse(
+            "changed",
+            "It got more commits since. Look at them, then try again.",
+          );
+        }
+        if (row.readyError !== null) yield* runs.updatePullRequest(row, { readyError: null });
+      }),
+    );
+    yield* carryOut(runId);
+  }, Effect.mapError(saveFailed));
+
+  const close: InitiativeInterviewService["Service"]["close"] = Effect.fn(
+    "InitiativeInterviewService.close",
+  )(function* (input) {
+    const { runId, state } = yield* readRun(input);
+    if (state === "closed") return;
+    if (!(yield* runs.move({ runId, from: ["ended", "rework"], to: "closed" }))) {
+      return yield* refuse("wrong-status", "This run isn't waiting for an interview.");
+    }
+  });
+
+  const reopen: InitiativeInterviewService["Service"]["reopen"] = Effect.fn(
+    "InitiativeInterviewService.reopen",
+  )(function* (input) {
+    const { runId, state } = yield* readRun(input);
+    if (state === "ended" || state === "rework") return;
+    if (!(yield* runs.move({ runId, from: ["closed"], to: "ended" }))) {
+      return yield* refuse("wrong-status", "This interview isn't closed.");
+    }
+  });
+
+  const subscribe: InitiativeInterviewService["Service"]["subscribe"] = (initiativeId) =>
+    Stream.merge(
+      Stream.zipLatestWith(
+        feed.subscribeInterview(initiativeId),
+        SubscriptionRef.changes(unsent),
+        (interview, waiting) =>
+          interview !== null && waiting.has(interview.run.id)
+            ? { ...interview, answersUnsent: true }
+            : interview,
+      ),
+      runs.current(initiativeId).pipe(
+        Effect.flatMap((run) =>
+          run?.state === "ended" || run?.state === "rework" || run?.state === "closed"
+            ? watch.check(run.runId)
+            : Effect.void,
+        ),
+        Effect.ignoreCause({ log: true }),
+        Stream.fromEffectDrain,
+      ),
+    );
+
+  /** Carries on what a restart cut short, and tells a coordinator that can be told by now. */
+  const resume = Effect.gen(function* () {
+    const open = yield* sql<{ readonly id: string; readonly key: string | null }>`
+      SELECT run_id AS "id", NULL AS "key" FROM initiative_run_pull_requests
+      WHERE state = 'released' AND ready_at IS NULL AND ready_error IS NULL
+      UNION
+      SELECT d.run_id, 'answers:' || d.round
+      FROM initiative_run_decisions d JOIN initiative_runs r ON r.run_id = d.run_id
+      WHERE d.answer = 'change' AND d.changed_to IS NOT NULL AND d.round < r.round
+      UNION
+      SELECT run_id, 'kept:' || round || ':' || decision_id
+      FROM initiative_run_decisions WHERE rework_state = 'kept'
+    `.pipe(NodeSqliteClient.readOnly);
+    const due = open.flatMap(({ id, key }) => (told.has(`${id} ${key}`) ? [] : [id]));
+    for (const id of new Set(due)) yield* carryOut(InitiativeRunId.make(id));
+  }).pipe(Effect.ignoreCause({ log: true }));
+
+  const start: InitiativeInterviewService["Service"]["start"] = Effect.fn(
+    "InitiativeInterviewService.start",
+  )(function* () {
+    yield* forkParked(resume.pipe(Effect.andThen(Effect.sleep("1 minute")), Effect.forever));
+  });
+
+  return InitiativeInterviewService.of({
+    start,
+    subscribe,
+    answer,
+    finish,
+    keepAfterAll,
+    retryReady,
+    close,
+    reopen,
+  });
+});
+
+export const layer = Layer.effect(InitiativeInterviewService, make);

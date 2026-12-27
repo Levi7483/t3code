@@ -59,7 +59,10 @@ it.effect("a client follows the run's status, and its working workers only while
       const idle = {
         run: null,
         heldPullRequests: 0,
+        notReadied: 0,
         unanswered: 0,
+        awaitingRework: 0,
+        interviewReady: false,
         workersWorking: 0,
         goalCheck: { enabled: true, modelSelection: { instanceId: "codex", model: "gpt-5" } },
       };
@@ -81,13 +84,21 @@ it.effect("a client follows the run's status, and its working workers only while
         review: null,
       };
       expect(yield* client.next).toEqual({ ...idle, run, workersWorking: 1 });
-      yield* kit.startTurn(yield* kit.worker("second", initiativeId));
+      const second = yield* kit.worker("second", initiativeId);
+      yield* kit.startTurn(second);
       expect(yield* client.next).toEqual({ ...idle, run, workersWorking: 2 });
 
       const answered = yield* decide(initiativeId, { question: "Answered?" });
       expect(yield* client.next).toMatchObject({ unanswered: 1, run: { revision: 1 } });
       const move = (from: "first-questions" | "running" | "ended", input: object) =>
         runs.move({ runId: id, from: [from], to: "running", ...input });
+      const change = (number: number, values: Parameters<typeof runs.updatePullRequest>[1]) =>
+        Effect.flatMap(runs.pullRequests(id), (rows) =>
+          runs.updatePullRequest(
+            rows.find((row) => row.number === number)!,
+            values,
+          ),
+        );
       // The user's answer comes with whatever is sent next.
       yield* kit.setDecision(answered.decision.decisionId, { answer: "keep" });
       const steps = [
@@ -107,11 +118,17 @@ it.effect("a client follows the run's status, and its working workers only while
         ],
         [kit.join(initiativeId, 1), { heldPullRequests: 1 }],
         [kit.join(initiativeId, 2, { state: "before" }), { heldPullRequests: 1 }],
+        [change(1, { userReadied: true }), { heldPullRequests: 0 }],
+        [
+          change(1, { state: "released", readyError: "Refused", seenState: "open" }),
+          { notReadied: 1 },
+        ],
+        [change(1, { seenState: "closed" }), { notReadied: 0 }],
         [move("first-questions", { values: { round: 2 } }), { unanswered: 0 }],
         [decide(initiativeId, { question: "Next?" }), { unanswered: 1 }],
       ] as const;
-      for (const [change, status] of steps) {
-        yield* change;
+      for (const [step, status] of steps) {
+        yield* step;
         expect(yield* client.next).toMatchObject(status);
       }
       // This tells no one by itself. A task that changes does.
@@ -123,7 +140,16 @@ it.effect("a client follows the run's status, and its working workers only while
       yield* move("running", { to: "ended", values: { ended: { reason: "user" } } });
       expect(yield* client.next).toMatchObject({
         run: { state: "ended", ended: { at, reason: "user", detail: null } },
+        interviewReady: true,
         workersWorking: 2,
+      });
+      yield* move("ended", {
+        to: "ended",
+        values: { reviewThreadId: second.id, reviewState: "running" },
+      });
+      expect(yield* client.next).toMatchObject({
+        run: { review: { state: "running" } },
+        workersWorking: 1,
       });
       yield* move("ended", { to: "finished" });
       expect(yield* client.next).toMatchObject({ run: { state: "finished" }, workersWorking: 0 });
@@ -238,13 +264,16 @@ it.effect("the interview has the run's decisions with their pull requests and re
         taskId: null,
         threadId: initiativeId,
         belowNumber: null,
+        mergedIntoNumber: null,
         state: "held",
         notDraft: false,
         userReadied: false,
         userMerged: null,
         readyAt: null,
         readyError: null,
+        headSha: null,
         seenState: null,
+        seenDraft: null,
         ...facts,
       });
       const shown = {
@@ -271,6 +300,7 @@ it.effect("the interview has the run's decisions with their pull requests and re
       };
       const interview = {
         run: expect.objectContaining({ id, state: "first-questions", revision: 4 }),
+        fingerprint: expect.any(String),
         decisions: [shown],
         pullRequests: [
           pullRequest(1, { taskId: "dates", threadId: worker }),

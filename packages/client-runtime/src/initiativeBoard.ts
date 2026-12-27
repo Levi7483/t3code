@@ -112,15 +112,17 @@ export type NeedsYouReason =
   /** Its worker could not be started. */
   | "not-started"
   /** Tasks wait for approval. */
-  | "plan";
+  | "plan"
+  /** An autonomous run ended, and its interview can be done. */
+  | "interview";
 
 /**
- * Something that waits for the user: a task, a worker without an open one, the coordinator, or the
- * plan.
+ * Something that waits for the user: a task, a worker without an open one, the coordinator, the
+ * plan, or the interview of an autonomous run.
  */
 export interface NeedsYouEntry {
   readonly key: string;
-  /** Null for a task that could not start and for the plan, which no worker asks about. */
+  /** Null for what no thread asks: a task that could not start, the plan and the interview. */
   readonly threadId: ThreadId | null;
   readonly title: string;
   readonly row: InitiativeTaskRow | null;
@@ -159,6 +161,8 @@ export function initiativeNeedsYou(input: {
   readonly coordinator: { readonly id: ThreadId; readonly title: string };
   /** The threads that ask on the coordinator's behalf. */
   readonly coordinatorAsking: ReadonlyArray<EnvironmentThreadShell>;
+  /** Since when an interview is ready, as an ISO time. Null without one. */
+  readonly interviewSince: string | null;
 }): { readonly entries: ReadonlyArray<NeedsYouEntry>; readonly workersWithoutTask: number } {
   const { rows, workers: groups, coordinator, coordinatorAsking } = input;
   const listed = groups.flatMap(({ workers }) => workers);
@@ -237,6 +241,17 @@ export function initiativeNeedsYou(input: {
       reason: "plan",
       canAnswer: false,
       since: isoTime(Math.min(...proposedAt)),
+    });
+  }
+  if (input.interviewSince !== null) {
+    entries.push({
+      key: "interview",
+      threadId: null,
+      title: "",
+      row: null,
+      reason: "interview",
+      canAnswer: false,
+      since: input.interviewSince,
     });
   }
   return {

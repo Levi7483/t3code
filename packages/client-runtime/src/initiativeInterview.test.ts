@@ -1,0 +1,254 @@
+import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  type InitiativeInterview,
+  type InitiativeRunDecision,
+  InitiativeRunDecisionId,
+  InitiativeRunId,
+  type InitiativeRunPullRequest,
+} from "@t3tools/contracts/initiativeRun";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  changeEffect,
+  finishPreview,
+  interviewSections,
+  nextUnanswered,
+  pullRequestStanding,
+} from "./initiativeInterview.ts";
+
+const AT = "2026-03-17T19:12:28.000Z";
+const key = (number: number) => ({ host: "github.com", repository: "acme/website", number });
+
+const decision = (
+  id: string,
+  fields: Partial<Omit<InitiativeRunDecision, "pullRequests">> & {
+    readonly on?: ReadonlyArray<number>;
+  } = {},
+): InitiativeRunDecision => {
+  const { on = [], ...rest } = fields;
+  return {
+    id: InitiativeRunDecisionId.make(id),
+    round: 1,
+    kind: "decision",
+    important: true,
+    source: "agent",
+    threadId: null,
+    taskIds: null,
+    header: "",
+    question: id,
+    options: [],
+    choice: "A",
+    reason: null,
+    evidence: null,
+    confidence: "high",
+    undoable: true,
+    answer: null,
+    answerText: null,
+    answeredAt: null,
+    changedTo: null,
+    reworkState: null,
+    reworkTaskIds: [],
+    pullRequests: on.map(key),
+    createdAt: AT,
+    updatedAt: AT,
+    ...rest,
+  };
+};
+
+const pullRequest = (
+  number: number,
+  fields: Partial<InitiativeRunPullRequest> = {},
+): InitiativeRunPullRequest => ({
+  ...key(number),
+  url: `https://github.com/acme/website/pull/${number}`,
+  projectId: ProjectId.make("website"),
+  taskId: null,
+  threadId: null,
+  belowNumber: null,
+  mergedIntoNumber: null,
+  state: "held",
+  headSha: null,
+  notDraft: false,
+  userReadied: false,
+  userMerged: null,
+  readyAt: null,
+  readyError: null,
+  seenState: "open",
+  seenDraft: true,
+  ...fields,
+});
+
+const interview = (
+  decisions: ReadonlyArray<InitiativeRunDecision>,
+  pullRequests: ReadonlyArray<InitiativeRunPullRequest> = [],
+  round = 1,
+): InitiativeInterview => ({
+  run: {
+    id: InitiativeRunId.make("run"),
+    initiativeId: ThreadId.make("initiative"),
+    goal: "Ship it",
+    state: "ended",
+    round,
+    revision: 1,
+    startedAt: AT,
+    questionsUntil: null,
+    endsAt: null,
+    ended: null,
+    review: null,
+  },
+  fingerprint: "1",
+  decisions,
+  pullRequests,
+  approvedTasks: [],
+});
+const ids = (decisions: ReadonlyArray<InitiativeRunDecision>) => decisions.map(({ id }) => id);
+const numbers = (prs: ReadonlyArray<InitiativeRunPullRequest>) => prs.map(({ number }) => number);
+
+describe("the order of an interview", () => {
+  it("starts with what is hardest to undo and least certain", () => {
+    const { important } = interviewSections(
+      interview([
+        decision("sure"),
+        decision("second", { confidence: "medium", createdAt: "2026-03-17T20:00:00.000Z" }),
+        decision("first", { confidence: "medium" }),
+        decision("unsure", { confidence: "low" }),
+        decision("hard", { undoable: false }),
+        decision("unknown", { undoable: null, confidence: null }),
+      ]),
+    );
+    expect(ids(important)).toEqual(["unknown", "hard", "unsure", "first", "second", "sure"]);
+  });
+
+  it("puts each item in one place", () => {
+    const shown = interviewSections(
+      interview(
+        [
+          decision("important", { round: 2 }),
+          decision("small", { round: 2, important: false }),
+          decision("small, reworked", { round: 2, important: false, reworkState: "ready" }),
+          decision("open question", { round: 2, kind: "fundamental" }),
+          decision("problem", { round: 2, kind: "problem" }),
+          decision("seen problem", { kind: "problem" }),
+          decision("changed", { answer: "change", reworkState: "waiting" }),
+          decision("kept", { answer: "keep" }),
+          decision("yours", { kind: "left-for-you", important: false }),
+        ],
+        [],
+        2,
+      ),
+    );
+    expect(Object.fromEntries(Object.entries(shown).map(([name, of]) => [name, ids(of)]))).toEqual({
+      problems: ["problem"],
+      fundamental: ["open question"],
+      important: ["important", "small, reworked"],
+      small: ["small"],
+      waiting: ["changed"],
+      settled: ["seen problem", "kept"],
+      leftForYou: ["yours"],
+    });
+  });
+});
+
+describe("changing a decision", () => {
+  const prs = [
+    pullRequest(1),
+    pullRequest(2, { belowNumber: 1 }),
+    pullRequest(3, { seenState: "merged", mergedIntoNumber: 1 }),
+    pullRequest(4, { state: "released" }),
+    pullRequest(5, { state: "before" }),
+    pullRequest(6, { seenState: "closed" }),
+    pullRequest(7, { seenState: "merged", mergedIntoNumber: 3 }),
+    pullRequest(8, { seenState: "merged", mergedIntoNumber: 4 }),
+  ];
+  it.each([
+    ["one pull request", [1], [1], [], false],
+    ["one with another on top", [1, 2], [1, 2], [], true],
+    ["one that was merged into another", [1, 3], [1, 3], [], true],
+    ["one that got there over a third", [7], [7], [], false],
+    ["one that was merged into one that is out", [8], [], [8], false],
+    ["one that is already out", [4], [], [4], false],
+    ["none", [], [], [], false],
+    ["only one from before the run", [5], [], [], false],
+    ["only a closed one", [6], [], [], false],
+  ])("that rests in %s", (_, on, reworked, out, needsConfirmation) => {
+    const effect = changeEffect(decision("a", { on }), prs);
+    expect(numbers(effect.reworked)).toEqual(reworked);
+    expect(numbers(effect.out)).toEqual(out);
+    expect(effect.holdsNothing).toBe(reworked.length + out.length === 0);
+    expect(effect.needsConfirmation).toBe(needsConfirmation);
+  });
+
+  it.each([false, null])("asks first when undoable is %s", (undoable) => {
+    expect(changeEffect(decision("a", { undoable, on: [1] }), prs).needsConfirmation).toBe(true);
+  });
+});
+
+it("previews what finishing releases", () => {
+  const preview = finishPreview(
+    interview(
+      [
+        decision("kept", { round: 2, answer: "keep", on: [1] }),
+        decision("changed", { round: 2, answer: "change", on: [2] }),
+        decision("small", { round: 2, important: false, on: [1] }),
+        decision("open", { round: 2, on: [1] }),
+        decision("waiting", { answer: "change", reworkState: "waiting", on: [3] }),
+      ],
+      [1, 2, 3].map((number) => pullRequest(number)).concat(pullRequest(4, { state: "released" })),
+      2,
+    ),
+  );
+  expect(preview).toMatchObject({ required: 3, canAnswer: true });
+  expect(ids(preview.unanswered)).toEqual(["open"]);
+  expect(ids(preview.changed)).toEqual(["changed"]);
+  expect(numbers(preview.released)).toEqual([1]);
+  expect(numbers(preview.kept)).toEqual([2, 3]);
+});
+
+it("goes from one missing answer to the next, and back to the first", () => {
+  const page = interview(
+    [
+      decision("first", {}),
+      decision("second", { answer: "keep" }),
+      decision("third", {}),
+      decision("small", { important: false }),
+    ],
+    [],
+    1,
+  );
+  const after = (id: string | null) =>
+    nextUnanswered(page, id === null ? null : InitiativeRunDecisionId.make(id))?.id;
+  expect([null, "first", "second", "third", "small", "gone"].map(after)).toEqual([
+    "first",
+    "third",
+    "third",
+    "first",
+    "first",
+    "first",
+  ]);
+});
+
+it("can be finished once nothing waits for rework any more", () => {
+  const closed = [pullRequest(1, { seenState: "closed" })];
+  const onlyWaits = (reworkState: "waiting" | "kept") => {
+    const { run, ...rest } = interview([decision("a", { reworkState, on: [1] })], closed, 2);
+    return finishPreview({ run: { ...run, state: "rework" }, ...rest }).onlyWaits;
+  };
+  expect(onlyWaits("waiting")).toBe(true);
+  expect(onlyWaits("kept")).toBe(false);
+});
+
+it.each([
+  [{}, "held"],
+  [{ userReadied: true }, "held-ready"],
+  [{ notDraft: true }, "held-ready"],
+  [{ seenDraft: false }, "held-ready"],
+  [{ userReadied: true, userMerged: "auto-merge" as const }, "merging"],
+  [{ state: "released" as const }, "readying"],
+  [{ state: "released" as const, readyAt: AT }, "ready"],
+  [{ state: "released" as const, readyError: "HTTP 504" }, "not-readied"],
+  [{ state: "released" as const, readyAt: AT, seenState: "merged" as const }, "merged"],
+  [{ seenState: "merged" as const, mergedIntoNumber: 1 }, "merged-into"],
+  [{ seenState: "closed" as const }, "closed"],
+])("says where a pull request with %j stands", (fields, standing) => {
+  expect(pullRequestStanding(pullRequest(1, fields))).toBe(standing);
+});

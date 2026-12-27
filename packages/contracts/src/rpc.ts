@@ -563,8 +563,13 @@ import {
   InitiativeHeldPullRequestInput,
   InitiativeHeldPullRequestResult,
   InitiativeInterview,
+  InitiativeRunAnswerInput,
+  InitiativeRunCloseInput,
   InitiativeRunError,
+  InitiativeRunFinishInput,
   InitiativeRunInput,
+  InitiativeRunKeepAfterAllInput,
+  InitiativeRunRetryReadyInput,
   InitiativeRunStatus,
 } from "./initiativeRun.ts";
 import {
@@ -808,6 +813,12 @@ export const WS_METHODS = {
   initiativeRunHeldPullRequest: "initiativeRun.heldPullRequest",
   initiativeRunSubscribe: "initiativeRun.subscribe",
   initiativeRunSubscribeInterview: "initiativeRun.subscribeInterview",
+  initiativeRunAnswer: "initiativeRun.answer",
+  initiativeRunFinish: "initiativeRun.finish",
+  initiativeRunKeepAfterAll: "initiativeRun.keepAfterAll",
+  initiativeRunRetryReady: "initiativeRun.retryReady",
+  initiativeRunClose: "initiativeRun.close",
+  initiativeRunReopen: "initiativeRun.reopen",
   initiativeTasksSubscribe: "initiativeTasks.subscribe",
   initiativeTasksSubscribeDetails: "initiativeTasks.subscribeDetails",
   initiativeTasksCreate: "initiativeTasks.create",
@@ -2920,6 +2931,42 @@ const WsInitiativeRunSubscribeInterviewRpc = Rpc.make(WS_METHODS.initiativeRunSu
   stream: true,
 });
 
+const WsInitiativeRunAnswerRpc = Rpc.make(WS_METHODS.initiativeRunAnswer, {
+  payload: InitiativeRunAnswerInput,
+  success: Schema.Struct({}),
+  error: Schema.Union([InitiativeRunError, EnvironmentAuthorizationError]),
+});
+
+const WsInitiativeRunFinishRpc = Rpc.make(WS_METHODS.initiativeRunFinish, {
+  payload: InitiativeRunFinishInput,
+  success: Schema.Struct({}),
+  error: Schema.Union([InitiativeRunError, EnvironmentAuthorizationError]),
+});
+
+const WsInitiativeRunKeepAfterAllRpc = Rpc.make(WS_METHODS.initiativeRunKeepAfterAll, {
+  payload: InitiativeRunKeepAfterAllInput,
+  success: Schema.Struct({}),
+  error: Schema.Union([InitiativeRunError, EnvironmentAuthorizationError]),
+});
+
+const WsInitiativeRunRetryReadyRpc = Rpc.make(WS_METHODS.initiativeRunRetryReady, {
+  payload: InitiativeRunRetryReadyInput,
+  success: Schema.Struct({}),
+  error: Schema.Union([InitiativeRunError, EnvironmentAuthorizationError]),
+});
+
+const WsInitiativeRunCloseRpc = Rpc.make(WS_METHODS.initiativeRunClose, {
+  payload: InitiativeRunCloseInput,
+  success: Schema.Struct({}),
+  error: Schema.Union([InitiativeRunError, EnvironmentAuthorizationError]),
+});
+
+const WsInitiativeRunReopenRpc = Rpc.make(WS_METHODS.initiativeRunReopen, {
+  payload: InitiativeRunCloseInput,
+  success: Schema.Struct({}),
+  error: Schema.Union([InitiativeRunError, EnvironmentAuthorizationError]),
+});
+
 const WsInitiativeTasksSubscribeRpc = Rpc.make(WS_METHODS.initiativeTasksSubscribe, {
   payload: InitiativeTaskListInput,
   success: InitiativeTaskListResult,
@@ -3255,6 +3302,12 @@ export const WsRpcGroup = RpcGroup.make(
   WsInitiativeRunHeldPullRequestRpc,
   WsInitiativeRunSubscribeRpc,
   WsInitiativeRunSubscribeInterviewRpc,
+  WsInitiativeRunAnswerRpc,
+  WsInitiativeRunFinishRpc,
+  WsInitiativeRunKeepAfterAllRpc,
+  WsInitiativeRunRetryReadyRpc,
+  WsInitiativeRunCloseRpc,
+  WsInitiativeRunReopenRpc,
   WsInitiativeTasksSubscribeRpc,
   WsInitiativeTasksSubscribeDetailsRpc,
   WsInitiativeTasksCreateRpc,
