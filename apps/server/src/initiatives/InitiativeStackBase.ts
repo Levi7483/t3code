@@ -191,6 +191,7 @@ const makeGit = Effect.fnUntraced(function* (cwd: string) {
   return {
     commitOf,
     remoteHead,
+    isAncestor,
     contains: Effect.fnUntraced(function* (
       head: string,
       commit: string,
@@ -451,6 +452,22 @@ const make = Effect.gen(function* () {
         : { commits: [...new Set([head, ...commits])], isDirty };
     });
 
+    /** Leaves out what is on the default branch, which a worker may have checked out since. */
+    const withoutLanded = Effect.fnUntraced(function* (
+      local: AwaitedTask["local"],
+      pullRequests: ReadonlyArray<AwaitedPullRequest>,
+    ) {
+      if (local === null || defaultBranch === null) return local;
+      const isHead = (commit: string) => pullRequests.some(({ head }) => head?.commit === commit);
+      if (local.commits.every(isHead)) return local;
+      const landed = yield* repository.remoteHead(defaultBranch);
+      if (landed === null || landed === "unread") return local;
+      const commits = yield* Effect.filter(local.commits, (commit) =>
+        Effect.map(repository.isAncestor(commit, landed), (hasLanded) => hasLanded !== true),
+      );
+      return { ...local, commits };
+    });
+
     const readAwaited = Effect.fnUntraced(function* (id: InitiativeTaskId) {
       const entry = awaitedTasks.get(id);
       const isRework = (entry?.reworkDecisionId ?? null) !== null;
@@ -475,7 +492,10 @@ const make = Effect.gen(function* () {
               }),
             )
           : [(yield* readReworked(entry.reworkPullRequest)).pullRequest];
-      const local = yield* readLocal(worker?.threadId, pullRequests);
+      const local = yield* withoutLanded(
+        yield* readLocal(worker?.threadId, pullRequests),
+        pullRequests,
+      );
       return { ...known, worker: entry.worker, pullRequests, local } satisfies AwaitedTask;
     });
 
