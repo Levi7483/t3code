@@ -407,6 +407,130 @@ it.each([
   },
 );
 
+it("no place decides about a task that is being finished, until the list has that", async () => {
+  const answered = Deferred.makeUnsafe<void>();
+  const lists = holdLists();
+  await using opened = await openPlan("finishing", "Tasks", {
+    tasks: [
+      plannedTask("csv", CSV, queued),
+      plannedTask("speed", SPEED, { ...queued, problem: SIGNED_OUT }),
+      plannedTask("notes", NOTES, proposed),
+      plannedTask("settings", SETTINGS, proposed),
+    ],
+    reply: (save, index) =>
+      index === 1 ? save : Deferred.await(answered).pipe(Effect.andThen(save)),
+    readTasks: lists.readTasks,
+  });
+  const { panel, router, server, act } = opened;
+  /** In the panel and the card above the message box, or on the board. */
+  const usable = () =>
+    page
+      .getByRole("button", {
+        name: /^(Approve|Send back|Withdraw|Try again|Actions for|Reorder|Mark done|Cancel task)/,
+        // Also behind an open menu.
+        includeHidden: true,
+      })
+      .elements()
+      .filter((element) => !element.matches(":disabled"))
+      .map((element) => element.getAttribute("aria-label") ?? element.textContent)
+      .filter((name) => !name.endsWith(SETTINGS));
+  await expect.element(waitingFor(panel, 2)).toBeVisible();
+  await act(CSV, "Mark done");
+  await act(SPEED, "Cancel task");
+  await act(NOTES, "Cancel task");
+  const ofOneTask = () => usable().filter((name) => !/^(Approve all|Send back)$/.test(name));
+  await vi.waitFor(() => expect(ofOneTask()).toEqual([]));
+  const all = approveAll(panel);
+  await vi.waitFor(() => expect(all.element()).toHaveProperty("disabled", false));
+  await all.click();
+  const finish = (id: string, resolution: "done" | "canceled") => ({
+    method: WS_METHODS.initiativeTasksUpdate,
+    input: { id, resolution },
+  });
+  const sent = [finish("csv", "done"), approval(["settings", "settings-1"])];
+  await expect.element(heading(panel, "Queued", 2)).toBeVisible();
+  expect(server.calls).toEqual(sent);
+  await vi.waitFor(() => expect(usable()).toEqual([]));
+
+  lists.hold();
+  Deferred.doneUnsafe(answered, Effect.void);
+  sent.push(finish("speed", "canceled"), finish("notes", "canceled"));
+  await vi.waitFor(() => expect(server.calls).toEqual(sent));
+  // Sent after the replies, so once it shows, they have arrived too.
+  server.setStatus("paused");
+  await expect.element(page.getByRole("button", { name: "Resume", exact: true })).toBeVisible();
+  expect(usable()).toEqual([]);
+  await panel.getByRole("button", { name: NOTES, exact: true }).click();
+  await expect.element(panel.getByRole("textbox", { name: "Title", exact: true })).toBeVisible();
+  expect(usable()).toEqual([]);
+  await router.navigate({
+    to: "/initiatives/$environmentId/$initiativeId",
+    params: { environmentId: ENVIRONMENT_ID, initiativeId: server.initiative.id },
+  });
+  const inQueue = page.getByRole("region", { name: "Queued", exact: true });
+  await expect.element(inQueue.getByRole("button", { name: CSV, exact: true })).toBeVisible();
+  expect(usable()).toEqual([]);
+  lists.release();
+  await vi.waitFor(() => expect(usable()).toEqual([`Actions for ${CSV}`]));
+  expect(server.calls).toEqual(sent);
+  expect(failures()).toEqual([]);
+});
+
+it.each(
+  [
+    { where: "New task", next: "the tab closes", messages: 1 },
+    { where: "New task", next: "the task leaves", messages: 1 },
+    { where: "New task", next: "the user goes back to it", messages: 0 },
+    { where: SPEED, next: "the task leaves", messages: 1 },
+    // These two show it.
+    { where: NOTES, next: "the task leaves", messages: 0 },
+    { where: "New task", next: "the task leaves", messages: 0, card: "open" },
+  ].map((given) => ({ card: "hidden", ...given })),
+)("a refusal while the Tasks tab is on $where and the card is $card, when $next", async (given) => {
+  const answered = Deferred.makeUnsafe<void>();
+  const lists = holdLists();
+  const { where, next, messages, card } = given;
+  await using opened = await openPlan(
+    `unseen-${where}-${next}-${messages}-${card}`.replaceAll(" ", "-"),
+    "Tasks",
+    {
+      tasks: [plannedTask("notes", NOTES, proposed), plannedTask("speed", SPEED, proposed)],
+      reply: () => {
+        const refused = { reason: "failed", message: SIGNED_OUT };
+        return Effect.as(Deferred.await(answered), { results: [{ id: "notes", refused }] });
+      },
+      readTasks: lists.readTasks,
+    },
+  );
+  const { panel, server, show } = opened;
+  await expect.element(waitingFor(panel, 2)).toBeVisible();
+  if (card === "hidden") {
+    await page.getByRole("button", { name: "Hide tasks to approve", exact: true }).click();
+  }
+  await approveOf(panel, NOTES).click();
+  await panel.getByRole("button", { name: where, exact: true }).click();
+  await expect.element(panel.getByRole("textbox", { name: "Title", exact: true })).toBeVisible();
+  const { read } = lists.count;
+  Deferred.doneUnsafe(answered, Effect.void);
+  // Read again, so the list after the refusal is in.
+  await vi.waitFor(() => expect(lists.count.read).toBe(read + 1));
+  server.setStatus("paused");
+  const resume = page.getByRole("button", { name: "Resume", exact: true });
+  await expect.element(resume).toBeVisible();
+  expect(failures()).toEqual([]);
+
+  if (next === "the user goes back to it") {
+    await panel.getByRole("button", { name: "Back to tasks", exact: true }).click();
+    await expect.element(rowOf(panel, NOTES).getByRole("alert")).toMatchTextContent(SIGNED_OUT);
+  }
+  if (next === "the tab closes") await show("Threads");
+  else server.change("notes", queued);
+  server.setStatus("active");
+  await vi.waitFor(() => expect(resume.elements()).toEqual([]));
+  const told = Array.from({ length: messages }, () => expect.stringContaining(SIGNED_OUT));
+  await vi.waitFor(() => expect(failures()).toEqual(told));
+});
+
 it("a withdrawn task gets its handle back with the newer list, and others can be moved meanwhile", async () => {
   const answered = Deferred.makeUnsafe<void>();
   const lists = holdLists();
