@@ -54,12 +54,9 @@ export const useInitiativeRunStatus = (threadRef: ScopedThreadRef) =>
 
 const READ_TIMEOUT_MS = 3_000;
 
-/** Whether the initiative answers its questions itself now. False when it can't be told in time. */
-export async function decidesOnItsOwn(
-  registry: AtomRegistry.AtomRegistry,
-  threadRef: ScopedThreadRef,
-): Promise<boolean> {
-  if (!registry.get(initiativeRunsSupportedAtom(threadRef.environmentId))) return false;
+/** The last run, loaded if need be. Null without one, or when it can't be told in time. */
+async function readRun(registry: AtomRegistry.AtomRegistry, threadRef: ScopedThreadRef) {
+  if (!registry.get(initiativeRunsSupportedAtom(threadRef.environmentId))) return null;
   const status = initiativeRunStatusAtom(threadKey(threadRef));
   const release = registry.mount(status);
   try {
@@ -69,10 +66,30 @@ export async function decidesOnItsOwn(
       predicate: (value) => value !== null,
       timeoutMs: READ_TIMEOUT_MS,
     });
-    return registry.get(status)?.run?.state === "running";
+    return registry.get(status)?.run ?? null;
   } finally {
     release();
   }
+}
+
+/** Whether the initiative answers its questions itself now. False when it can't be told in time. */
+export const decidesOnItsOwn = async (
+  registry: AtomRegistry.AtomRegistry,
+  threadRef: ScopedThreadRef,
+) => (await readRun(registry, threadRef))?.state === "running";
+
+/** How the initiative's run ended by itself after `sinceMs`, or null. */
+export async function readRunEnd(
+  registry: AtomRegistry.AtomRegistry,
+  threadRef: ScopedThreadRef,
+  sinceMs: number,
+) {
+  const run = await readRun(registry, threadRef);
+  if (run?.state !== "ended" && run?.state !== "rework") return null;
+  const { at, reason } = run.ended ?? {};
+  return at === undefined || reason == null || reason === "user" || Date.parse(at) <= sinceMs
+    ? null
+    : { at, reason };
 }
 
 /** The interview, loaded if need be. Null without one, undefined when it can't be told in time. */

@@ -30,15 +30,15 @@ A worker counts as settled once all its pull requests are merged, or when you se
 
 ## Approve work
 
-The coordinator proposes tasks, and nothing starts until you approve them. They wait under **Waiting for your approval** above the coordinator's message box, in the **Tasks** tab and under **Needs you** on the [board](#board). Each one shows its description, the model, what it waits for, the files it is expected to change and any other task that is expected to change the same ones.
+The coordinator proposes tasks, and nothing starts until you approve them, except in [autonomous mode](#autonomous-mode). They wait under **Waiting for your approval** above the coordinator's message box, in the **Tasks** tab and under **Needs you** on the [board](#board). Each one shows its description, the model, what it waits for, the files it is expected to change and any other task that is expected to change the same ones.
 
 - **Approve** one task, or select **Approve all**. The tasks become **Queued**. You approve exactly what is on your screen: if a task changed in the meantime, it shows the new text and waits for your approval again.
 - **Send back** declines a proposal. You can add a note that tells the coordinator what to change.
 - **Withdraw** takes a task out of the queue, as long as its worker hasn't started.
 
-You can also approve a task that nobody proposed, such as one you added or one from Linear, from its menu, its page, or by dragging it to **Queued** on the board. If an agent or Linear changes an approved task, it needs your approval again. Your own edits don't.
+You can also approve a task that nobody proposed, such as one you added or one from Linear, from its menu, its page, or by dragging it to **Queued** on the board. If an agent or Linear changes an approved task, it needs approval again. Your own edits don't.
 
-**A go-ahead in chat doesn't count.** Neither does one saved in the instructions or in memory, such as "work through all the stages without asking". The coordinator can still propose the tasks, but only you can approve them, in the app. Without approval, the coordinator can write to workers it already has, for example to have one merge its pull request, and start workers that review existing work. A review worker that belongs to no task is marked **Not in the plan**.
+**A go-ahead in chat doesn't count.** Neither does one saved in the instructions or in memory, such as "work through all the stages without asking". The coordinator can still propose the tasks, but it can't approve them. You do that in the app, or T3 Code does it for the goal you set in autonomous mode. Without approval, the coordinator can write to workers it already has, for example to have one merge its pull request, and start workers that review existing work. A review worker that belongs to no task is marked **Not in the plan**.
 
 ### The queue
 
@@ -46,7 +46,7 @@ T3 Code starts queued tasks in order, also while you're away, as long as the ser
 
 In a Git repository, each worker gets its own worktree and branch. It starts from the newest code on `origin` or in your project folder. If the two have gone separate ways, it starts from `origin`, and the task says how many of your commits aren't in it. In a folder without Git, one queued task at a time runs in the folder.
 
-A queued task says what it waits for. A task that waits for another one starts once that one is done, which usually means that its pull request is merged. If the other task is canceled, the task keeps waiting until you or the coordinator change it.
+A queued task says what it waits for. A task that waits for another one starts once that one is done, which usually means that its pull request is merged; in autonomous mode it starts earlier. If the other task is canceled, the task keeps waiting until you or the coordinator change it.
 
 If something goes wrong:
 
@@ -74,7 +74,7 @@ The board shows the same tasks in columns: **To do**, **Queued**, **Working**, *
 
 ## Autonomous mode
 
-In autonomous mode an initiative works toward a goal while you are away. T3 Code approves the tasks that belong to the goal and starts them, and the agents decide what they would otherwise ask you. Everything they decide is written down, and every pull request stays a draft until you have gone through those decisions.
+In autonomous mode an initiative works toward a goal while you are away. T3 Code approves the tasks that belong to the goal and starts them, and the agents decide what they would otherwise ask you. They save what they decide, and every pull request stays a draft until you have gone through those decisions.
 
 ### Turn it on
 
@@ -87,12 +87,12 @@ The server has to keep running, so leave the computer on. An agent whose [permis
 
 ### While you are away
 
-- When an agent asks something, T3 Code tells it to decide by itself and saves the question for you.
+- When an agent asks something, T3 Code tells it to decide by itself and saves the question for you. A question that may be about a password or key waits for you, and so does the next one after an agent has asked many in a row.
 - A task that doesn't clearly belong to the goal waits for your approval, and the rest goes on.
 - A task that needs the work of another one starts on that task's branch, and its pull request is stacked on top.
-- Steps such as releases, changes to real data and messages to other people are prepared and left for you.
+- Agents are told to prepare steps such as releases, changes to real data and messages to other people, and to leave the step itself to you.
 
-The run ends when the goal is reached, when there is nothing more to do, at the end time, when workers keep failing, or when a question comes up that most of the remaining work depends on. You can turn it off at any time. Workers that are running then finish, and no new task starts.
+The run ends when the goal is reached, when there is nothing more to do, at the end time, when workers keep failing, when a question comes up that most of the remaining work depends on, or when you archive the initiative. T3 Code notifies you when it ends by itself. You can turn it off at any time. Workers that are running then finish, and no new task starts. If you press Stop on the coordinator instead, the run waits until you write to it.
 
 ### Go through the decisions
 
@@ -104,6 +104,8 @@ When the run has ended, select **Open interview**. An agent that built nothing f
 You can stop halfway and come back; saved answers stay.
 
 ### What T3 Code can't stop
+
+What agents leave to you, and which decisions they save, are instructions and not a lock.
 
 T3 Code refuses when an agent uses its tools to merge a run's pull request, turn on auto-merge or mark it ready. An agent with full access can still do these things in a terminal, for example with `gh` or `git push`. If T3 Code notices, it ends the run and shows you what happened. To rule it out, protect your default branch on your Git host so that changes need your approval.
 

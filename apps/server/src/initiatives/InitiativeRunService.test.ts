@@ -3,6 +3,7 @@ import {
   CommandId,
   MessageId,
   NodeId,
+  ProviderSessionId,
   RunId,
   RuntimeRequestId,
   type ThreadId,
@@ -75,10 +76,10 @@ const TICK = TestClock.adjust("10 seconds");
 const REQUEST = {
   providerTurnId: null,
   nativeRequestRef: null,
-  responseCapability: { type: "message" },
 } as const;
 const ON = "Autonomous mode is on";
 const IDLE = "Nothing is going on in the autonomous run";
+const ENDED = "The autonomous run has ended";
 const REMINDER = "Asked for the decisions it made for you";
 
 const proposal = (
@@ -296,7 +297,10 @@ const makeServiceKit = Effect.fn("makeServiceKit")(function* (kit: HeldPullReque
     startWorker,
     create,
     /** A question that the coordinator asks with its question tool. */
-    ask: Effect.fn("ask")(function* (threadId: ThreadId) {
+    ask: Effect.fn("ask")(function* (
+      threadId: ThreadId,
+      responseCapability: OrchestrationV2RuntimeRequest["responseCapability"] = { type: "message" },
+    ) {
       const run = (yield* runsOf(threadId)).findLast((turn) => !isOver(turn))!;
       const request = {
         id: RuntimeRequestId.make(`request:${threadId}:${run.ordinal}`),
@@ -314,7 +318,7 @@ const makeServiceKit = Effect.fn("makeServiceKit")(function* (kit: HeldPullReque
           threadId,
           runId: run.id,
           nodeId: request.nodeId,
-          payload: { ...REQUEST, ...request, ...change },
+          payload: { ...REQUEST, ...request, responseCapability, ...change },
         });
       yield* save({ status: "pending" });
       return Effect.flatMap(DateTime.now, (resolvedAt) => save({ status: "resolved", resolvedAt }));
@@ -422,11 +426,59 @@ it.effect("the coordinator is asked once for more work, and then the run ends", 
       expect(yield* run.state).toBe("running");
       yield* kit.endTurn(run.initiativeId);
       yield* TestClock.adjust("90 seconds");
-      expect(yield* run.told()).toEqual([ON, IDLE, IDLE]);
+      expect(yield* run.told()).toEqual([ON, IDLE, IDLE, ENDED]);
       const { reason, detail } = yield* run.ended;
       expect(reason).toBe("nothing-left");
       expect(detail).toContain('"Yours": it waits for the user\'s approval');
       expect(detail).not.toContain("Built");
+    }),
+  ),
+);
+
+it.effect("a worker that waits for the user doesn't keep the run open", () =>
+  withRunService((kit) =>
+    Effect.gen(function* () {
+      const server = yield* kit.serve;
+      const run = yield* kit.create(server);
+      yield* run.running();
+      const worker = yield* run.busy("Blocked");
+      const _answer = yield* kit.ask(worker, {
+        type: "live",
+        providerSessionId: ProviderSessionId.make("session"),
+      });
+      yield* TestClock.adjust("2 minutes");
+      expect(yield* run.told()).toEqual([ON, IDLE]);
+      yield* kit.endTurn(run.initiativeId);
+      yield* TestClock.adjust("2 minutes");
+      expect(yield* run.ended).toMatchObject({
+        reason: "nothing-left",
+        detail: expect.stringContaining('"Blocked": its worker waits for the user'),
+      });
+    }),
+  ),
+);
+
+it.effect("a coordinator that the user stopped is left alone until they write to it", () =>
+  withRunService((kit) =>
+    Effect.gen(function* () {
+      const server = yield* kit.serve;
+      const run = yield* kit.create(server);
+      yield* run.running();
+      yield* kit.beginTurn(run.initiativeId);
+      yield* TestClock.adjust("1 second");
+      yield* kit.orchestrator.dispatch({
+        type: "thread.stop",
+        commandId: CommandId.make("stop"),
+        threadId: run.initiativeId,
+      });
+      yield* kit.endTurn(run.initiativeId, "interrupted");
+      yield* TestClock.adjust("1 hour");
+      expect(yield* run.told()).toEqual([ON]);
+      expect(yield* run.state).toBe("running");
+      yield* kit.beginTurn(run.initiativeId);
+      yield* kit.endTurn(run.initiativeId);
+      yield* TestClock.adjust("2 minutes");
+      expect(yield* run.told()).toEqual([ON, IDLE]);
     }),
   ),
 );
@@ -480,7 +532,11 @@ it.effect("T3 approves only what is inside the goal and was left to it", () =>
         proposal("Unticked", inside),
         proposal("Returned", inside),
         proposal("Withdrawn", inside),
+        proposal("Canceled", { insideGoal: false }),
       ]);
+      yield* run.update("Canceled", { resolution: "canceled" }, "user");
+      yield* run.update("Canceled", { resolution: null }, "agent");
+      yield* run.propose([proposal("Canceled", inside)]);
       yield* run.sendBack(["Returned"], "Not now");
       yield* TICK;
       yield* run.withdraw("Withdrawn");
@@ -495,6 +551,7 @@ it.effect("T3 approves only what is inside the goal and was left to it", () =>
         Unmarked: "proposed",
         Returned: "proposed",
         Withdrawn: "proposed",
+        Canceled: "proposed",
       };
       expect(yield* run.approvals).toEqual(before);
 
@@ -510,7 +567,9 @@ it.effect("T3 approves only what is inside the goal and was left to it", () =>
       // What hasn't started waits for the user again, also what they approved themselves.
       yield* server.stop(run.ref);
       expect(Object.values(yield* run.approvals)).not.toContain("approved");
+      expect((yield* run.told()).at(-1)).not.toBe(ENDED);
       yield* TestClock.adjust("5 minutes");
+      expect((yield* run.told()).filter((text) => text === ENDED)).toHaveLength(1);
       expect(Object.values(yield* run.approvals)).not.toContain("approved");
     }),
   ),
@@ -647,7 +706,7 @@ it.effect("each thing that ends a run ends it once, and it can go on after that"
       expect(yield* run.ended).toEqual({ state: "ended", reason: "end-time", detail: null });
       yield* run.start();
       yield* TICK;
-      expect(yield* run.told()).toEqual([ON, ON]);
+      expect(yield* run.told()).toEqual([ON, ENDED, ON]);
       yield* kit.endTurn(run.initiativeId);
 
       yield* kit.runs.record({
@@ -682,8 +741,11 @@ it.effect("each thing that ends a run ends it once, and it can go on after that"
       yield* TestClock.adjust("70 seconds");
       expect(yield* run.state).toBe("running");
 
+      const before = yield* run.told();
       yield* server.report(run.initiativeId, { report: "goal-reached" });
       expect(yield* run.ended).toMatchObject({ reason: "goal-reached" });
+      yield* TICK;
+      expect(yield* run.told()).toEqual(before);
       expect(
         yield* refusal(server.report(run.initiativeId, { report: "goal-reached" })),
       ).toMatchObject({ reason: "wrong-status" });
@@ -903,7 +965,12 @@ it.effect("rework is never approved by T3, and is only reported once all of it i
       // The same request goes through now, since its refusal wasn't kept.
       yield* write("agent");
       yield* write("user");
+      // Autonomous mode can be on again by now.
+      yield* run.start();
+      expect(yield* run.state).toBe("running");
       yield* report;
+      yield* server.stop(run.ref);
+      expect(yield* run.state).toBe("rework");
       expect(yield* kit.runs.decisions(run.ref.runId)).toMatchObject([
         { reworkState: "ready", answer: null },
       ]);

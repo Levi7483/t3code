@@ -9,6 +9,7 @@ import { hasLiveWorker, type TaskFacts } from "./taskPlans.ts";
 
 type Listed = Pick<InitiativeTask, "id" | "title" | "worker" | "resolution" | "plan">;
 
+const STOPPED = ["failed", "interrupted", "cancelled", "rolled_back"];
 const PASSING_WAITS = ["slot", "shared-folder", "retry"];
 
 const waitText = (plan: InitiativeTaskPlan, titleOf: (id: InitiativeTaskId) => string) => {
@@ -62,7 +63,12 @@ export const queueProgress = (
     if (task === undefined || outcome !== null || going.has(id)) return [];
     const say = (reason: string) => [`"${task.title}": ${reason}`];
     if (hasLiveWorker(task)) {
-      return lastTurn?.status === "completed" ? [] : say("its worker stopped before it was done");
+      if (lastTurn?.status === "completed") return [];
+      return say(
+        lastTurn !== null && !STOPPED.includes(lastTurn.status)
+          ? "its worker waits for the user"
+          : "its worker stopped before it was done",
+      );
     }
     if (task.plan?.queued === true) return say(waitText(task.plan, titleOf));
     return say(

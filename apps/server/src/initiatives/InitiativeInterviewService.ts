@@ -134,10 +134,14 @@ export const answersText = (
     Pick<
       InitiativeRunStore.StoredDecision,
       "decisionId" | "question" | "choice" | "changedTo" | "reworkState"
-    >
+    > & {
+      /** The open ones that rest on it, lowest first. */
+      readonly pullRequests?: ReadonlyArray<Pick<Row, "number">>;
+    }
   >,
 ) =>
   [
+    "The autonomous run has ended, so the usual rules apply again.",
     changed.length === 1
       ? "The user went through the decisions of your autonomous run and changed one:"
       : `The user went through the decisions of your autonomous run and changed ${changed.length}:`,
@@ -148,7 +152,11 @@ export const answersText = (
         `  The user wants: ${decision.changedTo}`,
         ...(decision.reworkState === "done"
           ? ["  No open pull request rests on this. Go by it from now on."]
-          : []),
+          : decision.pullRequests !== undefined && decision.pullRequests.length > 0
+            ? [
+                `  Pull requests that rest on it: ${decision.pullRequests.map(({ number }) => `#${number}`).join(", ")}`,
+              ]
+            : []),
       ].join("\n"),
     ),
     ...(changed.some(({ reworkState }) => reworkState === "waiting") ? [REWORK_RULES] : []),
@@ -295,11 +303,26 @@ const make = Effect.gen(function* () {
       for (const [round, decisions] of changed) {
         const key = `answers:${round}`;
         if (told.has(`${runId} ${key}`)) continue;
+        const threadId = decisions[0]!.coordinatorThreadId;
+        const current = yield* runs.current(threadId);
+        const facts =
+          current?.runId === runId ? (yield* readInterviewFacts(sql, runs, current)).decisions : [];
         const outcome = yield* messages.tell({
           runId,
           key,
-          threadId: decisions[0]!.coordinatorThreadId,
-          text: answersText(decisions),
+          threadId,
+          text: answersText(
+            decisions.map((decision) => ({
+              ...decision,
+              pullRequests: lowestFirst(
+                facts.find(({ decisionId }) => decisionId === decision.decisionId)?.pullRequests ??
+                  [],
+              ).filter(
+                ({ state, seenState }) =>
+                  state !== "before" && seenState !== "merged" && seenState !== "closed",
+              ),
+            })),
+          ),
           summary:
             decisions.length === 1
               ? "You changed 1 decision of the autonomous run"

@@ -81,7 +81,7 @@ function Loaded({
       </div>
       {isOn && run !== null ? (
         <WorkingLine run={run} isPaused={initiative.status === "paused"} />
-      ) : run?.state === "ended" && workersWorking > 0 ? (
+      ) : (run?.state === "ended" || run?.state === "rework") && workersWorking > 0 ? (
         <p className="text-muted-foreground">
           {gt`${plural(
             { count: workersWorking },

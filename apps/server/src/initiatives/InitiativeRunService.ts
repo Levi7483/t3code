@@ -14,6 +14,7 @@ import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestratio
 import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -46,6 +47,7 @@ import * as InitiativeStore from "./InitiativeStore.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
 import * as InitiativeWorkerStart from "./InitiativeWorkerStart.ts";
 import { readInterviewFacts } from "./interviewFacts.ts";
+import { wasStoppedSince } from "./queueStop.ts";
 import { isReworkApproved, reworkGaps, reworkTasks } from "./runApproval.ts";
 import * as RunMessages from "./runMessages.ts";
 import { queueProgress } from "./runProgress.ts";
@@ -121,9 +123,6 @@ const isWorking = ({ state }: Pick<StoredRun, "state">) =>
 const later = (at: string | null) => (at === null ? Infinity : Date.parse(at));
 const isoAt = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 
-const HOW_TO_PROPOSE =
-  "Propose the tasks that the goal needs with initiative_task_propose, and mark each with insideGoal and a goalReason. T3 Code approves and starts those inside the goal; the others wait for the user. When you aren't sure, a task is outside.";
-
 const startText = (run: StoredRun) =>
   [
     "The user has switched on autonomous mode for this initiative and is about to leave.",
@@ -131,7 +130,7 @@ const startText = (run: StoredRun) =>
     ...(run.endsAt === null ? [] : [`The run ends at ${run.endsAt}.`]),
     ...(run.state === "first-questions"
       ? [
-          "First, ask your fundamental questions now, all at once, with your question tool: only those whose answer changes what gets built. The user is still here for them. Nothing starts until they are over. If you have none, call initiative_run_report with no-questions.",
+          "First, ask your fundamental questions now, all at once, with your question tool: only those whose answer changes what gets built. The user is still here for them. Nothing starts until they are over: they are answered, or T3 tells you to decide. If you have none, call initiative_run_report with no-questions.",
           "Then go on without the user.",
         ]
       : [
@@ -147,8 +146,17 @@ const idleText = (run: StoredRun, stuck: ReadonlyArray<string>) =>
       ? []
       : [`These don't go on:\n${stuck.map((line) => `- ${line}`).join("\n")}`]),
     `The goal:\n${run.goal}`,
-    `If the goal needs more, or you can free something of this, do it now. ${HOW_TO_PROPOSE} If the goal is reached, call initiative_run_report with goal-reached. If nothing starts after this turn, the run ends and the user goes through the decisions.`,
+    "If the goal needs more, or you can free something of this, do it now: propose it with initiative_task_propose. If the goal is reached, call initiative_run_report with goal-reached. If nothing starts after this turn, the run ends and the user goes through the decisions.",
   ].join("\n\n");
+
+/** Not for what the coordinator reports itself, nor for an archive, after which nobody can write. */
+const END_TEXTS: Partial<Record<InitiativeRunEndReason, string>> = {
+  "nothing-left": "nothing more could start.",
+  "end-time": "the time that the user set is over.",
+  user: "the user turned autonomous mode off.",
+  "workers-failed": "workers kept failing.",
+  bypassed: "a pull request was marked ready or merged without the user.",
+};
 
 const REMINDER =
   "Before you are done: an autonomous run is on, so the user goes through your decisions later. Save each important decision that you made for them with initiative_run_record. If you made none, call it with none: true.";
@@ -543,6 +551,19 @@ const make = Effect.gen(function* () {
     return rows.length > 0;
   });
 
+  /** The user pressed Stop in the coordinator's last turn, and hasn't written to it since. */
+  const isStoppedByUser = Effect.fnUntraced(function* (initiativeId: ThreadId) {
+    const { runs: turns } = yield* projections.getThreadRecords(initiativeId, ["runs"], {
+      runStatuses: [],
+      includeLatestExecutedRun: true,
+    });
+    const last = latestExecutedRun(turns);
+    return (
+      last !== null &&
+      (yield* wasStoppedSince(sql, initiativeId, DateTime.formatIso(last.requestedAt)))
+    );
+  });
+
   /** Asks the coordinator once for more work when nothing goes on, and ends the run after that. */
   const lookForWork = Effect.fnUntraced(function* (run: StoredRun, isBeingChecked: boolean) {
     const { runId, coordinatorThreadId: initiativeId } = run;
@@ -563,7 +584,10 @@ const make = Effect.gen(function* () {
       !isGoing &&
       !isHeld &&
       !isBeingChecked &&
-      (yield* reading(hasThreadStopped(work, initiativeId, "coordinator")));
+      (yield* reading(
+        hasThreadStopped(work, initiativeId, "coordinator", { ignoresWaiting: true }),
+      )) &&
+      !(yield* isStoppedByUser(initiativeId));
     if (!isIdle) {
       idleSince.delete(runId);
       return Infinity;
@@ -679,13 +703,32 @@ const make = Effect.gen(function* () {
     );
   });
 
+  /** Tells the coordinator that the run's rules are over, unless it ended the run itself. */
+  const tellEnd = Effect.fnUntraced(function* (run: StoredRun) {
+    const { runId, coordinatorThreadId: threadId, endedAt, endReason } = run;
+    const why = endReason === null ? undefined : END_TEXTS[endReason];
+    if (endedAt === null || why === undefined) return;
+    // Its next turn would fail too. The user's own next message tells more than this could.
+    if ((yield* projections.getThreadShell(threadId))?.lastErrorClass === "usage_limit") return;
+    yield* messages.tell({
+      runId,
+      key: `ended:${endedAt}`,
+      threadId,
+      text: `The autonomous run has ended: ${why} Its rules are over and the usual ones apply again. Workers that still work finish. The user goes through the decisions next. Start and propose nothing now, and answer this in one sentence.`,
+      summary: "The autonomous run has ended",
+    });
+  });
+
   /** After a run, nothing starts by itself but the check of what it made. */
   const windDown = Effect.fnUntraced(function* (run: StoredRun, isHalted: boolean) {
     const { runId, coordinatorThreadId: initiativeId } = run;
     // A start that failed after the end would otherwise be tried again.
     if (run.endedAt !== null) yield* plans.endApprovals(initiativeId, run.endedAt);
     if (run.endReason === "fundamental") yield* stopDependents(run);
-    if (isHalted || run.state === "closed") return Infinity;
+    if (isHalted) return Infinity;
+    // Tried again with the next look when it can't be sent yet.
+    yield* tellEnd(run);
+    if (run.state === "closed") return Infinity;
     if (yield* remind(run)) return Infinity;
     const list = yield* tasks.list(initiativeId, { plans: true });
     if (list.tasks.some(({ plan }) => plan?.starting === true)) return Infinity;
@@ -826,7 +869,8 @@ const make = Effect.gen(function* () {
       if (
         run === null ||
         run.runId !== runId ||
-        (run.state !== "ended" && run.state !== "rework")
+        run.state === "finished" ||
+        run.state === "closed"
       ) {
         return yield* refuse("wrong-status", "This run isn't waiting for rework.");
       }
@@ -906,7 +950,7 @@ const make = Effect.gen(function* () {
           );
         }
         if (!(yield* end(run, "goal-reached"))) return yield* notRunning;
-        return "The run has ended. Workers that still work finish. The user goes through the decisions next.";
+        return "The run has ended, so the usual rules apply again. Workers that still work finish. The user goes through the decisions next.";
       }
       case "fundamental-problem": {
         const isEnded = yield* runs.transact(
@@ -928,11 +972,11 @@ const make = Effect.gen(function* () {
           }),
         );
         if (!isEnded) return yield* notRunning;
-        return "The run has ended with this question. T3 Code stops the workers of the tasks you named; the others finish. The user answers it in the interview.";
+        return "The run has ended with this question, so the usual rules apply again. T3 Code stops the workers of the tasks you named; the others finish. The user answers it in the interview.";
       }
       case "rework-reviewed":
         yield* finishRework(run, input.decision);
-        return "Saved. The user looks at the rework in a short interview next.";
+        return "Saved. The user looks at the rework in the next interview.";
     }
   }, Effect.mapError(checkFailed));
 

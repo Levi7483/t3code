@@ -3696,6 +3696,7 @@
   "250b26e22ab65d29": ["Nenhuma thread ativa corresponde à busca em ", { "i": 1, "v": "v" }, ". Threads de outros ambientes não podem ser vinculadas aqui."],
   "2f664754d005d9a7": "Nenhuma thread ativa encontrada.",
   "6095e59daf8ac2d6": "Vinculada",
+  "fecd9b580702e123": "Execução autônoma encerrada",
   "957f597e50409e51": "Thread concluída",
   "641b628eee739c41": "Aprovação necessária",
   "c49b9856256d0529": "A thread falhou",

@@ -62,7 +62,7 @@ const APPROVAL_RULES = {
     "- After proposing, say in a sentence or two what waits for the user's approval and end your turn. When a worker finishes, tell the user its result.",
   ],
   merge: [
-    "- When the user asks to merge finished work, that is a follow-up: tell the worker whose branch it is with `t3_thread_send`, and say in the message that the user asked for the merge. Propose a task for it only if that worker is gone.",
+    "- When the user asks to merge finished work, that is a follow-up: tell the worker whose branch it is with `t3_thread_send`, and say in the message that the user asked for the merge and, after an autonomous run, that the run is over. Propose a task for it only if that worker is gone.",
   ],
 };
 

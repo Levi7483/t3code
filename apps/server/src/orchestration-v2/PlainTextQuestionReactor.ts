@@ -28,6 +28,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 
+import { isFundamentalProblem } from "../initiatives/initiativeRunRules.ts";
 import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { forkParked } from "../serverActivation.ts";
@@ -471,6 +472,7 @@ const make = Effect.gen(function* () {
     const { runId, replies } = stopped;
     if (
       replies === null ||
+      isFundamentalProblem(replies.finalReply) ||
       ![replies.finalReply, ...replies.earlierReplies].some(mayContainQuestion)
     ) {
       yield* record(threadId, stopped, []).pipe(

@@ -3900,6 +3900,7 @@
   "250b26e22ab65d29": ["Keine passenden aktiven Threads auf ", { "i": 1, "v": "v" }, ". Threads in anderen Umgebungen lassen sich hier nicht verknüpfen."],
   "2f664754d005d9a7": "Keine aktiven Threads gefunden.",
   "6095e59daf8ac2d6": "Verknüpft",
+  "fecd9b580702e123": "Autonomer Lauf beendet",
   "957f597e50409e51": "Thread abgeschlossen",
   "641b628eee739c41": "Genehmigung erforderlich",
   "c49b9856256d0529": "Thread fehlgeschlagen",

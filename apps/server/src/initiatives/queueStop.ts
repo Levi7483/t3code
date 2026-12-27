@@ -20,6 +20,18 @@ const stopReceipts = (sql: SqlClient.SqlClient, threadId: Statement.Fragment) =>
     )
 `;
 
+/** Whether a coordinator was stopped at or after `since`, other than by a pause. */
+export const wasStoppedSince = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  threadId: string,
+  since: string,
+) {
+  const rows = yield* sql`
+    SELECT 1 ${stopReceipts(sql, sql`${threadId}`)} AND r.accepted_at >= ${since} LIMIT 1
+  `;
+  return rows.length > 0;
+});
+
 const HOW_TO_CONTINUE = "Queued tasks start again once you continue the queue.";
 
 const reasonOf = ({ type, commandId }: { readonly type: string; readonly commandId: string }) => {

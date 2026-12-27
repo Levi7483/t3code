@@ -1134,6 +1134,13 @@ const make = Effect.gen(function* () {
             ...("worker_thread_id" in values ? baseValues(null) : {}),
           });
         }
+        // An autonomous run doesn't bring back what the user dropped.
+        if (by === "user" && values.resolution === "canceled") {
+          yield* sql`
+            UPDATE initiative_task_plans SET user_decides = 1
+            WHERE coordinator_thread_id = ${initiativeId} AND task_id = ${id}
+          `;
+        }
         if (voidsApproval) yield* voidApproval(initiativeId, id);
         if (keepsApproval) {
           const [edited] = yield* readPlanned(initiativeId, initiative, id);

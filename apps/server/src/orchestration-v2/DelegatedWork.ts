@@ -355,6 +355,10 @@ export const hasThreadStopped = Effect.fn("DelegatedWork.hasThreadStopped")(func
   reads: OccupiedWorkerReads,
   threadId: ThreadId,
   role: "coordinator" | "worker",
+  options: {
+    /** Workers that wait for the user, in themselves or below, count as stopped. */
+    readonly ignoresWaiting?: boolean;
+  } = {},
 ) {
   const { projections } = reads;
   const work = yield* readOwnWork(projections, threadId);
@@ -364,7 +368,13 @@ export const hasThreadStopped = Effect.fn("DelegatedWork.hasThreadStopped")(func
     const shell = yield* projections.getThreadShell(threadId);
     if (backgroundWorkHoldsCompletion(shell?.pendingBackgroundTasks ?? [])) return false;
   }
-  if ((yield* countOccupiedWorkers(reads, threadId)) > 0) return false;
-  if (yield* hasActiveDelegatedWork(projections, threadId)) return false;
-  return (yield* readOutlook(reads, threadId, work, () => false)) !== "goes on";
+  const workers = yield* readWorkerStates(reads, threadId);
+  if ([...workers.values()].some(({ busy, blocked }) => busy && !blocked)) return false;
+  const waiting = new Set(
+    [...workers].flatMap(([id, { blocked, stalled }]) =>
+      options.ignoresWaiting === true && (blocked || stalled) ? [id] : [],
+    ),
+  );
+  if (waiting.size === 0 && (yield* hasActiveDelegatedWork(projections, threadId))) return false;
+  return (yield* readOutlook(reads, threadId, work, (id) => waiting.has(id))) !== "goes on";
 });
