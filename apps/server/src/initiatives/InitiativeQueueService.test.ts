@@ -1778,6 +1778,24 @@ it.effect("in a run a task starts on what it waits for, and holds up no other me
   ),
 );
 
+it.effect("a stopped queue is what holds a task back while its base isn't looked for", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const website = yield* t3.create();
+      yield* t3.run(website);
+      yield* website.create("A");
+      yield* t3.plan(website, [proposal("On A", { waitsFor: ["A"] })]);
+      yield* website.update("A", { resolution: "done" });
+      t3.outside.bases.set("On A", { signature: "1", waitsFor: ["A"], base: { kind: "default" } });
+      yield* t3.stop(website);
+      const server = yield* t3.serve;
+      yield* twoPasses;
+      expect((yield* server.shows(website)).tasks["On A"]).toEqual({ kind: "queue-stopped" });
+      expect(t3.resolved).toEqual([]);
+    }),
+  ),
+);
+
 it.effect("a base that changes while a worker starts gives no worker, problem or long wait", () =>
   withQueue((t3) =>
     Effect.gen(function* () {
