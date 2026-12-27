@@ -1,7 +1,10 @@
-import type {
-  InitiativeTask,
-  InitiativeTaskId,
-  InitiativeTaskLinearMark,
+import {
+  type InitiativeQueue,
+  type InitiativeTask,
+  type InitiativeTaskId,
+  type InitiativeTaskLinearMark,
+  type InitiativeTaskWait,
+  ownPullRequests,
 } from "@t3tools/contracts/initiativeTask";
 
 import type { InitiativeTaskRow } from "./initiativeTaskList.ts";
@@ -18,16 +21,17 @@ function isFinished(task: InitiativeTask): boolean {
   if (stage !== null) return isOver(stage);
   // The thread of a live worker is not loaded here, so this goes by what the server says about it.
   const { worker } = task;
-  return (
-    worker !== null &&
-    (worker.resolved ||
-      (worker.pullRequests.length > 0 &&
-        worker.pullRequests.every(({ state }) => state === "merged")))
-  );
+  if (worker === null) return false;
+  const own = ownPullRequests(worker.pullRequests);
+  return worker.resolved || (own.length > 0 && own.every(({ state }) => state === "merged"));
 }
 
-/** Whether the user still has to approve the task, or approve it again. */
+/**
+ * Whether the user still has to approve the task, or approve it again. Not while its worker is
+ * being started, when the server refuses that even for a text that has changed since.
+ */
 export const awaitsApproval = (task: InitiativeTask): boolean =>
+  task.plan?.starting !== true &&
   (task.plan?.approval === "proposed" || task.plan?.approval === "changed") &&
   !hasLiveWorker(task) &&
   !isFinished(task);
@@ -45,7 +49,11 @@ export function initiativePlanGroups(tasks: ReadonlyArray<InitiativeTask>) {
   const queued: Array<InitiativeTask> = [];
   for (const task of tasks) {
     if (awaitsApproval(task)) awaiting.push(task);
-    else if (task.plan?.queued === true && !hasLiveWorker(task) && !isFinished(task)) {
+    else if (
+      (task.plan?.queued === true || task.plan?.starting === true) &&
+      !hasLiveWorker(task) &&
+      !isFinished(task)
+    ) {
       (task.plan.problem === undefined ? queued : problems).push(task);
     }
   }
@@ -143,6 +151,11 @@ export function overlappingTasks(
 /** Why a queued task has not started, with the titles of the tasks it names. */
 type InitiativePlanWait =
   | { readonly kind: "tasks"; readonly titles: ReadonlyArray<string> }
+  | {
+      readonly kind: "base";
+      readonly reason: Extract<InitiativeTaskWait, { readonly kind: "base" }>["reason"];
+      readonly titles: ReadonlyArray<string>;
+    }
   /** What it waits for is no longer in the initiative. */
   | { readonly kind: "missing-task" }
   | { readonly kind: "canceled-task"; readonly title: string }
@@ -171,6 +184,12 @@ export function planWait(
       const titles = waiting.taskIds.flatMap((id) => titleOf(id) ?? []);
       return titles.length === 0 ? { kind: "missing-task" } : { kind: "tasks", titles };
     }
+    case "base": {
+      const titles = waiting.taskIds.flatMap((id) => titleOf(id) ?? []);
+      return titles.length === 0
+        ? { kind: "missing-task" }
+        : { kind: "base", reason: waiting.reason, titles };
+    }
     case "canceled-task": {
       const title = titleOf(waiting.taskId);
       return title === undefined ? { kind: "missing-task" } : { kind: "canceled-task", title };
@@ -181,4 +200,74 @@ export function planWait(
     default:
       return { kind: waiting.kind };
   }
+}
+
+/** Whether a task that others wait for is done, by what the server goes by. */
+function countsAsDone(
+  { task, stage }: InitiativeTaskRow,
+  workersRead: boolean,
+): "done" | "not-done" | "unsure" {
+  if (!isFinished(task)) return "not-done";
+  // Whether a live worker is still done only its own thread can tell.
+  const isKnown = initiativeTaskStage(task, null) !== null || (workersRead && stage === "done");
+  return isKnown ? "done" : "unsure";
+}
+
+/** What a task would wait for once approved. "unsure" wherever the server may see it otherwise. */
+export function waitOnceApproved(input: {
+  readonly row: InitiativeTaskRow;
+  /** Every task of the initiative. */
+  readonly rows: ReadonlyArray<InitiativeTaskRow>;
+  /** The queued tasks it would come behind. */
+  readonly above: ReadonlyArray<InitiativeTask>;
+  readonly queue: InitiativeQueue;
+  readonly paused: boolean;
+  readonly isSavingLimit: boolean;
+  /** Whether another task's approval is under way or not in the list yet: it may start first. */
+  readonly othersUnanswered: boolean;
+  /** Whether the list and the initiative are as the server has them. */
+  readonly isUpToDate: boolean;
+  readonly workersRead: boolean;
+  /** Whether workers may have no folder of their own, and then run one at a time. */
+  readonly mayShareFolder: boolean;
+}): InitiativeTaskWait | "now" | "unsure" {
+  const { row, rows, above, queue } = input;
+  const mark = row.task.linear?.mark ?? null;
+  if (mark !== null) return { kind: "issue", mark };
+
+  const byId = new Map(rows.map((other) => [other.task.id, other]));
+  const waitsFor = (row.task.plan?.waitsFor ?? []).map((id) => {
+    const other = byId.get(id);
+    return {
+      id,
+      isCanceled: other !== undefined && initiativeTaskStage(other.task, null) === "canceled",
+      outcome: other === undefined ? "not-done" : countsAsDone(other, input.workersRead),
+    };
+  });
+  const canceled = waitsFor.find(({ isCanceled }) => isCanceled);
+  if (canceled !== undefined) return { kind: "canceled-task", taskId: canceled.id };
+  const taskIds = waitsFor.flatMap(({ id, outcome }) => (outcome === "not-done" ? [id] : []));
+  if (taskIds.length > 0) return { kind: "tasks", taskIds };
+  if (waitsFor.some(({ outcome }) => outcome === "unsure")) return "unsure";
+
+  if (input.paused) return { kind: "paused" };
+  if (queue.stopped !== null) return { kind: "queue-stopped" };
+  if (input.isSavingLimit) return "unsure";
+  const { limit, running } = queue;
+  if (limit === 0 || (running !== undefined && running >= limit)) return { kind: "slot" };
+  if (running === undefined || !input.isUpToDate || input.othersUnanswered) return "unsure";
+
+  // One without a reason may have one that only a newer version knows.
+  const startFirst = above.filter(
+    ({ plan }) =>
+      plan?.starting !== true &&
+      plan?.problem === undefined &&
+      (plan?.waiting === undefined || plan.waiting.kind === "slot"),
+  ).length;
+  const hasFreeWorker = startFirst < limit - running;
+  const hasFolder = !input.mayShareFolder || (running === 0 && startFirst === 0);
+  // The queue starts workers from the coordinator's last turn, so it needs to have had one.
+  const coordinatorWorked =
+    running > 0 || rows.some(({ task }) => task.plan?.approval === "proposed");
+  return hasFreeWorker && hasFolder && coordinatorWorked ? "now" : "unsure";
 }

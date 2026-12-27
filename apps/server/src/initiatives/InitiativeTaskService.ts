@@ -26,6 +26,7 @@ import {
   type OrchestrationV2Run,
 } from "@t3tools/contracts/orchestrationV2";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { isOnlyInStack } from "@t3tools/shared/threadPullRequests";
 import { isWebUrl } from "@t3tools/shared/url";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -49,6 +50,7 @@ import {
 } from "../sourceControl/threadPullRequests.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
 import { saveDueStops, trackStops } from "./queueStop.ts";
+import type { StackHead } from "./stackBase.ts";
 import {
   approvalOf,
   fingerprintOf,
@@ -56,6 +58,7 @@ import {
   type PlannedTask,
   planTasks,
   shownFingerprint,
+  type TaskBases,
   type TaskFacts,
   taskOutcome,
   type TaskPlanRow,
@@ -98,6 +101,17 @@ interface ReadOptions {
   readonly plans?: boolean;
 }
 
+/** What decides which branch a task, or one that waits for it, starts from. */
+export interface StackTask extends TaskFacts {
+  /** Approved, without a worker, and not finished. */
+  readonly isQueued: boolean;
+  readonly waitsFor: ReadonlyArray<InitiativeTaskId>;
+  readonly reworkDecisionId: string | null;
+  /** The pull request it updates, as saved. */
+  readonly reworkPullRequest: string | null;
+  readonly reworkRound: number | null;
+}
+
 export class InitiativeTaskService extends Context.Service<
   InitiativeTaskService,
   {
@@ -111,8 +125,12 @@ export class InitiativeTaskService extends Context.Service<
     ) => Stream.Stream<InitiativeTaskDetails, InitiativeTaskError>;
     readonly list: (
       initiativeId: ThreadId,
-      options?: ReadOptions,
+      options?: ReadOptions & { readonly bases?: TaskBases },
     ) => Effect.Effect<InitiativeTaskListResult, InitiativeTaskError>;
+    /** In the same order as `list`. */
+    readonly facts: (
+      initiativeId: ThreadId,
+    ) => Effect.Effect<ReadonlyArray<StackTask>, InitiativeTaskError>;
     readonly details: (
       input: InitiativeTaskDetailsInput,
     ) => Effect.Effect<InitiativeTask & { readonly description: string }, InitiativeTaskError>;
@@ -149,6 +167,8 @@ export class InitiativeTaskService extends Context.Service<
       readonly id: InitiativeTaskId;
       readonly workerThreadId: ThreadId;
       readonly commitsLeftOut: number;
+      /** The pull request it builds on, or null when it starts from the default branch. */
+      readonly base: StackHead | null;
     }) => Effect.Effect<void, InitiativeTaskError>;
     /** The host said that this pull request is merged. Remembered until the server stops. */
     readonly noteMerged: (pullRequest: InitiativeTaskPullRequest) => Effect.Effect<void>;
@@ -172,6 +192,8 @@ interface StoredTask {
   readonly linearTrashed: number;
   readonly linearArchivedAt: string | null;
   readonly linearOutcome: InitiativeTaskOutcome | null;
+  readonly isRework: number;
+  readonly reworkState: string | null;
 }
 
 interface StoredPlan {
@@ -189,6 +211,9 @@ interface StoredPlan {
   readonly problem: string | null;
   readonly retryAt: string | null;
   readonly commitsLeftOut: number | null;
+  readonly reworkDecisionId: string | null;
+  readonly reworkPullRequest: string | null;
+  readonly reworkRound: number | null;
 }
 
 /** Whether the last read found the issue in the linked project. */
@@ -196,11 +221,13 @@ export type LinearPresence = "in-project" | "moved" | "not-visible";
 
 interface WorkerFacts {
   readonly worker: InitiativeTaskWorker | null;
+  readonly lastTurnId: LastTurn["lastTurnId"];
   readonly lastTurnStatus: LastTurn["lastTurnStatus"];
   readonly settledOverride: OrchestrationV2AppThread["settledOverride"];
 }
 
 interface LastTurn {
+  readonly lastTurnId: OrchestrationV2Run["id"] | null;
   readonly lastTurnStatus: OrchestrationV2Run["status"] | null;
   /** What stops after that turn ended. */
   readonly stopEnded: "waiting" | "leftover" | null;
@@ -215,6 +242,7 @@ const WorkerThread = Schema.Struct({
   pullRequests: fields.pullRequests,
   branchPullRequest: fields.branchPullRequest,
   settledOverride: fields.settledOverride,
+  branch: fields.branch,
 });
 const decodeWorkerThread = Schema.decodeUnknownEffect(Schema.fromJsonString(WorkerThread));
 
@@ -231,6 +259,16 @@ const decodeExpectedFiles = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Array(Schema.String)),
 );
 const decodeModelSelection = Schema.decodeUnknownEffect(Schema.fromJsonString(ModelSelection));
+
+/** Where a task's worker started, as `pull_request_create` reads it. */
+const baseValues = (base: StackHead | null) => {
+  const { host, repository, number } = base?.pullRequest ?? {};
+  return {
+    base_branch: base?.branch ?? null,
+    base_commit: base?.commit ?? null,
+    base_pr_json: base === null ? null : JSON.stringify({ host, repository, number }),
+  };
+};
 
 /** Keeps a refusal as it is and gives any other failure `message`. */
 const failed = (message: string) => (error: unknown) =>
@@ -277,7 +315,9 @@ const fingerprintOfTask = (
     description,
     issue,
   }: Pick<InitiativeTask, "createdAt" | "title" | "issue"> & { readonly description: string },
-  row: Pick<TaskPlanRow, "waitsFor" | "decision"> | undefined,
+  row:
+    | Pick<TaskPlanRow, "waitsFor" | "decision" | "reworkDecisionId" | "reworkPullRequest">
+    | undefined,
   modelSelection: ModelSelection,
 ) =>
   fingerprintOf({
@@ -288,6 +328,8 @@ const fingerprintOfTask = (
     waitsFor: row?.waitsFor ?? [],
     modelSelection,
     decision: row?.decision ?? 0,
+    reworkDecisionId: row?.reworkDecisionId ?? null,
+    reworkPullRequest: row?.reworkPullRequest ?? null,
   });
 
 export const isSameIssue = (left: InitiativeTaskIssue, right: InitiativeTaskIssue) =>
@@ -328,20 +370,20 @@ const workerPullRequests = (
   thread: typeof WorkerThread.Type,
 ): ReadonlyArray<InitiativeTaskPullRequest> => {
   const links = threadPullRequestsOf(thread);
-  const shown = visibleThreadPullRequests(links).map(({ repository, number, url, snapshot }) => ({
-    projectId: thread.projectId,
-    repository,
-    number,
-    url,
-    state: snapshot?.state ?? null,
-  }));
   const branch = thread.branchPullRequest;
-  if (branch == null) return shown;
+  const key = branch == null ? null : legacyThreadPullRequestKey(branch);
+  const isOnBranch = (link: (typeof links)[number]) =>
+    key !== null && threadPullRequestKeysEqual(link, key);
+  const shown = visibleThreadPullRequests(links).map((link) => ({
+    projectId: thread.projectId,
+    repository: link.repository,
+    number: link.number,
+    url: link.url,
+    state: link.snapshot?.state ?? null,
+    ...(isOnlyInStack(link, thread.branch) && !isOnBranch(link) ? { stacked: true } : {}),
+  }));
   // Compared with hidden links too, so a pull request the user unlinked stays out.
-  const key = legacyThreadPullRequestKey(branch);
-  return links.some((link) => threadPullRequestKeysEqual(link, key))
-    ? shown
-    : [...shown, { ...branch, state: null }];
+  return branch == null || links.some(isOnBranch) ? shown : [...shown, { ...branch, state: null }];
 };
 
 /**
@@ -385,7 +427,10 @@ export const stopEnded = (
 `;
 
 /** Its last turn was cut short, or it has not run one. */
-const isUnfinished = ({ lastTurnStatus, stopEnded }: LastTurn) => {
+const isUnfinished = ({
+  lastTurnStatus,
+  stopEnded,
+}: Pick<LastTurn, "lastTurnStatus" | "stopEnded">) => {
   switch (lastTurnStatus) {
     case "preparing":
     case "starting":
@@ -431,7 +476,7 @@ const make = Effect.gen(function* () {
   const useUpApproval = Effect.fnUntraced(function* (
     initiativeId: ThreadId,
     id: InitiativeTaskId,
-    values: Record<string, null> = {},
+    values: Record<string, string | null> = {},
   ) {
     const now = DateTime.formatIso(yield* DateTime.now);
     // `start_attempt` stays, so a later start is never taken for an earlier one.
@@ -469,12 +514,15 @@ const make = Effect.gen(function* () {
       readonly modelSelection: string | null;
       readonly fingerprint: string;
       readonly decision: number;
+      readonly reworkDecisionId: string | null;
+      readonly reworkPullRequest: string | null;
     }>`
       SELECT t.coordinator_thread_id AS "initiativeId", t.task_id AS "id",
         t.created_at AS "createdAt", t.title, t.description, t.issue_json AS "issue",
         p.waits_for_json AS "waitsFor",
         p.model_selection_json AS "modelSelection", p.approved_fingerprint AS "fingerprint",
-        p.decision
+        p.decision, p.rework_decision_id AS "reworkDecisionId",
+        p.rework_pr_json AS "reworkPullRequest"
       FROM initiative_task_plans p
       JOIN initiative_tasks t
         ON t.coordinator_thread_id = p.coordinator_thread_id AND t.task_id = p.task_id
@@ -562,7 +610,7 @@ const make = Effect.gen(function* () {
     >`
       SELECT t.thread_id AS "id", t.archived_at AS "archivedAt", t.deleted_at AS "deletedAt",
         t.payload_json AS "payload",
-        last_turn.status AS "lastTurnStatus",
+        last_turn.run_id AS "lastTurnId", last_turn.status AS "lastTurnStatus",
         ${stopEnded(sql, sql.literal("t.thread_id"), sql.literal("last_turn.run_id"))} AS "stopEnded"
       FROM orchestration_v2_projection_threads t
       LEFT JOIN orchestration_v2_projection_runs last_turn ON last_turn.run_id = ${lastTurnRunId(sql.literal("t.thread_id"))}
@@ -584,8 +632,17 @@ const make = Effect.gen(function* () {
         json_extract(l.issue_json, '$.state.type') AS "linearStateType",
         json_extract(l.issue_json, '$.trashed') AS "linearTrashed",
         json_extract(l.issue_json, '$.archivedAt') AS "linearArchivedAt",
-        CASE WHEN l.reopened_at IS NULL THEN l.outcome END AS "linearOutcome"
+        CASE WHEN l.reopened_at IS NULL THEN l.outcome END AS "linearOutcome",
+        p.rework_decision_id IS NOT NULL AS "isRework",
+        (
+          SELECT d.rework_state FROM initiative_run_decisions d
+          WHERE d.coordinator_thread_id = t.coordinator_thread_id
+            AND d.decision_id = p.rework_decision_id
+          ORDER BY d.created_at DESC LIMIT 1
+        ) AS "reworkState"
       FROM initiative_tasks t
+      LEFT JOIN initiative_task_plans p
+        ON p.coordinator_thread_id = t.coordinator_thread_id AND p.task_id = t.task_id
       LEFT JOIN initiative_linear_issues l ON ${isLinearIssueOf(sql)}
       WHERE t.coordinator_thread_id = ${initiativeId}
         ${id === undefined ? sql`` : sql`AND t.task_id = ${id}`}
@@ -608,6 +665,7 @@ const make = Effect.gen(function* () {
                   : pullRequest,
               ),
             },
+            lastTurnId: lastTurn.lastTurnId,
             lastTurnStatus: lastTurn.lastTurnStatus,
             settledOverride: thread.settledOverride,
           },
@@ -626,6 +684,7 @@ const make = Effect.gen(function* () {
                 unfinished: true,
                 pullRequests: [],
               },
+        lastTurnId: null,
         lastTurnStatus: null,
         settledOverride: null,
       };
@@ -660,7 +719,16 @@ const make = Effect.gen(function* () {
             updatedAt: row.updatedAt,
           };
           const { resolution, linearOutcome } = row;
-          return { task, outcome: taskOutcome({ ...workerFacts, resolution, linearOutcome }) };
+          const reworkState = row.isRework === 1 ? row.reworkState : undefined;
+          const { lastTurnId, lastTurnStatus } = workerFacts;
+          return {
+            task,
+            outcome: taskOutcome({ ...workerFacts, resolution, linearOutcome, reworkState }),
+            lastTurn:
+              lastTurnId === null || lastTurnStatus === null
+                ? null
+                : { id: lastTurnId, status: lastTurnStatus },
+          };
         },
       ),
     );
@@ -683,6 +751,8 @@ const make = Effect.gen(function* () {
         approved_at AS "approvedAt", approved_fingerprint AS "approvedFingerprint", decision,
         sent_back_at AS "sentBackAt", sent_back_note AS "sentBackNote",
         start_command_id AS "startCommandId", problem, retry_at AS "retryAt",
+        rework_decision_id AS "reworkDecisionId", rework_pr_json AS "reworkPullRequest",
+        rework_round AS "reworkRound",
         (
           SELECT started.commits_left_out FROM initiative_tasks t
           JOIN initiative_worker_starts started ON started.worker_thread_id = t.worker_thread_id
@@ -715,13 +785,14 @@ const make = Effect.gen(function* () {
             WHERE coordinator_thread_id = ${initiativeId} AND task_id IN ${sql.in(compared)}
           `;
     const descriptions = new Map(saved.map(({ id: taskId, description }) => [taskId, description]));
-    return facts.map(({ task, outcome }): PlannedTask => {
+    return facts.map(({ task, outcome, lastTurn }): PlannedTask => {
       const row = rows.get(task.id);
       const modelSelection = row?.modelSelection ?? coordinators;
       const description = descriptions.get(task.id);
       return {
         task,
         outcome,
+        lastTurn,
         row,
         modelSelection,
         fingerprint:
@@ -876,12 +947,33 @@ const make = Effect.gen(function* () {
               queueStopped: queue.stopped !== null,
               linearProjectGone: initiative.linearProjectGone === 1,
             },
+            bases: options.bases,
             now: DateTime.formatIso(yield* DateTime.now),
           });
           return {
             tasks: tasks.map(({ task }) => ({ ...task, plan: plans.get(task.id)! })),
             queue,
           };
+        }),
+      );
+    },
+  );
+
+  const facts: InitiativeTaskService["Service"]["facts"] = Effect.fn("InitiativeTaskService.facts")(
+    function* (initiativeId) {
+      return yield* reading(
+        Effect.gen(function* () {
+          const planned = yield* readPlanned(initiativeId, yield* readInitiative(initiativeId));
+          return planned.map((entry) => ({
+            task: entry.task,
+            outcome: entry.outcome,
+            lastTurn: entry.lastTurn,
+            isQueued: approvalOf(entry) === "approved" && entry.outcome === null,
+            waitsFor: entry.row?.waitsFor ?? [],
+            reworkDecisionId: entry.row?.reworkDecisionId ?? null,
+            reworkPullRequest: entry.row?.reworkPullRequest ?? null,
+            reworkRound: entry.row?.reworkRound ?? null,
+          }));
         }),
       );
     },
@@ -1002,7 +1094,11 @@ const make = Effect.gen(function* () {
           WHERE coordinator_thread_id = ${initiativeId} AND task_id = ${id}
         `;
         if (usesUpApproval) {
-          yield* useUpApproval(initiativeId, id, { sent_back_at: null, sent_back_note: null });
+          yield* useUpApproval(initiativeId, id, {
+            sent_back_at: null,
+            sent_back_note: null,
+            ...("worker_thread_id" in values ? baseValues(null) : {}),
+          });
         }
         if (voidsApproval) yield* voidApproval(initiativeId, id);
         if (keepsApproval) {
@@ -1031,13 +1127,17 @@ const make = Effect.gen(function* () {
 
   const linkStarted: InitiativeTaskService["Service"]["linkStarted"] = Effect.fn(
     "InitiativeTaskService.linkStarted",
-  )(function* ({ initiativeId, id, workerThreadId, commitsLeftOut }) {
+  )(function* ({ initiativeId, id, workerThreadId, commitsLeftOut, base }) {
     const now = DateTime.formatIso(yield* DateTime.now);
     yield* sql`
       UPDATE initiative_tasks SET worker_thread_id = ${workerThreadId}, updated_at = ${now}
       WHERE coordinator_thread_id = ${initiativeId} AND task_id = ${id}
     `;
-    yield* useUpApproval(initiativeId, id, { sent_back_at: null, sent_back_note: null });
+    yield* useUpApproval(initiativeId, id, {
+      sent_back_at: null,
+      sent_back_note: null,
+      ...baseValues(base),
+    });
     yield* sql`INSERT INTO initiative_worker_starts ${sql.insert({
       worker_thread_id: workerThreadId,
       coordinator_thread_id: initiativeId,
@@ -1149,6 +1249,7 @@ const make = Effect.gen(function* () {
     subscribeList,
     subscribeDetails,
     list,
+    facts,
     details,
     create,
     update,

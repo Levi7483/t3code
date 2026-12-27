@@ -4714,6 +4714,21 @@ it.effect("only the user may land what a run holds, through whichever pull reque
       expect(host.writes).toEqual(["ready #13", "merge #18"]);
       // What lands is what was checked, though the caller named no head.
       expect(host.pinned.at(-1)).toBe(yield* repository.headOf("feature-18"));
+      host.set(18, { state: "open" });
+      // The caller names a head that came after the one that was checked.
+      const { headSha: checked, ...opened } = host.pullRequests.get(18)!;
+      const expectedHeadSha = yield* repository.commit("feature-18");
+      const { reads } = host;
+      host.pullRequests.set(18, {
+        ...opened,
+        get headSha() {
+          return host.reads > reads + 1 ? expectedHeadSha : (checked ?? null);
+        },
+      });
+      const moved = { ...ref(18), action: "merge", expectedHeadSha } as const;
+      expect(yield* refusalOf(pullRequests.runAction(moved, { kind: "client" }))).toContain(
+        "got new commits while T3 checked it",
+      );
 
       // Without the host's Git, nobody knows what #17 lands.
       yield* repository.disconnect;

@@ -134,7 +134,7 @@ function terminalTimeMs(value: string | null | undefined): number {
 }
 
 /** When the linked pull request merged or closed, or -Infinity if it has not. */
-function linkTerminalAtMs({ snapshot }: SettlementPullRequestLink): number {
+export function linkTerminalAtMs({ snapshot }: SettlementPullRequestLink): number {
   return terminalTimeMs(snapshot?.state === "merged" ? snapshot.mergedAt : snapshot?.closedAt);
 }
 

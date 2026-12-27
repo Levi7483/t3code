@@ -1,9 +1,10 @@
 import { useMessages, msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
-import { CommandId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { OrchestrationV2DispatchCommandError } from "@t3tools/contracts/orchestrationV2";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { StartThreadTurnInput } from "@t3tools/client-runtime/operations";
@@ -21,6 +22,8 @@ import {
   sideChatHasStarted,
   sideChatTurnKey,
 } from "@t3tools/client-runtime/unconfirmed-side-chat-fork";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
+import * as Schema from "effect/Schema";
 import { useRef } from "react";
 
 import { newMessageId, newThreadId, randomUUID } from "~/lib/utils";
@@ -32,7 +35,9 @@ import { readThreadShell, waitForThreadShell } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
+import { refusedExplanations } from "./questionExplanationStore";
 
+const isDispatchCommandError = Schema.is(OrchestrationV2DispatchCommandError);
 const unconfirmedForks = makeUnconfirmedSideChatForks(() => window.sessionStorage);
 
 export type SideChatMessage = Pick<
@@ -45,6 +50,17 @@ export type SideChatMessage = Pick<
 
 /** What a new side chat starts with: a message it sends, or a prompt left unsent in its composer. */
 type SideChatStart = { readonly message?: SideChatMessage; readonly draft?: string };
+
+interface ExplanationStart {
+  readonly targetThreadId: ThreadId;
+  /** It was forked before, but its message was not sent. */
+  readonly forked: boolean;
+  /** The question's, for the title. */
+  readonly header: string;
+  readonly text: string;
+  /** Called once the message is accepted. */
+  readonly openTab: () => void;
+}
 
 /**
  * Starts side chats from `threadRef`, or offers none when it is null. `open` forks the thread,
@@ -68,6 +84,9 @@ export function useSideChat(input: {
   const forkSideChat = useAtomCommand(threadEnvironment.forkSideChat, { reportFailure: false });
   const deleteThread = useAtomCommand(threadEnvironment.delete, { reportFailure: false });
   const setThreadRuntimeMode = useOrchestrationCommand(threadEnvironment.setRuntimeMode, {
+    reportFailure: false,
+  });
+  const setThreadInteractionMode = useOrchestrationCommand(threadEnvironment.setInteractionMode, {
     reportFailure: false,
   });
   const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
@@ -225,8 +244,111 @@ export function useSideChat(input: {
       pendingRef.current = false;
     });
   };
+  /** Starts the side chat that explains a question. Its thread id says which question. */
+  const openExplanation = async ({
+    targetThreadId,
+    forked,
+    header,
+    text,
+    openTab,
+  }: ExplanationStart): Promise<boolean> => {
+    if (!input.threadRef) return false;
+    const { environmentId, threadId: sourceThreadId } = input.threadRef;
+    const targetRef = scopeThreadRef(environmentId, targetThreadId);
+    const report: typeof reportFailure = (failure, fallback) => {
+      // Losing the connection interrupts the request.
+      if (isAtomCommandInterrupted(failure)) {
+        input.onError(m(msg("The connection dropped before this finished.")));
+      } else {
+        reportFailure(failure, fallback);
+      }
+    };
+    const title = `Explain: ${graphemePrefix(header, 60).trim()}`;
+    if (!forked) {
+      const fork = await forkSideChat({
+        environmentId,
+        input: { commandId: CommandId.make(randomUUID()), sourceThreadId, targetThreadId, title },
+      });
+      if (fork._tag === "Failure") {
+        report(fork, m(msg("Could not start a side chat.")));
+        return false;
+      }
+      if (!(await waitForThreadShell(targetRef))) {
+        input.onError(m(msg("The side chat was created, but it did not reach this client.")));
+        return false;
+      }
+    }
+    if (readThreadShell(targetRef)?.archivedAt !== null) {
+      input.onError(m(msg("The side chat is no longer available.")));
+      return false;
+    }
+    const refuse = async (
+      failure: Extract<AtomCommandResult<unknown, unknown>, { readonly _tag: "Failure" }>,
+      fallback: string,
+    ) => {
+      // The server repeats its refusal of a command id, so the next try needs another thread. Any
+      // answer from the server will do: `onlyIfUnused` keeps the thread if it has the message.
+      const answered = isDispatchCommandError(squashAtomCommandFailure(failure));
+      if (
+        answered ||
+        !(isAtomCommandOutcomeUnknown(failure) || isAtomCommandInterrupted(failure))
+      ) {
+        refusedExplanations.add(targetThreadId);
+        await deleteThread({
+          environmentId,
+          input: { threadId: targetThreadId, onlyIfUnused: true },
+        });
+      }
+      report(failure, fallback);
+      return false;
+    };
+    const { runtimeMode, modelSelection } = input.readSettings();
+    // Also when this client's copy already shows the mode, which can be out of date.
+    const mode = await setThreadRuntimeMode({
+      environmentId,
+      input: { threadId: targetThreadId, runtimeMode, createdAt: new Date().toISOString() },
+    });
+    if (mode._tag === "Failure") {
+      return refuse(mode, m(msg("Could not set the side chat's permission mode.")));
+    }
+    // The fork copies plan mode, which would turn the explanation into a plan. The send below does
+    // not change the mode of a thread that exists.
+    const interaction = await setThreadInteractionMode({
+      environmentId,
+      input: { threadId: targetThreadId, interactionMode: "default" },
+    });
+    if (interaction._tag === "Failure") {
+      return refuse(interaction, m(msg("Could not start a side chat.")));
+    }
+    const turn = await startThreadTurn({
+      environmentId,
+      input: {
+        // The server accepts an id once, so a retry after a lost reply cannot send twice.
+        commandId: CommandId.make(`${targetThreadId}:send`),
+        threadId: targetThreadId,
+        message: {
+          messageId: MessageId.make(`${targetThreadId}:question`),
+          role: "user",
+          text,
+          attachments: [],
+        },
+        ...(modelSelection === undefined ? {} : { modelSelection }),
+        titleSeed: title,
+        runtimeMode,
+        interactionMode: "default",
+        createdAt: new Date().toISOString(),
+        resendAfterSocketLoss: false,
+      },
+    });
+    if (turn._tag === "Failure") {
+      return refuse(turn, m(msg("Could not send the side chat message.")));
+    }
+    openTab();
+    return true;
+  };
   return {
     available: input.threadRef !== null,
+    openExplanation,
     open: useStableCallback((message?: SideChatMessage) => begin(message ? { message } : {})),
     openDraft: useStableCallback((draft: string) => {
       if (!input.threadRef || pendingRef.current) return false;

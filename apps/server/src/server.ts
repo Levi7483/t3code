@@ -9,6 +9,7 @@ import * as StorageCleanup from "./storageCleanup.ts";
 import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReactor.ts";
 import * as PullRequestWatchReactor from "./orchestration-v2/PullRequestWatchReactor.ts";
 import * as DelegatedTaskQuestionReactor from "./orchestration-v2/DelegatedTaskQuestionReactor.ts";
+import * as PlainTextQuestionReactor from "./orchestration-v2/PlainTextQuestionReactor.ts";
 import * as MilestoneHub from "./milestones/MilestoneHub.ts";
 import * as OrchestrationMilestones from "./milestones/OrchestrationMilestones.ts";
 // Effect wraps this raw Node HTTP server after its startup and write-error guards attach.
@@ -798,6 +799,16 @@ const layerInitiativeQueueWorker = Layer.effectDiscard(
               ),
             ),
           ),
+      readPullRequest: (pullRequest) =>
+        pullRequests
+          .summary(pullRequest, { bypassCache: true })
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logDebug("Could not read a pull request that work builds on", { cause }).pipe(
+                Effect.as(null),
+              ),
+            ),
+          ),
     });
   }),
 ).pipe(Layer.provide(layerPullRequestService));
@@ -910,6 +921,14 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       yield* service.start();
     }),
   ).pipe(Layer.provide(DelegatedTaskQuestionReactor.layer), Layer.provide(ProjectionStoreV2.layer)),
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      yield* (yield* PlainTextQuestionReactor.PlainTextQuestionReactor).start();
+    }),
+  ).pipe(
+    Layer.provide(PlainTextQuestionReactor.layer),
+    Layer.provide(Layer.merge(InitiativeStore.layer, ProjectionStoreV2.layer)),
+  ),
   Layer.effectDiscard(
     Effect.gen(function* () {
       yield* (yield* OrchestrationMilestones.OrchestrationMilestones).start();

@@ -28,6 +28,12 @@ const link = (state: State, index: number): ThreadPullRequestLink => ({
   stack: null,
 });
 
+/** Linked by T3 only because it is in the same stack. */
+const inStack = (state: State, index: number): ThreadPullRequestLink => ({
+  ...link(state, index),
+  source: "stack",
+});
+
 const threadId = ThreadId.make("worker");
 const projectId = ProjectId.make("project");
 type Worker = NonNullable<Task["worker"]>;
@@ -42,6 +48,14 @@ const task = (worker: Partial<Worker> = {}, outcome?: "done" | "canceled"): Task
     ...worker,
   },
 });
+const goneBelow = (kind: "archived" | "deleted", own: State, above: State) =>
+  task({
+    gone: kind,
+    pullRequests: [
+      { ...pullRequest(0), projectId, state: own },
+      { ...pullRequest(1), projectId, state: above, stacked: true },
+    ],
+  });
 const gone = (kind: "archived" | "deleted", states: ReadonlyArray<State>, resolved = false) =>
   task({
     gone: kind,
@@ -65,6 +79,9 @@ const shell = (
   pullRequests: states.map(link),
   ...overrides,
 });
+/** The first link's head branch is the thread's own. */
+const onBranch = (...pullRequests: ReadonlyArray<ThreadPullRequestLink>) =>
+  shell({ branch: "change-0", pullRequests });
 const asks = (kind: "command" | "user_input") => ({
   status: "waiting" as const,
   pendingRuntimeRequest: { id: RuntimeRequestId.make("request"), kind, createdAt: v2Now },
@@ -126,6 +143,24 @@ it.each<[string, Task, OrchestrationV2ThreadShell | null, ReturnType<typeof init
   ["never ran", task(unfinished), shell(neverRan), "needs-you"],
   ["finished without one", task(), shell(), "in-review"],
   ["finished, merged and closed", task(), shell({}, "merged", "closed"), "in-review"],
+  ["merged, one open above", task(), onBranch(link("merged", 0), inStack("open", 1)), "done"],
+  ["open, the stack merged", task(), onBranch(link("open", 0), inStack("merged", 1)), "in-review"],
+  [
+    "linked by the stack, but on its branch",
+    task(),
+    onBranch(inStack("open", 0), inStack("merged", 1)),
+    "in-review",
+  ],
+  ["only the stack, merged", task(), onBranch(inStack("merged", 1), inStack("merged", 2)), "done"],
+  [
+    "only the stack, one open",
+    task(),
+    onBranch(inStack("merged", 1), inStack("open", 2)),
+    "in-review",
+  ],
+  ["archived, merged, one open above", goneBelow("archived", "merged", "open"), null, "done"],
+  ["archived, open, the stack merged", goneBelow("archived", "open", "merged"), null, "in-review"],
+  ["deleted, merged, one open above", goneBelow("deleted", "merged", "open"), null, "done"],
   ["archived, marked resolved", gone("archived", ["open"], true), null, "done"],
   ["archived, all merged", archived("merged", "merged"), null, "done"],
   ["archived, one open", archived("merged", "open"), null, "in-review"],

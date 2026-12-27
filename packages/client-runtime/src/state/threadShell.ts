@@ -11,10 +11,12 @@ import {
 } from "@t3tools/contracts/orchestrationV2";
 import { requestOutlivesRun } from "@t3tools/shared/agentAwareness";
 import { backgroundWorkNeedsUserAction } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { isPlainTextQuestionId } from "@t3tools/shared/plainTextQuestion";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
+import { sideChatHasStarted } from "../unconfirmedSideChatFork.ts";
 import { sameData, sameDataIgnoring } from "./sameData.ts";
 import { getShellArrayReplacementIndex } from "./shellReducer.ts";
 
@@ -224,7 +226,7 @@ function sideChatRequest(thread: OrchestrationV2ThreadShell): PendingSubagentReq
 
 /**
  * A question of an initiative's worker is the user's to answer, so it stays flagged whatever the
- * worker and the coordinator do meanwhile.
+ * worker and the coordinator do meanwhile. So does one found in a reply, at any depth.
  */
 const initiativeWorkerQuestion = (
   thread: OrchestrationV2ThreadShell,
@@ -235,7 +237,9 @@ const initiativeWorkerQuestion = (
   thread.lineage.parentThreadId !== null &&
   thread.archivedAt === null &&
   !isProviderNativeSubagentThread(thread) &&
-  coordinatesInitiative(thread.lineage.parentThreadId)
+  ((thread.pendingRuntimeRequest !== null &&
+    isPlainTextQuestionId(thread.pendingRuntimeRequest.id)) ||
+    coordinatesInitiative(thread.lineage.parentThreadId))
     ? "user_only_input"
     : null;
 
@@ -1087,8 +1091,8 @@ export function createEnvironmentThreadShellAtoms(input: {
     }).pipe(Atom.withLabel(`environment-child-thread-inputs:${key}`));
   });
 
-  // A parent's side chats. Rows read only ids, titles and whether one needs the user, so
-  // streaming updates keep the old array.
+  // A parent's side chats. Rows read only ids, titles, whether one needs the user, and whether it
+  // has started or is archived, so streaming updates keep the old array.
   const sideChatsAtomFamily = Atom.family((key: string) => {
     const ref = parseThreadKey(key);
     let previous = EMPTY_THREAD_SHELLS;
@@ -1116,7 +1120,9 @@ export function createEnvironmentThreadShellAtoms(input: {
             thread.hasPendingApprovals === next[index]?.hasPendingApprovals &&
             thread.hasPendingUserInput === next[index]?.hasPendingUserInput &&
             thread.pendingGuestMessageCount === next[index]?.pendingGuestMessageCount &&
-            thread.pendingSubagentRequest === next[index]?.pendingSubagentRequest,
+            thread.pendingSubagentRequest === next[index]?.pendingSubagentRequest &&
+            thread.archivedAt === next[index]?.archivedAt &&
+            sideChatHasStarted(thread) === sideChatHasStarted(next[index]!),
         )
       ) {
         return previous;

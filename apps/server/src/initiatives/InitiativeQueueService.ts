@@ -8,9 +8,10 @@ import {
   type InitiativeTaskPullRequest,
 } from "@t3tools/contracts/initiativeTask";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type {
-  OrchestrationV2DomainEvent,
-  OrchestrationV2Run,
+import {
+  ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2Run,
 } from "@t3tools/contracts/orchestrationV2";
 import type { PullRequestState } from "@t3tools/contracts/pullRequest";
 import { isProviderAvailable } from "@t3tools/contracts/server";
@@ -43,10 +44,14 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import type { ReadPullRequest } from "./InitiativeStackBase.ts";
+import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
 import * as InitiativeWorkerStart from "./InitiativeWorkerStart.ts";
+import { makeQueueBases } from "./queueBases.ts";
 import { stopTime, trackStops } from "./queueStop.ts";
+import type { StackHead } from "./stackBase.ts";
 import {
   type QueueFacts,
   startBlocker,
@@ -68,6 +73,7 @@ interface QueueStartInput {
   readonly readPullRequestState: (
     pullRequest: InitiativeTaskPullRequest,
   ) => Effect.Effect<PullRequestState | null>;
+  readonly readPullRequest: ReadPullRequest;
 }
 
 /** Starts a worker for each approved task, as far as the user's limit allows. */
@@ -76,6 +82,10 @@ export class InitiativeQueueService extends Context.Service<
   {
     /** Does nothing while plan approval is off. */
     readonly start: (input: QueueStartInput) => Effect.Effect<void, never, Scope.Scope>;
+    /** The tasks with their plans, and what a task that builds on unmerged work waits for. */
+    readonly list: (
+      initiativeId: ThreadId,
+    ) => Effect.Effect<InitiativeTaskListResult, InitiativeTaskError>;
     /** The tasks with their plans, how many workers run, and why each queued task waits. */
     readonly subscribeList: (
       initiativeId: ThreadId,
@@ -96,6 +106,16 @@ interface Claim {
   readonly title: string;
   readonly brief: string;
   readonly modelSelection: ModelSelection;
+  /** The pull request it builds on, or null for the default branch. */
+  readonly base: StackHead | null;
+}
+
+/** A worker whose first turn hasn't ended yet, as far as is saved. */
+interface OpenStart {
+  readonly id: string;
+  readonly isGone: number;
+  readonly limitedRunId: string | null;
+  readonly limitResumes: number | null;
 }
 
 const isFailure = <E>(cause: Cause.Cause<E>) => !Cause.hasInterruptsOnly(cause);
@@ -141,6 +161,8 @@ const make = Effect.gen(function* () {
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const scheduler = yield* Scheduler.Scheduler;
+  const runs = yield* InitiativeRunStore.InitiativeRunStore;
+  const bases = yield* makeQueueBases;
 
   /** Tells the open lists that a count or a reason may be different. */
   const shown = yield* PubSub.sliding<void>(1);
@@ -187,6 +209,20 @@ const make = Effect.gen(function* () {
       WHERE t.project_id = ${projectId}
     `;
     if (coordinators.some(({ claims }) => claims > 0)) return true;
+    // A question found in a reply comes after the worker's turn, with its changes half finished.
+    const asking = yield* sql`
+      SELECT 1 FROM initiatives i
+      JOIN orchestration_v2_projection_threads c ON c.thread_id = i.coordinator_thread_id
+      JOIN orchestration_v2_projection_subagents task ON task.thread_id = i.coordinator_thread_id
+      JOIN orchestration_v2_projection_threads t ON t.thread_id = task.child_thread_id
+      JOIN orchestration_v2_projection_runtime_requests request ON request.thread_id = t.thread_id
+      WHERE t.project_id = ${projectId} AND task.origin = 'app_owned'
+        -- Nobody can answer in an archived initiative.
+        AND c.archived_at IS NULL AND t.archived_at IS NULL AND t.deleted_at IS NULL
+        AND request.status = 'pending' AND request.kind = 'user_input'
+      LIMIT 1
+    `;
+    if (asking.length > 0) return true;
     for (const { id } of coordinators) {
       const coordinatorId = ThreadId.make(id);
       if (yield* hasActiveDelegatedWork(projections, coordinatorId)) return true;
@@ -251,71 +287,84 @@ const make = Effect.gen(function* () {
 
   /**
    * How a worker's first turn ended, or null while that is open. A Stop, pause or restart cuts a
-   * turn short without ending it, so the worker counts by its next one.
+   * turn short without ending it, and T3 Code resumes some that failed: the next run decides then.
+   * A run that the user starts after a failure changes nothing.
    */
-  const readFirstTurn = Effect.fnUntraced(function* (
-    settings: ServerSettingsData,
-    row: {
-      readonly id: string;
-      readonly isGone: number;
-      readonly finishedAt: string | null;
-      readonly lastRunId: OrchestrationV2Run["id"] | null;
-      readonly lastStatus: OrchestrationV2Run["status"] | null;
-      readonly lastEndedAt: string | null;
-      readonly limitedRunId: string | null;
-      readonly limitResumes: number | null;
-    },
-  ) {
-    const now = yield* nowIso;
-    if (row.finishedAt !== null) return { outcome: "succeeded", at: row.finishedAt } as const;
-    if (row.isGone === 1) return { outcome: "ended", at: now } as const;
-    if (row.lastStatus !== "failed" || row.lastRunId === null) return null;
+  const readFirstTurn = Effect.fnUntraced(function* (settings: ServerSettingsData, row: OpenStart) {
     const threadId = ThreadId.make(row.id);
-    if (
-      row.limitedRunId === row.lastRunId &&
-      row.limitResumes !== 1 &&
-      (yield* projections.hasRunInterruptRequest(threadId, row.lastRunId))
-    ) {
-      return { outcome: "ended", at: now } as const;
-    }
-    if (yield* willResumeAfterLimit(projections, threadId, settings)) {
-      return null;
-    }
-    const { runs } = yield* projections.getThreadRecords(threadId, ["runs"], {
-      runIds: [row.lastRunId],
-    });
+    const now = yield* nowIso;
+    const { lastTurnRunId } = ProjectionStore.shellRunSql(sql);
+    const runs = yield* sql<{
+      readonly id: OrchestrationV2Run["id"];
+      readonly status: OrchestrationV2Run["status"];
+      readonly endedAt: string | null;
+      readonly isLast: number | null;
+      readonly wasDone: number;
+      readonly wasResumed: number;
+      readonly setupFailedAt: string | null;
+    }>`
+      SELECT r.run_id AS "id", r.status AS "status", r.completed_at AS "endedAt",
+        r.run_id = ${lastTurnRunId(sql`${threadId}`)} AS "isLast",
+        -- Stopped after it had finished, before its files were saved.
+        r.status = 'interrupted' AND ${InitiativeTaskService.stopEnded(
+          sql,
+          sql.literal("r.thread_id"),
+          sql.literal("r.run_id"),
+        )} IS NOT NULL AS "wasDone",
+        r.status = 'failed' AND EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_runs next
+          WHERE next.thread_id = r.thread_id AND r.run_id IN (
+            json_extract(next.payload_json, '$.usageLimitContinuationOfRunId'),
+            json_extract(next.payload_json, '$.restartContinuationOfRunId')
+          )
+        ) AS "wasResumed",
+        -- Retrying a setup reuses its run and leaves only this of the failure.
+        (
+          SELECT MIN(json_extract(item.payload_json, '$.completedAt'))
+          FROM orchestration_v2_projection_turn_items item
+          WHERE item.run_id = r.run_id AND item.type = 'error' AND item.status = 'cancelled'
+            AND json_extract(item.payload_json, '$.failure.code')
+              = ${ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE}
+        ) AS "setupFailedAt"
+      FROM orchestration_v2_projection_runs r
+      WHERE r.thread_id = ${threadId} AND r.status <> 'rolled_back' ORDER BY r.ordinal
+    `;
+    const gone = { outcome: "ended", at: now } as const;
     for (const run of runs) {
-      if (yield* orchestrator.restartContinuationOwed(run)) return null;
+      const isRetriedSetup = run.setupFailedAt !== null;
+      if (!isRetriedSetup && (run.status === "completed" || run.wasDone === 1)) {
+        return { outcome: "succeeded", at: run.endedAt ?? now } as const;
+      }
+      if (!isRetriedSetup && (run.status !== "failed" || run.wasResumed === 1)) continue;
+      if (row.isGone === 1) return gone;
+      if (
+        row.limitedRunId === run.id &&
+        row.limitResumes !== 1 &&
+        (yield* projections.hasRunInterruptRequest(threadId, run.id))
+      ) {
+        return gone;
+      }
+      if (!isRetriedSetup && run.isLast === 1) {
+        if (yield* willResumeAfterLimit(projections, threadId, settings)) return null;
+        const last = yield* projections.getThreadRecords(threadId, ["runs"], { runIds: [run.id] });
+        for (const failed of last.runs) {
+          if (yield* orchestrator.restartContinuationOwed(failed)) return null;
+        }
+      }
+      return { outcome: "failed", at: run.setupFailedAt ?? run.endedAt ?? now } as const;
     }
-    return { outcome: "failed", at: row.lastEndedAt ?? now } as const;
+    return row.isGone === 1 ? gone : null;
   });
 
   const saveFirstTurns = Effect.fnUntraced(function* (initiativeId: ThreadId) {
-    const { lastTurnRunId } = ProjectionStore.shellRunSql(sql);
-    const open = yield* sql<Parameters<typeof readFirstTurn>[1]>`
+    const open = yield* sql<OpenStart>`
       SELECT s.worker_thread_id AS "id",
         t.thread_id IS NULL OR t.archived_at IS NOT NULL OR t.deleted_at IS NOT NULL
           OR COALESCE(json_extract(t.payload_json, '$.settledOverride') = 'settled', 0) AS "isGone",
         json_extract(t.payload_json, '$.limitRecovery.runId') AS "limitedRunId",
-        json_extract(t.payload_json, '$.limitRecovery.autoResume') AS "limitResumes",
-        (
-          SELECT MIN(r.completed_at) FROM orchestration_v2_projection_runs r
-          WHERE r.thread_id = s.worker_thread_id AND (
-            r.status = 'completed'
-            -- Stopped after it had finished, before its files were saved.
-            OR (r.status = 'interrupted' AND ${InitiativeTaskService.stopEnded(
-              sql,
-              sql.literal("r.thread_id"),
-              sql.literal("r.run_id"),
-            )} IS NOT NULL)
-          )
-        ) AS "finishedAt",
-        last_turn.run_id AS "lastRunId", last_turn.status AS "lastStatus",
-        last_turn.completed_at AS "lastEndedAt"
+        json_extract(t.payload_json, '$.limitRecovery.autoResume') AS "limitResumes"
       FROM initiative_worker_starts s
       LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = s.worker_thread_id
-      LEFT JOIN orchestration_v2_projection_runs last_turn
-        ON last_turn.run_id = ${lastTurnRunId(sql.literal("s.worker_thread_id"))}
       WHERE s.coordinator_thread_id = ${initiativeId} AND s.first_turn IS NULL
     `;
     if (open.length === 0) return;
@@ -479,13 +528,15 @@ const make = Effect.gen(function* () {
     return yield* tasks.transact(
       Effect.gen(function* () {
         yield* catchUp(initiativeId);
-        const list = yield* tasks.list(initiativeId, { plans: true });
+        const list = yield* bases.list(initiativeId);
         const facts = yield* readFacts(initiativeId, list, inspection);
         const judged = judge(list, facts, inspection.sharesFolder);
         const claims: Array<Claim> = [];
         for (const { task, blocker } of judged) {
           if (blocker !== null) continue;
           const details = yield* tasks.details({ initiativeId, id: task.id });
+          const { base, addition } = yield* bases.startOf(initiativeId, task.id);
+          const brief = briefOf(details);
           const commandId = CommandId.make(yield* randomUuidV4);
           yield* sql`
             UPDATE initiative_task_plans SET ${sql.update({
@@ -502,8 +553,9 @@ const make = Effect.gen(function* () {
             commandId,
             fingerprint: task.plan.fingerprint,
             title: task.title,
-            brief: briefOf(details),
+            brief: addition === null ? brief : `${brief}\n\n${addition}`,
             modelSelection: task.plan.modelSelection,
+            base,
           });
         }
         return { claims, judged };
@@ -516,7 +568,7 @@ const make = Effect.gen(function* () {
    * neither a Stop nor any other change can come between this check and the worker.
    */
   const saveStart =
-    ({ initiativeId, id, commandId, fingerprint }: Claim) =>
+    ({ initiativeId, id, commandId, fingerprint, base }: Claim) =>
     (started: { readonly commitsLeftOut: number; readonly sharesFolder: boolean }) =>
       tasks.transact(
         Effect.gen(function* () {
@@ -527,17 +579,19 @@ const make = Effect.gen(function* () {
             RETURNING task_id
           `;
           if (ended.length === 0) return false;
-          const list = yield* tasks.list(initiativeId, { plans: true });
+          const list = yield* bases.list(initiativeId);
           const plan = list.tasks.find((task) => task.id === id)?.plan;
           if (plan === undefined || plan.fingerprint !== fingerprint) return false;
           const inspection = { hasRun: true, sharesFolder: started.sharesFolder };
           const facts = yield* readFacts(initiativeId, list, inspection);
           if (startBlocker(plan, facts) !== null) return false;
+          if (!bases.startsAt(initiativeId, id, base)) return false;
           yield* tasks.linkStarted({
             initiativeId,
             id,
             workerThreadId: initiativeWorkerThreadId(commandId),
             commitsLeftOut: started.commitsLeftOut,
+            base,
           });
           return true;
         }),
@@ -553,6 +607,7 @@ const make = Effect.gen(function* () {
           message: "The worker wasn't confirmed as started. Trying again is safe.",
           commandIdSpent: false,
         };
+    if (reason === "base-changed") bases.drop(claimed.initiativeId, claimed.id);
     const now = yield* DateTime.now;
     const retryAt = DateTime.formatIso(DateTime.add(now, { milliseconds: RETRY_MS }));
     const result = () => {
@@ -582,7 +637,7 @@ const make = Effect.gen(function* () {
   });
 
   const startWorker = (claimed: Claim) => {
-    const { initiativeId, commandId, title, brief, modelSelection } = claimed;
+    const { initiativeId, commandId, title, brief, modelSelection, base } = claimed;
     const { instanceId, model, options = [] } = modelSelection;
     return workerStart
       .start({
@@ -591,6 +646,7 @@ const make = Effect.gen(function* () {
         title,
         brief,
         target: { providerInstanceId: instanceId, model, options },
+        base: base === null ? undefined : { branch: base.branch, commit: base.commit },
         onSave: saveStart(claimed),
       })
       .pipe(
@@ -619,10 +675,28 @@ const make = Effect.gen(function* () {
       );
   };
 
+  // Approvals from before it was switched on: a Stop from now on counts, an earlier one doesn't.
+  // Without that count a Stop could be missed, so then nothing is started.
+  const countsStops =
+    store.planApproval &&
+    (yield* sql.withTransaction(trackStops(sql)).pipe(
+      Effect.retry({ times: 4 }),
+      Effect.as(true),
+      Effect.catchCause((cause) =>
+        Effect.as(
+          Effect.logError(
+            "Approved tasks won't start until T3 Code restarts: could not count earlier stops",
+            { cause },
+          ),
+          false,
+        ),
+      ),
+    ));
+
   const start: InitiativeQueueService["Service"]["start"] = Effect.fn(
     "InitiativeQueueService.start",
-  )(function* ({ readPullRequestState }) {
-    if (!store.planApproval) return;
+  )(function* ({ readPullRequestState, readPullRequest }) {
+    if (!countsStops) return;
     const scope = yield* Effect.scope;
 
     const lookUp = (key: string, pullRequest: InitiativeTaskPullRequest) =>
@@ -668,13 +742,19 @@ const make = Effect.gen(function* () {
 
     /** Returns when the initiative needs a pass again without anything telling of it. */
     const pass = Effect.fn("InitiativeQueueService.pass")(function* (initiativeId: ThreadId) {
+      const startedAt = yield* Clock.currentTimeMillis;
       yield* tasks.transact(catchUp(initiativeId));
       const sendAt = yield* sendNotice(initiativeId);
-      const list = yield* tasks.list(initiativeId, { plans: true });
+      const { next: lookAt, list } = yield* bases.look(initiativeId, {
+        nowMs: startedAt,
+        readPullRequest,
+        scope,
+        onFound: want,
+      });
       const lookUpAt = yield* lookUpAwaited(list);
       const nowMs = yield* Clock.currentTimeMillis;
       const recheckAt = nowMs + RECHECK_MS;
-      let next = Math.min(lookUpAt, sendAt);
+      let next = Math.min(lookUpAt, sendAt, lookAt);
       const ready = { hasRun: true, folderInUse: false, room: 1, limitOf: () => null };
       const mayStart = list.tasks.some(({ plan }) => startBlocker(plan!, ready) === null);
       const inspection = mayStart
@@ -765,6 +845,8 @@ const make = Effect.gen(function* () {
     const initiativeChanges = yield* store.subscribeChanges;
     yield* forkParked(Stream.runForEach(taskChanges, () => want));
     yield* forkParked(Stream.runForEach(initiativeChanges, () => want));
+    const runChanges = yield* runs.changes;
+    yield* forkParked(Stream.runForEach(runChanges, () => Effect.andThen(want, notifyShown)));
     yield* forkParked(
       Stream.runForEach(orchestrator.streamReactorEvents("withTurnItems"), (event) =>
         !affectsQueue(event)
@@ -790,7 +872,7 @@ const make = Effect.gen(function* () {
       return yield* sql
         .withTransaction(
           Effect.gen(function* () {
-            const list = yield* tasks.list(initiativeId, { plans: true });
+            const list = yield* bases.list(initiativeId);
             const facts = yield* readFacts(initiativeId, list, inspection);
             const judged = judge(list, facts, inspection.sharesFolder);
             return {
@@ -825,17 +907,7 @@ const make = Effect.gen(function* () {
     );
   };
 
-  if (store.planApproval) {
-    // Approvals from before it was switched on: a Stop from now on counts, an earlier one doesn't.
-    yield* sql
-      .withTransaction(trackStops(sql))
-      .pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("Could not count the stops of approved work", { cause }),
-        ),
-      );
-  }
-  return InitiativeQueueService.of({ start, subscribeList });
+  return InitiativeQueueService.of({ start, list: bases.list, subscribeList });
 });
 
 export const layer = Layer.effect(InitiativeQueueService, make);

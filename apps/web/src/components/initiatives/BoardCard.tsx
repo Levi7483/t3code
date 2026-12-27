@@ -1,16 +1,22 @@
+import { awaitsApproval } from "@t3tools/client-runtime/initiative-plan";
 import type { InitiativeTaskRow } from "@t3tools/client-runtime/initiative-task-list";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
+import { T, useGT } from "gt-react";
 import { memo } from "react";
 
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { InlineButton } from "../ui/button";
 import { Spinner } from "../ui/spinner";
+import { ApproveButton } from "./ApproveButton";
 import { useOpenBoardIssueLink } from "./boardIssueLinks";
+import type { UnsavedPlace } from "./initiativeTaskDrafts";
 import { TaskWorker } from "./InitiativeTaskInfo";
 import { InitiativeTaskMenu, type InitiativeTaskMenuMove } from "./InitiativeTaskMenu";
+import { UnsavedLine } from "./PlanTaskInfo";
 import type { InitiativeTaskDecision } from "./useInitiativeTaskChanges";
+import type { PlanVersion } from "./usePlanActions";
 
 export type OpenTask = (id: InitiativeTaskId) => void;
 
@@ -18,6 +24,8 @@ export interface BoardCardActions {
   readonly onOpen: OpenTask;
   readonly onDecide: (id: InitiativeTaskId, decision: InitiativeTaskDecision) => void;
   readonly onMove: (id: InitiativeTaskId, to: InitiativeTaskMenuMove) => void;
+  readonly onApprove: (versions: ReadonlyArray<PlanVersion>) => void;
+  readonly onWithdraw: (id: InitiativeTaskId) => void;
 }
 
 /** Opens the task beside the board. Focus comes back here when it closes. */
@@ -79,6 +87,58 @@ export function BoardCardDetails({
   );
 }
 
+/** That a task waits for the user's approval, and why it can't be approved now. */
+function CardApproval({
+  row: { task },
+  version,
+  unsaved,
+  refused,
+  canChange,
+  onApprove,
+}: {
+  readonly row: InitiativeTaskRow;
+  readonly version: PlanVersion | null;
+  readonly unsaved: UnsavedPlace | null;
+  readonly refused: string | undefined;
+  readonly canChange: boolean;
+  readonly onApprove: BoardCardActions["onApprove"];
+}) {
+  const gt = useGT();
+  const { title } = task;
+  return (
+    <div className="flex flex-col items-start gap-1 text-xs">
+      <div>
+        <p className="text-secondary-label">
+          <T>Waiting for your approval</T>
+        </p>
+        {task.plan?.approval === "changed" ? (
+          <p className="text-warning-foreground">
+            <T>Changed since you approved it</T>
+          </p>
+        ) : null}
+      </div>
+      {canChange ? (
+        <>
+          <ApproveButton
+            size="xs"
+            aria-label={gt`Approve: ${{ title }}`}
+            versions={version && [version]}
+            onApprove={onApprove}
+          >
+            <T context="verb, lets a task of an initiative start">Approve</T>
+          </ApproveButton>
+          {unsaved === null ? null : <UnsavedLine place={unsaved} />}
+        </>
+      ) : null}
+      {refused === undefined ? null : (
+        <p role="alert" className="text-destructive wrap-anywhere">
+          {refused}
+        </p>
+      )}
+    </div>
+  );
+}
+
 /** What a task's card shows. Memoized, so that a change to one task redraws only its own card. */
 export const BoardCard = memo(function BoardCard({
   threadRef,
@@ -89,9 +149,16 @@ export const BoardCard = memo(function BoardCard({
   canMove,
   canMoveUp,
   canMoveDown,
+  isQueued,
+  isApproving,
+  fingerprint,
+  unsaved,
+  refused,
   onOpen,
   onDecide,
   onMove,
+  onApprove,
+  onWithdraw,
 }: BoardCardActions & {
   readonly threadRef: ScopedThreadRef;
   readonly row: InitiativeTaskRow;
@@ -102,8 +169,17 @@ export const BoardCard = memo(function BoardCard({
   readonly canMove: boolean;
   readonly canMoveUp: boolean;
   readonly canMoveDown: boolean;
+  readonly isQueued: boolean;
+  /** It was dropped on Queued, and the list does not show that yet. */
+  readonly isApproving: boolean;
+  /** Of the version that approving it now approves, null while it can't be approved. */
+  readonly fingerprint: string | null;
+  readonly unsaved: UnsavedPlace | null;
+  /** Why it was refused last. */
+  readonly refused: string | undefined;
 }) {
-  const { id } = row.task;
+  const { id, plan } = row.task;
+  const version = fingerprint === null ? null : { id, fingerprint };
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-1">
       <div className="flex min-h-6 min-w-0 items-start gap-1.5">
@@ -116,11 +192,31 @@ export const BoardCard = memo(function BoardCard({
             moves={
               canMove ? { up: canMoveUp, down: canMoveDown, onMove: (to) => onMove(id, to) } : null
             }
+            approve={
+              plan === undefined || isQueued || row.stage !== "todo" || plan.starting
+                ? undefined
+                : { version, onApprove: (chosen) => onApprove([chosen]) }
+            }
+            onWithdraw={isQueued && plan?.starting === false ? onWithdraw : undefined}
             onDecide={onDecide}
           />
         )}
       </div>
       <BoardCardDetails threadRef={threadRef} row={row} workerName={workerName} />
+      {isApproving ? null : awaitsApproval(row.task) ? (
+        <CardApproval
+          row={row}
+          version={version}
+          unsaved={unsaved}
+          refused={refused}
+          canChange={canChange}
+          onApprove={onApprove}
+        />
+      ) : plan?.starting === true && !isQueued ? (
+        <p className="text-xs text-secondary-label">
+          <T>Starting…</T>
+        </p>
+      ) : null}
     </div>
   );
 });

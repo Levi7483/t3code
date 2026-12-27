@@ -9,6 +9,11 @@ import {
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import type { Initiative, InitiativeListResult } from "@t3tools/contracts/initiative";
+import type {
+  InitiativeLastSeen,
+  InitiativeLastSeenResult,
+  InitiativeMarkSeenInput,
+} from "@t3tools/contracts/initiativeLastSeen";
 import {
   type InitiativeTask,
   type InitiativeTaskCreateInput,
@@ -27,13 +32,10 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 
-import { appAtomRegistry } from "~/rpc/atomRegistry";
-import { serverEnvironment } from "~/state/server";
 import { useRequestResponses } from "~/components/chat/requestResponses";
 import {
   answerRpc,
   dispatchedCommands,
-  ENVIRONMENT_ID,
   type FakeThread,
   installFakeEnvironment,
   liveValue,
@@ -119,8 +121,17 @@ export const running = (thread: FakeThread): FakeThread => {
   };
 };
 
+type Question = Extract<
+  FakeThread["items"][number],
+  { readonly type: "user_input_request" }
+>["questions"][number];
+
 /** The thread asking `question`, or for an approval of `npm publish` when there is none. */
-export function asking(thread: FakeThread, question: string | null, minute: number): FakeThread {
+export function asking(
+  thread: FakeThread,
+  question: string | ReadonlyArray<Question> | null,
+  minute: number,
+): FakeThread {
   const requestId = RuntimeRequestId.make(`request-${thread.id}`);
   const nodeId = NodeId.make(`node-${thread.id}`);
   const kind = question === null ? "command" : "user_input";
@@ -147,7 +158,10 @@ export function asking(thread: FakeThread, question: string | null, minute: numb
         : {
             ...item,
             type: "user_input_request",
-            questions: [{ id: "answer", header: "Question", question, options: [] }],
+            questions:
+              typeof question === "string"
+                ? [{ id: "answer", header: "Question", question, options: [] }]
+                : [...question],
           },
     ],
     runtimeRequests: [
@@ -221,6 +235,15 @@ export function serveInitiative(
     readonly readTasks?: (live: Stream.Stream<unknown>) => Stream.Stream<unknown, Error>;
     /** Answers a read of the initiatives, in place of `live`. */
     readonly readInitiatives?: (live: Stream.Stream<unknown>) => Stream.Stream<unknown, Error>;
+    /** What the user last saw, null for never. Left out, the server is too old to keep it. */
+    readonly lastSeen?: InitiativeLastSeen | null;
+    /** Answers a read of what the user last saw, in place of `live`. */
+    readonly readLastSeen?: (live: Stream.Stream<unknown>) => Stream.Stream<unknown, Error>;
+    /** Answers the nth mark as seen. `save` does what the server does with it. */
+    readonly replyToMark?: (
+      save: Effect.Effect<InitiativeLastSeen>,
+      index: number,
+    ) => Effect.Effect<InitiativeLastSeen, Error>;
     /** The project is a checkout of the repository that `pullRequest` is in, issues included. */
     readonly knowsRepository?: boolean;
   } = {},
@@ -231,17 +254,12 @@ export function serveInitiative(
     installFakeEnvironment(threads, {
       initiatives: true,
       initiativeTasks: options.supportsTasks ?? true,
+      initiativeLastSeen: options.lastSeen !== undefined,
       acceptCommands: true,
       ...(options.knowsRepository
         ? { issues: true, withoutProjects: true, extraProjects: [WEBSITE_PROJECT] }
         : {}),
     }),
-  );
-  // A closed page's cached query can keep this server's list open into the next test.
-  stack.defer(() =>
-    appAtomRegistry.refresh(
-      serverEnvironment.initiativesLive({ environmentId: ENVIRONMENT_ID, input: {} }),
-    ),
   );
   const initiatives = liveValue<InitiativeListResult>({ initiatives: [initiative] });
   const list = liveValue({ tasks: options.tasks ?? [] });
@@ -327,9 +345,47 @@ export function serveInitiative(
       }),
     ),
   );
+  const lastSeen = liveValue<InitiativeLastSeenResult>({ lastSeen: options.lastSeen ?? null });
+  const setLastSeen = (next: InitiativeLastSeen | null) =>
+    void lastSeen.update(() => ({ lastSeen: next }));
+  let lastSeenReads = 0;
+  stack.use(
+    answerRpc(WS_METHODS.initiativeLastSeenSubscribe, () => {
+      lastSeenReads += 1;
+      const live = lastSeen.subscribe();
+      return options.readLastSeen?.(live) ?? live;
+    }),
+  );
+  const marks: Array<InitiativeMarkSeenInput> = [];
+  stack.use(
+    answerRpc(WS_METHODS.initiativeLastSeenMark, (input: InitiativeMarkSeenInput) =>
+      Effect.suspend(() => {
+        const index = marks.push(input) - 1;
+        const save = Effect.map(DateTime.now, (now) => {
+          const before = lastSeen.update((same) => same).lastSeen?.tasks ?? [];
+          const seen: InitiativeLastSeen = {
+            at: DateTime.formatIso(now),
+            // A task whose state is unknown keeps its saved column.
+            tasks: input.tasks.flatMap(({ id, column }) => {
+              const kept = column ?? before.find((task) => task.id === id)?.column;
+              return kept === undefined ? [] : [{ id, column: kept }];
+            }),
+          };
+          setLastSeen(seen);
+          return seen;
+        });
+        return options.replyToMark?.(save, index) ?? save;
+      }),
+    ),
+  );
   return {
     calls,
     reads: () => reads,
+    /** Every request to mark the initiative as seen. */
+    marks,
+    lastSeenReads: () => lastSeenReads,
+    /** As when another device marks it. */
+    setLastSeen,
     setTasks: (tasks: ReadonlyArray<InitiativeTask>) => void list.update(() => ({ tasks })),
     setInitiatives: (next: ReadonlyArray<Initiative>) =>
       void initiatives.update(() => ({ initiatives: [...next] })),

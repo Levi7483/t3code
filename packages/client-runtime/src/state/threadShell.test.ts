@@ -488,6 +488,26 @@ describe("v2 thread shell lists", () => {
       ).toBe("user_input");
     }
     expect(show(root, { ...worker, archivedAt: askedAt })).toBeNull();
+    // A worker's own worker: nobody but the user answers a found question, at any depth.
+    const found = {
+      ...worker.pendingRuntimeRequest,
+      id: RuntimeRequestId.make("runtime-request:plain-text-question:run:1"),
+    };
+    const between = { ...worker, latestRunRequestedAt: askedAt, pendingRuntimeRequest: null };
+    const nested = {
+      ...worker,
+      id: ThreadId.make("nested"),
+      lineage: { ...worker.lineage, parentThreadId: worker.id },
+    };
+    const middle = threads.threadShellAtom({ environmentId, threadId: worker.id });
+    const showNested = (parent: OrchestrationV2ThreadShell, request: typeof found) => {
+      const top = show(root, parent, { ...nested, pendingRuntimeRequest: request });
+      return [registry.get(middle)?.pendingSubagentRequest ?? null, top];
+    };
+    expect(showNested(between, worker.pendingRuntimeRequest)).toEqual([null, null]);
+    expect(showNested(between, found)).toEqual(["user_input", "user_input"]);
+    const running = { status: "running", activityRunStatus: "running" } as const;
+    expect(showNested({ ...between, ...running }, found)).toEqual(["user_input", "user_input"]);
     expect(show(root, { ...worker, pendingRuntimeRequest: null })).toBeNull();
     dispose();
     registry.dispose();
@@ -576,6 +596,27 @@ describe("v2 thread shell lists", () => {
     expect(registry.get(parent)?.pendingSubagentRequest).toBeNull();
     expect(registry.get(sideChats).map((thread) => thread.pendingSubagentRequest)).toEqual([null]);
     expect(registry.get(inputs)).toEqual([]);
+
+    // Readers tell from the list whether a side chat has started, but do not follow its work.
+    const listWith = (change: Partial<OrchestrationV2ThreadShell>) => {
+      registry.set(snapshotAtom(environmentId), {
+        ...v2ShellSnapshot,
+        threads: [root, { ...sideChat, ...change }],
+      });
+      return registry.get(sideChats);
+    };
+    const idle = { status: "idle", activityRunStatus: null, latestRunId: null } as const;
+    expect(listWith(idle).map((thread) => thread.latestUserMessageAt)).toEqual([null]);
+    const sent = listWith({ ...idle, latestUserMessageAt: v2Now });
+    expect(sent.map((thread) => thread.latestUserMessageAt)).toEqual(["2026-06-20T00:00:00.000Z"]);
+    const later = DateTime.add(v2Now, { minutes: 1 });
+    expect(listWith({ latestUserMessageAt: v2Now })).toBe(sent);
+    expect(listWith({ latestUserMessageAt: later, updatedAt: later, itemCount: 9 })).toBe(sent);
+    expect(
+      listWith({ latestUserMessageAt: later, archivedAt: later }).map(
+        (thread) => thread.archivedAt,
+      ),
+    ).toEqual(["2026-06-20T00:01:00.000Z"]);
     disposeSideChats();
     disposeNavigation();
     disposeInputs();

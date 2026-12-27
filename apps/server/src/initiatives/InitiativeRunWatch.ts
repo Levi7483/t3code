@@ -127,6 +127,8 @@ const make = Effect.gen(function* () {
   >();
   /** Since when a user's merge has been waiting for the host. */
   const clickSeenAt = new Map<string, number>();
+  /** The user's auto-merges that the host has shown on the pull request itself. */
+  const clicksArmed = new Set<string>();
   let commands: ReadonlyArray<HeardCommand> = [];
 
   const refOf = ({ projectId, host, repository, number }: Row) => ({
@@ -214,6 +216,19 @@ const make = Effect.gen(function* () {
     });
   });
 
+  /** Whether the host has dropped the user's auto-merge, set on this one or on one that lands it. */
+  const isAutoMergeOver = Effect.fnUntraced(function* (row: Row, clickName: string, now: number) {
+    const clicked = policy.mergeClickedOn(row);
+    if (clicked === row.number || clicksArmed.has(clickName)) return true;
+    if (clicked === undefined) {
+      return now - (clickSeenAt.get(clickName) ?? now) > UNANSWERED_CLICK_KEPT;
+    }
+    return yield* pullRequests.detail({ ...refOf(row), number: clicked, allowStale: false }).pipe(
+      Effect.map((upper) => upper.state !== "merged" && !mergesItself(upper)),
+      Effect.orElseSucceed(() => false),
+    );
+  });
+
   /** Saves what the host says of a held pull request, and what nobody allowed. */
   const settle = Effect.fnUntraced(function* (
     threads: ReadonlyArray<RunThread>,
@@ -272,14 +287,19 @@ const make = Effect.gen(function* () {
       const isOpen = seen.state === "open";
       const isArmed = mergesItself(seen);
       const clickName = `${runId} ${name}`;
-      if (row.userMerged === null) clickSeenAt.delete(clickName);
-      else if (!clickSeenAt.has(clickName)) clickSeenAt.set(clickName, now);
+      if (row.userMerged === null) {
+        clickSeenAt.delete(clickName);
+        clicksArmed.delete(clickName);
+      } else if (!clickSeenAt.has(clickName)) clickSeenAt.set(clickName, now);
+      if (isArmed && row.userMerged === "auto-merge") clicksArmed.add(clickName);
       const isClickOld = now - (clickSeenAt.get(clickName) ?? now) > UNANSWERED_CLICK_KEPT;
       // Armed on one above it, this one shows nothing until it lands with that one.
       const isClickOver =
         isOpen &&
         !isArmed &&
-        (row.userMerged === "auto-merge" ? policy.wasClickedItself(row) : isClickOld);
+        (row.userMerged === "auto-merge"
+          ? yield* isAutoMergeOver(row, clickName, now)
+          : isClickOld);
 
       const problem = (kind: string, question: string, by: "merge" | "ready") =>
         saveProblem(runId, {

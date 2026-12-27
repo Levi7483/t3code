@@ -80,6 +80,7 @@ const descriptor = {
   capabilities: {
     repositoryIdentity: true,
     sideChats: true,
+    workerSideChats: true,
     freshContext: true,
     worktreeLaunchWithoutBaseRef: true,
     fileAttachments: { maxUploadBytes: 10_000_000 },
@@ -491,6 +492,13 @@ const handlers: Record<string, (input: never) => unknown> = {
           ...(command.sideChat ? { sideChatOf: command.sourceThreadId } : {}),
           runs: [],
           items: [],
+          shell: {
+            latestUserMessageAt: null,
+            // Copied, as the server does.
+            interactionMode:
+              threads.find(({ id }) => id === command.sourceThreadId)?.shell?.interactionMode ??
+              "default",
+          },
         };
         threads = [...threads, fork];
         sequence += 1;
@@ -784,6 +792,8 @@ export function installFakeEnvironment(
     readonly initiatives?: boolean;
     /** The server also keeps a list of tasks for each initiative. */
     readonly initiativeTasks?: boolean;
+    /** The server keeps what the user last saw of each initiative. */
+    readonly initiativeLastSeen?: boolean;
     /** The user approves an initiative's tasks before their workers start. */
     readonly initiativePlanApproval?: boolean;
     /** Initiatives can follow a Linear project. */
@@ -794,16 +804,20 @@ export function installFakeEnvironment(
     readonly initiativeRuns?: boolean;
     /** The server can show issues, also when no thread has one. */
     readonly issues?: boolean;
+    /** False for a server that has side chats, but not of workers. */
+    readonly workerSideChats?: boolean;
   },
 ): Disposable {
   const capabilities: Readonly<Record<string, boolean>> = {
     ...(options?.initiatives ? { initiatives: true, scheduledTaskThreadModes: true } : {}),
     ...(options?.initiativeTasks ? { initiativeTasks: true } : {}),
+    ...(options?.initiativeLastSeen ? { initiativeLastSeen: true } : {}),
     ...(options?.initiativePlanApproval ? { initiativePlanApproval: true } : {}),
     ...(options?.initiativeLinear ? { initiativeLinear: true } : {}),
     ...(options?.initiativeLinearSuggestions ? { initiativeLinearSuggestions: true } : {}),
     ...(options?.initiativeRuns ? { initiativeRuns: true } : {}),
     ...(options?.issues ? { issues: true } : {}),
+    ...(options?.workerSideChats === false ? { workerSideChats: false } : {}),
   };
   threads = fixtures;
   baseServerConfig = {

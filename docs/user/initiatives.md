@@ -20,11 +20,13 @@ In the mobile app, the coordinator and its workers open as ordinary threads. Cre
 
 The **Overview** panel beside the coordinator chat groups the workers by what they need: waiting on you, ready for review, working, done or settled. Select a worker to open its thread. **Settled** starts closed; select it to see the workers in it.
 
-When a worker asks a question or needs an approval, answer it right in the panel or on the [board](#board). Requests are queued with the longest waiting first. Once your answer is accepted, the next one opens by itself. Requests that arrive in the meantime join the end of the queue. Drag the panel's left edge to make room for long questions. To attach a file to an answer, open the worker's thread; anything you typed in the panel is there too. An answer with files attached is sent from there.
+When a worker asks a question or needs an approval, answer it right in the panel or on the [board](#board). Requests are queued with the longest waiting first. Once your answer is accepted, the next one opens by itself. Requests that arrive in the meantime join the end of the queue. Drag the panel's left edge to make room for long questions. To attach a file to an answer, open the worker's thread; anything you typed in the panel is there too. An answer with files attached is sent from there. If a question doesn't give you enough to decide, select **Explain**: a [side chat](./thread-sidebar.md#side-chats) with a recommendation opens as a tab next to **Overview**.
+
+If an agent stops with a question it only wrote in the chat, it shows up here too. T3 Code uses your [text generation model](./text-generation.md) to notice it, so it can miss one or show one that isn't needed; dismiss it if so. A question a worker asked before its pull requests were merged or closed goes away by itself once they all are.
 
 In the sidebar, the target icon marks coordinator chats, so you can tell them from ordinary threads.
 
-A worker counts as settled once all its pull requests are merged, or when you select **Settle**. **Reopen** undoes either one.
+A worker counts as settled once all its pull requests are merged, or when you select **Settle**. **Reopen** undoes either one. A pull request that T3 Code added only because it is in the same stack counts only if the worker has none of its own.
 
 ## Tasks
 
@@ -38,8 +40,9 @@ The board shows the same tasks in columns: **To do**, **Working**, **Needs you**
 
 - Cards move by themselves as their workers, pull requests and linked Linear issues change, so you can't drag one to another column. Drag a card inside **To do** to change the order of the work. A card's menu can move it too, and marks its task done or cancels it.
 - Select a card's title to open its task beside the board, where you can edit it, mark it done or cancel it. **New task** adds one. What you type is also there in the **Tasks** tab until you save it. Back closes the task first, and then leaves the board.
-- **Needs you** holds everything that waits for you, longest wait first: tasks, workers without a task, and the coordinator. Answer questions and approvals there without opening a thread.
+- **Needs you** holds everything that waits for you, longest wait first: tasks, workers without a task, and the coordinator. Answer questions and approvals there without opening a thread. **Explain** on a question takes you to the worker's chat, with the explanation beside it; Back returns to the board.
 - Workers without a task are otherwise not on the board. The line above the columns says how many there are and opens them in the **Overview** panel.
+- Select **Mark as seen**, and the board says above the columns what has changed since then, such as "2 finished, 3 new", until you select it again. Select a count to see its tasks. Everyone who is signed in to the same server shares this, on all their devices.
 
 ## Instructions and memory
 

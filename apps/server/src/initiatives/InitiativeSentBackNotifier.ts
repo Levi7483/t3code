@@ -1,4 +1,4 @@
-import { CommandId, MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, MessageId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { InitiativeTask } from "@t3tools/contracts/initiativeTask";
 import {
   isDeliveredProviderTurn,
@@ -17,6 +17,7 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
+import { DispatchCondition } from "../orchestration-v2/DispatchCondition.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -66,10 +67,13 @@ const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const eventSink = yield* EventSink.EventSinkV2;
-  /** Send-backs whose message was refused for good, until the next start. */
-  const givenUp = new Set<string>();
-  /** Coordinators that were paused or archived while a send-back waited: resuming releases it. */
+  /** Send-backs with nothing left to do: told, dropped, or refused until the next start. */
+  const settled = new Set<string>();
+  const keyOf = (initiativeId: ThreadId, at: string) => `${initiativeId}:${at}`;
+  /** Coordinators seen paused or archived, until they are seen working or idle again. */
   const halted = new Set<ThreadId>();
+  /** The last turn before a resume. A Stop on it was the pause's, or is outdated by the resume. */
+  const resumedAfter = new Map<ThreadId, RunId>();
 
   /** Whether the provider took a prompt for this run. A run can be started, or even fail, without. */
   const wasPrompted = Effect.fn("InitiativeSentBackNotifier.wasPrompted")(function* (
@@ -128,51 +132,78 @@ const make = Effect.gen(function* () {
         turnItemId: derive.userTurnItem({ messageId }),
       });
       // Without a turn item it never left the queue, so someone removed it there.
-      if (run === undefined || turnItems.length === 0) return null;
-      if (yield* reachedAgent(run)) return null;
+      if (run !== undefined && turnItems.length > 0 && !(yield* reachedAgent(run))) continue;
+      // Until its turn has ended, it can still turn out not to have reached the agent.
+      if (run === undefined || ThreadManagementService.isTerminalRunStatus(run.status)) {
+        settled.add(keyOf(initiativeId, at));
+      }
+      return null;
     }
   });
 
-  const wasStopped = Effect.fn("InitiativeSentBackNotifier.wasStopped")(function* (
+  /** When the user last stopped this turn, also if it completed all the same. */
+  const stoppedAt = Effect.fn("InitiativeSentBackNotifier.stoppedAt")(function* (
     run: OrchestrationV2Run,
   ) {
     const { turnItems } = yield* projections.getThreadRecords(run.threadId, ["turnItems"], {
       turnItemRunId: run.id,
       turnItemTypes: ["run_interrupt_request"],
     });
-    return turnItems.length > 0;
+    const times = turnItems.map((item) => DateTime.toEpochMillis(item.updatedAt));
+    return times.length === 0 ? null : Math.max(...times);
   });
 
-  /** Waits for a turn that a restart still owes the coordinator, since a new one would cancel it. */
-  const isIdle = Effect.fn("InitiativeSentBackNotifier.isIdle")(function* (
+  /** Whether a message may start a turn now, or the turn that a restart still owes first. */
+  const readiness = Effect.fn("InitiativeSentBackNotifier.readiness")(function* (
     initiativeId: ThreadId,
     lastSentBackAt: string,
   ) {
-    for (;;) {
-      const { runs } = yield* projections.getThreadRecords(initiativeId, ["runs"], {
-        runStatuses: [...ThreadManagementService.ACTIVE_RUN_STATUSES, "queued"],
-        includeLatestExecutedRun: true,
-      });
-      if (runs.some((run) => run.status === "queued" || ThreadManagementService.isActiveRun(run))) {
-        return false;
-      }
-      const latest = latestExecutedRun(runs);
-      if (latest === null) return true;
-      // A message after a failure, such as a usage limit, would only fail as well.
-      if (latest.status === "failed") return false;
-      // What was sent back before a Stop would undo it, so that waits until another turn has run.
-      if (
-        latest.status === "interrupted" &&
-        latest.completedAt !== null &&
-        Date.parse(lastSentBackAt) <= DateTime.toEpochMillis(latest.completedAt) &&
-        !halted.has(initiativeId) &&
-        ((yield* wasStopped(latest)) || !(yield* wasPrompted(latest)))
-      ) {
-        return false;
-      }
-      if (!(yield* orchestrator.restartContinuationPending(latest))) return true;
-      yield* orchestrator.awaitRestartContinuation(latest);
+    const { runs } = yield* projections.getThreadRecords(initiativeId, ["runs"], {
+      runStatuses: [...ThreadManagementService.ACTIVE_RUN_STATUSES, "queued"],
+      includeLatestExecutedRun: true,
+    });
+    const resumed = halted.delete(initiativeId);
+    const latest = latestExecutedRun(runs);
+    // The pause's Stop may still be ending the turn, or a message may still be queued behind it.
+    if (
+      resumed &&
+      latest !== null &&
+      (!ThreadManagementService.isActiveRun(latest) || (yield* stoppedAt(latest)) !== null)
+    ) {
+      resumedAfter.set(initiativeId, latest.id);
     }
+    if (runs.some((run) => run.status === "queued" || ThreadManagementService.isActiveRun(run))) {
+      return "wait";
+    }
+    if (latest === null) return "ready";
+    // A message after a failure, such as a usage limit, would only fail as well.
+    if (latest.status === "failed") return "wait";
+    if (resumedAfter.get(initiativeId) !== latest.id) {
+      // What was sent back before a Stop would undo it, so that waits until another turn has run.
+      const heldFrom =
+        (yield* stoppedAt(latest)) ??
+        (latest.status === "interrupted" &&
+        latest.completedAt !== null &&
+        !(yield* wasPrompted(latest))
+          ? DateTime.toEpochMillis(latest.completedAt)
+          : null);
+      if (heldFrom !== null && Date.parse(lastSentBackAt) <= heldFrom) return "wait";
+    }
+    return (yield* orchestrator.restartContinuationPending(latest)) ? latest : "ready";
+  });
+
+  /** What to tell the coordinator about this send-back now, or null if nothing of it still holds. */
+  const messageFor = Effect.fn("InitiativeSentBackNotifier.messageFor")(function* (
+    initiativeId: ThreadId,
+    at: string,
+  ) {
+    const list = yield* tasks.list(initiativeId, { plans: true });
+    // A task that has a worker or is finished has no fingerprint.
+    const open = list.tasks.filter(
+      ({ plan }) => plan?.sentBack?.at === at && plan.fingerprint !== null,
+    );
+    if (open.length === 0) return null;
+    return { count: open.length, text: sentBackMessage(open, open[0]!.plan!.sentBack!.note) };
   });
 
   /** Tells an idle coordinator of the oldest send-back it doesn't know about. */
@@ -183,7 +214,7 @@ const make = Effect.gen(function* () {
       ORDER BY sent_back_at
     `;
     for (const { at } of sentBack) {
-      if (givenUp.has(`${initiativeId}:${at}`)) continue;
+      if (settled.has(keyOf(initiativeId, at))) continue;
       const id = yield* findUnusedId(initiativeId, at);
       if (id === null) continue;
       const membership = yield* store.membershipOf(initiativeId);
@@ -192,29 +223,47 @@ const make = Effect.gen(function* () {
         halted.add(initiativeId);
         return;
       }
-      if (!(yield* isIdle(initiativeId, sentBack.at(-1)!.at))) return;
-      const list = yield* tasks.list(initiativeId, { plans: true });
-      // A task that has a worker or is finished has no fingerprint.
-      const open = list.tasks.filter(
-        ({ plan }) => plan?.sentBack?.at === at && plan.fingerprint !== null,
-      );
-      if (open.length === 0) continue;
-      halted.delete(initiativeId);
+      const lastSentBackAt = sentBack.at(-1)!.at;
+      let ready = yield* readiness(initiativeId, lastSentBackAt);
+      while (typeof ready !== "string") {
+        // A message now would cancel the turn that the restart owes.
+        yield* orchestrator.awaitRestartContinuation(ready);
+        ready = yield* readiness(initiativeId, lastSentBackAt);
+      }
+      if (ready === "wait") return;
+      const message = yield* messageFor(initiativeId, at);
+      if (message === null) continue;
+      const { count, text } = message;
       const commandId = CommandId.make(id);
+      // The user can stop the coordinator or change the tasks until the thread is locked. Either
+      // brings another look.
+      const holds = Effect.gen(function* () {
+        return (
+          (yield* readiness(initiativeId, lastSentBackAt)) === "ready" &&
+          (yield* messageFor(initiativeId, at))?.text === text
+        );
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.as(
+            Effect.logWarning("Could not recheck a send-back", { threadId: initiativeId, cause }),
+            false,
+          ),
+        ),
+      );
       const sent = yield* threads
         .dispatch({
           type: "message.dispatch",
           commandId,
           threadId: initiativeId,
           messageId: MessageId.make(`message:${id}`),
-          text: sentBackMessage(open, open[0]!.plan!.sentBack!.note),
+          text,
           notification: {
             source: { kind: "system" },
             outcome: "updated",
             summary:
-              open.length === 1
+              count === 1
                 ? "1 proposed task was sent back"
-                : `${open.length} proposed tasks were sent back`,
+                : `${count} proposed tasks were sent back`,
           },
           attachments: [],
           dispatchMode: { type: "queue_after_active" },
@@ -222,7 +271,9 @@ const make = Effect.gen(function* () {
           creationSource: "server",
         })
         .pipe(
+          Effect.provideService(DispatchCondition, { commandId, holds }),
           Effect.as(true),
+          Effect.catchTags({ OrchestratorDispatchConditionError: () => Effect.succeed(true) }),
           Effect.catchCause((cause) =>
             Effect.gen(function* () {
               if (Cause.hasInterruptsOnly(cause)) return yield* Effect.failCause(cause);
@@ -233,7 +284,7 @@ const make = Effect.gen(function* () {
               });
               const receipt = yield* receipts.getByCommandId(commandId);
               if (!Option.exists(receipt, ({ status }) => status === "rejected")) return true;
-              givenUp.add(`${initiativeId}:${at}`);
+              settled.add(keyOf(initiativeId, at));
               return false;
             }),
           ),

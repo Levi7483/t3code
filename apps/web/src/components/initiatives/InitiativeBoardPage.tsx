@@ -1,12 +1,17 @@
 import { useAtomValue } from "@effect/atom-react";
-import { INITIATIVE_BOARD_COLUMNS } from "@t3tools/client-runtime/initiative-board";
+import {
+  type HeldTasks,
+  initiativeBoardColumns,
+  isNotHeld,
+  type NeedsYouEntry,
+} from "@t3tools/client-runtime/initiative-board";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { Initiative } from "@t3tools/contracts/initiative";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { part, plural, T, useGT } from "gt-react";
-import { SquareKanbanIcon } from "lucide-react";
-import { type ReactNode, useRef } from "react";
+import { MessageSquareIcon, SquareKanbanIcon } from "lucide-react";
+import { type ReactNode, useRef, useState } from "react";
 
 import { isElectron } from "~/env";
 import { workspaceAreaProps } from "~/lib/workspaceFocus";
@@ -16,6 +21,7 @@ import {
   initiativeNeedsYouAtom,
 } from "~/state/initiativeBoard";
 import { useInitiative } from "~/state/initiatives";
+import { initiativeQueueAtom, useInitiativePlanSupported } from "~/state/initiativeTasks";
 import { environmentUnreachableAtom } from "~/state/presentation";
 import { type EnvironmentQueryView, useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
@@ -30,6 +36,7 @@ import {
   WorkspaceBreadcrumbSeparator,
 } from "../WorkspaceBreadcrumb";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
+import { BoardWorkers } from "./BoardWorkers";
 import { InitiativeBoard, NewTaskButton } from "./InitiativeBoard";
 import { openInitiativeChat } from "./openInitiative";
 import { type BoardSearch, useBoardTasks } from "./useBoardTasks";
@@ -75,6 +82,7 @@ export function InitiativeBoardPage({
   readonly search: BoardSearch;
 }) {
   const found = useBoardInitiative(threadRef);
+  const hasPlan = useInitiativePlanSupported(threadRef.environmentId);
   if (found.kind === "ready") {
     return (
       <LoadedInitiative
@@ -88,7 +96,7 @@ export function InitiativeBoardPage({
   return (
     <BoardPageFrame name={null}>
       {found.kind === "loading" ? (
-        <BoardLoading />
+        <BoardLoading hasPlan={hasPlan} />
       ) : found.kind === "failed" ? (
         <BoardFailed query={found.query} />
       ) : found.kind === "disconnected" ? (
@@ -140,6 +148,13 @@ function LoadedInitiative({
     serverEnvironment.initiativeTasksLive({ environmentId, input: { initiativeId: threadId } }),
   );
   const disconnected = useDisconnected(environmentId);
+  const hasPlan = useInitiativePlanSupported(environmentId);
+  const showsWorkers = useAtomValue(
+    initiativeQueueAtom(threadKey(threadRef)),
+    (queue) => queue !== null,
+  );
+  /** What a drag keeps where it was, here because the header counts without it too. */
+  const [held, setHeld] = useState<HeldTasks>();
   const contentRef = useRef<HTMLDivElement>(null);
   const canOperate = useAtomValue(
     serverEnvironment.updateInitiativeTask.permissionAtom(environmentId),
@@ -149,9 +164,11 @@ function LoadedInitiative({
   return (
     <BoardPageFrame
       name={initiative.name}
+      isCrowded={showsWorkers}
       actions={
         <>
-          <NeedsYouButton threadRef={threadRef} onClick={tasks.showNeedsYou} />
+          <NeedsYouButton threadRef={threadRef} held={held} onClick={tasks.showNeedsYou} />
+          <BoardWorkers threadRef={threadRef} canChange={canChange} />
           {rows !== null && canChange ? (
             <NewTaskButton isInHeader onClick={() => tasks.show({ new: true })} />
           ) : null}
@@ -162,7 +179,10 @@ function LoadedInitiative({
               variant="outline"
               onClick={() => openInitiativeChat(navigate, threadRef)}
             >
-              <T>Open chat</T>
+              {showsWorkers ? <MessageSquareIcon className="sm:hidden" /> : null}
+              <span className={showsWorkers ? "max-sm:sr-only" : undefined}>
+                <T>Open chat</T>
+              </span>
             </Button>
           )}
         </>
@@ -179,11 +199,12 @@ function LoadedInitiative({
             query={query}
             canChange={canChange}
             tasks={tasks}
+            onHold={setHeld}
           />
         ) : disconnected !== null ? (
           <BoardDisconnected reason={disconnected.reason} />
         ) : query.error === null || query.isPending ? (
-          <BoardLoading />
+          <BoardLoading hasPlan={hasPlan} />
         ) : (
           <BoardFailed query={query} />
         )}
@@ -192,18 +213,21 @@ function LoadedInitiative({
   );
 }
 
-const needsYouCount = (needsYou: { readonly entries: ReadonlyArray<unknown> } | null) =>
-  needsYou?.entries.length ?? 0;
-
 function NeedsYouButton({
   threadRef,
+  held,
   onClick,
 }: {
   readonly threadRef: ScopedThreadRef;
+  readonly held: HeldTasks | undefined;
   readonly onClick: () => void;
 }) {
   const gt = useGT();
-  const count = useAtomValue(initiativeNeedsYouAtom(threadKey(threadRef)), needsYouCount);
+  const count = useAtomValue(
+    initiativeNeedsYouAtom(threadKey(threadRef)),
+    (needsYou: { readonly entries: ReadonlyArray<NeedsYouEntry> } | null) =>
+      needsYou?.entries.filter(isNotHeld(held)).length ?? 0,
+  );
   return count === 0 ? null : (
     <Button size="sm" variant="warning-outline" onClick={onClick}>
       {gt`${plural(
@@ -216,11 +240,14 @@ function NeedsYouButton({
 
 function BoardPageFrame({
   name,
+  isCrowded = false,
   actions,
   children,
 }: {
   /** The initiative's, null while there is none. */
   readonly name: string | null;
+  /** With so many actions that a narrow header has room for the initiative's name only. */
+  readonly isCrowded?: boolean;
   readonly actions?: ReactNode;
   readonly children: ReactNode;
 }) {
@@ -233,14 +260,14 @@ function BoardPageFrame({
       <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
         <WorkspacePageHeader electron={isElectron} className="border-b">
           <WorkspaceBreadcrumb ariaLabel={gt`Initiatives breadcrumb`} className="flex-1">
-            <WorkspaceBreadcrumbItem>
+            <WorkspaceBreadcrumbItem className={isCrowded ? "max-sm:hidden" : ""}>
               <Link to="/initiatives" className="hover:text-foreground">
                 <T>Initiatives</T>
               </Link>
             </WorkspaceBreadcrumbItem>
             {name === null ? null : (
               <>
-                <WorkspaceBreadcrumbSeparator />
+                <WorkspaceBreadcrumbSeparator className={isCrowded ? "max-sm:hidden" : ""} />
                 <WorkspaceBreadcrumbItem current>
                   <h1 className="truncate" dir={textDirection(name)}>
                     {name}
@@ -257,7 +284,7 @@ function BoardPageFrame({
   );
 }
 
-function BoardLoading() {
+function BoardLoading({ hasPlan }: { readonly hasPlan: boolean }) {
   const gt = useGT();
   return (
     <div
@@ -265,7 +292,7 @@ function BoardLoading() {
       aria-label={gt`Loading the board`}
       className="flex min-h-0 flex-1 gap-3 overflow-hidden p-3"
     >
-      {INITIATIVE_BOARD_COLUMNS.map((column) => (
+      {initiativeBoardColumns(hasPlan).map((column) => (
         <div key={column} className="min-w-64 flex-1 rounded-lg bg-muted/40" />
       ))}
     </div>

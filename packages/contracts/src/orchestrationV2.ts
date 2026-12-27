@@ -4528,6 +4528,20 @@ const OrchestrationV2InternalCommand = Schema.Union([
       }),
     ),
   }),
+  /**
+   * Saves the questions an agent asked in its reply instead of with a tool. An empty list marks
+   * the turn as checked. Internal so no client can put questions in an agent's name.
+   */
+  Schema.Struct({
+    type: Schema.Literal("plain_text_question.record"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    /** The turn whose reply was read. */
+    runId: RunId,
+    /** The newest run of any kind when it was read, which can be an idle compaction. */
+    expectedLatestRunId: RunId,
+    questions: Schema.Array(OrchestrationV2UserInputQuestion),
+  }),
 ]);
 export type OrchestrationV2InternalCommand = typeof OrchestrationV2InternalCommand.Type;
 

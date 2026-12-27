@@ -2970,6 +2970,19 @@ const make = Effect.gen(function* () {
                       ),
                     )
                   : Effect.succeed(false);
+              if (
+                checkedHead !== undefined &&
+                input.expectedHeadSha !== undefined &&
+                !isHeadSha(checkedHead, input.expectedHeadSha)
+              ) {
+                return Effect.fail(
+                  new PullRequestOperationError({
+                    operation: "runAction",
+                    detail:
+                      "Nothing was changed. The pull request got new commits while T3 checked it. Try again.",
+                  }),
+                );
+              }
               // A native stack names the head of each of its layers itself.
               const pinned =
                 input.expectedHeadSha !== undefined || input.stackNumber !== undefined

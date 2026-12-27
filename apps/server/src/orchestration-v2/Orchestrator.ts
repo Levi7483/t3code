@@ -125,6 +125,7 @@ import {
   turnItemsSinceContextBoundary,
 } from "./contextBoundary.ts";
 import { isPlaceholderThreadTitle } from "./placeholderThreadTitle.ts";
+import { leavesNoReceipt, plainTextQuestionIds } from "./plainTextQuestion.ts";
 import {
   combinePullRequestWatchWakes,
   extendQueuedApproval,
@@ -251,6 +252,7 @@ import { withCommandMetrics } from "../observability/Metrics.ts";
 import type { OrchestrationEffectRequestV2, PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import { DispatchCondition } from "./DispatchCondition.ts";
 import {
   DispatchModeLimit,
   exceededDispatchModeLimit,
@@ -509,6 +511,16 @@ export class OrchestratorNeedsApprovalError extends Schema.TaggedError<Orchestra
   }
 }
 
+/** Its `DispatchCondition` no longer held. Not recorded as a rejection. */
+export class OrchestratorDispatchConditionError extends Schema.TaggedError<OrchestratorDispatchConditionError>()(
+  "OrchestratorDispatchConditionError",
+  { commandId: CommandId, threadId: ThreadId },
+) {
+  override get message(): string {
+    return `Thread ${this.threadId} changed before command ${this.commandId} was sent.`;
+  }
+}
+
 /**
  * Its modes or model changed, or it was deleted, while its worker was starting. Not recorded as a
  * rejection, so the worker can be worked out again and sent with the same command.
@@ -566,6 +578,7 @@ export const OrchestratorV2Error = Schema.Union([
   OrchestratorSteerBlockedByQuestionError,
   OrchestratorInitiativeHaltedError,
   OrchestratorNeedsApprovalError,
+  OrchestratorDispatchConditionError,
   OrchestratorCoordinatorChangedError,
 ]);
 export type OrchestratorV2Error = typeof OrchestratorV2Error.Type;
@@ -997,6 +1010,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
       return command.parentThreadId;
     case "secret_request.record":
     case "link_request.record":
+    case "plain_text_question.record":
     case "feedback_request.record":
     case "handoff_request.record":
       return command.threadId;
@@ -13789,6 +13803,133 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   );
 
   /**
+   * Saves the questions found in a stopped turn's reply, unless the thread moved on since it was
+   * read. Finding none only leaves the receipt, which marks the turn as checked.
+   */
+  const dispatchPlainTextQuestionRecord = Effect.fn(
+    "orchestrationV2.dispatch.plainTextQuestionRecord",
+  )(function* (
+    command: Extract<
+      OrchestrationV2InternalCommand,
+      { readonly type: "plain_text_question.record" }
+    >,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    const { threadId, runId, questions } = command;
+    yield* refuseWhileInitiativeHalted(command);
+    const { thread, runs, runtimeRequests, subagents } = yield* loadProjectionForCommand(
+      command,
+      ["runs", "runtimeRequests", "subagents"],
+      {
+        latestRunLimit: 1,
+        runStatuses: ["queued", "preparing", "starting", "running", "waiting"],
+        runtimeRequestStatuses: ["pending"],
+        subagentStatuses: ["pending", "running", "waiting"],
+      },
+    );
+    yield* refuseMovedThread(command, thread.handoff);
+    const run = (yield* loadProjectionForCommand(command, ["runs"], { runIds: [runId] })).runs[0];
+    const rootNodeId = run?.rootNodeId ?? null;
+    if (
+      thread.archivedAt !== null ||
+      thread.deletedAt !== null ||
+      thread.settledOverride === "settled" ||
+      thread.settledAt !== null ||
+      run?.status !== "completed" ||
+      rootNodeId === null ||
+      runs.toSorted((a, b) => b.ordinal - a.ordinal)[0]?.id !== command.expectedLatestRunId ||
+      runs.some((candidate) => candidate.status === "queued" || isActiveRun(candidate)) ||
+      runtimeRequests.some((request) => request.kind !== "auth_refresh") ||
+      subagents.some((task) => task.origin === "app_owned")
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: `Thread ${threadId} moved on after run ${runId} was read.`,
+      });
+    }
+    if (questions.length === 0) return;
+
+    const attemptIds = run.activeAttemptId === null ? [] : [run.activeAttemptId];
+    const turns = yield* loadProjectionForCommand(command, ["attempts", "providerTurns"], {
+      attemptIds,
+      providerTurnAttemptIds: attemptIds,
+    });
+    const now = yield* DateTime.now;
+    const { requestId, nodeId, turnItemId } = plainTextQuestionIds(runId);
+    const emitEvent = emit(events, command);
+    const scope = {
+      threadId,
+      runId,
+      nodeId,
+      providerInstanceId: run.providerInstanceId,
+      occurredAt: now,
+    };
+    const source = {
+      providerThreadId: run.providerThreadId,
+      providerTurnId: providerTurnForRun(turns, run)?.id ?? null,
+    };
+    yield* emitEvent({
+      type: "node.updated",
+      ...scope,
+      payload: {
+        id: nodeId,
+        threadId,
+        runId,
+        parentNodeId: rootNodeId,
+        rootNodeId,
+        kind: "user_input_request",
+        status: "waiting",
+        countsForRun: false,
+        ...source,
+        nativeItemRef: null,
+        runtimeRequestId: requestId,
+        checkpointScopeId: null,
+        startedAt: now,
+        completedAt: null,
+      },
+    });
+    yield* emitEvent({
+      type: "runtime-request.updated",
+      ...scope,
+      payload: {
+        id: requestId,
+        nodeId,
+        providerTurnId: source.providerTurnId,
+        nativeRequestRef: null,
+        kind: "user_input",
+        status: "pending",
+        responseCapability: { type: "message" },
+        createdAt: now,
+        resolvedAt: null,
+      },
+    });
+    yield* emitEvent({
+      type: "turn-item.updated",
+      ...scope,
+      payload: {
+        id: turnItemId,
+        threadId,
+        runId,
+        nodeId,
+        ...source,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: yield* nextTurnItemOrdinal({ thread }),
+        status: "waiting",
+        title: null,
+        startedAt: now,
+        completedAt: null,
+        updatedAt: now,
+        type: "user_input_request",
+        requestId,
+        questions,
+        responseMode: "message",
+      },
+    });
+  });
+
+  /**
    * Records or updates the card for a link an agent asked the user to make.
    * The pairing code goes straight to the link and never through orchestration.
    */
@@ -16959,7 +17100,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       run?.providerThreadId === null
         ? undefined
         : projection.providerThreads.find((candidate) => candidate.id === run?.providerThreadId);
+    const hasEnded = run !== undefined && !isActiveRun(run) && run.status !== "queued";
     if (run === undefined || rootNode === undefined || providerThread === undefined) {
+      // Imported history has runs that never had a provider, so nothing is left to stop.
+      if (command.allowAlreadySettled === true && hasEnded) return;
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
@@ -17301,15 +17445,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
 
     if (providerTurn === undefined) {
-      // Force stop picked this run before it settled; one that ended meanwhile has nothing to stop.
-      if (
-        command.allowAlreadySettled === true &&
-        !hasBackgroundWork &&
-        !isActiveRun(run) &&
-        run.status !== "queued"
-      ) {
-        return;
-      }
+      // A run that Force stop acts on may have ended already, which leaves nothing to stop.
+      if (command.allowAlreadySettled === true && !hasBackgroundWork && hasEnded) return;
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
@@ -20101,6 +20238,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "link_request.record":
         yield* dispatchLinkRequestRecord(command, events, effects);
         break;
+      case "plain_text_question.record":
+        yield* dispatchPlainTextQuestionRecord(command, events);
+        break;
       default:
         return yield* dispatchUnsupported(command);
     }
@@ -20260,6 +20400,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     }
 
+    const condition = yield* DispatchCondition;
+    if (condition?.commandId === command.commandId && !(yield* condition.holds)) {
+      return yield* new OrchestratorDispatchConditionError({
+        commandId: command.commandId,
+        threadId: commandThreadId(command),
+      });
+    }
+
     // Recheck under the lock; the user may have raised modes since sender preflight.
     const limit = yield* DispatchModeLimit;
     if (limit !== undefined) {
@@ -20312,6 +20460,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // Closing a share again, or after it ended, is not an error.
           command.type === "thread.guest-share.close" ||
           command.type === "queued-run.reorder" ||
+          // No question found still marks the turn as checked.
+          command.type === "plain_text_question.record" ||
           // A group the thread already has changes nothing; a launch claims its command id this way.
           command.type === "thread.group.set" ||
           (command.type === "thread.delete" && command.onlyIfUnused === true),
@@ -20353,6 +20503,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           if (command.type === "message.dispatch" && command.steerFollowUpOfRunId !== undefined) {
             return yield* cause;
           }
+          if (leavesNoReceipt(command)) return yield* cause;
           const rejectedAt = yield* DateTime.now;
           const receipt = yield* eventSink
             .commitRejectedCommand({

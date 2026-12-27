@@ -1,6 +1,7 @@
 import { ProjectId, RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { type InitiativeTask, InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { PullRequestState } from "@t3tools/contracts/pullRequest";
 import type { ThreadLinkedPullRequest } from "@t3tools/contracts/threadPullRequest";
 import { describe, expect, it } from "vite-plus/test";
@@ -11,6 +12,7 @@ import {
   editTaskField,
   initiativeTaskDrop,
   initiativeTaskRows,
+  isAnswered,
   createCorrection,
   readTaskField,
   unlandedInitiativeTaskMoves,
@@ -284,6 +286,49 @@ describe("moving a task", () => {
       move("B", null, null),
       move("C", null, null),
     ]);
+  });
+
+  it("an accepted approval lands only with a list read after the reply, whatever else changed", () => {
+    const approve = (accepted: { readonly read: number | undefined } | null) => ({
+      ...move("A", null),
+      approval: { accepted },
+    });
+    const before = [task("A"), task("B")];
+    const plan = {
+      approval: "approved",
+      fingerprint: "another",
+      waitsFor: [],
+      expectedFiles: [],
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+      queued: true,
+      starting: false,
+    } as const;
+    const after = [task("A", { plan, updatedAt: "2026-06-21T00:00:00.000Z" }), task("B")];
+    const lands = (accepted: Parameters<typeof approve>[0], read: number | undefined) =>
+      [before, after].map(
+        (tasks) => unlandedInitiativeTaskMoves(tasks, [approve(accepted)], read).length === 0,
+      );
+    expect({
+      unsent: lands(null, 5),
+      sameRead: lands({ read: 4 }, 4),
+      newerRead: lands({ read: 4 }, 5),
+      firstRead: lands({ read: undefined }, 5),
+      noRead: lands({ read: undefined }, undefined),
+    }).toEqual({
+      unsent: [false, false],
+      sameRead: [false, false],
+      newerRead: [true, true],
+      firstRead: [true, true],
+      noRead: [false, false],
+    });
+    expect(
+      [move("A", null), move("A", null, at), approve(null), approve({ read: 4 })].map(isAnswered),
+    ).toEqual([false, true, false, true]);
+  });
+
+  it("an approval without a place leaves the task where it is", () => {
+    const kept = { ...move("C", null), after: undefined, approval: { accepted: null } };
+    expect(order(applyInitiativeTaskMoves(list("ABCD"), [move("D", null), kept]))).toBe("DABC");
   });
 
   it.each([

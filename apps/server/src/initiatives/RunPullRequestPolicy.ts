@@ -24,6 +24,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
 
 import type { PullRequestCaller } from "../pullRequest/PullRequestCaller.ts";
 import type { PullRequestError } from "../pullRequest/PullRequestService.ts";
@@ -48,6 +49,16 @@ interface PullRequestName {
   readonly number: number;
   readonly url?: string | undefined;
 }
+
+const SavedPullRequest = Schema.Struct({
+  host: Schema.String,
+  repository: Schema.String,
+  number: Schema.Int,
+});
+export type SavedPullRequest = typeof SavedPullRequest.Type;
+const decodeSavedPullRequest = Schema.decodeUnknownEffect(
+  Schema.NullOr(Schema.fromJsonString(SavedPullRequest)),
+);
 
 const isHeldCommitsError = Schema.is(HeldCommitsError);
 
@@ -349,6 +360,20 @@ export class RunPullRequestPolicy extends Context.Service<
     readonly opening: (
       input: OpeningInput,
     ) => Effect.Effect<"held" | "as-asked" | "as-it-is", PullRequestOperationError>;
+    /**
+     * What the task of this thread, or of the worker above it, says about its pull request, with
+     * the pull requests of the run. Null when it says nothing, and without an open run.
+     */
+    readonly startedFrom: (threadId: ThreadId) => Effect.Effect<
+      {
+        /** The one that the task updates, so it needs no other. */
+        readonly updates: SavedPullRequest | null;
+        /** The one that the thread's work was started from. */
+        readonly buildsOn: SavedPullRequest | null;
+        readonly pullRequests: ReadonlyArray<Row>;
+      } | null,
+      InitiativeRunError | SqlError.SqlError | Schema.SchemaError
+    >;
     readonly hasOpenRun: (threadId: ThreadId) => Effect.Effect<boolean, InitiativeRunError>;
     /** Null when the thread has no open run. */
     readonly join: (
@@ -363,8 +388,11 @@ export class RunPullRequestPolicy extends Context.Service<
       access: PullRequestAccess,
       input: Pick<InitiativeHeldPullRequestInput, "action" | "stackNumbers">,
     ) => Effect.Effect<InitiativeHeldPullRequestResult, PullRequestOperationError>;
-    /** Whether the user's last merge was of this one, and not of another that lands it too. */
-    readonly wasClickedItself: (row: Row) => boolean;
+    /**
+     * The pull request that the user's last merge was of: this one, or another that lands it too.
+     * Undefined once T3 has restarted.
+     */
+    readonly mergeClickedOn: (row: Row) => number | undefined;
     /** Saves what a read says, unless the user has acted since it began. False when they had. */
     readonly unlessChanged: <A, E, R>(
       row: Row,
@@ -383,7 +411,7 @@ const make = Effect.gen(function* () {
   const marksLock = yield* Semaphore.make(1);
   const acting = new Map<string, number>();
   const changedAt = new Map<string, number>();
-  const mergeClicked = new Set<string>();
+  const mergeClicks = new Map<string, number>();
   const keyOf = ({ runId, host, repository, number, url }: Row) => ({
     runId,
     host,
@@ -443,6 +471,42 @@ const make = Effect.gen(function* () {
       runs.forThread(threadId),
       (found) => found !== null && found.run.state !== "finished",
     );
+
+  const startedFrom: RunPullRequestPolicy["Service"]["startedFrom"] = Effect.fn(
+    "RunPullRequestPolicy.startedFrom",
+  )(function* (threadId) {
+    const found = yield* runs.forThread(threadId);
+    if (found === null || found.run.state === "finished") return null;
+    const [task] = yield* sql<{
+      readonly workerId: string;
+      readonly updates: string | null;
+      readonly buildsOn: string | null;
+    }>`
+      WITH RECURSIVE above(thread_id) AS (
+        SELECT ${threadId}
+        UNION
+        SELECT json_extract(t.payload_json, '$.lineage.parentThreadId')
+        FROM above JOIN orchestration_v2_projection_threads t ON t.thread_id = above.thread_id
+        WHERE json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+      )
+      SELECT t.worker_thread_id AS "workerId", p.rework_pr_json AS "updates",
+        p.base_pr_json AS "buildsOn"
+      FROM initiative_tasks t
+      JOIN initiative_task_plans p
+        ON p.coordinator_thread_id = t.coordinator_thread_id AND p.task_id = t.task_id
+      WHERE t.coordinator_thread_id = ${found.initiativeId}
+        AND t.worker_thread_id IN (SELECT thread_id FROM above)
+        AND (p.rework_pr_json IS NOT NULL OR p.base_pr_json IS NOT NULL)
+      ORDER BY p.rework_pr_json IS NULL, t.worker_thread_id <> ${threadId}
+      LIMIT 1
+    `.pipe(NodeSqliteClient.readOnly);
+    if (task === undefined) return null;
+    return {
+      updates: yield* decodeSavedPullRequest(task.updates),
+      buildsOn: task.workerId === threadId ? yield* decodeSavedPullRequest(task.buildsOn) : null,
+      pullRequests: yield* runs.pullRequests(found.run.runId),
+    };
+  });
 
   const join: RunPullRequestPolicy["Service"]["join"] = (input) =>
     runs
@@ -690,14 +754,13 @@ const make = Effect.gen(function* () {
         else acting.delete(name);
       }
     };
+    const clicksBefore = new Map(rows.map((row) => [nameOf(row), mergeClicks.get(nameOf(row))]));
     const begin = saveMarks(changes).pipe(
       Effect.andThen(
         Effect.sync(() => {
           count(1);
           for (const { row, marks } of changes) {
-            if (marks.userMerged == null) continue;
-            if (row.number === access.number) mergeClicked.add(nameOf(row));
-            else mergeClicked.delete(nameOf(row));
+            if (marks.userMerged != null) mergeClicks.set(nameOf(row), access.number);
           }
         }),
       ),
@@ -723,6 +786,10 @@ const make = Effect.gen(function* () {
           marks: { userReadied: row.userReadied, userMerged: row.userMerged },
         })),
       ).pipe(marksLock.withPermits(1));
+      for (const [name, clicked] of clicksBefore) {
+        if (clicked === undefined) mergeClicks.delete(name);
+        else mergeClicks.set(name, clicked);
+      }
     });
     const finish = (exit: Exit.Exit<A, E>) =>
       (Exit.isFailure(exit) && !lostContact(exit.cause) ? putBack : Effect.void).pipe(
@@ -994,11 +1061,12 @@ const make = Effect.gen(function* () {
     check,
     authorizeText,
     opening,
+    startedFrom,
     hasOpenRun,
     join,
     recordAutoMergeLeftOn,
     heldPullRequest,
-    wasClickedItself: (row) => mergeClicked.has(nameOf(row)),
+    mergeClickedOn: (row) => mergeClicks.get(nameOf(row)),
     unlessChanged,
   });
 });

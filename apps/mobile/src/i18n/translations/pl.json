@@ -3122,6 +3122,7 @@
   "b02499d92c282ba2": "Połączenie zostało utracone, zanim T3 Code poznał wynik. Po ponownym połączeniu sprawdź listę zadań.",
   "77d7d4acbc5570b7": "Połączenie zostało przerwane, zanim T3 Code poznał wynik. Po ponownym połączeniu sprawdź wywiad.",
   "39f04aa40f54969d": "Połączenie zostało utracone, zanim T3 Code dowiedział się, czy limit został zapisany. Po ponownym połączeniu sprawdź go.",
+  "42d2cbfba74133f7": "Połączenie zostało utracone, zanim T3 Code dowiedział się, czy tablica została oznaczona jako obejrzana. Po ponownym połączeniu sprawdź to.",
   "b29efdf49b134f68": "Połączenie zostało utracone, zanim T3 Code poznał wynik. Po ponownym połączeniu sprawdź stan inicjatywy.",
   "cd73b9f794f67323": "Coś poszło nie tak i T3 Code nie wie, jak daleko zaszła operacja. Sprawdź stan inicjatywy, a potem spróbuj ponownie.",
   "0f6d03b1323bca27": "Coś poszło nie tak. Spróbuj ponownie.",

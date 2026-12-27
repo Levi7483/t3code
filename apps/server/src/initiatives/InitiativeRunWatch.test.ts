@@ -526,9 +526,8 @@ it.effect("a worker in the project's own folder is watched like the others", () 
       const { hosted, join, pass, questions, repository } = kit;
       const { checkout, git } = repository;
       const { worker, runId } = yield* kit.running("cleanup", "feature-12");
-      yield* git(checkout, "checkout", "--quiet", "-b", "scratch");
-      yield* git(checkout, "commit", "--quiet", "--allow-empty", "-m", "Early");
       yield* git(checkout, "checkout", "--quiet", "-b", "feature-12");
+      yield* git(checkout, "commit", "--quiet", "--allow-empty", "-m", "Early");
       yield* git(checkout, "push", "--quiet", "origin", "feature-12");
       yield* hosted(12);
       yield* join(worker.id, 12);
@@ -536,6 +535,90 @@ it.effect("a worker in the project's own folder is watched like the others", () 
       yield* git(checkout, "push", "--quiet", "origin", "HEAD:main");
       yield* pass(runId);
       expect(yield* questions(runId)).toEqual([landed(12)]);
+    }),
+  ),
+);
+
+it.effect("only what was written on a worker's branch counts, in whichever version", () =>
+  withWatch((kit) =>
+    Effect.gen(function* () {
+      const { hosted, join, pass, questions, repository } = kit;
+      const { addFile, checkout, git, inClone } = repository;
+      const { worker, runId } = yield* kit.running("cleanup", "feature-12");
+      const folder = `${checkout}-worker`;
+      yield* git(checkout, "worktree", "add", "--quiet", "-b", "feature-12", folder);
+      yield* addFile(folder);
+      const colleague = yield* repository.branch("colleague");
+      const other = yield* repository.branch("other");
+      yield* git(folder, "fetch", "--quiet", "origin");
+      yield* git(folder, "cherry-pick", colleague);
+      yield* git(folder, "merge", "--quiet", "--no-edit", other);
+      yield* git(folder, "push", "--quiet", "origin", "feature-12");
+      yield* hosted(12);
+      yield* join(worker.id, 12);
+      // The user looks at another worker's branch, which exists here from then on.
+      yield* repository.branch("feature-13");
+      yield* hosted(13);
+      yield* join(worker.id, 13);
+      yield* pass(runId);
+      yield* land(repository, "colleague");
+      yield* land(repository, "other");
+      yield* pass(runId);
+      expect(yield* questions(runId)).toEqual([]);
+
+      yield* git(folder, "push", "--quiet", "origin", "HEAD:refs/heads/before");
+      yield* git(folder, "reset", "--quiet", "--hard", "HEAD~2");
+      yield* git(folder, "commit", "--quiet", "--amend", "-m", "Amended");
+      yield* inClone("fetch", "--quiet", "origin", "before:before");
+      yield* land(repository, "before");
+      yield* pass(runId);
+      expect(yield* questions(runId)).toEqual([landed(12)]);
+
+      yield* git(checkout, "fetch", "--quiet", "origin", "feature-13:feature-13");
+      yield* git(checkout, "checkout", "--quiet", "feature-13");
+      yield* pass(runId);
+      yield* addFile(checkout);
+      yield* git(checkout, "push", "--quiet", "origin", "feature-13");
+      yield* git(checkout, "checkout", "--quiet", "main");
+      yield* git(checkout, "branch", "--quiet", "-D", "feature-13");
+      yield* inClone("fetch", "--quiet", "origin", "feature-13:feature-13");
+      yield* land(repository, "feature-13");
+      yield* pass(runId);
+      expect((yield* questions(runId)).slice(1)).toEqual([landed(13)]);
+    }),
+  ),
+);
+
+it.effect("the user's auto-merge ends with the pull request it was turned on for", () =>
+  withWatch((kit) =>
+    Effect.gen(function* () {
+      const { click, host, hosted, join, pass, repository, row } = kit;
+      const { worker, runId } = yield* withOpened(kit);
+      yield* repository.branch("feature-13", "feature-12");
+      yield* hosted(13);
+      yield* join(worker.id, 13);
+      yield* pass(runId);
+      const isOver = Effect.map(row(runId, 12), (saved) => saved!.userMerged === null);
+      for (const dropped of [{ state: "closed" }, { autoMergeEnabled: false }] as const) {
+        yield* click(13, "enable-auto-merge");
+        yield* pass(runId);
+        expect(yield* isOver).toBe(false);
+        host.set(13, dropped);
+        yield* pass(runId);
+        expect(yield* isOver).toBe(true);
+        host.set(13, { state: "open", autoMergeEnabled: false });
+        yield* pass(runId);
+      }
+
+      // After a restart T3 has only seen it armed, and that is enough.
+      yield* click(12, "enable-auto-merge");
+      const policy = { ...kit.policy, mergeClickedOn: () => undefined };
+      const restarted = yield* makeWatchKit({ ...kit, policy });
+      yield* restarted.pass(runId);
+      expect(yield* isOver).toBe(false);
+      host.set(12, { autoMergeEnabled: false });
+      yield* restarted.pass(runId);
+      expect(yield* isOver).toBe(true);
     }),
   ),
 );

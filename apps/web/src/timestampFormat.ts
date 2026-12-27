@@ -256,6 +256,16 @@ function calendarDay(date: Date, timeZone: string | undefined): CalendarDay {
   return { year, index: Date.UTC(year, part("month") - 1, part("day")) / 86_400_000 };
 }
 
+/** How long ago in calendar days, in the system's zone. A time ahead of this clock is today's. */
+export function timestampDay(
+  isoDate: string,
+  nowMs: number = Date.now(),
+): "today" | "yesterday" | "earlier" {
+  const daysAgo =
+    calendarDay(new Date(nowMs), undefined).index - calendarDay(new Date(isoDate), undefined).index;
+  return daysAgo <= 0 ? "today" : daysAgo === 1 ? "yesterday" : "earlier";
+}
+
 function formatNumericDate(date: Date, sameYear: boolean, timeZone: string | undefined): string {
   if (!timeZone) {
     return (sameYear ? numericDateFormatter : numericDateWithYearFormatter).format(
