@@ -8,6 +8,7 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { formatGeneratedBranchName, sanitizeFeatureBranchName } from "@t3tools/shared/git";
 import { extractJsonObject } from "@t3tools/shared/schemaJson";
 
+import { buildGoalFitPrompt, usableGoalFit } from "./goalFit.ts";
 import type { ProviderTextGeneration } from "./textGeneration.ts";
 import {
   buildBranchNamePrompt,
@@ -259,6 +260,18 @@ export function fromRunner(
     return yield* usableWaitingQuestions(generated);
   });
 
+  const judgeGoalFit: ProviderTextGeneration["judgeGoalFit"] = Effect.fn(`${name}.judgeGoalFit`)(
+    function* (input) {
+      const generated = yield* run({
+        operation: "judgeGoalFit",
+        cwd: input.cwd,
+        modelSelection: input.modelSelection,
+        ...buildGoalFitPrompt(input),
+      });
+      return usableGoalFit(generated);
+    },
+  );
+
   return {
     generateCommitMessage,
     generatePrContent,
@@ -267,5 +280,6 @@ export function fromRunner(
     generateReviewGuide,
     generateTranscriptionPostProcessing,
     findWaitingQuestions,
+    judgeGoalFit,
   } satisfies ProviderTextGeneration;
 }

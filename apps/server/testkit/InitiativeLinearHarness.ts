@@ -35,6 +35,7 @@ import * as BackgroundPolicy from "../src/background/BackgroundPolicy.ts";
 import * as InitiativeLinearService from "../src/initiatives/InitiativeLinearService.ts";
 import { InitiativePlanApproval } from "../src/initiatives/InitiativePlanApproval.ts";
 import * as InitiativePlanService from "../src/initiatives/InitiativePlanService.ts";
+import * as InitiativeRunStore from "../src/initiatives/InitiativeRunStore.ts";
 import * as InitiativeService from "../src/initiatives/InitiativeService.ts";
 import * as InitiativeStore from "../src/initiatives/InitiativeStore.ts";
 import * as InitiativeTaskService from "../src/initiatives/InitiativeTaskService.ts";
@@ -328,6 +329,7 @@ const layerServer = (
   },
 ) =>
   InitiativePlanService.layer.pipe(
+    Layer.provideMerge(InitiativeRunStore.layer),
     Layer.provideMerge(InitiativeLinearService.layer),
     Layer.provideMerge(InitiativeTaskService.layer),
     Layer.provideMerge(InitiativeService.layer),

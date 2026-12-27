@@ -141,6 +141,22 @@ export interface WaitingQuestionsResult {
   }>;
 }
 
+export interface GoalFitInput {
+  cwd: string;
+  /** Of an initiative's autonomous run. */
+  goal: string;
+  /** Of a task that its coordinator proposed. */
+  title: string;
+  description: string;
+  modelSelection: ModelSelection;
+  projectId?: ProjectId | null | undefined;
+}
+
+export interface GoalFitResult {
+  inside: boolean;
+  reason: string;
+}
+
 export interface ProviderTextGeneration {
   readonly generateTranscriptionPostProcessing: (
     input: TranscriptionPostProcessingInput,
@@ -169,4 +185,7 @@ export interface ProviderTextGeneration {
   readonly findWaitingQuestions: (
     input: WaitingQuestionsInput,
   ) => Effect.Effect<WaitingQuestionsResult, TextGenerationError>;
+
+  /** Never answered by another model than the one asked for. */
+  readonly judgeGoalFit: (input: GoalFitInput) => Effect.Effect<GoalFitResult, TextGenerationError>;
 }

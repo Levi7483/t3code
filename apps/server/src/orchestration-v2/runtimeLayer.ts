@@ -365,8 +365,18 @@ const layerInitiativeTaskServiceProvided = InitiativeTaskService.layer.pipe(
   Layer.provide(layerEventSink),
   Layer.provide(InitiativeStore.layer),
 );
+/** One instance, so that the interview hears what any other part saves. */
+export const layerInitiativeRunStoreProvided = InitiativeRunStore.layer.pipe(
+  Layer.provide(InitiativeStore.layer),
+);
 const layerInitiativePlanServiceProvided = InitiativePlanService.layer.pipe(
-  Layer.provide(Layer.merge(layerInitiativeTaskServiceProvided, InitiativeStore.layer)),
+  Layer.provide(
+    Layer.mergeAll(
+      layerInitiativeTaskServiceProvided,
+      layerInitiativeRunStoreProvided,
+      InitiativeStore.layer,
+    ),
+  ),
 );
 const layerInitiativeLinearServiceProvided = InitiativeLinearService.layer.pipe(
   Layer.provide(
@@ -403,10 +413,6 @@ const layerInitiativeWorkerStartProvided = InitiativeWorkerStart.layer.pipe(
       layerCommandReceiptStoreProvided,
     ).pipe(Layer.provideMerge(Layer.merge(layerProjectService, ProjectionStore.layer))),
   ),
-);
-/** One instance, so that the interview hears what any other part saves. */
-export const layerInitiativeRunStoreProvided = InitiativeRunStore.layer.pipe(
-  Layer.provide(InitiativeStore.layer),
 );
 const layerInitiativeRunFeedProvided = InitiativeRunFeed.layer.pipe(
   Layer.provide(

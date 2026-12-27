@@ -323,6 +323,7 @@ function createTextGeneration(
     generateTranscriptionPostProcessing: () =>
       Effect.succeed({ transcription: "processed transcript" }),
     findWaitingQuestions: () => Effect.succeed({ questions: [] }),
+    judgeGoalFit: () => Effect.succeed({ inside: true, reason: "" }),
     ...overrides,
   };
 
@@ -375,6 +376,7 @@ function createTextGeneration(
     generateTranscriptionPostProcessing: (input) =>
       implementation.generateTranscriptionPostProcessing(input),
     findWaitingQuestions: (input) => implementation.findWaitingQuestions(input),
+    judgeGoalFit: (input) => implementation.judgeGoalFit(input),
   };
 }
 

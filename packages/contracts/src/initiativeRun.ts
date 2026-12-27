@@ -8,7 +8,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
-import { InitiativeTaskId } from "./initiativeTask.ts";
+import { INITIATIVE_TASKS_MAX, InitiativeTaskId } from "./initiativeTask.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { PullRequestRef, PullRequestState } from "./pullRequest.ts";
 
@@ -261,6 +261,30 @@ export type InitiativeRunRetryReadyInput = typeof InitiativeRunRetryReadyInput.T
 /** To close the interview unfinished, and to open it again. */
 export const InitiativeRunCloseInput = Schema.Struct(InitiativeRunRef);
 export type InitiativeRunCloseInput = typeof InitiativeRunCloseInput.Type;
+
+export const InitiativeRunStartInput = Schema.Struct({
+  initiativeId: ThreadId,
+  /** The open run's id to go on with it, else a new one. Starting twice with an id is safe. */
+  runId: InitiativeRunId,
+  goal: Schema.String,
+  endsAt: Schema.NullOr(IsoDateTime),
+  /** Whether a second model also checks each task that the coordinator calls part of the goal. */
+  goalCheck: Schema.Struct({
+    enabled: Schema.Boolean,
+    modelSelection: Schema.NullOr(ModelSelection),
+  }),
+  /** The proposals that the user approves with this, each as they saw it. */
+  approve: Schema.Array(Schema.Struct({ id: InitiativeTaskId, fingerprint: Schema.String })).check(
+    Schema.isMaxLength(INITIATIVE_TASKS_MAX),
+  ),
+  /** The proposals that the user goes on deciding about. */
+  leave: Schema.Array(InitiativeTaskId).check(Schema.isMaxLength(INITIATIVE_TASKS_MAX)),
+});
+export type InitiativeRunStartInput = typeof InitiativeRunStartInput.Type;
+
+/** To end the run, or to end its first questions early. */
+export const InitiativeRunControlInput = Schema.Struct(InitiativeRunRef);
+export type InitiativeRunControlInput = typeof InitiativeRunControlInput.Type;
 
 /** Asked before the app marks a pull request ready or merges it. */
 export const InitiativeHeldPullRequestInput = Schema.Struct({

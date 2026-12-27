@@ -101,6 +101,9 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.initiativeRunAnswer]: AuthOrchestrationOperateScope,
   [WS_METHODS.initiativeRunClose]: AuthOrchestrationOperateScope,
   [WS_METHODS.initiativeRunReopen]: AuthOrchestrationOperateScope,
+  [WS_METHODS.initiativeRunStart]: AuthOrchestrationOperateScope,
+  [WS_METHODS.initiativeRunStop]: AuthOrchestrationOperateScope,
+  [WS_METHODS.initiativeRunSkipQuestions]: AuthOrchestrationOperateScope,
   // These mark pull requests ready, and also need the operate scope: see below.
   [WS_METHODS.initiativeRunFinish]: AuthSourceControlWriteScope,
   [WS_METHODS.initiativeRunKeepAfterAll]: AuthSourceControlWriteScope,

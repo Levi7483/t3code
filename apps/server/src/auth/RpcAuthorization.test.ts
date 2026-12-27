@@ -131,6 +131,9 @@ describe("RPC authorization scopes", () => {
       WS_METHODS.initiativeRunAnswer,
       WS_METHODS.initiativeRunClose,
       WS_METHODS.initiativeRunReopen,
+      WS_METHODS.initiativeRunStart,
+      WS_METHODS.initiativeRunStop,
+      WS_METHODS.initiativeRunSkipQuestions,
     ]) {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
     }

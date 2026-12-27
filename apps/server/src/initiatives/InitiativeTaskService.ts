@@ -214,7 +214,30 @@ interface StoredPlan {
   readonly reworkDecisionId: string | null;
   readonly reworkPullRequest: string | null;
   readonly reworkRound: number | null;
+  readonly approvedByRun: string | null;
+  readonly goalFit: "inside" | "outside" | null;
+  readonly goalReason: string | null;
+  readonly checkState: "agreed" | "outside" | "failed" | null;
+  readonly checkNote: string | null;
+  readonly userDecides: number;
 }
+
+const runInfoOf = (
+  row: StoredPlan,
+): { readonly run: NonNullable<InitiativeTaskPlan["run"]> } | undefined =>
+  row.approvedByRun === null && row.goalFit === null && row.reworkDecisionId === null
+    ? undefined
+    : {
+        run: {
+          approved: row.approvedByRun !== null,
+          fit: row.goalFit,
+          reason: row.goalReason,
+          check: row.checkState,
+          checkNote: row.checkNote,
+          userDecides: row.userDecides === 1,
+          reworks: row.reworkDecisionId !== null,
+        },
+      };
 
 /** Whether the last read found the issue in the linked project. */
 export type LinearPresence = "in-project" | "moved" | "not-visible";
@@ -465,7 +488,7 @@ const make = Effect.gen(function* () {
   const voidApproval = Effect.fnUntraced(function* (initiativeId: string, id: string) {
     yield* sql`
       UPDATE initiative_task_plans
-      SET approved_fingerprint = NULL, decision = decision + 1,
+      SET approved_fingerprint = NULL, approved_by_run = NULL, decision = decision + 1,
         updated_at = ${DateTime.formatIso(yield* DateTime.now)}
       WHERE coordinator_thread_id = ${initiativeId} AND task_id = ${id}
         AND approved_fingerprint IS NOT NULL
@@ -577,6 +600,7 @@ const make = Effect.gen(function* () {
       readonly archived: number;
       readonly paused: number;
       readonly linearProjectGone: number;
+      readonly firstQuestions: number;
       readonly modelSelection: string;
     }>`
       SELECT i.archive_started_at IS NOT NULL OR t.archived_at IS NOT NULL AS "archived",
@@ -585,6 +609,10 @@ const make = Effect.gen(function* () {
           SELECT 1 FROM initiative_linear link
           WHERE link.coordinator_thread_id = ${id} AND link.project_gone_at IS NOT NULL
         ) AS "linearProjectGone",
+        EXISTS (
+          SELECT 1 FROM initiative_runs run
+          WHERE run.coordinator_thread_id = ${id} AND run.state = 'first-questions'
+        ) AS "firstQuestions",
         json_extract(t.payload_json, '$.modelSelection') AS "modelSelection"
       FROM initiatives i
       JOIN orchestration_v2_projection_threads t ON t.thread_id = i.coordinator_thread_id
@@ -752,7 +780,9 @@ const make = Effect.gen(function* () {
         sent_back_at AS "sentBackAt", sent_back_note AS "sentBackNote",
         start_command_id AS "startCommandId", problem, retry_at AS "retryAt",
         rework_decision_id AS "reworkDecisionId", rework_pr_json AS "reworkPullRequest",
-        rework_round AS "reworkRound",
+        rework_round AS "reworkRound", approved_by_run AS "approvedByRun", goal_fit AS "goalFit",
+        goal_reason AS "goalReason", check_state AS "checkState", check_note AS "checkNote",
+        user_decides AS "userDecides",
         (
           SELECT started.commits_left_out FROM initiative_tasks t
           JOIN initiative_worker_starts started ON started.worker_thread_id = t.worker_thread_id
@@ -771,7 +801,9 @@ const make = Effect.gen(function* () {
             row.modelSelection === null
               ? Effect.succeed(null)
               : decodeModelSelection(row.modelSelection),
-        }).pipe(Effect.map((decoded) => [taskId, { ...row, ...decoded }] as const)),
+        }).pipe(
+          Effect.map((decoded) => [taskId, { ...row, ...decoded, ...runInfoOf(row) }] as const),
+        ),
       ),
     );
     const compared = facts.flatMap((fact) =>
@@ -945,6 +977,7 @@ const make = Effect.gen(function* () {
               archived: initiative.archived === 1,
               paused: initiative.paused === 1,
               queueStopped: queue.stopped !== null,
+              firstQuestions: initiative.firstQuestions === 1,
               linearProjectGone: initiative.linearProjectGone === 1,
             },
             bases: options.bases,

@@ -5,7 +5,6 @@ import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 
@@ -119,14 +118,7 @@ export const withRuns = <A, E, R>(
   body: (kit: InitiativeRunKit) => Effect.Effect<A, E, R>,
   options?: Parameters<typeof InitiativeLinearHarness.withServer>[1],
 ) =>
-  InitiativeLinearHarness.withServer(
-    (kit) =>
-      makeRunKit(kit).pipe(
-        Effect.flatMap(body),
-        Effect.provide(Layer.fresh(InitiativeRunStore.layer)),
-      ),
-    options,
-  );
+  InitiativeLinearHarness.withServer((kit) => makeRunKit(kit).pipe(Effect.flatMap(body)), options);
 
 export const refusal = <A, R>(change: Effect.Effect<A, InitiativeRunError, R>) =>
   Effect.map(Effect.flip(change), ({ reason, message }) => ({ reason, message }));

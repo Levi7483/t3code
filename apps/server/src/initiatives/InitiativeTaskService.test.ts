@@ -53,6 +53,7 @@ import * as InitiativeLastSeenService from "./InitiativeLastSeenService.ts";
 import { InitiativePlanApproval } from "./InitiativePlanApproval.ts";
 import * as InitiativeQueueService from "./InitiativeQueueService.ts";
 import * as InitiativePlanService from "./InitiativePlanService.ts";
+import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import * as InitiativeService from "./InitiativeService.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
@@ -1319,6 +1320,7 @@ const withPlanApproval = <A, E, R>(
     Effect.scoped,
     Effect.provide(
       Layer.merge(InitiativePlanService.layer, listedTasks).pipe(
+        Layer.provideMerge(InitiativeRunStore.layer),
         Layer.provideMerge(server()),
         Layer.provide(Layer.succeed(InitiativePlanApproval, true)),
         Layer.provideMerge(NodeHttpServer.layerTest),

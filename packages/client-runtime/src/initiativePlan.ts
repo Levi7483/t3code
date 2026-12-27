@@ -166,6 +166,7 @@ type InitiativePlanWait =
         | "archived"
         | "paused"
         | "queue-stopped"
+        | "first-questions"
         | "slot"
         | "never-ran"
         | "shared-folder"

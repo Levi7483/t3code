@@ -2266,6 +2266,18 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:initiative-run:reopen",
       tag: WS_METHODS.initiativeRunReopen,
     }),
+    startInitiativeRun: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiative-run:start",
+      tag: WS_METHODS.initiativeRunStart,
+    }),
+    stopInitiativeRun: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiative-run:stop",
+      tag: WS_METHODS.initiativeRunStop,
+    }),
+    skipInitiativeQuestions: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiative-run:skip-questions",
+      tag: WS_METHODS.initiativeRunSkipQuestions,
+    }),
     createInitiativeTask: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:initiative-tasks:create",
       tag: WS_METHODS.initiativeTasksCreate,

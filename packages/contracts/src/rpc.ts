@@ -565,11 +565,13 @@ import {
   InitiativeInterview,
   InitiativeRunAnswerInput,
   InitiativeRunCloseInput,
+  InitiativeRunControlInput,
   InitiativeRunError,
   InitiativeRunFinishInput,
   InitiativeRunInput,
   InitiativeRunKeepAfterAllInput,
   InitiativeRunRetryReadyInput,
+  InitiativeRunStartInput,
   InitiativeRunStatus,
 } from "./initiativeRun.ts";
 import {
@@ -819,6 +821,9 @@ export const WS_METHODS = {
   initiativeRunRetryReady: "initiativeRun.retryReady",
   initiativeRunClose: "initiativeRun.close",
   initiativeRunReopen: "initiativeRun.reopen",
+  initiativeRunStart: "initiativeRun.start",
+  initiativeRunStop: "initiativeRun.stop",
+  initiativeRunSkipQuestions: "initiativeRun.skipQuestions",
   initiativeTasksSubscribe: "initiativeTasks.subscribe",
   initiativeTasksSubscribeDetails: "initiativeTasks.subscribeDetails",
   initiativeTasksCreate: "initiativeTasks.create",
@@ -2967,6 +2972,24 @@ const WsInitiativeRunReopenRpc = Rpc.make(WS_METHODS.initiativeRunReopen, {
   error: Schema.Union([InitiativeRunError, EnvironmentAuthorizationError]),
 });
 
+const WsInitiativeRunStartRpc = Rpc.make(WS_METHODS.initiativeRunStart, {
+  payload: InitiativeRunStartInput,
+  success: Schema.Struct({}),
+  error: Schema.Union([InitiativeRunError, EnvironmentAuthorizationError]),
+});
+
+const WsInitiativeRunStopRpc = Rpc.make(WS_METHODS.initiativeRunStop, {
+  payload: InitiativeRunControlInput,
+  success: Schema.Struct({}),
+  error: Schema.Union([InitiativeRunError, EnvironmentAuthorizationError]),
+});
+
+const WsInitiativeRunSkipQuestionsRpc = Rpc.make(WS_METHODS.initiativeRunSkipQuestions, {
+  payload: InitiativeRunControlInput,
+  success: Schema.Struct({}),
+  error: Schema.Union([InitiativeRunError, EnvironmentAuthorizationError]),
+});
+
 const WsInitiativeTasksSubscribeRpc = Rpc.make(WS_METHODS.initiativeTasksSubscribe, {
   payload: InitiativeTaskListInput,
   success: InitiativeTaskListResult,
@@ -3308,6 +3331,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsInitiativeRunRetryReadyRpc,
   WsInitiativeRunCloseRpc,
   WsInitiativeRunReopenRpc,
+  WsInitiativeRunStartRpc,
+  WsInitiativeRunStopRpc,
+  WsInitiativeRunSkipQuestionsRpc,
   WsInitiativeTasksSubscribeRpc,
   WsInitiativeTasksSubscribeDetailsRpc,
   WsInitiativeTasksCreateRpc,
