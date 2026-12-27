@@ -372,7 +372,8 @@ it.each<readonly [string, string, Partial<InitiativeRunDecision>]>([
     pullRequests: [heldPullRequest(11)],
     reply: (save) =>
       Effect.andThen(
-        save,
+        // The page never sees its own answer when the other device's comes right after it.
+        question === FRAMEWORK ? Effect.void : save,
         Effect.sync(() => opened.server.setDecision(question, late)),
       ),
   });
