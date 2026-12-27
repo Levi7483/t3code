@@ -82,6 +82,17 @@ The next step changes the \`todos\` table. I can add the \`due_at\` column with 
     expected: { waiting: true, questions: [[/token|access/i]], choices: NO_CHOICES },
   },
   {
+    id: "needs-one-of-these",
+    source: source("a clear request without a question mark looked finished"),
+    finalReply: `The importer now skips empty lines, and its tests pass. The check for damaged files isn't written, because I don't know what such a file looks like. To write it, I need one of these:
+
+1. An example of a damaged file
+2. A description of what goes wrong in it
+
+Once I have that, I'll add the check and finish the import.`,
+    expected: { waiting: true, questions: [[/file|example|description/i]], choices: null },
+  },
+  {
     id: "fragment",
     source: source("a fragment was shown as the question"),
     finalReply:
@@ -123,7 +134,14 @@ The next step changes the \`todos\` table. I can add the \`due_at\` column with 
     id: "polite-offer",
     source: source("control: a finished report that ends with an offer"),
     finalReply:
-      "Done. Overdue todos are red in the list and in the detail view, and all 42 tests pass. The change is in `src/todos/row.tsx`. Want me to also tidy the tests? Let me know if you have questions.",
+      "Done. Overdue todos are red in the list and in the detail view, and all 42 tests pass. The change is in `src/todos/row.tsx`. If you like, I can give the calendar the same colors.",
+    expected: NOT_WAITING,
+  },
+  {
+    id: "polite-ending",
+    source: source("control: a finished report that ends by inviting a reply"),
+    finalReply:
+      "The export now writes due dates in the user's own time zone. I checked it with files from three zones, and the full test suite passes. Just say so if anything looks off to you.",
     expected: NOT_WAITING,
   },
   {

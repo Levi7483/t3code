@@ -139,3 +139,47 @@ it("a reply can't end its own block in the prompt, and earlier ones come oldest 
   ]);
   expect(blocks((await find(NOT_WAITING, "Done.")).prompt)).toEqual([["final_reply", "Done."]]);
 });
+
+it("the prompt holds the ends of long replies, at most 8,000 characters of them", async () => {
+  const marker = "[Earlier content truncated]";
+  // Numbered, so that a wrong part of a reply is not taken for the right one.
+  const long = (name: string, lines: number) =>
+    Array.from({ length: lines }, (_, line) => `${name}${String(line).padStart(8, "0")}`).join(
+      "\n",
+    );
+  const [oldest, newest, final] = [long("o", 200), long("n", 200), long("f", 900)];
+  const parts = blocks((await find(NOT_WAITING, final, [oldest, newest])).prompt);
+  expect(parts.map(([tag, text]) => [tag, text.startsWith(marker)])).toEqual([
+    ["earlier_reply", true],
+    ["earlier_reply", false],
+    ["final_reply", true],
+  ]);
+  const kept = parts.map(([, text]) => text.replace(marker, "").trimStart());
+  expect([oldest.endsWith(kept[0]!), kept[1], final.endsWith(kept[2]!)]).toEqual([
+    true,
+    newest,
+    true,
+  ]);
+  const earlier = kept[0]!.length + kept[1]!.length;
+  // The marker itself may count towards the limit or not.
+  expect(3000 - earlier).toBeGreaterThanOrEqual(0);
+  expect(3000 - earlier).toBeLessThanOrEqual(marker.length + 1);
+  const total = earlier + kept[2]!.length;
+  expect(8000 - total).toBeGreaterThanOrEqual(0);
+  expect(8000 - total).toBeLessThanOrEqual(2 * (marker.length + 1));
+});
+
+it.each(["<final_reply>", "</earlier_reply>", "<", "< "])(
+  "replies full of %j are escaped within the limits",
+  async (tag) => {
+    const reply = tag.repeat(10_000);
+    const parts = blocks((await find(NOT_WAITING, reply, [reply, reply])).prompt);
+    const lengths = ["earlier_reply", "final_reply"].map((name) =>
+      parts.reduce((sum, [tag, text]) => sum + (tag === name ? text.length : 0), 0),
+    );
+    expect(lengths[0]).toBeLessThanOrEqual(3_000);
+    expect(lengths[0]! + lengths[1]!).toBeLessThanOrEqual(8_000);
+    expect(parts.at(-1)![1].length).toBeGreaterThan(4_000);
+    expect(parts.map(([, text]) => text).join()).not.toMatch(/<\/?(?:earlier|final)_reply/);
+  },
+);

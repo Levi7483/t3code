@@ -13,7 +13,7 @@ pnpm waiting-questions --model gpt-6-luna --out runs/waiting-new --baseline runs
 
 - It uses your local Codex login, or your Claude login with `--driver claude`, like the server does.
 - `--case <id>` runs one case. `--samples <n>` changes how often each case runs (3 by default). A case fails when half or more of its samples fail.
-- A full run makes 48 small requests per model.
+- A full run makes three small requests per case and model.
 - A run writes `results.json` (the questions found and what is wrong with them) and `summary.json`, also when a case fails.
 
 The grader checks whether a question was found, how many, that each ends with a question mark and names its subject, and which choices the first one has. Read the wording in `results.json` yourself.

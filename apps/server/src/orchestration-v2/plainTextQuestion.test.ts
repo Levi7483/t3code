@@ -36,6 +36,46 @@ it.each([
   "This is blocked on the license.",
   "That is for you to decide.",
   "Ran `npm test`.\n```\nok\n```\nShip it?",
+  "To write that check, I need one of these:\n\n1. An example of a bad file\n2. A description of the format\n\nOnce I have that, I'll add it.",
+  "I need the key.",
+  "I'd need the key.",
+  "I’d need the key.",
+  "I still need the key.",
+  "I'll need the key.",
+  "I also need the key.",
+  "I need to know the date.",
+  "I need to hear from legal.",
+  "I need to have the key first.",
+  "Once I have that, I'll add it.",
+  "As soon as I get the file, I'll add it.",
+  "When I hear back, I’ll add it.",
+  ..."approve confirm decide reply answer choose pick give send tell share"
+    .split(" ")
+    .map((act) => `It ships once you ${act}.`),
+  "Reply with A, B or C.",
+  "Answer with a number.",
+  "Respond with a date.",
+  "Pick one:\n- Red\n- Blue",
+  "CHOOSE ONE:\n- Red\n- Blue",
+  "You can pick between red and blue.",
+  "You can choose between red and blue.",
+  "Pick A or B.",
+  "Awaiting your review.",
+  "Awaiting a decision.",
+  "Awaiting approval.",
+  "Awaiting confirmation.",
+  "Confirm and I'll deploy.",
+  "Approve and I’ll merge.",
+  "Say the word and it ships.",
+  "Send me the file.",
+  "Give me the file.",
+  "I don't have access to the registry.",
+  "I don’t have permission to publish.",
+  "Waiting for the user.",
+  "Waiting on the coordinator.",
+  "Waiting for a decision.",
+  "Waiting on approval.",
+  "Waiting for confirmation.",
 ])("may contain a question: %j", (text) => {
   expect(mayContainQuestion(text)).toBe(true);
 });
@@ -55,10 +95,28 @@ it.each([
   "1. Fixed the date\n2. Ran the tests",
   "A small fix\nBetter tests",
   "The grades were A: 3 and B: 4.",
+  "I need to rerun nothing.",
+  "I need to fix the tests first, then run them.",
+  "The API needs a token header.",
+  "Once the tests pass, the job ends.",
+  "It confirms the fix and I'm done.",
+  "The second run gives me the same result.",
   // A known miss: there is no mark, letter or English phrase.
   "Bitte bestätige den Merge.",
 ])("has nothing like a question: %j", (text) => {
   expect(mayContainQuestion(text)).toBe(false);
+});
+
+const longCode = "const a = 1;\n".repeat(2_000);
+it.each([
+  {
+    where: "in long code",
+    text: `Added:\n\`\`\`\n${longCode}// Merge it?\n\`\`\`\nDone.`,
+    found: false,
+  },
+  { where: "after long code", text: `Added:\n\`\`\`\n${longCode}\`\`\`\nMerge it?`, found: true },
+])("a question $where is found: $found", ({ text, found }) => {
+  expect(mayContainQuestion(text)).toBe(found);
 });
 
 const threadId = ThreadId.make("thread:worker");
