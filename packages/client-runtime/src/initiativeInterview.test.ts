@@ -12,6 +12,7 @@ import {
   changeEffect,
   finishPreview,
   interviewSections,
+  isInterviewReady,
   nextUnanswered,
   pullRequestStanding,
 } from "./initiativeInterview.ts";
@@ -200,6 +201,20 @@ it("previews what finishing releases", () => {
   expect(ids(preview.changed)).toEqual(["changed"]);
   expect(numbers(preview.released)).toEqual([1]);
   expect(numbers(preview.kept)).toEqual([2, 3]);
+});
+
+it.each([
+  ["ended", 0, 1, true],
+  ["rework", 0, 1, false],
+  ["rework", 1, 1, true],
+  ["rework", 0, 0, true],
+  ["running", 1, 0, false],
+  ["closed", 1, 0, false],
+  ["finished", 0, 0, false],
+] as const)("an interview of a run that is %s, %i unanswered, %i waiting: ready %s", (...row) => {
+  const [state, unanswered, awaitingRework, ready] = row;
+  const { run } = interview([], [], 1);
+  expect(isInterviewReady({ run: { ...run, state }, unanswered, awaitingRework })).toBe(ready);
 });
 
 it("goes from one missing answer to the next, and back to the first", () => {

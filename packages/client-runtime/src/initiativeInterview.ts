@@ -2,7 +2,10 @@ import type {
   InitiativeInterview,
   InitiativeRunDecision,
   InitiativeRunPullRequest,
+  InitiativeRunStatus,
 } from "@t3tools/contracts/initiativeRun";
+
+import type { QuestionToExplain } from "./questionExplanation.ts";
 
 type PullRequests = ReadonlyArray<InitiativeRunPullRequest>;
 type Decisions = ReadonlyArray<InitiativeRunDecision>;
@@ -16,6 +19,33 @@ export const pullRequestKey = ({
 /** Whether the user can answer it. The other kinds are only shown. */
 const isAnswerable = ({ kind }: InitiativeRunDecision) =>
   kind === "decision" || kind === "fundamental";
+
+/** Whether there is something to do in the interview, and not only rework to wait for. */
+export const isInterviewReady = ({
+  run,
+  unanswered,
+  awaitingRework,
+}: Pick<InitiativeRunStatus, "run" | "unanswered" | "awaitingRework">) =>
+  run?.state === "ended" || (run?.state === "rework" && (unanswered > 0 || awaitingRework === 0));
+
+/** What a side chat needs to explain a decision. The user's own answer is left out of it. */
+export function decisionToExplain(decision: InitiativeRunDecision): QuestionToExplain | null {
+  if (!isAnswerable(decision)) return null;
+  const { header, question, options, threadId, choice, reason, evidence } = decision;
+  const facts = [
+    ["The agent chose", choice],
+    ["Its reason", reason],
+    ["Based on", evidence],
+    ["Decided in thread", threadId],
+  ].flatMap(([label, value]) => (value ? [`${label}: ${value}`] : []));
+  return {
+    question: { header: header || "Decision", question, options },
+    context: [
+      "This came up while the initiative ran on its own, without the user. The user now answers it on the initiative's interview page, not in the main thread.",
+      ...facts,
+    ].join("\n"),
+  };
+}
 
 /** Whether the interview can't be finished without an answer to it. */
 const isRequired = (decision: InitiativeRunDecision) =>

@@ -122,6 +122,26 @@ it("names every pull request a change reworks, asks first, and starts nothing", 
   expect(opened.server.planCalls).toEqual([]);
 });
 
+it("explains a decision in a side chat of the coordinator, and only what can be answered", async () => {
+  const domain = "Buy the domain";
+  await using opened = await openInterview("interview-explain", {
+    decisions: [
+      decision(FRAMEWORK, [], { choice: "Next.js" }),
+      decision(domain, [], { kind: "left-for-you", choice: null }),
+    ],
+  });
+  await expect.element(card(domain)).toBeVisible();
+  await expect.element(button(domain, "Explain")).not.toBeInTheDocument();
+  await button(FRAMEWORK, "Change").click();
+  await page.getByLabelText("What do you want instead?").fill("Astro");
+  await button(FRAMEWORK, "Explain").click();
+  await expect.element(page.getByTestId("side-thread-pane")).toBeVisible();
+  expect(opened.server.calls).toEqual([]);
+  opened.app.router.history.back();
+  await expect.element(page.getByLabelText("What do you want instead?")).toHaveValue("Astro");
+  await button(FRAMEWORK, "Cancel").click();
+});
+
 it("shows the options, and lets a change pick one of them", async () => {
   const question = "Which page comes first?";
   await using opened = await openInterview("interview-options", {
@@ -451,10 +471,14 @@ it("can be closed from the board and reopened", async () => {
   const run = page.getByRole("region", { name: "Autonomous run" });
   await expect.element(run.getByText("Interview ready")).toBeVisible();
   await expect.element(run.getByText("1 decision needs your answer.")).toBeVisible();
+  const needsYou = page.getByRole("list", { name: "Needs you" });
+  await expect.element(page.getByRole("button", { name: "1 needs you" })).toBeVisible();
+  await expect.element(needsYou.getByRole("link", { name: "Open interview" })).toBeVisible();
   await run.getByRole("button", { name: "Interview actions" }).click();
   await page.getByRole("menuitem", { name: "Close without interview" }).click();
   await confirmation().getByRole("button", { name: "Close interview" }).click();
   await expect.element(run.getByText("Interview closed")).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "1 needs you" })).not.toBeInTheDocument();
   await run.getByRole("button", { name: "Reopen interview" }).click();
   await expect.element(run.getByText("Interview ready")).toBeVisible();
   // Its rework ended without anything new to decide.

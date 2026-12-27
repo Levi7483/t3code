@@ -1,3 +1,4 @@
+import { isInterviewReady } from "@t3tools/client-runtime/initiative-interview";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { InitiativeRunStatus } from "@t3tools/contracts/initiativeRun";
 import { Link } from "@tanstack/react-router";
@@ -18,6 +19,8 @@ import {
 } from "../ui/alert-dialog";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
+import { LandedClickGuard } from "../chat/LandedClickGuard";
+import { BOARD_CARD_CLASS } from "./BoardColumn";
 import { useInterviewActions } from "./interview/useInterviewActions";
 
 type Run = NonNullable<InitiativeRunStatus["run"]>;
@@ -43,7 +46,7 @@ export function RunCard({
 function ShownCard({
   threadRef,
   run,
-  status: { heldPullRequests, unanswered, awaitingRework, notReadied },
+  status,
   className,
 }: {
   readonly threadRef: ScopedThreadRef;
@@ -56,10 +59,9 @@ function ShownCard({
   const [isBusy, setIsBusy] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const { environmentId, threadId } = threadRef;
+  const { heldPullRequests, unanswered, notReadied } = status;
   const isOpen = run.state === "ended" || run.state === "rework";
-  const isReady =
-    run.state === "ended" || (run.state === "rework" && (unanswered > 0 || awaitingRework === 0));
+  const isReady = isInterviewReady(status);
   const change = async (request: Promise<string | null>) => {
     setIsBusy(true);
     setError(await request);
@@ -98,12 +100,7 @@ function ShownCard({
         <Button
           size="xs"
           variant={isReady ? "default" : "outline"}
-          render={
-            <Link
-              to="/initiatives/$environmentId/$initiativeId/interview"
-              params={{ environmentId, initiativeId: threadId }}
-            />
-          }
+          render={interviewLink(threadRef)}
         >
           <T>Open interview</T>
         </Button>
@@ -124,17 +121,7 @@ function ShownCard({
           </Menu>
         ) : null}
       </div>
-      {isReady && unanswered > 0 ? (
-        <p className="text-muted-foreground">
-          {gt`${plural(
-            { count: unanswered },
-            {
-              one: part`${{ count: unanswered }} decision needs your answer.`,
-              other: part`${{ count: unanswered }} decisions need your answer.`,
-            },
-          )}`}
-        </p>
-      ) : null}
+      {isReady ? <Unanswered count={unanswered} /> : null}
       {heldPullRequests > 0 ? (
         <p className="text-muted-foreground">
           {gt`${plural(
@@ -188,5 +175,55 @@ function ShownCard({
         </AlertDialogPopup>
       </AlertDialog>
     </section>
+  );
+}
+
+const interviewLink = ({ environmentId, threadId }: ScopedThreadRef) => (
+  <Link
+    to="/initiatives/$environmentId/$initiativeId/interview"
+    params={{ environmentId, initiativeId: threadId }}
+  />
+);
+
+function Unanswered({ count }: { readonly count: number }) {
+  const gt = useGT();
+  return count === 0 ? null : (
+    <p className="text-muted-foreground">
+      {gt`${plural(
+        { count },
+        {
+          one: part`${{ count }} decision needs your answer.`,
+          other: part`${{ count }} decisions need your answer.`,
+        },
+      )}`}
+    </p>
+  );
+}
+
+/** Stands for the interview among what waits for the user. `RunCard` has the rest. */
+export function InterviewCard({
+  threadRef,
+  guarded,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  /** Something in the column moved a moment ago. */
+  readonly guarded: boolean;
+}) {
+  const status = useInitiativeRunStatus(threadRef);
+  return (
+    <li data-board-card data-plan-part="interview">
+      <LandedClickGuard
+        guarded={guarded}
+        className={cn(BOARD_CARD_CLASS, "flex flex-col items-start gap-1 text-xs")}
+      >
+        <p className="py-0.5 text-sm font-medium">
+          <T>Interview ready</T>
+        </p>
+        <Unanswered count={status?.unanswered ?? 0} />
+        <Button size="xs" variant="outline" render={interviewLink(threadRef)}>
+          <T>Open interview</T>
+        </Button>
+      </LandedClickGuard>
+    </li>
   );
 }

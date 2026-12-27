@@ -330,9 +330,10 @@ const readWorkerStates = Effect.fnUntraced(function* (
 export const countOccupiedWorkers = Effect.fn("DelegatedWork.countOccupiedWorkers")(function* (
   reads: OccupiedWorkerReads,
   threadId: ThreadId,
+  except: ThreadId | null = null,
 ) {
   const workers = yield* readWorkerStates(reads, threadId);
-  return [...workers.values()].filter((worker) => worker.busy && !worker.blocked).length;
+  return [...workers].filter(([id, { busy, blocked }]) => id !== except && busy && !blocked).length;
 });
 
 /** Adds the workers that wait for the user, in themselves or below. Run it in one read transaction. */

@@ -196,7 +196,10 @@ const make = Effect.gen(function* () {
     return {
       ...saved,
       workersWorking: isOpen
-        ? yield* workers.countRunning(initiativeId).pipe(Effect.mapError(readFailed))
+        ? // The independent check has a line of its own.
+          yield* workers
+            .countRunning(initiativeId, { except: saved.run?.review?.threadId ?? null })
+            .pipe(Effect.mapError(readFailed))
         : 0,
     };
   });

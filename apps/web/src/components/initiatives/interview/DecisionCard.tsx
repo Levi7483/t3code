@@ -1,5 +1,6 @@
 import {
   changeEffect,
+  decisionToExplain,
   isOpenQuestion,
   pullRequestKey,
 } from "@t3tools/client-runtime/initiative-interview";
@@ -29,6 +30,7 @@ import {
   AlertDialogPopup,
   AlertDialogTitle,
 } from "../../ui/alert-dialog";
+import { ExplainQuestionButton } from "../../chat/ExplainQuestionButton";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { Radio, RadioGroup } from "../../ui/radio-group";
@@ -113,6 +115,7 @@ export function DecisionCard({
   const touched = pullRequests.filter(
     (pr) => pr.state !== "before" && keys.has(pullRequestKey(pr)),
   );
+  const explained = decisionToExplain(decision);
   const isTyping = useAnswerDrafts((drafts) => drafts[decision.id] !== undefined);
   // What a change does names them too.
   const showsEffect = actions != null && (isTyping || decision.answer === "change");
@@ -216,7 +219,9 @@ export function DecisionCard({
           <Answer decision={decision} pullRequests={pullRequests} actions={actions} />
         )}
         <div className="flex flex-wrap items-center gap-2">
-          {/* SEAM: Q2's Explain button goes here, for every decision. See handoff.md of M4. */}
+          {explained === null ? null : (
+            <ExplainQuestionButton threadRef={threadRef} panelRef={null} {...explained} />
+          )}
           {decision.threadId === null ? null : (
             <Button
               size="xs"

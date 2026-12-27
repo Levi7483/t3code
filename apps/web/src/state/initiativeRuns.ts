@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { InitiativeInterview } from "@t3tools/contracts/initiativeRun";
@@ -6,7 +7,7 @@ import * as Atom from "effect/reactivity/Atom";
 
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentPresentations } from "./presentation";
-import { environmentQueryDataAtom, useEnvironmentQuery, useEnvironmentQueryData } from "./query";
+import { environmentQueryDataAtom, useEnvironmentQuery } from "./query";
 import { serverEnvironment } from "./server";
 import { waitForAtomValue } from "./waitForAtomValue";
 
@@ -31,14 +32,24 @@ export function useInitiativeInterview(threadRef: ScopedThreadRef) {
 }
 
 /** What an initiative shows of its last run at all times. Null without one, or until it loads. */
-export function useInitiativeRunStatus({ environmentId, threadId }: ScopedThreadRef) {
-  const supported = useInitiativeRunsSupported(environmentId);
-  return useEnvironmentQueryData(
-    supported === true
-      ? serverEnvironment.initiativeRunLive({ environmentId, input: { initiativeId: threadId } })
+export const initiativeRunStatusAtom = Atom.family((key: string) => {
+  const { environmentId, threadId } = parseThreadKey(key);
+  return Atom.make((get) =>
+    get(initiativeRunsSupportedAtom(environmentId)) === true
+      ? get(
+          environmentQueryDataAtom(
+            serverEnvironment.initiativeRunLive({
+              environmentId,
+              input: { initiativeId: threadId },
+            }),
+          ),
+        )
       : null,
   );
-}
+});
+
+export const useInitiativeRunStatus = (threadRef: ScopedThreadRef) =>
+  useAtomValue(initiativeRunStatusAtom(threadKey(threadRef)));
 
 const READ_TIMEOUT_MS = 3_000;
 

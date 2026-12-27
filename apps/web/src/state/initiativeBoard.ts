@@ -5,6 +5,7 @@ import {
   keepNeedsYouEntries,
   unreadNeedsYou,
 } from "@t3tools/client-runtime/initiative-board";
+import { isInterviewReady } from "@t3tools/client-runtime/initiative-interview";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
@@ -14,6 +15,7 @@ import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
 import * as Atom from "effect/reactivity/Atom";
 
+import { initiativeRunStatusAtom } from "./initiativeRuns";
 import { initiativeTaskRowsAtom, initiativeWorkerGroupsAtom } from "./initiativeTasks";
 import { environmentPresentations } from "./presentation";
 import { environmentThreadShells, threadFamilies } from "./threads";
@@ -84,6 +86,16 @@ type NeedsYou = ReturnType<typeof initiativeNeedsYou> & {
   readonly unread: ReturnType<typeof unreadNeedsYou>;
 };
 
+/** Since when the interview of its last run is ready. Null without one. */
+const interviewSinceAtom = Atom.family((key: string) =>
+  Atom.make((get) => {
+    const status = get(initiativeRunStatusAtom(key));
+    return status?.run != null && isInterviewReady(status)
+      ? (status.run.ended?.at ?? status.run.startedAt)
+      : null;
+  }),
+);
+
 /** All that waits for the user, null until the tasks load. The coordinator's entry has no title. */
 export const initiativeNeedsYouAtom = Atom.family((key: string) => {
   const { environmentId, threadId } = parseThreadKey(key);
@@ -97,6 +109,7 @@ export const initiativeNeedsYouAtom = Atom.family((key: string) => {
       workers,
       coordinator: { id: threadId, title: "" },
       coordinatorAsking: get(coordinatorAskingAtom(key)),
+      interviewSince: get(interviewSinceAtom(key)),
     });
     const family = threadFamilyRead(get(threadFamilies.familyAtom(environmentId, threadId)));
     return {

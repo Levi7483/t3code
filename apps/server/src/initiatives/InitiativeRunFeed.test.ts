@@ -83,7 +83,8 @@ it.effect("a client follows the run's status, and its working workers only while
         review: null,
       };
       expect(yield* client.next).toEqual({ ...idle, run, workersWorking: 1 });
-      yield* kit.startTurn(yield* kit.worker("second", initiativeId));
+      const second = yield* kit.worker("second", initiativeId);
+      yield* kit.startTurn(second);
       expect(yield* client.next).toEqual({ ...idle, run, workersWorking: 2 });
 
       const answered = yield* decide(initiativeId, { question: "Answered?" });
@@ -126,6 +127,14 @@ it.effect("a client follows the run's status, and its working workers only while
       expect(yield* client.next).toMatchObject({
         run: { state: "ended", ended: { at, reason: "user", detail: null } },
         workersWorking: 2,
+      });
+      yield* move("ended", {
+        to: "ended",
+        values: { reviewThreadId: second.id, reviewState: "running" },
+      });
+      expect(yield* client.next).toMatchObject({
+        run: { review: { state: "running" } },
+        workersWorking: 1,
       });
       yield* move("ended", { to: "finished" });
       expect(yield* client.next).toMatchObject({ run: { state: "finished" }, workersWorking: 0 });
