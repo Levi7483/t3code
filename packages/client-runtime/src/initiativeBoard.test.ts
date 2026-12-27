@@ -11,6 +11,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   initiativeBoard,
+  initiativeBoardApproval,
   initiativeBoardColumns,
   initiativeBoardDrop,
   initiativeBoardPlace,
@@ -561,6 +562,106 @@ describe("initiativeBoardPlace", () => {
       }
     }
     expect(placed).toBeGreaterThan(1_000);
+  });
+});
+
+describe("initiativeBoardApproval", () => {
+  // X was pressed in To do. A, B, C and N are queued, and W is in another column.
+  const pressed = { approval: "proposed", queued: false, fingerprint: "pressed" } as const;
+  const x = (
+    stage: InitiativeTaskRow["stage"],
+    plan: Partial<InitiativeTaskPlan> = {},
+    fields: Partial<InitiativeTask> = {},
+  ) => row("X", stage, { ...planned({ ...pressed, ...plan }), ...fields });
+  const approve = (input: {
+    readonly order: string;
+    readonly held: string;
+    readonly gap: number;
+    readonly x?: InitiativeTaskRow | null;
+    /** In To do for the server still, though the user has approved them. */
+    readonly approving?: string;
+  }) => {
+    const { order, held, gap, approving = "" } = input;
+    const xRow = input.x === undefined ? x("todo") : input.x;
+    return initiativeBoardApproval({
+      rows: [...order].flatMap((id) =>
+        id === "X"
+          ? (xRow ?? [])
+          : id === "W"
+            ? row(id, "working", workedBy("w"))
+            : approving.includes(id)
+              ? row(id, "todo", planned({ approval: "proposed", queued: false }))
+              : row(id, "queued", planned({})),
+      ),
+      approving: [...approving].map(taskId),
+      id: taskId("X"),
+      fingerprint: "pressed",
+      heldIds: [...held].map(taskId),
+      gap,
+    });
+  };
+  const alreadyApproved = { kind: "already-approved" };
+  const reordered = { kind: "reordered" };
+  const send = (after?: string | null) => ({ kind: "send", after });
+
+  // Dropped behind A and B.
+  const queues = { "stayed the same": "ABX", "lost B": "AWX", "got N": "ABNX", turned: "BAX" };
+  const byPlace = [send("B"), send("A"), reordered, reordered];
+  const anyway = [send("B"), send("A"), send(), send()];
+  const never = [alreadyApproved, alreadyApproved, alreadyApproved, alreadyApproved];
+  it.each<[string, InitiativeTaskRow | null, ReadonlyArray<object>]>([
+    ["still waits", x("todo"), byPlace],
+    ["had a worker that was deleted", x("todo", {}, workedBy("x", { gone: "deleted" })), byPlace],
+    ["was approved elsewhere", x("queued", { approval: "approved", queued: true }), never],
+    [
+      "was approved elsewhere and changed before",
+      x("queued", { approval: "approved", queued: true, fingerprint: "newer" }),
+      never,
+    ],
+    [
+      "was approved elsewhere and is being started",
+      x("queued", { approval: "approved", queued: true, starting: true }),
+      never,
+    ],
+    [
+      "was approved elsewhere and could not start",
+      x("needs-you", { approval: "approved", queued: true, problem: "Codex is signed out." }),
+      never,
+    ],
+    ["changed", x("todo", { fingerprint: "newer" }), anyway],
+    ["is being started", x("todo", { starting: true }), anyway],
+    ["has a worker", x("working", {}, workedBy("x")), anyway],
+    ["is finished", x("done", { fingerprint: null }, resolved("done")), anyway],
+    ["was removed", null, anyway],
+  ])(
+    "a dropped task that %s goes by its own state first, then by the queue",
+    (_name, own, expected) => {
+      const results = Object.entries(queues).map(([queue, order]) => [
+        queue,
+        approve({ order, held: "AB", gap: 2, x: own }),
+      ]);
+      expect(results).toEqual(Object.keys(queues).map((queue, index) => [queue, expected[index]]));
+    },
+  );
+
+  it.each([
+    ["on top, behind what comes before it", { order: "WABX", held: "AB", gap: 0 }, send("W")],
+    ["on top of the whole list", { order: "ABX", held: "AB", gap: 0 }, send(null)],
+    ["where nothing was or is", { order: "WX", held: "", gap: 0 }, send()],
+    ["behind tasks that all left", { order: "WX", held: "AB", gap: 2 }, send()],
+    ["where only another came", { order: "NX", held: "", gap: 0 }, reordered],
+    [
+      "behind the user's own approval on its way",
+      { order: "ABCX", held: "ABC", gap: 3, approving: "C" },
+      send("C"),
+    ],
+    [
+      "before the user's own approval came",
+      { order: "ABCX", held: "AB", gap: 2, approving: "C" },
+      reordered,
+    ],
+  ] as const)("a task dropped %s", (_name, input, expected) => {
+    expect(approve(input)).toEqual(expected);
   });
 });
 

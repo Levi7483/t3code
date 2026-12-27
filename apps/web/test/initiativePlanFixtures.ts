@@ -24,6 +24,7 @@ import {
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 
@@ -87,6 +88,34 @@ const REPOSITORY = {
     remoteUrl: "https://github.com/acme/website.git",
   },
 } as const;
+
+/** Lets a test keep changed lists from the app, while replies still arrive. */
+export function holdLists() {
+  const count = { read: 0, open: 0 };
+  const gate: { closed?: Deferred.Deferred<void> } = {};
+  return {
+    /** How often the app asked for the list, and how many of those it still listens to. */
+    count,
+    readTasks: (live: Stream.Stream<unknown>) =>
+      Stream.suspend(() => {
+        count.read += 1;
+        count.open += 1;
+        return live;
+      }).pipe(
+        Stream.ensuring(Effect.sync(() => void (count.open -= 1))),
+        Stream.mapEffect((value) =>
+          Effect.suspend(() =>
+            gate.closed === undefined ? Effect.void : Deferred.await(gate.closed),
+          ).pipe(Effect.as(value)),
+        ),
+      ),
+    hold: () => void (gate.closed = Deferred.makeUnsafe<void>()),
+    release: () => {
+      if (gate.closed !== undefined) Deferred.doneUnsafe(gate.closed, Effect.void);
+      delete gate.closed;
+    },
+  };
+}
 
 /** Why the server would not approve the task, null when it would. */
 function refusalOf(

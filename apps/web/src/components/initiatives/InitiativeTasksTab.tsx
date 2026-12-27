@@ -115,7 +115,8 @@ function LoadedTasks({
   const tasks = ordered.map(({ task }) => task);
   const queue = useAtomValue(initiativeQueueAtom(threadKey(threadRef)));
   const plan = usePlanActions(threadRef);
-  useForgetDecided(threadRef, tasks);
+  useForgetDecided(threadRef);
+  const changing = [...changes.changing, ...plan.busy];
   const { awaiting, problems, queued } = initiativePlanGroups(tasks);
   const planned = [...awaiting, ...problems, ...queued];
   const plannedIds = new Set(planned.map(({ id }) => id));
@@ -240,7 +241,7 @@ function LoadedTasks({
     renderMenu: ({ id }: InitiativeTask, sectionIds: ReadonlyArray<InitiativeTaskId>) => {
       const row = byId.get(id);
       if (!canChange || row === undefined) return null;
-      if (changes.changing.includes(id)) return <Spinner size="sm" />;
+      if (changing.includes(id)) return <Spinner size="sm" />;
       const place = sectionIds.indexOf(id);
       return (
         <InitiativeTaskMenu
@@ -305,7 +306,7 @@ function LoadedTasks({
               threadRef={threadRef}
               row={pageRow}
               canChange={canChange}
-              isChanging={changes.changing.includes(pageRow.task.id)}
+              isChanging={changing.includes(pageRow.task.id)}
               onDecide={(decision) => decide(pageRow.task.id, decision)}
               onBack={() => change(() => ({ page: { kind: "list", from: pageRow.task.id } }))}
             />
@@ -362,7 +363,7 @@ function LoadedTasks({
                     clicks.reset();
                     setFinishedExpanded(!finishedExpanded);
                   }}
-                  changing={[...changes.changing, ...plan.pending]}
+                  changing={changing}
                   canChange={canChange}
                   returnedTo={returnedTo}
                   onOpen={openTask}
