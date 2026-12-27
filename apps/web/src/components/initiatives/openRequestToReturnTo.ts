@@ -15,7 +15,7 @@ interface Request {
   readonly requestId: RuntimeRequestId;
 }
 
-/** By coordinator. The overview unmounts while its panel shows the explanation of a question. */
+/** By coordinator. The overview unmounts while its panel shows something else. */
 const requests = new Map<string, Request>();
 
 const pendingRequest = (ref: ScopedThreadRef) =>
@@ -41,10 +41,8 @@ export function openRequestToReturnTo(coordinatorRef: ScopedThreadRef): AskingTh
     : null;
 }
 
-/** The user opened this worker's request instead of the one there is to return to, if any. */
+/** The user opened this worker's request, so it is the one to return to. */
 export function pickOpenRequest(coordinatorRef: ScopedThreadRef, worker: AskingThread): void {
-  const current = openRequestToReturnTo(coordinatorRef);
-  if (current === null || current.id === worker.id) return;
   const workerRef = scopeThreadRef(coordinatorRef.environmentId, worker.id);
   const below = appAtomRegistry.get(environmentThreadShells.childThreadInputsAtom(workerRef));
   for (const askingRef of [

@@ -29,6 +29,7 @@ import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as Option from "effect/Option";
 
+import { autoSendEndsTurn, FOLLOW_UP_OWNER_RUNS } from "../orchestration-v2/CommandPolicy.ts";
 import { hasBackgroundSubagentOfItsOwn } from "../orchestration-v2/InitiativeWorkerStartDispatch.ts";
 import type { OrchestratorV2Error } from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -427,28 +428,48 @@ export const readThread = Effect.fn("mcp.readThread")(function* <
   return { ...context, projection };
 });
 
-/** A restart cancels the open question and puts the caller's text in place of the user's answer. */
-export const refuseSideChatRestart = Effect.fn("mcp.refuseSideChatRestart")(function* (
+/**
+ * Ending the turn cancels its open question and puts the caller's text in place of the user's
+ * answer. Some providers end it for a steer too. An `auto` send is refused only when it would.
+ */
+export const refuseSideChatSteer = Effect.fn("mcp.refuseSideChatSteer")(function* (
   context: Caller,
-  targetThreadId: ThreadId,
+  targetThreadId: ThreadId | undefined,
+  auto?: {
+    readonly text: string;
+    readonly attachments: ReadonlyArray<unknown>;
+    readonly startsNewTurn: boolean;
+  },
 ) {
-  if (!(yield* isAboveSideChat(context, targetThreadId))) return;
+  if (targetThreadId === undefined || !(yield* isAboveSideChat(context, targetThreadId))) return;
   const target = yield* context.threads
     .getThreadShell(targetThreadId)
     .pipe(Effect.mapError(unavailable));
   if (target === null) return;
-  const { runtimeRequests } = yield* context.threads
-    .getProjectThreadRecords({ projectId: target.projectId, threadId: targetThreadId }, [
-      "runtimeRequests",
-    ])
+  const records = yield* context.threads
+    .getProjectThreadRecords(
+      { projectId: target.projectId, threadId: targetThreadId },
+      ["runtimeRequests", "runs", "providerTurns", "providerThreads", "providerSessions"],
+      {
+        runtimeRequestStatuses: ["pending"],
+        runStatuses: FOLLOW_UP_OWNER_RUNS.runStatuses,
+        runningProviderTurnsOnly: true,
+      },
+    )
     .pipe(Effect.mapError(unavailable));
-  if (runtimeRequests.some(({ kind, status }) => kind === "user_input" && status === "pending")) {
-    return yield* new OrchestratorMcpFailure({
-      code: "capability_denied",
-      message:
-        "A side chat, or a thread that works for one, can't restart a thread that is waiting for the user's answer. The user answers in that thread. The question is still open.",
-    });
+  if (!records.runtimeRequests.some(({ kind }) => kind === "user_input")) return;
+  // The messages would only say whether the turn is a compaction, which asks nothing.
+  if (
+    auto !== undefined &&
+    !autoSendEndsTurn({ ...records, messages: [] }, auto, auto.startsNewTurn)
+  ) {
+    return;
   }
+  return yield* new OrchestratorMcpFailure({
+    code: "capability_denied",
+    message:
+      "A side chat, or a thread that works for one, can't steer or restart a thread that is waiting for the user's answer. The user answers in that thread. The question is still open. Text sent with t3_thread_send and mode \"queue\" waits until that turn is over.",
+  });
 });
 
 // Return recoverable handles before common MCP client timeouts and T3 Connect's ~100 s idle drop.

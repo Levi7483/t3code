@@ -255,6 +255,14 @@ export function useSideChat(input: {
     if (!input.threadRef) return false;
     const { environmentId, threadId: sourceThreadId } = input.threadRef;
     const targetRef = scopeThreadRef(environmentId, targetThreadId);
+    const report: typeof reportFailure = (failure, fallback) => {
+      // Losing the connection interrupts the request.
+      if (isAtomCommandInterrupted(failure)) {
+        input.onError(m(msg("The connection dropped before this finished.")));
+      } else {
+        reportFailure(failure, fallback);
+      }
+    };
     const title = `Explain: ${graphemePrefix(header, 60).trim()}`;
     if (!forked) {
       const fork = await forkSideChat({
@@ -262,7 +270,7 @@ export function useSideChat(input: {
         input: { commandId: CommandId.make(randomUUID()), sourceThreadId, targetThreadId, title },
       });
       if (fork._tag === "Failure") {
-        reportFailure(fork, m(msg("Could not start a side chat.")));
+        report(fork, m(msg("Could not start a side chat.")));
         return false;
       }
       if (!(await waitForThreadShell(targetRef))) {
@@ -291,7 +299,7 @@ export function useSideChat(input: {
           input: { threadId: targetThreadId, onlyIfUnused: true },
         });
       }
-      reportFailure(failure, fallback);
+      report(failure, fallback);
       return false;
     };
     const { runtimeMode, modelSelection } = input.readSettings();

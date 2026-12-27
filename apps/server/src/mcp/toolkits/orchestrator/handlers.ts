@@ -7,7 +7,7 @@ import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
-import { readCaller, refuseSideChatRestart } from "../../threadAccess.ts";
+import { readCaller, refuseSideChatSteer } from "../../threadAccess.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ToolFailures from "../../ToolFailures.ts";
@@ -231,11 +231,16 @@ const handlers = {
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
           return yield* service.sendToThread(scope, input);
         }),
-      // With `freshContext` or `outputSchema` a restart only queues, which leaves the question open.
-      (caller, { threadId, mode, freshContext, outputSchema }) =>
-        mode === "restart" && freshContext !== true && outputSchema === undefined
-          ? refuseSideChatRestart(caller, threadId)
-          : Effect.void,
+      (caller, { threadId, message, mode = "auto", freshContext, outputSchema }) => {
+        const startsNewTurn = freshContext === true || outputSchema !== undefined;
+        // Such a steer or restart only queues, which leaves the question open.
+        if (mode === "queue" || (startsNewTurn && mode !== "auto")) return Effect.void;
+        return refuseSideChatSteer(
+          caller,
+          threadId,
+          mode === "auto" ? { text: message, attachments: [], startsNewTurn } : undefined,
+        );
+      },
     ),
     // There the thread's parent is here, so only this side can make a follow-up a task.
     (input, environmentId, sent) =>
