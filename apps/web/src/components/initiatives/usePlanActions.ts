@@ -233,12 +233,14 @@ export function usePlanActions(threadRef: ScopedThreadRef) {
     return refusals.length === 0;
   };
 
+  const unanswered = [...approvals].flatMap(([id, accepted]) =>
+    accepted === null || accepted.read === read ? [id] : [],
+  );
+
   return {
     pending,
     /** The tasks whose approval is not answered, or can still be missing in the list on screen. */
-    unanswered: [...approvals].flatMap(([id, accepted]) =>
-      accepted === null || accepted.read === read ? [id] : [],
-    ),
+    unanswered,
     /** The withdrawn tasks that the list on screen can still show in the queue. */
     withdrawn: [...withdrawn].flatMap(([id, seen]) => (seen === read ? [id] : [])),
     refused,
@@ -253,6 +255,7 @@ export function usePlanActions(threadRef: ScopedThreadRef) {
       const isReady =
         place === null &&
         !pending.includes(id) &&
+        !unanswered.includes(id) &&
         (shown === undefined || shown.fingerprint === fingerprint);
       return {
         version: isReady && fingerprint !== null ? { id, fingerprint } : null,
