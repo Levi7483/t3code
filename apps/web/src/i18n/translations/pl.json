@@ -13566,6 +13566,7 @@
   "8de905f5e49be662": "Wybór agenta trudno cofnąć.",
   "24d67672bf197e7c": "Agent nie podał, czy jego wybór da się cofnąć.",
   "926a842d973b77d7": "Te mogą zostać poprawione. Do tego czasu pozostają wersjami roboczymi:",
+  "48921410ec1af548": "Te mogą wymagać poprawek, ale są już oznaczone jako gotowe:",
   "70c64e25bccc6090": "Już scalone lub zwolnione, więc poprawki pojawią się jako nowa zmiana:",
   "079feabd4baa61e3": "Z tą decyzją nie jest powiązany żaden otwarty pull request, więc ta zmiana żadnego nie wstrzymuje. Praca oparta na tej decyzji i tak zostanie po zakończeniu oznaczona jako gotowa. Najpierw to sprawdź.",
   "1667d79db8f4b3c5": ["Cofnij zmianę „", ["question"], "”"],
@@ -13576,6 +13577,7 @@
   "55950ee961df464d": "Żaden pull request nie zostanie oznaczony jako gotowy.",
   "1316cce1daa765ea": "Te zostaną oznaczone jako gotowe:",
   "e5b7139bd22a007c": "Te pozostają wersjami roboczymi:",
+  "bb4ed517cc42d645": "Te są już oznaczone jako gotowe:",
   "f9f7384d7669a021": "Wpisana odpowiedź nie została zapisana. Wróć i najpierw ją zapisz lub anuluj.",
   "0509d60ef178e666": "Jedno z pytań nie ma teraz odpowiedzi. Wróć, odpowiedz na nie, a potem zakończ.",
   "8a3ff029623eea0a": "Coś dodano. Wróć, obejrzyj to, a potem zakończ.",
@@ -13620,10 +13622,10 @@
   "4ffb3a1a0a981dbb": "Pull requesty tego przebiegu",
   "a53b1fae09b065f9": "Już rozstrzygnięte",
   "bdab4e304f441a7e": "Ten przebieg jeszcze trwa. Odpowiesz tutaj, gdy się zakończy.",
-  "8b971da203c5696e": "Ten wywiad jest zamknięty. Jego pull requesty pozostają wersjami roboczymi.",
+  "3d45b37160384e55": "Ten wywiad jest zamknięty. Jego pull requesty pozostają bez zmian.",
   "5765b7a36c39db2d": "Ten wywiad jest zakończony.",
   "b45c98cc9368440b": "Wywiad jest zakończony, a poniższe odpowiedzi nadal czekają na poprawki. Zatwierdź proponowane zadania albo zachowaj jednak wybór agenta.",
-  "0f53e26bafd6878c": "Agenci zdecydowali o tym bez ciebie. Ich pull requesty pozostają wersjami roboczymi, dopóki nie zakończysz. Zmiana odpowiedzi nie rozpoczyna żadnej pracy.",
+  "1c11d25c5fb721d3": "Agenci zdecydowali o tym bez ciebie. Ich robocze pull requesty pozostają wersjami roboczymi, dopóki nie zakończysz. Zmiana odpowiedzi nie rozpoczyna żadnej pracy.",
   "3a747f78417edec5": "Nie przeprowadzono niezależnego sprawdzenia pull requestów.",
   "d99fbc5fe2826b54": "Pull requesty są jeszcze sprawdzane. Zakończysz, gdy sprawdzanie się skończy.",
   "4febcbbf6c007446": "Koordynator nie wie jeszcze o twoich zmianach. Dowie się, gdy tylko będzie to możliwe.",
@@ -14302,7 +14304,6 @@
   "46f83f7b23a8e6ec": "Ruszy, gdy wznowisz inicjatywę",
   "5733bc52b837c742": "Nic nie ruszy, dopóki nie przywrócisz inicjatywy z archiwum",
   "b9957d6d057521c4": "Kolejka się zatrzymała",
-  "f04b0dd88a42101f": "Czeka na wolny wątek roboczy",
   "cdd72d9570112ece": "Ruszy, gdy koordynator uruchomi się co najmniej raz",
   "02e0c03973ab31f9": "Czeka, aż żaden inny wątek roboczy nie będzie używać folderu projektu",
   "26690e6582440adc": "Czeka na uruchomienie",
@@ -14390,7 +14391,7 @@
   "afe6f6e5e4de1027": "Otwórz wywiad",
   "c128473ccb920d29": "Zamknij bez wywiadu",
   "9d5544ba811bcb91": "Zamknąć bez wywiadu?",
-  "be41269bc384af34": "Pull requesty tego przebiegu pozostaną wersjami roboczymi. Wywiad możesz później otworzyć ponownie.",
+  "bf48d3d6484f3e8f": "Pull requesty tego przebiegu pozostaną bez zmian. Wywiad możesz później otworzyć ponownie.",
   "aa4bdd31fd44dd4c": "Zamknij wywiad",
   "7fd8888fa56324f6": "Nic nowego nie ruszy",
   "b805f2d154d1342b": [["count"], " w toku · Nic nowego nie ruszy"],
@@ -14404,5 +14405,24 @@
   "e0381d87799cb0e1": "Mniej wątków roboczych naraz",
   "fd5cb421e5814da2": "Więcej wątków roboczych naraz",
   "46e6a5809bd0c66b": [["count"], " w toku"],
-  "196e067a23d9ae9d": "Wątki robocze naraz"
+  "196e067a23d9ae9d": "Wątki robocze naraz",
+  "4484966daa628b3c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Rozpoczęto bez ", ["count"], " commita, który nie został wypchnięty"],
+        "few": ["Rozpoczęto bez ", ["count"], " commitów, które nie zostały wypchnięte"],
+        "many": ["Rozpoczęto bez ", ["count"], " commitów, które nie zostały wypchnięte"],
+        "other": ["Rozpoczęto bez ", ["count"], " commita, które nie zostały wypchnięte"]
+      }
+    ]
+  ],
+  "68819f15063c630b": "Zamknięte w Linear",
+  "8fb20542ac785669": "Anulowane w Linear",
+  "090414f6ebec7b00": "Nie udało się wznowić kolejki",
+  "23109ab09b2d98e2": "Nic nie ruszy, dopóki limit wątków roboczych wynosi 0",
+  "da009839bc4ac5cb": "Czeka na wolny wątek roboczy",
+  "ecbb011b7ccacc50": "Nie udało się spróbować ponownie",
+  "110386612b04d852": "Kontynuuj"
 }

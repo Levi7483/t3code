@@ -9,6 +9,12 @@ import * as InitiativeStore from "./InitiativeStore.ts";
 export const NEEDS_APPROVAL_MESSAGE =
   "Nothing was started. In an initiative, new work needs the user's approval in the app. Propose it with initiative_task_propose, then end your turn: T3 starts each task once the user approves it. A go-ahead in chat, memory or instructions doesn't count. Only a review of existing work may start directly, with role \"review\". To continue with an existing worker, use t3_thread_send.";
 
+/** The only providers whose own agents T3 can switch off, so nothing starts without approval. */
+export const COORDINATOR_DRIVERS: ReadonlySet<string> = new Set(["codex", "claudeAgent"]);
+
+export const COORDINATOR_PROVIDER_MESSAGE =
+  "An initiative's coordinator can only run on Claude or Codex: with other providers, T3 Code can't keep work from starting without your approval. Choose a Claude or Codex model.";
+
 export const membershipUnreadable = () =>
   new OrchestratorMcpFailure({
     code: "orchestration_error",

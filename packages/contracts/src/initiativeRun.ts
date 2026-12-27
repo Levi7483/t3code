@@ -144,6 +144,8 @@ export const InitiativeRunPullRequest = Schema.Struct({
   /** The run's pull request that got its work when this one was merged. */
   mergedIntoNumber: Schema.NullOr(Schema.Int),
   state: ForwardCompatibleNullable(InitiativeRunPullRequestState),
+  /** The commit T3 last saw, or the one it was released with. */
+  headSha: Schema.NullOr(Schema.String),
   /** The host couldn't make it a draft. */
   notDraft: Schema.Boolean,
   userReadied: Schema.Boolean,
@@ -151,6 +153,7 @@ export const InitiativeRunPullRequest = Schema.Struct({
   readyAt: Schema.NullOr(IsoDateTime),
   readyError: Schema.NullOr(Schema.String),
   seenState: ForwardCompatibleNullable(PullRequestState),
+  seenDraft: Schema.NullOr(Schema.Boolean),
 });
 export type InitiativeRunPullRequest = typeof InitiativeRunPullRequest.Type;
 
@@ -191,6 +194,7 @@ export type InitiativeRunInput = typeof InitiativeRunInput.Type;
 export const InitiativeRunStatus = Schema.Struct({
   /** The open run, else the last finished one. */
   run: Schema.NullOr(InitiativeRun),
+  /** Held ones that are still drafts, so not those the user has marked ready already. */
   heldPullRequests: Schema.Int,
   /** Released, but T3 couldn't mark them ready. */
   notReadied: Schema.Int,
@@ -198,6 +202,8 @@ export const InitiativeRunStatus = Schema.Struct({
   unanswered: Schema.Int,
   /** Changed answers whose rework isn't done. */
   awaitingRework: Schema.Int,
+  /** The user can go on with the interview, and not only wait for rework. */
+  interviewReady: Schema.Boolean,
   workersWorking: Schema.Int,
   goalCheck: Schema.Struct({
     enabled: Schema.Boolean,
@@ -249,12 +255,16 @@ export type InitiativeRunFinishInput = typeof InitiativeRunFinishInput.Type;
 export const InitiativeRunKeepAfterAllInput = Schema.Struct({
   ...InitiativeRunRef,
   decisionId: InitiativeRunDecisionId,
+  /** The decision's, as the user saw it: a later answer to it isn't meant. */
+  round: Schema.Int,
 });
 export type InitiativeRunKeepAfterAllInput = typeof InitiativeRunKeepAfterAllInput.Type;
 
 export const InitiativeRunRetryReadyInput = Schema.Struct({
   ...InitiativeRunRef,
   ...PullRequestKey.fields,
+  /** What the user looked at. */
+  headSha: Schema.NullOr(Schema.String),
 });
 export type InitiativeRunRetryReadyInput = typeof InitiativeRunRetryReadyInput.Type;
 

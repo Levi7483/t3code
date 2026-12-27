@@ -3,10 +3,12 @@ import * as NodeCrypto from "node:crypto";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type InitiativeRunAnswer,
+  type InitiativeRunConfidence,
   InitiativeRunDecisionId,
   type InitiativeRunDecisionKind,
   type InitiativeRunDecisionSource,
   type InitiativeRunId,
+  type InitiativeRunOption,
   type InitiativeRunPullRequestState,
   type InitiativeRunReviewState,
   type InitiativeRunReworkState,
@@ -282,6 +284,19 @@ export const lowestFirst = <
     .map(({ pr }) => pr);
 };
 
+interface ReviewedDecision {
+  readonly decisionId: InitiativeRunDecisionId;
+  readonly kind: InitiativeRunDecisionKind;
+  readonly source: InitiativeRunDecisionSource;
+  readonly question: string;
+  readonly options: ReadonlyArray<InitiativeRunOption>;
+  readonly choice: string | null;
+  readonly reason: string | null;
+  readonly evidence: string | null;
+  readonly confidence: InitiativeRunConfidence | null;
+  readonly undoable: boolean | null;
+}
+
 /** Another value means that the independent check looked at something else than there is now. */
 export const reviewCovers = (
   prs: ReadonlyArray<
@@ -289,11 +304,7 @@ export const reviewCovers = (
       readonly headSha: string | null;
     }
   >,
-  decisions: ReadonlyArray<{
-    readonly decisionId: InitiativeRunDecisionId;
-    readonly kind: InitiativeRunDecisionKind;
-    readonly source: InitiativeRunDecisionSource;
-  }>,
+  decisions: ReadonlyArray<ReviewedDecision>,
 ) =>
   hashOf([
     prs
@@ -303,8 +314,18 @@ export const reviewCovers = (
       .toSorted(byText),
     decisions
       .filter((decision) => isAnswerable(decision) && decision.source !== "reviewer")
-      .map(({ decisionId: id }) => id)
-      .toSorted(),
+      // An agent can still change its own decision. What the user answers changes none of these.
+      .map((decision) => [
+        decision.decisionId,
+        decision.question,
+        decision.options,
+        decision.choice,
+        decision.reason,
+        decision.evidence,
+        decision.confidence,
+        decision.undoable,
+      ])
+      .toSorted(byText),
   ]);
 
 /** What the user looks at, so that nothing else is finished. The revision alone misses some of it. */
@@ -340,6 +361,27 @@ export const isReviewNeeded = (
     decisions.filter(({ reworkState }) => reworkState === "waiting"),
     0,
   ).some(({ pullRequest }) => !isClosed(pullRequest));
+
+/**
+ * Whether the user can go on with the interview, and not only wait for rework. The page decides
+ * the same for itself, as `onlyWaits` of `finishPreview`.
+ */
+export const isInterviewReady = (
+  { state, round }: { readonly state: InitiativeRunState; readonly round: number },
+  decisions: ReadonlyArray<AnsweredDecision>,
+  prs: ReadonlyArray<HeldPullRequest>,
+) => {
+  if (state !== "rework") return state === "ended";
+  const waiting = decisions.filter(({ reworkState }) => reworkState === "waiting");
+  return (
+    waiting.length === 0 ||
+    decisions.some(
+      (decision) =>
+        isAnswerable(decision) && decision.round === round && decision.reworkState !== "waiting",
+    ) ||
+    releaseOf(prs, waiting, 0).some(({ pullRequest }) => !isClosed(pullRequest))
+  );
+};
 
 /** Whether the independent check is over and looked at what there is now. */
 export const isReviewed = (

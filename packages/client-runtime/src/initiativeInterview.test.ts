@@ -12,7 +12,6 @@ import {
   changeEffect,
   finishPreview,
   interviewSections,
-  isInterviewReady,
   nextUnanswered,
   pullRequestStanding,
 } from "./initiativeInterview.ts";
@@ -68,12 +67,14 @@ const pullRequest = (
   belowNumber: null,
   mergedIntoNumber: null,
   state: "held",
+  headSha: null,
   notDraft: false,
   userReadied: false,
   userMerged: null,
   readyAt: null,
   readyError: null,
   seenState: "open",
+  seenDraft: true,
   ...fields,
 });
 
@@ -203,20 +204,6 @@ it("previews what finishing releases", () => {
   expect(numbers(preview.kept)).toEqual([2, 3]);
 });
 
-it.each([
-  ["ended", 0, 1, true],
-  ["rework", 0, 1, false],
-  ["rework", 1, 1, true],
-  ["rework", 0, 0, true],
-  ["running", 1, 0, false],
-  ["closed", 1, 0, false],
-  ["finished", 0, 0, false],
-] as const)("an interview of a run that is %s, %i unanswered, %i waiting: ready %s", (...row) => {
-  const [state, unanswered, awaitingRework, ready] = row;
-  const { run } = interview([], [], 1);
-  expect(isInterviewReady({ run: { ...run, state }, unanswered, awaitingRework })).toBe(ready);
-});
-
 it("goes from one missing answer to the next, and back to the first", () => {
   const page = interview(
     [
@@ -254,6 +241,7 @@ it.each([
   [{}, "held"],
   [{ userReadied: true }, "held-ready"],
   [{ notDraft: true }, "held-ready"],
+  [{ seenDraft: false }, "held-ready"],
   [{ userReadied: true, userMerged: "auto-merge" as const }, "merging"],
   [{ state: "released" as const }, "readying"],
   [{ state: "released" as const, readyAt: AT }, "ready"],

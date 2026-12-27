@@ -59,6 +59,10 @@ import { withTurnStartLeases, withTurnStartReservation } from "../workspace/work
 import { projectFolders } from "../workspace/WorkspaceFolders.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import type * as ProjectService from "../project/ProjectService.ts";
+import {
+  COORDINATOR_DRIVERS,
+  COORDINATOR_PROVIDER_MESSAGE,
+} from "../initiatives/coordinatorStartGate.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -1555,6 +1559,18 @@ export const layer: Layer.Layer<
         return;
       }
       const resolvedRuntimePolicy = resolvedPolicy.success;
+      if (
+        resolvedRuntimePolicy.initiative?.noNativeAgents === true &&
+        !COORDINATOR_DRIVERS.has(providerThread.driver)
+      ) {
+        yield* settleStartFailure({
+          signal: "coordinator-provider",
+          title: "This coordinator needs Claude or Codex",
+          error: new ProviderTurnStartError({ runId, cause: COORDINATOR_PROVIDER_MESSAGE }),
+          message: COORDINATOR_PROVIDER_MESSAGE,
+        });
+        return;
+      }
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
       const existingSessionProjection = projection.providerSessions.find(
         (candidate) => candidate.id === providerSessionId,

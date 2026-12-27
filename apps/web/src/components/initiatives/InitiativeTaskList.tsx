@@ -14,6 +14,7 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { canApproveUnproposed } from "@t3tools/client-runtime/initiative-plan";
 import type { InitiativeTaskRow } from "@t3tools/client-runtime/initiative-task-list";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -31,6 +32,7 @@ import { Spinner } from "../ui/spinner";
 import { TaskStage, TaskWorker, useTaskWorkerNames } from "./InitiativeTaskInfo";
 import { InitiativeTaskMenu } from "./InitiativeTaskMenu";
 import { PlanOverlap, UnsavedLine } from "./PlanTaskInfo";
+import { RetrySetupButton, SetupProblem } from "./RetrySetupButton";
 import { ShowMoreButton } from "./ShowMoreButton";
 import type { InitiativeTaskDecision } from "./useInitiativeTaskChanges";
 import type { PlanApprovable, PlanVersion } from "./usePlanActions";
@@ -153,7 +155,7 @@ export function InitiativeTaskList({
         onDragCancel={() => setDraggedIn(null)}
         onDragEnd={({ active, over }) => {
           setDraggedIn(null);
-          if (over === null) return;
+          if (over === null || changing.includes(active.id as InitiativeTaskId)) return;
           actions.onMove(active.id as InitiativeTaskId, over.id as InitiativeTaskId, seen.openIds);
         }}
       >
@@ -226,6 +228,7 @@ interface TaskRowProps extends TaskActions {
 
 function SortableTaskRow({ canMove, ...props }: TaskRowProps & { readonly canMove: boolean }) {
   const gt = useGT();
+  const { isChanging } = props;
   const { id, title } = props.row.task;
   const {
     attributes,
@@ -235,7 +238,7 @@ function SortableTaskRow({ canMove, ...props }: TaskRowProps & { readonly canMov
     transform,
     transition,
     isDragging,
-  } = useSortable({ id, disabled: { draggable: !canMove, droppable: !canMove } });
+  } = useSortable({ id, disabled: { draggable: !canMove || isChanging, droppable: !canMove } });
   return (
     <TaskRow
       {...props}
@@ -249,8 +252,9 @@ function SortableTaskRow({ canMove, ...props }: TaskRowProps & { readonly canMov
             ref={setActivatorNodeRef}
             {...attributes}
             {...listeners}
+            disabled={isChanging}
             aria-label={gt`Reorder ${{ title }}`}
-            className="flex size-6 shrink-0 cursor-grab touch-none items-center justify-center rounded text-muted-foreground/70 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:cursor-grabbing"
+            className="flex size-6 shrink-0 cursor-grab touch-none items-center justify-center rounded text-muted-foreground/70 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:cursor-grabbing disabled:pointer-events-none disabled:opacity-50"
           >
             <GripVerticalIcon className="size-3.5" />
           </button>
@@ -324,6 +328,13 @@ function TaskRow({
             <T context="verb, opens a question to answer it">Answer</T>
           </Button>
         ) : null}
+        {canChange && row.failedSetup !== null && worker !== null ? (
+          <RetrySetupButton
+            workerRef={scopeThreadRef(threadRef.environmentId, worker.threadId)}
+            runId={row.failedSetup.runId}
+            title={title}
+          />
+        ) : null}
         {!canChange ? null : isChanging ? (
           <Spinner size="sm" />
         ) : (
@@ -348,6 +359,7 @@ function TaskRow({
         </div>
       )}
       <div className={cn("pr-1 text-xs", handle ? "pl-8.5" : "pl-1")}>
+        <SetupProblem failedSetup={row.failedSetup} />
         <PlanOverlap titles={titles} overlaps={overlaps} />
         {approval === null || approval.unsaved === null ? null : (
           <UnsavedLine place={approval.unsaved} />

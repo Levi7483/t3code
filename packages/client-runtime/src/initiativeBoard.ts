@@ -7,7 +7,12 @@ import * as Equal from "effect/Equal";
 import { type groupInitiativeWorkers, workerAskedAtMs } from "./initiativeOverview.ts";
 import { awaitsApproval } from "./initiativePlan.ts";
 import {
+  applyInitiativeTaskMoves,
+  type FailedSetup,
+  failedSetupOf,
+  type InitiativeQueueDrop,
   initiativeTaskDrop,
+  type InitiativeTaskMove,
   type InitiativeTaskRow,
   type InitiativeTaskRowStage,
   workerAsksHere,
@@ -126,6 +131,8 @@ export interface NeedsYouEntry {
   /** Null while the worker is being read again. */
   readonly reason: NeedsYouReason | null;
   readonly canAnswer: boolean;
+  /** As in `InitiativeTaskRow`, also for a worker without a task. */
+  readonly failedSetup: FailedSetup | null;
   /**
    * Since when it waits, as an ISO time. Without a thread that isn't known, and this is when its
    * task last changed.
@@ -179,6 +186,7 @@ export function initiativeNeedsYou(input: {
         row,
         reason: "not-started",
         canAnswer: false,
+        failedSetup: null,
         since: task.updatedAt,
       });
       continue;
@@ -193,6 +201,7 @@ export function initiativeNeedsYou(input: {
       reason: worker === undefined ? null : workerReason(worker),
       // Two tasks can have the same worker, and its requests are answered in one place.
       canAnswer: worker !== undefined && workerAsksHere(worker) && !shown.has(threadId),
+      failedSetup: row.failedSetup,
       since: worker === undefined ? task.updatedAt : isoTime(workerAskedAtMs(worker)),
     });
     shown.add(threadId);
@@ -207,6 +216,7 @@ export function initiativeNeedsYou(input: {
       row: null,
       reason: workerReason(worker),
       canAnswer: workerAsksHere(worker),
+      failedSetup: failedSetupOf(worker.shell),
       since: isoTime(workerAskedAtMs(worker)),
     });
   }
@@ -223,6 +233,7 @@ export function initiativeNeedsYou(input: {
       row: null,
       reason: coordinatorReason(coordinatorAsking),
       canAnswer: true,
+      failedSetup: null,
       since: isoTime(Math.min(...askedAt)),
     });
   }
@@ -237,6 +248,7 @@ export function initiativeNeedsYou(input: {
       row: null,
       reason: "plan",
       canAnswer: false,
+      failedSetup: null,
       since: isoTime(Math.min(...proposedAt)),
     });
   }
@@ -248,6 +260,7 @@ export function initiativeNeedsYou(input: {
       row: null,
       reason: "interview",
       canAnswer: false,
+      failedSetup: null,
       since: input.interviewSince,
     });
   }
@@ -355,19 +368,15 @@ export function initiativeBoardPlace(input: {
  * it again. One that the server refuses for its own state is sent whatever the queue did, so that
  * the user reads that reason. `after` is as in `initiativeBoardPlace`.
  */
-export function initiativeBoardApproval(input: {
-  /** All tasks in the order shown, with the user's own earlier moves. */
-  readonly rows: Rows;
-  /** The user's other approvals that count as queued, though their rows don't say so yet. */
-  readonly approving: ReadonlyArray<InitiativeTaskId>;
-  readonly id: InitiativeTaskId;
-  /** Of the version to approve. */
-  readonly fingerprint: string;
-  /** What Queued showed at pick-up, without the task. */
-  readonly heldIds: ReadonlyArray<InitiativeTaskId>;
-  /** How many of `heldIds` are above the drop. */
-  readonly gap: number;
-}):
+export function initiativeBoardApproval(
+  input: InitiativeQueueDrop & {
+    /** All tasks in the order shown, with the user's own earlier moves. */
+    readonly rows: Rows;
+    /** The user's other approvals that count as queued, though their rows don't say so yet. */
+    readonly approving: ReadonlyArray<InitiativeTaskId>;
+    readonly id: InitiativeTaskId;
+  },
+):
   | { readonly kind: "already-approved" | "reordered" }
   | { readonly kind: "send"; readonly after: InitiativeTaskId | null | undefined } {
   const { rows, approving, id, fingerprint, heldIds, gap } = input;
@@ -387,6 +396,33 @@ export function initiativeBoardApproval(input: {
     task.plan?.starting === true ||
     task.plan?.fingerprint !== fingerprint;
   return isRefused ? { kind: "send", after: undefined } : { kind: "reordered" };
+}
+
+/** The user's approvals among these moves. */
+export const approvingMoves = (
+  moves: ReadonlyArray<InitiativeTaskMove>,
+): ReadonlyArray<InitiativeTaskId> =>
+  moves.flatMap(({ id, approval }) => (approval === undefined ? [] : [id]));
+
+/**
+ * The saved rows with the user's own moves on top, in the order they were made. A drop on Queued
+ * that is not sent yet is where it would be sent now, as the task above it can leave meanwhile.
+ */
+export function applyInitiativeBoardMoves(
+  rows: Rows,
+  moves: ReadonlyArray<InitiativeTaskMove>,
+): Rows {
+  const byId = new Map(rows.map((row) => [row.task.id, row]));
+  return moves.reduce((current, move, index) => {
+    const drop = move.approval?.drop;
+    const approving = approvingMoves(moves.slice(0, index));
+    const now = drop && initiativeBoardApproval({ rows: current, approving, id: move.id, ...drop });
+    const after = now?.kind === "send" ? now.after : move.after;
+    const tasks = current.map(({ task }) => task);
+    return applyInitiativeTaskMoves(tasks, [{ ...move, after }]).flatMap(
+      ({ id }) => byId.get(id) ?? [],
+    );
+  }, rows);
 }
 
 /**

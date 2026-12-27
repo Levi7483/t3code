@@ -623,6 +623,72 @@ it.effect("the user's auto-merge ends with the pull request it was turned on for
   ),
 );
 
+it.effect("the user's click ends when the pull request is closed", () =>
+  withWatch((kit) =>
+    Effect.gen(function* () {
+      const { click, host, pass, row } = kit;
+      const { runId } = yield* withOpened(kit);
+      yield* pass(runId);
+      yield* click(12, "enable-auto-merge");
+      yield* pass(runId);
+      expect(yield* row(runId, 12)).toMatchObject({ userMerged: "auto-merge" });
+      host.set(12, { state: "closed", autoMergeEnabled: false });
+      yield* pass(runId);
+      expect(yield* row(runId, 12)).toMatchObject({ userMerged: null });
+    }),
+  ),
+);
+
+it.effect("the user's click ends for all it covered once it is merged, also when squashed", () =>
+  withWatch((kit) =>
+    Effect.gen(function* () {
+      const { click, host, hosted, join, pass, questions, repository, row } = kit;
+      const { inClone, push } = repository;
+      const { worker, runId } = yield* withOpened(kit);
+      yield* repository.branch("feature-13", "feature-12");
+      yield* hosted(13);
+      yield* join(worker.id, 13);
+      yield* pass(runId);
+      yield* click(13, "enable-auto-merge");
+      yield* pass(runId);
+      expect(yield* row(runId, 12)).toMatchObject({ userMerged: "auto-merge" });
+      // Git no longer shows that #12 landed with it.
+      yield* inClone("checkout", "--quiet", "main");
+      yield* inClone("merge", "--quiet", "--squash", "feature-13");
+      yield* inClone("commit", "--quiet", "-m", "Squashed");
+      yield* push("main");
+      host.set(13, { state: "merged", autoMergeEnabled: false });
+      yield* pass(runId);
+      expect(yield* row(runId, 12)).toMatchObject({ userMerged: null });
+      expect(yield* questions(runId)).toEqual([]);
+    }),
+  ),
+);
+
+it.effect("what the user merged only on this computer is no problem at the next look", () =>
+  withWatch((kit) =>
+    Effect.gen(function* () {
+      const { click, host, hosted, join, pass, questions, repository, row } = kit;
+      const { addFile, checkout, git } = repository;
+      const { worker, runId } = yield* kit.running("cleanup", "feature-12");
+      const folder = `${checkout}-worker`;
+      yield* git(checkout, "worktree", "add", "--quiet", "-b", "feature-12", folder);
+      yield* addFile(folder);
+      yield* git(folder, "push", "--quiet", "origin", "feature-12");
+      yield* hosted(12);
+      yield* join(worker.id, 12);
+      yield* pass(runId);
+      yield* click(12, "merge");
+      host.set(12, { state: "open" });
+      yield* git(checkout, "merge", "--quiet", "--ff-only", "feature-12");
+      yield* pass(runId);
+      expect(yield* row(runId, 12)).toMatchObject({ userMerged: null });
+      yield* pass(runId);
+      expect(yield* questions(runId)).toEqual([]);
+    }),
+  ),
+);
+
 it.effect("nobody is blamed for a push to another branch or a merge that failed", () =>
   withWatch((kit) =>
     Effect.gen(function* () {
@@ -718,6 +784,14 @@ it.effect("commits are noticed when the branch is gone or T3 has restarted in be
       yield* pick(yield* repository.headOf("feature-12"));
       yield* restarted.pass(runId);
       expect(yield* questions(runId)).toEqual([landed(13), landed(12)]);
+
+      yield* repository.branch("feature-14");
+      yield* hosted(14);
+      yield* join(worker.id, 14);
+      yield* restarted.pass(runId);
+      yield* land(repository, "feature-14");
+      yield* (yield* makeWatchKit(kit)).pass(runId);
+      expect((yield* questions(runId)).slice(2)).toEqual([landed(14)]);
     }),
   ),
 );
@@ -780,6 +854,31 @@ it.effect("auto-merge that an agent turned on before the first look is a problem
         },
       ]);
       expect(host.writes).toEqual([]);
+    }),
+  ),
+);
+
+it.effect("a look that began earlier leaves the head that the interview let go of", () =>
+  withWatch((kit) =>
+    Effect.gen(function* () {
+      const { pass, repository, row, runs } = kit;
+      const { runId } = yield* withOpened(kit);
+      yield* pass(runId);
+      yield* kit.end(runId);
+      const letGo = (yield* row(runId, 12))!;
+      yield* repository.commit("feature-12");
+      const { move } = runs;
+      // Finish saves just before the look does.
+      Object.assign(runs, {
+        move: ((input) =>
+          Effect.andThen(
+            runs.updatePullRequest(letGo, { state: "released" }),
+            move(input),
+          )) satisfies typeof move,
+      });
+      yield* pass(runId);
+      expect(yield* row(runId, 12)).toMatchObject({ state: "released", headSha: letGo.headSha });
+      expect(letGo.headSha).not.toBeNull();
     }),
   ),
 );

@@ -2,6 +2,7 @@ import {
   changeEffect,
   decisionToExplain,
   isOpenQuestion,
+  isReadyAlready,
   pullRequestKey,
 } from "@t3tools/client-runtime/initiative-interview";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -538,6 +539,24 @@ function Answer({
   );
 }
 
+/** Names those of `shown` that T3 can't keep or make a draft any more. */
+export function ReadyAlready({
+  shown,
+  all,
+  label,
+}: {
+  readonly shown: PullRequests;
+  readonly all: PullRequests;
+  readonly label: ReactNode;
+}) {
+  const ready = shown.filter(isReadyAlready);
+  return ready.length === 0 ? null : (
+    <Fact label={label}>
+      <PullRequestNames shown={ready} all={all} />
+    </Fact>
+  );
+}
+
 /** What asking for something else does to the pull requests. It never starts work by itself. */
 export function ChangeEffect({
   effect: { reworked, out, holdsNothing },
@@ -547,13 +566,19 @@ export function ChangeEffect({
   readonly pullRequests: PullRequests;
 }) {
   if (reworked.length === 0 && out.length === 0 && !holdsNothing) return null;
+  const drafts = reworked.filter((pr) => !isReadyAlready(pr));
   return (
     <div className="flex flex-col gap-2">
-      {reworked.length === 0 ? null : (
+      {drafts.length === 0 ? null : (
         <Fact label={<T>These may be reworked. They stay drafts until then:</T>}>
-          <PullRequestNames shown={reworked} all={pullRequests} />
+          <PullRequestNames shown={drafts} all={pullRequests} />
         </Fact>
       )}
+      <ReadyAlready
+        shown={reworked}
+        all={pullRequests}
+        label={<T>These may be reworked, but are already marked ready:</T>}
+      />
       {out.length === 0 ? null : (
         <Fact label={<T>Already merged or released, so the rework follows as a new change:</T>}>
           <PullRequestNames shown={out} all={pullRequests} />
