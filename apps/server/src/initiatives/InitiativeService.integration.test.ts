@@ -8286,9 +8286,9 @@ it.effect("work that was merged is taken from where it went", () =>
         const unread = { kind: "base", reason: "unread", taskIds: ["Import"] };
         expect(yield* baseOf("On Import", away), "where it went isn't saved").toEqual(unread);
         const row = (yield* run.runs.pullRequests(run.runId)).find(({ number }) => number === 3)!;
-        yield* run.runs.updatePullRequest(row, { seenState: "merged" });
-        expect(yield* baseOf("On Import", away), "its commit isn't saved").toEqual(unread);
         yield* run.runs.updatePullRequest(row, { headSha: head });
+        expect(yield* baseOf("On Import", away), "nor that it was merged").toEqual(unread);
+        yield* run.runs.updatePullRequest(row, { seenState: "merged" });
         expect(yield* baseOf("On Import", away)).toEqual({ kind: "default" });
       }).pipe(Effect.provide(install.server({ restarted: false })));
     }),
