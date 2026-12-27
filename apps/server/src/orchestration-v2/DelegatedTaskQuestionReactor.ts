@@ -18,7 +18,9 @@ import * as Stream from "effect/Stream";
 import { reportLabel } from "@t3tools/provider-core/server/notification";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 
+import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
 import { forkParked } from "../serverActivation.ts";
+import { delegatedTaskQuestionNotice } from "./delegatedTaskQuestion.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import { isPlainTextQuestionId } from "./plainTextQuestion.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -34,6 +36,7 @@ export class DelegatedTaskQuestionReactor extends Context.Service<
 const make = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const initiatives = yield* InitiativeStore.InitiativeStore;
 
   const wakeParent = Effect.fnUntraced(function* (
     task: OrchestrationV2Subagent,
@@ -42,16 +45,21 @@ const make = Effect.gen(function* () {
     if (task.childThreadId === null) return;
     const key = `${task.threadId}:${request.id}`;
     const label = reportLabel(task.title?.trim() || task.prompt);
-    const situation =
-      request.responseCapability.type === "message"
-        ? `Delegated task ${task.id} asked a question and is still working.`
-        : `Delegated task ${task.id} is blocked on a question and cannot continue until it is answered.`;
+    const membership = yield* initiatives
+      .membershipOf(task.threadId)
+      .pipe(Effect.orElseSucceed(() => null));
     yield* engine.dispatch({
       type: "message.dispatch",
       commandId: CommandId.make(`server:delegated-task-question:${key}`),
       threadId: task.threadId,
       messageId: MessageId.make(`message:delegated-task-question:${key}`),
-      text: `${situation} Read it with t3_pending_request action read, threadId ${task.childThreadId}, and requestId ${request.id}. Answer it with action respond when the answer follows from the task or the user's instructions; otherwise ask the user, then answer it. If it is no longer pending, it was answered or dismissed.`,
+      text: delegatedTaskQuestionNotice({
+        taskId: task.id,
+        childThreadId: task.childThreadId,
+        requestId: request.id,
+        stillWorking: request.responseCapability.type === "message",
+        coordinator: membership?.role === "coordinator",
+      }),
       notification: {
         source: { kind: "delegated_task", taskIds: [task.id], childThreadId: task.childThreadId },
         outcome: "updated",
