@@ -210,14 +210,18 @@ const make = Effect.gen(function* () {
     status: "resolved" | "expired" | "cancelled",
     item: QuestionItem,
   ) {
-    const commandIds = (["live", "message"] as const).map((type) =>
-      runAnswerCommandId({ id: item.requestId }, type),
-    );
-    if (yield* hasReceipt("accepted", commandIds)) {
+    const accepted = (type: "live" | "message") =>
+      hasReceipt("accepted", [runAnswerCommandId({ id: item.requestId }, type)]);
+    if (yield* accepted("message")) {
+      yield* mark(runId, item, "answered");
+    } else if (yield* accepted("live")) {
       const [failure] = yield* sql`SELECT 1 WHERE ${deliveryFailed(sql`${item.requestId}`)}`;
-      // An agent that saved its choice did get the answer.
+      // An agent that saved something about it did get the answer. A failure stays one after its
+      // record is cleaned up.
       const isMissing =
-        failure !== undefined && saved.every(({ confidence }) => confidence === null);
+        saved.every(({ confidence, kind }) => confidence === null && kind !== "left-for-you") &&
+        (failure !== undefined ||
+          saved.some(({ questionState }) => questionState === "not-answered"));
       yield* mark(runId, item, isMissing ? "not-answered" : "answered");
     } else if (saved.every(({ questionState }) => questionState === "answered")) {
       return;
@@ -250,7 +254,8 @@ const make = Effect.gen(function* () {
       return;
     }
     if ((yield* answeringRun(threadId))?.runId !== runId) return;
-    if (saved.some(({ questionState }) => questionState === "answered")) return;
+    if (saved.some(({ questionState, answer }) => questionState === "answered" || answer !== null))
+      return;
     const { type } = request.responseCapability;
     const commandId = runAnswerCommandId(request, type === "live" ? "live" : "message");
     // Refused for good, unless a restart lets it be answered with a message.
@@ -389,9 +394,10 @@ const make = Effect.gen(function* () {
       AND EXISTS (SELECT 1 FROM initiative_runs WHERE state = 'running')
     UNION
     SELECT decision.thread_id, decision.request_id
-    FROM initiative_run_decisions decision
-    JOIN initiative_runs run ON run.run_id = decision.run_id AND run.state <> 'finished'
-    WHERE decision.request_id IS NOT NULL AND decision.thread_id IS NOT NULL
+    FROM initiative_runs run
+    -- Keeps SQLite from starting with the decisions of every finished run.
+    CROSS JOIN initiative_run_decisions decision ON decision.run_id = run.run_id
+    WHERE run.state <> 'finished' AND decision.request_id IS NOT NULL AND decision.thread_id IS NOT NULL
       AND (
         decision.question_state IN ('saved', 'not-answered')
         OR ${deliveryFailed(sql`decision.request_id`)}

@@ -550,6 +550,10 @@ it.effect("an answer that a restart dropped on its way counts as not given", () 
       `;
       yield* reactor.sweep;
       expect(yield* states).toEqual(["not-answered"]);
+      // Old effects are cleaned up.
+      yield* sql`DELETE FROM orchestration_v2_effect_outbox`;
+      yield* reactor.sweep;
+      expect(yield* states).toEqual(["not-answered"]);
     }),
   ),
 );
