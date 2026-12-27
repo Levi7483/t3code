@@ -1,5 +1,6 @@
 import { expect, it } from "vite-plus/test";
-import { cases, hasPassingMajority } from "./cases.ts";
+import { hasPassingMajority } from "../shared/samples.ts";
+import { cases } from "./cases.ts";
 
 const watching = cases.find((fixture) => fixture.id === "watching")!;
 const decision = cases.find((fixture) => fixture.id === "decision")!;

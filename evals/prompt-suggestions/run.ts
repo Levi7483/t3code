@@ -12,7 +12,8 @@ import * as Command from "effect/cli/Command";
 import * as Flag from "effect/cli/Flag";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { withCodexAppServerClient } from "../../apps/server/src/provider/CodexProvider.ts";
-import { cases, hasPassingMajority } from "./cases.ts";
+import { hasPassingMajority } from "../shared/samples.ts";
+import { cases } from "./cases.ts";
 
 const encode = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeSample = Schema.decodeUnknownEffect(

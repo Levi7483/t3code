@@ -76,6 +76,7 @@ const CODEX_THREAD_SOURCE = {
   generateBranchName: "branch_name",
   generateReviewGuide: "review_guide",
   generateTranscriptionPostProcessing: "transcription_post_processing",
+  findWaitingQuestions: "waiting_questions",
 } as const satisfies Record<TextGenerationOperations.Operation, string>;
 // Without it `codex exec` tags these threads "user", like a user's own chat. Codex 0.150 added it.
 const codexThreadSourceArgs = (
@@ -425,8 +426,12 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       );
 
       if (exitCode !== 0) {
-        const stderrDetail = stderr.trim();
-        const stdoutDetail = stdout.trim();
+        // Codex repeats the prompt before its error, and errors end up in logs and traces.
+        const withPlainLineEnds = (text: string) => text.replace(/\r\n?/g, "\n").trim();
+        const withoutPrompt = (output: string) =>
+          withPlainLineEnds(output).replaceAll(withPlainLineEnds(prompt), "").trim();
+        const stderrDetail = withoutPrompt(stderr);
+        const stdoutDetail = withoutPrompt(stdout);
         const detail = stderrDetail.length > 0 ? stderrDetail : stdoutDetail;
         return yield* new TextGenerationError({
           operation,

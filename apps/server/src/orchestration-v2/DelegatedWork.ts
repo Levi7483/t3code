@@ -326,3 +326,25 @@ export const countOccupiedWorkers = Effect.fn("DelegatedWork.countOccupiedWorker
   const workers = yield* readWorkers(threadId);
   return [...workers.values()].filter((worker) => worker.busy && !worker.blocked).length;
 });
+
+/**
+ * Whether the thread and all it delegated to have stopped, so that only the user can start it
+ * again. Run it in one read transaction, as with `countOccupiedWorkers`.
+ */
+export const hasThreadStopped = Effect.fn("DelegatedWork.hasThreadStopped")(function* (
+  reads: OccupiedWorkerReads,
+  threadId: ThreadId,
+  role: "coordinator" | "worker",
+) {
+  const { projections } = reads;
+  const work = yield* readOwnWork(projections, threadId);
+  if (work === null || work.active || work.hasHeldMessage) return false;
+  if (role === "coordinator") {
+    // Unlike a worker's, a coordinator's pull request watch wakes it.
+    const shell = yield* projections.getThreadShell(threadId);
+    if (backgroundWorkHoldsCompletion(shell?.pendingBackgroundTasks ?? [])) return false;
+  }
+  if ((yield* countOccupiedWorkers(reads, threadId)) > 0) return false;
+  if (yield* hasActiveDelegatedWork(projections, threadId)) return false;
+  return (yield* readOutlook(reads, threadId, work, () => false)) !== "goes on";
+});
