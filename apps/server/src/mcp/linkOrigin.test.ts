@@ -320,6 +320,7 @@ const usersOwnThread = Effect.gen(function* () {
 const askLiveQuestion = Effect.fn("test.askLiveQuestion")(function* (
   threadId: ThreadId,
   name: string,
+  outlivesTurn = false,
 ) {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const sessionId = ProviderSessionId.make(`session:${name}`);
@@ -356,7 +357,9 @@ const askLiveQuestion = Effect.fn("test.askLiveQuestion")(function* (
       nativeRequestRef: null,
       kind: "user_input",
       status: "pending",
-      responseCapability: { type: "live", providerSessionId: sessionId },
+      responseCapability: outlivesTurn
+        ? { type: "message" }
+        : { type: "live", providerSessionId: sessionId },
       createdAt: now,
       resolvedAt: null,
     },
@@ -1122,10 +1125,31 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
         modelSelection: thread.modelSelection,
         runtimePolicy: { runtimeMode: supervised, interactionMode: "default", cwd: process.cwd() },
       });
-      const kept = { ...refused, restarted: false } as const;
-      const sent = { code: undefined, status: "pending", restarted: false } as const;
+      yield* addThread("idle chat", supervised);
+      yield* addThread("its idle side chat", supervised, ["idle chat", "side chat"]);
+      {
+        const threadId = id("idle chat");
+        const { runs, providerTurns } = yield* projections.getThreadProjection(threadId);
+        const [run, turn] = [runs[0]!, providerTurns[0]!];
+        const ended = { status: "completed", completedAt: run.requestedAt } as const;
+        const event = { threadId, occurredAt: run.requestedAt };
+        yield* projections.apply({
+          ...event,
+          id: EventId.make(`${turn.id}:ended`),
+          type: "provider-turn.updated",
+          payload: { ...turn, ...ended },
+        });
+        yield* projections.apply({
+          ...event,
+          id: EventId.make(`${run.id}:ended`),
+          type: "run.updated",
+          payload: { ...run, ...ended },
+        });
+      }
+      const kept = { ...refused, started: false } as const;
+      const sent = { code: undefined, status: "pending", started: false } as const;
       // The provider ends the question when its turn stops, so here it still reads as pending.
-      const restarted = { ...sent, restarted: true } as const;
+      const restarted = { ...sent, started: true } as const;
       const unasked = { ...restarted, status: undefined } as const;
       const steered = { ...sent, status: undefined } as const;
       const modes = {
@@ -1135,6 +1159,7 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
         auto: { mode: "auto" },
         steer: { mode: "steer" },
         restart: { mode: "restart" },
+        "queue for data": { mode: "queue", outputSchema: { type: "object" } },
       } as const;
       const above = [
         ["worker's side chat", "worker"],
@@ -1146,20 +1171,31 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
         readonly [
           caller: string,
           target: string,
-          mode: keyof typeof modes | "attachments" | "promote_to_steer",
+          mode: keyof typeof modes | "attachments" | "promote_to_steer" | "edit" | "cancel",
           expected: typeof kept | typeof sent | typeof restarted | typeof unasked | typeof steered,
         ]
       > = [
         ...(
-          ["restart", "steer", "auto", "no mode", "attachments", "promote_to_steer"] as const
+          [
+            ...(Object.keys(modes) as ReadonlyArray<keyof typeof modes>),
+            "attachments",
+            "promote_to_steer",
+            "edit",
+          ] as const
         ).flatMap((mode) => above.map(([caller, target]) => [caller, target, mode, kept] as const)),
-        ["worker's side chat", "worker", "queue", sent],
-        ["worker's side chat", "worker", "restart in a fresh context", sent],
+        ["its idle side chat", "idle chat", "queue", kept],
+        ["worker's side chat", "worker", "cancel", sent],
+        ["its side chat", "quiet chat", "queue", steered],
+        ["its side chat", "quiet chat", "restart in a fresh context", steered],
+        ["its side chat", "quiet chat", "edit", steered],
         ["its side chat", "quiet chat", "auto", steered],
         ["its side chat", "quiet chat", "attachments", steered],
         ["its side chat", "quiet chat", "steer", steered],
         ["its side chat", "quiet chat", "promote_to_steer", steered],
         ["its side chat", "quiet chat", "restart", unasked],
+        ["fork of the worker", "worker", "queue", sent],
+        ["fork of the worker", "worker", "restart in a fresh context", sent],
+        ["fork of the worker", "worker", "edit", sent],
         ["fork of the worker", "worker", "auto", sent],
         ["fork of the worker", "worker", "attachments", sent],
         ["fork of the worker", "worker", "steer", sent],
@@ -1174,7 +1210,7 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
           const requestId =
             expected.status === undefined
               ? undefined
-              : yield* askLiveQuestion(threadId, `send-${index}`);
+              : yield* askLiveQuestion(threadId, `send-${index}`, target === "idle chat");
           const { runs, thread } = yield* projections.getThreadProjection(threadId);
           const message = "The user chose Green.";
           const send = (sendMode: keyof typeof modes) =>
@@ -1198,31 +1234,42 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
               attachments: [{ ...upload, type: "image", id: attachmentId }],
             });
           });
-          const promote = Effect.gen(function* () {
-            assert.isUndefined((yield* send("queue")).code);
-            const queued = (yield* projections.getThreadProjection(threadId)).runs.at(-1)!;
-            assert.equal(queued.status, "queued");
-            return yield* use(caller, target, requestId, "t3_queue", {
-              action: "promote_to_steer",
-              threadId,
-              queuedRunId: queued.id,
-              targetRunId: runs[0]!.id,
+          const queueAction = (action: "promote_to_steer" | "edit" | "cancel") =>
+            Effect.gen(function* () {
+              const queueing = yield* call(claudeCode, "t3_thread_send", {
+                threadId,
+                message: "Then the docs.",
+                mode: "queue",
+              });
+              assert.isUndefined(failureCode(queueing));
+              const queued = (yield* projections.getThreadProjection(threadId)).runs.at(-1)!;
+              assert.equal(queued.status, "queued");
+              return yield* use(caller, target, requestId, "t3_queue", {
+                action,
+                threadId,
+                queuedRunId: queued.id,
+                ...(action === "promote_to_steer" ? { targetRunId: runs[0]!.id } : {}),
+                ...(action === "edit" ? { text: message } : {}),
+              });
             });
-          });
-          const result = yield* mode === "promote_to_steer"
-            ? promote
+          const result = yield* mode === "promote_to_steer" || mode === "edit" || mode === "cancel"
+            ? queueAction(mode)
             : mode === "attachments"
               ? sendAttachments
               : send(mode);
           const { code, status } = result;
           if (code === "capability_denied") {
-            for (const phrase of [/user answers/i, /still open/i, /queue/i])
+            for (const phrase of [/user answers|answered/i, /still open/i])
               if (!phrase.test(result.message ?? "")) unsaid.push([mode, phrase.source]);
           }
           const after = yield* projections.getThreadProjection(threadId);
-          const restarted = after.runs[0]!.activeAttemptId !== runs[0]!.activeAttemptId;
-          if (restarted) yield* takeTurn(thread.id, thread.runtimeMode);
-          return [caller, target, mode, { code, status, restarted }];
+          const liveAttempts = (all: typeof runs) =>
+            all
+              .filter(({ status, completedAt }) => status !== "queued" && completedAt === null)
+              .map(({ activeAttemptId }) => activeAttemptId);
+          const started = liveAttempts(after.runs).join() !== liveAttempts(runs).join();
+          if (started) yield* takeTurn(thread.id, thread.runtimeMode);
+          return [caller, target, mode, { code, status, started }];
         }),
       );
       assert.deepEqual(

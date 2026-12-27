@@ -1583,6 +1583,52 @@ const approvalOf = (id: string, minutes = 0) => askingWorker(id, `Approval ${id}
 const questionOf = (id: string, minutes = 0) =>
   askingWorker(id, `Question ${id}`, [zoneQuestion], minutes);
 
+it("a new approval of a worker is come back to in front of its question, not in place of an earlier approval", async () => {
+  const first = askingWorker("front-first", "Publish the package", [
+    { ...zoneQuestion, question: "Which registry?" },
+  ]);
+  const other = questionOf("front-other", 5);
+  const needsApproval = (id: string) =>
+    alsoAsking(worker(other.id, other.title, { status: "waiting" }), approvalOf(id, 9));
+  using _environment = installInitiatives([coordinator, first, other]);
+  using _server = serveInitiatives([cleanup]);
+  const { app, panel } = await openOverview();
+  await using _app = app;
+  const firstQuestion = panel.getByText("Which registry?");
+  const openOther = () =>
+    panel.getByRole("button", { name: `Answer: ${other.title}`, exact: true }).click();
+  const pane = page.getByTestId("side-thread-pane");
+  const overviewAfter = async (change: () => void) => {
+    await page.getByRole("button", { name: /^Explain: Time zone/ }).click();
+    await expect.element(pane).toBeVisible();
+    change();
+    await page.getByRole("button", { name: "Overview", exact: true }).click();
+    await expect.element(pane).not.toBeInTheDocument();
+  };
+  await panel.getByRole("button", { name: "Explain", exact: true }).click();
+  await expect.element(pane).toBeVisible();
+  await page.getByRole("button", { name: "Overview", exact: true }).click();
+  await expect.element(firstQuestion).toBeVisible();
+
+  await openOther();
+  await expect.element(panel.getByText(zoneQuestion.question)).toBeVisible();
+  await overviewAfter(() => addThread(alsoAsking(other, approvalOf("front-approval", 9))));
+  await expect
+    .element(panel.getByRole("button", { name: `Answer: ${first.title}`, exact: true }))
+    .toBeVisible();
+  await expect.element(firstQuestion).not.toBeInTheDocument();
+
+  addThread(runningWorker(other));
+  await expect.element(firstQuestion).toBeVisible();
+  addThread(needsApproval("front-second"));
+  await openOther();
+  await expect.element(firstQuestion).not.toBeInTheDocument();
+  addThread(runningWorker(other));
+  await expect.element(firstQuestion).toBeVisible();
+  await overviewAfter(() => addThread(needsApproval("front-third")));
+  await expect.element(firstQuestion).toBeVisible();
+});
+
 it.each<{
   readonly name: string;
   /** Threads on the server; the first request of `leaves` closes. */
