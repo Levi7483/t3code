@@ -396,6 +396,23 @@ it.effect("no interview is finished while a worker or its helper isn't done", ()
   ),
 );
 
+it.effect("no interview is finished when a worker starts while its pull requests are read", () =>
+  withInterview((kit) =>
+    Effect.gen(function* () {
+      const run = yield* kit.start({ a: { number: 1 } });
+      yield* run.end;
+      const { fingerprint } = yield* run.interview;
+      const helper = yield* kit.worker("helper", run.worker("a"));
+      kit.host.onRead = Effect.suspend(() => {
+        kit.host.onRead = Effect.void;
+        return Effect.asVoid(Effect.orDie(kit.startTurn(helper)));
+      });
+      const refused = yield* refusal(kit.service.finish({ ...run.ref, fingerprint }));
+      expect(refused.message).toContain("isn't done yet");
+    }),
+  ),
+);
+
 it.effect("one pull request that can't be marked ready keeps no other back", () =>
   withInterview(({ start, service, host, writes }) =>
     Effect.gen(function* () {
@@ -464,6 +481,41 @@ it.effect("a restart carries on the pull requests and the message that were left
   ),
 );
 
+it.effect("a restart goes on from the bottom, and a message that had to wait is sent later", () =>
+  withInterview(({ start, service, serve, host, runs, writes, coordinator }) =>
+    Effect.gen(function* () {
+      const run = yield* start({
+        c: { number: 3, on: 2 },
+        b: { number: 2, on: 1 },
+        a: { number: 1 },
+      });
+      yield* service.start();
+      const decisionId = yield* run.decide("a", "Dates?");
+      yield* run.end;
+      yield* service.answer({ ...run.ref, decisionId, answer: "change", text: "Luxon" });
+      yield* run.finish;
+      coordinator.outcome = "later";
+      yield* service.keepAfterAll({ ...run.ref, decisionId });
+      yield* run.settle;
+      expect(yield* run.state).toBe("finished");
+      coordinator.outcome = "sent";
+      yield* TestClock.adjust("3 minutes");
+      expect(coordinator.told.map(({ key }) => key)).toEqual(["answers:1", `kept:1:${decisionId}`]);
+      // As if the server had stopped once the middle one was done.
+      for (const row of yield* runs.pullRequests(run.runId)) {
+        if (row.number === 2) continue;
+        yield* runs.updatePullRequest(row, { readyAt: null });
+        host.set(row.number, { isDraft: true });
+      }
+      writes();
+      const restarted = yield* serve;
+      yield* restarted.service.start();
+      yield* run.settle;
+      expect(writes()).toEqual(["ready #1", "ready #3"]);
+    }),
+  ),
+);
+
 it.effect("Keep after all releases only what nothing else holds", () =>
   withInterview(({ start, service, runs, writes }) =>
     Effect.gen(function* () {
@@ -507,6 +559,31 @@ it.effect("Keep after all releases only what nothing else holds", () =>
         "Second?": { reworkState: "done" },
         "Third?": { reworkState: "kept" },
       });
+    }),
+  ),
+);
+
+it.effect("Keep after all doesn't release what no interview has shown", () =>
+  withInterview(({ start, service, writes, hosted, join }) =>
+    Effect.gen(function* () {
+      const run = yield* start({ a: { number: 1 } });
+      const decisionId = yield* run.decide("a", "Dates?");
+      yield* run.end;
+      yield* service.answer({ ...run.ref, decisionId, answer: "change", text: "Luxon" });
+      yield* run.finish;
+      yield* TestClock.adjust("1 minute");
+      yield* hosted(2, { baseBranch: "feature-1" });
+      yield* join(run.worker("a"), 2);
+      yield* run.interview;
+      yield* run.review;
+      writes();
+      yield* service.keepAfterAll({ ...run.ref, decisionId });
+      yield* run.settle;
+      expect(writes()).toEqual(["ready #1"]);
+      expect(yield* run.state).toBe("rework");
+      yield* run.finish;
+      expect(writes()).toEqual(["ready #2"]);
+      expect(yield* run.state).toBe("finished");
     }),
   ),
 );

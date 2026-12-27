@@ -117,8 +117,12 @@ export function finishPreview(interview: InitiativeInterview) {
   const held = pullRequests.filter(isHeld);
   const released = held.filter((pr) => !blocking.has(pullRequestKey(pr)));
   return {
-    /** Between two interviews only the rework of the last one is left. */
-    onlyWaits: run.state === "rework" && current.length === 0 && released.length === 0,
+    /** Between two interviews only the rework of the last one is left. Without any, only Finish is. */
+    onlyWaits:
+      run.state === "rework" &&
+      current.length === 0 &&
+      released.length === 0 &&
+      decisions.some(({ reworkState }) => reworkState === "waiting"),
     /** What the user can answer now. */
     toAnswer: current,
     changed,
@@ -128,6 +132,17 @@ export function finishPreview(interview: InitiativeInterview) {
     kept: held.filter((pr) => blocking.has(pullRequestKey(pr))),
     canAnswer: run.state === "ended" || run.state === "rework",
   };
+}
+
+/** The first after `last` in the order of the page that needs an answer, or else from the top. */
+export function nextUnanswered(
+  interview: InitiativeInterview,
+  last: InitiativeRunDecision["id"] | null,
+): InitiativeRunDecision | null {
+  const { toAnswer, unanswered } = finishPreview(interview);
+  const from = toAnswer.findIndex(({ id }) => id === last) + 1;
+  const isNext = (decision: InitiativeRunDecision) => unanswered.includes(decision);
+  return toAnswer.slice(from).find(isNext) ?? unanswered[0] ?? null;
 }
 
 /** The one thing to say about where a pull request stands. */

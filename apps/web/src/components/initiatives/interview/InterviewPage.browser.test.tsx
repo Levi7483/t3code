@@ -1,6 +1,7 @@
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import type * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -89,6 +90,10 @@ it("puts what matters most first, and small choices apart", async () => {
   await expect.element(button("Which country first?", "Keep")).not.toBeInTheDocument();
   await expect.element(page.getByRole("button", { name: /keep all/i })).not.toBeInTheDocument();
   await expect.element(finish()).toBeDisabled();
+  for (const question of ["Which country first?", "Hard to undo"]) {
+    await page.getByRole("button", { name: "Next without an answer" }).click();
+    await expect.element(card(question)).toHaveFocus();
+  }
 });
 
 it("names every pull request a change reworks, asks first, and starts nothing", async () => {
@@ -124,7 +129,7 @@ it("shows the options, and lets a change pick one of them", async () => {
       decision(question, [11], {
         choice: "Home",
         options: [
-          { label: "Home", description: "What most visitors open" },
+          { label: "Home (Recommended)", description: "What most visitors open" },
           { label: "Pricing", description: "Where visitors decide" },
           { label: "Blog", description: "" },
         ],
@@ -135,18 +140,56 @@ it("shows the options, and lets a change pick one of them", async () => {
   await expect.element(card(question).getByText("Where visitors decide")).toBeVisible();
   await expect.element(card(question).getByText("What most visitors open")).not.toBeInTheDocument();
   await button(question, "Change").click();
-  expect(card(question).getByRole("radio").elements()).toHaveLength(2);
-  await card(question).getByRole("radio", { name: "Pricing" }).click();
-  await expect.element(page.getByLabelText("Or in your own words")).toHaveValue("Pricing");
-  await page.getByLabelText("Or in your own words").fill("Pricing, but shorter");
-  await expect.element(card(question).getByRole("radio", { name: "Pricing" })).not.toBeChecked();
-  await card(question).getByRole("radio", { name: "Blog" }).click();
+  const radio = (name: string) => card(question).getByRole("radio", { name });
+  const ownWords = card(question).getByRole("textbox", { name: "Or in your own words" });
+  expect(card(question).getByRole("radio").elements()).toHaveLength(3);
+  await expect.element(button(question, "Save answer")).toBeDisabled();
+  await radio("Pricing").click();
+  await expect.element(button(question, "Save answer")).toBeEnabled();
+  await ownWords.fill("Pricing, but shorter");
+  await expect.element(radio("Pricing")).not.toBeChecked();
+  await expect.element(radio("Or in your own words")).toBeChecked();
+  await radio("Blog").click();
+  // A stray click on an option loses nothing.
+  await expect.element(ownWords).toHaveValue("Pricing, but shorter");
   await button(question, "Save answer").click();
   await expect.element(card(question).getByText("Saved")).toBeVisible();
   expect(opened.server.calls).toMatchObject([
     // With what the page showed as the agent's choice.
     { input: { answer: "change", text: "Blog", choice: "Home" } },
   ]);
+  await button(question, "Change").click();
+  await expect.element(radio("Blog")).toBeChecked();
+});
+
+it("calls none of the options the other ones when it can't tell which was chosen", async () => {
+  await using _ = await openInterview("interview-unknown-choice", {
+    decisions: [
+      decision(HOSTING, [], {
+        choice: "Our own server, for now",
+        options: [{ label: "Our own server", description: "" }],
+      }),
+    ],
+  });
+  await expect.element(card(HOSTING).getByText("The options were")).toBeVisible();
+});
+
+it("shows a second change while the interview is closed", async () => {
+  await using _ = await openInterview("interview-closed-again", {
+    run: { state: "closed", round: 2 },
+    decisions: [
+      decision(COLORS, [11], {
+        round: 2,
+        answer: "change",
+        answerText: "Green",
+        changedTo: "Blue",
+        reworkState: "ready",
+      }),
+    ],
+    pullRequests: [heldPullRequest(11)],
+  });
+  await expect.element(card(COLORS).getByText("Blue")).toBeVisible();
+  await expect.element(card(COLORS).getByText("Green")).toBeVisible();
 });
 
 it("says why the run ended, what is still going on, and what became of earlier answers", async () => {
@@ -190,10 +233,16 @@ it.for([
   if (asks) {
     await expect.element(confirmation()).toBeVisible();
     expect(opened.server.calls).toEqual([]);
-  } else {
-    await expect.element(card(question).getByText("Saved")).toBeVisible();
-    expect(opened.server.calls).toHaveLength(1);
+    await confirmation().getByRole("button", { name: "Cancel" }).click();
+    await expect.element(confirmation()).not.toBeInTheDocument();
+    await expect.element(button(question, "Save answer")).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    await confirmation().getByRole("button", { name: "Save answer" }).click();
   }
+  await expect.element(card(question).getByText("Saved")).toBeVisible();
+  expect(opened.server.calls).toHaveLength(1);
+  await expect.element(confirmation()).not.toBeInTheDocument();
+  await expect.element(button(question, "Change")).toHaveFocus();
 });
 
 it("warns that a changed decision without a pull request holds nothing back", async () => {
@@ -322,17 +371,26 @@ it("keeps saved answers and what was typed when the user comes back later", asyn
 });
 
 it("keeps what was typed when saving fails, and says why", async () => {
+  const saving = Promise.withResolvers<void>();
   await using _ = await openInterview("interview-refused", {
     decisions: [decision("Refused question?", [11])],
     pullRequests: [heldPullRequest(11)],
-    reply: () => refusedInterview("wrong-status", "This interview was closed."),
+    reply: () =>
+      Effect.andThen(
+        Effect.promise(() => saving.promise),
+        refusedInterview("wrong-status", "This interview was closed."),
+      ),
   });
   await button("Refused question?", "Change").click();
   await page.getByLabelText("What do you want instead?").fill("Use Astro");
   await button("Refused question?", "Save answer").click();
+  // The browser takes the focus from a button that is disabled.
+  await vi.waitFor(() => expect(document.activeElement).toBe(document.body));
+  saving.resolve();
   await expect
     .element(card("Refused question?").getByRole("alert"))
     .toHaveTextContent("This interview was closed.");
+  await expect.element(button("Refused question?", "Save answer")).toHaveFocus();
   await expect.element(page.getByLabelText("What do you want instead?")).toHaveValue("Use Astro");
 });
 

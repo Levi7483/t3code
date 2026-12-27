@@ -1,8 +1,13 @@
-import { finishPreview, interviewSections } from "@t3tools/client-runtime/initiative-interview";
+import {
+  finishPreview,
+  interviewSections,
+  nextUnanswered,
+} from "@t3tools/client-runtime/initiative-interview";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   InitiativeInterview,
   InitiativeRunDecision,
+  InitiativeRunDecisionId,
   InitiativeRunEndReason,
 } from "@t3tools/contracts/initiativeRun";
 import { Link } from "@tanstack/react-router";
@@ -30,7 +35,7 @@ import {
 import { WorkspacePageHeader } from "../../WorkspacePageHeader";
 import { NotLoaded, UpdatesStopped } from "../PanelMessage";
 import { useDisconnected } from "../useDisconnected";
-import { DecisionCard, Fact, focusDecision, UserText } from "./DecisionCard";
+import { decisionAround, DecisionCard, Fact, focusDecision, UserText } from "./DecisionCard";
 import { FinishDialog } from "./FinishDialog";
 import { ReworkList } from "./ReworkList";
 import { RunPullRequests } from "./RunPullRequests";
@@ -133,6 +138,7 @@ function Interview({
   readonly notice: ReactNode;
 }) {
   const contentRef = useRef<HTMLDivElement>(null);
+  const lastFocused = useRef<InitiativeRunDecisionId | null>(null);
   const { run, pullRequests, approvedTasks } = interview;
   const actions = useInterviewActions(threadRef, run.id);
   const sections = interviewSections(interview);
@@ -157,6 +163,9 @@ function Interview({
       <div
         ref={contentRef}
         tabIndex={-1}
+        onFocus={({ target }) => {
+          lastFocused.current = decisionAround(target, interview.decisions);
+        }}
         className="scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto overscroll-y-contain outline-none"
       >
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 p-4 sm:p-6">
@@ -224,6 +233,10 @@ function Interview({
         <FinishBar
           interview={interview}
           actions={answering}
+          onNext={() => {
+            const next = nextUnanswered(interview, lastFocused.current);
+            if (next !== null) focusDecision(next.id);
+          }}
           onFinished={() => contentRef.current?.focus({ preventScroll: true })}
         />
       )}
@@ -365,16 +378,17 @@ function Standing({
 function FinishBar({
   interview,
   actions,
+  onNext,
   onFinished,
 }: {
   readonly interview: InitiativeInterview;
   readonly actions: InterviewActions;
+  readonly onNext: () => void;
   readonly onFinished: () => void;
 }) {
   const gt = useGT();
   const [isOpen, setIsOpen] = useState(false);
   const { required, unanswered } = finishPreview(interview);
-  const next = unanswered[0];
   return (
     <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-t border-border px-4 py-3 text-sm">
       <p role="status" className="flex-1">
@@ -390,12 +404,15 @@ function FinishBar({
           )}`
         )}
       </p>
-      {next === undefined ? null : (
-        <Button variant="outline" onClick={() => focusDecision(next.id)}>
+      {unanswered.length === 0 ? null : (
+        <Button variant="outline" onClick={onNext}>
           <T>Next without an answer</T>
         </Button>
       )}
-      <Button disabled={next !== undefined || !actions.canFinish} onClick={() => setIsOpen(true)}>
+      <Button
+        disabled={unanswered.length > 0 || !actions.canFinish}
+        onClick={() => setIsOpen(true)}
+      >
         <T context="verb, ends the interview">Finish…</T>
       </Button>
       <FinishDialog

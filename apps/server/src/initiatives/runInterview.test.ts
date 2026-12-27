@@ -10,6 +10,7 @@ import {
   isBlocking,
   isReviewNeeded,
   pullRequestsTouched,
+  releaseKept,
   releaseOf,
   reviewCovers,
   settleAnswer,
@@ -294,6 +295,50 @@ describe("what a decision holds back", () => {
       [6, false],
       [2, true],
       [3, true],
+    ]);
+  });
+});
+
+it("releases a stack from the bottom when its middle was released before", () => {
+  const stack = [
+    held(3, { belowNumber: 2 }),
+    held(2, { belowNumber: 1, state: "released" }),
+    held(1),
+  ];
+  expect(releaseOf(stack, [], 1).map((it) => it.pullRequest.number)).toEqual([1, 3]);
+});
+
+describe("what keeping after all releases", () => {
+  const at = (minute: number) => `2026-01-01T00:0${minute}:00.000Z`;
+  const early = { createdAt: at(1) };
+  const kept = { ...decided({ round: 0, reworkState: "waiting" }), updatedAt: at(2) };
+  const onSecond = { ...kept, pullRequests: [key(2)] };
+  const numbers = (...args: Parameters<typeof releaseKept>) =>
+    releaseKept(...args).map(({ pullRequest }) => pullRequest.number);
+  const stack = [
+    { ...held(3, { belowNumber: 2 }), ...early },
+    { ...held(2, { belowNumber: 1 }), ...early },
+    { ...held(1), ...early },
+  ];
+
+  it("takes along what its own stand on, and nothing above or beside", () => {
+    const beside = { ...held(4), ...early };
+    expect(numbers([...stack, beside], [onSecond], onSecond, 1)).toEqual([1, 2]);
+  });
+
+  it("leaves what another answer still holds back", () => {
+    const other = decided({ round: 0, reworkState: "waiting", pullRequests: [key(1), key(2)] });
+    expect(numbers(stack, [onSecond, other], onSecond, 1)).toEqual([]);
+  });
+
+  it("leaves what came after the interview, and what stands on that", () => {
+    const [top, middle, bottom] = stack;
+    const late = { ...middle!, createdAt: at(3) };
+    const all = { ...kept, pullRequests: [key(1), key(2), key(3)] };
+    expect(numbers([top!, late, bottom!], [all], all, 1)).toEqual([1]);
+    // One that is closed can't be marked ready any more, so nothing waits for it.
+    expect(numbers([top!, { ...late, seenState: "closed" }, bottom!], [all], all, 1)).toEqual([
+      1, 3,
     ]);
   });
 });

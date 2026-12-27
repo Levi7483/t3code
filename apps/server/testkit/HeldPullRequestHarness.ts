@@ -170,6 +170,8 @@ const makeFakeHost = (kind: FakeHostKind = "github") => {
     /** Whether a merge has to name the stack, instead of always landing what is below. */
     namesStack: true,
     down: false,
+    /** Goes on while the host is being read. */
+    onRead: Effect.void,
     /** `refuses` changes nothing; `loses-answer` acts and then fails; `hangs` never answers. */
     action: "works" as "works" | "refuses" | "loses-answer" | "hangs",
     /** The pull requests that it refuses to change, whatever `action` is. */
@@ -188,7 +190,7 @@ const makeFakeHost = (kind: FakeHostKind = "github") => {
   const read = <A>(operation: string, answer: () => A) =>
     Effect.suspend(() => {
       host.reads += 1;
-      return host.down ? Effect.fail(failed(operation)) : Effect.succeed(answer());
+      return host.down ? Effect.fail(failed(operation)) : Effect.as(host.onRead, answer());
     });
   const readPullRequest = ({ number }: { readonly number: number }) =>
     read("getChangeRequest", () => pullRequests.get(number)!);

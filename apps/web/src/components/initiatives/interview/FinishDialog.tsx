@@ -164,7 +164,7 @@ function FinishForm({
             <T>Something was added. Go back and look at it, then finish.</T>
           </p>
         ) : null}
-        {error === null ? null : (
+        {error === null || isStale ? null : (
           <p className="text-destructive" role="alert">
             {error}
           </p>

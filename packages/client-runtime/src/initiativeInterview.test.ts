@@ -12,6 +12,7 @@ import {
   changeEffect,
   finishPreview,
   interviewSections,
+  nextUnanswered,
   pullRequestStanding,
 } from "./initiativeInterview.ts";
 
@@ -199,6 +200,39 @@ it("previews what finishing releases", () => {
   expect(ids(preview.changed)).toEqual(["changed"]);
   expect(numbers(preview.released)).toEqual([1]);
   expect(numbers(preview.kept)).toEqual([2, 3]);
+});
+
+it("goes from one missing answer to the next, and back to the first", () => {
+  const page = interview(
+    [
+      decision("first", {}),
+      decision("second", { answer: "keep" }),
+      decision("third", {}),
+      decision("small", { important: false }),
+    ],
+    [],
+    1,
+  );
+  const after = (id: string | null) =>
+    nextUnanswered(page, id === null ? null : InitiativeRunDecisionId.make(id))?.id;
+  expect([null, "first", "second", "third", "small", "gone"].map(after)).toEqual([
+    "first",
+    "third",
+    "third",
+    "first",
+    "first",
+    "first",
+  ]);
+});
+
+it("can be finished once nothing waits for rework any more", () => {
+  const closed = [pullRequest(1, { seenState: "closed" })];
+  const onlyWaits = (reworkState: "waiting" | "kept") => {
+    const { run, ...rest } = interview([decision("a", { reworkState, on: [1] })], closed, 2);
+    return finishPreview({ run: { ...run, state: "rework" }, ...rest }).onlyWaits;
+  };
+  expect(onlyWaits("waiting")).toBe(true);
+  expect(onlyWaits("kept")).toBe(false);
 });
 
 it.each([

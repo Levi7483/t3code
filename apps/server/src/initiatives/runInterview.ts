@@ -228,6 +228,39 @@ export const releaseOf = <PullRequest extends HeldPullRequest>(
     }));
 };
 
+/**
+ * What keeping `decision` after all releases: its own pull requests and those they stand on, which
+ * an earlier Keep after all may have left. None goes ahead of one below it that stays held.
+ */
+export const releaseKept = <PullRequest extends HeldPullRequest & { readonly createdAt: string }>(
+  prs: ReadonlyArray<PullRequest>,
+  decisions: ReadonlyArray<AnsweredDecision>,
+  decision: AnsweredDecision & { readonly updatedAt: string },
+  round: number,
+) => {
+  const belowOf = (pr: PullRequest) =>
+    prs.find((below) => isSame(below, { ...pr, number: pr.belowNumber ?? 0 }));
+  const free = new Map<PullRequest, ReturnType<typeof releaseOf<PullRequest>>[number]>();
+  const others = decisions.filter((other) => other !== decision);
+  for (const entry of releaseOf(prs, others, round)) {
+    const { pullRequest } = entry;
+    const below = belowOf(pullRequest);
+    const waitsForBelow =
+      below !== undefined && below.state === "held" && !isClosed(below) && !free.has(below);
+    // One that came later has been in no interview yet.
+    if (pullRequest.createdAt <= decision.updatedAt && !waitsForBelow) free.set(pullRequest, entry);
+  }
+  const kept = new Set(
+    [...free.keys()].filter((pr) => decision.pullRequests.some((key) => isSame(key, pr))),
+  );
+  // A set also visits what is added while it is read, so this goes down the whole stack.
+  for (const pr of kept) {
+    const below = belowOf(pr);
+    if (below !== undefined && free.has(below)) kept.add(below);
+  }
+  return [...free].flatMap(([pr, entry]) => (kept.has(pr) ? [entry] : []));
+};
+
 /** In an order in which none comes before one it stands on. Give it the whole stack. */
 export const lowestFirst = <
   PullRequest extends PullRequestKey & { readonly belowNumber: number | null },

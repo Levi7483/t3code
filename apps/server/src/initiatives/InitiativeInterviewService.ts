@@ -41,6 +41,7 @@ import {
   isBlocking,
   isReviewed,
   lowestFirst,
+  releaseKept,
   releaseOf,
   reviewCovers,
   settleAnswer,
@@ -496,11 +497,7 @@ const make = Effect.gen(function* () {
             ? yield* release(
                 run,
                 facts,
-                releaseOf(
-                  facts.pullRequests,
-                  facts.decisions.filter((other) => other !== decision),
-                  run.round,
-                ).filter(({ pullRequest }) => decision.pullRequests.includes(pullRequest)),
+                releaseKept(facts.pullRequests, facts.decisions, decision, run.round),
               )
             : {};
           yield* runs.move({
