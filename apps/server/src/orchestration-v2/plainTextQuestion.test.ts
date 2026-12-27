@@ -76,6 +76,16 @@ it.each([
   "Waiting for a decision.",
   "Waiting on approval.",
   "Waiting for confirmation.",
+  "The plan is above. Approve it and I'll start.",
+  "The API key is missing. Add it to `.env` and I’ll rerun it.",
+  "Decision needed: CSV or JSON.",
+  "The format needs a decision.",
+  "All checks pass. I'll merge it after you approve.",
+  "If you agree, I'll run it on the real data.",
+  "When you agree, I'll run it on the real data.",
+  "I'll hold the release until you agree.",
+  "To go on, I need\n  an example.",
+  "When it is there, let me  \nknow.",
 ])("may contain a question: %j", (text) => {
   expect(mayContainQuestion(text)).toBe(true);
 });

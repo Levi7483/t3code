@@ -68,7 +68,7 @@ const command = Command.make(
             cwd,
             finalReply: test.finalReply,
             earlierReplies: test.earlierReplies ?? [],
-            openQuestions: [],
+            openQuestions: test.openQuestions ?? [],
             modelSelection: { instanceId: ProviderInstanceId.make(driver), model },
           })
           .pipe(

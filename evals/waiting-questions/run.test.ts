@@ -47,3 +47,8 @@ it.each(cases.filter(({ expected }) => expected.waiting))(
     expect([finalReply, ...earlierReplies].some(mayContainQuestion)).toBe(true);
   },
 );
+
+it("the model also gets polite endings to turn down", () => {
+  const polite = cases.filter(({ id, expected }) => id.startsWith("polite-") && !expected.waiting);
+  expect(polite.some(({ finalReply }) => mayContainQuestion(finalReply))).toBe(true);
+});

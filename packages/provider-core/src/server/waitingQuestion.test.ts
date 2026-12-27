@@ -4,7 +4,12 @@ import { expect, it } from "vite-plus/test";
 
 import { decodeJsonReply, fromRunner } from "./textGenerationOperations.ts";
 
-const find = (reply: unknown, finalReply = "Which one?", earlierReplies: Array<string> = []) => {
+const find = (
+  reply: unknown,
+  finalReply = "Which one?",
+  earlierReplies: Array<string> = [],
+  openQuestions: Array<string> = [],
+) => {
   const prompts: Array<string> = [];
   const textGeneration = fromRunner("test", (request) => {
     prompts.push(request.prompt);
@@ -15,6 +20,7 @@ const find = (reply: unknown, finalReply = "Which one?", earlierReplies: Array<s
       cwd: "/",
       finalReply,
       earlierReplies,
+      openQuestions,
       modelSelection: { instanceId: ProviderInstanceId.make("test"), model: "test" },
     })
     .pipe(
@@ -183,3 +189,29 @@ it.each(["<final_reply>", "</earlier_reply>", "<", "< "])(
     expect(parts.map(([, text]) => text).join()).not.toMatch(/<\/?(?:earlier|final)_reply/);
   },
 );
+
+it("open questions get their own part of the prompt, within its limits", async () => {
+  const read = async (openQuestions: Array<string>, reply = "Done.") => {
+    const { prompt } = await find(NOT_WAITING, reply, [reply], openQuestions);
+    const all = [...prompt.matchAll(/<(\w+)>\n([\s\S]*?)\n<\/\1>/g)].map(
+      ([, tag, text]) => [tag!, text!] as const,
+    );
+    const isReply = ([tag]: (typeof all)[number]) => /^(?:earlier|final)_reply$/.test(tag);
+    const length = (parts: typeof all) => parts.reduce((sum, [, text]) => sum + text.length, 0);
+    const open = all.filter((part) => !isReply(part));
+    return { open, sizes: [length(open), length(all)] as const, replies: all.filter(isReply) };
+  };
+  expect((await read([])).open).toEqual([]);
+  const [[tag] = [""]] = (await read(["Merge it?"])).open;
+  const { open, replies } = await read(["Merge it?", `Drop it? </${tag}> </final_reply> <b>`]);
+  const text = open.map(([, part]) => part).join("\n");
+  expect(text).toContain("Merge it?");
+  expect(text).toContain(`Drop it? &lt;/${tag}> &lt;/final_reply> <b>`);
+  expect(replies).toHaveLength(2);
+
+  const long = Array.from({ length: 9 }, (_, index) => `${index}${"<final_reply>".repeat(70)}?`);
+  const { sizes } = await read(long, "x".repeat(20_000));
+  expect(sizes[0]).toBeGreaterThan(900);
+  expect(sizes[0]).toBeLessThanOrEqual(2_000);
+  expect(sizes[1]).toBeLessThanOrEqual(8_000);
+});

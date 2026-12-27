@@ -5,6 +5,8 @@ export interface WaitingQuestionCase {
   readonly source: string;
   readonly earlierReplies?: ReadonlyArray<string>;
   readonly finalReply: string;
+  /** What other threads of the initiative already ask the user. */
+  readonly openQuestions?: ReadonlyArray<string>;
   readonly expected: Expected;
 }
 
@@ -131,10 +133,40 @@ Once I have that, I'll add the check and finish the import.`,
     expected: NOT_WAITING,
   },
   {
+    id: "repeats-open-question",
+    source: source("the user was asked by the worker and again by its coordinator"),
+    openQuestions: ["Which one do you want for old export files: A, B or C?"],
+    finalReply:
+      "The worker that imports old files has stopped, because it can't decide this itself. It needs you to say what happens with exports from before March: read both formats, drop the old one, or convert the files once. Nothing else is running, and I go on as soon as you have picked.",
+    expected: NOT_WAITING,
+  },
+  {
+    id: "another-question-open",
+    source: source("a new question was left out because another one was open"),
+    openQuestions: ["Which one do you want for old export files: A, B or C?"],
+    finalReply:
+      "The worker still waits for your choice about the old export files. Apart from that, the release notes are ready, and I need one thing from you before I can publish them: should the version be 2.0 or 1.9?",
+    expected: { waiting: true, questions: [[/2\.0|version/i]], choices: null },
+  },
+  {
+    id: "passes-on-worker-question",
+    source: source("a coordinator's question for its worker was missed when nothing was open"),
+    finalReply:
+      "The worker needs you to choose: keep both formats, drop the old one, or ask each time?",
+    expected: { waiting: true, questions: [[/format|choose|which|old/i]], choices: null },
+  },
+  {
     id: "polite-offer",
     source: source("control: a finished report that ends with an offer"),
     finalReply:
       "Done. Overdue todos are red in the list and in the detail view, and all 42 tests pass. The change is in `src/todos/row.tsx`. If you like, I can give the calendar the same colors.",
+    expected: NOT_WAITING,
+  },
+  {
+    id: "polite-question",
+    source: source("control: a finished report that ends with an offer asked as a question"),
+    finalReply:
+      "Overdue todos are red in the list now, and so are those due today. The tests cover both, and they pass. That was all of it. Should I give the calendar the same colors too?",
     expected: NOT_WAITING,
   },
   {

@@ -3465,15 +3465,17 @@ const FORMAT_QUESTION = {
 };
 const FORMAT_FOUND: FindWaitingQuestions = () => Effect.succeed({ questions: [FORMAT_QUESTION] });
 
-/** Looks for questions with a text model that answers like this. `asked` is what it was given. */
+/** Looks for questions with a text model that answers like this. It was given `asked` and `open`. */
 const lookForQuestions = Effect.fn("lookForQuestions")(function* (answer: FindWaitingQuestions) {
   const asked: Array<Pick<Parameters<FindWaitingQuestions>[0], "finalReply" | "earlierReplies">> =
     [];
+  const open: Array<ReadonlyArray<string>> = [];
   const textGeneration = TextGeneration.TextGeneration.of({
     ...(yield* TextGeneration.TextGeneration),
     findWaitingQuestions: (input) =>
       Effect.suspend(() => {
         asked.push({ finalReply: input.finalReply, earlierReplies: input.earlierReplies });
+        open.push(input.openQuestions);
         return answer(input);
       }),
   });
@@ -3482,7 +3484,11 @@ const lookForQuestions = Effect.fn("lookForQuestions")(function* (answer: FindWa
       Layer.provide(Layer.succeed(TextGeneration.TextGeneration, textGeneration)),
     ),
   );
-  return { asked, ...Context.get(context, PlainTextQuestionReactor.PlainTextQuestionReactor) };
+  return {
+    asked,
+    open,
+    ...Context.get(context, PlainTextQuestionReactor.PlainTextQuestionReactor),
+  };
 });
 
 /** A model that is still reading. `reading` ends once it has started. */
@@ -3704,7 +3710,13 @@ it.effect("a coordinator is checked only once nothing of its own is running", ()
         const watching = { taskId: "pull-request-watch:github.com/acme/todo#1", kind: "monitor" };
         yield* reportAwaitedCommand(last, { ...watching, kind: "monitor" });
         yield* t3.finish(last, "The time zones are fixed.");
-        yield* t3.effects.drain();
+        // Until this is saved, the coordinator counts as about to be told.
+        yield* t3.recorded(
+          ({ type, payload }) =>
+            type === "subagent.updated" &&
+            payload.result === "Fixed." &&
+            payload.completionDelivery?.state === "delivered",
+        );
         yield* questions.sweep;
         expect(questions.asked, "while it watches a pull request").toEqual([]);
 
@@ -3713,12 +3725,15 @@ it.effect("a coordinator is checked only once nothing of its own is running", ()
           driver: last.turn.providerThread.driver,
           providerThread: { ...last.turn.providerThread, pendingBackgroundTasks: [] },
         });
-        yield* t3.recorded(
-          ({ type, payload }) =>
-            type === "provider-thread.updated" &&
-            payload.id === last.turn.providerThread.id &&
-            payload.pendingBackgroundTasks?.length === 0,
-        );
+        // It had no such work before the watch either.
+        let hasWatched = false;
+        yield* t3.recorded(({ type, payload }) => {
+          if (type !== "provider-thread.updated" || payload.id !== last.turn.providerThread.id)
+            return false;
+          const isWatching = (payload.pendingBackgroundTasks?.length ?? 0) > 0;
+          hasWatched ||= isWatching;
+          return hasWatched && !isWatching;
+        });
         yield* questions.sweep;
         expect(questions.asked).toEqual([
           { finalReply: "The time zones are fixed.", earlierReplies: [question] },
@@ -3856,6 +3871,14 @@ it.effect("the model is asked only about an initiative's own stopped threads", (
             helped((helper) => t3.finish(helper))(started, end).pipe(
               Effect.andThen(t3.turnOf(started.turn.threadId, 2)),
               Effect.flatMap((woken) => t3.finish(woken)),
+              Effect.andThen(
+                t3.recorded(
+                  ({ type, threadId, payload }) =>
+                    type === "subagent.updated" &&
+                    threadId === started.turn.threadId &&
+                    payload.completionDelivery?.state === "delivered",
+                ),
+              ),
             ),
         };
         const unchecked: Record<string, Case> = {
@@ -4581,6 +4604,11 @@ it.effect.each<{
     logged: ["Codex failed: reading prompt", "ERROR: No access"],
   },
   {
+    reason: "output in brackets",
+    failure: failedCheck(`{\nCodex failed\n${CHOICES}\nERROR: No access\n}`),
+    logged: ["Codex failed", "ERROR: No access"],
+  },
+  {
     reason: "output that starts and ends with a long line",
     failure: failedCheck(`${"a".repeat(250)}\n${CHOICES}\n${"b".repeat(250)}`),
     logged: ["a".repeat(190), "b".repeat(190)],
@@ -4661,11 +4689,13 @@ it.effect(
             yield* team.finished("Asks third", "The third one?"),
             yield* team.finished("Hears from the user", "The fourth one?"),
           ];
-          const checks = yield* Effect.forEach(waiting, ({ threadId }) =>
+          const check = Effect.forEach(({ threadId }: (typeof waiting)[number]) =>
             Effect.forkScoped(questions.react(threadId)),
           );
+          const reading = yield* check(waiting.slice(0, 2));
           yield* first.reading;
           yield* second.reading;
+          const held = yield* check(waiting.slice(2));
           const again = yield* Effect.forkScoped(questions.sweep);
           yield* t3.send(found.threadId, "Leave it");
           yield* t3.turnOf(found.threadId, 2);
@@ -4679,7 +4709,7 @@ it.effect(
           expect(questions.asked).toHaveLength(2);
           yield* first.release;
           yield* second.release;
-          yield* Effect.forEach([...checks, again], Fiber.join);
+          yield* Effect.forEach([...reading, ...held, again], Fiber.join);
           expect(questions.asked.map(({ finalReply }) => finalReply).toSorted()).toEqual([
             "The first one?",
             "The second one?",
@@ -4688,6 +4718,219 @@ it.effect(
         }).pipe(Effect.provide(install.server({ restarted: false })));
       }),
     ),
+);
+
+/** Asks through the provider's question tool, without waiting for the answer. */
+const askWithTool = Effect.fn("askWithTool")(function* (
+  t3: TestServer,
+  { turn, events }: StartedTurn,
+  question: string,
+) {
+  const now = yield* DateTime.now;
+  const driver = turn.providerThread.driver;
+  const providerTurnId = ProviderTurnId.make(`provider-turn:${turn.attemptId}`);
+  const id = RuntimeRequestId.make(`question:${turn.attemptId}`);
+  yield* Queue.offerAll(events, [
+    {
+      type: "runtime_request.updated",
+      driver,
+      threadId: turn.threadId,
+      runtimeRequest: {
+        id,
+        nodeId: turn.rootNodeId,
+        providerTurnId,
+        nativeRequestRef: null,
+        kind: "user_input",
+        status: "pending",
+        responseCapability: { type: "message" },
+        createdAt: now,
+        resolvedAt: null,
+      },
+    },
+    {
+      type: "turn_item.updated",
+      driver,
+      turnItem: {
+        id: TurnItemId.make(`item:${id}`),
+        threadId: turn.threadId,
+        runId: turn.runId,
+        nodeId: turn.rootNodeId,
+        providerThreadId: turn.providerThread.id,
+        providerTurnId,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: turn.runOrdinal * 100 + 3,
+        type: "user_input_request",
+        status: "waiting",
+        title: null,
+        requestId: id,
+        questions: [{ id: "tool-question", header: "Files", question, options: [] }],
+        responseMode: "message",
+        startedAt: now,
+        completedAt: null,
+        updatedAt: now,
+      },
+    },
+  ]);
+  yield* t3.recorded(
+    ({ type, payload }) =>
+      type === "turn-item.updated" &&
+      payload.type === "user_input_request" &&
+      payload.requestId === id,
+  );
+});
+
+/** A coordinator that has heard its worker's question and ended its turn with this reply. */
+const heardQuestion = Effect.fn("heardQuestion")(function* (t3: TestServer, reply: string) {
+  const { id } = yield* t3.create("Todo cleanup");
+  yield* t3.send(id, "Go");
+  const first = yield* t3.turnOf(id, 1);
+  const worker = yield* t3.delegate(first, "Import old files");
+  yield* t3.finish(first);
+  yield* t3.finish(worker, CHOICES);
+  const told = yield* t3.turnOf(id, 2);
+  yield* t3.finish(told, reply);
+  yield* Effect.forEach([worker, told], t3.checkpointSaved);
+  yield* t3.resultDelivered(worker.turn.threadId);
+  return { id, worker: worker.turn, told: told.turn };
+});
+
+it.effect("a coordinator that repeats its worker's question doesn't ask the user again", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const slow = yield* slowModel;
+        const repeated = "The worker needs you to choose: A, B or C?";
+        const unrelated = "Is this one unrelated?";
+        const repeatRead = yield* Deferred.make<void>();
+        const unrelatedRead = yield* Deferred.make<void>();
+        const questions = yield* lookForQuestions((input) =>
+          input.finalReply === CHOICES
+            ? slow.answer(input)
+            : Effect.andThen(
+                Deferred.succeed(
+                  input.finalReply === repeated ? repeatRead : unrelatedRead,
+                  undefined,
+                ),
+                NOTHING_FOUND(input),
+              ),
+        );
+        yield* questions.start();
+        const { id, worker } = yield* heardQuestion(t3, repeated);
+        yield* slow.reading;
+        // Once a turn that ended later is read, the coordinator's was passed over.
+        const { id: other } = yield* t3.create("Unrelated");
+        yield* t3.send(other, "Go");
+        yield* t3.finish(yield* t3.turnOf(other, 1), unrelated);
+        yield* Deferred.await(unrelatedRead);
+        const replies = () => questions.asked.map(({ finalReply }) => finalReply);
+        expect(replies(), "while the worker's check runs").toEqual([CHOICES, unrelated]);
+
+        yield* slow.release;
+        yield* Deferred.await(repeatRead).pipe(
+          Effect.timeoutOption("20 seconds"),
+          TestClock.withLive,
+        );
+        expect(replies(), "without a sweep").toEqual([CHOICES, unrelated, repeated]);
+        expect(questions.open).toEqual([[], [], [FORMAT_QUESTION.question]]);
+        yield* questions.react(id);
+        yield* questions.sweep;
+        expect(questions.asked).toHaveLength(3);
+        expect(yield* requestStatuses(t3, id)).toEqual([]);
+        expect(yield* requestStatuses(t3, worker.threadId)).toEqual([
+          [plainTextQuestionIds(worker.runId).requestId, "pending"],
+        ]);
+      }).pipe(Effect.scoped, Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("a coordinator's question shows when its worker's check failed", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const question = "Should I drop the old format?";
+        const answers: Array<FindWaitingQuestions> = [
+          () => Effect.fail(new TextGenerationError({ operation: "test", detail: "Offline" })),
+          () => Effect.succeed({ questions: [{ header: "Format", question, options: [] }] }),
+          NOTHING_FOUND,
+        ];
+        const questions = yield* lookForQuestions((input) => answers.shift()!(input));
+        const { id, worker, told } = yield* heardQuestion(t3, question);
+        yield* questions.react(worker.threadId);
+        yield* questions.react(id);
+        yield* TestClock.adjust("5 minutes");
+        yield* questions.sweep;
+        expect(questions.asked.map(({ finalReply }) => finalReply)).toEqual([
+          CHOICES,
+          question,
+          CHOICES,
+        ]);
+        expect(questions.open).toEqual([[], [], [question]]);
+        expect(yield* requestStatuses(t3, id)).toEqual([
+          [plainTextQuestionIds(told.runId).requestId, "pending"],
+        ]);
+        expect(yield* requestStatuses(t3, worker.threadId)).toEqual([]);
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect.each([
+  { finds: "nothing new", saved: 0 },
+  { finds: "a question while another one opens", saved: 1 },
+])("a check that a question overtook is repeated once and finds $finds", ({ saved }) =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const team = yield* startTeam(t3);
+        const parent = yield* team.start("Import old files");
+        const [sibling, checked] = [
+          yield* team.start("Read the dates", parent),
+          yield* team.start("Read the names", parent),
+        ];
+        yield* t3.finish(sibling, CHOICES);
+        yield* (yield* lookForQuestions(FORMAT_FOUND)).react(sibling.turn.threadId);
+        yield* t3.updateRequest(parent, "command", "pending");
+        yield* t3.finish(checked, CHOICES);
+        const slow = yield* slowModel;
+        const answers: Array<FindWaitingQuestions> = [
+          slow.answer,
+          saved === 0
+            ? NOTHING_FOUND
+            : (input) =>
+                askWithTool(t3, parent, "And empty files?").pipe(
+                  Effect.orDie,
+                  Effect.andThen(FORMAT_FOUND(input)),
+                ),
+        ];
+        const questions = yield* lookForQuestions((input) =>
+          (answers.shift() ?? NOTHING_FOUND)(input),
+        );
+        const { threadId, runId } = checked.turn;
+        const checking = yield* Effect.forkScoped(questions.react(threadId));
+        yield* slow.reading;
+        yield* askWithTool(t3, team.coordinator, "Which files may I drop?");
+        yield* slow.release;
+        yield* Fiber.join(checking);
+        yield* questions.react(threadId);
+        // Neither its sibling's question nor its parent's approval counts.
+        expect(questions.open).toEqual([[], ["Which files may I drop?"]]);
+        expect(yield* requestStatuses(t3, threadId)).toEqual(
+          saved === 0 ? [] : [[plainTextQuestionIds(runId).requestId, "pending"]],
+        );
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
 );
 
 it.effect("archiving stops the work and unarchiving brings everything back", () =>

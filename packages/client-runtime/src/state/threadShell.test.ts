@@ -497,6 +497,22 @@ describe("v2 thread shell lists", () => {
     ).toBe("user_input");
     expect(show({ ...root, status: "running", activityRunStatus: "running" }, worker)).toBeNull();
     expect(show(root, { ...worker, archivedAt: askedAt })).toBeNull();
+    // A worker's own worker: nobody but the user answers a found question, at any depth.
+    const between = { ...worker, latestRunRequestedAt: askedAt, pendingRuntimeRequest: null };
+    const nested = {
+      ...worker,
+      id: ThreadId.make("nested"),
+      lineage: { ...worker.lineage, parentThreadId: worker.id },
+    };
+    const middle = threads.threadShellAtom({ environmentId, threadId: worker.id });
+    const showNested = (parent: OrchestrationV2ThreadShell, request: typeof found) => {
+      const top = show(root, parent, { ...nested, pendingRuntimeRequest: request });
+      return [registry.get(middle)?.pendingSubagentRequest ?? null, top];
+    };
+    expect(showNested(between, worker.pendingRuntimeRequest)).toEqual([null, null]);
+    expect(showNested(between, found)).toEqual(["user_input", "user_input"]);
+    const running = { status: "running", activityRunStatus: "running" } as const;
+    expect(showNested({ ...between, ...running }, found)).toEqual([null, null]);
     expect(show(root, { ...worker, pendingRuntimeRequest: null })).toBeNull();
     dispose();
     registry.dispose();

@@ -42,6 +42,7 @@ interface FakeCodexInput {
   requireCanonicalOutputPath?: boolean;
   requireDaybreakOff?: boolean;
   cliProbeVersion?: string | null | undefined;
+  failWith?: string;
 }
 
 function makeFakeCodexBinary(dir: string, input: FakeCodexInput) {
@@ -55,6 +56,7 @@ function makeFakeCodexBinary(dir: string, input: FakeCodexInput) {
     requireDaybreakOff: input.requireDaybreakOff ?? false,
     cliProbeVersion: input.cliProbeVersion === undefined ? "0.174.0" : input.cliProbeVersion,
     output: input.output,
+    failWith: input.failWith ?? null,
   });
   return Effect.gen(function* () {
     const path = yield* Path.Path;
@@ -99,11 +101,14 @@ function makeFakeCodexBinary(dir: string, input: FakeCodexInput) {
         "    outputPath = args[index] ?? null;",
         "  }",
         "}",
-        "for await (const _ of process.stdin) {}",
+        'let prompt = "";',
+        "for await (const chunk of process.stdin) prompt += chunk;",
         "function fail(message, code) {",
         '  process.stderr.write(message + "\\n");',
         "  process.exit(code);",
         "}",
+        "// Like Codex, which repeats the prompt before its error.",
+        'if (check.failWith !== null) fail("user\\n" + prompt + "\\n" + check.failWith, 1);',
         "// Like Codex: a later mcp_servers={...} override replaces servers earlier -c flags defined.",
         "const servers = new Map();",
         "for (let index = 0; index < args.length; index += 1) {",
@@ -300,6 +305,27 @@ it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
             expect(result.title).toBe("Remove default shapes");
           }),
       ),
+  );
+
+  it.effect("a failed request tells Codex's error without the prompt it repeats", () =>
+    withFakeCodexEnv(
+      { output: "", failWith: "ERROR: No access to this model." },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const { detail } = yield* textGeneration
+            .generateThreadTitle({
+              cwd: process.cwd(),
+              message: "Import old files.\n\nWhich format do you want?",
+              modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+            })
+            .pipe(Effect.flip);
+          expect(detail).toContain("ERROR: No access to this model.");
+          expect(detail).not.toContain("Import old files.");
+          expect(detail).not.toContain("Which format do you want?");
+          // Nor the instructions around the message.
+          expect(detail.length).toBeLessThan(200);
+        }),
+    ),
   );
 
   it.effect("does not generate when Codex cannot list its MCP servers", () =>
