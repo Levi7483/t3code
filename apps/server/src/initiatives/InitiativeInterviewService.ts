@@ -97,6 +97,8 @@ const NEW_COMMITS =
   "It got new commits after the interview, so it stays a draft. Look at them, then try again.";
 const READY_WITH_NEW_COMMITS =
   "It is ready, but with new commits that the interview didn't cover. Look at them.";
+const MERGED_WITH_NEW_COMMITS =
+  "It was merged with new commits that the interview didn't cover. Look at them.";
 const READY_UNCHECKED =
   "It was marked ready, but T3 couldn't check whether it got new commits. Look at it, then try again.";
 const HEAD_UNKNOWN =
@@ -227,13 +229,23 @@ const make = Effect.gen(function* () {
           ));
         return { headSha: pushed, readyError: isDraft ? NEW_COMMITS : READY_WITH_NEW_COMMITS };
       }
+      if (seen.state === "merged" && pushed !== null) {
+        return { headSha: pushed, readyError: MERGED_WITH_NEW_COMMITS };
+      }
       if (seen.state === "open" && (seen.isDraft === true || seen.headSha == null)) {
         yield* attempt;
         // The host may still answer from before, and then with the head from before as well.
         return { readyError: READY_UNCHECKED };
       }
-    } else if (seen.state === "open" && newHead !== null && !row.userReadied && !row.notDraft) {
-      return { headSha: newHead, readyError: READY_WITH_NEW_COMMITS };
+    } else if (
+      seen.state === "open" &&
+      !row.userReadied &&
+      !isSameHead(seen.headSha, row.headSha)
+    ) {
+      return {
+        ...(seen.headSha == null ? {} : { headSha: seen.headSha }),
+        readyError: newHead === null ? READY_UNCHECKED : READY_WITH_NEW_COMMITS,
+      };
     }
     return {
       readyAt: yield* nowIso,

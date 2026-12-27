@@ -698,6 +698,72 @@ it.effect("marks nothing ready without both the commit it let go of and the host
   ),
 );
 
+it.effect("never calls it ready while it can't tell which commit went ready", () =>
+  withReleased(({ run, again, host, runs, sql, serve, writes }) =>
+    Effect.gen(function* () {
+      const head = "1".repeat(40);
+      host.onWrite = Effect.sync(() => void host.set(1, { headSha: null }));
+      yield* again("1");
+      expect(yield* run.rows).toEqual(failedWith("couldn't check"));
+      host.onWrite = Effect.void;
+      yield* again("1");
+      expect(yield* run.rows).toEqual(failedWith("couldn't check"));
+      // As if the server had stopped before it read it once more.
+      yield* sql`UPDATE initiative_run_pull_requests SET ready_error = NULL`;
+      yield* (yield* serve).service.start();
+      yield* run.settle;
+      expect(yield* run.rows).toEqual(failedWith("couldn't check"));
+
+      host.set(1, { headSha: head });
+      yield* again("1");
+      expect(yield* run.rows).toEqual([[1, "released", "ready"]]);
+      expect((yield* runs.pullRequests(run.runId))[0]).toMatchObject({ headSha: head });
+      expect(writes()).toEqual(["ready #1"]);
+    }),
+  ),
+);
+
+it.effect("tells of new commits that were merged as soon as it was ready", () =>
+  withReleased(({ run, push, again, host, writes }) =>
+    Effect.gen(function* () {
+      host.onWrite = Effect.sync(() => {
+        push("2");
+        host.set(1, { state: "merged" });
+      });
+      yield* again("1");
+      expect(yield* run.rows).toEqual(failedWith("It was merged with new commits"));
+      // They have been looked at now.
+      yield* again("2");
+      expect(yield* run.rows).toEqual([[1, "released", "ready"]]);
+      expect(writes()).toEqual(["ready #1"]);
+    }),
+  ),
+);
+
+it.effect("one that never was a draft is checked for new commits as well", () =>
+  withInterview(({ start, host, runs, writes }) =>
+    Effect.gen(function* () {
+      const run = yield* start({ a: { number: 1 }, b: { number: 2 } });
+      for (const row of yield* runs.pullRequests(run.runId)) {
+        yield* runs.updatePullRequest(row, { notDraft: true });
+        host.set(row.number, { isDraft: false });
+        // The first look tries to make it a draft.
+        host.refusing.add(row.number);
+      }
+      yield* run.interview;
+      yield* run.end;
+      host.set(1, { headSha: "2".repeat(40) });
+      writes();
+      yield* run.finish;
+      expect(writes()).toEqual([]);
+      expect(yield* run.rows).toEqual([
+        [1, "released", expect.stringContaining("It is ready, but with new commits")],
+        [2, "released", "ready"],
+      ]);
+    }),
+  ),
+);
+
 it.effect("looks at everything again after it has turned off auto-merge", () =>
   withReleased(({ run, push, again, host, writes }) =>
     Effect.gen(function* () {
