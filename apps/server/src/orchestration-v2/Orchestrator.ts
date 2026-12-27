@@ -16959,7 +16959,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       run?.providerThreadId === null
         ? undefined
         : projection.providerThreads.find((candidate) => candidate.id === run?.providerThreadId);
+    const hasEnded = run !== undefined && !isActiveRun(run) && run.status !== "queued";
     if (run === undefined || rootNode === undefined || providerThread === undefined) {
+      // Imported history has runs that never had a provider, so nothing is left to stop.
+      if (command.allowAlreadySettled === true && hasEnded) return;
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
@@ -17301,15 +17304,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
 
     if (providerTurn === undefined) {
-      // Force stop picked this run before it settled; one that ended meanwhile has nothing to stop.
-      if (
-        command.allowAlreadySettled === true &&
-        !hasBackgroundWork &&
-        !isActiveRun(run) &&
-        run.status !== "queued"
-      ) {
-        return;
-      }
+      // A run that Force stop acts on may have ended already, which leaves nothing to stop.
+      if (command.allowAlreadySettled === true && !hasBackgroundWork && hasEnded) return;
       return yield* new OrchestratorDispatchError({
         commandId: command.commandId,
         commandType: command.type,
