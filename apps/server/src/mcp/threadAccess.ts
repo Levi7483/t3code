@@ -428,10 +428,10 @@ export const readThread = Effect.fn("mcp.readThread")(function* <
 });
 
 /**
- * Anything but a queued message can end the turn, which cancels its open question and puts the
- * caller's text in place of the user's answer.
+ * A thread that waits for an answer must not go on with other text instead. Queueing does not keep
+ * it waiting: a question can outlive its turn, and an idle thread starts on any message.
  */
-export const refuseUnqueuedSideChatSend = Effect.fn("mcp.refuseUnqueuedSideChatSend")(function* (
+export const refuseSideChatSend = Effect.fn("mcp.refuseSideChatSend")(function* (
   context: Caller,
   targetThreadId: ThreadId | undefined,
 ) {
@@ -451,7 +451,7 @@ export const refuseUnqueuedSideChatSend = Effect.fn("mcp.refuseUnqueuedSideChatS
     return yield* new OrchestratorMcpFailure({
       code: "capability_denied",
       message:
-        'A side chat, or a thread that works for one, can only queue a message in a thread that is waiting for the user\'s answer. Use t3_thread_send with mode "queue". The user answers in that thread. The question is still open.',
+        "A side chat, or a thread that works for one, can't send to a thread that is waiting for the user's answer. The user answers in that thread. The question is still open. Send it after the user has answered.",
     });
   }
 });

@@ -27,7 +27,7 @@ import {
   readCaller,
   readThread,
   refuseSideChatAnswer,
-  refuseUnqueuedSideChatSend,
+  refuseSideChatSend,
   unavailable,
 } from "../../threadAccess.ts";
 import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedTaskModes.ts";
@@ -297,6 +297,9 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             .pipe(Effect.mapError(dispatchFailure));
           return { sequence: result.sequence, targetThreadId };
         }),
+      // Merged context starts no turn, but the next one reads it, even the one the answer starts.
+      (caller, { action, targetThreadId }) =>
+        action === "merge_back" ? refuseSideChatSend(caller, targetThreadId) : Effect.void,
     ),
   ),
   t3_thread_configure: McpToolAccess.either(
@@ -504,7 +507,9 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           }
         }),
       (caller, { action, threadId }) =>
-        action === "promote_to_steer" ? refuseUnqueuedSideChatSend(caller, threadId) : Effect.void,
+        action === "edit" || action === "promote_to_steer"
+          ? refuseSideChatSend(caller, threadId)
+          : Effect.void,
     ),
   ),
   t3_thread_organize: writesThread((input) =>

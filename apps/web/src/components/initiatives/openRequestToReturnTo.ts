@@ -13,6 +13,7 @@ interface Request {
   readonly askingRef: ScopedThreadRef;
   /** What that thread waited on. */
   readonly requestId: RuntimeRequestId;
+  readonly isQuestion: boolean;
 }
 
 /** By coordinator. The overview unmounts while its panel shows something else. */
@@ -26,8 +27,9 @@ export function rememberOpenRequest(
   worker: AskingThread,
   askingRef: ScopedThreadRef,
   requestId: RuntimeRequestId,
+  isQuestion = true,
 ): void {
-  requests.set(scopedThreadKey(coordinatorRef), { worker, askingRef, requestId });
+  requests.set(scopedThreadKey(coordinatorRef), { worker, askingRef, requestId, isQuestion });
 }
 
 /** Null once it is answered, which would otherwise be reported as answered somewhere else. */
@@ -36,7 +38,8 @@ export function openRequestToReturnTo(coordinatorRef: ScopedThreadRef): AskingTh
   if (request === undefined) return null;
   const pending = pendingRequest(request.askingRef);
   // A thread's shell names an open approval before an open question, which can still wait behind it.
-  return pending !== null && (pending.id === request.requestId || pending.kind !== "user_input")
+  return pending !== null &&
+    (pending.id === request.requestId || (request.isQuestion && pending.kind !== "user_input"))
     ? request.worker
     : null;
 }
@@ -51,7 +54,13 @@ export function pickOpenRequest(coordinatorRef: ScopedThreadRef, worker: AskingT
   ]) {
     const pending = pendingRequest(askingRef);
     if (pending !== null) {
-      rememberOpenRequest(coordinatorRef, worker, askingRef, pending.id);
+      rememberOpenRequest(
+        coordinatorRef,
+        worker,
+        askingRef,
+        pending.id,
+        pending.kind === "user_input",
+      );
       return;
     }
   }
