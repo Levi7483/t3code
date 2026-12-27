@@ -24,6 +24,7 @@ import * as McpSchema from "effect/ai/McpSchema";
 // oxlint-disable-next-line t3code/no-raw-mcp-registration -- the eval calls the tool McpHttpServer registered and registers none.
 import * as McpServer from "effect/ai/McpServer";
 
+import * as InitiativeStore from "../../apps/server/src/initiatives/InitiativeStore.ts";
 import * as McpHttpServer from "../../apps/server/src/mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../../apps/server/src/mcp/McpInvocationContext.ts";
 import { liveThreadShell } from "../../apps/server/src/mcp/McpToolAccess.testkit.ts";
@@ -105,6 +106,7 @@ export const makeBackgroundWait = Effect.fn("evaluateMcpToolUse.makeBackgroundWa
       Layer.provide(Layer.mock(ThreadMetadataMcpService.ThreadMetadataMcpService)({})),
       Layer.provide(threads),
       Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
+      Layer.provide(Layer.mock(InitiativeStore.InitiativeStore)({ planApproval: false })),
       Layer.provide(
         Layer.merge(
           Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),

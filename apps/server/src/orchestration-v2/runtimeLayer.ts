@@ -20,6 +20,7 @@ import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.
 import * as AgentSessionImporter from "../project/AgentSessionImporter.ts";
 import * as AgentSessionScanner from "../project/AgentSessionScanner.ts";
 import * as InitiativeService from "../initiatives/InitiativeService.ts";
+import * as InitiativeSentBackNotifier from "../initiatives/InitiativeSentBackNotifier.ts";
 import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
 import * as InitiativeLastSeenService from "../initiatives/InitiativeLastSeenService.ts";
 import * as IssueTrackerHostLive from "../issue/IssueTrackerHostLive.ts";
@@ -28,6 +29,7 @@ import * as InitiativeLinearService from "../initiatives/InitiativeLinearService
 import * as InitiativeLinearSuggestionPoster from "../initiatives/InitiativeLinearSuggestionPoster.ts";
 import * as InitiativeLinearSuggestions from "../initiatives/InitiativeLinearSuggestions.ts";
 import * as InitiativePlanService from "../initiatives/InitiativePlanService.ts";
+import * as InitiativeQueueService from "../initiatives/InitiativeQueueService.ts";
 import * as InitiativeRunFeed from "../initiatives/InitiativeRunFeed.ts";
 import * as InitiativeRunStore from "../initiatives/InitiativeRunStore.ts";
 import * as InitiativeTaskService from "../initiatives/InitiativeTaskService.ts";
@@ -362,7 +364,7 @@ const layerInitiativeTaskServiceProvided = InitiativeTaskService.layer.pipe(
   Layer.provide(InitiativeStore.layer),
 );
 const layerInitiativePlanServiceProvided = InitiativePlanService.layer.pipe(
-  Layer.provide(layerInitiativeTaskServiceProvided),
+  Layer.provide(Layer.merge(layerInitiativeTaskServiceProvided, InitiativeStore.layer)),
 );
 const layerInitiativeLinearServiceProvided = InitiativeLinearService.layer.pipe(
   Layer.provide(
@@ -413,6 +415,28 @@ const layerInitiativeRunFeedProvided = InitiativeRunFeed.layer.pipe(
       layerInitiativeWorkerStartProvided,
       layerEventSink,
     ),
+  ),
+);
+const layerInitiativeSentBackNotifierProvided = InitiativeSentBackNotifier.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      InitiativeStore.layer,
+      layerInitiativeTaskServiceProvided,
+      layerThreadManagementProvided,
+      layerOrchestratorProvided,
+      layerCommandReceiptStoreProvided,
+      layerEventSink,
+    ).pipe(Layer.provideMerge(ProjectionStore.layer)),
+  ),
+);
+const layerInitiativeQueueServiceProvided = InitiativeQueueService.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      InitiativeStore.layer,
+      layerInitiativeTaskServiceProvided,
+      layerInitiativeWorkerStartProvided,
+      layerOrchestratorProvided,
+    ).pipe(Layer.provideMerge(ProjectionStore.layer)),
   ),
 );
 const layerScheduledTaskProvided = ScheduledTaskService.layer.pipe(
@@ -554,6 +578,8 @@ export const layerProduction = Layer.mergeAll(
   layerInitiativeWorkerStartProvided,
   layerInitiativeRunStoreProvided,
   layerInitiativeRunFeedProvided,
+  layerInitiativeSentBackNotifierProvided,
+  layerInitiativeQueueServiceProvided,
   layerWorkflowsProvided,
   layerThreadWorkspaceServiceProvided,
   layerSecretRequestsProvided,

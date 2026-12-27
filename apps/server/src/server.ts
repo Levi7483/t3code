@@ -76,6 +76,7 @@ import * as PullRequestProviderRegistry from "./pullRequest/PullRequestProviderR
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as InitiativeLinearService from "./initiatives/InitiativeLinearService.ts";
 import * as InitiativeRunWatch from "./initiatives/InitiativeRunWatch.ts";
+import * as InitiativeQueueService from "./initiatives/InitiativeQueueService.ts";
 import * as InitiativeStore from "./initiatives/InitiativeStore.ts";
 import * as RunPullRequestPolicy from "./initiatives/RunPullRequestPolicy.ts";
 import * as LinearWritePolicy from "./initiatives/LinearWritePolicy.ts";
@@ -766,6 +767,28 @@ const layerInitiativeRunWatchWorker = Layer.effectDiscard(
   Layer.provide(layerPullRequestService),
   Layer.provide(RuntimeLayer.layerInitiativeRunStoreProvided),
 );
+const layerInitiativeQueueWorker = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const queue = yield* InitiativeQueueService.InitiativeQueueService;
+    const pullRequests = yield* PullRequestService.PullRequestService;
+    yield* queue.start({
+      readPullRequestState: ({ projectId, repository, number, url }) =>
+        pullRequests
+          .summary(
+            { projectId, host: new URL(url).host, repository, number },
+            { recoverTransientFailure: false },
+          )
+          .pipe(
+            Effect.map(({ state }) => state),
+            Effect.catchCause((cause) =>
+              Effect.logDebug("Could not read an awaited pull request", { cause }).pipe(
+                Effect.as(null),
+              ),
+            ),
+          ),
+    });
+  }),
+).pipe(Layer.provide(layerPullRequestService));
 
 const layerIdleCompactionWorker = Layer.effectDiscard(
   IdleCompactionService.make.pipe(Effect.flatMap((service) => service.start())),
@@ -837,6 +860,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   layerIdleCompactionWorker,
   layerInitiativeLinearWorker,
   layerInitiativeRunWatchWorker,
+  layerInitiativeQueueWorker,
   StorageCleanup.layer.pipe(
     Layer.provide(Layer.merge(ProjectionStoreV2.layer, ThreadCommandExecutor.layer)),
   ),

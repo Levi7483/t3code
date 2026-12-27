@@ -186,6 +186,7 @@ import * as InitiativeLinearService from "./initiatives/InitiativeLinearService.
 import * as InitiativeLinearSuggestionPoster from "./initiatives/InitiativeLinearSuggestionPoster.ts";
 import * as InitiativeLinearSuggestions from "./initiatives/InitiativeLinearSuggestions.ts";
 import * as InitiativePlanService from "./initiatives/InitiativePlanService.ts";
+import * as InitiativeQueueService from "./initiatives/InitiativeQueueService.ts";
 import * as InitiativeRunFeed from "./initiatives/InitiativeRunFeed.ts";
 import * as RunPullRequestPolicy from "./initiatives/RunPullRequestPolicy.ts";
 import * as InitiativeTaskService from "./initiatives/InitiativeTaskService.ts";
@@ -3504,6 +3505,7 @@ const layerWsRpc = (
         const initiativeRuns = yield* InitiativeRunFeed.InitiativeRunFeed;
         const initiativeTasks = yield* InitiativeTaskService.InitiativeTaskService;
         const initiativePlans = yield* InitiativePlanService.InitiativePlanService;
+        const initiativeQueue = yield* InitiativeQueueService.InitiativeQueueService;
         const initiativeLinear = yield* InitiativeLinearService.InitiativeLinearService;
         const linearSuggestions = yield* InitiativeLinearSuggestions.InitiativeLinearSuggestions;
         // Only the user's clicks post, so nothing but these handlers may take this service.
@@ -4153,7 +4155,7 @@ const layerWsRpc = (
           [WS_METHODS.initiativeRunSubscribeInterview]: (input) =>
             initiativeRuns.subscribeInterview(input.initiativeId),
           [WS_METHODS.initiativeTasksSubscribe]: (input) =>
-            initiativeTasks.subscribeList(input.initiativeId, { plans: true }),
+            initiativeQueue.subscribeList(input.initiativeId),
           [WS_METHODS.initiativeTasksSubscribeDetails]: (input) =>
             initiativeTasks.subscribeDetails(input, { plans: true }),
           [WS_METHODS.initiativeTasksCreate]: (input) =>
@@ -4183,6 +4185,11 @@ const layerWsRpc = (
           [WS_METHODS.initiativePlanSetWorkerLimit]: (input) =>
             Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
               Effect.andThen(initiativePlans.setWorkerLimit(input)),
+              Effect.as({}),
+            ),
+          [WS_METHODS.initiativePlanContinue]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(initiativePlans.continueQueue(input)),
               Effect.as({}),
             ),
           [WS_METHODS.initiativeLinearSubscribe]: (input) => initiativeLinear.status(input),

@@ -13566,6 +13566,8 @@
   "5733bc52b837c742": "Nichts startet, bis du die Initiative aus dem Archiv holst",
   "b9957d6d057521c4": "Die Warteschlange wurde angehalten",
   "f04b0dd88a42101f": "Wartet auf einen freien Worker",
+  "cdd72d9570112ece": "Startet, nachdem der Koordinator mindestens einmal gelaufen ist",
+  "02e0c03973ab31f9": "Wartet, bis kein anderer Worker den Projektordner verwendet",
   "26690e6582440adc": "Wartet auf den Start",
   "7a4209bcb9b4c0ee": [["count", "plural", { "=0": [["files"]], "one": [["files"], " und ", ["count"], " weitere"], "other": [["files"], " und ", ["count"], " weitere"] }]],
   "164fc17b6ee5aab8": [["count", "plural", { "=0": ["Nach ", ["tasks"]], "one": ["Nach ", ["tasks"], " und ", ["count"], " weitere"], "other": ["Nach ", ["tasks"], " und ", ["count"], " weitere"] }]],

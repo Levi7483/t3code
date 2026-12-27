@@ -4,10 +4,14 @@ import {
   InitiativeTaskId,
   InitiativeTaskIssue,
   InitiativeTaskOutcome,
+  InitiativeTaskPlan,
+  InitiativeTaskWait,
 } from "@t3tools/contracts/initiativeTask";
+import { InitiativeTaskProposal } from "@t3tools/contracts/initiativePlan";
 import {
   OrchestratorMcpClientRequestId,
   OrchestratorMcpFailure,
+  OrchestratorMcpModelSelection,
 } from "@t3tools/contracts/orchestratorMcp";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -16,6 +20,7 @@ import * as McpSchema from "effect/ai/McpSchema";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 
+import * as InitiativePlanService from "../../../initiatives/InitiativePlanService.ts";
 import * as InitiativeStore from "../../../initiatives/InitiativeStore.ts";
 import * as InitiativeTaskService from "../../../initiatives/InitiativeTaskService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -44,32 +49,55 @@ const clearable = <S extends Schema.Top>(schema: S, description: string) =>
     advertiseNull: true,
   });
 
-/** Agents are not shown plans. */
+/** Without the plan, which only the list shows, and only with plan approval. */
 const { plan: _plan, ...agentTaskFields } = InitiativeTask.fields;
 const AgentTask = Schema.Struct(agentTaskFields);
 
-const TaskListTool = Tool.make("initiative_task_list", {
-  ...shared,
-  description:
-    "List this initiative's tasks in order, each with its worker and that worker's pull requests. Descriptions are left out; read one with initiative_task_read.",
-  parameters: Schema.Struct({
-    offset: Schema.optionalKey(
-      Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
-        description: "Task to start at. Pass nextOffset to read on.",
-      }),
-    ),
-  }),
-  success: Schema.Struct({
-    tasks: Schema.Array(AgentTask),
-    total: Schema.Int,
-    nextOffset: Schema.optionalKey(Schema.Int),
-  }),
-})
-  .annotate(Tool.Title, "List initiative tasks")
-  .annotate(Tool.Readonly, true)
-  .annotate(Tool.Destructive, false)
-  .annotate(Tool.Idempotent, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.onlyInInitiative);
+/** Fingerprints are left out: a client approves with them. */
+const PlannedAgentTask = Schema.Struct({
+  ...agentTaskFields,
+  plan: Schema.optionalKey(
+    Schema.Struct({
+      approval: InitiativeTaskPlan.fields.approval,
+      waitsFor: InitiativeTaskPlan.fields.waitsFor,
+      expectedFiles: Schema.optionalKey(InitiativeTaskPlan.fields.expectedFiles),
+      queued: InitiativeTaskPlan.fields.queued,
+      starting: Schema.optionalKey(Schema.Literal(true)),
+      waiting: Schema.optionalKey(InitiativeTaskWait),
+      problem: InitiativeTaskPlan.fields.problem,
+      sentBack: InitiativeTaskPlan.fields.sentBack,
+    }),
+  ),
+});
+
+const UPDATE =
+  "Change a task of this initiative. Leave out what should stay. To drop a task, set resolution to canceled. This does not start, stop or message its worker.";
+
+const taskListTool = <Task extends typeof AgentTask | typeof PlannedAgentTask>(
+  task: Task,
+  description: string,
+) =>
+  Tool.make("initiative_task_list", {
+    ...shared,
+    description,
+    parameters: Schema.Struct({
+      offset: Schema.optionalKey(
+        Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+          description: "Task to start at. Pass nextOffset to read on.",
+        }),
+      ),
+    }),
+    success: Schema.Struct({
+      tasks: Schema.Array(task),
+      total: Schema.Int,
+      nextOffset: Schema.optionalKey(Schema.Int),
+    }),
+  })
+    .annotate(Tool.Title, "List initiative tasks")
+    .annotate(Tool.Readonly, true)
+    .annotate(Tool.Destructive, false)
+    .annotate(Tool.Idempotent, true)
+    .annotate(McpSchema.EnabledWhen, McpInvocationContext.onlyInInitiative);
 
 const TaskReadTool = Tool.make("initiative_task_read", {
   ...shared,
@@ -83,49 +111,116 @@ const TaskReadTool = Tool.make("initiative_task_read", {
   .annotate(Tool.Idempotent, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.onlyInInitiative);
 
-const TaskCreateTool = Tool.make("initiative_task_create", {
-  ...shared,
-  description:
-    "Add a task to this initiative's task list. It does not start a worker: call delegate_task for that, then set the task's worker.",
-  parameters: Schema.Struct({
-    title: Schema.String,
-    description: Schema.optionalKey(Schema.String),
-    worker: Schema.optionalKey(ThreadId.annotate({ description: WORKER })),
-    issue: Schema.optionalKey(InitiativeTaskIssue.annotate({ description: ISSUE })),
-    after: clearable(InitiativeTaskId, `${AFTER} Left out, it goes last.`),
-    clientRequestId: Schema.optionalKey(OrchestratorMcpClientRequestId),
-  }),
-  success: AgentTask,
-})
-  .annotate(Tool.Title, "Create initiative task")
-  .annotate(Tool.Destructive, false)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.onlyForCoordinator);
+const taskCreateTool = (description: string) =>
+  Tool.make("initiative_task_create", {
+    ...shared,
+    description,
+    parameters: Schema.Struct({
+      title: Schema.String,
+      description: Schema.optionalKey(Schema.String),
+      worker: Schema.optionalKey(ThreadId.annotate({ description: WORKER })),
+      issue: Schema.optionalKey(InitiativeTaskIssue.annotate({ description: ISSUE })),
+      after: clearable(InitiativeTaskId, `${AFTER} Left out, it goes last.`),
+      clientRequestId: Schema.optionalKey(OrchestratorMcpClientRequestId),
+    }),
+    success: AgentTask,
+  })
+    .annotate(Tool.Title, "Create initiative task")
+    .annotate(Tool.Destructive, false)
+    .annotate(McpSchema.EnabledWhen, McpInvocationContext.onlyForCoordinator);
 
-const TaskUpdateTool = Tool.make("initiative_task_update", {
-  ...shared,
-  description:
-    "Change a task of this initiative. Leave out what should stay. To drop a task, set resolution to canceled. This does not start, stop or message its worker.",
-  parameters: Schema.Struct({
-    id: InitiativeTaskId,
-    title: Schema.optionalKey(Schema.String),
-    description: Schema.optionalKey(Schema.String),
-    worker: clearable(ThreadId, `${WORKER} null clears it.`),
-    issue: clearable(InitiativeTaskIssue, `${ISSUE} null clears it.`),
-    resolution: clearable(
-      InitiativeTaskOutcome,
-      "done or canceled; null reopens it. Not needed when the worker's pull requests are merged.",
-    ),
-    after: clearable(InitiativeTaskId, AFTER),
-  }),
-  success: AgentTask,
-})
-  .annotate(Tool.Title, "Update initiative task")
-  .annotate(Tool.Destructive, false)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.onlyForCoordinator);
+const taskUpdateTool = (description: string) =>
+  Tool.make("initiative_task_update", {
+    ...shared,
+    description,
+    parameters: Schema.Struct({
+      id: InitiativeTaskId,
+      title: Schema.optionalKey(Schema.String),
+      description: Schema.optionalKey(Schema.String),
+      worker: clearable(ThreadId, `${WORKER} null clears it.`),
+      issue: clearable(InitiativeTaskIssue, `${ISSUE} null clears it.`),
+      resolution: clearable(
+        InitiativeTaskOutcome,
+        "done or canceled; null reopens it. Not needed when the worker's pull requests are merged.",
+      ),
+      after: clearable(InitiativeTaskId, AFTER),
+    }),
+    success: AgentTask,
+  })
+    .annotate(Tool.Title, "Update initiative task")
+    .annotate(Tool.Destructive, false)
+    .annotate(McpSchema.EnabledWhen, McpInvocationContext.onlyForCoordinator);
 
 export const InitiativeTaskToolkit = Toolkit.make(
-  TaskListTool,
+  taskListTool(
+    AgentTask,
+    "List this initiative's tasks in order, each with its worker and that worker's pull requests. Descriptions are left out; read one with initiative_task_read.",
+  ),
   TaskReadTool,
-  TaskCreateTool,
-  TaskUpdateTool,
+  taskCreateTool(
+    "Add a task to this initiative's task list. It does not start a worker: call delegate_task for that, then set the task's worker.",
+  ),
+  taskUpdateTool(UPDATE),
+);
+
+export const PROPOSED_NOTE =
+  "Saved, and waiting for the user's approval in the app. Nothing has started. Tell the user what waits for them, then end your turn.";
+
+const TaskProposeTool = Tool.make("initiative_task_propose", {
+  ...shared,
+  description:
+    "Propose tasks for the user to approve in the app. All are saved together or none is, and nothing starts yet: T3 starts each one after the user approves it. Use a new id for new work; an existing id changes that task and proposes it again. The description is the worker's whole brief.",
+  parameters: Schema.Struct({
+    tasks: Schema.Array(
+      Schema.Struct({
+        ...InitiativeTaskProposal.fields,
+        waitsFor: Schema.optionalKey(
+          Schema.Array(InitiativeTaskId).annotate({
+            description: "Ids of tasks, here or in this call, that must be done first.",
+          }),
+        ),
+        expectedFiles: Schema.optionalKey(
+          Schema.Array(Schema.String).annotate({
+            description:
+              "Files or folders the worker will probably change. If two tasks share files, make one wait for the other.",
+          }),
+        ),
+        modelSelection: Schema.optionalKey(
+          OrchestratorMcpModelSelection.annotate({
+            description: "Leave out to use your own model.",
+          }),
+        ),
+      }),
+    ).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
+  }),
+  success: Schema.Struct({
+    tasks: Schema.Array(
+      Schema.Struct({
+        id: InitiativeTaskId,
+        title: Schema.String,
+        approval: InitiativeTaskPlan.fields.approval,
+        waitsFor: Schema.Array(InitiativeTaskId),
+      }),
+    ),
+    note: Schema.String,
+  }),
+  dependencies: [...shared.dependencies, InitiativePlanService.InitiativePlanService],
+})
+  .annotate(Tool.Title, "Propose initiative tasks")
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.onlyForCoordinator);
+
+/** The tools while the user approves new work. No tool decides about a proposal or the queue. */
+export const InitiativePlannedTaskToolkit = Toolkit.make(
+  taskListTool(
+    PlannedAgentTask,
+    "List this initiative's tasks in order, each with its worker, that worker's pull requests, and where it stands: its approval, what it waits for, why it hasn't started, and any note from the user sending it back. Descriptions are left out; read one with initiative_task_read.",
+  ),
+  TaskReadTool,
+  taskCreateTool(
+    "Add a task to this initiative's task list without proposing it, for work to do later. It starts nothing. To get work started, use initiative_task_propose.",
+  ),
+  taskUpdateTool(`${UPDATE} T3 sets the worker of an approved task itself.`),
+  TaskProposeTool,
 );

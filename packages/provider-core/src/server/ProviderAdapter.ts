@@ -74,6 +74,8 @@ const ProviderAdapterRuntimeInitiative = Schema.Struct({
   role: Schema.Literals(["coordinator", "worker"]),
   /** The whole `<initiative>` block the agent is given, word for word. */
   text: Schema.String,
+  /** Its new work waits for the user's approval, so the provider's own agents would go around it. */
+  noNativeAgents: Schema.optionalKey(Schema.Literal(true)),
 });
 
 export const ProviderAdapterRuntimePolicy = Schema.Struct({

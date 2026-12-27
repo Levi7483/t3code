@@ -13371,6 +13371,8 @@
   "5733bc52b837c742": "Rien ne démarre tant que vous n’avez pas désarchivé l’initiative",
   "b9957d6d057521c4": "La file d’attente s’est arrêtée",
   "f04b0dd88a42101f": "Attend un fil de travail libre",
+  "cdd72d9570112ece": "Démarre une fois que le coordinateur s’est exécuté au moins une fois",
+  "02e0c03973ab31f9": "Attend qu’aucun autre fil de travail n’utilise le dossier du projet",
   "26690e6582440adc": "En attente de démarrage",
   "7a4209bcb9b4c0ee": [["count", "plural", { "=0": [["files"]], "one": [["files"], " et ", ["count"], " autre"], "other": [["files"], " et ", ["count"], " autres"] }]],
   "164fc17b6ee5aab8": [["count", "plural", { "=0": ["Après ", ["tasks"]], "one": ["Après ", ["tasks"], " et ", ["count"], " autre"], "other": ["Après ", ["tasks"], " et ", ["count"], " autres"] }]],

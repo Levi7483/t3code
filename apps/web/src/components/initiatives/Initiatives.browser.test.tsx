@@ -1,3 +1,4 @@
+import { createMemoryHistory } from "@tanstack/react-router";
 import { EnvironmentRpcUnavailableError } from "@t3tools/client-runtime/rpc";
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -62,6 +63,7 @@ import { RESIZABLE_WIDTH_PROPERTY } from "~/hooks/useResizableWidth";
 import { useAttachmentUploadStore } from "~/lib/attachmentUploadQueue";
 import { questionAttachmentDraftId } from "~/questionAttachments";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { getRouter } from "~/router";
 import { environmentPresentations } from "~/state/presentation";
 import {
   addThread,
@@ -96,6 +98,15 @@ vi.mock(
     ]);
     return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
   },
+);
+
+// Loading these routes' modules can take most of a test's 15 s limit on a busy machine. Loaded here,
+// that time doesn't count against whichever test runs first.
+const { loadRouteChunk, routesById } = getRouter(createMemoryHistory());
+await Promise.all(
+  (["/_chat", "/_chat/$environmentId/$threadId", "/_chat/initiatives"] as const).map((id) =>
+    loadRouteChunk(routesById[id]),
+  ),
 );
 
 const TODO_CLI = ProjectId.make("project-todo-cli");

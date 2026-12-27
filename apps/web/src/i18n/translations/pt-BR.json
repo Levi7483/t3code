@@ -13272,6 +13272,8 @@
   "5733bc52b837c742": "Nada começa até você desarquivar a iniciativa",
   "b9957d6d057521c4": "A fila parou",
   "f04b0dd88a42101f": "Aguarda uma thread de trabalho livre",
+  "cdd72d9570112ece": "Começa depois que o coordenador tiver sido executado pelo menos uma vez",
+  "02e0c03973ab31f9": "Espera até que nenhuma outra thread de trabalho use a pasta do projeto",
   "26690e6582440adc": "Aguardando para começar",
   "7a4209bcb9b4c0ee": [["count", "plural", { "=0": [["files"]], "one": [["files"], " e mais ", ["count"]], "other": [["files"], " e mais ", ["count"]] }]],
   "164fc17b6ee5aab8": [["count", "plural", { "=0": ["Depois de ", ["tasks"]], "one": ["Depois de ", ["tasks"], " e mais ", ["count"]], "other": ["Depois de ", ["tasks"], " e mais ", ["count"]] }]],

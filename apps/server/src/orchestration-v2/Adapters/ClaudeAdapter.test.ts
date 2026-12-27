@@ -785,6 +785,54 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("takes Claude's native agents only from a session that may start no work itself", () =>
+    Effect.gen(function* () {
+      const text = "<initiative>\nFix the due dates.\n</initiative>";
+      const sessionOf = Effect.fn("sessionOf")(function* (
+        initiative: ProviderAdapter.ProviderAdapterRuntimePolicy["initiative"],
+      ) {
+        const h = yield* makeClaudeHarness();
+        yield* (yield* McpProviderSessions.McpProviderSessions).set(makeMcpSession(h.threadId));
+        yield* h.startTurn(
+          "Request 1",
+          initiative === undefined ? {} : { runtimePolicy: { initiative } },
+        );
+        const options = h.claude.latestOptions() as {
+          readonly disallowedTools?: ReadonlyArray<string>;
+          readonly systemPrompt: { readonly append: string };
+        };
+        return {
+          disallowed: options.disallowedTools,
+          toldToUseNative: options.systemPrompt.append.includes(
+            "Subagents: use your native tool for a child on your provider",
+          ),
+          toldToDelegate: options.systemPrompt.append.includes(
+            "Use `delegate_task` for subagents, including when the child uses your provider",
+          ),
+        };
+      });
+      const offered = { disallowed: undefined, toldToUseNative: true, toldToDelegate: false };
+      assert.deepEqual(
+        {
+          coordinator: yield* sessionOf({ role: "coordinator", text, noNativeAgents: true }),
+          coordinatorWithoutTheRule: yield* sessionOf({ role: "coordinator", text }),
+          worker: yield* sessionOf({ role: "worker", text }),
+          ordinary: yield* sessionOf(undefined),
+        },
+        {
+          coordinator: {
+            disallowed: ["Agent", "Workflow", "RemoteTrigger"],
+            toldToUseNative: false,
+            toldToDelegate: true,
+          },
+          coordinatorWithoutTheRule: offered,
+          worker: offered,
+          ordinary: offered,
+        },
+      );
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it("makes a resumed Claude session wait for its MCP servers before the first request", () => {
     const appThread = {
       lineage: {

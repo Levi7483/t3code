@@ -25,6 +25,7 @@ import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import { buildCoordinatorContext, buildWorkerContext } from "./initiativeContext.ts";
+import { InitiativePlanApproval } from "./InitiativePlanApproval.ts";
 
 export type InitiativeHalt = "paused" | "archived";
 
@@ -42,15 +43,19 @@ export const INITIATIVE_HALT_MESSAGES = {
 export class InitiativeStore extends Context.Service<
   InitiativeStore,
   {
+    /** Whether a coordinator's new work waits for the user's approval, and then starts by itself. */
+    readonly planApproval: boolean;
     /** The initiative a thread belongs to, through any chain of delegated parents. */
     readonly membershipOf: (
       threadId: ThreadId,
     ) => Effect.Effect<InitiativeMembership | null, InitiativeError>;
     /** What a session of this thread is told. A worker keeps the text of its first call. */
-    readonly contextFor: (
-      threadId: ThreadId,
-    ) => Effect.Effect<
-      { readonly role: "coordinator" | "worker"; readonly text: string } | null,
+    readonly contextFor: (threadId: ThreadId) => Effect.Effect<
+      {
+        readonly role: "coordinator" | "worker";
+        readonly text: string;
+        readonly noNativeAgents?: true;
+      } | null,
       InitiativeError
     >;
     readonly list: () => Effect.Effect<InitiativeListResult, InitiativeError>;
@@ -133,6 +138,7 @@ const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const digest = yield* Digest.Digest;
   const { stateDir } = yield* ServerConfig.ServerConfig;
+  const planApproval = yield* InitiativePlanApproval;
   const memoryLock = yield* KeyedLock.make<ThreadId>();
   // Subscribers re-read, so a slow one needs only the newest signal.
   const changes = yield* PubSub.sliding<void>(1);
@@ -224,7 +230,10 @@ const make = Effect.gen(function* () {
     const input = Effect.all([readRow(initiativeId), readMemory(initiativeId)]).pipe(
       Effect.map(([row, memory]) => ({ ...row, memory })),
     );
-    if (role === "coordinator") return { role, text: buildCoordinatorContext(yield* input) };
+    if (role === "coordinator") {
+      const text = buildCoordinatorContext({ ...(yield* input), planApproval });
+      return planApproval ? { role, text, noNativeAgents: true } : { role, text };
+    }
     const saved = sql<{ readonly context: string }>`
       SELECT context FROM initiative_workers WHERE thread_id = ${threadId}
     `.pipe(Effect.mapError(readFailed));
@@ -388,6 +397,9 @@ const make = Effect.gen(function* () {
           `;
           yield* sql`DELETE FROM initiative_task_plans WHERE coordinator_thread_id = ${threadId}`;
           yield* sql`DELETE FROM initiative_queues WHERE coordinator_thread_id = ${threadId}`;
+          yield* sql`
+            DELETE FROM initiative_worker_starts WHERE coordinator_thread_id = ${threadId}
+          `;
           yield* sql`DELETE FROM initiative_linear WHERE coordinator_thread_id = ${threadId}`;
           yield* sql`
             DELETE FROM initiative_linear_suggestions WHERE coordinator_thread_id = ${threadId}
@@ -412,6 +424,7 @@ const make = Effect.gen(function* () {
   });
 
   return InitiativeStore.of({
+    planApproval,
     membershipOf,
     contextFor,
     list,

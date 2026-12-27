@@ -1,4 +1,5 @@
 import { expect, it } from "@effect/vitest";
+import { CommandId } from "@t3tools/contracts/baseSchemas";
 import type { InitiativeTaskProposal } from "@t3tools/contracts/initiativePlan";
 import type {
   InitiativeTaskError,
@@ -17,6 +18,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import {
   BILLING,
@@ -29,6 +31,7 @@ import {
   WEBSITE,
   withServer,
 } from "../../testkit/InitiativeLinearHarness.ts";
+import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 
 const NOW = "1970-01-01T00:00:00.000Z";
 const LATER = "1970-01-01T01:00:00.000Z";
@@ -467,6 +470,7 @@ it.effect("an archived initiative takes no change to its plan or its limit", () 
         website.withdraw("Approved"),
         website.sendBack(["Proposed"]),
         website.setWorkerLimit(5),
+        website.continueQueue(NOW),
       ];
       for (const call of calls) {
         expect(yield* refusal(call)).toEqual({
@@ -963,5 +967,67 @@ it.effect("the worker limit is 3 until the user sets a whole number from 0 to 10
       expect(yield* queue).toEqual({ limit: 7, stopped: null });
       expect((yield* other.planned).queue).toEqual({ limit: 3, stopped: null });
     }),
+  ),
+);
+
+it.effect("Continue lifts only the stop that the user saw", () =>
+  withServer(
+    (kit) =>
+      Effect.gen(function* () {
+        const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+        const website = yield* alone(kit);
+        yield* website.propose([proposal("A")]);
+        yield* approve(website, ["A"]);
+        const stop = Effect.fnUntraced(function* (commandId: string) {
+          yield* TestClock.adjust("1 second");
+          const acceptedAt = yield* DateTime.now;
+          yield* receipts.insertIfAbsent({
+            commandId: CommandId.make(commandId),
+            threadId: website.initiativeId,
+            commandType: "thread.stop",
+            acceptedAt,
+            resultSequence: 0,
+            status: "accepted",
+            error: null,
+          });
+          return DateTime.formatIso(acceptedAt);
+        });
+        const shown = Effect.map(website.planned, ({ queue }) => queue!.stopped?.at ?? null);
+        const running = yield* kit.saved;
+        yield* website.continueQueue(NOW);
+        expect(yield* kit.saved).toEqual(running);
+
+        const first = yield* stop("0b8e2a52-1");
+        yield* website.setWorkerLimit(4);
+        expect(yield* shown).toBe(first);
+        const older = {
+          reason: "wrong-status",
+          message:
+            "The queue stopped again since you last looked. Check the new reason, then continue.",
+        };
+        // Nothing has looked at the second one yet.
+        const second = yield* stop("0b8e2a52-2");
+        expect(yield* refusal(website.continueQueue(first))).toEqual(older);
+        yield* website.setWorkerLimit(5);
+        expect(yield* shown).toBe(second);
+        expect(yield* refusal(website.continueQueue(first))).toEqual(older);
+
+        yield* kit.sql`
+          CREATE TRIGGER refuse_continue BEFORE UPDATE ON initiative_queues
+          BEGIN SELECT RAISE(ABORT, 'disk full'); END
+        `;
+        expect((yield* refusal(website.continueQueue(second))).message).toBe(
+          "T3 Code couldn't continue the queue. Try again.",
+        );
+        yield* kit.sql`DROP TRIGGER refuse_continue`;
+        expect(yield* shown).toBe(second);
+        yield* website.pause;
+        yield* website.continueQueue(second);
+        expect(yield* shown).toBeNull();
+        yield* website.continueQueue(second);
+        expect(yield* shown).toBeNull();
+        expect((yield* plans(website)).A!.waiting).toEqual({ kind: "paused" });
+      }),
+    { planApproval: true },
   ),
 );

@@ -14155,6 +14155,8 @@
   "5733bc52b837c742": "Nic nie ruszy, dopóki nie przywrócisz inicjatywy z archiwum",
   "b9957d6d057521c4": "Kolejka się zatrzymała",
   "f04b0dd88a42101f": "Czeka na wolny wątek roboczy",
+  "cdd72d9570112ece": "Ruszy, gdy koordynator uruchomi się co najmniej raz",
+  "02e0c03973ab31f9": "Czeka, aż żaden inny wątek roboczy nie będzie używać folderu projektu",
   "26690e6582440adc": "Czeka na uruchomienie",
   "7a4209bcb9b4c0ee": [["count", "plural", { "=0": [["files"]], "few": [["files"], " i jeszcze ", ["count"]], "many": [["files"], " i jeszcze ", ["count"]], "one": [["files"], " i jeszcze ", ["count"]], "other": [["files"], " i jeszcze ", ["count"]] }]],
   "164fc17b6ee5aab8": [["count", "plural", { "=0": ["Po: ", ["tasks"]], "few": ["Po: ", ["tasks"], " i jeszcze ", ["count"]], "many": ["Po: ", ["tasks"], " i jeszcze ", ["count"]], "one": ["Po: ", ["tasks"], " i jeszcze ", ["count"]], "other": ["Po: ", ["tasks"], " i jeszcze ", ["count"]] }]],
