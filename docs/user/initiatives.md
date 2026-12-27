@@ -92,7 +92,7 @@ The server has to keep running, so leave the computer on. An agent whose [permis
 - A task that needs the work of another one starts on that task's branch, and its pull request is stacked on top.
 - Agents are told to prepare steps such as releases, changes to real data and messages to other people, and to leave the step itself to you.
 
-The run ends when the goal is reached, when there is nothing more to do, at the end time, when workers keep failing, when a question comes up that most of the remaining work depends on, or when you archive the initiative. T3 Code notifies you when it ends by itself. You can turn it off at any time. Workers that are running then finish, and no new task starts. If you press Stop on the coordinator instead, the run waits until you write to it.
+The run ends when the goal is reached, when there is nothing more to do, at the end time, when workers keep failing, when a question comes up that most of the remaining work depends on, or when you archive the initiative. T3 Code notifies you when it ends by itself. You can turn it off at any time. Workers that are running then finish, and no new task starts. If you press Stop on the coordinator instead, the run waits until you write to it or continue the queue.
 
 ### Go through the decisions
 

@@ -433,7 +433,7 @@ export function startThreadNotifications(
       const m = await getMessages();
       const isInitiative = registry.get(initiativeIdsAtom(environmentId)).has(state.thread.id);
       const runEnd =
-        kind === "completion" && isInitiative
+        isInitiative && (kind === "completion" || ["limited", "failed"].includes(state.status))
           ? await unseenRunEnd(environmentId, entry, state)
           : null;
       if (!isLeft || watched.get(environmentId) !== entry) return;

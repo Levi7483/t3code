@@ -14,7 +14,6 @@ import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestratio
 import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -149,17 +148,18 @@ const idleText = (run: StoredRun, stuck: ReadonlyArray<string>) =>
     "If the goal needs more, or you can free something of this, do it now: propose it with initiative_task_propose. If the goal is reached, call initiative_run_report with goal-reached. If nothing starts after this turn, the run ends and the user goes through the decisions.",
   ].join("\n\n");
 
-/** Not for what the coordinator reports itself, nor for an archive, after which nobody can write. */
+/** Not for what the coordinator reports itself. */
 const END_TEXTS: Partial<Record<InitiativeRunEndReason, string>> = {
   "nothing-left": "nothing more could start.",
   "end-time": "the time that the user set is over.",
   user: "the user turned autonomous mode off.",
+  archived: "the initiative was archived.",
   "workers-failed": "workers kept failing.",
   bypassed: "a pull request was marked ready or merged without the user.",
 };
 
 const REMINDER =
-  "Before you are done: an autonomous run is on, so the user goes through your decisions later. Save each important decision that you made for them with initiative_run_record. If you made none, call it with none: true.";
+  "Before you are done: your work belongs to an autonomous run, and the user goes through its decisions later. Save each important decision that you made for them with initiative_run_record. If you made none, call it with none: true.";
 
 const affectsRuns = (event: OrchestrationV2DomainEvent) => {
   switch (event.type) {
@@ -551,17 +551,23 @@ const make = Effect.gen(function* () {
     return rows.length > 0;
   });
 
-  /** The user pressed Stop in the coordinator's last turn, and hasn't written to it since. */
-  const isStoppedByUser = Effect.fnUntraced(function* (initiativeId: ThreadId) {
-    const { runs: turns } = yield* projections.getThreadRecords(initiativeId, ["runs"], {
-      runStatuses: [],
-      includeLatestExecutedRun: true,
-    });
-    const last = latestExecutedRun(turns);
-    return (
-      last !== null &&
-      (yield* wasStoppedSince(sql, initiativeId, DateTime.formatIso(last.requestedAt)))
-    );
+  /** The user pressed Stop, and neither wrote to the coordinator nor let a worker start since. */
+  const isStoppedByUser = Effect.fnUntraced(function* (run: StoredRun) {
+    const { coordinatorThreadId: initiativeId, activeSince } = run;
+    const [last] = yield* sql<{ readonly written: string | null; readonly started: string | null }>`
+      SELECT
+        (
+          SELECT MAX(created_at) FROM orchestration_v2_projection_messages
+          WHERE thread_id = ${initiativeId} AND role = 'user'
+            AND json_extract(payload_json, '$.createdBy') = 'user'
+        ) AS "written",
+        (
+          SELECT MAX(created_at) FROM initiative_worker_starts
+          WHERE coordinator_thread_id = ${initiativeId}
+        ) AS "started"
+    `;
+    const since = [activeSince, last?.written ?? "", last?.started ?? ""].toSorted().at(-1)!;
+    return yield* wasStoppedSince(sql, initiativeId, since);
   });
 
   /** Asks the coordinator once for more work when nothing goes on, and ends the run after that. */
@@ -587,7 +593,7 @@ const make = Effect.gen(function* () {
       (yield* reading(
         hasThreadStopped(work, initiativeId, "coordinator", { ignoresWaiting: true }),
       )) &&
-      !(yield* isStoppedByUser(initiativeId));
+      !(yield* isStoppedByUser(run));
     if (!isIdle) {
       idleSince.delete(runId);
       return Infinity;
@@ -708,13 +714,11 @@ const make = Effect.gen(function* () {
     const { runId, coordinatorThreadId: threadId, endedAt, endReason } = run;
     const why = endReason === null ? undefined : END_TEXTS[endReason];
     if (endedAt === null || why === undefined) return;
-    // Its next turn would fail too. The user's own next message tells more than this could.
-    if ((yield* projections.getThreadShell(threadId))?.lastErrorClass === "usage_limit") return;
     yield* messages.tell({
       runId,
       key: `ended:${endedAt}`,
       threadId,
-      text: `The autonomous run has ended: ${why} Its rules are over and the usual ones apply again. Workers that still work finish. The user goes through the decisions next. Start and propose nothing now, and answer this in one sentence.`,
+      text: `The autonomous run has ended: ${why} Its rules are over and the usual ones apply again. Workers that still work finish. The user goes through the decisions next. Unless the user has asked for something since, start and propose nothing now. Answer this in one sentence.`,
       summary: "The autonomous run has ended",
     });
   });

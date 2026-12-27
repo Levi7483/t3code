@@ -139,9 +139,11 @@ export const answersText = (
       readonly pullRequests?: ReadonlyArray<Pick<Row, "number">>;
     }
   >,
+  isRunOn = false,
 ) =>
   [
-    "The autonomous run has ended, so the usual rules apply again.",
+    // The user can have turned it on again before this was sent.
+    ...(isRunOn ? [] : ["The autonomous run has ended, so the usual rules apply again."]),
     changed.length === 1
       ? "The user went through the decisions of your autonomous run and changed one:"
       : `The user went through the decisions of your autonomous run and changed ${changed.length}:`,
@@ -322,6 +324,7 @@ const make = Effect.gen(function* () {
                   state !== "before" && seenState !== "merged" && seenState !== "closed",
               ),
             })),
+            current?.state === "first-questions" || current?.state === "running",
           ),
           summary:
             decisions.length === 1

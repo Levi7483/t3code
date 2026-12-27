@@ -475,7 +475,22 @@ it.effect("a coordinator that the user stopped is left alone until they write to
       yield* TestClock.adjust("1 hour");
       expect(yield* run.told()).toEqual([ON]);
       expect(yield* run.state).toBe("running");
+      // A worker's result wakes it, which isn't the user.
       yield* kit.beginTurn(run.initiativeId);
+      yield* kit.endTurn(run.initiativeId);
+      yield* TestClock.adjust("1 hour");
+      expect(yield* run.told()).toEqual([ON]);
+      yield* kit.orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("go-on"),
+        threadId: run.initiativeId,
+        messageId: MessageId.make("go-on"),
+        text: "Go on.",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "user",
+        creationSource: "web",
+      });
       yield* kit.endTurn(run.initiativeId);
       yield* TestClock.adjust("2 minutes");
       expect(yield* run.told()).toEqual([ON, IDLE]);
