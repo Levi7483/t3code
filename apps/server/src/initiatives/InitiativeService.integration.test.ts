@@ -10005,14 +10005,14 @@ it.effect(
               | { readonly answer: "keep" }
               | { readonly answer: "change"; readonly text: string },
           ) {
-            const { decisionId, answeredAt, choice } = (yield* runs.decisions(runId)).find(
+            const { decisionId, round, answeredAt, choice } = (yield* runs.decisions(runId)).find(
               (saved) => saved.question === question,
             )!;
             yield* interview.answer({
               initiativeId: id,
               runId,
               decisionId,
-              round: 1,
+              round,
               answeredAt,
               choice,
               ...reply,
