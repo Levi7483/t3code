@@ -58,6 +58,10 @@ const isClosed = ({ seenState }: InitiativeRunPullRequest) =>
 /** Whether it waits for the interview, still open. */
 export const isHeld = (pr: InitiativeRunPullRequest) => pr.state === "held" && !isClosed(pr);
 
+/** Whether nothing was chosen, so that an answer replaces nothing. */
+export const isOpenQuestion = ({ kind, choice }: InitiativeRunDecision) =>
+  kind === "fundamental" && choice === null;
+
 /** What asking for something else would do to the pull requests of a decision. */
 export function changeEffect(decision: InitiativeRunDecision, pullRequests: PullRequests) {
   const keys = new Set(decision.pullRequests.map(pullRequestKey));
@@ -73,8 +77,9 @@ export function changeEffect(decision: InitiativeRunDecision, pullRequests: Pull
     /** Merged, or released by an earlier interview: the rework can only follow as a new change. */
     out,
     /** Nothing is held back for it, so what was built on it goes on as it is. */
-    holdsNothing: reworked.length === 0,
-    needsConfirmation: reworked.length + out.length > 1 || decision.undoable !== true,
+    holdsNothing: reworked.length === 0 && !isOpenQuestion(decision),
+    needsConfirmation:
+      reworked.length + out.length > 1 || (decision.undoable !== true && !isOpenQuestion(decision)),
   };
 }
 
@@ -91,11 +96,14 @@ export function finishPreview(interview: InitiativeInterview) {
     ),
   );
   const held = pullRequests.filter(isHeld);
+  const released = held.filter((pr) => !blocking.has(pullRequestKey(pr)));
   return {
+    /** Between two interviews only the rework of the last one is left. */
+    onlyWaits: run.state === "rework" && current.length === 0 && released.length === 0,
     changed,
     required: required.length,
     unanswered: required.filter(({ answer }) => answer === null).length,
-    released: held.filter((pr) => !blocking.has(pullRequestKey(pr))),
+    released,
     kept: held.filter((pr) => blocking.has(pullRequestKey(pr))),
     canAnswer: run.state === "ended" || run.state === "rework",
   };

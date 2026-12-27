@@ -1,4 +1,8 @@
-import { changeEffect, pullRequestKey } from "@t3tools/client-runtime/initiative-interview";
+import {
+  changeEffect,
+  isOpenQuestion,
+  pullRequestKey,
+} from "@t3tools/client-runtime/initiative-interview";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
@@ -74,6 +78,9 @@ export function DecisionCard({
   const touched = pullRequests.filter(
     (pr) => pr.state !== "before" && keys.has(pullRequestKey(pr)),
   );
+  const isTyping = useAnswerDrafts((drafts) => drafts[decision.id] !== undefined);
+  // What a change does names them too.
+  const showsEffect = actions != null && (isTyping || decision.answer === "change");
   return (
     <li>
       <article
@@ -92,7 +99,7 @@ export function DecisionCard({
                 </Badge>
               )}
               {confidence === null ? null : (
-                <Badge variant={confidence === "low" ? "warning" : "secondary"}>
+                <Badge variant={confidence === "low" ? "warning" : "outline"}>
                   {m(CONFIDENCE[confidence])}
                 </Badge>
               )}
@@ -142,7 +149,7 @@ export function DecisionCard({
             <T>The rework is done. Look at it, then keep it or ask for something else.</T>
           </p>
         ) : null}
-        {touched.length === 0 ? null : (
+        {touched.length === 0 || showsEffect ? null : (
           <Fact label={<T>Pull requests it may affect</T>}>
             <PullRequestNames shown={touched} all={pullRequests} />
           </Fact>
@@ -209,7 +216,7 @@ function Answer({
   const [error, setError] = useState<string | null>(null);
   const effect = changeEffect(decision, pullRequests);
   // Nothing was chosen that could be kept.
-  const canKeep = decision.kind === "decision" || decision.choice !== null;
+  const canKeep = !isOpenQuestion(decision);
   const isEditing = draft !== undefined;
   const text = (draft ?? "").trim();
   const isTooLong = text.length > INITIATIVE_RUN_TEXT_MAX_CHARS;
@@ -342,7 +349,7 @@ function Answer({
               <T>Ask for this change?</T>
             </AlertDialogTitle>
             <AlertDialogDescription render={<div />} className="space-y-3 text-start">
-              {decision.undoable === true ? null : (
+              {decision.undoable === true || !canKeep ? null : (
                 <p>
                   <T>What the agent chose is hard to undo, or it didn't say that it isn't.</T>
                 </p>
@@ -372,6 +379,7 @@ export function ChangeEffect({
   readonly effect: ReturnType<typeof changeEffect>;
   readonly pullRequests: PullRequests;
 }) {
+  if (reworked.length === 0 && out.length === 0 && !holdsNothing) return null;
   return (
     <div className="flex flex-col gap-2">
       {reworked.length === 0 ? null : (

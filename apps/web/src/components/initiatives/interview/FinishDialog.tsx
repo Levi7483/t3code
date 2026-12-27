@@ -1,4 +1,8 @@
-import { changeEffect, finishPreview } from "@t3tools/client-runtime/initiative-interview";
+import {
+  changeEffect,
+  finishPreview,
+  isOpenQuestion,
+} from "@t3tools/client-runtime/initiative-interview";
 import type { InitiativeInterview, InitiativeRunDecision } from "@t3tools/contracts/initiativeRun";
 import { T, useGT } from "gt-react";
 import { useState } from "react";
@@ -81,11 +85,9 @@ function FinishForm({
     setError(failure);
     return failure === null;
   };
-  const putBack = async ({ id, choice, kind }: InitiativeRunDecision) => {
+  const putBack = async (decision: InitiativeRunDecision) => {
     setPutsBack(true);
-    const isDone = await run(
-      actions.answer(id, kind === "decision" || choice !== null ? "keep" : null),
-    );
+    const isDone = await run(actions.answer(decision.id, isOpenQuestion(decision) ? null : "keep"));
     if (!isDone) setPutsBack(false);
   };
   return (
@@ -107,7 +109,7 @@ function FinishForm({
           ) : (
             <section className="flex flex-col gap-2">
               <h3 className="font-medium">
-                <T>You changed</T>
+                <T>You changed or answered</T>
               </h3>
               <ul className="flex flex-col gap-2">
                 {changed.map((decision) => (
@@ -136,23 +138,26 @@ function FinishForm({
               <PullRequestNames shown={kept} all={pullRequests} />
             </Fact>
           )}
-          {hasUnsaved ? (
-            <p className="text-warning-foreground" role="alert">
-              <T>You typed an answer and haven't saved it. Go back and save or cancel it first.</T>
-            </p>
-          ) : null}
-          {isStale ? (
-            <p className="text-warning-foreground" role="alert">
-              <T>Something was added. Go back and look at it, then finish.</T>
-            </p>
-          ) : null}
-          {error === null ? null : (
-            <p className="text-destructive" role="alert">
-              {error}
-            </p>
-          )}
         </div>
       </DialogPanel>
+      {/* Outside of what scrolls, so that a refusal is seen. */}
+      <div className="flex flex-col gap-2 px-6 text-sm not-empty:py-3">
+        {hasUnsaved ? (
+          <p className="text-warning-foreground" role="alert">
+            <T>You typed an answer and haven't saved it. Go back and save or cancel it first.</T>
+          </p>
+        ) : null}
+        {isStale ? (
+          <p className="text-warning-foreground" role="alert">
+            <T>Something was added. Go back and look at it, then finish.</T>
+          </p>
+        ) : null}
+        {error === null ? null : (
+          <p className="text-destructive" role="alert">
+            {error}
+          </p>
+        )}
+      </div>
       <DialogFooter>
         <DialogClose render={<Button variant="outline" />}>
           <T>Back to the interview</T>

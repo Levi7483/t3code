@@ -22,7 +22,7 @@ import {
 import { WorkspacePageHeader } from "../../WorkspacePageHeader";
 import { NotLoaded, UpdatesStopped } from "../PanelMessage";
 import { useDisconnected } from "../useDisconnected";
-import { DecisionCard, UserText } from "./DecisionCard";
+import { DecisionCard, Fact, UserText } from "./DecisionCard";
 import { FinishDialog } from "./FinishDialog";
 import { ReworkList } from "./ReworkList";
 import { RunPullRequests } from "./RunPullRequests";
@@ -128,7 +128,7 @@ function Interview({
   const { run, pullRequests, approvedTasks } = interview;
   const actions = useInterviewActions(threadRef, run.id);
   const sections = interviewSections(interview);
-  const { canAnswer } = finishPreview(interview);
+  const { canAnswer, onlyWaits } = finishPreview(interview);
   const answering = canAnswer && actions.canAnswer ? actions : null;
   const cards = (decisions: ReadonlyArray<InitiativeRunDecision>, by: InterviewActions | null) => (
     <ul className="flex flex-col gap-3">
@@ -154,7 +154,9 @@ function Interview({
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 p-4 sm:p-6">
           <div className="flex flex-col gap-3 text-sm">
             {notice}
-            <UserText>{run.goal}</UserText>
+            <Fact label={<T>Goal</T>}>
+              <UserText>{run.goal}</UserText>
+            </Fact>
             <Standing interview={interview} actions={actions} />
           </div>
           {sections.problems.length === 0 ? null : (
@@ -210,7 +212,7 @@ function Interview({
           )}
         </div>
       </div>
-      {answering === null ? null : (
+      {answering === null || onlyWaits ? null : (
         <FinishBar
           interview={interview}
           actions={answering}
@@ -235,12 +237,14 @@ function Section({ title, children }: { readonly title: ReactNode; readonly chil
 
 /** What is going on with the run, and what the user should know before answering. */
 function Standing({
-  interview: { run, answersUnsent },
+  interview,
   actions,
 }: {
   readonly interview: InitiativeInterview;
   readonly actions: InterviewActions;
 }) {
+  const { run, answersUnsent } = interview;
+  const { onlyWaits } = finishPreview(interview);
   const [isBusy, setIsBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const review = run.review?.state ?? null;
@@ -272,6 +276,13 @@ function Standing({
       ) : run.state === "finished" ? (
         <p>
           <T>You finished this interview.</T>
+        </p>
+      ) : onlyWaits ? (
+        <p>
+          <T>
+            You finished the interview, and the answers below still wait for rework. Approve the
+            proposed tasks, or keep what the agent chose after all.
+          </T>
         </p>
       ) : (
         <>

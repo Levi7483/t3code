@@ -276,6 +276,8 @@ it("shows the proposed rework for approval, and can keep the choice after all", 
     .element(page.getByRole("heading", { name: /Waiting for your approval/ }))
     .toBeVisible();
   await expect.element(page.getByText("Unrelated task")).not.toBeInTheDocument();
+  // Only the rework is left, so there is nothing to finish.
+  await expect.element(finish()).not.toBeInTheDocument();
   await card(FRAMEWORK)
     .getByRole("button", { name: /^Keep after all/ })
     .click();
