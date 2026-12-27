@@ -41,7 +41,8 @@ export const stopTime = (at: string, replaces: string | null) => {
 };
 
 /**
- * Stops each queue whose coordinator was stopped or archived since the last look. Run it before
+ * Stops each queue whose coordinator was stopped or archived since the last look, or, when nothing
+ * is approved, only closes the first turns that are open. Run it before
  * every change of tasks and plans: what is approved then was approved when the stop was saved.
  */
 export const saveDueStops = Effect.fnUntraced(function* (sql: SqlClient.SqlClient) {
@@ -49,15 +50,21 @@ export const saveDueStops = Effect.fnUntraced(function* (sql: SqlClient.SqlClien
     readonly initiativeId: string;
     readonly stoppedAt: string | null;
     readonly count: number;
+    readonly hasApproved: number;
   }>`
     SELECT * FROM (
       SELECT q.coordinator_thread_id AS "initiativeId", q.stopped_at AS "stoppedAt",
         q.stops_seen AS "seen",
+        EXISTS (
+          SELECT 1 FROM initiative_task_plans p
+          WHERE p.coordinator_thread_id = q.coordinator_thread_id
+            AND p.approved_fingerprint IS NOT NULL
+        ) AS "hasApproved",
         (SELECT COUNT(*) ${stopReceipts(sql, sql.literal("q.coordinator_thread_id"))}) AS "count"
       FROM initiative_queues q WHERE q.stops_seen IS NOT NULL
     ) WHERE "count" > "seen"
   `;
-  for (const { initiativeId, stoppedAt, count } of due) {
+  for (const { initiativeId, stoppedAt, count, hasApproved } of due) {
     const [newest] = yield* sql<{
       readonly type: string;
       readonly commandId: string;
@@ -66,13 +73,26 @@ export const saveDueStops = Effect.fnUntraced(function* (sql: SqlClient.SqlClien
       SELECT r.command_type AS "type", r.command_id AS "commandId", r.accepted_at AS "at"
       ${stopReceipts(sql, sql`${initiativeId}`)} ORDER BY r.rowid DESC LIMIT 1
     `;
+    const now = DateTime.formatIso(yield* DateTime.now);
+    if (hasApproved === 0 && stoppedAt === null) {
+      // Nothing is left to hold, but the work it ended no longer counts as failed.
+      yield* sql`
+        UPDATE initiative_worker_starts SET first_turn = 'ended', first_turn_at = ${now}
+        WHERE coordinator_thread_id = ${initiativeId} AND first_turn IS NULL
+      `;
+      yield* sql`
+        UPDATE initiative_queues SET stops_seen = ${count}, updated_at = ${now}
+        WHERE coordinator_thread_id = ${initiativeId}
+      `;
+      continue;
+    }
     yield* sql`
       UPDATE initiative_queues SET ${sql.update({
         stops_seen: count,
         stopped_reason: reasonOf(newest!),
         stopped_at: stopTime(newest!.at, stoppedAt),
         stop_notice: null,
-        updated_at: DateTime.formatIso(yield* DateTime.now),
+        updated_at: now,
       })}
       WHERE coordinator_thread_id = ${initiativeId}
     `;
@@ -80,8 +100,8 @@ export const saveDueStops = Effect.fnUntraced(function* (sql: SqlClient.SqlClien
 });
 
 /**
- * Counts from now on the stops of each initiative that has something approved or whose queue is
- * stopped, and forgets the count of the others. Run it after every change of tasks and plans.
+ * Counts from now on the stops of each initiative that has something approved, a worker whose first
+ * turn is open, or a stopped queue, and forgets the count of the others. Run it after every change of tasks and plans.
  */
 export const trackStops = Effect.fnUntraced(function* (sql: SqlClient.SqlClient) {
   const now = DateTime.formatIso(yield* DateTime.now);
@@ -92,8 +112,8 @@ export const trackStops = Effect.fnUntraced(function* (sql: SqlClient.SqlClient)
     FROM (
       SELECT coordinator_thread_id AS id FROM initiative_task_plans
       WHERE approved_fingerprint IS NOT NULL
-      UNION
-      SELECT coordinator_thread_id FROM initiative_queues WHERE stopped_at IS NOT NULL
+      UNION SELECT coordinator_thread_id FROM initiative_worker_starts WHERE first_turn IS NULL
+      UNION SELECT coordinator_thread_id FROM initiative_queues WHERE stopped_at IS NOT NULL
     ) tracked
     WHERE tracked.id NOT IN (
       SELECT coordinator_thread_id FROM initiative_queues WHERE stops_seen IS NOT NULL
@@ -106,6 +126,7 @@ export const trackStops = Effect.fnUntraced(function* (sql: SqlClient.SqlClient)
     WHERE stops_seen IS NOT NULL AND stopped_at IS NULL AND coordinator_thread_id NOT IN (
       SELECT coordinator_thread_id FROM initiative_task_plans
       WHERE approved_fingerprint IS NOT NULL
+      UNION SELECT coordinator_thread_id FROM initiative_worker_starts WHERE first_turn IS NULL
     )
   `;
 });

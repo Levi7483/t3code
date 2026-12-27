@@ -3495,14 +3495,19 @@ export default function ChatView(props: ChatViewProps) {
   // A delegated task is a remote thread's subagent.
   const isSubagentThread =
     activeThread?.lineage.relationshipToParent === "subagent" || delegatedFrom !== null;
-  // Side chats do not nest or start from subagents, and older servers would fork a listed thread.
+  // Older servers refuse a side chat of any subagent, also of T3's own workers.
+  const workerSideChatsMissing =
+    isSubagentThread && serverConfig?.environment.capabilities.workerSideChats !== true;
+  // Side chats do not nest or start from a provider's own subagents, and older servers would fork a
+  // listed thread.
   const sideChatsOffered =
     !embedded &&
     // A pop-out shows one conversation.
     !poppedOut &&
     canOperateThread &&
     activeThread?.lineage.sideChat !== true &&
-    !isSubagentThread &&
+    !isProviderSubagent &&
+    !workerSideChatsMissing &&
     serverConfig?.environment.capabilities.sideChats === true;
   const sideChat = useSideChat({
     threadRef: sideChatsOffered && isServerThread ? activeThreadRef : null,
@@ -3526,11 +3531,11 @@ export default function ChatView(props: ChatViewProps) {
   const sideChatDisabledReason =
     activeThread?.lineage.sideChat === true
       ? gt`Side chats cannot start side chats.`
-      : isSubagentThread
+      : isProviderSubagent
         ? gt`Subagent threads cannot start side chats.`
         : serverConfig === null
           ? gt`Side chats are not ready yet. Try again in a moment.`
-          : serverConfig.environment.capabilities.sideChats !== true
+          : serverConfig.environment.capabilities.sideChats !== true || workerSideChatsMissing
             ? gt`Update this environment's T3 Code server to use side chats.`
             : poppedOut
               ? gt`Return to the main window to start a side chat.`

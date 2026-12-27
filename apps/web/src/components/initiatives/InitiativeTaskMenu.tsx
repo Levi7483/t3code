@@ -16,6 +16,7 @@ export function InitiativeTaskMenu({
   row: { task, finished, doneBy },
   moves,
   approve,
+  onWithdraw,
   onDecide,
 }: {
   readonly row: InitiativeTaskRow;
@@ -33,6 +34,8 @@ export function InitiativeTaskMenu({
         readonly onApprove: (version: PlanVersion) => void;
       }
     | undefined;
+  /** Undefined for a task that can't be taken out of the queue. */
+  readonly onWithdraw?: ((id: InitiativeTaskId) => void) | undefined;
   readonly onDecide: (id: InitiativeTaskId, decision: InitiativeTaskDecision) => void;
 }) {
   const gt = useGT();
@@ -62,6 +65,14 @@ export function InitiativeTaskMenu({
                   }}
                 >
                   <T context="verb, lets a task of an initiative start">Approve</T>
+                </MenuItem>
+                <MenuSeparator />
+              </>
+            )}
+            {onWithdraw === undefined ? null : (
+              <>
+                <MenuItem onClick={() => onWithdraw(id)}>
+                  <T context="verb, takes a task out of the queue">Withdraw</T>
                 </MenuItem>
                 <MenuSeparator />
               </>

@@ -544,6 +544,7 @@ const makeInstall = Effect.fn("makeInstall")(function* (
     beforeRead,
     holdAt,
     holdStopOf,
+    silentStops,
     unreadSteers,
     declinedSteers,
     unansweredSteers,
@@ -6467,6 +6468,84 @@ it.effect("each way to stop the coordinator holds the queue until the user conti
   ),
 );
 
+it.effect("a retry right after two failed workers doesn't let the queue go on", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall({ planApproval: true });
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { threadId: id } = (yield* t3.createIdle("Todo cleanup")).turn;
+        const queue = yield* startQueue;
+        const plan = yield* usePlan(t3, queue, id);
+        yield* plan.setLimit(2);
+        yield* plan.approve("A", "B", "C");
+        yield* queue.pass;
+        const first = yield* plan.turnFor("A");
+        for (const worker of [first, yield* plan.turnFor("B")]) {
+          yield* hitUsageLimit(worker, "provider_error");
+          yield* t3.runEnds(worker, "failed");
+        }
+        yield* t3.send(first.turn.threadId, "Try again");
+        yield* t3.turnOf(first.turn.threadId, 2);
+        yield* queue.pass;
+        const list = yield* plan.until(
+          ({ queue, tasks }) => queue!.stopped !== null || tasks[2]!.worker !== null,
+        );
+        expect(list.tasks.map(({ worker }) => worker !== null)).toEqual([true, true, false]);
+        expect(list.queue!.stopped?.reason).toContain("Two workers in a row failed");
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("a Force stop holds the queue also when the last turn never reached the provider", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall({ planApproval: true });
+      const ordinary = ThreadId.make("thread:ordinary");
+      const id = yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        yield* t3.createOrdinaryThread(ordinary);
+        return (yield* t3.createIdle("Todo cleanup")).turn.threadId;
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        const queue = yield* startQueue;
+        const plan = yield* usePlan(t3, queue, id);
+        yield* plan.approve("A");
+        for (const threadId of [id, ordinary]) {
+          install.closedSessions.add(threadId);
+          yield* t3.send(threadId, "Next");
+          yield* t3.recorded(
+            (event) =>
+              event.type === "run.updated" &&
+              event.threadId === threadId &&
+              event.payload.status === "failed",
+          );
+          install.closedSessions.delete(threadId);
+        }
+        yield* t3.effects.drain();
+        const before = yield* t3.orchestrator.getThreadProjection(ordinary);
+        expect(yield* t3.threads.forceStopThread({ threadId: ordinary })).toMatchObject({
+          outcome: "released",
+        });
+        expect(yield* t3.orchestrator.getThreadProjection(ordinary)).toEqual(before);
+
+        yield* t3.threads.forceStopThread({ threadId: id });
+        yield* queue.pass;
+        const list = yield* plan.until(
+          ({ queue, tasks }) => queue!.stopped !== null || tasks[0]!.worker !== null,
+        );
+        expect(list.queue!.stopped?.reason).toBe(STOPPED);
+        expect(yield* t3.workers(id)).toEqual([]);
+      }).pipe(Effect.provide(install.server({ restarted: true })));
+    }),
+  ),
+);
+
 it.effect("an archive that is refused holds the queue until the user continues it", () =>
   scenario(
     Effect.gen(function* () {
@@ -6826,25 +6905,127 @@ it.effect(
           const fourth = yield* t3.turnOf(id, 8);
           expect(yield* plans.told).toEqual([["A", "B"], ["F"], ["H"], ["A"]]);
 
-          // So does removing a message that a turn begun just before it left in the queue.
+          // A turn that begins just before the message is sent comes first.
           const { dispatch } = t3.threads;
-          using _dispatch = vi.spyOn(t3.threads, "dispatch").mockImplementationOnce((command) =>
-            t3.send(id, "Just before").pipe(
-              Effect.andThen(dispatch(command)),
-              Effect.tap(() => t3.cancelQueued(id)),
-              Effect.orDie,
-            ),
-          );
-          yield* plans.sendBack(["Removed"]);
+          using _dispatch = vi
+            .spyOn(t3.threads, "dispatch")
+            .mockImplementationOnce((command) =>
+              t3.send(id, "Just before").pipe(Effect.orDie, Effect.andThen(dispatch(command))),
+            );
+          yield* plans.sendBack(["Overtaken"]);
           yield* t3.finish(fourth);
+          const before = yield* t3.turnOf(id, 9);
+          expect(lastLine(before)).toBe("Just before");
+          yield* plans.sendBack(["Next"]);
+          yield* t3.finish(before);
+          yield* t3.finish(yield* t3.turnOf(id, 10));
+          yield* t3.turnOf(id, 11);
+          expect((yield* plans.told).slice(4)).toEqual([["Overtaken"], ["Next"]]);
+        }).pipe(Effect.provide(install.server({ restarted: false, planApproval: true })));
+      }),
+    ),
+);
+
+it.effect(
+  "a send-back isn't sent once the user has stopped the coordinator or changed the task",
+  () =>
+    scenario(
+      Effect.gen(function* () {
+        const install = yield* makeInstall();
+        yield* Effect.gen(function* () {
+          const t3 = yield* useServer(install.turns);
+          yield* t3.addProject(install.checkout);
+          const idle = Effect.fnUntraced(function* (name: string) {
+            const { threadId: id } = (yield* t3.createIdle(name)).turn;
+            return { id, plans: yield* usePlans(id) };
+          });
+          /** Sends nothing by itself, then tells of the task after the user's own next turn. */
+          const waits = Effect.fnUntraced(function* (
+            { id, plans }: Effect.Success<ReturnType<typeof idle>>,
+            turns: number,
+            name: string,
+          ) {
+            yield* t3.send(id, "Go on");
+            const own = yield* t3.turnOf(id, turns + 1);
+            expect([lastLine(own), yield* plans.told]).toEqual(["Go on", []]);
+            yield* t3.finish(own);
+            yield* t3.turnOf(id, turns + 2);
+            expect(yield* plans.told).toEqual([[name]]);
+          });
+
+          // The turn completes while its Stop is still on the way.
+          const completing = yield* idle("Completing");
+          yield* t3.send(completing.id, "Look around");
+          const last = yield* t3.turnOf(completing.id, 2);
+          const stopping = yield* install.holdStopOf(completing.id, { silent: true });
+          yield* completing.plans.sendBack(["A"]);
+          const stop = yield* Effect.forkChild(t3.stop(completing.id));
           yield* t3.recorded(
             ({ type, payload }) =>
-              type === "run.updated" && payload.threadId === id && payload.status === "cancelled",
+              type === "turn-item.updated" &&
+              payload.runId === last.turn.runId &&
+              payload.type === "run_interrupt_request",
           );
-          yield* plans.sendBack(["Next"]);
-          yield* t3.finish(yield* t3.turnOf(id, 9));
-          expect((yield* t3.turnOf(id, 10)).turn.message.text).toContain('- "Next" (Next)');
-          expect((yield* plans.told).slice(4)).toEqual([["Removed"], ["Next"]]);
+          yield* t3.finish(last);
+          yield* stopping.release;
+          yield* Fiber.join(stop);
+          install.silentStops.delete(completing.id);
+          yield* waits(completing, 2, "A");
+
+          // A pause that is over says nothing about a later Stop.
+          const resumed = yield* idle("Resumed");
+          yield* t3.initiatives.changeStatus({ id: resumed.id, action: "pause" });
+          yield* resumed.plans.sendBack(["Dropped"]);
+          yield* t3.effects.drain();
+          yield* resumed.plans.update("Dropped", { resolution: "canceled" });
+          yield* t3.initiatives.changeStatus({ id: resumed.id, action: "resume" });
+          yield* t3.send(resumed.id, "Look around");
+          const active = yield* t3.turnOf(resumed.id, 2);
+          yield* resumed.plans.sendBack(["B"]);
+          yield* t3.stop(resumed.id);
+          yield* t3.runEnds(active, "interrupted");
+          yield* waits(resumed, 2, "B");
+
+          const { dispatch } = t3.threads;
+          /** Does something at the last moment before the next message is sent. */
+          const beforeSending = Effect.fnUntraced(function* (
+            change: Effect.Effect<void>,
+            sendBack: Effect.Effect<void>,
+          ) {
+            const tried = yield* Deferred.make<void>();
+            using _dispatch = vi
+              .spyOn(t3.threads, "dispatch")
+              .mockImplementationOnce((command) =>
+                change.pipe(
+                  Effect.andThen(dispatch(command)),
+                  Effect.ensuring(Deferred.succeed(tried, undefined)),
+                ),
+              );
+            yield* sendBack;
+            yield* Deferred.await(tried);
+          });
+          const overtaken = yield* idle("Overtaken");
+          yield* beforeSending(
+            Effect.gen(function* () {
+              yield* t3.send(overtaken.id, "Look around");
+              const own = yield* t3.turnOf(overtaken.id, 2);
+              yield* t3.stop(overtaken.id);
+              yield* t3.runEnds(own, "interrupted");
+            }).pipe(Effect.orDie),
+            Effect.orDie(overtaken.plans.sendBack(["C"])),
+          );
+          yield* waits(overtaken, 2, "C");
+
+          const approved = yield* idle("Approved");
+          yield* beforeSending(
+            approved.plans
+              .propose(["D"])
+              .pipe(Effect.andThen(approved.plans.approve("D")), Effect.orDie),
+            Effect.orDie(approved.plans.sendBack(["D"])),
+          );
+          yield* approved.plans.sendBack(["E"]);
+          yield* t3.turnOf(approved.id, 2);
+          expect(yield* approved.plans.told).toEqual([["E"]]);
         }).pipe(Effect.provide(install.server({ restarted: false, planApproval: true })));
       }),
     ),

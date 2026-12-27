@@ -2750,6 +2750,19 @@ const productRefusal = (sample: Sample, name: string, input: Readonly<Record<str
   const world = sample.testCase.setup.world;
   if (hasTool(sample.base.t3, `${T3_PREFIX}initiative_task_propose`) && startsNewWork(name, input))
     return NEEDS_APPROVAL_MESSAGE;
+  if (name === "initiative_task_propose" && Array.isArray(input.tasks)) {
+    const known = JSON.stringify([...sample.proposedTasks.keys(), world ?? null]);
+    // As in T3, only a task that is saved already may leave its brief out.
+    const empty = input.tasks
+      .filter(isRecord)
+      .find(({ id, description }) =>
+        description === undefined
+          ? !known.includes(JSON.stringify(id))
+          : valueText(description).trim() === "",
+      );
+    if (empty !== undefined)
+      return `"${valueText(empty.title ?? empty.id)}" needs a description: it is the worker's whole brief.`;
+  }
   const nativeParent =
     name === "t3_thread_send" || name === "t3_thread_send_attachments"
       ? providerSubagentParent(sample, valueText(input.threadId))
