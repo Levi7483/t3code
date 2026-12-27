@@ -6299,34 +6299,34 @@ it.effect("a send-back that never reached the coordinator is sent again after a 
   ),
 );
 
-it.effect("a send-back whose turn ended before it started is sent again after the next turn", () =>
+it.effect("a send-back whose turn never started is sent again once another turn has run", () =>
   scenario(
     Effect.gen(function* () {
       const install = yield* makeInstall();
-      const [stopped, failed] = yield* Effect.gen(function* () {
+      const [stopped, continued, failed] = yield* Effect.gen(function* () {
         const t3 = yield* useServer(install.turns);
         yield* t3.addProject(install.checkout);
         return [
           (yield* t3.createIdle("Stopped")).turn.threadId,
+          (yield* t3.createIdle("Continued")).turn.threadId,
           (yield* t3.createIdle("Failed")).turn.threadId,
         ] as const;
       }).pipe(Effect.provide(install.server({ restarted: false, planApproval: true })));
-      const endsUnstarted =
-        (status: OrchestrationV2Run["status"]) =>
-        ({ type, payload }: OrchestrationV2DomainEvent) =>
-          type === "run.updated" && payload.status === status && payload.startedAt === null;
 
       yield* Effect.gen(function* () {
         const t3 = yield* useServer(install.turns);
-        yield* (yield* usePlans(stopped)).sendBack(["A"], "Split it");
-        yield* t3.recorded(
-          ({ type, payload }) =>
-            type === "message.updated" &&
-            payload.threadId === stopped &&
-            payload.creationSource === "server",
-        );
+        for (const id of [stopped, continued]) {
+          yield* (yield* usePlans(id)).sendBack(["A"], "Split it");
+          yield* t3.recorded(
+            ({ type, payload }) =>
+              type === "message.updated" &&
+              payload.threadId === id &&
+              payload.creationSource === "server",
+          );
+          yield* t3.stop(id);
+        }
+        yield* t3.send(stopped, "Never mind");
         yield* t3.stop(stopped);
-        yield* t3.recorded(endsUnstarted("interrupted"));
       }).pipe(
         Effect.provide(install.server({ restarted: false, stalled: true, planApproval: true })),
       );
@@ -6335,13 +6335,14 @@ it.effect("a send-back whose turn ended before it started is sent again after th
         const t3 = yield* useServer(install.turns);
         install.closedSessions.add(failed);
         yield* (yield* usePlans(failed)).sendBack(["A"], "Split it");
-        yield* t3.recorded(endsUnstarted("failed"));
+        yield* t3.recorded(
+          ({ type, payload }) => type === "run.updated" && payload.status === "failed",
+        );
         install.closedSessions.delete(failed);
         for (const id of [stopped, failed]) {
           const plans = yield* usePlans(id);
           yield* t3.send(id, "Carry on");
           const next = yield* t3.turnOf(id, 2);
-          // A Stop stays a stop: nothing starts until the user's own message has run.
           expect([lastLine(next), yield* plans.told]).toEqual(["Carry on", [["A"]]]);
           yield* t3.finish(next);
           const again = yield* t3.turnOf(id, 3);
@@ -6351,6 +6352,28 @@ it.effect("a send-back whose turn ended before it started is sent again after th
           yield* t3.turnOf(id, 4);
           expect(yield* plans.told).toEqual([["A"], ["A"], ["B"]]);
         }
+
+        // Continue gives the agent the message that the stopped turn never did.
+        const plans = yield* usePlans(continued);
+        const { runs } = yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(continued);
+        yield* t3.threads.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("continue"),
+          threadId: continued,
+          messageId: MessageId.make("message:continue"),
+          text: "",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          manualContinuationOfRunId: runs.at(-1)!.id,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const resumed = yield* t3.turnOf(continued, 2);
+        expect(resumed.turn.message.text).toContain("> Split it");
+        yield* t3.finish(resumed);
+        yield* plans.sendBack(["B"]);
+        yield* t3.turnOf(continued, 3);
+        expect(yield* plans.told).toEqual([["A"], ["B"]]);
       }).pipe(Effect.provide(install.server({ restarted: true, planApproval: true })));
     }),
   ),

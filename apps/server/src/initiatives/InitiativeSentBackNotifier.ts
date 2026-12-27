@@ -1,5 +1,6 @@
-import { CommandId, MessageId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { InitiativeTask } from "@t3tools/contracts/initiativeTask";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
@@ -21,7 +22,6 @@ import * as InitiativeStore from "./InitiativeStore.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
 
 const MAX_NAMED_TASKS = 30;
-const UNDELIVERED_STATUSES = new Set<string>(["cancelled", "failed", "interrupted"]);
 const LINE_BREAKS = /\r\n|[\n\v\f\r\u0085\u2028\u2029]/gu;
 
 export const sentBackMessage = (
@@ -65,20 +65,35 @@ const make = Effect.gen(function* () {
   /** Send-backs whose message was refused for good, until the next start. */
   const givenUp = new Set<string>();
 
-  /**
-   * The ID to send this send-back with, and the last turn that ended before the agent got it, or
-   * null once the coordinator was told of it.
-   */
+  /** Whether the agent got the message: its turn started or still will, or a Continue of it did. */
+  const reachedAgent = Effect.fn("InitiativeSentBackNotifier.reachedAgent")(function* (
+    run: OrchestrationV2Run,
+  ) {
+    if (!ThreadManagementService.isTerminalRunStatus(run.status) || !neverStarted(run)) return true;
+    // By rolling the turn back the user dropped the message, as when they take it off the queue.
+    if (run.status === "rolled_back") return true;
+    // The first turn that starts after Continue carries the message of the one that never did.
+    const { runs } = yield* projections.getThreadRecords(run.threadId, ["runs"]);
+    const unsent = new Set([run.id]);
+    for (const next of runs.toSorted((a, b) => a.ordinal - b.ordinal)) {
+      const source = next.manualContinuationOfRunId;
+      if (source === undefined || !unsent.has(source)) continue;
+      if (!neverStarted(next)) return true;
+      unsent.add(next.id);
+    }
+    return false;
+  });
+
+  /** The ID to send this send-back with, or null once the coordinator was told of it. */
   const findUnusedId = Effect.fn("InitiativeSentBackNotifier.findUnusedId")(function* (
     initiativeId: ThreadId,
     at: string,
   ) {
     const first = `initiative-sent-back:${initiativeId}:${at}`;
-    let undelivered: RunId | null = null;
     for (let retry = 0; ; retry += 1) {
       const id = retry === 0 ? first : `${first}:retry-${retry}`;
       const receipt = yield* receipts.getByCommandId(CommandId.make(id));
-      if (Option.isNone(receipt)) return { id, undelivered };
+      if (Option.isNone(receipt)) return id;
       if (receipt.value.status === "rejected") continue;
       const messageId = MessageId.make(`message:${id}`);
       const {
@@ -90,16 +105,12 @@ const make = Effect.gen(function* () {
       });
       // Without a turn item it never left the queue, so someone removed it there.
       if (run === undefined || turnItems.length === 0) return null;
-      if (!UNDELIVERED_STATUSES.has(run.status) || !neverStarted(run)) return null;
-      undelivered = run.id;
+      if (yield* reachedAgent(run)) return null;
     }
   });
 
   /** Waits for a turn that a restart still owes the coordinator, since a new one would cancel it. */
-  const isIdle = Effect.fn("InitiativeSentBackNotifier.isIdle")(function* (
-    initiativeId: ThreadId,
-    undelivered: RunId | null,
-  ) {
+  const isIdle = Effect.fn("InitiativeSentBackNotifier.isIdle")(function* (initiativeId: ThreadId) {
     for (;;) {
       const { runs } = yield* projections.getThreadRecords(initiativeId, ["runs"], {
         runStatuses: [...ThreadManagementService.ACTIVE_RUN_STATUSES, "queued"],
@@ -112,8 +123,8 @@ const make = Effect.gen(function* () {
       if (latest === null) return true;
       // A message after a failure, such as a usage limit, would only fail as well.
       if (latest.status === "failed") return false;
-      // Sending it right after a Stop would undo the Stop, so it waits for the next turn to end.
-      if (latest.id === undelivered) return false;
+      // A message right after a Stop would undo the Stop, so it waits until a turn has run.
+      if (latest.status === "interrupted" && neverStarted(latest)) return false;
       if (!(yield* orchestrator.restartContinuationPending(latest))) return true;
       yield* orchestrator.awaitRestartContinuation(latest);
     }
@@ -128,18 +139,17 @@ const make = Effect.gen(function* () {
     `;
     for (const { at } of sentBack) {
       if (givenUp.has(`${initiativeId}:${at}`)) continue;
-      const unused = yield* findUnusedId(initiativeId, at);
-      if (unused === null) continue;
+      const id = yield* findUnusedId(initiativeId, at);
+      if (id === null) continue;
       const membership = yield* store.membershipOf(initiativeId);
       if (membership?.role !== "coordinator" || membership.halt !== null) return;
-      if (!(yield* isIdle(initiativeId, unused.undelivered))) return;
+      if (!(yield* isIdle(initiativeId))) return;
       const list = yield* tasks.list(initiativeId, { plans: true });
       // A task that has a worker or is finished has no fingerprint.
       const open = list.tasks.filter(
         ({ plan }) => plan?.sentBack?.at === at && plan.fingerprint !== null,
       );
       if (open.length === 0) continue;
-      const { id } = unused;
       const commandId = CommandId.make(id);
       const sent = yield* threads
         .dispatch({
