@@ -13,7 +13,7 @@ const branchRef = (branch: string) => `refs/heads/${branch}`;
 const lines = (text: string) => text.split("\n").filter((line) => line !== "");
 
 /** Runs Git in one folder. A failure is the caller's, unless `allowed` says that it is an answer. */
-export const gitIn = Effect.fnUntraced(function* (cwd: string) {
+const gitIn = Effect.fnUntraced(function* (cwd: string) {
   const git = yield* GitVcsDriver.GitVcsDriver;
   const run = (args: ReadonlyArray<string>, stdin?: string) =>
     git

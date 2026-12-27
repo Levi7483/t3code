@@ -193,7 +193,7 @@ export const isFromFork = (
 ) => head != null && head.toLowerCase() !== repository.toLowerCase();
 
 const GO_ON = " Don't try another way, such as gh or git push. Go on with other work.";
-export const RUN_UNREAD =
+const RUN_UNREAD =
   "T3 couldn't check whether this belongs to an autonomous run, so nothing was changed. Try again.";
 
 const listOf = (items: ReadonlyArray<string>) =>
