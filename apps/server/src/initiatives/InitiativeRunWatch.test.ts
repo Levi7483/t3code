@@ -685,6 +685,157 @@ it.effect("what the user merged only on this computer is no problem at the next 
       expect(yield* row(runId, 12)).toMatchObject({ userMerged: null });
       yield* pass(runId);
       expect(yield* questions(runId)).toEqual([]);
+      // Nor once it is pushed, also when T3 has restarted.
+      const restarted = yield* makeWatchKit(kit);
+      yield* git(checkout, "push", "--quiet", "origin", "main");
+      yield* restarted.pass(runId);
+      expect(yield* questions(runId)).toEqual([]);
+    }),
+  ),
+);
+
+it.effect("a held commit still can't be merged after a force-push replaced it", () =>
+  withWatch((kit) =>
+    Effect.gen(function* () {
+      const { host, hosted, pass, pullRequests, ref, repository } = kit;
+      const { runId } = yield* withOpened(kit);
+      yield* repository.branch("other", "feature-12");
+      yield* hosted(13, { headBranch: "other" });
+      yield* pass(runId);
+      const merge = Effect.flip(
+        pullRequests.runAction({ ...ref(13), action: "merge" }, { kind: "workflow" }),
+      );
+      expect((yield* merge).message).toContain("also land #12");
+
+      yield* repository.inClone("checkout", "--quiet", "-B", "feature-12", "main");
+      yield* repository.addFile(repository.clone);
+      yield* repository.push("+feature-12");
+      yield* hosted(12);
+      expect((yield* merge).message).toContain("also land #12");
+      // By now T3 has saved the new head.
+      yield* pass(runId);
+      yield* pass(runId);
+      expect((yield* merge).message).toContain("also land #12");
+      expect(host.writes).toEqual([]);
+    }),
+  ),
+);
+
+it.effect("a held version that can't be read any more stops everyone but the user", () =>
+  withWatch((kit) =>
+    Effect.gen(function* () {
+      const { host, hosted, pass, pullRequests, ref, repository, sql } = kit;
+      const { runId } = yield* withOpened(kit);
+      yield* repository.branch("other");
+      yield* hosted(13, { headBranch: "other" });
+      yield* pass(runId);
+      const gone = JSON.stringify(["1".repeat(40)]);
+      yield* sql`UPDATE initiative_run_pull_requests SET earlier_heads_json = ${gone}`;
+      const merge = { ...ref(13), action: "merge" } as const;
+      const refusal = yield* Effect.flip(pullRequests.runAction(merge, { kind: "workflow" }));
+      expect(refusal.message).toContain(
+        "T3 couldn't read an earlier version of #12 from origin. An autonomous run may hold it, so T3 can't tell what this would land. The user can still do it in T3.",
+      );
+      expect(host.writes).toEqual([]);
+      yield* pullRequests.runAction({ ...merge, confirmHeld: true }, { kind: "user" });
+      expect(host.writes).toEqual(["merge #13"]);
+    }),
+  ),
+);
+
+it.effect("what a branch from elsewhere has merged in isn't its own", () =>
+  withWatch((kit) =>
+    Effect.gen(function* () {
+      const { pass, questions, repository } = kit;
+      const { runId } = yield* withOpened(kit);
+      for (const name of ["colleague", "another"]) yield* repository.branch(name);
+      yield* repository.merge("feature-12", "colleague");
+      yield* repository.commit("feature-12");
+      yield* repository.merge("feature-12", "another");
+      yield* pass(runId);
+      yield* land(repository, "colleague");
+      yield* pass(runId);
+      yield* land(repository, "another");
+      yield* (yield* makeWatchKit(kit)).pass(runId);
+      expect(yield* questions(runId)).toEqual([]);
+
+      yield* land(repository, "feature-12");
+      yield* pass(runId);
+      expect(yield* questions(runId)).toEqual([landed(12)]);
+    }),
+  ),
+);
+
+it.effect("after a restart only the run's own commits count, whoever moved main here", () =>
+  withWatch((kit) =>
+    Effect.gen(function* () {
+      const { hosted, join, pass, questions, repository, sql } = kit;
+      const { addFile, checkout, git } = repository;
+      const { worker, runId } = yield* withOpened(kit);
+      const folder = `${checkout}-worker`;
+      yield* git(checkout, "worktree", "add", "--quiet", "-b", "feature-13", folder);
+      yield* addFile(folder);
+      yield* git(folder, "push", "--quiet", "origin", "feature-13");
+      yield* hosted(13);
+      yield* join(worker.id, 13);
+      yield* pass(runId);
+      const pull = git(checkout, "pull", "--quiet", "--no-rebase", "--no-edit", "origin", "main");
+      const restart = Effect.flatMap(makeWatchKit(kit), (restarted) => restarted.pass(runId));
+      const userWorks = Effect.gen(function* () {
+        yield* addFile(checkout, "The user's own");
+        yield* repository.commit("main");
+        yield* pull;
+        // The workers keep up with both.
+        yield* git(folder, "merge", "--quiet", "--no-edit", "main");
+        yield* git(folder, "push", "--quiet", "origin", "feature-13");
+        yield* repository.merge("feature-12", "main");
+      });
+
+      yield* userWorks;
+      yield* restart;
+      expect(yield* questions(runId)).toEqual([]);
+      // As a run looks that was saved before T3 kept the local default branch.
+      yield* sql`UPDATE initiative_runs SET checked_local_commit = NULL, checked_out_commit = NULL`;
+      yield* userWorks;
+      yield* restart;
+      expect(yield* questions(runId)).toEqual([]);
+
+      yield* land(repository, "feature-12");
+      yield* pull;
+      yield* restart;
+      expect(yield* questions(runId)).toEqual([landed(12)]);
+      yield* git(checkout, "merge", "--quiet", "--no-edit", "feature-13");
+      yield* restart;
+      expect(yield* questions(runId)).toEqual([landed(12), landed(13)]);
+    }),
+  ),
+);
+
+it.effect("what the folder is on after a restart says nothing of what was known before", () =>
+  withWatch((kit) =>
+    Effect.gen(function* () {
+      const { pass, questions, repository } = kit;
+      const { addFile, checkout, git } = repository;
+      const { runId } = yield* withOpened(kit);
+      // The user reviews a colleague's branch, which the worker has merged into its own.
+      yield* repository.branch("colleague");
+      yield* repository.merge("feature-12", "colleague");
+      yield* git(checkout, "fetch", "--quiet", "origin");
+      yield* git(checkout, "checkout", "--quiet", "--detach", "origin/colleague");
+      yield* pass(runId);
+      const restart = Effect.flatMap(makeWatchKit(kit), (restarted) => restarted.pass(runId));
+      yield* land(repository, "colleague");
+      yield* git(checkout, "checkout", "--quiet", "main");
+      yield* git(checkout, "pull", "--quiet", "--ff-only", "origin", "main");
+      yield* restart;
+      expect(yield* questions(runId)).toEqual([]);
+
+      yield* land(repository, "feature-12");
+      yield* git(checkout, "pull", "--quiet", "--ff-only", "origin", "main");
+      yield* git(checkout, "checkout", "--quiet", "-b", "unrelated");
+      yield* addFile(checkout);
+      yield* restart;
+      expect(yield* questions(runId)).toEqual([landed(12)]);
     }),
   ),
 );
