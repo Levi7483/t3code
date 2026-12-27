@@ -669,6 +669,16 @@ it.effect("the same question for other tasks is another decision", () =>
         expect([left.outcome, left.decision.kind]).toEqual([outcome, "left-for-you"]);
       }
       expect(yield* shownFor("Publish it?")).toEqual(["question, all: null", "agent, all: null"]);
+      // Deciding in the same words means the question, whatever was left to the user before.
+      const publish = (choice: string) => decide(lead, { question: "Publish it?", choice });
+      expect((yield* publish("A")).decision.source).toBe("question");
+      expect((yield* publish("B")).replaced).toBe("A");
+      yield* runs.record({ ...leave, kind: "left-for-you" });
+      expect(yield* shownFor("Publish it?")).toEqual(["question, all: B", "agent, all: null"]);
+      const [asked, left] = yield* of("Publish it?");
+      yield* kit.setDecision(asked!.decisionId, { answer: "keep" });
+      expect((yield* publish("C")).outcome).toBe("answered");
+      expect(yield* of("Publish it?")).toMatchObject([{ choice: "B" }, left!]);
       yield* ask(lead, "Elsewhere?", "5");
       yield* decide(idle, { question: "Elsewhere?", choice: "A" });
       expect(yield* shownFor("Elsewhere?")).toEqual(["question, all: null", "agent, all: A"]);
@@ -894,6 +904,10 @@ it.effect("a pull request stays above every one it ever stood on", () =>
         expect(moved).toMatchObject({ belowNumber, belowNumbers: [2, 1] });
         expect(yield* touched).toEqual([2, 3]);
       }
+      // Two can come from one branch, so a third on it can have the work of either.
+      yield* join(team.lead, 4, { headBranch: "one", baseBranch: "main" });
+      const both = yield* join(team.lead, 5, { headBranch: "five", baseBranch: "one" });
+      expect(both).toMatchObject({ belowNumber: 4, belowNumbers: [1, 4] });
     }),
   ),
 );
@@ -928,6 +942,15 @@ it.effect("an agent can't move a decision out of sight whose rework waits for th
           important: true,
           ...named,
         });
+      }
+      // It can still bring a small one to the user.
+      for (const raised of [{ important: true }, { confidence: "low" }] as const) {
+        const { decisionId } = decision;
+        yield* setDecision(decisionId, { important: "0", confidence: "high" });
+        const surer = yield* decide(lead, { id: decisionId, choice: "Surer", important: false });
+        expect(surer.decision.important).toBe(false);
+        const saved = yield* decide(lead, { id: decisionId, choice: "Day.js", ...raised });
+        expect(saved.decision.important).toBe(true);
       }
       expect(yield* runs.decisions(id)).toHaveLength(1);
     }),
@@ -1017,7 +1040,7 @@ it.effect("an agent can turn what is left for the user into a decision, but not 
         const name = JSON.stringify([saved, input]);
         if (saved.kind === "decision" && rest.kind === "left-for-you") {
           const message =
-            "A decision can't become something left for the user. Save that as a new item.";
+            "A decision can't become something left for the user. Save that as a new item, in other words.";
           expect([name, result]).toEqual([name, { reason: "invalid", message }]);
           expect([name, after]).toEqual([name, before.at(-1)]);
         } else if (saved.kind === "left-for-you" && decides && missing.length > 0) {

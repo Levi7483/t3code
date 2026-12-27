@@ -624,8 +624,22 @@ const make = Effect.gen(function* () {
       runId,
       sql`thread_id = ${threadId} AND source IN ('agent', 'reviewer', 'question')`,
     );
+    // An agent that decides what T3 caught often repeats the question instead of the id.
+    const caught =
+      input.kind === "left-for-you"
+        ? undefined
+        : decisionsMeant(own, question, undefined).findLast(
+            (asked) =>
+              asked.source === "question" &&
+              (taskIds === undefined ||
+                asked.taskIds === null ||
+                sameTasks(asked.taskIds, taskIds)),
+          );
     const [meant, another] = decisionsMeant(
-      own.filter(({ source }) => source !== "question"),
+      own.filter(
+        ({ source, kind }) =>
+          source !== "question" && (caught === undefined || kind !== "left-for-you"),
+      ),
       question,
       taskIds,
     );
@@ -635,15 +649,7 @@ const make = Effect.gen(function* () {
         "You saved this question for different tasks. Pass the id or the tasks.",
       );
     }
-    // An agent that decides what T3 caught often repeats the question instead of the id.
-    const existing =
-      meant ??
-      decisionsMeant(own, question, undefined).findLast(
-        (asked) =>
-          asked.source === "question" &&
-          input.kind !== "left-for-you" &&
-          (taskIds === undefined || asked.taskIds === null || sameTasks(asked.taskIds, taskIds)),
-      );
+    const existing = meant ?? caught;
     if (existing !== undefined) return { id: existing.decisionId, existing };
     // A row whose question or tasks changed since keeps the id it got from the old ones.
     let copy = 0;
@@ -691,7 +697,7 @@ const make = Effect.gen(function* () {
       // none doesn't clear it.
       if (below.length === 0) return Effect.succeed(null);
       const belowNumber = Math.max(...below);
-      const belowNumbers = union(pr.belowNumbers, [belowNumber]);
+      const belowNumbers = union(pr.belowNumbers, below);
       return savePullRequest(pr, { ...pr, belowNumber, belowNumbers });
     });
     return saved.includes(true) ? true : null;
@@ -964,7 +970,7 @@ const make = Effect.gen(function* () {
           if (byAgent && existing?.kind === "decision" && saying.kind === "left-for-you") {
             return yield* refuse(
               "invalid",
-              "A decision can't become something left for the user. Save that as a new item.",
+              "A decision can't become something left for the user. Save that as a new item, in other words.",
             );
           }
           if (threadId !== null && taskIds !== undefined) {
@@ -990,7 +996,7 @@ const make = Effect.gen(function* () {
             header: saying.header,
             confidence: input.confidence,
             undoable: input.undoable,
-            important: isReworked ? undefined : isUnsure || saying.important,
+            important: isUnsure || (isReworked && !saying.important ? undefined : saying.important),
             // The same tasks in another order are no change.
             taskIds:
               isReworked || (taskIds && sameTasks(existing?.taskIds ?? null, taskIds))
