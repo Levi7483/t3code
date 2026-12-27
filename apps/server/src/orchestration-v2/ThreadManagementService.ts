@@ -10,6 +10,7 @@ import {
   type ScheduledTaskId,
   type TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
+import { waitsForRequest } from "@t3tools/shared/plainTextQuestion";
 import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import {
   type ChatAttachment,
@@ -81,7 +82,6 @@ import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import { providerTurnCapabilities } from "./CommandPolicy.ts";
 import { isServerStartedTask } from "./InitiativeWorkerStartDispatch.ts";
 import * as Orchestrator from "./Orchestrator.ts";
-import { waitsForRequest } from "./plainTextQuestion.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as HistoryReads from "../diagnostics/HistoryReads.ts";
 import { projectedRowEncodedBytes } from "./threadHistoryPaging.ts";

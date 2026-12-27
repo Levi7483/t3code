@@ -160,23 +160,32 @@ const make = Effect.gen(function* () {
     return row!.count === 2;
   });
 
-  /** The turns that first asked what this question still holds, when a later one joined it. */
+  /** The turns before this one whose open question was joined into the one it holds. */
   const askedEarlier = Effect.fnUntraced(function* (item: QuestionItem) {
     const rows = yield* sql<{ readonly runId: RunId }>`
-      SELECT DISTINCT earlier.run_id AS "runId"
-      FROM orchestration_v2_projection_runtime_requests request
-      JOIN orchestration_v2_projection_turn_items earlier
-        ON earlier.thread_id = request.thread_id AND earlier.type = 'user_input_request'
-        AND json_extract(earlier.payload_json, '$.requestId') = request.runtime_request_id
-      WHERE request.thread_id = ${item.threadId}
-        AND request.runtime_request_id GLOB ${`${PLAIN_TEXT_QUESTION_REQUEST_PREFIX}*`}
-        AND json_extract(request.payload_json, '$.decision') = ${CLOSED_BY_T3}
-        AND EXISTS (
-          SELECT 1 FROM json_each(earlier.payload_json, '$.questions') asked
-          WHERE json_extract(asked.value, '$.question') IN ${sql.in(
-            item.questions.map(({ question }) => question),
-          )}
-        )
+      WITH RECURSIVE asking(run_id) AS (
+        SELECT ${item.runId}
+        UNION
+        SELECT earlier.run_id FROM asking
+        JOIN orchestration_v2_projection_runs run ON run.run_id = asking.run_id
+        JOIN orchestration_v2_projection_runs prior
+          ON prior.thread_id = run.thread_id AND prior.ordinal < run.ordinal
+        JOIN orchestration_v2_projection_runtime_requests request
+          ON request.runtime_request_id = ${PLAIN_TEXT_QUESTION_REQUEST_PREFIX} || prior.run_id
+        JOIN orchestration_v2_projection_turn_items earlier
+          ON earlier.run_id = prior.run_id AND earlier.type = 'user_input_request'
+          AND json_extract(earlier.payload_json, '$.requestId') = request.runtime_request_id
+        WHERE json_extract(request.payload_json, '$.decision') = ${CLOSED_BY_T3}
+          -- Closed by the check of this turn, not by that of a turn between them.
+          AND request.resolved_at >= run.completed_at
+          AND EXISTS (
+            SELECT 1 FROM json_each(earlier.payload_json, '$.questions') asked
+            WHERE json_extract(asked.value, '$.question') IN ${sql.in(
+              item.questions.map(({ question }) => question),
+            )}
+          )
+      )
+      SELECT run_id AS "runId" FROM asking WHERE run_id <> ${item.runId}
     `;
     return rows.map(({ runId }) => runId);
   });

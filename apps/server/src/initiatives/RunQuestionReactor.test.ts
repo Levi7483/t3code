@@ -412,6 +412,8 @@ it.effect("a third plain text question in a row waits for the user, also through
       expect(yield* isLeftOpen({ plainText: true, questions: [QUESTION, other] }, thread)).toBe(
         true,
       );
+      yield* TestClock.adjust("1 second");
+      expect(yield* isLeftOpen({ plainText: true }, thread), "asked again later").toBe(false);
 
       const asks = [{ plainText: true }, { plainText: true }, { plainText: true }, {}] as const;
       expect(yield* Effect.forEach(asks, (input) => isLeftOpen(input))).toEqual([

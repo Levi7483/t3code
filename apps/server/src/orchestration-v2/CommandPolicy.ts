@@ -1,4 +1,5 @@
 import { CommandId, ThreadId, type RunId } from "@t3tools/contracts/baseSchemas";
+import { waitsForRequest } from "@t3tools/shared/plainTextQuestion";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
@@ -18,7 +19,6 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
-import { waitsForRequest } from "./plainTextQuestion.ts";
 import type { ProjectionRecordFilter } from "./ProjectionStore.ts";
 
 export const CanRememberProjectApproval = Context.Reference<boolean>(

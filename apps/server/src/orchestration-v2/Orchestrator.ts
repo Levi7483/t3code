@@ -94,6 +94,7 @@ import {
   type PullRequestWatchUntil,
   ThreadLinkedPullRequest,
 } from "@t3tools/contracts/threadPullRequest";
+import { waitsForRequest } from "@t3tools/shared/plainTextQuestion";
 import {
   latestExecutedRun,
   latestRootProviderFailure,
@@ -125,12 +126,7 @@ import {
   turnItemsSinceContextBoundary,
 } from "./contextBoundary.ts";
 import { isPlaceholderThreadTitle } from "./placeholderThreadTitle.ts";
-import {
-  CLOSED_BY_T3,
-  leavesNoReceipt,
-  plainTextQuestionIds,
-  waitsForRequest,
-} from "./plainTextQuestion.ts";
+import { CLOSED_BY_T3, leavesNoReceipt, plainTextQuestionIds } from "./plainTextQuestion.ts";
 import {
   combinePullRequestWatchWakes,
   extendQueuedApproval,
@@ -13894,6 +13890,31 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandType: command.type,
         cause: `Thread ${threadId} moved on after run ${runId} was read.`,
       });
+    }
+    if (command.keptQuestionIds !== undefined) {
+      const kept = new Set(command.keptQuestionIds);
+      const occurredAt = yield* DateTime.now;
+      for (const requestId of command.openRequestIds) {
+        const { item } = yield* projectionStore
+          .getRuntimeResponseContext(threadId, requestId)
+          .pipe(mapDispatchError(command));
+        if (item?.type !== "user_input_request") continue;
+        yield* emit(
+          events,
+          command,
+        )({
+          type: "turn-item.updated",
+          threadId,
+          ...(item.runId === null ? {} : { runId: item.runId }),
+          ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+          occurredAt,
+          payload: {
+            ...item,
+            questions: item.questions.filter(({ id }) => kept.has(id)),
+            updatedAt: occurredAt,
+          },
+        });
+      }
     }
     if (command.closesOpenRequests) {
       yield* Effect.forEach(command.openRequestIds, (requestId) =>

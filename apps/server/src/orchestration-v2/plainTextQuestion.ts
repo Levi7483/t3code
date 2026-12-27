@@ -9,7 +9,6 @@ import {
   idleCompactionOf,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
-  type OrchestrationV2RuntimeRequest,
   type OrchestrationV2ServerCommand,
 } from "@t3tools/contracts/orchestrationV2";
 import { MAX_EARLIER_REPLIES_LENGTH } from "@t3tools/provider-core/server/waitingQuestion";
@@ -41,11 +40,6 @@ export const leavesNoReceipt = (command: OrchestrationV2ServerCommand) =>
   (command.type === "thread.user-input.dismiss" &&
     isPlainTextQuestionId(command.requestId) &&
     command.commandId === plainTextQuestionClearId(command.requestId));
-
-/** Whether the thread's work waits for an answer. A question found in a reply holds up no later turn. */
-export const waitsForRequest = (
-  requests: ReadonlyArray<Pick<OrchestrationV2RuntimeRequest, "id" | "status">>,
-) => requests.some(({ id, status }) => status === "pending" && !isPlainTextQuestionId(id));
 
 type Runs = ReadonlyArray<OrchestrationV2Run>;
 type Messages = ReadonlyArray<OrchestrationV2ConversationMessage>;
@@ -136,30 +130,30 @@ export const lastWrittenAt = (runs: Runs, messages: Messages, role: Role) => {
   );
 };
 
-/** What the agent said since someone last wrote and since a question was last looked for. */
-export const repliesToRead = ({
-  runs,
-  messages,
-  replies,
-  checked,
-  role,
-}: {
+interface Turns {
   readonly runs: Runs;
   readonly messages: Messages;
   readonly replies: ReadonlyMap<RunId, string>;
   /** "cleared" by T3 Code, or "done" for any other turn that was looked at. */
   readonly checked: ReadonlyMap<RunId, "no" | "cleared" | "done">;
   readonly role: Role;
-}) => {
+}
+
+/** What the agent said since someone last wrote and since a question was last looked for, latest first. */
+export const unreadReplies = ({ runs, messages, replies, checked, role }: Turns) => {
   const lastWritten = lastWrittenAt(runs, messages, role);
-  const collected: Array<string> = [];
+  const unread: Array<{ readonly run: OrchestrationV2Run; readonly reply: string }> = [];
   for (const run of runsToRead(runs, messages)) {
     if (run.completedAt !== null && DateTime.toEpochMillis(run.completedAt) < lastWritten) break;
     if (checked.get(run.id) === "done") break;
     const reply = run.status === "completed" ? replies.get(run.id) : undefined;
-    if (reply !== undefined && reply.trim() !== "") collected.push(reply);
+    if (reply !== undefined && reply.trim() !== "") unread.push({ run, reply });
   }
-  const [finalReply, ...earlier] = collected;
+  return unread;
+};
+
+export const repliesToRead = (turns: Turns) => {
+  const [finalReply, ...earlier] = unreadReplies(turns).map(({ reply }) => reply);
   if (finalReply === undefined) return null;
   // Later reports can answer the question, but too many of them would crowd it out of the prompt.
   const fits = earlier.reduce((sum, { length }) => sum + length, 0) <= MAX_EARLIER_REPLIES_LENGTH;

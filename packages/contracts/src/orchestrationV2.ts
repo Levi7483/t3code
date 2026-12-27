@@ -4548,6 +4548,8 @@ const OrchestrationV2InternalCommand = Schema.Union([
     openRequestIds: Schema.Array(RuntimeRequestId),
     /** Closes those, because `questions` holds the ones that still wait. */
     closesOpenRequests: Schema.Boolean,
+    /** The questions that stay in the one open request when only its others are settled. */
+    keptQuestionIds: Schema.optionalKey(Schema.Array(Schema.String)),
     questions: Schema.Array(OrchestrationV2UserInputQuestion),
   }),
 ]);

@@ -241,7 +241,7 @@ const make = Effect.gen(function* () {
           JOIN orchestration_v2_projection_runs asked ON asked.run_id = node.run_id
           JOIN orchestration_v2_projection_runs later ON later.thread_id = asked.thread_id
           JOIN orchestration_v2_projection_messages message
-            ON message.message_id = json_extract(later.payload_json, '$.userMessageId')
+            ON message.run_id = later.run_id AND message.role = 'user'
           WHERE node.node_id = request.node_id AND later.ordinal > asked.ordinal
             AND later.status = 'completed'
             AND json_extract(message.payload_json, '$.notification') IS NULL

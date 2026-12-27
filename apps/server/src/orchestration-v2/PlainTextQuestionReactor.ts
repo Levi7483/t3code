@@ -55,6 +55,7 @@ import {
   plainTextQuestionIds,
   repliesToRead,
   runsToRead,
+  unreadReplies,
 } from "./plainTextQuestion.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { linkTerminalAtMs } from "./ThreadSettlementService.ts";
@@ -302,13 +303,14 @@ const make = Effect.gen(function* () {
       resolveProjectProviderInstanceEnabled(settings, projectId, instanceId),
     );
 
-  /** Whether the app shows an Approve or Continue button, or did at some time since this turn began. */
-  const hasButton = Effect.fnUntraced(function* (threadId: ThreadId, beganAt: DateTime.Utc) {
+  /** Whether the app shows an Approve or Continue button, or did at some time since then. */
+  const hasButton = Effect.fnUntraced(function* (threadId: ThreadId, since: DateTime.Utc) {
     const rows = yield* sql`
       SELECT 1 FROM initiative_task_plans
       WHERE coordinator_thread_id = ${threadId} AND (
         (proposed_at IS NOT NULL AND approved_at IS NULL)
-        OR approved_at > ${DateTime.formatIso(beganAt)}
+        OR approved_at > ${DateTime.formatIso(since)}
+        OR sent_back_at > ${DateTime.formatIso(since)}
       )
       UNION ALL
       SELECT 1 FROM initiative_queues
@@ -462,6 +464,8 @@ const make = Effect.gen(function* () {
         return [runId, cleared ? "cleared" : "done"] as const;
       }),
     );
+    const turns = { runs, messages, replies, checked, role };
+    const oldestRead = unreadReplies(turns).at(-1)?.run ?? run;
     return {
       runId: run.id,
       latestRunId: runs.reduce((latest, next) => (next.ordinal > latest.ordinal ? next : latest))
@@ -479,9 +483,9 @@ const make = Effect.gen(function* () {
       approvesTasksInApp:
         initiatives.planApproval &&
         role === "coordinator" &&
-        (yield* hasButton(threadId, run.startedAt ?? run.requestedAt)),
+        (yield* hasButton(threadId, oldestRead.startedAt ?? oldestRead.requestedAt)),
       worktreePath: shell.worktreePath,
-      replies: repliesToRead({ runs, messages, replies, checked, role }),
+      replies: repliesToRead(turns),
       ...(yield* readFamily(threadId)),
     };
   });
@@ -508,7 +512,7 @@ const make = Effect.gen(function* () {
     threadId: ThreadId,
     { runId, latestRunId, role, shown }: Stopped,
     questions: FoundQuestions,
-    closesOpenRequests = false,
+    change: { readonly closesAll?: true; readonly keeps?: ReadonlyArray<string> } = {},
   ) =>
     orchestrator
       .dispatch({
@@ -519,7 +523,8 @@ const make = Effect.gen(function* () {
         expectedLatestRunId: latestRunId,
         whileWorkersRun: role === "coordinator",
         openRequestIds: shown.map(({ requestId }) => requestId),
-        closesOpenRequests,
+        closesOpenRequests: change.closesAll === true,
+        ...(change.keeps === undefined ? {} : { keptQuestionIds: change.keeps }),
         questions: questions.map(({ header, question, options }, index) => ({
           id: `question-${index + 1}`,
           header,
@@ -654,12 +659,14 @@ const make = Effect.gen(function* () {
       }
       const shown = still.shown.flatMap((request) => request.questions);
       const waiting = shown.filter((_, index) => !answer.settled.includes(index));
-      if (questions.length === 0 && waiting.length === shown.length) {
-        // Left as it is, so the user isn't alerted again and keeps an answer they have started.
-        yield* record(threadId, still, []);
+      const keepsRequest = waiting.length > 0 && still.shown.length === 1;
+      if (questions.length === 0 && (keepsRequest || shown.length === 0)) {
+        // The same request stays, so the user isn't alerted again and keeps a started answer.
+        const keeps = waiting.map(({ id }) => id);
+        yield* record(threadId, still, [], waiting.length < shown.length ? { keeps } : {});
         return true;
       }
-      yield* record(threadId, still, [...waiting, ...questions], true);
+      yield* record(threadId, still, [...waiting, ...questions], { closesAll: true });
       return true;
     });
     yield* Effect.gen(function* () {
@@ -683,6 +690,10 @@ const make = Effect.gen(function* () {
   // Every run event of every thread comes here, and most threads belong to no initiative.
   const react: PlainTextQuestionReactor["Service"]["react"] = Effect.fnUntraced(
     function* (threadId) {
+      const membership = yield* initiatives.membershipOf(threadId);
+      if (membership === null) return;
+      // Not behind a check, which can wait for its model for a long time.
+      yield* clearOvertaken(threadId, membership.role);
       if (nextInLine.has(threadId)) return;
       nextInLine.add(threadId);
       let started = false;
@@ -692,8 +703,6 @@ const make = Effect.gen(function* () {
           Effect.gen(function* () {
             started = true;
             nextInLine.delete(threadId);
-            const membership = yield* initiatives.membershipOf(threadId);
-            if (membership === null) return;
             yield* clearOvertaken(threadId, membership.role);
             yield* check(threadId);
           }),

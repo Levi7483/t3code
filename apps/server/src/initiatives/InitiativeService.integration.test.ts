@@ -3859,7 +3859,7 @@ it.effect.each([
   { what: "a schedule's turn fails", expected: "stays" },
   { what: "a schedule's turn is stopped", expected: "stays" },
   { what: "a schedule's turn asks something else", expected: "is joined" },
-  { what: "a schedule's turn settles one of two", expected: "is left alone" },
+  { what: "a schedule's turn settles one of two", expected: "loses the settled part" },
   { what: "the user writes", expected: "goes" },
   { what: "the user dismisses it during the next check", expected: "is left out" },
 ] as const)("a coordinator's open question $expected when $what", ({ what, expected }) =>
@@ -3927,10 +3927,7 @@ it.effect.each([
               [requestOf(first), "decline"],
               [requestOf(second), "pending"],
             ],
-            "is left alone": [
-              [requestOf(first), "decline"],
-              [requestOf(second), "pending"],
-            ],
+            "loses the settled part": [[requestOf(first), "pending"]],
             "is left out": [
               [requestOf(first), "cancel"],
               [requestOf(second), "pending"],
@@ -3951,9 +3948,51 @@ it.effect.each([
             : isOneOfTwo || expected === "is left out"
               ? [version]
               : [FORMAT_QUESTION]
-          ).map(({ question }, index) => [`question-${index + 1}`, question]),
+          ).map(({ question }, index) => [`question-${index + (isOneOfTwo ? 2 : 1)}`, question]),
         );
       }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("the user's message closes an open question while a later reply is still read", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { id } = yield* t3.create("Todo cleanup");
+        yield* t3.send(id, "Go");
+        const first = yield* t3.turnOf(id, 1);
+        yield* t3.finish(first, CHOICES);
+        yield* t3.checkpointSaved(first);
+        const slow = yield* slowModel;
+        const questions = yield* lookForQuestions((input) =>
+          input.finalReply === CHOICES ? FORMAT_FOUND(input) : slow.answer(input),
+        );
+        yield* questions.sweep;
+        yield* t3.send(id, "Run the nightly check", "schedule");
+        const second = yield* t3.turnOf(id, 2);
+        yield* t3.finish(second, "It passed.");
+        yield* t3.checkpointSaved(second);
+        const checking = yield* Effect.forkScoped(questions.react(id));
+        yield* slow.reading;
+        yield* t3.send(id, "B, please");
+        yield* t3.turnOf(id, 3);
+        const reacting = yield* Effect.forkScoped(questions.react(id));
+        const { requestId } = plainTextQuestionIds(first.turn.runId);
+        yield* t3.recorded(
+          ({ type, payload }) =>
+            type === "runtime-request.updated" &&
+            payload.id === requestId &&
+            payload.status === "resolved",
+        );
+        yield* slow.release;
+        yield* Fiber.join(checking);
+        yield* Fiber.join(reacting);
+        expect(yield* requestStatuses(t3, id)).toEqual([[requestId, "cancel"]]);
+      }).pipe(Effect.scoped, Effect.provide(install.server({ restarted: false })));
     }),
   ),
 );
@@ -7995,7 +8034,7 @@ it.effect("a coordinator can ask while the queue works, and knows of the buttons
         const questions = yield* lookForQuestions(FORMAT_FOUND);
         const ask = Effect.fnUntraced(function* (
           ordinal: number,
-          during: ReturnType<typeof plan.approve> = Effect.void,
+          during: Effect.Effect<unknown, Error> = Effect.void,
         ) {
           yield* t3.send(id, `Go on ${ordinal}`);
           const asking = yield* t3.turnOf(id, ordinal);
@@ -8017,11 +8056,25 @@ it.effect("a coordinator can ask while the queue works, and knows of the buttons
         yield* questions.sweep;
         yield* ask(4, plan.approve("B"));
         yield* questions.sweep;
-        expect(questions.approvesTasksInApp, "none, proposed, approved in the turn").toEqual([
-          false,
-          true,
-          true,
-        ]);
+        yield* plans.propose({ initiativeId: id, tasks: [{ id: taskId("C"), title: "C" }] });
+        yield* ask(
+          5,
+          plans.sendBack({
+            initiativeId: id,
+            ids: [taskId("C")],
+            note: "No",
+          }),
+        );
+        // T3 Code tells it of the note, so both replies are unread.
+        const told = yield* t3.turnOf(id, 6);
+        yield* TestClock.adjust("1 second");
+        yield* t3.finish(told, "I'll leave it out.");
+        yield* t3.checkpointSaved(told);
+        yield* questions.sweep;
+        expect(
+          questions.approvesTasksInApp,
+          "none, proposed, approved in the turn, sent back in the turn",
+        ).toEqual([false, true, true, true]);
       }).pipe(Effect.provide(install.server({ restarted: false })));
     }),
   ),
