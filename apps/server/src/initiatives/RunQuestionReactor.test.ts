@@ -477,6 +477,20 @@ it.effect("nothing is answered while the run is paused or over, and it is caught
   ),
 );
 
+it.effect("nothing is answered from the end time on, although T3 hasn't ended the run yet", () =>
+  withRun(({ worker, runId, ask, requestOf, reactor, states }, kit) =>
+    Effect.gen(function* () {
+      const asked = yield* ask(worker);
+      yield* TestClock.adjust("1 second");
+      yield* kit.sql`
+        UPDATE initiative_runs SET ends_at = '1970-01-01T00:00:01.000Z' WHERE run_id = ${runId}
+      `;
+      yield* reactor.sweep;
+      expect([(yield* requestOf(asked)).status, yield* states]).toEqual(["pending", []]);
+    }),
+  ),
+);
+
 it.effect("a pause between saving and answering leaves the question for after the resume", () =>
   withRun((world, kit) =>
     Effect.gen(function* () {
