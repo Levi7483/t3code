@@ -1,5 +1,7 @@
 import { expect, it } from "vite-plus/test";
 
+import { mayContainQuestion } from "../../apps/server/src/orchestration-v2/plainTextQuestion.ts";
+import { cases } from "./cases.ts";
 import { type Expected, type Found, problemsWith } from "./grade.ts";
 
 const found = (question: string, ...labels: ReadonlyArray<string>): Found => [
@@ -37,3 +39,11 @@ it.each<readonly [string, Expected, Found, ReadonlyArray<string>]>([
 ])("grades %s", (_, expected, questions, problems) => {
   expect(problemsWith(expected, questions)).toEqual(problems);
 });
+
+// The evals call the model directly, so a reply the server never sends to it would go unnoticed.
+it.each(cases.filter(({ expected }) => expected.waiting))(
+  "the server asks the model about $id",
+  ({ finalReply, earlierReplies = [] }) => {
+    expect([finalReply, ...earlierReplies].some(mayContainQuestion)).toBe(true);
+  },
+);

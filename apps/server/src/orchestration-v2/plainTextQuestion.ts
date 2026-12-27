@@ -180,7 +180,7 @@ const NUMBERED_OPTION = /^[ >*_\-(]*option\s+\d/gimu;
 const WAITING_PHRASES = new RegExp(
   [
     String.raw`let me know\b`,
-    String.raw`tell me (?:which|what|if|whether|how|when)\b`,
+    String.raw`tell me\b`,
     String.raw`which (?:one|option)\b`,
     String.raw`up to you\b`,
     String.raw`your (?:call|choice|decision|approval|go-ahead|input|answer)\b`,
@@ -200,7 +200,11 @@ const WAITING_PHRASES = new RegExp(
     String.raw`(?:do|would) you (?:want|like|prefer)\b`,
     String.raw`want me to\b`,
     String.raw`(?:should|shall) I\b`,
-    String.raw`please (?:confirm|choose|decide|pick|approve|advise|provide|share|send|sign in|log in|grant)\b`,
+    String.raw`please (?!(?:note|see|find|be aware)\b)`,
+    String.raw`whether to\b`,
+    String.raw`open (?:question|point|decision)s?\b`,
+    String.raw`undecided\b`,
+    String.raw`I (?:can't|cannot|can not|couldn't|could not)\b`,
     String.raw`before I (?:can )?(?:continue|proceed|go on|start|merge)\b`,
     String.raw`(?:can't|cannot|can not) (?:continue|proceed|go on)\b`,
     String.raw`blocked (?:on|until)\b`,
