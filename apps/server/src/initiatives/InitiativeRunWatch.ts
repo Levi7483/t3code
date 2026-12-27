@@ -216,17 +216,29 @@ const make = Effect.gen(function* () {
     });
   });
 
-  /** Whether the host has dropped the user's auto-merge, set on this one or on one that lands it. */
-  const isAutoMergeOver = Effect.fnUntraced(function* (row: Row, clickName: string, now: number) {
+  const readClicked = (row: Row, clicked: number) =>
+    pullRequests
+      .detail({ ...refOf(row), number: clicked, allowStale: false })
+      .pipe(Effect.orElseSucceed(() => null));
+
+  /**
+   * The rule: a click covers one merge of the pull request that was clicked. It ends when that one
+   * is closed or no longer set to merge, or, for all it covered, at the first look at the default
+   * branch after it merged. If T3 no longer knows which one it was, it ends after a day.
+   */
+  const isClickOver = Effect.fnUntraced(function* (row: Row, seen: Seen, now: number) {
+    const clickName = `${row.runId} ${RunPullRequestPolicy.nameOf(row)}`;
+    if (seen.state === "merged") return false;
     const clicked = policy.mergeClickedOn(row);
-    if (clicked === row.number || clicksArmed.has(clickName)) return true;
+    const isAutoMerge = row.userMerged === "auto-merge";
+    const isOld = now - (clickSeenAt.get(clickName) ?? now) > UNANSWERED_CLICK_KEPT;
     if (clicked === undefined) {
-      return now - (clickSeenAt.get(clickName) ?? now) > UNANSWERED_CLICK_KEPT;
+      if (seen.state === "open" && mergesItself(seen)) return false;
+      return (isAutoMerge && clicksArmed.has(clickName)) || isOld;
     }
-    return yield* pullRequests.detail({ ...refOf(row), number: clicked, allowStale: false }).pipe(
-      Effect.map((upper) => upper.state !== "merged" && !mergesItself(upper)),
-      Effect.orElseSucceed(() => false),
-    );
+    const target = clicked === row.number ? seen : yield* readClicked(row, clicked);
+    if (target === null || target.state === "merged") return false;
+    return target.state === "closed" || (!mergesItself(target) && (isAutoMerge || isOld));
   });
 
   /** Saves what the host says of a held pull request, and what nobody allowed. */
@@ -292,14 +304,7 @@ const make = Effect.gen(function* () {
         clicksArmed.delete(clickName);
       } else if (!clickSeenAt.has(clickName)) clickSeenAt.set(clickName, now);
       if (isArmed && row.userMerged === "auto-merge") clicksArmed.add(clickName);
-      const isClickOld = now - (clickSeenAt.get(clickName) ?? now) > UNANSWERED_CLICK_KEPT;
-      // Armed on one above it, this one shows nothing until it lands with that one.
-      const isClickOver =
-        isOpen &&
-        !isArmed &&
-        (row.userMerged === "auto-merge"
-          ? yield* isAutoMergeOver(row, clickName, now)
-          : isClickOld);
+      const isOver = row.userMerged !== null && (yield* isClickOver(row, seen, now));
 
       const problem = (kind: string, question: string, by: "merge" | "ready") =>
         saveProblem(runId, {
@@ -334,7 +339,7 @@ const make = Effect.gen(function* () {
         seenDraft: seen.isDraft ?? null,
         seenAt: DateTime.formatIso(yield* DateTime.now),
         ...(isOpen && seen.isDraft === true ? { notDraft: false, userReadied: false } : {}),
-        ...(isClickOver ? { userMerged: null } : {}),
+        ...(isOver ? { userMerged: null } : {}),
       });
     });
     yield* policy.unlessChanged(before, read.observedAt, save);
@@ -490,7 +495,7 @@ const make = Effect.gen(function* () {
   const useUpClick = Effect.fnUntraced(function* (row: Row) {
     if (row.state !== "held") return;
     const { seen, observedAt } = yield* readNow(row);
-    if (seen.state !== "open") return;
+    if (seen.state === "merged") return;
     yield* policy.unlessChanged(row, observedAt, runs.updatePullRequest(row, { userMerged: null }));
   });
 
@@ -526,6 +531,13 @@ const make = Effect.gen(function* () {
         thread.projectId === projectId &&
         !before.some(({ headBranch }) => headBranch === thread.branch),
     );
+    const mergedClicks = yield* Effect.filter(before, (row) => {
+      const clicked = row.userMerged === null ? undefined : policy.mergeClickedOn(row);
+      if (row.state !== "held" || clicked === undefined || clicked === row.number) {
+        return Effect.succeed(false);
+      }
+      return Effect.map(readClicked(row, clicked), (target) => target?.state === "merged");
+    });
     const last = looks.get(runId)?.look;
     const at = yield* Clock.currentTimeMillis;
     const { look, landed } = yield* landedCommits({
@@ -563,7 +575,7 @@ const make = Effect.gen(function* () {
     const depth = (row: Row) =>
       depthOf(row, ({ belowNumber }) => rows.find(({ number }) => number === belowNumber));
     const reported = new Map<string, Row>();
-    const usedUp = new Map<string, Row>();
+    const usedUp = new Map(mergedClicks.map((row) => [RunPullRequestPolicy.nameOf(row), row]));
     const reportedThreads = new Set<RunThread>();
     for (const holders of landed) {
       const held = holders
