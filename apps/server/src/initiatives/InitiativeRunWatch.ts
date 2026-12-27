@@ -34,7 +34,6 @@ import {
 } from "../sourceControl/sourceControlDefinitions.ts";
 import {
   legacyThreadPullRequestKey,
-  threadPullRequestKeysEqual,
   visibleThreadPullRequests,
 } from "../sourceControl/threadPullRequests.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -336,8 +335,8 @@ const make = Effect.gen(function* () {
     const unknown = opened.filter(
       (link, index) =>
         (link.created || link.thread.ownsBranch) &&
-        !known.some((row) => threadPullRequestKeysEqual(row, link)) &&
-        opened.findIndex((other) => threadPullRequestKeysEqual(other, link)) === index,
+        !known.some((row) => RunPullRequestPolicy.isSamePullRequest(row, link)) &&
+        opened.findIndex((other) => RunPullRequestPolicy.isSamePullRequest(other, link)) === index,
     );
     const shared = [coordinatorOf(threads)?.branch, first.defaultBranch];
     const found = (yield* Effect.forEach(

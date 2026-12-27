@@ -27,6 +27,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type { PullRequestCaller } from "../pullRequest/PullRequestCaller.ts";
 import type { PullRequestError } from "../pullRequest/PullRequestService.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
+import { normalizeThreadPullRequestKey } from "../sourceControl/threadPullRequests.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { containsHeld } from "./heldCommits.ts";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
@@ -39,6 +40,40 @@ export const nameOf = ({ host, repository, number }: Pick<Row, "host" | "reposit
   `${host}/${repository}#${number}`;
 /** The key of the problem that a held pull request may still merge itself. */
 export const autoMergeLeftOnKey = (row: Row) => `auto-merge-on:${nameOf(row)}`;
+
+interface PullRequestName {
+  readonly host: string;
+  readonly repository: string;
+  readonly number: number;
+  readonly url?: string | undefined;
+}
+
+const PORT = /:\d+$/u;
+
+/** Some hosts' links and projects leave out the port, which its address then still has. */
+const withPort = ({ host, url }: PullRequestName) => {
+  const address = url === undefined || !URL.canParse(url) ? host : new URL(url).host;
+  return address.replace(PORT, "") === host.toLowerCase() ? address : host;
+};
+
+/** Whether both name one pull request. A port counts only when both have one. */
+export const isSamePullRequest = (left: PullRequestName, right: PullRequestName) => {
+  const normalized = (name: PullRequestName) =>
+    normalizeThreadPullRequestKey({
+      host: withPort(name),
+      repository: name.repository,
+      number: name.number,
+    });
+  const one = normalized(left);
+  const other = normalized(right);
+  return (
+    one.number === other.number &&
+    one.repository === other.repository &&
+    (one.host === other.host ||
+      ((!PORT.test(one.host) || !PORT.test(other.host)) &&
+        one.host.replace(PORT, "") === other.host.replace(PORT, "")))
+  );
+};
 
 const heldAction = (action: PullRequestAction): HeldAction | null =>
   action === "ready" || action === "merge" || action === "enable-auto-merge" ? action : null;
@@ -391,7 +426,15 @@ const make = Effect.gen(function* () {
     );
 
   const join: RunPullRequestPolicy["Service"]["join"] = (input) =>
-    runs.joinPullRequest(input).pipe(Effect.retry({ times: 3 }));
+    runs.joinPullRequest({ ...input, host: withPort(input) }).pipe(Effect.retry({ times: 3 }));
+
+  /** What runs hold in the repository. */
+  const readHeld = ({ host, repository, number, url }: PullRequestAccess) =>
+    Effect.map(runs.held(), (rows) =>
+      rows.filter((row) =>
+        isSamePullRequest({ ...row, number }, { host, repository, number, url }),
+      ),
+    );
 
   /**
    * What a run holds of what the action touches. With `stopEarly` it ends at the first that it
@@ -434,8 +477,8 @@ const make = Effect.gen(function* () {
       checkedHead,
     });
 
-    const { host, repository, url } = access;
-    const held = (yield* attempt(runs.held({ host, repository, url }))) ?? [];
+    const { host, repository } = access;
+    const held = (yield* attempt(readHeld(access))) ?? [];
     for (const row of held.filter(isSelf)) lands.add(row);
     if (lands.size > 0 && (stopEarly || action === "ready")) return landing();
     const branches = lands.size > 0 ? [] : ((yield* attempt(readRunBranches(access))) ?? []);
@@ -661,8 +704,7 @@ const make = Effect.gen(function* () {
       stackNumbers: ReadonlyArray<number> | undefined,
     ) {
       if (action !== "draft" && action !== "disable-auto-merge") return;
-      const { host, repository, url } = access;
-      const held = yield* runs.held({ host, repository, url });
+      const held = yield* readHeld(access);
       const changes =
         action === "draft"
           ? held
