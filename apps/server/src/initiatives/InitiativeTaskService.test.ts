@@ -51,6 +51,7 @@ import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as InitiativeLastSeenService from "./InitiativeLastSeenService.ts";
 import { InitiativePlanApproval } from "./InitiativePlanApproval.ts";
+import * as InitiativeQueueService from "./InitiativeQueueService.ts";
 import * as InitiativePlanService from "./InitiativePlanService.ts";
 import * as InitiativeService from "./InitiativeService.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
@@ -1270,6 +1271,18 @@ it.effect(
 );
 
 /** The initiative's coordinator and one worker, on a server where the user approves new work. */
+/** Without a run, the queue's list says what the tasks' own list does. */
+const listedTasks = Layer.effect(
+  InitiativeQueueService.InitiativeQueueService,
+  Effect.map(InitiativeTaskService.InitiativeTaskService, (tasks) =>
+    InitiativeQueueService.InitiativeQueueService.of({
+      start: () => Effect.void,
+      list: (id) => tasks.list(id, { plans: true }),
+      subscribeList: (id) => tasks.subscribeList(id, { plans: true }),
+    }),
+  ),
+);
+
 const withPlanApproval = <A, E, R>(
   use: (
     kit: Effect.Success<typeof useTasks> & {
@@ -1305,7 +1318,7 @@ const withPlanApproval = <A, E, R>(
   }).pipe(
     Effect.scoped,
     Effect.provide(
-      InitiativePlanService.layer.pipe(
+      Layer.merge(InitiativePlanService.layer, listedTasks).pipe(
         Layer.provideMerge(server()),
         Layer.provide(Layer.succeed(InitiativePlanApproval, true)),
         Layer.provideMerge(NodeHttpServer.layerTest),

@@ -80,6 +80,10 @@ export class InitiativeQueueService extends Context.Service<
   {
     /** Does nothing while plan approval is off. */
     readonly start: (input: QueueStartInput) => Effect.Effect<void, never, Scope.Scope>;
+    /** The tasks with their plans, and what a task that builds on unmerged work waits for. */
+    readonly list: (
+      initiativeId: ThreadId,
+    ) => Effect.Effect<InitiativeTaskListResult, InitiativeTaskError>;
     /** The tasks with their plans, how many workers run, and why each queued task waits. */
     readonly subscribeList: (
       initiativeId: ThreadId,
@@ -699,13 +703,12 @@ const make = Effect.gen(function* () {
       const startedAt = yield* Clock.currentTimeMillis;
       yield* tasks.transact(catchUp(initiativeId));
       const sendAt = yield* sendNotice(initiativeId);
-      const lookAt = yield* bases.look(initiativeId, {
+      const { next: lookAt, list } = yield* bases.look(initiativeId, {
         nowMs: startedAt,
         readPullRequest,
         scope,
         onFound: want,
       });
-      const list = yield* bases.list(initiativeId);
       const lookUpAt = yield* lookUpAwaited(list);
       const nowMs = yield* Clock.currentTimeMillis;
       const recheckAt = nowMs + RECHECK_MS;
@@ -870,7 +873,7 @@ const make = Effect.gen(function* () {
         ),
       );
   }
-  return InitiativeQueueService.of({ start, subscribeList });
+  return InitiativeQueueService.of({ start, list: bases.list, subscribeList });
 });
 
 export const layer = Layer.effect(InitiativeQueueService, make);

@@ -165,7 +165,13 @@ export const approvalOf = ({
 export const shownFingerprint = ({ task, outcome, fingerprint }: PlannedTask) =>
   hasLiveWorker(task) || outcome !== null ? null : fingerprint;
 
-export type TaskBases = ReadonlyMap<InitiativeTaskId, "ready" | InitiativeTaskWait>;
+export type TaskBase =
+  | "ready"
+  | InitiativeTaskWait
+  /** Where it starts isn't known yet, so it doesn't start, even if all it waits for is done. */
+  | { readonly kind: "looking"; readonly waitsFor: ReadonlyArray<InitiativeTaskId> };
+
+export type TaskBases = ReadonlyMap<InitiativeTaskId, TaskBase>;
 
 export const planTasks = ({
   tasks,
@@ -199,10 +205,11 @@ export const planTasks = ({
       return { kind: "canceled-task", taskId: canceled };
     }
     const base = bases?.get(task.id);
-    if (base === undefined) {
+    const looking = typeof base === "object" && base.kind === "looking" ? base : null;
+    if (base === undefined || looking !== null) {
       const taskIds = row.waitsFor.filter((id) => outcomes.get(id) !== "done");
       if (taskIds.length > 0) return { kind: "tasks", taskIds };
-    } else if (base !== "ready") {
+    } else if (base !== "ready" && base.kind !== "looking") {
       return base;
     }
     if (row.retryAt !== null && row.retryAt > now) {
@@ -215,6 +222,11 @@ export const planTasks = ({
     if (initiative.archived) return { kind: "archived" };
     if (initiative.paused) return { kind: "paused" };
     if (initiative.queueStopped) return { kind: "queue-stopped" };
+    if (looking !== null) {
+      return looking.waitsFor.length === 0
+        ? { kind: "slot" }
+        : { kind: "tasks", taskIds: looking.waitsFor };
+    }
     return null;
   };
 

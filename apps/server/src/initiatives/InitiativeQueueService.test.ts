@@ -1749,7 +1749,7 @@ it.effect("in a run a task starts on what it waits for, and holds up no other me
       expect(t3.started()).toEqual(["Unrelated"]);
       const { tasks } = yield* server.shows(website);
       expect(tasks).toMatchObject({
-        "On A": { kind: "tasks", taskIds: ["Marked done", "A"] },
+        "On A": { kind: "tasks", taskIds: ["A"] },
         "On nothing": { kind: "tasks", taskIds: ["Marked done"] },
         "On dropped": { kind: "canceled-task", taskId: "Dropped" },
       });
@@ -1760,7 +1760,11 @@ it.effect("in a run a task starts on what it waits for, and holds up no other me
       const { branch, commit, pullRequest: pr } = head;
       expect(t3.starts.map(({ title, brief, base }) => [title, brief, base])).toEqual([
         ["Unrelated", "Unrelated", undefined],
-        ["On A", "On A", { branch, commit }],
+        [
+          "On A",
+          "On A\n\nYour branch starts from `a`, the branch of pull request #1, which isn't merged yet. Open your own pull request against `a`.",
+          { branch, commit },
+        ],
         ["On nothing", "On nothing", undefined],
       ]);
       expect(yield* t3.savedBase("On A")).toEqual({ branch, commit, pr });

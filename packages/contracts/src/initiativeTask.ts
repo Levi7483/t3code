@@ -113,6 +113,8 @@ export const InitiativeTaskWait = Schema.Union([
       "no-branch",
       /** No branch contains the work of all of them. */
       "not-in-line",
+      /** The host, Git or the worktree can't be read. */
+      "unread",
     ]),
   }),
   Schema.Struct({ kind: Schema.Literal("retry"), at: IsoDateTime, message: Schema.String }),

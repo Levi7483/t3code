@@ -19,6 +19,8 @@ export interface AwaitedPullRequest {
   readonly state: "open" | "merged" | "closed" | null;
   /** Null for one from a fork or another repository, or whose branch is gone. */
   readonly head: StackHead | null;
+  /** The pull request whose branch it was merged into, so its work isn't on the default branch yet. */
+  readonly into?: AwaitedPullRequest | undefined;
 }
 
 export interface AwaitedTask {
@@ -83,8 +85,18 @@ const topOf = (
 
 const partOf = (isMerged: boolean) => (commit: string) => ({ commit, isMerged });
 
+/** The pull request that has the work now: itself, unless it was merged into the branch of another. */
+const holderOf = (pullRequest: AwaitedPullRequest): AwaitedPullRequest =>
+  pullRequest.state === "merged" && pullRequest.into !== undefined
+    ? holderOf(pullRequest.into)
+    : pullRequest;
+
 const standingOf = (task: AwaitedTask, contains: Contains): Standing => {
-  const { outcome, worker, pullRequests, local } = task;
+  const { outcome, worker, local } = task;
+  const pullRequests = task.pullRequests.map(holderOf);
+  const isClosedBelow = pullRequests.some(
+    (holder, index) => holder.state === "closed" && holder !== task.pullRequests[index],
+  );
   const isDone = outcome === "done";
   const open = pullRequests.filter(({ state }) => state === "open");
   const merged = pullRequests.filter(({ state }) => state === "merged");
@@ -93,15 +105,18 @@ const standingOf = (task: AwaitedTask, contains: Contains): Standing => {
   const allMerged = pullRequests.length > 0 && merged.length === pullRequests.length;
 
   if (outcome === "canceled") return { kind: "tasks" };
+  if (isClosedBelow) return { kind: "base", reason: "closed" };
   if (
     (isDone && open.length === 0 && !isUnread) ||
     (task.isRework && worker === "stopped" && allMerged)
   ) {
     return { kind: "merged", commits: mergedCommits };
   }
-  if (worker === "active" || worker === "unread") return { kind: "tasks" };
+  if (worker === "active") return { kind: "tasks" };
+  if (worker === "unread") return { kind: "base", reason: "unread" };
   if (!isDone && worker !== "stopped") return { kind: "tasks" };
-  if (isUnread || (!isDone && allMerged)) return { kind: "tasks" };
+  if (isUnread) return { kind: "base", reason: "unread" };
+  if (!isDone && allMerged) return { kind: "tasks" };
   if (pullRequests.length === 0) return { kind: "base", reason: "no-pull-request" };
   if (open.length === 0) return { kind: "base", reason: "closed" };
   const heads = open.flatMap(({ head }) => head ?? []);
@@ -111,13 +126,18 @@ const standingOf = (task: AwaitedTask, contains: Contains): Standing => {
     ...heads.map(({ commit }) => commit).map(partOf(false)),
     ...mergedCommits.map(partOf(true)),
   ]);
-  if (top === "unread") return { kind: "tasks" };
+  if (top === "unread") return { kind: "base", reason: "unread" };
   if (top === null) return { kind: "base", reason: "several" };
-  if (local === null) return { kind: "tasks" };
+  if (local === null) return { kind: "base", reason: "unread" };
   if (local.isDirty) return { kind: "base", reason: "not-pushed" };
-  const isPushed = containsAll(contains, top, local.commits.map(partOf(false)));
-  if (isPushed === null) return { kind: "tasks" };
-  return isPushed ? { kind: "built", head: top } : { kind: "base", reason: "not-pushed" };
+  // A squash gave the commits of a merged one new names, so they are looked for in its own head too.
+  const pushed = [top, ...task.pullRequests.flatMap((own) => (own.into && own.head) ?? [])];
+  const answers = local.commits.map((commit) =>
+    topOf(contains, pushed, [{ commit, isMerged: false }]),
+  );
+  if (answers.includes(null)) return { kind: "base", reason: "not-pushed" };
+  if (answers.includes("unread")) return { kind: "base", reason: "unread" };
+  return { kind: "built", head: top };
 };
 
 /** Where a task starts whose awaited tasks may have work that isn't merged yet. */
@@ -150,9 +170,7 @@ export const baseOf = ({
   }
 
   if (named !== undefined) {
-    if (named.state === null) {
-      return waitForTasks(awaited.length === 0 ? [taskId] : awaited.map(({ id }) => id));
-    }
+    if (named.state === null) return waitForBase("unread", [taskId]);
     if (named.state !== "open") return waitForBase("closed", [taskId]);
     return named.head === null
       ? waitForBase("no-branch", [taskId])
@@ -171,7 +189,12 @@ export const baseOf = ({
     ...heads.map(({ commit }) => commit).map(partOf(false)),
     ...merged.flatMap(({ parts }) => parts),
   ]);
-  if (top === "unread") return waitForTasks(built.map(({ id }) => id));
+  if (top === "unread") {
+    return waitForBase(
+      "unread",
+      built.map(({ id }) => id),
+    );
+  }
   if (top !== null) return { kind: "head", head: top };
   const missing = merged.filter(({ parts }) =>
     heads.every((head) => containsAll(contains, head, parts) === false),

@@ -104,6 +104,10 @@ const waitForTasks = (taskIds: ReadonlyArray<InitiativeTaskId>): StackBase => ({
   kind: "wait",
   wait: { kind: "tasks", taskIds },
 });
+const unreadBase = (taskIds: ReadonlyArray<InitiativeTaskId>): StackBase => ({
+  kind: "wait",
+  wait: { kind: "base", reason: "unread", taskIds },
+});
 
 /** Git's answers in one project, each asked for once. Whatever can't be read is `unread` or null. */
 const makeGit = Effect.fnUntraced(function* (cwd: string) {
@@ -390,13 +394,25 @@ const make = Effect.gen(function* () {
       (yield* git.resolveDefaultBranchName(cwd, REMOTE).pipe(Effect.orElseSucceed(() => null)));
     const rows = yield* runs.pullRequests(run.runId);
     const heads: Array<readonly [number, string]> = [];
+    /** Which of them are on the default branch now. */
+    const landedCommits = new Set<string>();
 
-    const readOne = Effect.fnUntraced(function* (ref: PullRequestName) {
+    const readOne = Effect.fnUntraced(function* (ref: PullRequestName, isSavedAsMerged = false) {
       const unread = { found: null, pullRequest: { state: null, head: null } };
-      const found = yield* readPullRequest(ref);
+      const row = rows.find((candidate) => threadPullRequestKeysEqual(candidate, ref));
+      const found =
+        (yield* readPullRequest(ref)) ??
+        // A merge is final, so what was saved of it will do.
+        (isSavedAsMerged && row?.headBranch && row.baseBranch
+          ? {
+              state: "merged" as const,
+              headBranch: row.headBranch,
+              headSha: row.headSha ?? undefined,
+              baseBranch: row.baseBranch,
+            }
+          : null);
       if (found === null) return unread;
       const { state, headBranch: branch, headSha } = found;
-      const row = rows.find((candidate) => threadPullRequestKeysEqual(candidate, ref));
       const { host, repository: name, number } = ref;
       const headAt = (commit: string): AwaitedPullRequest => {
         heads.push([number, commit]);
@@ -411,7 +427,9 @@ const make = Effect.gen(function* () {
       if (state === "closed" || row?.headBranch === null) return withoutHead;
       if (state === "merged") {
         const commit = headSha ?? row?.headSha ?? null;
-        return commit === null ? withoutHead : { found, pullRequest: headAt(commit) };
+        if (commit === null) return withoutHead;
+        if (found.baseBranch === defaultBranch) landedCommits.add(commit);
+        return { found, pullRequest: headAt(commit) };
       }
       const commit = yield* repository.remoteHead(branch);
       if (commit === null) return withoutHead;
@@ -419,8 +437,31 @@ const make = Effect.gen(function* () {
       return { found, pullRequest: headAt(commit) };
     });
 
+    /** Also reads where a merged one's work went, which can be the branch of another one. */
+    const readHeld = Effect.fnUntraced(function* (
+      ref: PullRequestName,
+      isSavedAsMerged = false,
+      above: ReadonlyArray<number> = [],
+    ): Effect.fn.Return<Effect.Success<ReturnType<typeof readOne>>> {
+      const read = yield* readOne(ref, isSavedAsMerged);
+      const { found, pullRequest } = read;
+      if (found?.state !== "merged" || found.baseBranch === defaultBranch) return read;
+      const seen = [...above, ref.number];
+      const below = rows.findLast(
+        ({ headBranch, host, repository: name, number }) =>
+          headBranch === found.baseBranch &&
+          host === ref.host &&
+          name === ref.repository &&
+          !seen.includes(number),
+      );
+      if (below === undefined) return read;
+      const { host, repository: name, number } = below;
+      const lower = yield* readHeld({ projectId, host, repository: name, number }, false, seen);
+      return { found, pullRequest: { ...pullRequest, into: lower.pullRequest } };
+    });
+
     const readReworked = (saved: string) =>
-      Effect.flatMap(decodeReworked(saved), (key) => readOne({ projectId, ...key }));
+      Effect.flatMap(decodeReworked(saved), (key) => readHeld({ projectId, ...key }));
 
     /** What the worker has that may not be on origin. */
     const readLocal = Effect.fnUntraced(function* (
@@ -484,7 +525,10 @@ const make = Effect.gen(function* () {
               (worker?.pullRequests ?? []).filter(({ stacked }) => stacked !== true),
               Effect.fnUntraced(function* (shown) {
                 const { host } = new URL(shown.url);
-                const { pullRequest } = yield* readOne({ ...shown, host });
+                const { pullRequest } = yield* readHeld(
+                  { ...shown, host },
+                  shown.state === "merged",
+                );
                 if (pullRequest.state === "merged" && shown.state !== "merged") {
                   yield* tasks.noteMerged(shown);
                 }
@@ -529,7 +573,8 @@ const make = Effect.gen(function* () {
         return { base, below: below?.number ?? null, heads };
       }
       for (const question of asked) {
-        answers.set(question.join(), yield* repository.contains(...question, defaultBranch));
+        const landed = landedCommits.has(question[1]) ? defaultBranch : null;
+        answers.set(question.join(), yield* repository.contains(...question, landed));
       }
     }
   });
@@ -553,7 +598,7 @@ const make = Effect.gen(function* () {
     if (saved === null || task === undefined) {
       return {
         signature: "",
-        base: waitForTasks([taskId]),
+        base: unreadBase([taskId]),
         below: null,
         runId: saved?.run.runId ?? null,
         situation: "",
@@ -566,7 +611,7 @@ const make = Effect.gen(function* () {
     const { waitsFor, signature } = task;
     return {
       signature,
-      base: found?.base ?? waitForTasks(waitsFor.length === 0 ? [taskId] : waitsFor),
+      base: found?.base ?? unreadBase(waitsFor.length === 0 ? [taskId] : waitsFor),
       below: found?.below ?? null,
       runId: saved.run.runId,
       situation: hashOf([waitsFor, found?.heads ?? []]),

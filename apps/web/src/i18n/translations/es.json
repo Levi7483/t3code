@@ -13326,6 +13326,7 @@
   "ce493fc0cd054d72": ["Espera a que se haga push de todo lo de ", ["task"]],
   "06cf639108d5aaa0": ["El pull request de ", ["task"], " ya no está abierto"],
   "afca4b3dbb7fa05e": ["La rama de ", ["task"], " no está en este repositorio"],
+  "b5626bfc19907f37": ["T3 Code aún no puede leer el trabajo de ", ["task"]],
   "e446437e0455cbc5": [["count", "plural", { "=0": ["Espera a que una rama tenga el trabajo de ", ["tasks"]], "one": ["Espera a que una rama tenga el trabajo de ", ["tasks"], " y ", ["count"], " más"], "other": ["Espera a que una rama tenga el trabajo de ", ["tasks"], " y ", ["count"], " más"] }]],
   "422fadde184ad023": ["Espera a ", ["task"], ", que se canceló"],
   "2722364709a3c8f0": "Tiene cambios sin guardar en su página de la pestaña Tareas.",

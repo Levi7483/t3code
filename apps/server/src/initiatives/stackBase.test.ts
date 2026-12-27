@@ -25,6 +25,11 @@ const [open, merged, closed, unread] = [
   pullRequest("closed"),
   pullRequest(null),
 ];
+/** Merged into the branch of another one. */
+const mergedInto = (into: AwaitedPullRequest, commit = "b", number = 2): AwaitedPullRequest => ({
+  ...merged(commit, number),
+  into,
+});
 const openElsewhere: AwaitedPullRequest = { state: "open", head: null };
 const mergedElsewhere: AwaitedPullRequest = { state: "merged", head: null };
 
@@ -55,7 +60,14 @@ const waits = (...ids: ReadonlyArray<string>): StackBase => ({
   kind: "wait",
   wait: { kind: "tasks", taskIds: ids.map(taskId) },
 });
-type Reason = "several" | "no-pull-request" | "not-pushed" | "closed" | "no-branch" | "not-in-line";
+type Reason =
+  | "several"
+  | "no-pull-request"
+  | "not-pushed"
+  | "closed"
+  | "no-branch"
+  | "not-in-line"
+  | "unread";
 const needs = (reason: Reason, ...ids: ReadonlyArray<string>): StackBase => ({
   kind: "wait",
   wait: { kind: "base", reason, taskIds: ids.map(taskId) },
@@ -96,7 +108,7 @@ it.each<[string, Case, StackBase]>([
   ["done without a pull request", one([], done), onDefault],
   ["done, its pull request closed", one([closed("a")], done), onDefault],
   ["done, one still open", one([merged("m"), open("a", 2)], done, { has: "a>m" }), on("a", 2)],
-  ["done, one unread", one([merged("m"), unread("a", 2)], done), waits("A")],
+  ["done, one unread", one([merged("m"), unread("a", 2)], done), needs("unread", "A")],
   ["done, but working again", one([open("a")], { ...done, worker: "active" }), waits("A")],
   ["done after a failed turn", one([open("a")], { ...done, worker: "cut-short" }), on("a")],
   ["done, its worker deleted", one([open("a")], { ...done, worker: "none" }), on("a")],
@@ -109,10 +121,10 @@ it.each<[string, Case, StackBase]>([
     waits("A"),
   ],
   ["working", one([open("a")], { worker: "active" }), waits("A")],
-  ["worker unread", one([open("a")], { worker: "unread" }), waits("A")],
+  ["worker unread", one([open("a")], { worker: "unread" }), needs("unread", "A")],
   ["not started", one([], { worker: "none" }), waits("A")],
   ["cut short", one([open("a")], { worker: "cut-short" }), waits("A")],
-  ["one unread beside an open one", one([open("a"), unread("b", 2)]), waits("A")],
+  ["one unread beside an open one", one([open("a"), unread("b", 2)]), needs("unread", "A")],
   ["merged, then reopened", one([merged("a")]), waits("A")],
   ["finished without a pull request", one([]), needs("no-pull-request", "A")],
   ["closed", one([closed("a")]), needs("closed", "A")],
@@ -136,7 +148,7 @@ it.each<[string, Case, StackBase]>([
   [
     "whether they are in line is unread",
     one([open("a"), open("b", 2)], {}, { unknown: "a>b" }),
-    waits("A"),
+    needs("unread", "A"),
   ],
   [
     "without what was merged",
@@ -153,8 +165,19 @@ it.each<[string, Case, StackBase]>([
     one([open("a"), open("b", 2)], {}, { squashed: "a>b" }),
     needs("several", "A"),
   ],
+  ["merged into an open one", one([mergedInto(open("a"))], done), on("a")],
+  ["through two, into an open one", one([mergedInto(mergedInto(open("a"), "m"))], done), on("a")],
+  ["merged into one that was merged", one([mergedInto(merged("a"))], done), onDefault],
+  ["merged into a closed one", one([mergedInto(closed("a"))], done), needs("closed", "A")],
+  ["merged into an unread one", one([mergedInto(unread("a"))], done), needs("unread", "A")],
+  ["squashed into an open one", one([mergedInto(open("a"))], { ...done, ...local("b") }), on("a")],
+  [
+    "a commit left out of what was squashed into an open one",
+    one([mergedInto(open("a"))], { ...done, ...local("new") }),
+    needs("not-pushed", "A"),
+  ],
   ["merged from another repository", one([open("a"), mergedElsewhere]), on("a")],
-  ["the worktree can't be read", one([open("a")], { local: null }), waits("A")],
+  ["the worktree can't be read", one([open("a")], { local: null }), needs("unread", "A")],
   ["uncommitted changes", one([open("a")], local("a", true)), needs("not-pushed", "A")],
   ["the pushed commit itself", one([open("a")], local("a")), on("a")],
   ["an older local commit", one([open("a")], local("old"), { has: "a>old" }), on("a")],
@@ -166,7 +189,7 @@ it.each<[string, Case, StackBase]>([
   [
     "whether it is pushed is unread",
     one([open("a")], local("new"), { unknown: "a>new" }),
-    waits("A"),
+    needs("unread", "A"),
   ],
 
   // Several tasks.
@@ -208,6 +231,18 @@ it.each<[string, Case, StackBase]>([
     needs("not-in-line", "A", "B"),
   ],
   [
+    "one was merged into the other's branch",
+    { awaited: [task("A", [open("a")]), task("B", [mergedInto(open("a"))], done)] },
+    on("a"),
+  ],
+  [
+    "one was merged into a branch beside the other's",
+    {
+      awaited: [task("B", [mergedInto(open("a"))], done), task("D", [open("d", 3)])],
+    },
+    needs("not-in-line", "B", "D"),
+  ],
+  [
     "one is merged and in the other",
     {
       awaited: [task("A", [merged("a")], done), task("B", [open("b", 2)])],
@@ -240,7 +275,7 @@ it.each<[string, Case, StackBase]>([
   [
     "which has the other's work is unread",
     { awaited: [task("A", [open("a")]), task("B", [open("b", 2)])], unknown: "b>a" },
-    waits("A", "B"),
+    needs("unread", "A", "B"),
   ],
   [
     "unread, but the other has it",
@@ -261,8 +296,12 @@ it.each<[string, Case, StackBase]>([
     { awaited: [task("A", [open("a")], local("new"))], named: closed("own", 5) },
     needs("not-pushed", "A"),
   ],
-  ["named and unread", { awaited: [task("A", [], done)], named: unread("own", 5) }, waits("A")],
-  ["named and unread, alone", { awaited: [], named: unread("own", 5) }, waits("C")],
+  [
+    "named and unread",
+    { awaited: [task("A", [], done)], named: unread("own", 5) },
+    needs("unread", "C"),
+  ],
+  ["named and unread, alone", { awaited: [], named: unread("own", 5) }, needs("unread", "C")],
   [
     "named and closed",
     { awaited: [task("A", [open("a")])], named: closed("own", 5) },

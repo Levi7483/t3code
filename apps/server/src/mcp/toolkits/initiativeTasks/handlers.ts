@@ -11,6 +11,7 @@ import * as Hex from "effect/encoding/Hex";
 import type * as Tool from "effect/ai/Tool";
 
 import * as InitiativePlanService from "../../../initiatives/InitiativePlanService.ts";
+import * as InitiativeQueueService from "../../../initiatives/InitiativeQueueService.ts";
 import * as InitiativeTaskService from "../../../initiatives/InitiativeTaskService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -140,8 +141,9 @@ const proposedNote = (tasks: ReadonlyArray<{ readonly id: string; readonly appro
 export const layerPlanned = McpToolAccess.toLayer(InitiativePlannedTaskToolkit, {
   initiative_task_list: McpToolAccess.reads(({ offset = 0 }) =>
     Effect.gen(function* () {
-      const { tasks, initiativeId } = yield* readable;
-      const all = (yield* orFailure(tasks.list(initiativeId, { plans: true }))).tasks;
+      const { initiativeId } = yield* readable;
+      const queue = yield* InitiativeQueueService.InitiativeQueueService;
+      const all = (yield* orFailure(queue.list(initiativeId))).tasks;
       return page(
         all.map(({ plan, ...task }) =>
           plan === undefined ? task : { ...task, plan: agentPlan(plan) },

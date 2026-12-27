@@ -272,6 +272,8 @@ export function PlanWait({
           return gt`The pull request of ${{ task }} is no longer open`;
         case "no-branch":
           return gt`The branch of ${{ task }} isn't in this repository`;
+        case "unread":
+          return gt`T3 Code can't read the work of ${{ task }} yet`;
         case "not-in-line": {
           const { names, count } = shorten(wait.titles, NAMES_SHOWN);
           return gt`${plural(

@@ -13066,6 +13066,7 @@
   "ce493fc0cd054d72": ["Väntar tills allt från ", ["task"], " har pushats"],
   "06cf639108d5aaa0": ["Pull requesten för ", ["task"], " är inte längre öppen"],
   "afca4b3dbb7fa05e": ["Grenen för ", ["task"], " finns inte i det här repot"],
+  "b5626bfc19907f37": ["T3 Code kan inte läsa arbetet från ", ["task"], " än"],
   "e446437e0455cbc5": [["count", "plural", { "=0": ["Väntar tills en gren har arbetet från ", ["tasks"]], "one": ["Väntar tills en gren har arbetet från ", ["tasks"], " och ", ["count"], " till"], "other": ["Väntar tills en gren har arbetet från ", ["tasks"], " och ", ["count"], " till"] }]],
   "422fadde184ad023": ["Väntar på ", ["task"], ", som avbröts"],
   "2722364709a3c8f0": "Den har osparade ändringar på sin sida på fliken Uppgifter.",

@@ -2450,6 +2450,10 @@ it.layer(layerBaseSupport)("pull requests toolkit", (it) => {
           yield* (yield* makeRunTools(kit, helper.id)).create(17, { base: "main" });
           expect(targetOf(17)).toBe("main");
 
+          host.set(13, { state: "merged" });
+          yield* tools.create(20, { base: "feature-13" });
+          expect(targetOf(20), "after its own one was merged").toBe("feature-12");
+
           host.set(12, { state: "merged" });
           yield* tools.create(18, { base: "main" });
           host.set(11, { state: "merged" });

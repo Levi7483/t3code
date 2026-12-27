@@ -14183,6 +14183,7 @@
   "ce493fc0cd054d72": ["Czeka, aż wszystko z zadania ", ["task"], " zostanie wypchnięte"],
   "06cf639108d5aaa0": ["Pull request zadania ", ["task"], " nie jest już otwarty"],
   "afca4b3dbb7fa05e": ["Gałęzi zadania ", ["task"], " nie ma w tym repozytorium"],
+  "b5626bfc19907f37": ["T3 Code nie może jeszcze odczytać pracy z zadania ", ["task"]],
   "e446437e0455cbc5": [
     [
       "count",

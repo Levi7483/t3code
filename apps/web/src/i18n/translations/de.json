@@ -13580,6 +13580,7 @@
   "ce493fc0cd054d72": ["Wartet, bis alles von ", ["task"], " gepusht ist"],
   "06cf639108d5aaa0": ["Der Pull Request von ", ["task"], " ist nicht mehr offen"],
   "afca4b3dbb7fa05e": ["Der Branch von ", ["task"], " ist nicht in diesem Repository"],
+  "b5626bfc19907f37": ["T3 Code kann die Arbeit von ", ["task"], " noch nicht lesen"],
   "e446437e0455cbc5": [
     ["count", "plural", { "=0": ["Wartet, bis ein Branch die Arbeit von ", ["tasks"], " enthält"], "one": ["Wartet, bis ein Branch die Arbeit von ", ["tasks"], " und ", ["count"], " weiteren enthält"], "other": ["Wartet, bis ein Branch die Arbeit von ", ["tasks"], " und ", ["count"], " weiteren enthält"] }]
   ],

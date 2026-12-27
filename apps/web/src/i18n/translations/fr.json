@@ -13385,6 +13385,7 @@
   "ce493fc0cd054d72": ["Attend que tout le travail de ", ["task"], " soit poussé"],
   "06cf639108d5aaa0": ["La pull request de ", ["task"], " n’est plus ouverte"],
   "afca4b3dbb7fa05e": ["La branche de ", ["task"], " n’est pas dans ce dépôt"],
+  "b5626bfc19907f37": ["T3 Code ne peut pas encore lire le travail de ", ["task"]],
   "e446437e0455cbc5": [
     ["count", "plural", { "=0": ["Attend qu’une branche contienne le travail de ", ["tasks"]], "one": ["Attend qu’une branche contienne le travail de ", ["tasks"], " et ", ["count"], " de plus"], "other": ["Attend qu’une branche contienne le travail de ", ["tasks"], " et ", ["count"], " de plus"] }]
   ],
