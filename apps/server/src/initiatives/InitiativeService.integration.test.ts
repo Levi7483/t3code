@@ -10008,7 +10008,14 @@ it.effect(
             const { decisionId, choice } = (yield* runs.decisions(runId)).find(
               (saved) => saved.question === question,
             )!;
-            yield* interview.answer({ initiativeId: id, runId, decisionId, choice, ...reply });
+            yield* interview.answer({
+              initiativeId: id,
+              runId,
+              decisionId,
+              round: 1,
+              choice,
+              ...reply,
+            });
             return decisionId;
           });
           const finishInterview = Effect.gen(function* () {

@@ -254,6 +254,8 @@ const InitiativeRunRef = { initiativeId: ThreadId, runId: InitiativeRunId };
 export const InitiativeRunAnswerInput = Schema.Struct({
   ...InitiativeRunRef,
   decisionId: InitiativeRunDecisionId,
+  /** The decision's, as the user saw it: a later question about it isn't meant. */
+  round: Schema.Int,
   answer: Schema.NullOr(InitiativeRunAnswer),
   /** What the agent had chosen when the user saw it. Another choice since then is refused. */
   choice: Schema.NullOr(Schema.String),

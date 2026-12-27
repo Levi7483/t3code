@@ -9,7 +9,6 @@ import {
   type InitiativeRunDecisionSource,
   type InitiativeRunId,
   type InitiativeRunOption,
-  type InitiativeRunPick,
   type InitiativeRunPullRequestState,
   type InitiativeRunReviewState,
   type InitiativeRunReworkState,
@@ -17,6 +16,8 @@ import {
 } from "@t3tools/contracts/initiativeRun";
 import type { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import type { PullRequestState } from "@t3tools/contracts/pullRequest";
+
+import type { StoredPick } from "./InitiativeRunStore.ts";
 
 type DecisionSource =
   | { readonly requestId: string; readonly questionId: string }
@@ -120,6 +121,10 @@ export const wasMergedInto = (pr: TouchablePullRequest, lower: TouchablePullRequ
     ? pr.belowNumbers.includes(lower.number)
     : pr.baseBranch === lower.headBranch);
 
+/** Joined first by the coordinator or the reviewer, whatever came later: anyone's work can be in it. */
+const isUnclear = (pr: TouchablePullRequest) =>
+  pr.state !== "before" && (pr.threadId === null || !pr.workerIds.includes(pr.threadId));
+
 /**
  * The pull requests that changing a decision could change: its own, those these were merged into,
  * and all stacked on them. An unclear link counts, since holding too many pull requests is better
@@ -140,11 +145,7 @@ export const pullRequestsTouched = <PullRequest extends TouchablePullRequest>(
 ): ReadonlyArray<PullRequest> => {
   const isOfWorker = (pr: PullRequest) =>
     worker !== null && (pr.threadId === worker || pr.workerIds.includes(worker));
-  // Joined first by the coordinator or the reviewer, whatever came later: anyone's work can be in it.
-  const isUnclear = (pr: PullRequest) =>
-    withUnclear &&
-    pr.state !== "before" &&
-    (pr.threadId === null || !pr.workerIds.includes(pr.threadId));
+  const counts = (pr: PullRequest) => withUnclear && isUnclear(pr);
   let own: ReadonlyArray<PullRequest>;
   if (prKey != null && taskIds?.length !== 0) {
     const named = prs.filter(
@@ -154,10 +155,10 @@ export const pullRequestsTouched = <PullRequest extends TouchablePullRequest>(
     own = named.length > 0 ? named : prs;
   } else if (taskIds !== null && taskIds.length > 0) {
     own = prs.filter(
-      (pr) => isOfWorker(pr) || isUnclear(pr) || pr.taskIds.some((id) => taskIds.includes(id)),
+      (pr) => isOfWorker(pr) || counts(pr) || pr.taskIds.some((id) => taskIds.includes(id)),
     );
   } else if (worker !== null) {
-    own = prs.some(isOfWorker) ? prs.filter((pr) => isOfWorker(pr) || isUnclear(pr)) : prs;
+    own = prs.some(isOfWorker) ? prs.filter((pr) => isOfWorker(pr) || counts(pr)) : prs;
   } else {
     own = taskIds === null ? prs : [];
   }
@@ -185,19 +186,14 @@ const withStacks = <PullRequest extends TouchablePullRequest>(
   return prs.filter((pr) => touched.has(pr));
 };
 
-/**
- * These tasks and those that waited for them, on through each that has no pull request of its own:
- * what was built on research can only be found by who waited for it.
- */
+/** These tasks and all that waited for them, directly or through others. */
 const withWaiting = (
   taskIds: ReadonlyArray<InitiativeTaskId>,
   tasks: ReadonlyArray<WaitingTask>,
-  prs: ReadonlyArray<TouchablePullRequest>,
 ): ReadonlyArray<InitiativeTaskId> => {
   const found = new Set(taskIds);
   // A set also visits what is added while it is read, so this climbs through every wait.
   for (const id of found) {
-    if (prs.some((pr) => pr.taskId === id && isOpenHeld(pr))) continue;
     for (const task of tasks) if (task.waitsFor.includes(id)) found.add(task.id);
   }
   return [...found];
@@ -214,13 +210,15 @@ export const pullRequestsOf = <PullRequest extends TouchablePullRequest>(
     readonly kind: InitiativeRunDecisionKind;
     readonly choice: string | null;
     readonly reworkState: InitiativeRunReworkState | null;
-    readonly pick: InitiativeRunPick | null;
+    readonly pick: StoredPick | null;
   },
   reworkTaskIds: ReadonlyArray<InitiativeTaskId>,
   tasks: ReadonlyArray<WaitingTask>,
   prs: ReadonlyArray<PullRequest>,
 ): {
   readonly pullRequests: ReadonlyArray<PullRequest>;
+  /** What Finish saves, so that no later change to the links lets go of any. */
+  readonly pickToSave: StoredPick;
   /** Null when there is nothing to pick. */
   readonly pick: {
     readonly hold: ReadonlyArray<PullRequest>;
@@ -230,27 +228,25 @@ export const pullRequestsOf = <PullRequest extends TouchablePullRequest>(
   } | null;
 } => {
   const { taskIds, pick } = decision;
-  const own = {
-    ...decision,
-    taskIds: taskIds === null ? null : withWaiting(taskIds, tasks, prs),
-  };
+  const own = { ...decision, taskIds: taskIds === null ? null : withWaiting(taskIds, tasks) };
   const linked = new Set([
     ...pullRequestsTouched(own, prs),
     // A pull request that only its rework changes has to wait for the answer as well.
     ...(reworkTaskIds.length === 0
       ? []
       : pullRequestsTouched(
-          { workerThreadId: null, taskIds: withWaiting(reworkTaskIds, tasks, prs) },
+          { workerThreadId: null, taskIds: withWaiting(reworkTaskIds, tasks) },
           prs,
         )),
   ]);
   const holdsWork = (pr: PullRequest) => withStacks([pr], prs).some(isOpenHeld);
   // Its worker's other work says nothing about who built on this task.
   const isFoundFor = (id: InitiativeTaskId) => {
-    const waiting = withWaiting([id], tasks, prs);
+    const waiting = withWaiting([id], tasks);
     return prs.some(
       (pr) =>
         holdsWork(pr) &&
+        !isUnclear(pr) &&
         (pr.taskId === null
           ? pr.taskIds.length > 0 && pr.taskIds.every((other) => waiting.includes(other))
           : waiting.includes(pr.taskId)),
@@ -262,33 +258,30 @@ export const pullRequestsOf = <PullRequest extends TouchablePullRequest>(
       : pullRequestsTouched(own, prs, { withUnclear: false }).some(holdsWork);
   const isOpenQuestion =
     decision.kind === "fundamental" && decision.choice === null && decision.reworkState !== "ready";
-  // One that was merged into another is still in what that one brings.
-  const carriesOn = (pr: PullRequest, passed: ReadonlyArray<PullRequest> = []): boolean =>
-    prs.some(
-      (lower) =>
-        wasMergedInto(pr, lower) &&
-        !linked.has(lower) &&
-        !passed.includes(lower) &&
-        (isOpenHeld(lower) || carriesOn(lower, [...passed, pr])),
-    );
-  const others = prs.filter(
-    (pr) => pr.state === "held" && !linked.has(pr) && (isOpenHeld(pr) || carriesOn(pr)),
-  );
-  if (
-    !isAnswerable(decision) ||
-    isOpenQuestion ||
-    (pick === null && isFound) ||
-    others.length === 0
-  ) {
-    return { pullRequests: prs.filter((pr) => linked.has(pr)), pick: null };
-  }
+  const asks = isAnswerable(decision) && (pick?.letGo != null || (!isFound && !isOpenQuestion));
   const isIn =
-    (keys: ReadonlyArray<PullRequestKey> = []) =>
+    (keys: ReadonlyArray<PullRequestKey> | null = null) =>
     (pr: PullRequest) =>
-      keys.some((key) => isSame(key, pr));
+      keys?.some((key) => isSame(key, pr)) === true;
   const isPicked = isIn(pick?.hold);
   const isLetGo = isIn(pick?.letGo);
   const held = new Set(withStacks(prs.filter(isPicked), prs));
+  const touched = prs.filter((pr) => linked.has(pr) || held.has(pr));
+  const saved = {
+    hold: touched
+      .filter(({ state }) => state === "held")
+      .map(({ host, repository, number }) => ({ host, repository, number })),
+    letGo: asks ? (pick?.letGo ?? []) : null,
+  };
+  // One that is closed or merged still counts while open work stands on it or came to have it.
+  const others = asks
+    ? prs.filter(
+        (pr) =>
+          pr.state === "held" &&
+          !linked.has(pr) &&
+          withStacks([pr], prs).some((other) => isOpenHeld(other) && !linked.has(other)),
+      )
+    : [];
   const unknown = new Set(
     withStacks(
       others.filter((pr) => !isPicked(pr) && !isLetGo(pr)),
@@ -296,12 +289,16 @@ export const pullRequestsOf = <PullRequest extends TouchablePullRequest>(
     ),
   );
   return {
-    pullRequests: prs.filter((pr) => linked.has(pr) || held.has(pr)),
-    pick: {
-      hold: others.filter((pr) => held.has(pr)),
-      letGo: others.filter((pr) => !held.has(pr) && !unknown.has(pr)),
-      undecided: others.filter((pr) => !held.has(pr) && unknown.has(pr)),
-    },
+    pullRequests: touched,
+    pickToSave: saved,
+    pick:
+      others.length === 0
+        ? null
+        : {
+            hold: others.filter((pr) => held.has(pr)),
+            letGo: others.filter((pr) => !held.has(pr) && !unknown.has(pr)),
+            undecided: others.filter((pr) => !held.has(pr) && unknown.has(pr)),
+          },
   };
 };
 

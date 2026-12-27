@@ -1,6 +1,10 @@
 import { expect, it } from "@effect/vitest";
 import { NodeId, RuntimeRequestId, type ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { InitiativeRunId } from "@t3tools/contracts/initiativeRun";
+import type {
+  InitiativeRunDecisionId,
+  InitiativeRunError,
+  InitiativeRunId,
+} from "@t3tools/contracts/initiativeRun";
 import type { OrchestrationV2RuntimeRequest } from "@t3tools/contracts/orchestrationV2";
 import * as Quiescence from "@t3tools/shared/Quiescence";
 import * as Context from "effect/Context";
@@ -67,10 +71,13 @@ const makeInterviewKit = Effect.fn("makeInterviewKit")(function* (kit: HeldPullR
   const service = {
     ...server,
     /** Answers what the page shows now, unless another choice is given. */
-    answer: (input: Omit<AnswerInput, "choice"> & Partial<Pick<AnswerInput, "choice">>) =>
+    answer: (
+      input: Omit<AnswerInput, "choice" | "round"> & Partial<Pick<AnswerInput, "choice" | "round">>,
+    ) =>
       Effect.flatMap(runs.decisions(input.runId), (saved) =>
         server.answer({
           choice: saved.find(({ decisionId }) => decisionId === input.decisionId)?.choice ?? null,
+          round: saved.find(({ decisionId }) => decisionId === input.decisionId)?.round ?? 1,
           ...input,
         }),
       ),
@@ -321,6 +328,184 @@ it.effect(
         });
       }),
     ),
+);
+
+const readied = (writes: ReadonlyArray<string>) =>
+  writes.filter((write) => write.startsWith("ready"));
+
+/** A run whose first decision came from research that opened no pull request, and has ended. */
+const withResearch = <A, E, R>(
+  stack: Parameters<InterviewKit["start"]>[0],
+  body: (
+    kit: InterviewKit & {
+      readonly run: Effect.Success<ReturnType<InterviewKit["start"]>>;
+      readonly decisionId: InitiativeRunDecisionId;
+      readonly change: (
+        hold?: ReadonlyArray<number>,
+        letGo?: ReadonlyArray<number>,
+      ) => ReturnType<InterviewKit["service"]["answer"]>;
+      readonly open: (
+        worker: string,
+        number: number,
+        on?: number,
+      ) => Effect.Effect<unknown, InitiativeRunError>;
+      /** Its rework is over, so the next interview asks about it again. */
+      readonly reworked: Effect.Effect<unknown, InitiativeRunError>;
+    },
+  ) => Effect.Effect<A, E, R>,
+  tasks: ReadonlyArray<string> = ["research"],
+) =>
+  withInterview((kit) =>
+    Effect.gen(function* () {
+      const run = yield* kit.start({ research: {}, ...stack });
+      const decisionId = yield* run.decide(null, "Which provider?", {
+        taskIds: tasks.map(taskId),
+      });
+      yield* run.end;
+      kit.writes();
+      return yield* body({
+        ...kit,
+        run,
+        decisionId,
+        change: (hold, letGo = []) =>
+          kit.service.answer({
+            ...run.ref,
+            decisionId,
+            answer: "change",
+            text: "The other one",
+            ...(hold === undefined
+              ? {}
+              : { pick: { hold: hold.map(prKey), letGo: letGo.map(prKey) } }),
+          }),
+        open: (worker, number, on) =>
+          Effect.gen(function* () {
+            yield* kit.hosted(number, on === undefined ? {} : { baseBranch: `feature-${on}` });
+            yield* kit.join(run.worker(worker), number);
+            yield* run.review;
+          }).pipe(Effect.orDie),
+        reworked: Effect.gen(function* () {
+          const { round } = (yield* kit.runs.current(run.initiativeId))!;
+          yield* kit.runs.updateDecision(run.runId, decisionId, {
+            round,
+            answer: null,
+            answerText: null,
+            reworkState: "ready",
+          });
+          yield* run.review;
+        }),
+      });
+    }),
+  );
+
+it.effect("what a finished interview holds stays held when the research opens its own work", () =>
+  withResearch(
+    { build: { number: 1, waitsFor: ["research"] } },
+    ({ run, change, open, writes, sql }) =>
+      Effect.gen(function* () {
+        yield* change();
+        yield* run.finish;
+        yield* open("research", 2);
+        yield* run.finish;
+        expect(readied(writes())).toEqual([]);
+        // The coordinator can also change what a task waited for.
+        yield* sql`UPDATE initiative_task_plans SET waits_for_json = '[]'`;
+        yield* run.review;
+        yield* run.finish;
+        expect(readied(writes())).toEqual([]);
+      }),
+  ),
+);
+
+it.effect("an answer from an earlier interview changes nothing in a later one", () =>
+  withResearch({ a: { number: 1 } }, ({ run, change, reworked, service, runs, decisionId }) =>
+    Effect.gen(function* () {
+      yield* change([1]);
+      yield* run.finish;
+      yield* reworked;
+      yield* change([1]);
+      const stale = service.answer({
+        ...run.ref,
+        decisionId,
+        round: 1,
+        answer: "change",
+        text: "The first one",
+        pick: { hold: [], letGo: [prKey(1)] },
+      });
+      expect(yield* refusal(stale)).toMatchObject({ reason: "changed" });
+      expect(yield* runs.decisions(run.runId)).toMatchObject([
+        { answerText: "The other one", pick: { hold: [prKey(1)] } },
+      ]);
+    }),
+  ),
+);
+
+it.effect("a question that stopped the run keeps the pick of its second interview", () =>
+  withResearch(
+    { build: { number: 1 }, other: {} },
+    ({ run, change, reworked, open, writes, sql }) =>
+      Effect.gen(function* () {
+        yield* sql`UPDATE initiative_run_decisions SET kind = 'fundamental', choice = NULL`;
+        yield* run.review;
+        yield* change();
+        yield* run.finish;
+        yield* reworked;
+        yield* open("other", 2);
+        yield* change([2]);
+        yield* run.finish;
+        yield* run.finish;
+        expect(readied(writes())).toEqual([]);
+      }),
+    ["research", "build"],
+  ),
+);
+
+it.effect("work that stood on an undecided pull request is asked about once that is closed", () =>
+  withResearch({ a: { number: 1 } }, ({ run, change, host, open, writes }) =>
+    Effect.gen(function* () {
+      yield* change([], [1]);
+      yield* open("a", 2);
+      host.set(1, { baseBranch: "feature-2" });
+      yield* run.interview;
+      host.set(2, { state: "closed" });
+      host.set(1, { baseBranch: "main" });
+      yield* run.review;
+      expect(yield* refusal(run.finish)).toMatchObject({
+        message: expect.stringContaining("Say which pull requests"),
+      });
+      yield* change([], [1, 2]);
+      yield* run.finish;
+      expect(readied(writes())).toEqual(["ready #1"]);
+    }),
+  ),
+);
+
+it.effect("a pull request that nobody can place doesn't answer who built on the research", () =>
+  withInterview((kit) =>
+    Effect.gen(function* () {
+      const run = yield* kit.start({ research: {}, other: { number: 1 } });
+      yield* kit.hosted(2);
+      yield* kit.join(run.initiativeId, 2);
+      yield* kit.join(run.worker("research"), 2);
+      const decisionId = yield* run.decide("research", "Which provider?");
+      yield* run.end;
+      yield* kit.service.answer({ ...run.ref, decisionId, answer: "change", text: "Other" });
+      expect((yield* run.interview).decisions[0]!.pick).toMatchObject({ undecided: [prKey(1)] });
+    }),
+  ),
+);
+
+it.effect("a picked pull request stays held while it is closed", () =>
+  withResearch({ a: { number: 1 } }, ({ run, change, host, writes }) =>
+    Effect.gen(function* () {
+      yield* change([1]);
+      host.set(1, { state: "closed" });
+      yield* run.finish;
+      host.set(1, { state: "open" });
+      yield* run.interview;
+      expect(yield* run.rows).toEqual([[1, "held", null]]);
+      expect(readied(writes())).toEqual([]);
+    }),
+  ),
 );
 
 const none = { answer: null, changedTo: null, reworkState: null };

@@ -300,18 +300,9 @@ describe("pullRequestsOf", () => {
     });
   });
 
-  it("stops at a task whose own pull request is still held", () => {
+  it("also follows who waited for a task with its own pull request", () => {
     const links = { ...chain, after: ["build"] };
-    const after = pr(3, "after");
-    expect(touch([pr(1, "build"), after], links)).toEqual({ on: [1] });
-    for (const unsure of [
-      { seenState: "merged" as const },
-      { seenState: "closed" as const },
-      // Its worker had more tasks, so this can be the work of any of them.
-      { taskId: null },
-    ]) {
-      expect(touch([pr(1, "build", unsure), after], links)).toEqual({ on: [1, 3] });
-    }
+    expect(touch([pr(1, "build"), pr(3, "after"), other], links)).toEqual({ on: [1, 3] });
   });
 
   it("follows who waited for research that was done again", () => {

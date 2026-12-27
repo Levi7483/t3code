@@ -1013,6 +1013,24 @@ it.effect("a changed answer can be settled although its pull request came out be
       yield* server.stop(run.ref);
       const reworker = yield* kit.startWorker("reworker", run.initiativeId);
       yield* run.update("Use Luxon", { worker: reworker });
+      const write = (threadId: ThreadId) =>
+        kit.orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`write:${threadId}`),
+          threadId,
+          messageId: MessageId.make(`write:${threadId}`),
+          text: "Use Luxon now.",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "mcp",
+        });
+      // The approved task opens a new one, which is no leave to change the one that is out.
+      expect(yield* Effect.flip(write(run.worker))).toMatchObject({ isRework: true });
+      yield* kit.hosted(2);
+      yield* kit.join(reworker, 2);
+      yield* kit.endTurn(reworker);
+      yield* write(reworker);
       yield* kit.endTurn(reworker);
       yield* server.report(run.initiativeId, { report: "rework-reviewed", decision: decisionId });
       expect(yield* kit.runs.decisions(run.ref.runId)).toMatchObject([{ reworkState: "ready" }]);

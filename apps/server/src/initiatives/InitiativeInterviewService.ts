@@ -481,6 +481,9 @@ const make = Effect.gen(function* () {
         ) {
           return yield* refuse("invalid", "Nothing was chosen here. Say what you want.");
         }
+        if (input.round !== decision.round) {
+          return yield* refuse("changed", "You are asked about this again. Look at it first.");
+        }
         if (input.answer !== null && input.choice !== decision.choice) {
           return yield* refuse("changed", "The agent changed what it chose. Look at it again.");
         }
@@ -499,7 +502,7 @@ const make = Effect.gen(function* () {
           input.pick !== undefined
             ? { hold: known(input.pick.hold), letGo: known(input.pick.letGo) }
             : isNewChange && decision.pick !== null
-              ? { ...decision.pick, letGo: [] }
+              ? { ...decision.pick, letGo: decision.pick.letGo && [] }
               : decision.pick;
         if (
           decision.answer === input.answer &&
@@ -549,12 +552,17 @@ const make = Effect.gen(function* () {
           if (blocker !== null) return yield* refuse("wrong-status", blocker);
 
           const settled = yield* Effect.forEach(decisions, (decision) => {
-            const values = settleAnswer(decision, run.round, rows);
+            const settled = settleAnswer(decision, run.round, rows);
+            const values =
+              settled?.reworkState === "waiting"
+                ? { ...settled, pick: decision.pickToSave }
+                : settled;
             return values === null
               ? Effect.succeed(decision)
               : Effect.as(runs.updateDecision(runId, decision.decisionId, values), {
                   ...decision,
                   ...values,
+                  pick: decision.pick,
                 });
           });
           const round = run.round + 1;

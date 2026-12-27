@@ -50,9 +50,8 @@ export const reworkTasks = <Task extends ReworkFacts>(
 export const isReworkApproved = ({ task, isQueued, outcome }: ReworkFacts) =>
   isQueued || hasLiveWorker(task) || outcome === "done";
 
-/** Whether rework can still change it. What came out already is followed by a new pull request. */
 const isOpen = ({ state, seenState }: StoredRunPullRequest) =>
-  state === "held" && seenState !== "merged" && seenState !== "closed";
+  state !== "before" && seenState !== "merged" && seenState !== "closed";
 
 const isNamedBy =
   ({ host, repository, number }: StoredRunPullRequest) =>
@@ -62,14 +61,21 @@ const isNamedBy =
     return named.host === host && named.repository === repository && named.number === number;
   };
 
-/** The open pull requests of a changed answer that no rework task of this round updates. */
+/** Whether the task is to change it, or opened it itself. */
+const isCoveredBy = (pr: StoredRunPullRequest) => (task: ReworkFacts) =>
+  isNamedBy(pr)(task) || pr.taskId === task.task.id;
+
+/** The held, open pull requests of a changed answer that no rework task of this round covers. */
 export const reworkGaps = (
   decision: ReworkedDecision,
   tasks: ReadonlyArray<ReworkFacts>,
   round: number,
 ) => {
   const reworks = reworkTasks(decision.decisionId, tasks, round).filter(isReworkApproved);
-  return decision.pullRequests.filter((pr) => isOpen(pr) && !reworks.some(isNamedBy(pr)));
+  // One that is out already is followed by a new one, and can't be named by any task.
+  return decision.pullRequests.filter(
+    (pr) => pr.state === "held" && isOpen(pr) && !reworks.some(isCoveredBy(pr)),
+  );
 };
 
 /** Whether an agent may tell the worker of this pull request to go on with it. */
@@ -85,7 +91,7 @@ export const mayReworkPullRequest = (
       !pullRequests.includes(pr) ||
       reworkTasks(decisionId, tasks, round)
         .filter(isReworkApproved)
-        .some((task) => (isOpen(pr) ? isNamedBy(pr)(task) : task.reworkPullRequest === null)),
+        .some((task) => (isOpen(pr) ? isCoveredBy(pr)(task) : task.reworkPullRequest === null)),
   );
 
 /** What a changed answer keeps T3 from approving by itself: everything, or the tasks named. */
