@@ -27,7 +27,7 @@ import {
   readCaller,
   readThread,
   refuseSideChatAnswer,
-  refuseSideChatSteer,
+  refuseUnqueuedSideChatSend,
   unavailable,
 } from "../../threadAccess.ts";
 import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedTaskModes.ts";
@@ -504,7 +504,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           }
         }),
       (caller, { action, threadId }) =>
-        action === "promote_to_steer" ? refuseSideChatSteer(caller, threadId) : Effect.void,
+        action === "promote_to_steer" ? refuseUnqueuedSideChatSend(caller, threadId) : Effect.void,
     ),
   ),
   t3_thread_organize: writesThread((input) =>

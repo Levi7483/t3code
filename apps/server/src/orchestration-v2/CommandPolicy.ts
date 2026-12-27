@@ -8,7 +8,6 @@ import {
   type OrchestrationV2Run,
   OrchestrationV2ProviderCapabilities,
   OrchestrationV2ThreadProjection,
-  parseGoalCommand,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { isSlashCommand } from "@t3tools/shared/composerTrigger";
@@ -131,14 +130,9 @@ export function resolveMessageDispatch(
     : mode;
 }
 
-type DispatchRecords = Pick<
-  OrchestrationV2ThreadProjection,
-  "runs" | "messages" | "providerTurns" | "providerThreads" | "providerSessions"
->;
-
 /** How a message joins active work when it is free to steer. */
 export function resolveMessageDispatchIntent(
-  projection: DispatchRecords,
+  projection: OrchestrationV2ThreadProjection,
   requestedMode: MessageDispatchMode,
   deliveryIntent?: "auto" | "steer" | "restart",
 ): MessageDispatchMode {
@@ -264,42 +258,8 @@ export function unattendedSteerAllowed(
   );
 }
 
-/**
- * Whether an agent's `auto` send would stop or restart the running turn, where it otherwise joins
- * the turn, waits behind it or is refused.
- */
-export function autoSendEndsTurn(
-  projection: DispatchRecords & Pick<OrchestrationV2ThreadProjection, "thread">,
-  message: { readonly text: string; readonly attachments: ReadonlyArray<unknown> },
-  startsNewTurn: boolean,
-): boolean {
-  const run = projection.runs.findLast(isActiveRun);
-  if (run === undefined || run.status === "waiting") return false;
-  const turns = providerTurnCapabilities(projection, run);
-  const goalCommand = parseGoalCommand(message);
-  if (goalCommand !== null) {
-    const providerThread = projection.providerThreads.find(({ id }) => id === run.providerThreadId);
-    const driver = providerThread?.driver;
-    return (
-      (driver === "codex" || driver === "claudeAgent" || turns?.supportsNativeGoals === true) &&
-      goalCommandStopsActiveRun(goalCommand, providerThread?.goal?.status ?? null)
-    );
-  }
-  if (startsNewTurn) return false;
-  const mode = resolveMessageDispatchIntent(projection, { type: "start_immediately" }, "auto");
-  if (mode.type === "restart_active") return true;
-  return (
-    mode.type === "steer_active" &&
-    !isSlashCommand(message) &&
-    turns?.supportsInterrupt === true &&
-    turns.supportsSteeringByInterruptRestart &&
-    ((message.attachments.length > 0 && turns.activeSteeringAcceptsAttachments === false) ||
-      projection.thread.modelSelection.instanceId !== run.providerInstanceId)
-  );
-}
-
 function resolveDeliveryIntent(
-  projection: DispatchRecords,
+  projection: OrchestrationV2ThreadProjection,
   requestedMode: MessageDispatchMode,
   deliveryIntent?: "auto" | "steer" | "restart",
 ): MessageDispatchMode {
