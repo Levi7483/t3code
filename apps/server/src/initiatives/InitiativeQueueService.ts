@@ -300,7 +300,7 @@ const make = Effect.gen(function* () {
               = ${ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE}
         ) AS "setupFailedAt"
       FROM orchestration_v2_projection_runs r
-      WHERE r.thread_id = ${threadId} ORDER BY r.ordinal
+      WHERE r.thread_id = ${threadId} AND r.status <> 'rolled_back' ORDER BY r.ordinal
     `;
     const gone = { outcome: "ended", at: now } as const;
     for (const run of runs) {
