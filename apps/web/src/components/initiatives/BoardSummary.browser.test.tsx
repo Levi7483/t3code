@@ -131,6 +131,13 @@ function shown() {
       mark === undefined ? null : mark.matches(":disabled, [aria-disabled=true]") ? "off" : "on",
   };
 }
+/** Playwright would wait until the button is on. */
+function markWhileOff() {
+  const mark = button("Mark as seen").element();
+  if (!(mark instanceof HTMLElement)) throw new Error("Mark as seen is not a button");
+  expect(shown().mark).toBe("off");
+  mark.click();
+}
 const NOTHING = { summary: null, firstVisit: false, mark: null };
 const FIRST_VISIT = { summary: null, firstVisit: true, mark: "on" };
 const says = (text: string, mark: "on" | "off" | null = "on") => ({
@@ -420,6 +427,7 @@ it("can't be marked while tasks are checked, and one that stays unknown keeps it
   });
   await expect.element(main().getByText("Checking 2 tasks…")).toBeVisible();
   await shows(says("Since yesterday, 18:40: 1 finished", "off"));
+  markWhileOff();
   Deferred.doneUnsafe(family, refusedTask("The workers could not be read."));
   await expect.element(main().getByText("Status unknown")).toBeVisible();
   await shows(says("Since yesterday, 18:40: 1 finished"));
@@ -477,6 +485,7 @@ it("a mark that fails changes nothing, and what arrives during one still shows a
   await mark.click();
   await eventually(() => expect(server.marks).toHaveLength(2));
   await shows(says(before, "off"));
+  markWhileOff();
   server.setTasks([
     savedTask("csv", CSV, marked("done")),
     savedTask("speed", SPEED, marked("done")),
@@ -484,6 +493,7 @@ it("a mark that fails changes nothing, and what arrives during one still shows a
   await shows(says("Since yesterday, 18:40: 2 finished", "off"));
   Deferred.doneUnsafe(held, Effect.void);
   await shows(says("Since 14:05: 1 finished"));
+  expect(server.marks).toHaveLength(2);
   await count("1 finished").click();
   await eventually(() => expect(listed()).toEqual([SPEED]));
   await userEvent.keyboard("{Escape}");

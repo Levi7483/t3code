@@ -283,6 +283,7 @@ const waitOf = (row: InitiativeTaskRow, given: Partial<Approval> = {}) =>
     isUpToDate: true,
     workersRead: true,
     mayShareFolder: false,
+    othersUnanswered: false,
     ...given,
     rows: [row, ...(given.rows ?? [])],
   });
@@ -388,6 +389,17 @@ it.each<[string, ReturnType<typeof waitOnceApproved>, Partial<Approval>]>([
   ["the limit is 0", { kind: "slot" }, { queue: queueOf(0, 0) }],
   ["the limit is 0, nobody knows how many run", { kind: "slot" }, { queue: queueOf(undefined, 0) }],
   ["nobody knows how many run", "unsure", { queue: queueOf(undefined) }],
+  ["another approval is on its way", "unsure", { othersUnanswered: true }],
+  [
+    "another approval is on its way, and no worker is free",
+    { kind: "slot" },
+    { othersUnanswered: true, queue: queueOf(3) },
+  ],
+  [
+    "another approval is on its way, and the initiative is paused",
+    { kind: "paused" },
+    { othersUnanswered: true, paused: true },
+  ],
   ["the list is out of date", "unsure", { isUpToDate: false }],
   ["one starts first, and another worker is free", "now", { above: [inQueue("c")] }],
   [

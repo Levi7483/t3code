@@ -63,6 +63,8 @@ const EARLIER_FAILED =
 const APPROVED_ELSEWHERE = "It was approved somewhere else in the meantime, so nothing was sent.";
 const NOT_APPROVED = "Could not approve";
 const NOT_MOVED = "Could not move the task";
+const FULL_DISK = "The disk is full.";
+const SIGNED_OUT = "Codex is signed out.";
 
 /** A busy machine can need most of a test's 15 seconds, and less keeps the assertion's own message. */
 const eventually = <T,>(check: () => T | Promise<T>) => vi.waitFor(check, { timeout: 14_000 });
@@ -113,6 +115,17 @@ async function act(task: string, action: string) {
   await page.getByRole("menuitem", { name: action, exact: true }).click();
 }
 
+/** For a moment after a drag, dnd-kit swallows every click. */
+const takesClicksAgain = () =>
+  eventually(() => {
+    let arrived = false;
+    const listen = () => void (arrived = true);
+    document.body.addEventListener("click", listen, { once: true });
+    document.body.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    document.body.removeEventListener("click", listen);
+    expect(arrived).toBe(true);
+  });
+
 /** Drags a card with the pointer. It is let go at the end of the block at the latest. */
 async function hold(title: string) {
   await userEvent.hover(button(`Reorder ${title}`));
@@ -122,6 +135,7 @@ async function hold(title: string) {
     if (!isDown) return;
     isDown = false;
     await commands.pointerUp();
+    await takesClicksAgain();
   };
   return {
     /** Forced, since the dragged card is under the pointer. The first move only starts the drag. */
@@ -157,6 +171,57 @@ const worker = (root: ThreadId, name: string, title: string): FakeThread => ({
   title,
   workerOf: root,
 });
+
+const HINTS = [
+  "Starts as soon as it can",
+  "Waits for a free worker",
+  "Starts now",
+  "The queue stopped",
+  "Starts after you resume the initiative",
+  QUEUE_CHANGED,
+];
+/** The one thing that Queued says of the held card. */
+const showsHint = (text: string) =>
+  eventually(() =>
+    expect(HINTS.filter((other) => hint(other).elements().length > 0)).toEqual([text]),
+  );
+
+/** A spinner in place of all that could change the task. */
+const isBusy = (target: Locator) =>
+  eventually(() =>
+    expect({
+      spinner: target.getByRole("status", { name: "Loading" }).elements().length,
+      controls: target.getByRole("button", { name: /^(Reorder|Actions for)/ }).elements().length,
+    }).toEqual({ spinner: 1, controls: 0 }),
+  );
+
+/** Lets a test keep changed lists from the app, while replies still arrive. */
+function holdLists() {
+  const gate: { closed?: Deferred.Deferred<void> } = {};
+  return {
+    readTasks: (live: Stream.Stream<unknown>) =>
+      live.pipe(
+        Stream.mapEffect((value) =>
+          Effect.suspend(() =>
+            gate.closed === undefined ? Effect.void : Deferred.await(gate.closed),
+          ).pipe(Effect.as(value)),
+        ),
+      ),
+    hold: () => void (gate.closed = Deferred.makeUnsafe<void>()),
+    release: () => {
+      if (gate.closed !== undefined) Deferred.doneUnsafe(gate.closed, Effect.void);
+      delete gate.closed;
+    },
+  };
+}
+/** Pauses and resumes. Sent after a reply, so once both have shown, the reply has arrived too. */
+async function pauseBriefly(server: ReturnType<typeof servePlan>) {
+  const paused = () => main().getByText("This initiative is paused.").elements().length;
+  server.setStatus("paused");
+  await eventually(() => expect(paused()).toBe(1));
+  server.setStatus("active");
+  await eventually(() => expect(paused()).toBe(0));
+}
 
 /** Two queued tasks, then one that waits for approval and one that nobody suggested. */
 const planTasks = () => [
@@ -213,17 +278,6 @@ it("Queued says what will happen before the card is let go", async () => {
   });
   const { server } = opened;
   await shows({ "To do": [...TODO, CONFIG], Queued: QUEUED });
-  const hints = [
-    "Starts as soon as it can",
-    "Waits for a free worker",
-    "Starts now",
-    "The queue stopped",
-    "Starts after you resume the initiative",
-  ];
-  const showsHint = (text: string) =>
-    eventually(() =>
-      expect(hints.filter((other) => hint(other).elements().length > 0)).toEqual([text]),
-    );
   {
     await using held = await hold(NOTES);
     await held.over(card("Queued", CSV), "top");
@@ -248,6 +302,85 @@ it("Queued says what will happen before the card is let go", async () => {
   await held.over(column("Working"));
   await held.drop();
   expect(server.calls).toEqual([]);
+});
+
+it.each([
+  {
+    how: "dropped on Queued",
+    approves: async () => {
+      await using held = await hold(NOTES);
+      await held.over(column("Queued"));
+      await showsHint("Starts now");
+    },
+    // Above the task that is on its way.
+    over: () => card("Queued", NOTES),
+    listed: "Starts now",
+  },
+  {
+    how: "approved from its card",
+    approves: () => button(`Approve: ${NOTES}`).click(),
+    over: () => column("Queued"),
+    listed: QUEUE_CHANGED,
+  },
+])("Queued promises no start while a task $how can still take the worker", async (given) => {
+  const answered = Deferred.makeUnsafe<void>();
+  const lists = holdLists();
+  await using opened = await openBoard(`promise-${given.listed.length}`, {
+    knowsRepository: true,
+    queue: { limit: 1, running: 0 },
+    tasks: [plannedTask("notes", NOTES, proposed), plannedTask("docs", DOCS, proposed)],
+    reply: (save) => Deferred.await(answered).pipe(Effect.andThen(save)),
+    readTasks: lists.readTasks,
+  });
+  const { server } = opened;
+  await shows({ "To do": [NOTES, DOCS], Queued: [] });
+  await given.approves();
+  await eventually(() => expect(server.calls).toEqual([approve("notes")]));
+  await using held = await hold(DOCS);
+  await held.over(given.over(), "top");
+  await showsHint("Starts as soon as it can");
+  server.setQueue({ running: 1 });
+  await showsHint("Waits for a free worker");
+  server.setQueue({ running: 0 });
+  await showsHint("Starts as soon as it can");
+
+  // Accepted, but the list does not have it yet.
+  lists.hold();
+  Deferred.doneUnsafe(answered, Effect.void);
+  await pauseBriefly(server);
+  await showsHint("Starts as soon as it can");
+  lists.release();
+  await showsHint(given.listed);
+  await held.over(column("Working"));
+});
+
+it("a card dropped behind the 50 that show of a longer queue stays in sight", async () => {
+  const answered = Deferred.makeUnsafe<void>();
+  const names = Array.from({ length: 60 }, (_, index) => `Task ${index + 1}`);
+  await using opened = await openBoard("long-drop", {
+    tasks: [
+      plannedTask("notes", NOTES, proposed),
+      ...names.map((name, index) => plannedTask(`task-${index + 1}`, name, queued)),
+    ],
+    reply: (save) => Deferred.await(answered).pipe(Effect.andThen(save)),
+  });
+  const { calls } = opened.server;
+  await shows({ "To do": [NOTES], Queued: names.slice(0, 50) });
+  const last = card("Queued", "Task 50");
+  last.element().scrollIntoView({ block: "center" });
+  await drag(NOTES, last, "bottom");
+  await eventually(() => expect(calls).toEqual([approve("notes", "task-50")]));
+  const dropped = { "To do": [], Queued: [...names.slice(0, 50), NOTES] };
+  await shows(dropped);
+  await isBusy(card("Queued", NOTES));
+  Deferred.doneUnsafe(answered, Effect.void);
+  // Its menu is back once the list has it.
+  await eventually(() =>
+    expect({
+      Queued: titles("Queued"),
+      menus: button(`Actions for ${NOTES}`).elements().length,
+    }).toEqual({ Queued: dropped.Queued, menus: 1 }),
+  );
 });
 
 it("a drop is refused as soon as another task arrives in the queue, not when one leaves it", async () => {
@@ -291,15 +424,15 @@ it("a drop is refused as soon as another task arrives in the queue, not when one
   expect(server.calls).toEqual([approve("notes", "speed")]);
 });
 
-const FULL_DISK = "The disk is full.";
 type Server = ReturnType<typeof servePlan>;
 const remove = (id: string) => (server: Server) =>
   server.setTasks((tasks) => tasks.filter((task) => task.id !== id));
 it.each<{
   readonly when: string;
   readonly message: string;
-  /** While the card is held. */
+  /** While the card is held, or only pressed. */
   readonly meanwhile?: (server: Server) => void;
+  readonly beforeDrag?: true;
   /** Once the approval has reached the server. */
   readonly onArrival?: (server: Server) => void;
   readonly fails?: Effect.Effect<never, never> | ReturnType<typeof refusedChange>;
@@ -311,6 +444,13 @@ it.each<{
     when: "the task changed",
     message: CHANGED_MESSAGE,
     meanwhile: (server) => server.change("notes", { fingerprint: "notes-2" }),
+    onCard: true,
+  },
+  {
+    when: "the task changed between the press and the drag",
+    message: CHANGED_MESSAGE,
+    meanwhile: (server) => server.change("notes", { fingerprint: "notes-2" }),
+    beforeDrag: true,
     onCard: true,
   },
   {
@@ -354,42 +494,44 @@ it.each<{
       "The connection was lost before T3 Code knew the result. After reconnecting, check the task list.",
     fails: Effect.interrupt,
   },
-])(
-  "nothing is approved and the board says why when $when",
-  async ({ when, message, meanwhile, onArrival, fails, title = NOT_APPROVED, onCard }) => {
-    const server: { current?: Server } = {};
-    await using opened = await openBoard(`refused-${when.replaceAll(/\W+/g, "-")}`, {
-      tasks: planTasks(),
-      reply: (save) =>
-        Effect.suspend(() => {
-          if (server.current !== undefined) onArrival?.(server.current);
-          return fails ?? save;
-        }),
-    });
-    server.current = opened.server;
-    await shows({ "To do": TODO, Queued: QUEUED });
-    {
-      await using held = await hold(NOTES);
-      await held.over(card("Queued", SPEED), "top");
-      if (meanwhile !== undefined) {
-        meanwhile(opened.server);
-        // Comes after it, so once it shows, the change has arrived.
-        opened.server.change("docs", {}, { title: "Write all the docs" });
-        await expect.element(card("To do", "Write all the docs")).toBeVisible();
-      }
+])("nothing is approved and the board says why when $when", async (given) => {
+  const { when, message, meanwhile, onArrival, fails, title = NOT_APPROVED, onCard } = given;
+  const server: { current?: Server } = {};
+  await using opened = await openBoard(`refused-${when.replaceAll(/\W+/g, "-")}`, {
+    tasks: planTasks(),
+    reply: (save) =>
+      Effect.suspend(() => {
+        if (server.current !== undefined) onArrival?.(server.current);
+        return fails ?? save;
+      }),
+  });
+  server.current = opened.server;
+  await shows({ "To do": TODO, Queued: QUEUED });
+  {
+    await using held = await hold(NOTES);
+    const place = () => held.over(card("Queued", SPEED), "top");
+    if (!given.beforeDrag) await place();
+    if (meanwhile !== undefined) {
+      meanwhile(opened.server);
+      // Comes after it, so once it shows, the change has arrived.
+      opened.server.change("docs", {}, { title: "Write all the docs" });
+      await expect.element(card("To do", "Write all the docs")).toBeVisible();
     }
-    if (onCard) {
-      const notes = card("To do", NOTES);
-      await expect.element(notes.getByRole("alert")).toMatchTextContent(message);
-      await expect.element(notes.getByText("Waiting for your approval")).toBeVisible();
-    } else {
-      await popUp(title, message);
-    }
-    await eventually(() => expect(titles("Queued")).not.toContain(NOTES));
-    // What was drawn at the press, whatever came after it.
-    expect(opened.server.calls).toEqual([approve("notes", "csv")]);
-  },
-);
+    if (given.beforeDrag) await place();
+  }
+  // Before what is said of it, which another version would not get.
+  await eventually(() => expect(opened.server.calls).toEqual([approve("notes", "csv")]));
+  if (onCard) {
+    const notes = card("To do", NOTES);
+    await expect.element(notes.getByRole("alert")).toMatchTextContent(message);
+    await expect.element(notes.getByText("Waiting for your approval")).toBeVisible();
+  } else {
+    await popUp(title, message);
+  }
+  await eventually(() => expect(titles("Queued")).not.toContain(NOTES));
+  // What was drawn at the press, whatever came after it.
+  expect(opened.server.calls).toEqual([approve("notes", "csv")]);
+});
 
 it("without a connection, a dropped card goes back and the board says so", async () => {
   await using opened = await openBoard("offline-plan", { tasks: planTasks() });
@@ -576,41 +718,93 @@ it.each([
 });
 
 it("nothing else sends a task whose drop is not answered, and it stays put until the list is read again", async () => {
+  const moved = Deferred.makeUnsafe<void>();
   const answered = Deferred.makeUnsafe<void>();
   const unreadable = "Could not read the tasks.";
   let isReadable = true;
   await using opened = await openBoard("reserved", {
     tasks: planTasks(),
-    reply: (save) => Deferred.await(answered).pipe(Effect.andThen(save)),
+    reply: (save, index) =>
+      Deferred.await(index === 0 ? moved : answered).pipe(Effect.andThen(save)),
     readTasks: (live) => (isReadable ? live : Stream.fromEffect(refusedChange(unreadable))),
   });
   const { calls } = opened.server;
   await shows({ "To do": TODO, Queued: QUEUED });
+  await act(DOCS, "Move to top");
+  await shows({ "To do": [DOCS, NOTES] });
   await drag(NOTES, card("Queued", SPEED), "top");
   const notes = card("Queued", NOTES);
-  const isSending = async () => {
-    await expect.element(notes.getByRole("status", { name: "Loading" })).toBeVisible();
-    expect(notes.getByRole("button", { name: /^(Reorder|Actions for)/ }).elements()).toEqual([]);
-  };
-  await isSending();
-  await button("Review: Plan").click();
-  await expect.element(button("Approve all")).toBeDisabled();
-  await button("Hide: Plan").click();
-  await notes.getByRole("button", { name: NOTES, exact: true }).click();
   const task = main().getByRole("region", { name: "Task", exact: true });
-  await expect.element(task.getByRole("button", { name: "Approve", exact: true })).toBeDisabled();
-  await task.getByRole("button", { name: "Back to tasks", exact: true }).click();
-  expect(calls).toEqual([approve("notes", "csv")]);
+  const isOff = (target: Locator) =>
+    eventually(() => expect(target.element().matches(":disabled")).toBe(true));
+  const isReserved = async () => {
+    await isBusy(notes);
+    await button("Review: Plan").click();
+    await isOff(button("Approve all"));
+    await isOff(card("Needs you", "Plan").getByRole("button", { name: `Approve: ${NOTES}` }));
+    await button("Hide: Plan").click();
+    await notes.getByRole("button", { name: NOTES, exact: true }).click();
+    await isOff(task.getByRole("button", { name: "Approve", exact: true }));
+    await task.getByRole("button", { name: "Back to tasks", exact: true }).click();
+  };
+  const earlier = move("docs", "speed");
+  await isReserved();
+  // It still waits for the move that was made before it.
+  expect(calls).toEqual([earlier]);
+  Deferred.doneUnsafe(moved, Effect.void);
+  await eventually(() => expect(calls).toEqual([earlier, approve("notes", "csv")]));
+  await isReserved();
+  expect(calls).toHaveLength(2);
 
   isReadable = false;
   Deferred.doneUnsafe(answered, Effect.void);
   await expect.element(main().getByText(unreadable)).toBeVisible();
   await shows({ "To do": [DOCS], Queued: [CSV, NOTES, SPEED] });
-  await isSending();
+  await isBusy(notes);
   isReadable = true;
   await button("Try again").click();
   await expect.element(button(`Reorder ${NOTES}`)).toBeVisible();
   await shows({ "To do": [DOCS], Queued: [CSV, NOTES, SPEED] });
+});
+
+it("a withdrawn task can't be changed until the list shows it, and one that is refused can at once", async () => {
+  const lists = holdLists();
+  await using opened = await openBoard("withdrawing", {
+    tasks: [...planTasks(), plannedTask("config", CONFIG, { ...queued, problem: SIGNED_OUT })],
+    reply: (save, index) => (index === 0 ? refusedChange(FULL_DISK) : save),
+    readTasks: lists.readTasks,
+  });
+  const { server } = opened;
+  await shows({ "To do": TODO, Queued: QUEUED });
+  const csv = (name: string) =>
+    card(name, CSV)
+      .getByRole("button", { name: /^(Reorder|Actions for)/ })
+      .elements()
+      .map((control) => control.getAttribute("aria-label"));
+  const controls = [`Reorder ${CSV}`, `Actions for ${CSV}`];
+  lists.hold();
+  await act(CSV, "Withdraw");
+  await popUp("Could not take it out of the queue", FULL_DISK);
+  await eventually(() => expect(csv("Queued")).toEqual(controls));
+
+  await act(CSV, "Withdraw");
+  await eventually(() => expect(server.calls).toHaveLength(2));
+  await pauseBriefly(server);
+  await isBusy(card("Queued", CSV));
+  await shows({ "To do": TODO, Queued: QUEUED });
+  lists.release();
+  await shows({ "To do": [CSV, ...TODO], Queued: [SPEED] });
+  await eventually(() => expect(csv("To do")).toEqual(controls));
+
+  // One that could not start is taken out from its menu too.
+  await button(`Actions for ${CONFIG}`).click();
+  const items = page.getByRole("menuitem");
+  await eventually(() =>
+    expect(items.elements().map((item) => item.textContent)).toContain("Withdraw"),
+  );
+  await items.filter({ hasText: "Withdraw" }).click();
+  await shows({ "To do": [CSV, ...TODO, CONFIG] });
+  expect(server.calls).toEqual([withdraw("csv"), withdraw("csv"), withdraw("config")]);
 });
 
 it("Queued is reordered by pointer, keyboard and menu, and only a new place is saved", async () => {
@@ -756,9 +950,39 @@ it("the header says how many workers run, and opens the limit", async () => {
   );
 });
 
-const SIGNED_OUT = "Codex is signed out.";
 const openQuestion = () => column("Needs you").getByRole("group", { name: /^Requests from / });
 const answerBox = () => openQuestion().getByRole("textbox", { name: "Your answer" });
+
+it("a queued card says what it waits for, and the board why nothing starts", async () => {
+  const waits = [
+    ["Waits for a free worker", { kind: "slot" }],
+    [`Waits for ${NOTES}`, { kind: "tasks", taskIds: [taskId("notes")] }],
+    ["Starts after you resume the initiative", { kind: "paused" }],
+    ["Its Linear issue is in another project now", { kind: "issue", mark: "moved" }],
+    ["Its Linear issue can't be found", { kind: "issue", mark: "not-visible" }],
+  ] as const;
+  await using opened = await openBoard("waits-plan", {
+    tasks: [
+      ...waits.map(([, waiting], index) =>
+        plannedTask(`wait-${index}`, `Task ${index}`, { ...queued, waiting }),
+      ),
+      plannedTask("notes", NOTES, proposed),
+    ],
+  });
+  const textOf = (index: number) => card("Queued", `Task ${index}`).element().textContent;
+  await shows({ "To do": [NOTES], Queued: waits.map((_, index) => `Task ${index}`) });
+  await eventually(() =>
+    expect(waits.filter(([text], index) => !textOf(index).includes(text))).toEqual([]),
+  );
+  const reason = "Three tasks in a row could not start.";
+  opened.server.setQueue({ stopped: { reason, at: "2026-03-17T19:12:28.000Z" } });
+  opened.server.setStatus("paused");
+  const lines = ["The queue stopped", reason, "This initiative is paused."];
+  await eventually(() =>
+    expect(lines.filter((text) => main().getByText(text).elements().length !== 1)).toEqual([]),
+  );
+  await expect.element(button("Continue")).not.toBeInTheDocument();
+});
 
 it("Needs you has the plan and the tasks that could not start, with one thing open at a time", async () => {
   const id = "needs-plan";
