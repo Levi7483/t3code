@@ -19,6 +19,7 @@ import {
   RELAY_URL_SECRET,
 } from "../cloud/config.ts";
 import * as ServerConfig from "../config.ts";
+import { InitiativePlanApproval } from "../initiatives/InitiativePlanApproval.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ServerEnvironment from "./ServerEnvironment.ts";
 
@@ -300,6 +301,30 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
       expect(second.capabilities.projectProviderInstanceOverrides).toBe(true);
       expect(second.capabilities.wsAckWindow).toBe(4);
       expect(second.capabilities.agentActivityPublishing).toBe(false);
+    }),
+  );
+
+  it.effect("announces plan approval only when it is switched on", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const announced = (layer: (baseDir: string) => ReturnType<typeof layerServerEnvironment>) =>
+        Effect.gen(function* () {
+          const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+            prefix: "t3-server-environment-plan-approval-test-",
+          });
+          const { capabilities } = yield* Effect.flatMap(
+            ServerEnvironment.ServerEnvironment,
+            ({ getDescriptor }) => getDescriptor,
+          ).pipe(Effect.provide(layer(baseDir)));
+          return "initiativePlanApproval" in capabilities && capabilities.initiativePlanApproval;
+        });
+      const switched = (on: boolean) => (baseDir: string) =>
+        layerServerEnvironment(baseDir).pipe(
+          Layer.provide(Layer.succeed(InitiativePlanApproval, on)),
+        );
+      expect(yield* announced(layerServerEnvironment)).toBe(false);
+      expect(yield* announced(switched(false))).toBe(false);
+      expect(yield* announced(switched(true))).toBe(true);
     }),
   );
 

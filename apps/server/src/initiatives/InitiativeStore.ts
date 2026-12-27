@@ -25,6 +25,7 @@ import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import { buildCoordinatorContext, buildWorkerContext } from "./initiativeContext.ts";
+import { InitiativePlanApproval } from "./InitiativePlanApproval.ts";
 
 export type InitiativeHalt = "paused" | "archived";
 
@@ -83,6 +84,8 @@ export class InitiativeStore extends Context.Service<
     readonly deleteForThread: (threadId: ThreadId) => Effect.Effect<void, InitiativeError>;
     /** Signals every change from when this is run, so read after it and nothing is missed. */
     readonly subscribeChanges: Effect.Effect<Stream.Stream<void>, never, Scope.Scope>;
+    /** Whether approved tasks start by themselves. */
+    readonly planApproval: boolean;
   }
 >()("t3/initiatives/InitiativeStore") {}
 
@@ -133,6 +136,7 @@ const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const digest = yield* Digest.Digest;
   const { stateDir } = yield* ServerConfig.ServerConfig;
+  const planApproval = yield* InitiativePlanApproval;
   const memoryLock = yield* KeyedLock.make<ThreadId>();
   // Subscribers re-read, so a slow one needs only the newest signal.
   const changes = yield* PubSub.sliding<void>(1);
@@ -388,6 +392,9 @@ const make = Effect.gen(function* () {
           `;
           yield* sql`DELETE FROM initiative_task_plans WHERE coordinator_thread_id = ${threadId}`;
           yield* sql`DELETE FROM initiative_queues WHERE coordinator_thread_id = ${threadId}`;
+          yield* sql`
+            DELETE FROM initiative_worker_starts WHERE coordinator_thread_id = ${threadId}
+          `;
           yield* sql`DELETE FROM initiative_linear WHERE coordinator_thread_id = ${threadId}`;
           yield* sql`
             DELETE FROM initiative_linear_suggestions WHERE coordinator_thread_id = ${threadId}
@@ -419,6 +426,7 @@ const make = Effect.gen(function* () {
     writeMemory,
     deleteForThread,
     subscribeChanges: Effect.map(PubSub.subscribe(changes), Stream.fromSubscription),
+    planApproval,
   });
 });
 

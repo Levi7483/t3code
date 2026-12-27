@@ -240,6 +240,8 @@ export interface EventSinkV2Shape {
     readonly cancelUnsettledEffects?: EffectCancellation;
     /** Like writeWithEffects' updateDelegatedCompletionOnly, for this run's run.updated only. */
     readonly updateDelegatedCompletionOnlyRunId?: RunId;
+    /** Saved with the command, or neither is. Reads and writes SQL only. */
+    readonly alongside?: Effect.Effect<void, unknown>;
   }) => Effect.Effect<
     {
       readonly receipt: CommandReceiptStore.CommandReceiptV2;
@@ -1211,6 +1213,7 @@ const layerBase: Layer.Layer<
             const existing = yield* existingCommandResult(input.commandId);
             return { ...existing, committed: false as const, cancelledEffectIds: [] };
           }
+          if (input.alongside !== undefined) yield* input.alongside;
 
           // Maintenance can purge a deleted source. Only a fork can reuse a run
           // still shown by another live fork. A merge-back needs a live source.

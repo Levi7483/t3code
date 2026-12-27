@@ -7,7 +7,12 @@ import {
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { expect, it } from "vite-plus/test";
 
-import { awaitsApproval, initiativePlanGroups, overlappingTasks } from "./initiativePlan.ts";
+import {
+  awaitsApproval,
+  initiativePlanGroups,
+  overlappingTasks,
+  planWait,
+} from "./initiativePlan.ts";
 
 const at = "2026-06-20T00:00:00.000Z";
 const plan = (fields: Partial<InitiativeTaskPlan> = {}): InitiativeTaskPlan => ({
@@ -127,6 +132,14 @@ it("each group keeps the saved order", () => {
   expect(ids(groups.awaiting)).toEqual(["changed", "proposed"]);
   expect(ids(groups.problems)).toEqual(["problem-z", "problem-a"]);
   expect(ids(groups.queued)).toEqual(["queued-z", "starting", "queued-a"]);
+});
+
+it("why a queued task has not started reaches the app as the server says it", () => {
+  for (const kind of ["never-ran", "shared-folder", "slot"] as const) {
+    expect(planWait(task("a", { plan: plan({ ...approved, waiting: { kind } }) }), [])).toEqual({
+      kind,
+    });
+  }
 });
 
 const overlaps = (tasks: ReadonlyArray<InitiativeTask>) =>

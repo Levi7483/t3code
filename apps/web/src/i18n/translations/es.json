@@ -13299,6 +13299,8 @@
   "5733bc52b837c742": "No empieza nada hasta que desarchives la iniciativa",
   "b9957d6d057521c4": "La cola se detuvo",
   "f04b0dd88a42101f": "Espera un hilo de trabajo libre",
+  "cdd72d9570112ece": "Empieza cuando el coordinador se haya ejecutado al menos una vez",
+  "02e0c03973ab31f9": "Espera hasta que ningún otro hilo de trabajo use la carpeta del proyecto",
   "26690e6582440adc": "Esperando para empezar",
   "7a4209bcb9b4c0ee": [["count", "plural", { "=0": [["files"]], "one": [["files"], " y ", ["count"], " más"], "other": [["files"], " y ", ["count"], " más"] }]],
   "164fc17b6ee5aab8": [["count", "plural", { "=0": ["Después de ", ["tasks"]], "one": ["Después de ", ["tasks"], " y ", ["count"], " más"], "other": ["Después de ", ["tasks"], " y ", ["count"], " más"] }]],

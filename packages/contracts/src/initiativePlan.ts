@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { ForwardCompatibleNullable, ThreadId } from "./baseSchemas.ts";
+import { ForwardCompatibleNullable, IsoDateTime, ThreadId } from "./baseSchemas.ts";
 import { INITIATIVE_TASKS_MAX, InitiativeTaskId } from "./initiativeTask.ts";
 import { ModelSelection } from "./modelSelection.ts";
 
@@ -98,3 +98,10 @@ export const InitiativePlanSetWorkerLimitInput = Schema.Struct({
   limit: Schema.Number,
 });
 export type InitiativePlanSetWorkerLimitInput = typeof InitiativePlanSetWorkerLimitInput.Type;
+
+export const InitiativePlanContinueInput = Schema.Struct({
+  initiativeId: ThreadId,
+  /** `queue.stopped.at` as the user saw it. */
+  stoppedAt: IsoDateTime,
+});
+export type InitiativePlanContinueInput = typeof InitiativePlanContinueInput.Type;

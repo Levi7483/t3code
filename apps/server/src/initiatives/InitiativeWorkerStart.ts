@@ -7,6 +7,7 @@ import type {
 import type { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { isProviderAvailable, type ServerProvider } from "@t3tools/contracts/server";
+import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -41,6 +42,7 @@ import {
 } from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { unfinishedWorkerSetup } from "../orchestration-v2/RestartContinuation.ts";
+import { SaveWithCommand } from "../orchestration-v2/SaveWithCommand.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
@@ -64,6 +66,8 @@ export class InitiativeWorkerStartError extends Schema.TaggedError<InitiativeWor
       "model-unavailable",
       "invalid-options",
       "workspace",
+      /** `onSave` said no. */
+      "not-wanted",
       "failed",
     ]),
     /** Can be shown to the user. */
@@ -91,6 +95,16 @@ interface InitiativeWorkerStartInput {
     readonly model?: string;
     readonly options?: ReadonlyArray<ProviderOptionSelection>;
   };
+  /**
+   * Runs in the transaction that saves the worker, whose thread is
+   * `initiativeWorkerThreadId(commandId)`: what it saves is saved with the worker or not at all,
+   * and `false` or a failure keeps the worker from starting. It may only read and write SQL. When
+   * the coordinator's settings change meanwhile it is undone and runs again.
+   */
+  readonly onSave?: (start: {
+    readonly commitsLeftOut: number;
+    readonly sharesFolder: boolean;
+  }) => Effect.Effect<boolean, unknown>;
 }
 
 export class InitiativeWorkerStart extends Context.Service<
@@ -107,9 +121,24 @@ export class InitiativeWorkerStart extends Context.Service<
       { readonly workerThreadId: ThreadId; readonly commitsLeftOut: number | null },
       InitiativeWorkerStartError
     >;
-    /** The coordinator's direct workers that take a slot. On failure, start nothing. */
+    /** What a start needs to know before it is worth trying. */
+    readonly inspect: (coordinatorThreadId: ThreadId) => Effect.Effect<
+      {
+        /** The coordinator has run, so its workers have a turn to belong to. */
+        readonly hasRun: boolean;
+        /** Workers have no worktree of their own. Not for a folder that `start` would refuse. */
+        readonly sharesFolder: boolean;
+      },
+      InitiativeWorkerStartError
+    >;
+    /**
+     * The coordinator's direct workers that take a slot. On failure, start nothing. One that
+     * waits for its usage limit to reset frees its slot while its provider is switched off,
+     * though its half-finished changes stay; `countSwitchedOff` counts it anyway.
+     */
     readonly countRunning: (
       coordinatorThreadId: ThreadId,
+      options?: { readonly countSwitchedOff?: boolean },
     ) => Effect.Effect<number, InitiativeWorkerCountError>;
   }
 >()("t3/initiatives/InitiativeWorkerStart") {}
@@ -132,6 +161,7 @@ const noStartingPoint = refuse(
   "workspace",
   "Git could not read a commit in the project folder, so there is nothing for a worker to start from. Check the folder and make a first commit if it has none.",
 );
+const notWanted = refuse("not-wanted", "This start is no longer wanted, so no worker was started.");
 const gitFailed = refuse(
   "failed",
   "Git could not compare the project's branch with origin, so no worker was started. Try again.",
@@ -150,7 +180,7 @@ const optionsRefused = refuse(
   "The chosen options don't fit this model or would give the worker more access than its coordinator, so no worker was started. Choose other options.",
 );
 
-const providerName = (provider: ServerProvider) =>
+export const providerName = (provider: ServerProvider) =>
   provider.displayName ?? PROVIDER_DISPLAY_NAMES[provider.driver] ?? provider.driver;
 
 const providerOffMessage = (name: string) =>
@@ -302,16 +332,10 @@ const make = Effect.gen(function* () {
         };
   });
 
-  const planWorkspace = Effect.fn("InitiativeWorkerStart.planWorkspace")(function* (
-    thread: OrchestrationV2ThreadProjection["thread"],
-  ): Effect.fn.Return<
-    {
-      readonly workspaceStrategy?: OrchestrationV2ThreadLaunchWorkspaceStrategy;
-      readonly commitsLeftOut: number;
-    },
-    InitiativeWorkerStartError
-  > {
-    const { projectId } = thread;
+  /** The project's folder, and whether its workers get a worktree or share it. */
+  const readFolder = Effect.fn("InitiativeWorkerStart.readFolder")(function* (
+    projectId: ProjectId,
+  ) {
     const project = Option.getOrNull(
       yield* projects.getById(projectId).pipe(Effect.mapError(readFailed)),
     );
@@ -331,7 +355,21 @@ const make = Effect.gen(function* () {
       })
       .pipe(Effect.mapError((error) => refuse("workspace", error.message)(error)));
     // Only a folder with no repository to check out is shared.
-    if (strategy.type === "root") return { commitsLeftOut: 0 };
+    return { cwd: project.workspaceRoot, isShared: strategy.type === "root" };
+  });
+
+  const planWorkspace = Effect.fn("InitiativeWorkerStart.planWorkspace")(function* (
+    thread: OrchestrationV2ThreadProjection["thread"],
+  ): Effect.fn.Return<
+    {
+      readonly workspaceStrategy?: OrchestrationV2ThreadLaunchWorkspaceStrategy;
+      readonly commitsLeftOut: number;
+    },
+    InitiativeWorkerStartError
+  > {
+    const { projectId } = thread;
+    const { cwd, isShared } = yield* readFolder(projectId);
+    if (isShared) return { commitsLeftOut: 0 };
     if (yield* threadLaunch.isNonGitProject(projectId)) {
       // Each repository in the folder starts from this branch, or from its default one.
       return {
@@ -344,7 +382,7 @@ const make = Effect.gen(function* () {
       };
     }
     const repositories = yield* projectRepositories(projectId);
-    const { baseRef, commitsLeftOut } = yield* newestBase(project.workspaceRoot);
+    const { baseRef, commitsLeftOut } = yield* newestBase(cwd);
     return {
       workspaceStrategy: { type: "worktree", baseRef, startFromOrigin: false, ...repositories },
       commitsLeftOut,
@@ -450,11 +488,14 @@ const make = Effect.gen(function* () {
       const started = yield* findStarted(commandId, coordinatorThreadId);
       if (started !== null) return { workerThreadId: started, commitsLeftOut: null };
 
+      const { thread: coordinator } = yield* resolveWorker(input, commandId);
+      const { workspaceStrategy, commitsLeftOut } = yield* planWorkspace(coordinator);
+      // The fetch can take minutes, in which a provider can be switched off or signed out.
       const resolved = yield* resolveWorker(input, commandId);
-      const { workspaceStrategy, commitsLeftOut } = yield* planWorkspace(resolved.thread);
 
       const workerThreadId = derive.delegatedTaskThread({ commandId });
       const title = firstLineTitle(input.title);
+      const { onSave } = input;
       // The worker is saved before its setup is scheduled, so a caller that goes away must not
       // stop it in between.
       const save = Effect.fnUntraced(function* ({
@@ -465,6 +506,25 @@ const make = Effect.gen(function* () {
         interactionMode,
       }: Effect.Success<ReturnType<typeof resolveWorker>>) {
         startedHere.add(workerThreadId);
+        let isWanted = true;
+        const saveWithWorker =
+          onSave === undefined
+            ? undefined
+            : {
+                commandId,
+                // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- The caller's save may fail with anything.
+                save: onSave({
+                  commitsLeftOut,
+                  sharesFolder: workspaceStrategy === undefined,
+                }).pipe(
+                  Effect.tap((wanted) =>
+                    Effect.sync(() => {
+                      isWanted = wanted;
+                    }),
+                  ),
+                  Effect.flatMap((wanted) => (wanted ? Effect.void : notWanted())),
+                ),
+              };
         const { replayed } = yield* threads
           .dispatch({
             type: "delegated_task.request",
@@ -484,9 +544,11 @@ const make = Effect.gen(function* () {
           })
           .pipe(
             Effect.provideService(InitiativeWorkerStartDispatch, thread),
+            Effect.provideService(SaveWithCommand, saveWithWorker),
             Effect.catchCause((cause) =>
               Effect.gen(function* () {
                 const error = Cause.squash(cause);
+                if (!isWanted) return yield* notWanted(error);
                 if (isCoordinatorChanged(error)) return yield* error;
                 if (isHalted(error)) return yield* refuse(error.halt, error.message)(error);
                 if (isAboveCeiling(error)) {
@@ -546,10 +608,26 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const inspect: InitiativeWorkerStart["Service"]["inspect"] = Effect.fn(
+    "InitiativeWorkerStart.inspect",
+  )(function* (coordinatorThreadId) {
+    const { thread, runs } = yield* threads
+      .getThreadRecords(coordinatorThreadId, ["runs"], FOLLOW_UP_OWNER_RUNS)
+      .pipe(Effect.mapError(readFailed));
+    const sharesFolder = yield* readFolder(thread.projectId).pipe(
+      Effect.map((folder) => folder.isShared),
+      Effect.catchIf(
+        (error) => error.reason === "workspace",
+        () => Effect.succeed(false),
+      ),
+    );
+    return { hasRun: serverStartedWorkerOwner(runs) !== null, sharesFolder };
+  });
+
   const countRunning: InitiativeWorkerStart["Service"]["countRunning"] = Effect.fn(
     "InitiativeWorkerStart.countRunning",
   )(
-    function* (coordinatorThreadId) {
+    function* (coordinatorThreadId, options) {
       const before = yield* serverSettings.getSettings;
       // Switched on before the limit, or off after the resume was armed: it resumes in both cases.
       const limitSettings = Effect.map(serverSettings.getSettings, (after) => ({
@@ -558,7 +636,20 @@ const make = Effect.gen(function* () {
       }));
       return yield* sql
         .withTransaction(
-          countOccupiedWorkers({ projections, orchestrator, limitSettings }, coordinatorThreadId),
+          countOccupiedWorkers(
+            {
+              projections,
+              orchestrator,
+              limitSettings,
+              isProviderEnabled: options?.countSwitchedOff
+                ? () => Effect.succeed(true)
+                : ({ projectId, instanceId }) =>
+                    Effect.map(serverSettings.getSettings, (settings) =>
+                      resolveProjectProviderInstanceEnabled(settings, projectId, instanceId),
+                    ),
+            },
+            coordinatorThreadId,
+          ),
         )
         .pipe(NodeSqliteClient.readOnly);
     },
@@ -594,7 +685,7 @@ const make = Effect.gen(function* () {
   );
   yield* forkParked(resumeSetups);
 
-  return InitiativeWorkerStart.of({ start, countRunning });
+  return InitiativeWorkerStart.of({ start, inspect, countRunning });
 });
 
 export const layer = Layer.effect(InitiativeWorkerStart, make);

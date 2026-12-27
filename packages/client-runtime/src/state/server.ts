@@ -2256,6 +2256,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:initiative-plan:set-worker-limit",
       tag: WS_METHODS.initiativePlanSetWorkerLimit,
     }),
+    continueInitiativeQueue: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiative-plan:continue",
+      tag: WS_METHODS.initiativePlanContinue,
+    }),
     setInitiativeLinearAgentWrites: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:initiative-linear:set-agent-writes",
       tag: WS_METHODS.initiativeLinearSetAgentWrites,

@@ -136,6 +136,7 @@ import {
   hasRunningDelegatedTasks,
   threadIdsBelow,
 } from "./DelegatedWork.ts";
+import { SaveWithCommand } from "./SaveWithCommand.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
 import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
@@ -20418,6 +20419,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       } satisfies OrchestratorV2DispatchResult;
     }
     const acceptedAt = plan.events.at(-1)?.occurredAt ?? (yield* DateTime.now);
+    const saveWithCommand = yield* SaveWithCommand;
     const committed = yield* eventSink
       .commitCommand({
         commandId: command.commandId,
@@ -20444,6 +20446,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(plan.updateDelegatedCompletionOnlyRunId === undefined
           ? {}
           : { updateDelegatedCompletionOnlyRunId: plan.updateDelegatedCompletionOnlyRunId }),
+        ...(saveWithCommand?.commandId === command.commandId
+          ? // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- What is saved may fail with anything.
+            { alongside: saveWithCommand.save }
+          : {}),
       })
       .pipe(
         Effect.mapError(
