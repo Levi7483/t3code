@@ -8,9 +8,10 @@ import {
   type InitiativeTaskPullRequest,
 } from "@t3tools/contracts/initiativeTask";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type {
-  OrchestrationV2DomainEvent,
-  OrchestrationV2Run,
+import {
+  ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2Run,
 } from "@t3tools/contracts/orchestrationV2";
 import type { PullRequestState } from "@t3tools/contracts/pullRequest";
 import { isProviderAvailable } from "@t3tools/contracts/server";
@@ -96,6 +97,14 @@ interface Claim {
   readonly title: string;
   readonly brief: string;
   readonly modelSelection: ModelSelection;
+}
+
+/** A worker whose first turn hasn't ended yet, as far as is saved. */
+interface OpenStart {
+  readonly id: string;
+  readonly isGone: number;
+  readonly limitedRunId: string | null;
+  readonly limitResumes: number | null;
 }
 
 const isFailure = <E>(cause: Cause.Cause<E>) => !Cause.hasInterruptsOnly(cause);
@@ -251,71 +260,84 @@ const make = Effect.gen(function* () {
 
   /**
    * How a worker's first turn ended, or null while that is open. A Stop, pause or restart cuts a
-   * turn short without ending it, so the worker counts by its next one.
+   * turn short without ending it, and T3 Code resumes some that failed: the next run decides then.
+   * A run that the user starts after a failure changes nothing.
    */
-  const readFirstTurn = Effect.fnUntraced(function* (
-    settings: ServerSettingsData,
-    row: {
-      readonly id: string;
-      readonly isGone: number;
-      readonly finishedAt: string | null;
-      readonly lastRunId: OrchestrationV2Run["id"] | null;
-      readonly lastStatus: OrchestrationV2Run["status"] | null;
-      readonly lastEndedAt: string | null;
-      readonly limitedRunId: string | null;
-      readonly limitResumes: number | null;
-    },
-  ) {
-    const now = yield* nowIso;
-    if (row.finishedAt !== null) return { outcome: "succeeded", at: row.finishedAt } as const;
-    if (row.isGone === 1) return { outcome: "ended", at: now } as const;
-    if (row.lastStatus !== "failed" || row.lastRunId === null) return null;
+  const readFirstTurn = Effect.fnUntraced(function* (settings: ServerSettingsData, row: OpenStart) {
     const threadId = ThreadId.make(row.id);
-    if (
-      row.limitedRunId === row.lastRunId &&
-      row.limitResumes !== 1 &&
-      (yield* projections.hasRunInterruptRequest(threadId, row.lastRunId))
-    ) {
-      return { outcome: "ended", at: now } as const;
-    }
-    if (yield* willResumeAfterLimit(projections, threadId, settings)) {
-      return null;
-    }
-    const { runs } = yield* projections.getThreadRecords(threadId, ["runs"], {
-      runIds: [row.lastRunId],
-    });
+    const now = yield* nowIso;
+    const { lastTurnRunId } = ProjectionStore.shellRunSql(sql);
+    const runs = yield* sql<{
+      readonly id: OrchestrationV2Run["id"];
+      readonly status: OrchestrationV2Run["status"];
+      readonly endedAt: string | null;
+      readonly isLast: number | null;
+      readonly wasDone: number;
+      readonly wasResumed: number;
+      readonly setupFailedAt: string | null;
+    }>`
+      SELECT r.run_id AS "id", r.status AS "status", r.completed_at AS "endedAt",
+        r.run_id = ${lastTurnRunId(sql`${threadId}`)} AS "isLast",
+        -- Stopped after it had finished, before its files were saved.
+        r.status = 'interrupted' AND ${InitiativeTaskService.stopEnded(
+          sql,
+          sql.literal("r.thread_id"),
+          sql.literal("r.run_id"),
+        )} IS NOT NULL AS "wasDone",
+        r.status = 'failed' AND EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_runs next
+          WHERE next.thread_id = r.thread_id AND r.run_id IN (
+            json_extract(next.payload_json, '$.usageLimitContinuationOfRunId'),
+            json_extract(next.payload_json, '$.restartContinuationOfRunId')
+          )
+        ) AS "wasResumed",
+        -- Retrying a setup reuses its run and leaves only this of the failure.
+        (
+          SELECT MIN(json_extract(item.payload_json, '$.completedAt'))
+          FROM orchestration_v2_projection_turn_items item
+          WHERE item.run_id = r.run_id AND item.type = 'error' AND item.status = 'cancelled'
+            AND json_extract(item.payload_json, '$.failure.code')
+              = ${ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE}
+        ) AS "setupFailedAt"
+      FROM orchestration_v2_projection_runs r
+      WHERE r.thread_id = ${threadId} ORDER BY r.ordinal
+    `;
+    const gone = { outcome: "ended", at: now } as const;
     for (const run of runs) {
-      if (yield* orchestrator.restartContinuationOwed(run)) return null;
+      const isRetriedSetup = run.setupFailedAt !== null;
+      if (!isRetriedSetup && (run.status === "completed" || run.wasDone === 1)) {
+        return { outcome: "succeeded", at: run.endedAt ?? now } as const;
+      }
+      if (!isRetriedSetup && (run.status !== "failed" || run.wasResumed === 1)) continue;
+      if (row.isGone === 1) return gone;
+      if (
+        row.limitedRunId === run.id &&
+        row.limitResumes !== 1 &&
+        (yield* projections.hasRunInterruptRequest(threadId, run.id))
+      ) {
+        return gone;
+      }
+      if (!isRetriedSetup && run.isLast === 1) {
+        if (yield* willResumeAfterLimit(projections, threadId, settings)) return null;
+        const last = yield* projections.getThreadRecords(threadId, ["runs"], { runIds: [run.id] });
+        for (const failed of last.runs) {
+          if (yield* orchestrator.restartContinuationOwed(failed)) return null;
+        }
+      }
+      return { outcome: "failed", at: run.setupFailedAt ?? run.endedAt ?? now } as const;
     }
-    return { outcome: "failed", at: row.lastEndedAt ?? now } as const;
+    return row.isGone === 1 ? gone : null;
   });
 
   const saveFirstTurns = Effect.fnUntraced(function* (initiativeId: ThreadId) {
-    const { lastTurnRunId } = ProjectionStore.shellRunSql(sql);
-    const open = yield* sql<Parameters<typeof readFirstTurn>[1]>`
+    const open = yield* sql<OpenStart>`
       SELECT s.worker_thread_id AS "id",
         t.thread_id IS NULL OR t.archived_at IS NOT NULL OR t.deleted_at IS NOT NULL
           OR COALESCE(json_extract(t.payload_json, '$.settledOverride') = 'settled', 0) AS "isGone",
         json_extract(t.payload_json, '$.limitRecovery.runId') AS "limitedRunId",
-        json_extract(t.payload_json, '$.limitRecovery.autoResume') AS "limitResumes",
-        (
-          SELECT MIN(r.completed_at) FROM orchestration_v2_projection_runs r
-          WHERE r.thread_id = s.worker_thread_id AND (
-            r.status = 'completed'
-            -- Stopped after it had finished, before its files were saved.
-            OR (r.status = 'interrupted' AND ${InitiativeTaskService.stopEnded(
-              sql,
-              sql.literal("r.thread_id"),
-              sql.literal("r.run_id"),
-            )} IS NOT NULL)
-          )
-        ) AS "finishedAt",
-        last_turn.run_id AS "lastRunId", last_turn.status AS "lastStatus",
-        last_turn.completed_at AS "lastEndedAt"
+        json_extract(t.payload_json, '$.limitRecovery.autoResume') AS "limitResumes"
       FROM initiative_worker_starts s
       LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = s.worker_thread_id
-      LEFT JOIN orchestration_v2_projection_runs last_turn
-        ON last_turn.run_id = ${lastTurnRunId(sql.literal("s.worker_thread_id"))}
       WHERE s.coordinator_thread_id = ${initiativeId} AND s.first_turn IS NULL
     `;
     if (open.length === 0) return;
@@ -619,10 +641,28 @@ const make = Effect.gen(function* () {
       );
   };
 
+  // Approvals from before it was switched on: a Stop from now on counts, an earlier one doesn't.
+  // Without that count a Stop could be missed, so then nothing is started.
+  const countsStops =
+    store.planApproval &&
+    (yield* sql.withTransaction(trackStops(sql)).pipe(
+      Effect.retry({ times: 4 }),
+      Effect.as(true),
+      Effect.catchCause((cause) =>
+        Effect.as(
+          Effect.logError(
+            "Approved tasks won't start until T3 Code restarts: could not count earlier stops",
+            { cause },
+          ),
+          false,
+        ),
+      ),
+    ));
+
   const start: InitiativeQueueService["Service"]["start"] = Effect.fn(
     "InitiativeQueueService.start",
   )(function* ({ readPullRequestState }) {
-    if (!store.planApproval) return;
+    if (!countsStops) return;
     const scope = yield* Effect.scope;
 
     const lookUp = (key: string, pullRequest: InitiativeTaskPullRequest) =>
@@ -825,16 +865,6 @@ const make = Effect.gen(function* () {
     );
   };
 
-  if (store.planApproval) {
-    // Approvals from before it was switched on: a Stop from now on counts, an earlier one doesn't.
-    yield* sql
-      .withTransaction(trackStops(sql))
-      .pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("Could not count the stops of approved work", { cause }),
-        ),
-      );
-  }
   return InitiativeQueueService.of({ start, subscribeList });
 });
 
