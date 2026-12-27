@@ -32,6 +32,7 @@ import type {
 import type { ProjectCloneSnapshot } from "@t3tools/contracts/projectClone";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
+import { InitiativeRunId } from "@t3tools/contracts/initiativeRun";
 import { InitiativeTaskId, type InitiativeTaskListResult } from "@t3tools/contracts/initiativeTask";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
@@ -61,6 +62,7 @@ import { vi } from "vite-plus/test";
 
 import { initiativeWorkerPlacement } from "../../../../packages/client-runtime/src/initiativeOverview.ts";
 import { initiativeTaskStage } from "../../../../packages/client-runtime/src/initiativeTaskStage.ts";
+import { decisionRow } from "../../testkit/InitiativeRunRows.ts";
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
@@ -106,11 +108,14 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { InitiativePlanApproval } from "./InitiativePlanApproval.ts";
 import * as InitiativePlanService from "./InitiativePlanService.ts";
 import * as InitiativeQueueService from "./InitiativeQueueService.ts";
+import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import * as InitiativeSentBackNotifier from "./InitiativeSentBackNotifier.ts";
 import * as InitiativeService from "./InitiativeService.ts";
+import * as InitiativeStackBase from "./InitiativeStackBase.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
 import * as InitiativeWorkerStart from "./InitiativeWorkerStart.ts";
+import * as RunMessages from "./runMessages.ts";
 
 const codex = ProviderDriverKind.make("codex");
 const claude = ProviderDriverKind.make("claudeAgent");
@@ -452,7 +457,13 @@ const makeInstall = Effect.fn("makeInstall")(function* (
     readonly activated?: Effect.Effect<void>;
     readonly planApproval?: true;
   }) =>
-    Layer.mergeAll(InitiativeSentBackNotifier.layer, InitiativePlanService.layer).pipe(
+    Layer.mergeAll(
+      InitiativeSentBackNotifier.layer,
+      InitiativePlanService.layer,
+      InitiativeStackBase.layer,
+      RunMessages.layer,
+    ).pipe(
+      Layer.provideMerge(InitiativeRunStore.layer),
       Layer.provideMerge(InitiativeTaskService.layer),
       Layer.provideMerge(Layer.merge(InitiativeService.layer, InitiativeWorkerStart.layer)),
       Layer.provideMerge(OrchestratorMcpService.layer),
@@ -7438,8 +7449,14 @@ it.effect("a worker takes a slot while its provider may still decline a result i
 type Server = Effect.Success<ReturnType<typeof useServer>>;
 const taskId = (id: string) => InitiativeTaskId.make(id);
 
+type ReadPullRequest = Parameters<
+  InitiativeQueueService.InitiativeQueueService["Service"]["start"]
+>[0]["readPullRequest"];
+
 /** Starts what T3 Code runs to start approved tasks. A pass over them runs when the test says so. */
-const startQueue = Effect.gen(function* () {
+const startQueueWith = Effect.fn("startQueue")(function* (
+  readPullRequest: ReadPullRequest = () => Effect.succeed(null),
+) {
   const clock = yield* Clock.Clock;
   const { scheduler, sweep } = yield* heldSweep;
   // The pause before a claim ends at once. Every other wait goes by the test's clock.
@@ -7448,20 +7465,40 @@ const startQueue = Effect.gen(function* () {
     sleep: (duration) =>
       Duration.toMillis(duration) === 3_000 ? Effect.void : clock.sleep(duration),
   });
+  const stackBase = yield* InitiativeStackBase.InitiativeStackBase;
+  /** The tasks whose base has been looked for. */
+  const resolved = yield* Queue.unbounded<InitiativeTaskId>();
+  const watchedStackBase = Layer.succeed(InitiativeStackBase.InitiativeStackBase, {
+    ...stackBase,
+    resolve: (input) =>
+      Effect.tap(stackBase.resolve(input), () => Queue.offer(resolved, input.taskId)),
+  });
   const queue = yield* Effect.gen(function* () {
-    const context = yield* Layer.build(InitiativeQueueService.layer.pipe(Layer.provide(scheduler)));
+    const context = yield* Layer.build(
+      InitiativeQueueService.layer.pipe(Layer.provide(Layer.merge(scheduler, watchedStackBase))),
+    );
     const service = Context.get(context, InitiativeQueueService.InitiativeQueueService);
-    yield* service.start({ readPullRequestState: () => Effect.succeed(null) });
+    yield* service.start({ readPullRequestState: () => Effect.succeed(null), readPullRequest });
     return service;
   }).pipe(withoutPause);
   const look = withoutPause(yield* sweep);
+  // However little it has heard, it looks at everything after 10 minutes.
+  const pass = Effect.andThen(TestClock.adjust("11 minutes"), look);
   return {
     subscribeList: queue.subscribeList,
     look,
-    // However little it has heard, it looks at everything after 10 minutes.
-    pass: Effect.andThen(TestClock.adjust("11 minutes"), look),
+    pass,
+    /** A pass that looks for the base of so many tasks, and another that uses what was found. */
+    passWithBases: Effect.fn("passWithBases")(function* (count = 1) {
+      yield* Queue.clear(resolved);
+      yield* pass;
+      yield* Queue.takeN(resolved, count);
+      yield* TestClock.adjust("10 seconds");
+      yield* look;
+    }),
   };
 });
+const startQueue = startQueueWith();
 
 /** What the user does with one initiative's plan, and sees of it. */
 const usePlan = Effect.fn("usePlan")(function* (
@@ -7790,6 +7827,682 @@ it.effect("a task says how many local commits its worker doesn't have, also afte
         const tasks = yield* InitiativeTaskService.InitiativeTaskService;
         const { tasks: after } = yield* tasks.list(id, { plans: true });
         expect(after.map(({ plan }) => plan!.commitsLeftOut)).toEqual([2]);
+      }).pipe(Effect.provide(install.server({ restarted: true })));
+    }),
+  ),
+);
+
+const REPOSITORY = "acme/todo-cli";
+
+/** The Git host: its repository, and the pull requests that are open there. */
+const makeHost = Effect.fn("makeHost")(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  return {
+    origin: yield* fs.makeTempDirectoryScoped({ prefix: "t3-initiative-origin-" }),
+    pullRequests: new Map<
+      number,
+      {
+        readonly headBranch: string;
+        readonly baseBranch: string;
+        /** Its last commit, once it is merged. */
+        readonly mergedAs?: string;
+      }
+    >(),
+  };
+});
+
+/** An initiative's autonomous run, the project's Git repository and what is on the host. */
+const useRun = Effect.fn("useRun")(function* (
+  t3: Server,
+  checkout: string,
+  { origin, pullRequests }: Effect.Success<ReturnType<typeof makeHost>>,
+  initiativeId: ThreadId,
+) {
+  const runs = yield* InitiativeRunStore.InitiativeRunStore;
+  const fs = yield* FileSystem.FileSystem;
+  const runId = InitiativeRunId.make("run");
+  const committing = "-c user.name=Test -c user.email=test@example.com".split(" ");
+  const headOf = (branch: string) => t3.git(origin, "rev-parse", `refs/heads/${branch}`);
+  const readPullRequest: ReadPullRequest = ({ number }) =>
+    Effect.gen(function* () {
+      const { headBranch, baseBranch, mergedAs } = pullRequests.get(number)!;
+      const headSha = mergedAs ?? (yield* headOf(headBranch));
+      const state = mergedAs === undefined ? ("open" as const) : ("merged" as const);
+      return { state, headBranch, headSha, baseBranch };
+    }).pipe(Effect.orDie);
+  const cwdOf = ({ turn }: StartedTurn) => turn.runtimePolicy.cwd!;
+  const branchOf = ({ turn }: StartedTurn) =>
+    Effect.map(t3.orchestrator.getThreadProjection(turn.threadId), ({ thread }) => thread.branch!);
+  const openPullRequest = Effect.fn("openPullRequest")(function* (
+    number: number,
+    threadId: ThreadId,
+    headBranch: string,
+    baseBranch = "main",
+  ) {
+    pullRequests.set(number, { headBranch, baseBranch });
+    const key = { host: "github.com", repository: REPOSITORY, number };
+    const url = `https://github.com/${REPOSITORY}/pull/${number}`;
+    yield* t3.orchestrator.dispatch({
+      type: "thread.pull-request.link",
+      commandId: CommandId.make(`link:${number}`),
+      threadId,
+      ...key,
+      url,
+      source: "created",
+    });
+    yield* runs.joinPullRequest({ threadId, projectId, ...key, url, headBranch, baseBranch });
+  });
+  const push = (worker: StartedTurn, branch: string) =>
+    t3.git(cwdOf(worker), "push", "--quiet", "origin", `HEAD:refs/heads/${branch}`);
+  return {
+    runs,
+    runId,
+    readPullRequest,
+    headOf,
+    cwdOf,
+    branchOf,
+    openPullRequest,
+    push,
+    /** Gives the project an `origin` with the same `main`. */
+    connect: Effect.gen(function* () {
+      yield* t3.git(checkout, "branch", "-M", "main");
+      yield* t3.git(origin, "clone", "--quiet", checkout, ".");
+      yield* t3.git(checkout, "remote", "add", "origin", origin);
+    }),
+    setOrigin: (url = origin) => t3.git(checkout, "remote", "set-url", "origin", url),
+    open: runs.open({ runId, initiativeId, goal: "Ship it", defaultBranch: "main" }),
+    start: runs.move({ runId, from: ["first-questions", "ended"], to: "running" }),
+    end: runs.move({
+      runId,
+      from: ["running"],
+      to: "ended",
+      values: { ended: { reason: "user" } },
+    }),
+    /** A commit that only the host has, on this branch, which starts at `from` if it is new. */
+    commitOnHost: Effect.fn("commitOnHost")(function* (branch: string, from = branch) {
+      const parent = yield* headOf(from);
+      const commit = yield* t3.git(
+        origin,
+        ...committing,
+        "commit-tree",
+        "-m",
+        branch,
+        "-p",
+        parent,
+        `${parent}^{tree}`,
+      );
+      yield* t3.git(origin, "update-ref", `refs/heads/${branch}`, commit);
+      return commit;
+    }),
+    /** Merges a pull request on the host, by default as one new commit. */
+    mergeOnHost: Effect.fn("mergeOnHost")(function* (number: number) {
+      const { headBranch, baseBranch } = pullRequests.get(number)!;
+      const [into, head] = [yield* headOf(baseBranch), yield* headOf(headBranch)];
+      const tree = yield* t3.git(origin, "merge-tree", "--write-tree", into, head);
+      const commit = yield* t3.git(
+        origin,
+        ...committing,
+        "commit-tree",
+        "-m",
+        `Squash #${number}`,
+        "-p",
+        into,
+        tree,
+      );
+      yield* t3.git(origin, "update-ref", `refs/heads/${baseBranch}`, commit);
+      pullRequests.set(number, { headBranch, baseBranch, mergedAs: head });
+      return commit;
+    }),
+    /** The worker commits a file of its own. */
+    commit: Effect.fn("commit")(function* (worker: StartedTurn, name: string) {
+      const cwd = cwdOf(worker);
+      yield* fs.writeFileString(`${cwd}/${name}`, `${name}\n`);
+      yield* t3.git(cwd, "add", name);
+      yield* t3.git(cwd, ...committing, "commit", "--quiet", "-m", name);
+    }),
+    merge: (worker: StartedTurn, branch: string) =>
+      t3.git(cwdOf(worker), ...committing, "merge", "--quiet", "--no-edit", branch),
+    /** Pushes the worker's branch and opens its pull request, as its turn does before it ends. */
+    propose: Effect.fn("propose")(function* (number: number, worker: StartedTurn) {
+      const branch = yield* branchOf(worker);
+      yield* push(worker, branch);
+      yield* openPullRequest(number, worker.turn.threadId, branch);
+      return branch;
+    }),
+    finish: (worker: StartedTurn) =>
+      Effect.andThen(t3.finish(worker, "Done."), t3.checkpointSaved(worker)),
+  };
+});
+
+it.effect("in a run, work starts on the branch of what it needs, and other work on main", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall({ planApproval: true });
+      const host = yield* makeHost();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { threadId: id } = (yield* t3.createIdle("Todo cleanup")).turn;
+        const run = yield* useRun(t3, install.checkout, host, id);
+        yield* run.connect;
+        const main = yield* run.headOf("main");
+        const queue = yield* startQueueWith(run.readPullRequest);
+        const plan = yield* usePlan(t3, queue, id);
+        yield* plan.setLimit(10);
+        yield* plan.approve("Dates", {
+          id: "Export",
+          title: "Export",
+          waitsFor: [taskId("Dates")],
+        });
+        yield* queue.pass;
+        const dates = yield* plan.turnFor("Dates");
+
+        const store = yield* InitiativeStore.InitiativeStore;
+        const stackBase = yield* InitiativeStackBase.InitiativeStackBase;
+        const steps = [
+          ["no run", Effect.void, []],
+          ["first questions", run.open, []],
+          ["running", run.start, ["Export"]],
+          ["paused", store.setPaused(id, true), []],
+          ["resumed", store.setPaused(id, false), ["Export"]],
+          ["ended", run.end, []],
+          ["running again", run.start, ["Export"]],
+        ] as const;
+        for (const [step, change, decided] of steps) {
+          yield* change;
+          expect([...(yield* stackBase.bases(id)).keys()], step).toEqual(decided);
+        }
+
+        yield* run.commit(dates, "dates.txt");
+        const branch = yield* run.propose(1, dates);
+        const onHost = yield* run.commitOnHost(branch);
+        const waiting = Effect.map(
+          plan.until(() => true),
+          (list) => plan.planOf(list, "Export").waiting,
+        );
+        const waitsForDates = { kind: "tasks", taskIds: ["Dates"] };
+        yield* queue.passWithBases();
+        expect(yield* waiting, "while it is worked on").toEqual(waitsForDates);
+        yield* run.finish(dates);
+        yield* run.setOrigin(`${host.origin}-gone`);
+        yield* queue.passWithBases();
+        expect(yield* waiting, "while the host is away").toEqual({
+          kind: "base",
+          reason: "unread",
+          taskIds: ["Dates"],
+        });
+
+        yield* run.setOrigin();
+        yield* queue.passWithBases();
+        const startOf = Effect.fn("startOf")(function* (task: string) {
+          const worker = yield* plan.turnFor(task);
+          return {
+            commit: yield* t3.git(run.cwdOf(worker), "rev-parse", "HEAD"),
+            base: yield* t3.readBranchBase(install.checkout, yield* run.branchOf(worker)),
+          };
+        });
+        expect(yield* startOf("Export")).toEqual({ commit: onHost, base: branch });
+        yield* plan.approve("Unrelated");
+        yield* queue.pass;
+        expect(yield* startOf("Unrelated")).toEqual({ commit: main, base: "main" });
+        const sql = yield* SqlClient.SqlClient;
+        const saved = yield* sql`
+          SELECT base_branch AS "branch", base_commit AS "commit", base_pr_json AS "pr"
+          FROM initiative_task_plans WHERE task_id = 'Export'
+        `;
+        // What `pull_request_create` goes by.
+        expect(saved).toEqual([
+          {
+            branch,
+            commit: onHost,
+            pr: JSON.stringify({ host: "github.com", repository: REPOSITORY, number: 1 }),
+          },
+        ]);
+        expect(yield* run.headOf("main")).toBe(main);
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("work that needs two branches waits until one has both, and one message says so", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall({ planApproval: true });
+      const host = yield* makeHost();
+      const text =
+        '"Both" can\'t start yet: it needs "Dates" and "Export", and no branch contains all of their work. Put them in one line: have one worker bring the other\'s branch, or the default branch if that work is merged, into its own and push.';
+      const told = ({ orchestrator }: Server, id: ThreadId) =>
+        Effect.map(orchestrator.getThreadProjection(id), ({ messages }) =>
+          messages.flatMap((message) =>
+            message.text.startsWith('"Both" can\'t start') ? [message.text] : [],
+          ),
+        );
+      const { id, dates, exporting } = yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { threadId } = (yield* t3.createIdle("Todo cleanup")).turn;
+        const run = yield* useRun(t3, install.checkout, host, threadId);
+        yield* run.connect;
+        yield* run.open;
+        yield* run.start;
+        const queue = yield* startQueueWith(run.readPullRequest);
+        const plan = yield* usePlan(t3, queue, threadId);
+        yield* plan.setLimit(10);
+        const waitsFor = ["Dates", "Export"].map(taskId);
+        yield* plan.approve("Dates", "Export", { id: "Both", title: "Both", waitsFor });
+        // Moving the clock on would time out the workers' setup.
+        yield* queue.pass;
+        const workers = [yield* plan.turnFor("Dates"), yield* plan.turnFor("Export")] as const;
+        for (const [index, worker] of workers.entries()) {
+          yield* run.commit(worker, `${index}.txt`);
+          yield* run.propose(index + 1, worker);
+          yield* run.finish(worker);
+        }
+        yield* queue.passWithBases();
+        const list = yield* plan.until(
+          (shown) => plan.planOf(shown, "Both").waiting?.kind === "base",
+        );
+        expect(plan.planOf(list, "Both").waiting).toEqual({
+          kind: "base",
+          reason: "not-in-line",
+          taskIds: waitsFor,
+        });
+        expect(yield* told(t3, threadId)).toEqual([]);
+        yield* queue.passWithBases();
+        yield* t3.recorded(
+          ({ type, payload }) => type === "message.updated" && payload.text === text,
+        );
+        return { id: threadId, dates: workers[0], exporting: workers[1] };
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        const run = yield* useRun(t3, install.checkout, host, id);
+        const queue = yield* startQueueWith(run.readPullRequest);
+        const plan = yield* usePlan(t3, queue, id);
+        for (let looks = 0; looks < 3; looks += 1) yield* queue.passWithBases();
+        expect(yield* told(t3, id)).toEqual([text]);
+
+        yield* run.merge(exporting, yield* run.branchOf(dates));
+        const branch = yield* run.branchOf(exporting);
+        yield* run.push(exporting, branch);
+        yield* queue.passWithBases();
+        const both = yield* plan.turnFor("Both");
+        expect(yield* t3.git(run.cwdOf(both), "rev-parse", "HEAD")).toBe(yield* run.headOf(branch));
+        expect(yield* told(t3, id)).toEqual([text]);
+      }).pipe(Effect.provide(install.server({ restarted: true })));
+    }),
+  ),
+);
+
+it.effect("what a finished worker still holds back keeps the next task waiting", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall({ planApproval: true });
+      const host = yield* makeHost();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        const fs = yield* FileSystem.FileSystem;
+        yield* t3.addProject(install.checkout);
+        const { threadId: id } = (yield* t3.createIdle("Todo cleanup")).turn;
+        const run = yield* useRun(t3, install.checkout, host, id);
+        yield* run.connect;
+        yield* run.open;
+        yield* run.start;
+        const queue = yield* startQueueWith(run.readPullRequest);
+        const plan = yield* usePlan(t3, queue, id);
+        yield* plan.approve("Dates", {
+          id: "Export",
+          title: "Export",
+          waitsFor: [taskId("Dates")],
+        });
+        yield* queue.pass;
+        const dates = yield* plan.turnFor("Dates");
+        const { threadId, runId } = dates.turn;
+        const cwd = run.cwdOf(dates);
+        const questions = yield* lookForQuestions(FORMAT_FOUND);
+        const stackBase = yield* InitiativeStackBase.InitiativeStackBase;
+        const base = Effect.map(
+          stackBase.resolve({
+            initiativeId: id,
+            taskId: taskId("Export"),
+            readPullRequest: run.readPullRequest,
+          }),
+          (found) => (found.base.kind === "wait" ? found.base.wait : found.base),
+        );
+        const waitsForDates = { kind: "tasks", taskIds: ["Dates"] };
+        const notPushed = { kind: "base", reason: "not-pushed", taskIds: ["Dates"] };
+
+        yield* run.commit(dates, "dates.txt");
+        const branch = yield* run.propose(1, dates);
+        yield* t3.finish(dates, CHOICES);
+        yield* t3.checkpointSaved(dates);
+        yield* questions.sweep;
+        expect(yield* requestStatuses(t3, threadId)).toEqual([
+          [plainTextQuestionIds(runId).requestId, "pending"],
+        ]);
+        expect(yield* base, "while its question is open").toEqual(waitsForDates);
+        yield* answerQuestion(t3, dates.turn, "B: Drop the old one");
+        yield* run.finish(yield* t3.turnOf(threadId, 2));
+        expect(yield* base).toMatchObject({ kind: "head", head: { branch } });
+
+        yield* fs.writeFileString(`${cwd}/dates.txt`, "changed\n");
+        expect(yield* base, "with a change that isn't committed").toEqual(notPushed);
+        yield* t3.git(cwd, "checkout", "--quiet", "--detach");
+        yield* t3.git(cwd, "checkout", "--quiet", "--", "dates.txt");
+        expect(yield* base).toMatchObject({ kind: "head" });
+        yield* run.commit(dates, "left-out.txt");
+        expect(yield* base, "with a commit on no branch").toEqual(notPushed);
+
+        const launch = yield* ThreadLaunchService.ThreadLaunchService;
+        using _nonGit = vi
+          .spyOn(launch, "isNonGitProject")
+          .mockImplementation(() => Effect.succeed(true));
+        expect(yield* base, "without Git").toEqual(waitsForDates);
+        yield* plan.tasks.update({ initiativeId: id, id: taskId("Dates"), resolution: "done" });
+        expect(yield* base, "done, without Git").toEqual({ kind: "default" });
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("work that was merged is taken from where it went", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall({ planApproval: true });
+      const host = yield* makeHost();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { threadId: id } = (yield* t3.createIdle("Todo cleanup")).turn;
+        const run = yield* useRun(t3, install.checkout, host, id);
+        yield* run.connect;
+        yield* run.open;
+        yield* run.start;
+        const queue = yield* startQueueWith(run.readPullRequest);
+        const plan = yield* usePlan(t3, queue, id);
+        yield* plan.setLimit(10);
+        const waitsFor = (...ids: ReadonlyArray<string>) => ({ waitsFor: ids.map(taskId) });
+        yield* plan.approve(
+          "Dates",
+          "Export",
+          "Import",
+          { id: "On Export", title: "On Export", ...waitsFor("Export") },
+          { id: "On both", title: "On both", ...waitsFor("Export", "Import") },
+          { id: "On Import", title: "On Import", ...waitsFor("Import") },
+        );
+        yield* queue.pass;
+        const dates = yield* plan.turnFor("Dates");
+        const exporting = yield* plan.turnFor("Export");
+        const importing = yield* plan.turnFor("Import");
+        for (const [index, worker] of [dates, exporting, importing].entries()) {
+          for (const part of [1, 2]) yield* run.commit(worker, `${index}-${part}.txt`);
+        }
+        const lower = yield* run.propose(1, dates);
+        const upper = yield* run.branchOf(exporting);
+        yield* run.push(exporting, upper);
+        yield* run.openPullRequest(2, exporting.turn.threadId, upper, lower);
+        const beside = yield* run.propose(3, importing);
+        for (const worker of [dates, exporting, importing]) yield* run.finish(worker);
+
+        const stackBase = yield* InitiativeStackBase.InitiativeStackBase;
+        const baseOf = (task: string, readPullRequest = run.readPullRequest) =>
+          Effect.map(
+            stackBase.resolve({ initiativeId: id, taskId: taskId(task), readPullRequest }),
+            (found) => (found.base.kind === "wait" ? found.base.wait : found.base),
+          );
+        const away: ReadPullRequest = () => Effect.succeed(null);
+        const notInLine = { kind: "base", reason: "not-in-line", taskIds: ["Export", "Import"] };
+
+        const inLower = yield* run.mergeOnHost(2);
+        const onLower = { kind: "head", head: { branch: lower, commit: inLower } };
+        expect(yield* baseOf("On Export"), "merged into another branch").toMatchObject(onLower);
+        expect(yield* baseOf("On Export"), "once that is saved").toMatchObject(onLower);
+        expect(yield* baseOf("On both")).toEqual(notInLine);
+        expect(yield* baseOf("On Export", away)).toEqual({
+          kind: "base",
+          reason: "unread",
+          taskIds: ["Export"],
+        });
+
+        yield* run.mergeOnHost(1);
+        yield* run.commitOnHost("main");
+        expect(yield* baseOf("On Export"), "once all is on main").toEqual({ kind: "default" });
+        expect(yield* baseOf("On both")).toEqual({
+          ...notInLine,
+          taskIds: ["Import", "Export"],
+        });
+        yield* t3.git(run.cwdOf(importing), "fetch", "--quiet", "origin", "main");
+        yield* run.merge(importing, "FETCH_HEAD");
+        yield* run.push(importing, beside);
+        yield* run.commitOnHost("main");
+        expect(yield* baseOf("On both")).toMatchObject({ kind: "head", head: { branch: beside } });
+
+        const head = yield* run.headOf(beside);
+        yield* run.mergeOnHost(3);
+        // The first look saves that it was merged.
+        yield* baseOf("On Import");
+        expect(yield* baseOf("On Import")).toEqual({ kind: "default" });
+        const unread = { kind: "base", reason: "unread", taskIds: ["Import"] };
+        expect(yield* baseOf("On Import", away), "where it went isn't saved").toEqual(unread);
+        const row = (yield* run.runs.pullRequests(run.runId)).find(({ number }) => number === 3)!;
+        yield* run.runs.updatePullRequest(row, { headSha: head });
+        expect(yield* baseOf("On Import", away), "nor that it was merged").toEqual(unread);
+        yield* run.runs.updatePullRequest(row, { seenState: "merged" });
+        expect(yield* baseOf("On Import", away)).toEqual({ kind: "default" });
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("reworks of stacked pull requests start from the bottom, also without a run going", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall({ planApproval: true });
+      const host = yield* makeHost();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { threadId: id } = (yield* t3.createIdle("Todo cleanup")).turn;
+        const run = yield* useRun(t3, install.checkout, host, id);
+        yield* run.connect;
+        const lower = yield* run.commitOnHost("lower", "main");
+        const upper = yield* run.commitOnHost("upper", "lower");
+        yield* run.open;
+        yield* run.start;
+        yield* run.openPullRequest(1, id, "lower");
+        yield* run.openPullRequest(2, id, "upper", "lower");
+        yield* run.end;
+        const sql = yield* SqlClient.SqlClient;
+        const owner = { runId: run.runId, initiativeId: id, at: "1970-01-01T00:00:00.000Z" };
+        const decision = {
+          ...decisionRow(owner, "dates"),
+          answer: "change",
+          rework_state: "ready",
+        };
+        yield* sql`INSERT INTO initiative_run_decisions ${sql.insert(decision)}`;
+        yield* run.runs.move({ runId: run.runId, from: ["ended"], to: "rework" });
+
+        const queue = yield* startQueueWith(run.readPullRequest);
+        const plan = yield* usePlan(t3, queue, id);
+        yield* plan.setLimit(10);
+        const plans = yield* InitiativePlanService.InitiativePlanService;
+        const reworks = [
+          { id: "Lower", title: "Lower" },
+          { id: "Upper", title: "Upper", waitsFor: [taskId("Lower")] },
+        ];
+        yield* plans.propose({
+          initiativeId: id,
+          tasks: reworks.map((task) => ({ ...task, id: taskId(task.id) })),
+        });
+        for (const [index, task] of reworks.entries()) {
+          const key = { host: "github.com", repository: REPOSITORY, number: index + 1 };
+          yield* sql`UPDATE initiative_task_plans SET rework_decision_id = 'dates',
+            rework_pr_json = ${JSON.stringify(key)}, rework_round = 1 WHERE task_id = ${task.id}`;
+        }
+        yield* plan.approve(...reworks);
+        const briefOf = ({ turn }: StartedTurn) =>
+          turn.message.text.split("\n").slice(2).join("\n");
+        const upperWaits = Effect.map(
+          plan.until(() => true),
+          (list) => plan.planOf(list, "Upper").waiting,
+        );
+
+        yield* queue.passWithBases(2);
+        const first = yield* plan.turnFor("Lower");
+        expect(yield* t3.git(run.cwdOf(first), "rev-parse", "HEAD")).toBe(lower);
+        expect(briefOf(first)).toBe(
+          "Lower\n\nUpdate pull request #1. Commit here and push with `git push origin HEAD:lower`. Don't open another one and don't force-push.",
+        );
+        yield* hitUsageLimit(first, "provider_error");
+        yield* t3.runEnds(first, "failed");
+        yield* queue.passWithBases();
+        expect(yield* upperWaits, "after a failure").toEqual({ kind: "tasks", taskIds: ["Lower"] });
+
+        yield* t3.send(first.turn.threadId, "Go on");
+        const again = yield* t3.turnOf(first.turn.threadId, 2);
+        yield* run.commit(again, "rework.txt");
+        yield* run.finish(again);
+        yield* queue.passWithBases();
+        expect(yield* upperWaits, "before the push").toEqual({
+          kind: "base",
+          reason: "not-pushed",
+          taskIds: ["Lower"],
+        });
+        yield* run.push(again, "lower");
+        yield* queue.passWithBases();
+        const second = yield* plan.turnFor("Upper");
+        expect(yield* t3.git(run.cwdOf(second), "rev-parse", "HEAD")).toBe(upper);
+        expect(briefOf(second)).toBe(
+          "Upper\n\nUpdate pull request #2. Commit here and push with `git push origin HEAD:upper`. Don't open another one and don't force-push. First bring the current head of #1 into your branch.",
+        );
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("a worker starts at the commit it was given, unless the host has another one now", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      const host = yield* makeHost();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { threadId: id } = (yield* t3.createIdle("Todo cleanup")).turn;
+        const run = yield* useRun(t3, install.checkout, host, id);
+        yield* run.connect;
+        yield* t3.git(
+          install.checkout,
+          ..."-c user.name=Test -c user.email=test@example.com commit --allow-empty -m Local".split(
+            " ",
+          ),
+        );
+        const commit = yield* run.commitOnHost("dates", "main");
+        const start = (name: string, base: { readonly branch: string; readonly commit: string }) =>
+          t3.startWorker(id, name, { base });
+
+        yield* run.setOrigin(`${host.origin}-gone`);
+        const offline = yield* Effect.flip(start("Export", { branch: "dates", commit }));
+        expect(offline).toMatchObject({ reason: "fetch-failed", commandIdSpent: false });
+        yield* run.setOrigin();
+        const { workerThreadId, commitsLeftOut } = yield* start("Export", {
+          branch: "dates",
+          commit,
+        });
+        const worker = yield* t3.turnOf(workerThreadId, 1);
+        const branch = yield* run.branchOf(worker);
+        expect({
+          commitsLeftOut,
+          startsFrom: yield* t3.git(run.cwdOf(worker), "rev-parse", "HEAD"),
+          base: yield* t3.readBranchBase(install.checkout, branch),
+          // A plain `git push` must not reach the other worker's branch.
+          upstream: yield* t3.git(
+            install.checkout,
+            "for-each-ref",
+            "--format=%(upstream)",
+            `refs/heads/${branch}`,
+          ),
+        }).toEqual({ commitsLeftOut: 0, startsFrom: commit, base: "dates", upstream: "" });
+
+        const changed = {
+          reason: "base-changed",
+          message:
+            "The branch this work builds on changed while the worker was starting, so no worker was started yet.",
+        };
+        yield* run.commitOnHost("dates");
+        expect(yield* Effect.flip(start("Moved", { branch: "dates", commit }))).toMatchObject(
+          changed,
+        );
+        yield* t3.git(host.origin, "update-ref", "-d", "refs/heads/dates");
+        expect(yield* Effect.flip(start("Gone", { branch: "dates", commit }))).toMatchObject(
+          changed,
+        );
+        expect(yield* t3.workers(id)).toHaveLength(1);
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+/** What T3 sends to go on after a usage limit. */
+const RESUMED = "Continue where you left off.";
+it.effect("T3 tells a run's agents each thing once, after a pause and after a restart too", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall({ settings: { autoResumeLimitedThreads: true } });
+      const useMessages = Effect.fn("useMessages")(function* (t3: Server, id: ThreadId) {
+        const messages = yield* RunMessages.RunMessages;
+        const runId = InitiativeRunId.make("run");
+        return {
+          tell: (key: string, text = key, threadId = id) =>
+            messages.tell({ runId, key, threadId, text, summary: "News" }),
+          told: Effect.map(t3.orchestrator.getThreadProjection(id), (projection) =>
+            projection.messages.flatMap(({ text, creationSource }) =>
+              creationSource === "server" && text !== RESUMED ? [text] : [],
+            ),
+          ),
+        };
+      });
+      const id = yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        const store = yield* InitiativeStore.InitiativeStore;
+        yield* t3.addProject(install.checkout);
+        const { threadId } = (yield* t3.createIdle("Todo cleanup")).turn;
+        const { tell, told } = yield* useMessages(t3, threadId);
+        expect(yield* tell("first")).toBe("sent");
+        expect(yield* tell("first", "in other words")).toBe("sent");
+        yield* t3.finish(yield* t3.turnOf(threadId, 2));
+        yield* store.setPaused(threadId, true);
+        expect(yield* tell("second")).toBe("later");
+        expect(yield* told).toEqual(["first"]);
+        yield* store.setPaused(threadId, false);
+        expect(yield* tell("second")).toBe("sent");
+        yield* t3.finish(yield* t3.turnOf(threadId, 3));
+        yield* t3.effects.drain();
+
+        const resumeLimited = yield* startUsageLimitRecovery;
+        yield* t3.send(threadId, "Go on");
+        const limited = yield* t3.turnOf(threadId, 4);
+        yield* hitUsageLimit(limited);
+        yield* t3.runEnds(limited, "failed");
+        expect(yield* tell("limited"), "while T3 will resume its turn").toBe("later");
+        yield* t3.effects.drain();
+        yield* resumeLimited;
+        yield* TestClock.adjust("1 minute");
+        yield* resumeLimited;
+        yield* t3.finish(yield* t3.turnOf(threadId, 5));
+        yield* t3.effects.drain();
+        expect(yield* told).toEqual(["first", "second"]);
+        const ordinary = ThreadId.make("ordinary");
+        yield* t3.createOrdinaryThread(ordinary);
+        expect(yield* tell("outside", "outside", ordinary)).toBe("refused");
+        return threadId;
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+
+      yield* Effect.gen(function* () {
+        const { tell, told } = yield* useMessages(yield* useServer(install.turns), id);
+        for (const key of ["first", "second", "third"]) expect(yield* tell(key)).toBe("sent");
+        expect(yield* told).toEqual(["first", "second", "third"]);
       }).pipe(Effect.provide(install.server({ restarted: true })));
     }),
   ),

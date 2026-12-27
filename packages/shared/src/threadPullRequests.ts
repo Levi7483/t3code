@@ -14,6 +14,12 @@ export function visibleThreadPullRequests(
   return links.every(isVisible) ? links : links.filter(isVisible);
 }
 
+/** Whether a thread has this link only because T3 found the pull request in the same stack. */
+export const isOnlyInStack = (
+  { source, snapshot }: Pick<ThreadPullRequestLink, "source" | "snapshot">,
+  branch: string | null,
+): boolean => source === "stack" && (snapshot === null || snapshot.headBranch !== branch);
+
 export function threadPullRequestUpdatedAtMs(link: ThreadPullRequestLink): number {
   const value = link.snapshot?.updatedAt ?? link.linkedAt;
   const ms = Date.parse(value);

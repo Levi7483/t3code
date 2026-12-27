@@ -21,6 +21,7 @@ import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 
 import * as InitiativePlanService from "../../../initiatives/InitiativePlanService.ts";
+import * as InitiativeQueueService from "../../../initiatives/InitiativeQueueService.ts";
 import * as InitiativeStore from "../../../initiatives/InitiativeStore.ts";
 import * as InitiativeTaskService from "../../../initiatives/InitiativeTaskService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -216,7 +217,7 @@ export const InitiativePlannedTaskToolkit = Toolkit.make(
   taskListTool(
     PlannedAgentTask,
     "List this initiative's tasks in order, each with its worker, that worker's pull requests, and where it stands: its approval, what it waits for, why it hasn't started, and any note from the user sending it back. Descriptions are left out; read one with initiative_task_read.",
-  ),
+  ).addDependency(InitiativeQueueService.InitiativeQueueService),
   TaskReadTool,
   taskCreateTool(
     "Add a task to this initiative's task list without proposing it, for work to do later. It starts nothing. To get work started, use initiative_task_propose.",

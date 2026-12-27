@@ -8,6 +8,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import type { InitiativeTaskProposal } from "@t3tools/contracts/initiativePlan";
+import { InitiativeRunId } from "@t3tools/contracts/initiativeRun";
 import type {
   InitiativeTaskListResult,
   InitiativeTaskPlan,
@@ -63,8 +64,12 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as InitiativeQueueService from "./InitiativeQueueService.ts";
+import * as InitiativeRunStore from "./InitiativeRunStore.ts";
+import * as InitiativeStackBase from "./InitiativeStackBase.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
 import * as InitiativeWorkerStart from "./InitiativeWorkerStart.ts";
+import * as RunMessages from "./runMessages.ts";
+import type { StackBase, StackHead } from "./stackBase.ts";
 
 const modelOf = (driver: string, model: string): ModelSelection => ({
   instanceId: ProviderInstanceId.make(driver),
@@ -114,10 +119,24 @@ const proposal = (
   ...input,
 });
 
+/** The head of a pull request on branch `branch`. */
+const headOf = (branch: string, number: number, commit = "a".repeat(40)): StackHead => ({
+  pullRequest: { host: "github.com", repository: "acme/website", number },
+  branch,
+  commit,
+});
+const on = (head: StackHead): StackBase => ({ kind: "head", head });
+const waitsFor = (...ids: ReadonlyArray<string>): StackBase => ({
+  kind: "wait",
+  wait: { kind: "tasks", taskIds: ids.map(taskId) },
+});
+
 /** The real queue and database, around workers that are only started on paper. */
 const makeT3 = Effect.fn("makeT3")(function* (kit: InitiativeLinearKit) {
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const settings = yield* ServerSettings.ServerSettingsService;
+  const runStore = yield* Layer.build(Layer.fresh(InitiativeRunStore.layer));
+  const runs = Context.get(runStore, InitiativeRunStore.InitiativeRunStore);
   const providers = [
     provider("codex", "Codex (work)", "gpt-5"),
     provider("claudeAgent", "Claude (work)", "opus"),
@@ -137,6 +156,16 @@ const makeT3 = Effect.fn("makeT3")(function* (kit: InitiativeLinearKit) {
     /** What the host says of a pull request, by its address. */
     pullRequests: new Map<string, PullRequestState>(),
     settingsUnreadable: false,
+    /** The tasks whose base the run decides, and what is found when it is looked for. */
+    bases: new Map<
+      string,
+      {
+        readonly signature: string;
+        readonly waitsFor: ReadonlyArray<string>;
+        readonly base: StackBase;
+        readonly below?: number;
+      }
+    >(),
     /** Happens once a server's queue is built, before its first pass. */
     beforeFirstPass: Effect.void,
   };
@@ -146,8 +175,11 @@ const makeT3 = Effect.fn("makeT3")(function* (kit: InitiativeLinearKit) {
     readonly title: string;
     readonly brief: string;
     readonly target: unknown;
+    readonly base: { readonly branch: string; readonly commit: string } | undefined;
     readonly at: DateTime.Utc;
   }> = [];
+  /** The tasks whose base was looked for, in order. */
+  const resolved: Array<string> = [];
   const lookups: Array<string> = [];
   let reads = 0;
   const workers = new Map<
@@ -235,6 +267,7 @@ const makeT3 = Effect.fn("makeT3")(function* (kit: InitiativeLinearKit) {
       title,
       brief,
       target,
+      base,
       onSave,
     }) {
       starts.push({
@@ -243,6 +276,7 @@ const makeT3 = Effect.fn("makeT3")(function* (kit: InitiativeLinearKit) {
         title,
         brief,
         target,
+        base,
         at: yield* DateTime.now,
       });
       yield* reach(`fetch: ${title}`);
@@ -298,6 +332,27 @@ const makeT3 = Effect.fn("makeT3")(function* (kit: InitiativeLinearKit) {
     }),
   };
 
+  const stackBase: InitiativeStackBase.InitiativeStackBase["Service"] = {
+    bases: () =>
+      Effect.sync(
+        () =>
+          new Map(
+            [...outside.bases].flatMap(([id, { signature, waitsFor: awaited }]) =>
+              workers.has(id)
+                ? []
+                : [[taskId(id), { signature, waitsFor: awaited.map(taskId) }] as const],
+            ),
+          ),
+      ),
+    resolve: Effect.fn("resolve")(function* ({ taskId: id }) {
+      const { signature, base, below = null } = outside.bases.get(id)!;
+      resolved.push(id);
+      yield* reach(`base: ${id}`);
+      const runId = InitiativeRunId.make("run");
+      return { signature, base, below, runId, situation: signature };
+    }),
+  };
+
   /** Starts a server's queue. `crash` ends it with all it was doing, and another call is a restart. */
   const serve = Effect.gen(function* () {
     const scope = yield* Scope.fork(yield* Effect.scope);
@@ -305,20 +360,28 @@ const makeT3 = Effect.fn("makeT3")(function* (kit: InitiativeLinearKit) {
       Layer.provide(
         Layer.mergeAll(
           Layer.succeed(InitiativeWorkerStart.InitiativeWorkerStart, workerStart),
-          Layer.succeed(ServerSettings.ServerSettingsService, {
-            ...settings,
-            getSettings: Effect.suspend(() =>
-              outside.settingsUnreadable
-                ? Effect.fail(
-                    new ServerSettingsError({
-                      operation: "read-file",
-                      settingsPath: "settings.json",
-                    }),
-                  )
-                : settings.getSettings,
+          Layer.succeed(InitiativeStackBase.InitiativeStackBase, stackBase),
+          RunMessages.layer,
+        ).pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(
+              Layer.succeedContext(runStore),
+              Layer.succeed(ServerSettings.ServerSettingsService, {
+                ...settings,
+                getSettings: Effect.suspend(() =>
+                  outside.settingsUnreadable
+                    ? Effect.fail(
+                        new ServerSettingsError({
+                          operation: "read-file",
+                          settingsPath: "settings.json",
+                        }),
+                      )
+                    : settings.getSettings,
+                ),
+              }),
+              ProviderRegistryMock.layer(providers),
             ),
-          }),
-          ProviderRegistryMock.layer(providers),
+          ),
         ),
       ),
       Layer.fresh,
@@ -334,6 +397,7 @@ const makeT3 = Effect.fn("makeT3")(function* (kit: InitiativeLinearKit) {
             yield* reach(`lookup: ${url}`);
             return outside.pullRequests.get(url) ?? null;
           }),
+        readPullRequest: () => Effect.succeed(null),
       })
       .pipe(Scope.provide(scope));
     const list = ({ initiativeId }: Pick<LinkedInitiative, "initiativeId">) =>
@@ -404,6 +468,7 @@ const makeT3 = Effect.fn("makeT3")(function* (kit: InitiativeLinearKit) {
     outside,
     starts,
     lookups,
+    resolved,
     reads: () => reads,
     started: () => starts.map(({ title }) => title),
     holdAt,
@@ -494,6 +559,31 @@ const makeT3 = Effect.fn("makeT3")(function* (kit: InitiativeLinearKit) {
     create: (name = "website") =>
       Effect.flatMap(kit.createProject(name, `github.com/acme/${name}`), (projectId) =>
         kit.createInitiative(name, projectId),
+      ),
+    /** An autonomous run of the initiative that is going. */
+    run: Effect.fn("run")(function* ({ initiativeId }: LinkedInitiative) {
+      const runId = InitiativeRunId.make(`run:${initiativeId}`);
+      yield* runs.open({ runId, initiativeId, goal: "Ship it" });
+      yield* runs.move({ runId, from: ["first-questions"], to: "running" });
+    }),
+    /** A task whose worker has finished its turn. */
+    finished: Effect.fn("finished")(function* (initiative: LinkedInitiative, id: string) {
+      const { thread } = yield* saveWorker(
+        initiative.initiativeId,
+        ThreadId.make(id),
+        id,
+        "completed",
+      );
+      yield* initiative.create(id, { worker: thread.id });
+    }),
+    /** Where the task's worker is saved to have started. */
+    savedBase: (id: string) =>
+      Effect.map(
+        kit.sql<{ readonly branch: string; readonly commit: string; readonly pr: string | null }>`
+          SELECT base_branch AS "branch", base_commit AS "commit", base_pr_json AS "pr"
+          FROM initiative_task_plans WHERE task_id = ${id}
+        `,
+        ([row]) => ({ ...row!, pr: JSON.parse(row!.pr ?? "null") as unknown }),
       ),
     /** Proposes and approves these, each at once with the tasks it waits for. */
     plan: Effect.fn("plan")(function* (
@@ -1626,6 +1716,316 @@ const coordinators = McpToolkitSupport.makeScriptedProviderAdapter({
   capabilities: CodexProviderCapabilities,
   turns: [],
 });
+/** Long enough to look for a base in one pass and to start from it in the next. */
+const twoPasses = TestClock.adjust("20 seconds");
+const NO_BASE = { branch: null, commit: null, pr: null };
+
+it.effect("in a run a task starts on what it waits for, and holds up no other meanwhile", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const website = yield* t3.create();
+      yield* website.setWorkerLimit(10);
+      yield* t3.run(website);
+      yield* t3.finished(website, "A");
+      for (const id of ["Marked done", "Dropped"]) yield* website.create(id);
+      yield* t3.plan(website, [
+        proposal("On A", { waitsFor: ["Marked done", "A"] }),
+        proposal("On nothing", { waitsFor: ["Marked done"] }),
+        proposal("On dropped", { waitsFor: ["Dropped", "A"] }),
+        "Unrelated",
+      ]);
+      yield* website.update("Marked done", { resolution: "done" });
+      yield* website.update("Dropped", { resolution: "canceled" });
+      const head = headOf("a", 1);
+      const { bases } = t3.outside;
+      bases.set("On A", { signature: "1", waitsFor: ["Marked done", "A"], base: on(head) });
+      bases.set("On nothing", {
+        signature: "1",
+        waitsFor: ["Marked done"],
+        base: { kind: "default" },
+      });
+      bases.set("On dropped", { signature: "1", waitsFor: ["Dropped", "A"], base: on(head) });
+      const [onA, onNothing] = [
+        yield* t3.holdAt("base: On A"),
+        yield* t3.holdAt("base: On nothing"),
+      ];
+      const server = yield* t3.serve;
+      yield* twoPasses;
+      yield* onA.reached;
+      yield* onNothing.reached;
+      expect(t3.started()).toEqual(["Unrelated"]);
+      const { tasks } = yield* server.shows(website);
+      expect(tasks).toMatchObject({
+        "On A": { kind: "tasks", taskIds: ["A"] },
+        "On nothing": { kind: "tasks", taskIds: ["Marked done"] },
+        "On dropped": { kind: "canceled-task", taskId: "Dropped" },
+      });
+
+      yield* onA.release;
+      yield* onNothing.release;
+      yield* twoPasses;
+      const { branch, commit, pullRequest: pr } = head;
+      expect(t3.starts.map(({ title, brief, base }) => [title, brief, base])).toEqual([
+        ["Unrelated", "Unrelated", undefined],
+        [
+          "On A",
+          "On A\n\nYour branch starts from `a`, the branch of pull request #1, which isn't merged yet. Open your own pull request against `a`.",
+          { branch, commit },
+        ],
+        ["On nothing", "On nothing", undefined],
+      ]);
+      expect(yield* t3.savedBase("On A")).toEqual({ branch, commit, pr });
+      for (const id of ["Unrelated", "On nothing"]) {
+        expect(yield* t3.savedBase(id)).toEqual(NO_BASE);
+      }
+      expect(t3.resolved.toSorted()).toEqual(["On A", "On nothing"]);
+      yield* website.update("On A", { worker: ThreadId.make("A") });
+      expect(yield* t3.savedBase("On A")).toEqual(NO_BASE);
+    }),
+  ),
+);
+
+it.effect("a stopped queue is what holds a task back while its base isn't looked for", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const website = yield* t3.create();
+      yield* t3.run(website);
+      yield* website.create("A");
+      yield* t3.plan(website, [proposal("On A", { waitsFor: ["A"] })]);
+      yield* website.update("A", { resolution: "done" });
+      t3.outside.bases.set("On A", { signature: "1", waitsFor: ["A"], base: { kind: "default" } });
+      yield* t3.stop(website);
+      const server = yield* t3.serve;
+      yield* twoPasses;
+      expect((yield* server.shows(website)).tasks["On A"]).toEqual({ kind: "queue-stopped" });
+      expect(t3.resolved).toEqual([]);
+    }),
+  ),
+);
+
+it.effect("a base that changes while a worker starts gives no worker, problem or long wait", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const website = yield* t3.create();
+      yield* website.setWorkerLimit(10);
+      yield* t3.run(website);
+      yield* t3.finished(website, "A");
+      yield* t3.plan(website, [
+        proposal("Saved too late", { waitsFor: ["A"] }),
+        proposal("Fetched too late", { waitsFor: ["A"] }),
+      ]);
+      const [before, after] = [headOf("a", 1, "b".repeat(40)), headOf("a", 1, "c".repeat(40))];
+      const change = (id: string, signature: string, head: StackHead) =>
+        t3.outside.bases.set(id, { signature, waitsFor: ["A"], base: on(head) });
+      for (const id of ["Saved too late", "Fetched too late"]) change(id, "1", before);
+      const saving = yield* t3.holdAt("fetch: Saved too late");
+      const fetching = yield* t3.holdAt("fetch: Fetched too late");
+      t3.outside.failures.set("Fetched too late", startError("base-changed", "It changed."));
+      const server = yield* t3.serve;
+      yield* twoPasses;
+      yield* saving.reached;
+      yield* fetching.reached;
+
+      change("Saved too late", "2", after);
+      change("Fetched too late", "1", after);
+      const again = [
+        yield* t3.holdAt("base: Saved too late"),
+        yield* t3.holdAt("base: Fetched too late"),
+      ];
+      yield* saving.release;
+      yield* fetching.release;
+      yield* twoPasses;
+      for (const { reached } of again) yield* reached;
+      expect(yield* t3.workersOf(website)).toEqual(["A"]);
+      const waiting = { kind: "tasks", taskIds: ["A"] };
+      expect((yield* server.shows(website)).tasks).toMatchObject({
+        "Saved too late": waiting,
+        "Fetched too late": waiting,
+      });
+
+      t3.outside.failures.clear();
+      for (const { release } of again) yield* release;
+      yield* twoPasses;
+      expect(t3.starts.map(({ title, base }) => [title, base?.commit])).toEqual([
+        ["Saved too late", before.commit],
+        ["Fetched too late", before.commit],
+        ["Saved too late", after.commit],
+        ["Fetched too late", after.commit],
+      ]);
+      expect(yield* t3.workersOf(website)).toEqual(["A", "Fetched too late", "Saved too late"]);
+      expect((yield* t3.savedBase("Saved too late")).commit).toBe(after.commit);
+    }),
+  ),
+);
+
+it.effect("a run that ends while a worker is fetched gives no worker on unmerged work", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const website = yield* t3.create();
+      yield* t3.run(website);
+      yield* website.create("A");
+      yield* t3.plan(website, [proposal("On A", { waitsFor: ["A"] })]);
+      yield* website.update("A", { resolution: "done" });
+      const { bases } = t3.outside;
+      bases.set("On A", { signature: "1", waitsFor: ["A"], base: on(headOf("a", 1)) });
+      const fetching = yield* t3.holdAt("fetch: On A");
+      yield* t3.serve;
+      yield* twoPasses;
+      yield* fetching.reached;
+      bases.clear();
+      yield* fetching.release;
+      yield* TestClock.adjust("1 second");
+      expect(yield* t3.workersOf(website)).toEqual([]);
+    }),
+  ),
+);
+
+it.effect("a run that starts lets work start on what was finished before it", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const website = yield* t3.create();
+      yield* website.setWorkerLimit(10);
+      yield* t3.finished(website, "A");
+      yield* t3.plan(website, [proposal("On A", { waitsFor: ["A"] })]);
+      yield* t3.serve;
+      yield* twoPasses;
+      t3.outside.bases.set("On A", { signature: "1", waitsFor: ["A"], base: on(headOf("a", 1)) });
+      yield* TestClock.adjust("1 minute");
+      expect(t3.started()).toEqual([]);
+      yield* t3.run(website);
+      yield* twoPasses;
+      expect(t3.started()).toEqual(["On A"]);
+    }),
+  ),
+);
+
+it.effect("a base that couldn't be read is looked for a minute later, also for a rework", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const website = yield* t3.create();
+      yield* t3.run(website);
+      yield* t3.finished(website, "A");
+      yield* website.propose([proposal("Rework", { waitsFor: ["A"], description: "Use UTC." })]);
+      const own = headOf("dates", 7);
+      yield* t3.sql`UPDATE initiative_task_plans SET rework_round = 1,
+        rework_decision_id = 'dates', rework_pr_json = ${JSON.stringify(own.pullRequest)}
+        WHERE task_id = 'Rework'`;
+      yield* t3.approve(website, ["Rework"]);
+      const known = { signature: "1", waitsFor: ["A"] };
+      t3.outside.bases.set("Rework", { ...known, base: waitsFor("A") });
+      const server = yield* t3.serve;
+      yield* twoPasses;
+      expect((yield* server.shows(website)).tasks).toEqual({
+        A: "has a worker",
+        Rework: { kind: "tasks", taskIds: ["A"] },
+      });
+      t3.outside.bases.set("Rework", { ...known, base: on(own), below: 6 });
+      // Another pass doesn't look for it sooner.
+      yield* website.create("Something else");
+      yield* TestClock.adjust("30 seconds");
+      expect(t3.resolved).toEqual(["Rework"]);
+      yield* TestClock.adjust("40 seconds");
+      expect(t3.resolved).toEqual(["Rework", "Rework"]);
+      expect(t3.starts.map(({ brief, base }) => ({ brief, base }))).toEqual([
+        {
+          brief:
+            "Rework\n\nUse UTC.\n\nUpdate pull request #7. Commit here and push with `git push origin HEAD:dates`. Don't open another one and don't force-push. First bring the current head of #6 into your branch.",
+          base: { branch: own.branch, commit: own.commit },
+        },
+      ]);
+    }),
+  ),
+);
+
+it.effect("the coordinator hears once of work that isn't in one line, unless that passes", () =>
+  withQueue(
+    (t3) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const website = yield* t3.create();
+        yield* t3.run(website);
+        for (const id of ["Dates", "Export"]) yield* t3.finished(website, id);
+        yield* t3.plan(website, [
+          proposal("Both", { waitsFor: ["Dates", "Export"] }),
+          proposal("Passing", { waitsFor: ["Dates"] }),
+        ]);
+        const told = Effect.map(
+          orchestrator.getThreadProjection(website.initiativeId),
+          ({ messages }) => messages.map(({ text }) => text),
+        );
+        const both = {
+          kind: "base",
+          reason: "not-in-line",
+          taskIds: ["Dates", "Export"].map(taskId),
+        } as const;
+        const passing = {
+          kind: "base",
+          reason: "no-pull-request",
+          taskIds: [taskId("Dates")],
+        } as const;
+        const { bases } = t3.outside;
+        bases.set("Both", {
+          signature: "1",
+          waitsFor: both.taskIds,
+          base: { kind: "wait", wait: both },
+        });
+        bases.set("Passing", {
+          signature: "1",
+          waitsFor: passing.taskIds,
+          base: { kind: "wait", wait: passing },
+        });
+        const server = yield* t3.serve;
+        yield* twoPasses;
+        expect((yield* server.shows(website)).tasks).toMatchObject({
+          Both: both,
+          Passing: passing,
+        });
+        expect(yield* told).toEqual([]);
+        bases.set("Passing", {
+          signature: "2",
+          waitsFor: passing.taskIds,
+          base: on(headOf("dates", 1)),
+        });
+        yield* TestClock.adjust("70 seconds");
+        const once = [
+          '"Both" can\'t start yet: it needs "Dates" and "Export", and no branch contains all of their work. Put them in one line: have one worker bring the other\'s branch, or the default branch if that work is merged, into its own and push.',
+        ];
+        expect(yield* told).toEqual(once);
+        // The same work, of which only the other task is in the way now.
+        bases.set("Both", {
+          signature: "1",
+          waitsFor: both.taskIds,
+          base: {
+            kind: "wait",
+            wait: { ...both, reason: "no-pull-request", taskIds: [taskId("Dates")] },
+          },
+        });
+        yield* TestClock.adjust("3 minutes");
+        bases.set("Both", {
+          signature: "1",
+          waitsFor: both.taskIds,
+          base: {
+            kind: "wait",
+            wait: { ...both, reason: "no-pull-request", taskIds: [taskId("Export")] },
+          },
+        });
+        yield* TestClock.adjust("3 minutes");
+        const needs = (title: string) =>
+          `"Both" can't start yet: it needs "${title}", whose worker has finished without a pull request. Have it push its work and open one. If the task needs no pull request, set it to done with initiative_task_update.`;
+        once.push(needs("Dates"), needs("Export"));
+        expect(yield* told).toEqual(once);
+        yield* server.crash;
+        const looks = t3.resolved.length;
+        yield* t3.serve;
+        yield* TestClock.adjust("3 minutes");
+        expect(t3.resolved.slice(looks, looks + 2)).toEqual(["Both", "Both"]);
+        expect(yield* told).toEqual(once);
+        expect(t3.started()).toEqual(["Passing"]);
+      }),
+    { adapterRegistry: ProviderAdapterRegistry.layerFromAdapters([coordinators]) },
+  ),
+);
+
 it.effect("a worker's first turn is decided by its runs in order, not by what came later", () =>
   withQueue((t3) =>
     Effect.gen(function* () {
