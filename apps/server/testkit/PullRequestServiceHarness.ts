@@ -53,6 +53,7 @@ import * as WorkspacePaths from "../src/workspace/WorkspacePaths.ts";
 const layerTestConfig = ServerConfig.layerTest("/repo", "/tmp").pipe(
   Layer.provide(NodeServices.layer),
 );
+/** Its stores are its own: a runtime built beside it must not get ones on this database. */
 const layerNoInitiatives = InitiativeRunStore.layer.pipe(
   Layer.provideMerge(InitiativeStore.layer),
   Layer.provideMerge(SqlitePersistence.layerMemory),
@@ -60,6 +61,7 @@ const layerNoInitiatives = InitiativeRunStore.layer.pipe(
   Layer.provide(NodeServices.layer),
   Layer.provide(NodeCrypto.layer),
   Layer.orDie,
+  Layer.fresh,
 );
 type InitiativesLayer = Layer.Layer<
   SqlClient.SqlClient | InitiativeStore.InitiativeStore | InitiativeRunStore.InitiativeRunStore
