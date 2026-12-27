@@ -1,8 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
-import { initiativeBoardApproval } from "@t3tools/client-runtime/initiative-board";
+import {
+  applyInitiativeBoardMoves,
+  approvingMoves,
+  initiativeBoardApproval,
+} from "@t3tools/client-runtime/initiative-board";
 import { awaitsApproval } from "@t3tools/client-runtime/initiative-plan";
 import {
-  applyInitiativeTaskMoves,
+  type InitiativeQueueDrop,
   type InitiativeTaskMove,
   unlandedInitiativeTaskMoves,
 } from "@t3tools/client-runtime/initiative-task-list";
@@ -32,9 +36,11 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { type UnsavedPlace, useUnsavedTasks } from "./initiativeTaskDrafts";
 import { showInitiativeFailure } from "./showInitiativeFailure";
 import {
+  decidedTasks,
   INITIATIVE_TASK_FAILURE_TITLES,
   queueApproval,
   showInitiativeTaskFailure,
+  useDecidedTasks,
 } from "./useInitiativeTaskChanges";
 
 interface SendBackForm {
@@ -65,8 +71,8 @@ type AskedTask =
       readonly kind: "refused";
       readonly message: string;
       readonly read: number | undefined;
-      /** Whether a newer list still had the task waiting. Until then it may be about to go. */
-      readonly seenWaiting: boolean;
+      /** Whether it was on screen once a newer list still had the task waiting. */
+      readonly seen: boolean;
     };
 
 interface PlanState {
@@ -98,8 +104,8 @@ const setPlanState = (key: string, next: Partial<PlanState>) =>
     byThread: { ...byThread, [key]: { ...(byThread[key] ?? NOTHING_ASKED), ...next } },
   }));
 
-/** The tasks that nothing else can be sent for: until the reply, and then until a newer list. */
-const busyTasks = (
+/** The tasks with a request about the plan: until the reply, and then until a newer list. */
+const askedTasks = (
   { asked }: PlanState,
   read: number | undefined,
   what?: PlanRequest,
@@ -133,7 +139,30 @@ export async function showNotSent(why: keyof typeof NOT_SENT) {
   );
 }
 
-/** How many views show the rows of each initiative's plan. */
+/** Where each refusal is drawn, by initiative and task. A narrow board can hide some of it. */
+const refusalLines = new Map<string, ReadonlySet<Element>>();
+
+const refusalKey = (key: string, id: InitiativeTaskId) => JSON.stringify([key, id]);
+
+/** For each element that shows why a task was refused, while it is drawn. */
+export function addRefusalLine(key: string, id: InitiativeTaskId, element: Element) {
+  const line = refusalKey(key, id);
+  refusalLines.set(line, new Set([...(refusalLines.get(line) ?? []), element]));
+  // React adds this before the view around it, which has to be counted first.
+  queueMicrotask(() => settle(key));
+  return () => {
+    const others = [...(refusalLines.get(line) ?? [])].filter((other) => other !== element);
+    if (others.length === 0) refusalLines.delete(line);
+    else refusalLines.set(line, new Set(others));
+  };
+}
+
+const isDisplayed = (key: string, id: InitiativeTaskId) =>
+  [...(refusalLines.get(refusalKey(key, id)) ?? [])].some((element) =>
+    element.checkVisibility({ visibilityProperty: true }),
+  );
+
+/** How many views can show each initiative's refusals, if not right now. */
 const openViews = new Map<string, number>();
 
 function openView(key: string) {
@@ -147,8 +176,8 @@ function openView(key: string) {
 
 /**
  * Forgets what the list now shows. A refusal belongs to its task's row, and goes with it. But one
- * whose task leaves before a newer list had it there becomes a message of its own, as the user may
- * not have read it.
+ * that was never on screen with a newer list becomes a message of its own once its task leaves or
+ * the last view closes, as the user may not have read it.
  */
 function settle(key: string) {
   const { asked, form } = planState(key);
@@ -162,12 +191,12 @@ function settle(key: string) {
     if (state.kind === "sending" || (state.kind === "accepted" && state.read === read)) {
       next.set(id, state);
     } else if (state.kind === "refused") {
-      const { seenWaiting } = state;
+      const { seen } = state;
       const isWaiting = waiting?.has(id);
-      if (seenWaiting ? isWaiting !== false : isOpen && isWaiting === true) {
-        const isSeen = seenWaiting || state.read !== read;
-        next.set(id, isSeen === seenWaiting ? state : { ...state, seenWaiting: isSeen });
-      } else if (!seenWaiting) unread.add(state.message);
+      if (seen ? isWaiting !== false : isOpen && isWaiting === true) {
+        const isSeen = seen || (state.read !== read && isDisplayed(key, id));
+        next.set(id, isSeen === seen ? state : { ...state, seen: isSeen });
+      } else if (!seen) unread.add(state.message);
     }
   }
   const dropsForm = waiting?.size === 0 && form?.sending === false;
@@ -223,7 +252,7 @@ async function decide<A>(
       const message = refusals.get(id);
       return message === undefined
         ? { kind: "accepted", what, read }
-        : { kind: "refused", message, read, seenWaiting: false };
+        : { kind: "refused", message, read, seen: false };
     });
     settle(key);
     // Ends a read that began before the reply, so the next list is the newer one.
@@ -239,28 +268,26 @@ async function decide<A>(
 const refusedTasks = ({ results }: InitiativePlanApproveResult) =>
   new Map(results.flatMap(({ id, refused }) => (refused === null ? [] : [[id, refused.message]])));
 
-/** Where a task was dropped in Queued. */
-export type QueueGap = Pick<Parameters<typeof initiativeBoardApproval>[0], "heldIds" | "gap">;
-
 /** What a drop on Queued does by the list as it is now, with only the moves made before it. */
 function approvalNow(
   key: string,
-  { id, fingerprint }: PlanVersion,
-  held: QueueGap,
+  id: InitiativeTaskId,
+  drop: InitiativeQueueDrop,
   earlier: ReadonlyArray<InitiativeTaskMove>,
 ): ReturnType<typeof initiativeBoardApproval> {
   const saved = appAtomRegistry.get(initiativeTaskRowsAtom(key));
   if (saved === null) return { kind: "reordered" };
-  const tasks = saved.map(({ task }) => task);
   const read = appAtomRegistry.get(initiativeTaskReadAtom(key));
-  const moves = unlandedInitiativeTaskMoves(tasks, earlier, read);
-  const byId = new Map(saved.map((row) => [row.task.id, row]));
+  const moves = unlandedInitiativeTaskMoves(
+    saved.map(({ task }) => task),
+    earlier,
+    read,
+  );
   return initiativeBoardApproval({
-    rows: applyInitiativeTaskMoves(tasks, moves).flatMap((task) => byId.get(task.id) ?? []),
-    approving: moves.flatMap((move) => (move.approval === undefined ? [] : [move.id])),
+    rows: applyInitiativeBoardMoves(saved, moves),
+    approving: approvingMoves(moves),
     id,
-    fingerprint,
-    ...held,
+    ...drop,
   });
 }
 
@@ -323,18 +350,22 @@ export function usePlanActions(threadRef: ScopedThreadRef) {
   const sendTasksBack = useAtomCommand(serverEnvironment.sendBackInitiativePlan, options);
 
   const free = (ids: ReadonlyArray<InitiativeTaskId>) => {
-    const busyNow = busyTasks(planState(key), appAtomRegistry.get(initiativeTaskReadAtom(key)));
+    const readNow = appAtomRegistry.get(initiativeTaskReadAtom(key));
+    const busyNow = [...askedTasks(planState(key), readNow), ...decidedTasks(key)];
     return ids.filter((id) => !busyNow.includes(id));
   };
   const sendApproval = (tasks: InitiativePlanApproveInput["tasks"]) =>
     approveTasks({ environmentId, input: { initiativeId, tasks } });
 
-  const busy = busyTasks(state, read);
+  const busy = [...askedTasks(state, read), ...useDecidedTasks(key)];
   return {
-    /** The tasks that nothing can be sent for until their request is answered and shows. */
+    /**
+     * The tasks that nothing can be sent for: something was decided about them, here or with
+     * `useInitiativeTaskChanges`, and the list does not show it yet.
+     */
     busy,
     /** Those of them that are being approved. */
-    approving: busyTasks(state, read, "approve"),
+    approving: askedTasks(state, read, "approve"),
     /** Why a task that still waits for approval was refused last. */
     refused: new Map(
       [...state.asked].flatMap(([id, asked]) =>
@@ -366,26 +397,27 @@ export function usePlanActions(threadRef: ScopedThreadRef) {
     },
     /**
      * Approves a task dropped in Queued. It shows behind `after` in the initiative's order, null for
-     * the top and undefined for where it is. What comes of it is decided again once the moves made
-     * before it are answered.
+     * the top and undefined for where it is. Both that and what comes of it are worked out again
+     * until the moves made before it are answered.
      */
     approveAt: async (
-      version: PlanVersion,
+      id: InitiativeTaskId,
       after: InitiativeTaskId | null | undefined,
-      held: QueueGap,
+      drop: InitiativeQueueDrop,
     ) => {
-      const { id } = version;
+      const { fingerprint } = drop;
       if (free([id]).length === 0) return;
       const request = () =>
         queueApproval<Awaited<ReturnType<typeof sendApproval>> | keyof typeof NOT_SENT>(
           key,
-          { id, after },
-          async (earlier) => {
+          { id, after, drop },
+          async (earlier, placeAt) => {
             if (earlier === null) return { reply: "earlier-failed", isApproved: false };
-            const now = approvalNow(key, version, held, earlier);
+            const now = approvalNow(key, id, drop, earlier);
             if (now.kind !== "send") return { reply: now.kind, isApproved: false };
+            placeAt(now.after);
             const place = now.after === undefined ? {} : { after: now.after };
-            const reply = await sendApproval([{ ...version, ...place }]);
+            const reply = await sendApproval([{ id, fingerprint, ...place }]);
             const isApproved = reply._tag !== "Failure" && refusedTasks(reply.value).size === 0;
             return { reply, isApproved };
           },
@@ -416,16 +448,16 @@ export function usePlanActions(threadRef: ScopedThreadRef) {
 }
 
 /**
- * For every view that shows the plan's rows: drops what belonged to tasks that no longer wait for
+ * For every view that can show the plan's rows: drops what belonged to tasks that no longer wait for
  * approval, and tells the user the reasons that would go unread.
  */
-export function useForgetDecided(threadRef: ScopedThreadRef, showsRows = true) {
+export function useForgetDecided(threadRef: ScopedThreadRef, canShowRows = true) {
   const key = threadKey(threadRef);
   usePlanStates(({ byThread }) => byThread[key]);
   useAtomValue(initiativeTaskReadAtom(key));
   useAtomValue(initiativeTasksAtom(key));
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- counts the views on screen, as only they can show a reason that arrives later
-  useEffect(() => (showsRows ? openView(key) : undefined), [key, showsRows]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- counts the views, as a reason only waits to be read while one is open
+  useEffect(() => (canShowRows ? openView(key) : undefined), [key, canShowRows]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the server's list decides which tasks still wait, and neither a refusal nor a note may come back with another one
   useEffect(() => settle(key));
 }
