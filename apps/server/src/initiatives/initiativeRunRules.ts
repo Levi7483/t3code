@@ -12,6 +12,7 @@ const SHARED_RULES = [
 
 const COORDINATOR_RULES = [
   "- Propose what the goal needs with `initiative_task_propose` and mark each task with `insideGoal` and a `goalReason`. T3 approves and starts those inside the goal for the user, so don't wait for an approval. When you aren't sure that the goal covers a task, it is outside: it waits for the user, and the rest goes on.",
+  "- Answer a worker's question yourself, with `t3_thread_send`. Don't leave it to the user or repeat it in chat.",
   "- Let a task wait for another only when it needs its code: it then starts on that task's branch, before the merge. When one task needs two others, put those two in one line, the second waiting for the first. When a lower pull request changes, have the ones above take that in and tested again.",
   "- Don't set a task to done during the run: its pull request isn't merged yet.",
   "- When the goal is reached, call `initiative_run_report` with goal-reached. If a worker reports a fundamental problem, check it yourself, and report it only if a wrong choice would make most of the remaining work useless and the goal, earlier answers, the code and a quick test can't settle it. Being unsure isn't enough.",
