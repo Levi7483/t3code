@@ -483,7 +483,9 @@ describe("v2 thread shell lists", () => {
     const before = DateTime.makeUnsafe("2026-06-19T23:00:00.000Z");
     expect(show({ ...root, latestRunRequestedAt: before }, worker)).toBe("user_input");
     for (const status of ["queued", "running"] as const) {
-      expect(show({ ...root, status, activityRunStatus: status === "queued" ? null : status }, worker)).toBe("user_input");
+      expect(
+        show({ ...root, status, activityRunStatus: status === "queued" ? null : status }, worker),
+      ).toBe("user_input");
     }
     expect(show(root, { ...worker, archivedAt: askedAt })).toBeNull();
     expect(show(root, { ...worker, pendingRuntimeRequest: null })).toBeNull();

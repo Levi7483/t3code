@@ -64,6 +64,7 @@ import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 interface NotificationState extends ThreadNotificationObservation {
   readonly raw: OrchestrationV2ThreadShell;
   readonly subagentRequest: PendingSubagentRequest | null;
+  readonly workerQuestionId: string | null;
   readonly thread: EnvironmentThreadShell;
   readonly status: ThreadListStatus;
 }
@@ -420,8 +421,23 @@ export function startThreadNotifications(
         continue;
       }
       const thread = presentThreadShell(environmentId, rawThread, subagentRequest);
-      let status = resolveThreadListStatus(thread);
-      if (status === "ready" && thread.latestRun?.status === "failed") status = "failed";
+      const statusOf = (shown: EnvironmentThreadShell) => {
+        const listed = resolveThreadListStatus(shown);
+        return listed === "ready" && shown.latestRun?.status === "failed" ? "failed" : listed;
+      };
+      let status = statusOf(thread);
+      const workerQuestionId =
+        status === "input" &&
+        subagentRequest === "user_input" &&
+        resolveBackgroundThreadRequest(thread).requestId === null
+          ? newestWorkerQuestion(rawThread.id)
+          : null;
+      // A question can stay open for hours, so its coordinator's own runs still report their end.
+      const ownStatus =
+        workerQuestionId === null
+          ? status
+          : statusOf(presentThreadShell(environmentId, rawThread, null));
+      if (ownStatus === "failed" || ownStatus === "limited") status = ownStatus;
       // A side chat's requests notify through its parent.
       const needsAttention =
         status === "failed" ||
@@ -431,12 +447,13 @@ export function startThreadNotifications(
             status === "action" ||
             status === "request" ||
             status === "approval"));
-      const ownRequestId = needsAttention ? resolveBackgroundThreadRequest(thread).requestId : null;
-      const workerQuestionId =
-        ownRequestId === null && status === "input" && subagentRequest === "user_input"
-          ? newestWorkerQuestion(rawThread.id)
-          : null;
-      const requestId = ownRequestId ?? workerQuestionId;
+      const requestId = !needsAttention
+        ? null
+        : workerQuestionId === null
+          ? resolveBackgroundThreadRequest(thread).requestId
+          : status === "input"
+            ? workerQuestionId
+            : `${workerQuestionId}:${thread.latestRun?.runId ?? ""}`;
       // Queued messages become the latest run while a request stays pending, so a request
       // with an id is keyed by that id alone and announces once.
       const attention = !needsAttention
@@ -444,7 +461,7 @@ export function startThreadNotifications(
         : requestId !== null
           ? `${status}:${requestId}`
           : `${thread.latestRun?.runId ?? ""}:${status}`;
-      const completed = status === "ready" && thread.latestRun?.status === "completed";
+      const completed = ownStatus === "ready" && thread.latestRun?.status === "completed";
       const settled = completed && !monitorHoldsWakeCompletion(rawThread);
       const parsedCompletedAt = Date.parse(thread.latestRun?.completedAt ?? "");
       const completedAt = Number.isFinite(parsedCompletedAt) ? parsedCompletedAt : null;
@@ -455,13 +472,17 @@ export function startThreadNotifications(
         status,
         attention,
         requestId,
+        workerQuestionId,
         settled,
         completedAt: settled ? completedAt : null,
         backgroundWake: rawThread.latestRunBackgroundWake === true,
       };
       next.set(thread.id, state);
       // An initiative's list can load after its threads, which flags what was already open.
-      const isOldNews = workerQuestionId !== null && openAtStart.has(workerQuestionId);
+      const isOldNews =
+        workerQuestionId !== null &&
+        workerQuestionId !== prior?.workerQuestionId &&
+        openAtStart.has(workerQuestionId);
       changed.push([isOldNews ? undefined : prior, state]);
       closeVisitedPending(environmentId, thread);
     }

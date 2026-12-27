@@ -303,18 +303,23 @@ it.each([
   { asked: "before the app opened", requestId: "request-1", notified: 0 },
   { asked: "since", requestId: "request-2", notified: 1 },
 ])(
-  "notifies $notified times for a worker's question asked $asked, whatever its coordinator runs",
+  "notifies $notified times for a worker's question asked $asked, and still for its coordinator's runs",
   async ({ requestId, notified }) => {
     await using app = setup();
     app.setEnvironmentIds(["one"]);
-    const threads = (turnId: string) =>
+    const threads = (turnId: string, coordinator: Partial<typeof thread> = {}) =>
       shell(
-        { latestTurn: { turnId, state: "completed", completedAt: "2026-09-13T07:00:00.000Z" } },
+        {
+          latestTurn: { turnId, state: "completed", completedAt: "2026-09-13T07:00:00.000Z" },
+          ...coordinator,
+        },
         { id: "worker", hasPendingUserInput: true },
         { id: "last" },
       );
     state.shells.set("one", threads("turn-1"));
     app.start();
+    // Its value is dropped once nothing reads it, and the registry goes with the test.
+    registry.mount(childInputsAtom);
     registry.set(childInputsAtom, [
       {
         source: {
@@ -324,7 +329,7 @@ it.each([
       },
     ]);
     registry.set(noRequestsAtom, new Map([["thread", "user_input"]]));
-    state.shells.set("one", threads("turn-2"));
+    state.shells.set("one", threads("turn-1", { title: "Renamed" }));
     registry.set(
       noRequestsAtom,
       new Map([
@@ -334,6 +339,20 @@ it.each([
     );
     await vi.waitFor(() => expect(TestNotification.sent.at(-1)?.title).toBe("Approval needed"));
     expect(TestNotification.sent).toHaveLength(notified + 1);
+
+    // The question stays open while its coordinator works on.
+    const later = { completedAt: "2026-09-13T08:00:00.000Z" };
+    state.shells.set(
+      "one",
+      threads("turn-2", { latestTurn: { turnId: "turn-2", state: "completed", ...later } }),
+    );
+    await vi.waitFor(() => expect(TestNotification.sent.at(-1)?.title).toBe("Thread completed"));
+    state.shells.set(
+      "one",
+      threads("turn-3", { latestTurn: { turnId: "turn-3", state: "error", ...later } }),
+    );
+    await vi.waitFor(() => expect(TestNotification.sent.at(-1)?.title).toBe("Thread failed"));
+    expect(TestNotification.sent).toHaveLength(notified + 3);
   },
 );
 
