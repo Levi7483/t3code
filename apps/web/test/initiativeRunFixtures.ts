@@ -1,5 +1,6 @@
 // The interview of an initiative that ran on its own, for tests that open the app on it. Importing
 // the fake environment here does not mock the connection driver: each test file does that itself.
+import { finishPreview } from "@t3tools/client-runtime/initiative-interview";
 import type {
   InitiativeInterview,
   InitiativeRunAnswerInput,
@@ -45,6 +46,7 @@ export const heldPullRequest = (
   readyAt: null,
   readyError: null,
   seenState: "open",
+  seenDraft: true,
   ...fields,
 });
 
@@ -187,18 +189,23 @@ export function serveInterview(id: string, options: ServeInterviewOptions) {
   );
   stack.use(
     answerRpc(WS_METHODS.initiativeRunSubscribe, () =>
-      Stream.map(interview.subscribe(), ({ run, decisions, pullRequests }) => ({
-        run,
-        heldPullRequests: pullRequests.filter(({ state }) => state === "held").length,
-        notReadied: pullRequests.filter(({ readyError }) => readyError !== null).length,
-        unanswered: decisions.filter(
-          ({ kind, important, answer: given }) =>
-            kind === "decision" && important && given === null,
-        ).length,
-        awaitingRework: decisions.filter(({ reworkState }) => reworkState === "waiting").length,
-        workersWorking: options.workersWorking ?? 0,
-        goalCheck: { enabled: false, modelSelection: null },
-      })),
+      Stream.map(interview.subscribe(), (current) => {
+        const { run, decisions, pullRequests } = current;
+        return {
+          run,
+          interviewReady:
+            run.state === "ended" || (run.state === "rework" && !finishPreview(current).onlyWaits),
+          heldPullRequests: pullRequests.filter(({ state }) => state === "held").length,
+          notReadied: pullRequests.filter(({ readyError }) => readyError !== null).length,
+          unanswered: decisions.filter(
+            ({ kind, important, answer: given }) =>
+              kind === "decision" && important && given === null,
+          ).length,
+          awaitingRework: decisions.filter(({ reworkState }) => reworkState === "waiting").length,
+          workersWorking: options.workersWorking ?? 0,
+          goalCheck: { enabled: false, modelSelection: null },
+        };
+      }),
     ),
   );
   return {

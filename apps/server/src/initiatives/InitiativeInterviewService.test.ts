@@ -310,7 +310,7 @@ it.effect("Keep after all doesn't release half-done rework", () =>
       writes();
       const helper = yield* kit.worker("helper", run.worker("a"));
       const working = yield* kit.startTurn(helper);
-      yield* service.keepAfterAll({ ...run.ref, decisionId: first });
+      yield* service.keepAfterAll({ ...run.ref, decisionId: first, round: 1 });
       yield* kit.record({
         type: "run.updated",
         threadId: helper.id,
@@ -319,7 +319,8 @@ it.effect("Keep after all doesn't release half-done rework", () =>
       });
       const row = (yield* kit.runs.pullRequests(run.runId)).find(({ number }) => number === 2);
       yield* kit.runs.updatePullRequest(row!, { headSha: "2".repeat(40) });
-      yield* service.keepAfterAll({ ...run.ref, decisionId: second });
+      kit.host.set(2, { headSha: "2".repeat(40) });
+      yield* service.keepAfterAll({ ...run.ref, decisionId: second, round: 1 });
       yield* run.settle;
       expect(writes()).toEqual([]);
       expect(yield* run.state).toBe("rework");
@@ -495,7 +496,7 @@ it.effect("a restart goes on from the bottom, and a message that had to wait is 
       yield* service.answer({ ...run.ref, decisionId, answer: "change", text: "Luxon" });
       yield* run.finish;
       coordinator.outcome = "later";
-      yield* service.keepAfterAll({ ...run.ref, decisionId });
+      yield* service.keepAfterAll({ ...run.ref, decisionId, round: 1 });
       yield* run.settle;
       expect(yield* run.state).toBe("finished");
       coordinator.outcome = "sent";
@@ -516,6 +517,152 @@ it.effect("a restart goes on from the bottom, and a message that had to wait is 
   ),
 );
 
+it.effect("marks only the commits ready that the interview was about", () =>
+  withInterview(({ start, service, host, runs, writes }) =>
+    Effect.gen(function* () {
+      const run = yield* start({ a: { number: 1 } });
+      const push = (digit: string) => host.set(1, { headSha: digit.repeat(40) });
+      push("1");
+      const [row] = yield* runs.pullRequests(run.runId);
+      yield* runs.updatePullRequest(row!, { headSha: "1".repeat(40) });
+      yield* run.end;
+      host.refusing.add(1);
+      yield* run.finish;
+      host.refusing.clear();
+      writes();
+      const again = Effect.andThen(
+        service.retryReady({ ...run.ref, host: "github.com", repository: "acme/web", number: 1 }),
+        run.settle,
+      );
+      push("2");
+      yield* again;
+      expect(writes()).toEqual([]);
+      expect(yield* run.rows).toEqual([[1, "released", expect.stringContaining("new commits")]]);
+      push("3");
+      yield* again;
+      expect(writes()).toEqual([]);
+      yield* again;
+      expect(writes()).toEqual(["ready #1"]);
+      expect(host.pinned.at(-1)).toBe("3".repeat(40));
+      expect(yield* run.rows).toEqual([[1, "released", "ready"]]);
+    }),
+  ),
+);
+
+it.effect("turns off auto-merge that only just came on, also after a plain Merge click", () =>
+  withInterview(({ start, host, runs, writes, pullRequests, ref }) =>
+    Effect.gen(function* () {
+      const run = yield* start({ a: { number: 1 }, b: { number: 2 }, c: { number: 3 } });
+      yield* run.end;
+      yield* run.interview;
+      for (const row of yield* runs.pullRequests(run.runId)) {
+        if (row.number === 1) continue;
+        yield* runs.updatePullRequest(row, {
+          userMerged: row.number === 2 ? "merge" : "auto-merge",
+        });
+      }
+      yield* run.review;
+      // T3 has just read them, so it would have an answer from before the change.
+      for (const number of [1, 2, 3]) {
+        yield* pullRequests.detail({ ...ref(number), allowStale: false });
+        host.set(number, { autoMergeEnabled: true });
+      }
+      writes();
+      yield* run.finish;
+      expect(writes()).toEqual([
+        "disable-auto-merge #1",
+        "ready #1",
+        "disable-auto-merge #2",
+        "ready #2",
+        "ready #3",
+      ]);
+    }),
+  ),
+);
+
+it.effect("canceled rework doesn't let go of the draft that it made", () =>
+  withInterview((kit) =>
+    Effect.gen(function* () {
+      const { service, host, hosted, join, tasks, writes } = kit;
+      const run = yield* kit.start({ a: { number: 1 } });
+      const decisionId = yield* run.decide("a", "Dates?");
+      yield* run.end;
+      host.set(1, { state: "merged" });
+      yield* service.answer({ ...run.ref, decisionId, answer: "change", text: "Luxon" });
+      yield* run.finish;
+      yield* run.propose("rework", decisionId, 2);
+      const { id: worker } = yield* kit.worker("reworker", run.initiativeId);
+      const { initiativeId } = run;
+      yield* tasks.update({ initiativeId, id: taskId("rework"), worker });
+      yield* hosted(2);
+      yield* join(worker, 2);
+      yield* tasks.update({ initiativeId, id: taskId("rework"), resolution: "canceled" }, "user");
+      yield* run.interview;
+      yield* run.review;
+      writes();
+      yield* run.finish;
+      expect(writes()).toEqual([]);
+      expect((yield* run.rows).at(-1)).toEqual([2, "held", null]);
+    }),
+  ),
+);
+
+it.effect("Keep after all takes back only the answer that the user saw", () =>
+  withInterview(({ start, service, runs, writes }) =>
+    Effect.gen(function* () {
+      const run = yield* start({ a: { number: 1 } });
+      const decisionId = yield* run.decide("a", "Dates?");
+      yield* run.end;
+      const change = (text: string) =>
+        Effect.andThen(
+          service.answer({ ...run.ref, decisionId, answer: "change", text }),
+          run.finish,
+        );
+      yield* change("Luxon");
+      yield* runs.updateDecision(run.runId, decisionId, {
+        reworkState: "ready",
+        answer: null,
+        answerText: null,
+        round: 2,
+      });
+      yield* run.review;
+      yield* change("Temporal");
+      writes();
+      const keep = (round: number) => service.keepAfterAll({ ...run.ref, decisionId, round });
+      expect(yield* refusal(keep(1))).toMatchObject({ reason: "changed" });
+      expect(yield* run.decisions).toMatchObject({ "Dates?": { reworkState: "waiting" } });
+      yield* keep(2);
+      yield* run.settle;
+      expect(writes()).toEqual(["ready #1"]);
+    }),
+  ),
+);
+
+it.effect("Keep after all leaves the run open while a worker is busy", () =>
+  withInterview((kit) =>
+    Effect.gen(function* () {
+      const run = yield* kit.start({});
+      const decisionId = yield* run.decide(null, "Dates?", { taskIds: [] });
+      yield* run.end;
+      yield* kit.service.answer({ ...run.ref, decisionId, answer: "change", text: "Luxon" });
+      yield* run.finish;
+      const worker = yield* kit.worker("late", run.initiativeId);
+      const working = yield* kit.startTurn(worker);
+      yield* kit.service.keepAfterAll({ ...run.ref, decisionId, round: 1 });
+      expect(yield* run.state).toBe("rework");
+      expect((yield* refusal(run.finish)).message).toContain("isn't done yet");
+      yield* kit.record({
+        type: "run.updated",
+        threadId: worker.id,
+        runId: working.id,
+        payload: { ...working, status: "completed" },
+      });
+      yield* run.finish;
+      expect(yield* run.state).toBe("finished");
+    }),
+  ),
+);
+
 it.effect("Keep after all releases only what nothing else holds", () =>
   withInterview(({ start, service, runs, writes }) =>
     Effect.gen(function* () {
@@ -525,7 +672,7 @@ it.effect("Keep after all releases only what nothing else holds", () =>
       const third = yield* run.decide("c", "Third?");
       yield* run.end;
       const keep = (decisionId: typeof first) =>
-        Effect.andThen(service.keepAfterAll({ ...run.ref, decisionId }), run.settle);
+        Effect.andThen(service.keepAfterAll({ ...run.ref, decisionId, round: 1 }), run.settle);
       expect(yield* refusal(keep(first))).toMatchObject({ reason: "wrong-status" });
       for (const decisionId of [first, second, third]) {
         yield* service.answer({ ...run.ref, decisionId, answer: "change", text: "Other" });
@@ -577,7 +724,7 @@ it.effect("Keep after all doesn't release what no interview has shown", () =>
       yield* run.interview;
       yield* run.review;
       writes();
-      yield* service.keepAfterAll({ ...run.ref, decisionId });
+      yield* service.keepAfterAll({ ...run.ref, decisionId, round: 1 });
       yield* run.settle;
       expect(writes()).toEqual(["ready #1"]);
       expect(yield* run.state).toBe("rework");
@@ -606,7 +753,7 @@ it.effect("Keep after all cancels proposed rework, and is refused once that has 
         const shown = (yield* run.interview).decisions[0]!;
         expect(shown).toMatchObject({ reworkState: "waiting", reworkTaskIds: ["rework"] });
 
-        const keep = service.keepAfterAll({ ...run.ref, decisionId });
+        const keep = service.keepAfterAll({ ...run.ref, decisionId, round: 1 });
         const outcome = Effect.map(
           tasks.list(initiativeId),
           ({ tasks: list }) => list.find(({ id }) => id === "rework")?.resolution?.outcome,
@@ -650,6 +797,13 @@ it.effect("an open question of the run needs what the user wants", () =>
       expect(yield* refusal(service.answer({ ...input, answer: "keep" }))).toMatchObject({
         reason: "invalid",
       });
+      yield* service.answer({ ...input, answer: "change", text: "The customer's" });
+      // Rework that is done can be kept, though the agent never chose anything.
+      const rework = (reworkState: "ready" | null) =>
+        runs.updateDecision(run.runId, decision.decisionId, { reworkState });
+      yield* rework("ready");
+      yield* service.answer({ ...input, answer: "keep" });
+      yield* rework(null);
       yield* service.answer({ ...input, answer: "change", text: "The customer's" });
       yield* run.finish;
       // Nothing open rests on it, so nothing waits for rework.

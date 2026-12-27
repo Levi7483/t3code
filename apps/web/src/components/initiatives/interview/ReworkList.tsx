@@ -96,12 +96,14 @@ function KeepAfterAll({
 }) {
   const gt = useGT();
   const [isAsking, setIsAsking] = useState(false);
+  // The answer the user was asked about, which another device can change meanwhile.
+  const [asked, setAsked] = useState(decision);
   const [isBusy, setIsBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const keep = async () => {
     setIsAsking(false);
     setIsBusy(true);
-    setError(await actions.keepAfterAll(decision.id));
+    setError(await actions.keepAfterAll(asked));
     setIsBusy(false);
   };
   return (
@@ -111,7 +113,10 @@ function KeepAfterAll({
         variant="outline"
         aria-label={gt`Keep after all: ${{ question: decision.question }}`}
         disabled={isBusy || !actions.canFinish}
-        onClick={() => setIsAsking(true)}
+        onClick={() => {
+          setAsked(decision);
+          setIsAsking(true);
+        }}
       >
         <T>Keep after all</T>
       </Button>

@@ -21,7 +21,7 @@ import * as InitiativeStore from "./InitiativeStore.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
 import * as InitiativeWorkerStart from "./InitiativeWorkerStart.ts";
 import { readInterviewFacts } from "./interviewFacts.ts";
-import { interviewFingerprint, wasMergedInto } from "./runInterview.ts";
+import { interviewFingerprint, isInterviewReady, wasMergedInto } from "./runInterview.ts";
 
 /** The events that can change whether a worker works. */
 const WORK_CHANGES = [
@@ -155,6 +155,7 @@ const make = Effect.gen(function* () {
             notReadied: 0,
             unanswered: 0,
             awaitingRework: 0,
+            interviewReady: false,
           };
         const [counts] = yield* sql<{
           readonly held: number;
@@ -182,6 +183,12 @@ const make = Effect.gen(function* () {
               WHERE run_id = ${run.runId} AND rework_state = 'waiting'
             ) AS "awaitingRework"
         `;
+        const interviewReady =
+          run.state === "rework"
+            ? yield* Effect.map(readInterviewFacts(sql, runs, run), (facts) =>
+                isInterviewReady(run, facts.decisions, facts.pullRequests),
+              )
+            : run.state === "ended";
         return {
           run: toRun(run),
           goalCheck,
@@ -189,6 +196,7 @@ const make = Effect.gen(function* () {
           notReadied: counts!.notReadied,
           unanswered: counts!.unanswered,
           awaitingRework: counts!.awaitingRework,
+          interviewReady,
         };
       }),
     );
@@ -265,6 +273,7 @@ const make = Effect.gen(function* () {
             readyAt: pr.readyAt,
             readyError: pr.readyError,
             seenState: pr.seenState,
+            seenDraft: pr.seenDraft,
           })),
           approvedTasks: tasks.flatMap(({ id, title, approvedByRun, reason }) =>
             approvedByRun === run.runId ? { taskId: id, title, reason } : [],

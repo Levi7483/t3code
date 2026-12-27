@@ -62,6 +62,7 @@ it.effect("a client follows the run's status, and its working workers only while
         notReadied: 0,
         unanswered: 0,
         awaitingRework: 0,
+        interviewReady: false,
         workersWorking: 0,
         goalCheck: { enabled: true, modelSelection: { instanceId: "codex", model: "gpt-5" } },
       };
@@ -126,6 +127,7 @@ it.effect("a client follows the run's status, and its working workers only while
       yield* move("running", { to: "ended", values: { ended: { reason: "user" } } });
       expect(yield* client.next).toMatchObject({
         run: { state: "ended", ended: { at, reason: "user", detail: null } },
+        interviewReady: true,
         workersWorking: 2,
       });
       yield* move("ended", {
@@ -257,6 +259,7 @@ it.effect("the interview has the run's decisions with their pull requests and re
         readyAt: null,
         readyError: null,
         seenState: null,
+        seenDraft: null,
         ...facts,
       });
       const shown = {

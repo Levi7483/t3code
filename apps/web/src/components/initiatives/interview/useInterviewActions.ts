@@ -5,7 +5,6 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   InitiativeRunAnswer,
   InitiativeRunDecision,
-  InitiativeRunDecisionId,
   InitiativeRunId,
   InitiativeRunPullRequest,
 } from "@t3tools/contracts/initiativeRun";
@@ -81,8 +80,8 @@ export function useInterviewActions(threadRef: ScopedThreadRef, runId: Initiativ
       ),
     finish: (fingerprint: string) =>
       outcomeOf(finish({ environmentId, input: { ...run, fingerprint } })),
-    keepAfterAll: (decisionId: InitiativeRunDecisionId) =>
-      outcomeOf(keepAfterAll({ environmentId, input: { ...run, decisionId } })),
+    keepAfterAll: ({ id: decisionId, round }: InitiativeRunDecision) =>
+      outcomeOf(keepAfterAll({ environmentId, input: { ...run, decisionId, round } })),
     retryReady: ({ host, repository, number }: InitiativeRunPullRequest) =>
       outcomeOf(retryReady({ environmentId, input: { ...run, host, repository, number } })),
     close: () => outcomeOf(close({ environmentId, input: run })),

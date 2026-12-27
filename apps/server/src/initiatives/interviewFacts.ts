@@ -18,14 +18,12 @@ export const readInterviewFacts = Effect.fnUntraced(function* (
   const rows = yield* sql<{
     readonly id: string;
     readonly title: string;
-    readonly canceled: number;
     readonly approvedByRun: string | null;
     readonly reason: string | null;
     readonly reworks: string | null;
     readonly reworkRound: number | null;
   }>`
-    SELECT t.task_id AS "id", t.title, COALESCE(t.resolution, '') = 'canceled' AS "canceled",
-      p.approved_by_run AS "approvedByRun", p.goal_reason AS "reason",
+    SELECT t.task_id AS "id", t.title, p.approved_by_run AS "approvedByRun", p.goal_reason AS "reason",
       p.rework_decision_id AS "reworks", p.rework_round AS "reworkRound"
     FROM initiative_tasks t
     JOIN initiative_task_plans p
@@ -33,14 +31,11 @@ export const readInterviewFacts = Effect.fnUntraced(function* (
     WHERE t.coordinator_thread_id = ${run.coordinatorThreadId}
     ORDER BY t.position, t.created_at, t.task_id
   `;
-  const tasks = rows.map(({ id, canceled, ...row }) => ({
-    ...row,
-    id: InitiativeTaskId.make(id),
-    canceled: canceled === 1,
-  }));
+  const tasks = rows.map(({ id, ...row }) => ({ ...row, id: InitiativeTaskId.make(id) }));
   const decisions = (yield* runs.decisions(run.runId)).map((decision) => {
     const reworks = tasks.filter(({ reworks: id }) => id === decision.decisionId);
-    const reworking = reworks.flatMap(({ id, canceled }) => (canceled ? [] : [id]));
+    // Also of a canceled one: what its worker has made is still there.
+    const reworking = reworks.map(({ id }) => id);
     const touched = new Set([
       ...pullRequestsTouched(decision, pullRequests),
       // A pull request that only its rework changes has to wait for the answer as well.

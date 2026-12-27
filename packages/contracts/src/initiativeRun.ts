@@ -151,6 +151,7 @@ export const InitiativeRunPullRequest = Schema.Struct({
   readyAt: Schema.NullOr(IsoDateTime),
   readyError: Schema.NullOr(Schema.String),
   seenState: ForwardCompatibleNullable(PullRequestState),
+  seenDraft: Schema.NullOr(Schema.Boolean),
 });
 export type InitiativeRunPullRequest = typeof InitiativeRunPullRequest.Type;
 
@@ -198,6 +199,8 @@ export const InitiativeRunStatus = Schema.Struct({
   unanswered: Schema.Int,
   /** Changed answers whose rework isn't done. */
   awaitingRework: Schema.Int,
+  /** The user can go on with the interview, and not only wait for rework. */
+  interviewReady: Schema.Boolean,
   workersWorking: Schema.Int,
   goalCheck: Schema.Struct({
     enabled: Schema.Boolean,
@@ -249,6 +252,8 @@ export type InitiativeRunFinishInput = typeof InitiativeRunFinishInput.Type;
 export const InitiativeRunKeepAfterAllInput = Schema.Struct({
   ...InitiativeRunRef,
   decisionId: InitiativeRunDecisionId,
+  /** The decision's, as the user saw it: a later answer to it isn't meant. */
+  round: Schema.Int,
 });
 export type InitiativeRunKeepAfterAllInput = typeof InitiativeRunKeepAfterAllInput.Type;
 

@@ -156,13 +156,31 @@ const make = Effect.gen(function* () {
     const { projectId, host, repository, number } = row;
     const ref = { projectId, host, repository, number };
     const server = { kind: "server" } as const;
+    // `detail` alone can answer from before a change that was made outside T3.
+    yield* pullRequests.invalidate({ reference: ref });
     const seen = yield* pullRequests.detail({ ...ref, allowStale: false });
     if (seen.state === "open" && seen.isDraft === true) {
+      const { headSha } = seen;
+      if (
+        headSha != null &&
+        row.headSha !== null &&
+        !PullRequestService.isHeadSha(headSha, row.headSha)
+      ) {
+        // Saved, so that trying again is for these commits and no later ones.
+        yield* runs.updatePullRequest(row, { headSha });
+        return yield* refuse(
+          "changed",
+          "It got new commits after the interview, so it stays a draft. Look at them, then try again.",
+        );
+      }
       // Ready, it would merge itself without anyone having decided that.
-      if (mergesItself(seen) && row.userMerged === null) {
+      if (mergesItself(seen) && row.userMerged !== "auto-merge") {
         yield* pullRequests.runAction({ ...ref, action: "disable-auto-merge" }, server);
       }
-      yield* pullRequests.runAction({ ...ref, action: "ready" }, server);
+      yield* pullRequests.runAction(
+        { ...ref, action: "ready", ...(headSha == null ? {} : { expectedHeadSha: headSha }) },
+        server,
+      );
     }
     yield* runs.updatePullRequest(row, {
       readyAt: yield* nowIso,
@@ -363,7 +381,8 @@ const make = Effect.gen(function* () {
         if (
           input.answer === "keep" &&
           decision.kind === "fundamental" &&
-          decision.choice === null
+          decision.choice === null &&
+          decision.reworkState !== "ready"
         ) {
           return yield* refuse("invalid", "Nothing was chosen here. Say what you want.");
         }
@@ -446,7 +465,7 @@ const make = Effect.gen(function* () {
 
   const keepAfterAll: InitiativeInterviewService["Service"]["keepAfterAll"] = Effect.fn(
     "InitiativeInterviewService.keepAfterAll",
-  )(function* ({ decisionId, ...input }) {
+  )(function* ({ decisionId, round, ...input }) {
     const { runId } = input;
     const { workerIds, titles } = yield* Effect.flatMap(readRun(input), readWork).pipe(
       Effect.mapError(checkFailed),
@@ -460,6 +479,12 @@ const make = Effect.gen(function* () {
           const decision = facts.decisions.find((saved) => saved.decisionId === decisionId);
           if (decision === undefined) {
             return yield* refuse("not-found", "This decision is no longer in the interview.");
+          }
+          if (decision.round !== round) {
+            return yield* refuse(
+              "changed",
+              "You changed this answer again since. Look at it first.",
+            );
           }
           if (decision.reworkState === "kept") return false;
           if (run.state === "finished" || run.state === "closed") {
@@ -503,7 +528,8 @@ const make = Effect.gen(function* () {
           yield* runs.move({
             runId,
             from: [run.state],
-            to: (yield* isOver(run, run.round)) ? "finished" : run.state,
+            // A finished run couldn't hold what a worker opens next.
+            to: titles.length === 0 && (yield* isOver(run, run.round)) ? "finished" : run.state,
             values: covered,
           });
           return true;
