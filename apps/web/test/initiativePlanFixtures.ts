@@ -88,6 +88,8 @@ export interface ServePlanOptions {
   readonly announced?: boolean;
   /** Whether the server suggests Linear updates. None wait until `setWaitingSuggestions`. */
   readonly suggestions?: boolean;
+  /** Whether initiatives can run on their own. */
+  readonly runs?: boolean;
   /** Threads beside the coordinator's own. */
   readonly threads?: (initiative: ThreadId) => ReadonlyArray<FakeThread>;
   /** Answers the nth change. `save` does what the server does with it. */
@@ -147,6 +149,7 @@ export function servePlan(id: string, options: ServePlanOptions) {
         initiativePlanApproval: options.announced ?? true,
         initiativeLinear: options.suggestions ?? false,
         initiativeLinearSuggestions: options.suggestions ?? false,
+        initiativeRuns: options.runs ?? false,
         acceptCommands: true,
       },
     ),

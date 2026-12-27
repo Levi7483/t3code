@@ -288,9 +288,12 @@ function Answer({
             else saveChange();
           }}
         >
-          <label className="flex flex-col gap-1">
-            <T>What do you want instead?</T>
+          <div className="flex flex-col gap-1">
+            <label htmlFor={`${formId}-text`}>
+              <T>What do you want instead?</T>
+            </label>
             <Textarea
+              id={`${formId}-text`}
               rows={3}
               autoFocus
               aria-invalid={isTooLong}
@@ -298,7 +301,7 @@ function Answer({
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
             />
-          </label>
+          </div>
           {isTooLong ? (
             <p className="text-destructive" role="alert">
               {gt`Your answer can be at most ${{ max: INITIATIVE_RUN_TEXT_MAX_CHARS.toLocaleString(locale) }} characters. It has ${{ length: text.length.toLocaleString(locale) }}.`}
