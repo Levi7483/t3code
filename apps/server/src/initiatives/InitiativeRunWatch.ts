@@ -186,8 +186,11 @@ const make = Effect.gen(function* () {
     const ref = refOf(row);
     const askedAt = yield* Clock.currentTimeMillis;
     let seen: Seen = yield* pullRequests.summary(ref, { bypassCache: true });
-    // Some hosts tell only in full whether it will merge itself, or is from a fork.
-    if (seen.state === "open" && (seen.autoMergeEnabled === undefined || row.seenAt === null)) {
+    // A summary can omit draft or auto-merge status and the source repository.
+    if (
+      seen.state === "open" &&
+      (seen.autoMergeEnabled === undefined || seen.isDraft === undefined || row.seenAt === null)
+    ) {
       seen = yield* pullRequests.detail({ ...ref, allowStale: false });
     }
     return { seen, observedAt: Math.min(askedAt, seen.observedAt ?? askedAt) };
@@ -371,8 +374,16 @@ const make = Effect.gen(function* () {
           ...culpritOf(by, threads, row.number),
           row,
         });
-      if (isOpen && seen.isDraft === false && !row.userReadied && !row.notDraft) {
-        yield* problem("ready", `Pull request #${row.number} was marked ready outside T3`, "ready");
+      if (
+        isOpen &&
+        seen.isDraft === false &&
+        !row.userReadied &&
+        !row.notDraft &&
+        row.seenDraft !== false
+      ) {
+        // A restart between saving the problem and the new state must reuse the same key.
+        const key = row.seenDraft === true ? `ready:${row.seenAt}` : "ready";
+        yield* problem(key, `Pull request #${row.number} was marked ready outside T3`, "ready");
       }
       if (seen.state === "merged" && row.userMerged === null) {
         yield* problem("merged", `Pull request #${row.number} was merged outside T3`, "merge");

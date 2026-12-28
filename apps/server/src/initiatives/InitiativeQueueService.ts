@@ -612,13 +612,13 @@ const make = Effect.gen(function* () {
     (started: { readonly commitsLeftOut: number; readonly sharesFolder: boolean }) =>
       tasks.transact(
         Effect.gen(function* () {
-          const ended = yield* sql`
+          const [released] = yield* sql<{ readonly approvedByRun: string | null }>`
             UPDATE initiative_task_plans SET start_command_id = NULL
             WHERE coordinator_thread_id = ${initiativeId} AND task_id = ${id}
               AND start_command_id = ${commandId}
-            RETURNING task_id
+            RETURNING approved_by_run AS "approvedByRun"
           `;
-          if (ended.length === 0) return false;
+          if (released === undefined) return false;
           const list = yield* bases.list(initiativeId);
           const plan = list.tasks.find((task) => task.id === id)?.plan;
           if (plan === undefined || plan.fingerprint !== fingerprint) return false;
@@ -626,6 +626,11 @@ const make = Effect.gen(function* () {
           const facts = yield* readFacts(initiativeId, list, inspection);
           if (startBlocker(plan, facts) !== null) return false;
           if (!bases.startsAt(initiativeId, id, base)) return false;
+          if (released.approvedByRun !== null) {
+            const run = yield* runs.current(initiativeId);
+            if (run?.runId !== released.approvedByRun || !isRunWorking(run)) return false;
+            if ((yield* readDueEnd(runs, run)) !== null) return false;
+          }
           yield* tasks.linkStarted({
             initiativeId,
             id,

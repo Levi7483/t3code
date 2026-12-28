@@ -1881,6 +1881,49 @@ it.effect("a run that ends while a worker is fetched gives no worker on unmerged
   ),
 );
 
+it.effect.each(["stop", "deadline"] as const)(
+  "only the user's own approval survives a run ending during fetch: %s",
+  (end) =>
+    withQueue((t3) =>
+      Effect.gen(function* () {
+        const website = yield* t3.create();
+        yield* website.setWorkerLimit(2);
+        yield* t3.run(website);
+        yield* t3.plan(website, ["Automatic", "Manual"]);
+        const { runId } = (yield* t3.runs.current(website.initiativeId))!;
+        yield* t3.sql`UPDATE initiative_task_plans SET approved_by_run = ${runId} WHERE task_id = 'Automatic'`;
+        const automatic = yield* t3.holdAt("fetch: Automatic");
+        const manual = yield* t3.holdAt("fetch: Manual");
+        yield* t3.serve;
+        yield* twoPasses;
+        yield* automatic.reached;
+        yield* manual.reached;
+        if (end === "stop") {
+          yield* t3.runs.move({
+            runId,
+            from: ["running"],
+            to: "ended",
+            values: { ended: { reason: "user" } },
+          });
+        } else {
+          yield* t3.runs.move({
+            runId,
+            from: ["running"],
+            to: "running",
+            values: { endsAt: DateTime.formatIso(yield* DateTime.now) },
+          });
+        }
+        yield* automatic.release;
+        yield* manual.release;
+        yield* twoPasses;
+        expect(yield* t3.workersOf(website)).toEqual(["Manual"]);
+        expect(
+          yield* t3.sql`SELECT task_id FROM initiative_task_plans WHERE start_command_id IS NOT NULL`,
+        ).toEqual([]);
+      }),
+    ),
+);
+
 it.effect("an approval from before a run ended is used up when its start gives no worker", () =>
   withQueue((t3) =>
     Effect.gen(function* () {

@@ -180,14 +180,18 @@ const makeServiceKit = Effect.fn("makeServiceKit")(function* (kit: HeldPullReque
     );
     const services = yield* InitiativeRunService.layer.pipe(
       Layer.provideMerge(InitiativeQueueService.layer),
-      Layer.provide(Layer.mergeAll(layerStart, InitiativeRunWatch.layer, RunMessages.layer)),
+      Layer.provideMerge(Layer.mergeAll(layerStart, InitiativeRunWatch.layer, RunMessages.layer)),
       Layer.provide(layerShared),
       Layer.fresh,
       Layer.buildWithScope(scope),
     );
     const service = Context.get(services, InitiativeRunService.InitiativeRunService);
     yield* service.work().pipe(Scope.provide(scope));
-    return { ...service, crash: Scope.close(scope, Exit.void) };
+    return {
+      ...service,
+      watch: Context.get(services, InitiativeRunWatch.InitiativeRunWatch),
+      crash: Scope.close(scope, Exit.void),
+    };
   });
 
   const runsOf = (threadId: ThreadId) =>
@@ -834,6 +838,46 @@ it.effect("a new run waits until the last one's pull requests are ready", () =>
       yield* kit.sql`UPDATE initiative_run_pull_requests SET ready_at = ${"1970-01-01T00:00:00.000Z"}`;
       yield* next;
       expect(yield* run.run).toMatchObject({ runId: "second", state: "first-questions" });
+    }),
+  ),
+);
+
+it.effect("marking a held draft ready again ends the continued run again", () =>
+  withRunService((kit) =>
+    Effect.gen(function* () {
+      const server = yield* kit.serve;
+      const run = yield* kit.create(server);
+      yield* run.running();
+      const worker = yield* run.busy("Building");
+      yield* kit.hosted(1);
+      yield* kit.join(worker, 1);
+      const { runId } = run.ref;
+      const problems = Effect.map(kit.runs.decisions(runId), (rows) =>
+        rows.filter(({ kind }) => kind === "problem"),
+      );
+      const ready = Effect.gen(function* () {
+        kit.host.set(1, { isDraft: false });
+        yield* server.watch.check(runId);
+        yield* TICK;
+      });
+      yield* ready;
+      expect(yield* run.ended).toMatchObject({ state: "ended", reason: "bypassed" });
+      kit.host.set(1, { isDraft: true });
+      yield* server.watch.check(runId);
+      yield* run.start();
+      yield* TICK;
+      expect(yield* run.state).toBe("running");
+      yield* ready;
+      expect(yield* run.ended).toMatchObject({ state: "ended", reason: "bypassed" });
+      expect(yield* problems).toHaveLength(2);
+
+      yield* run.start();
+      yield* server.crash;
+      const restarted = yield* kit.serve;
+      yield* restarted.watch.check(runId);
+      yield* TICK;
+      expect(yield* run.state).toBe("running");
+      expect(yield* problems).toHaveLength(2);
     }),
   ),
 );
