@@ -186,21 +186,20 @@ export function describeMcpElicitation(
   };
 }
 
-export function persistableCodexMcpTool(
+export function codexMcpToolApproval(
   payload: EffectCodexSchema.McpServerElicitationRequestParams,
-): string | undefined {
+): typeof CodexMcpToolApprovalMetadata.Type | undefined {
   const metadata = payload._meta;
   const form = mcpElicitationFormFields(payload);
   if (
     !isCodexMcpToolApprovalMetadata(metadata) ||
-    !metadata.persist.includes("always") ||
     form === undefined ||
     Object.keys(form.properties ?? {}).length !== 0 ||
     (form.required?.length ?? 0) !== 0
   ) {
     return undefined;
   }
-  return metadata.tool_name;
+  return metadata;
 }
 
 // The Claude SDK drops the server's `_meta.persist`, so the schema is the only session signal it passes on.

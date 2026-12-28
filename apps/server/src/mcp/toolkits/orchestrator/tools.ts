@@ -265,6 +265,21 @@ const ThreadListTool = Tool.make("t3_thread_list", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true);
 
+const ThreadPeekTool = Tool.make("t3_thread_peek", {
+  description:
+    "Read a thread for context without marking child results delivered. Use this for Explain. View messages (default) or activity. For older items pass beforePosition=earlierPosition. For cut-off text pass itemId and textOffset=nextTextOffset.",
+  parameters: OrchestratorMcpThreadReadInput,
+  success: OrchestratorMcpThreadReadResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Read a T3 thread for context")
+  .annotate(Tool.Strict, true)
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true);
+
 const ThreadReadTool = Tool.make("t3_thread_read", {
   description:
     "Read any thread by id. View `messages` (default) or `activity` (all items). Newest first; older: `beforePosition=earlierPosition`; from the start: `afterPosition=-1`, then `nextPosition`. Cut-off text: `itemId`, `textOffset=nextTextOffset`. Reading a child's final result marks it delivered. In your reply, name it as its `link` verbatim.",
@@ -419,6 +434,7 @@ export const OrchestratorToolkit = Toolkit.make(
   CreateThreadsTool,
   ThreadListTool,
   ThreadReadTool,
+  ThreadPeekTool,
   ThreadUpdateTool,
   ThreadSendTool,
   ThreadWaitTool,
