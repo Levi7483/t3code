@@ -929,6 +929,12 @@ it.for([0, 60])("fits a narrow window with %i decisions", async (count) => {
   expect(page.getByRole("article").elements()).toHaveLength(count);
   const main = document.querySelector("main")!;
   expect(main.scrollWidth).toBeLessThanOrEqual(main.clientWidth);
+  // Only the list scrolls, so that the bar with Finish stays at the bottom.
+  document.querySelectorAll("article").forEach((article) => article.scrollIntoView());
+  await expect.element(finish()).toBeInViewport();
+  expect(finish().element().getBoundingClientRect().bottom).toBeGreaterThan(
+    window.innerHeight - 40,
+  );
   for (const article of page.getByRole("article").elements()) {
     expect(article.scrollWidth).toBeLessThanOrEqual(article.clientWidth);
   }

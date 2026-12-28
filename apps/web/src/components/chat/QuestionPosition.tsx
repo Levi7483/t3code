@@ -9,11 +9,12 @@ export function QuestionPosition({ place }: { readonly place: Place }) {
   const total = place.total.toLocaleString(locale);
   if (place.isAbout) return gt`Question ${{ position }} of about ${{ total }}`;
   return (
-    <>
+    // Without a positioned parent, the hidden text would make the page around a scroller scroll too.
+    <span className="relative">
       <span aria-hidden dir="ltr">
         {position}/{total}
       </span>
       <span className="sr-only">{gt`Question ${{ position }} of ${{ total }}`}</span>
-    </>
+    </span>
   );
 }
