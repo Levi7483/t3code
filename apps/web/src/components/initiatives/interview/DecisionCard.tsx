@@ -250,7 +250,11 @@ export function DecisionCard({
         )}
         {actions != null ? null : decision.reworkState === "kept" ? (
           <p>
-            <T>You kept what the agent chose after all.</T>
+            {isOneWayDoor(decision) ? (
+              <T>You approved what the agent chose after all.</T>
+            ) : (
+              <T>You kept what the agent chose after all.</T>
+            )}
           </p>
         ) : decision.answer === "keep" ? (
           <p>{isOneWayDoor(decision) ? <T>You approved this.</T> : <T>You kept this.</T>}</p>

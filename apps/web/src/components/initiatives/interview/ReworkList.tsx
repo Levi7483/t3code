@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { isOneWayDoor } from "@t3tools/client-runtime/initiative-interview";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { InitiativeInterview, InitiativeRunDecision } from "@t3tools/contracts/initiativeRun";
@@ -111,14 +112,18 @@ function KeepAfterAll({
       <Button
         size="sm"
         variant="outline"
-        aria-label={gt`Keep after all: ${{ question: decision.question }}`}
+        aria-label={
+          isOneWayDoor(decision)
+            ? gt`Approve one-way door: ${{ question: decision.question }}`
+            : gt`Keep after all: ${{ question: decision.question }}`
+        }
         disabled={isBusy || !actions.canFinish}
         onClick={() => {
           setAsked(decision);
           setIsAsking(true);
         }}
       >
-        <T>Keep after all</T>
+        {isOneWayDoor(decision) ? <T>Approve one-way door</T> : <T>Keep after all</T>}
       </Button>
       {error === null ? null : (
         <p className="text-destructive" role="alert">
@@ -129,7 +134,11 @@ function KeepAfterAll({
         <AlertDialogPopup>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              <T>Keep what the agent chose after all?</T>
+              {isOneWayDoor(asked) ? (
+                <T>Approve this one-way door after all?</T>
+              ) : (
+                <T>Keep what the agent chose after all?</T>
+              )}
             </AlertDialogTitle>
             <AlertDialogDescription>
               <T>
@@ -144,7 +153,7 @@ function KeepAfterAll({
               <T>Cancel</T>
             </AlertDialogClose>
             <Button onClick={() => void keep()}>
-              <T>Keep after all</T>
+              {isOneWayDoor(asked) ? <T>Approve one-way door</T> : <T>Keep after all</T>}
             </Button>
           </AlertDialogFooter>
         </AlertDialogPopup>

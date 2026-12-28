@@ -645,6 +645,28 @@ it("lists the changed answers before it finishes, and lets a slip be put back", 
   ]);
 });
 
+it("says that putting back the choice of a one-way door approves it", async () => {
+  await using opened = await openInterview("interview-approve-back", {
+    decisions: [
+      decision(HOSTING, [], { undoable: false, answer: "change", answerText: "Here" }),
+      decision(COLORS, [], { undoable: null, answer: "change", answerText: "Dark blue" }),
+      decision(FRAMEWORK, [], { answer: "change", answerText: "Use Astro" }),
+    ],
+  });
+  await finish().click();
+  await expect
+    .element(dialog().getByRole("button", { name: `Put back “${FRAMEWORK}”` }))
+    .toBeVisible();
+  await expect
+    .element(dialog().getByRole("button", { name: `Approve one-way door: ${COLORS}` }))
+    .toHaveTextContent("Approve one-way door");
+  await dialog()
+    .getByRole("button", { name: `Approve one-way door: ${HOSTING}` })
+    .click();
+  await expect.element(dialog().getByText(HOSTING)).not.toBeInTheDocument();
+  expect(opened.server.calls).toMatchObject([{ input: { decisionId: HOSTING, answer: "keep" } }]);
+});
+
 it("doesn't finish once an answered question is put back, and leads to it", async () => {
   await using _ = await openInterview("interview-put-back", {
     decisions: [
@@ -801,12 +823,21 @@ it("keeps what was typed when saving fails, and says why", async () => {
   await expect.element(page.getByLabelText("What do you want instead?")).toHaveValue("Use Astro");
 });
 
-it("shows the proposed rework for approval, and can keep the choice after all", async () => {
+it.for([
+  { door: "two-way", undoable: true, keep: "Keep after all", title: /^Keep what the agent chose/ },
+  {
+    door: "one-way",
+    undoable: false,
+    keep: "Approve one-way door",
+    title: /^Approve this one-way/,
+  },
+])("shows the proposed rework, and can keep the choice of a $door door after all", async (kind) => {
   const rework = plannedTask("rework-1", "Rebuild it with Astro", proposed);
-  await using opened = await openInterview("interview-rework", {
+  await using opened = await openInterview(`interview-rework-${kind.door}`, {
     run: { state: "rework", round: 2 },
     decisions: [
       decision(FRAMEWORK, [11], {
+        undoable: kind.undoable,
         answer: "change",
         answerText: "Use Astro",
         changedTo: "Use Astro",
@@ -824,11 +855,10 @@ it("shows the proposed rework for approval, and can keep the choice after all", 
   await expect.element(page.getByText("Unrelated task")).not.toBeInTheDocument();
   // Only the rework is left, so there is nothing to finish.
   await expect.element(finish()).not.toBeInTheDocument();
-  await card(FRAMEWORK)
-    .getByRole("button", { name: /^Keep after all/ })
-    .click();
+  await button(FRAMEWORK, `${kind.keep}: ${FRAMEWORK}`).click();
   expect(opened.server.calls).toEqual([]);
-  await confirmation().getByRole("button", { name: "Keep after all" }).click();
+  await expect.element(confirmation().getByRole("heading", { name: kind.title })).toBeVisible();
+  await confirmation().getByRole("button", { name: kind.keep }).click();
   await expect.element(page.getByRole("heading", { name: "Already settled" })).toBeVisible();
   expect(opened.server.calls).toMatchObject([
     { method: WS_METHODS.initiativeRunKeepAfterAll, input: { round: 1 } },

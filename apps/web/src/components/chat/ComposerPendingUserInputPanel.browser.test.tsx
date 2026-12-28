@@ -95,13 +95,15 @@ it("shows the agent's own count of a long interview in place of the count of one
       onDismiss={vi.fn()}
     />
   );
-  await using screen = await render(asking("5/12 Layout", "6/12 Colors"));
+  await using screen = await render(asking("#5/12 Layout", "#6/12 Colors"));
   const header = screen.getByRole("button", { name: /Layout/ });
   await expect.element(header).toHaveAccessibleName("Layout Question 5 of 12");
-  await screen.rerender(asking("5/~12 Layout"));
+  await screen.rerender(asking("#5/~12 Layout"));
   await expect.element(header).toHaveAccessibleName("Layout Question 5 of about 12");
   await screen.rerender(asking("Layout", "Colors"));
   await expect.element(header).toHaveAccessibleName("Layout Question 1 of 2");
+  await screen.rerender(asking("1/2 Layout", "Colors"));
+  await expect.element(header).toHaveAccessibleName("1/2 Layout Question 1 of 2");
   await screen.rerender(asking("Layout"));
   await expect.element(header).toHaveAccessibleName("Layout");
 });
