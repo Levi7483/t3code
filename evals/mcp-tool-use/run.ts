@@ -2147,6 +2147,7 @@ export const t3Default = (
         nextCursor: end < matching.length ? String(end) : null,
       };
     }
+    case "t3_thread_peek":
     case "t3_thread_read": {
       const threadId = valueText(input.threadId);
       const asking = sample.testCase.setup.world?.pendingQuestions?.[threadId];
@@ -2382,6 +2383,7 @@ const withProductFields = (name: string, value: unknown, child: boolean): unknow
       const running = task.status === "running" && task.next === undefined;
       return running ? { ...task, next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT } : task;
     }
+    case "t3_thread_peek":
     case "t3_thread_read":
       return { ...value, thread: withReadOnly(linked(value.thread)) };
     case "t3_thread_launch":

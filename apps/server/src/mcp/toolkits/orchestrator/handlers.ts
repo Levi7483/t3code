@@ -1,4 +1,7 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import {
+  OrchestratorMcpFailure,
+  type OrchestratorMcpThreadReadInput,
+} from "@t3tools/contracts/orchestratorMcp";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
 
@@ -25,6 +28,21 @@ const UNMATCHED_WAIT_CODES = {
   finished: "task_not_found_finished",
   never_listed: "task_not_found_never_listed",
 } as const;
+
+const threadRead = (delivery: "acknowledge" | "preserve") =>
+  McpToolAccess.afterForwarding(
+    McpToolAccess.readsHistory((input: OrchestratorMcpThreadReadInput) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        return yield* service.readThread(scope, input, delivery);
+      }),
+    ),
+    (_input, _environmentId, read) =>
+      Effect.map(groupsHidden, (hidden) =>
+        hidden ? { ...read, thread: withoutGroup(read.thread) } : read,
+      ),
+  );
 
 const handlers = {
   orchestrator_capabilities: McpToolAccess.reads((input) =>
@@ -212,19 +230,8 @@ const handlers = {
         }),
       })),
   ),
-  t3_thread_read: McpToolAccess.afterForwarding(
-    McpToolAccess.readsHistory((input) =>
-      Effect.gen(function* () {
-        const scope = yield* McpInvocationContext.McpInvocationContext;
-        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-        return yield* service.readThread(scope, input);
-      }),
-    ),
-    (_input, _environmentId, read) =>
-      Effect.map(groupsHidden, (hidden) =>
-        hidden ? { ...read, thread: withoutGroup(read.thread) } : read,
-      ),
-  ),
+  t3_thread_read: threadRead("acknowledge"),
+  t3_thread_peek: threadRead("preserve"),
   t3_thread_update: McpToolAccess.writesThreads(
     (input) => [input.threadId],
     (input) =>

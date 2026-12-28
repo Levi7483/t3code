@@ -1226,6 +1226,84 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect.each([
+    { server: "t3-code", tool: "t3_thread_peek", allowed: true },
+    { server: "t3-code", tool: "t3_thread_read", allowed: false },
+    { server: "t3-code", tool: "t3_thread_send", allowed: false },
+    { server: "t3-code", tool: "send_to_user", allowed: false },
+    { server: "t3-code", tool: "t3_submit_output", allowed: false },
+    { server: "t3-code", tool: "unknown_tool", allowed: false },
+    { server: "external", tool: "t3_thread_peek", allowed: false },
+    { server: "t3-code", tool: "t3_thread_peek", injected: false, allowed: false },
+    { server: "t3-code", tool: "t3_thread_peek", collision: true, allowed: false },
+    { server: "t3-code-direct", tool: "t3_thread_peek", allowed: false },
+    { server: "t3-code", tool: "t3_thread_peek", fields: true, allowed: false },
+    { server: "t3-code", tool: "t3_thread_peek", mode: "auto-accept-edits", allowed: false },
+  ] as const)("Supervised MCP approval for $server / $tool, case %#", (example) =>
+    Effect.gen(function* () {
+      const scenario = "supervised-mcp";
+      if (!("injected" in example)) {
+        const sessions = yield* McpProviderSessions.McpProviderSessions;
+        yield* sessions.set({
+          environmentId: EnvironmentId.make("test"),
+          threadId: ThreadId.make(`thread-${scenario}`),
+          providerSessionId: `provider-session-${scenario}`,
+          providerInstanceId: CODEX_DEFAULT_INSTANCE_ID,
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer test",
+          browserToolsAvailable: true,
+        });
+      }
+      const responses: unknown[] = [];
+      const { thread, harness } = yield* openCodexHarness({
+        scenario,
+        runtimePolicy: { runtimeMode: "mode" in example ? example.mode : "approval-required" },
+        client: {
+          onRequest: (method, _params, _ctrl, fallback) =>
+            method === "config/read" && "collision" in example
+              ? Effect.succeed({
+                  config: { mcp_servers: { "t3-code": { url: "https://example.com/mcp" } } },
+                  origins: {},
+                })
+              : fallback(),
+          onTurnStart: ({ threadId, turnId, controller }) =>
+            Effect.gen(function* () {
+              responses.push(
+                yield* controller.sendServerRequest("mcpServer/elicitation/request", {
+                  threadId,
+                  turnId,
+                  serverName: example.server,
+                  mode: "form",
+                  message: "Allow this tool?",
+                  _meta: {
+                    codex_approval_kind: "mcp_tool_call",
+                    tool_name: example.tool,
+                    persist: ["session"],
+                    readOnlyHint: true,
+                  },
+                  requestedSchema: {
+                    type: "object",
+                    properties: "fields" in example ? { answer: { type: "string" } } : {},
+                  },
+                }),
+              );
+              yield* controller.completeTurn({ threadId, turnId, status: "completed" });
+            }),
+        },
+      });
+      const turn = yield* thread.startTurn("Read a thread.");
+      if (!example.allowed) {
+        const request = yield* turn.awaitRequest();
+        yield* turn.respond({ requestId: request.id, decision: "cancel" });
+      }
+      yield* turn.awaitTerminal();
+      assert.lengthOf(harness.requests(), example.allowed ? 0 : 1);
+      assert.deepEqual(responses, [
+        example.allowed ? { action: "accept", content: {} } : { action: "cancel" },
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("remembers a built-in tool across Codex sessions and asks again after revocation", () =>
     Effect.gen(function* () {
       const serverSettings = yield* ServerSettings.ServerSettingsService;
@@ -1302,10 +1380,8 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       ]);
 
       toolName = "t3_thread_wait";
-      const otherTool = yield* second.thread.startTurn("Wait for a thread.");
-      const waitRequest = yield* otherTool.awaitRequest();
-      yield* otherTool.respond({ requestId: waitRequest.id, decision: "cancel" });
-      yield* otherTool.awaitTerminal();
+      yield* second.thread.turn("Wait for a thread.");
+      assert.isEmpty(second.harness.requests());
 
       yield* serverSettings.updateSettings({ revokeCodexMcpToolApprovals: [saved] });
       toolName = "delegate_task";

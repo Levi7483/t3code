@@ -180,7 +180,7 @@ import {
 } from "../../provider/CodexDeveloperInstructions.ts";
 import {
   describeMcpElicitation,
-  persistableCodexMcpTool,
+  codexMcpToolApproval,
   toMcpElicitationResponse,
 } from "../../provider/CodexMcpElicitation.ts";
 import {
@@ -208,6 +208,7 @@ import {
   MCP_APP_OUTPUT_KEY,
   MCP_APP_RESOURCE_SCHEME,
 } from "@t3tools/shared/mcpApp";
+import { supervisedCodexReadOnlyTools } from "../../mcp/ReadOnlyTools.ts";
 import { snapshotMcpApp } from "../../mcpApps/McpAppSnapshot.ts";
 import {
   ProviderAdapterDriverCreateError,
@@ -3041,6 +3042,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             servers: ReadonlySet<string>;
             backgroundCompaction: boolean;
             hasT3Mcp: boolean;
+            knownMcpConfig: boolean;
             nativeSubagents: boolean;
           }
         >();
@@ -3059,6 +3061,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             // An in-place resume cannot change async compaction or Codex's own subagents.
             backgroundCompaction: previous?.backgroundCompaction ?? backgroundCompaction,
             hasT3Mcp: previous?.hasT3Mcp ?? hasT3Mcp,
+            knownMcpConfig: previous?.knownMcpConfig ?? names !== NO_CODEX_MCP_SERVER_NAMES,
             nativeSubagents: previous?.nativeSubagents ?? nativeSubagents,
           });
         };
@@ -7829,11 +7832,29 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 ? payload.elicitationId
                 : `mcp-elicitation:${payload.serverName}`;
             const described = describeMcpElicitation(payload);
-            const tool = persistableCodexMcpTool(payload);
             const server = payload.serverName;
-            const projectApproval: CodexMcpToolApproval | undefined =
+            const config = loadedConfig.get(payload.threadId);
+            const approval =
               ownRequest === undefined &&
-              loadedConfig.get(payload.threadId)?.hasT3Mcp === true &&
+              config?.hasT3Mcp === true &&
+              (server === CODEX_T3_MCP_SERVER || server === CODEX_T3_DIRECT_MCP_SERVER)
+                ? codexMcpToolApproval(payload)
+                : undefined;
+            const tool = approval?.tool_name;
+            if (
+              context.input.runtimePolicy.runtimeMode === "approval-required" &&
+              tool !== undefined &&
+              context.providerThread.nativeThreadRef?.nativeId === payload.threadId &&
+              config?.knownMcpConfig === true &&
+              !config.servers.has(server) &&
+              supervisedCodexReadOnlyTools.has(tool) &&
+              McpProviderSession.CODEX_DIRECT_ONLY_T3_TOOL_SET.has(tool) ===
+                (server === CODEX_T3_DIRECT_MCP_SERVER)
+            ) {
+              return acceptance;
+            }
+            const projectApproval: CodexMcpToolApproval | undefined =
+              approval?.persist.includes("always") &&
               (server === CODEX_T3_MCP_SERVER || server === CODEX_T3_DIRECT_MCP_SERVER) &&
               tool !== undefined &&
               resolveT3McpToolId(tool) === tool

@@ -692,6 +692,13 @@ describe("orchestrator MCP toolkit", () => {
         ).pipe(Effect.withTracer(tracer));
         expect(parentlessRead.isError).not.toBe(true);
         expect(transferReads).toHaveLength(0);
+        const peek = yield* invoke("t3_thread_peek", {
+          threadId: delegated.childThreadId,
+          limit: 100,
+          maxCharsPerItem: 50_000,
+        });
+        expect(peek.isError).not.toBe(true);
+        expect(peek.structuredContent).toEqual(parentlessRead.structuredContent);
         const afterParentlessRead = yield* orchestrator.getThreadProjection(parentThreadId);
         expect(
           afterParentlessRead.subagents.find((task) => task.id === queuedFollowup.taskId)
