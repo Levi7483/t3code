@@ -18,6 +18,7 @@ import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
 import * as McpServer from "effect/ai/McpServer";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
@@ -49,6 +50,11 @@ import * as InitiativeRuns from "../initiatives/InitiativeRuns.ts";
 import * as IssueService from "../issue/IssueService.ts";
 import * as IssueTrackerConnections from "../issue/IssueTrackerConnections.ts";
 import * as IssueTrackerRegistry from "../issue/IssueTrackerRegistry.ts";
+import {
+  claudeReadOnlyTools,
+  codexReadOnlyTools,
+  supervisedCodexReadOnlyTools,
+} from "../mcp/ReadOnlyTools.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
@@ -332,12 +338,20 @@ const layerRunService = InitiativeRunService.layer.pipe(
   Layer.provide(Scheduler.layer),
 );
 
-const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
-  Layer.provide(layerRunService),
-  Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-  Layer.provide(PullRequestSyncReactor.layer),
-  Layer.provide(layerPeersAndHandoff),
-);
+const makeToolLayer = (includeOptionalTools: boolean) =>
+  (includeOptionalTools
+    ? Layer.merge(McpHttpServer.layerTools, McpHttpServer.layerToolSearch).pipe(
+        Layer.provide(FeatureFlags.layerTest({ homeWidgets: true })),
+      )
+    : McpHttpServer.layerTools
+  ).pipe(
+    Layer.provide(layerRunService),
+    Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+    Layer.provide(PullRequestSyncReactor.layer),
+    Layer.provide(layerPeersAndHandoff),
+  );
+
+const layerAdvertisedTools = makeToolLayer(false);
 
 const utf8Bytes = (text: string) => Buffer.byteLength(text, "utf8");
 
@@ -382,6 +396,24 @@ const scriptedClaude: ProviderInstance = {
   }),
   textGeneration: {} as ProviderInstance["textGeneration"],
 };
+
+it.layer(makeToolLayer(true))("MCP approval lists", (it) => {
+  it.effect("Claude and Codex exemptions name registered read-only tools", () =>
+    Effect.gen(function* () {
+      const { tools } = yield* McpServer.McpServer;
+      const registered = new Map(tools.map(({ tool, annotations }) => [tool.name, annotations]));
+      for (const tool of [...claudeReadOnlyTools, ...codexReadOnlyTools]) {
+        const annotations = registered.get(tool.name);
+        expect(annotations && Context.get(annotations, Tool.Readonly), tool.name).toBe(true);
+      }
+      expect(Context.get(registered.get("device_list")!, Tool.Readonly)).toBe(true);
+      expect(supervisedCodexReadOnlyTools.has("device_list")).toBe(false);
+      expect([...supervisedCodexReadOnlyTools]).toEqual(
+        codexReadOnlyTools.map((tool) => tool.name),
+      );
+    }),
+  );
+});
 
 it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
   // Claude Code loads these tools up front instead of behind ToolSearch, outside this budget.

@@ -76,6 +76,7 @@ import {
   initiativeContextEntries,
 } from "../../apps/server/src/provider/CodexDeveloperInstructions.ts";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
+import { questionExplanationMessage } from "../../packages/client-runtime/src/questionExplanation.ts";
 import { makeSideChatContext } from "../../apps/server/src/orchestration-v2/ContextHandoffService.ts";
 import {
   scheduledResponseContext,
@@ -523,7 +524,11 @@ export const McpToolUseCase = Schema.Struct({
     ),
     /** The thread is a side chat's first turn: T3 puts the parent's digest ahead of `prompt`. */
     sideChat: Schema.optional(
-      Schema.Struct({ parentThreadId: Schema.String, digest: Schema.Array(Schema.String) }),
+      Schema.Struct({
+        parentThreadId: Schema.String,
+        digest: Schema.Array(Schema.String),
+        explain: Schema.optional(OrchestrationV2UserInputQuestion),
+      }),
     ),
   }),
   /** Empty to resume a top-level thread without side-chat context after its last tool result. */
@@ -4014,6 +4019,8 @@ const main = Effect.gen(function* () {
         }),
       );
       const { remoteQuestion: question, workerQuestion, sentBack, changedAnswers } = testCase.setup;
+      const explain = testCase.setup.sideChat?.explain;
+      const prompt = explain ? questionExplanationMessage({ question: explain }) : testCase.prompt;
       return {
         ...testCase,
         prompt:
@@ -4028,7 +4035,7 @@ const main = Effect.gen(function* () {
             : question === undefined
               ? sentBack === undefined
                 ? changedAnswers === undefined
-                  ? testCase.prompt
+                  ? prompt
                   : answersText(
                       changedAnswers.map((answer) => ({ ...answer, reworkState: "waiting" })),
                     )
