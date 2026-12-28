@@ -3547,6 +3547,7 @@ const CHOICES =
 const FORMAT_QUESTION = {
   header: "Old files",
   question: "Which one do you want: A, B or C?",
+  context: "The import waits for this. Unsure? The agent would keep both.",
   options: [
     { label: "A: Keep both formats", description: "Reads old and new files." },
     { label: "B: Drop the old one", description: "B: Drop the old one" },

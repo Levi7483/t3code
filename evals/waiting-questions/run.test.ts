@@ -11,6 +11,7 @@ const files = { waiting: true, questions: [[/files/i]] } as const;
 const lettered: Expected = { ...files, choices: [["A", "B"]] };
 const yesOrNone: Expected = { ...files, choices: [[], ["Yes", "No"]] };
 const anyChoices: Expected = { ...files, choices: null };
+const keepOrDrop: Expected = { ...anyChoices, offers: [/keep/i, /drop/i], mentions: [/disk/i] };
 
 it.each<readonly [string, Expected, Found, ReadonlyArray<string>]>([
   ["silence when it isn't waiting", { waiting: false }, [], []],
@@ -35,6 +36,18 @@ it.each<readonly [string, Expected, Found, ReadonlyArray<string>]>([
     anyChoices,
     [...found("Keep the files?"), ...found("Tag it?")],
     ["wrong number of questions"],
+  ],
+  [
+    "named choices and context",
+    keepOrDrop,
+    [{ ...found("Which files?", "Not sure", "Drop", "Keep")[0]!, context: "The disk is full." }],
+    [],
+  ],
+  [
+    "a lost choice and lost context",
+    keepOrDrop,
+    found("Which files?", "Keep"),
+    ["a choice is missing", "the context misses something"],
   ],
 ])("grades %s", (_, expected, questions, problems) => {
   expect(problemsWith(expected, questions)).toEqual(problems);

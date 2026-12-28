@@ -37,11 +37,12 @@ const find = (
     );
 };
 
-const ask = (question: string, options: ReadonlyArray<readonly [string, string]> = []) => ({
+const found = (question: string, options: ReadonlyArray<readonly [string, string]> = []) => ({
   header: "Format",
   question,
   options: options.map(([label, description]) => ({ label, description })),
 });
+const ask = (...question: Parameters<typeof found>) => ({ ...found(...question), context: " " });
 const letters = ["A", "B", "C", "D", "E", "F", "G"];
 const FAILED = ["TextGenerationError", "findWaitingQuestions"];
 
@@ -60,7 +61,7 @@ it.each([
         (question) => ask(question),
       ),
     },
-    expected: [ask("Ship?"), ask("Merge it?"), ask("Tag it?"), ask("Announce it?")],
+    expected: [found("Ship?"), found("Merge it?"), found("Tag it?"), found("Announce it?")],
   },
   {
     when: "choices have no label, repeat one or are the seventh",
@@ -77,7 +78,7 @@ it.each([
       ],
     },
     expected: [
-      ask("Which one?", [
+      found("Which one?", [
         ["A", "Keep both"],
         ...letters.slice(1, 6).map((letter) => [letter, letter] as const),
       ]),
@@ -95,7 +96,7 @@ it.each([
         ]),
       ],
     },
-    expected: [ask("Should I go with X?")],
+    expected: [found("Should I go with X?")],
   },
   {
     when: "a text is missing or too long",
@@ -103,24 +104,26 @@ it.each([
       settled: [],
       waiting: true,
       questions: [
-        { ...ask("Ship it?"), header: " " },
+        { ...ask("Ship it?"), header: " ", context: " It can't be undone. " },
         {
           ...ask("q".repeat(1001), [
             ["l".repeat(101), "d".repeat(301)],
             ["l".repeat(100), "d".repeat(300)],
           ]),
           header: "h".repeat(41),
+          context: "c".repeat(401),
         },
       ],
     },
     expected: [
-      { ...ask("Ship it?"), header: "Question" },
+      { ...found("Ship it?"), header: "Question", context: "It can't be undone." },
       {
-        ...ask(`${"q".repeat(999)}…`, [
+        ...found(`${"q".repeat(999)}…`, [
           [`${"l".repeat(99)}…`, `${"d".repeat(299)}…`],
           ["l".repeat(100), "d".repeat(300)],
         ]),
         header: `${"h".repeat(39)}…`,
+        context: `${"c".repeat(399)}…`,
       },
     ],
   },

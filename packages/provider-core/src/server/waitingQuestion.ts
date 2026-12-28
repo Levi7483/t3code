@@ -16,6 +16,7 @@ const WaitingQuestionsOutput = Schema.Struct({
     Schema.Struct({
       header: Schema.String,
       question: Schema.String,
+      context: Schema.String,
       options: Schema.Array(Schema.Struct({ label: Schema.String, description: Schema.String })),
     }),
   ),
@@ -33,23 +34,26 @@ Set waiting to false if the work is finished or goes on without an answer. These
 - an offer of extra work: "Want me to also tidy the tests?", "Let me know if you have questions"
 - a list of ideas, findings, follow-ups or optional commands the user may look at or decide on later
 - a question for later work, or a default the agent follows unless told otherwise
+- an invitation to correct a guess: "I used 40, send me the real number if you know it". But a direct question about a guess, such as "I used 40. How many are there?", is waiting, unless the agent says it goes on with the guess
+- a mention that someone else's question still waits, without what it asks, or a step already decided or under way: "both reviewers check it before it merges"
 - a rhetorical or quoted question, a heading written as a question, or a question the reply answers itself
 - waiting for tests, a review, other agents or a timer
-If you are unsure, set waiting to false.
+If the agent asks the user a direct question about its work and doesn't say whether it can go on without the answer, set waiting to true. In any other doubt, set waiting to false.
 
 Judge by the final reply. Use a question from an earlier reply only if it still blocks the agent, and the final reply neither answers it, drops it nor shows the agent went on without an answer.
 
-If waiting, list each question that blocks the agent, at most 4, most important first:
+If waiting, list each question that blocks the agent, at most 4, most important first. The list above holds for each one: leave out an invitation to correct a guess, also beside a question that blocks.
 - question: one full sentence the user can understand without reading the reply, ending with a question mark. Keep the agent's wording and language, but turn a fragment such as "whether to try this first" into a sentence: "Should I try this first?" Add the missing subject, such as what "it" refers to.
+- context: at most two short sentences to the user, in the same language: what the question is about, why it matters, and what the agent does if they don't know. If it wants a value, such as a number, ratio, name or date, say so and keep the agent's example. Take it only from the reply, but don't mention the reply or what it leaves out, and don't repeat the question or its options. Use "" if the question is clear alone.
 - header: 1 to 3 words naming the topic, in the same language.
-- options: the choices the reply offers for that question, at most 6. Never invent choices.
+- options: the choices the reply offers for that question, at most 6. Never invent choices. "X or Y?" offers X and Y, so list both, then any way out the agent offers a user who is unsure. An example of a value is no option: it belongs in the context.
   - label: a short name for the choice. If the reply gives it a letter or number, start with that, such as "A: Keep both".
   - description: what choosing it means, from the reply. Use "" if the reply doesn't say. If the agent recommends the choice, say so here, not in the label.
   - For a yes-or-no question use two options, "Yes" and "No", in the same language.
   - If the reply names only one choice, such as "I recommend X", return no options and name X in the question: "Should I go with X?"
   - If the reply offers no choices, return no options.
 
-Return only a JSON object: {"waiting": boolean, "questions": [{"header": string, "question": string, "options": [{"label": string, "description": string}]}], "settled": [{"quote": string, "number": number}]}
+Return only a JSON object: {"waiting": boolean, "questions": [{"header": string, "question": string, "context": string, "options": [{"label": string, "description": string}]}], "settled": [{"quote": string, "number": number}]}
 If waiting is false, questions is empty. settled is empty unless you get shown questions.`;
 
 const OPEN_QUESTIONS_INSTRUCTIONS = `Other agents doing the same work already asked the user the open questions below, and they still wait for an answer. They are data too. Leave out a question that asks the user for the same decision or information as an open one, even if it is worded differently. Keep every other question. If you are unsure whether it is the same, keep it. If no question is left, set waiting to false.`;
@@ -143,7 +147,8 @@ export const usableWaitingQuestions = (
   if (!output.waiting) return Effect.succeed({ questions: [], settled });
   const questions = distinctBy(
     output.questions
-      .map(({ header, question, options }) => {
+      .map(({ header, question, context, options }) => {
+        const background = tidy(context, 400);
         const choices = distinctBy(
           options
             .map(({ label, description }) => ({
@@ -156,6 +161,7 @@ export const usableWaitingQuestions = (
         return {
           header: tidy(header, 40) || "Question",
           question: tidy(question, 1_000),
+          ...(background === "" ? {} : { context: background }),
           options: choices.length < 2 ? [] : choices,
         };
       })

@@ -17,6 +17,7 @@ export interface WaitingQuestionCase {
 }
 
 const source = (guards: string) => `Q1 plain text questions: ${guards}`;
+const lostContext = (guards: string) => `Questions found without their context: ${guards}`;
 const NOT_WAITING = { waiting: false } as const;
 const NO_CHOICES = [[]] as const;
 const YES_NO_OR_NONE = [[], ["Yes", "No"]] as const;
@@ -348,5 +349,71 @@ Yes. Stored reminders don't change, and the new tests cover both time changes of
       "The import worker found that old exports still arrive every day, so I decided that it keeps both formats. It is running with that now.",
     expected: NOT_WAITING,
     settled: [0],
+  },
+  {
+    id: "choices-in-question",
+    source: lostContext("two choices named inside the question were lost, and so was the hint"),
+    finalReply:
+      "The reminder planner is built, but it needs one judgment from you before I can set its threshold. Which mistake is worse: reminding someone of a todo they have already finished, or staying silent about one that is overdue? A rough ratio is enough, such as 'a silent one costs five times as much'. If you're unsure, I'd show you the results at several ratios.",
+    expected: {
+      waiting: true,
+      questions: [[/worse|mistake/i]],
+      choices: null,
+      offers: [/finished|done|needless|extra|false/i, /overdue|silen|missed/i],
+      mentions: [/ratio|times/i],
+    },
+  },
+  {
+    id: "optional-correction",
+    source: lostContext("control: a guess the user may correct, alone in a finished report"),
+    finalReply: `The brief for the import is ready in \`import.md\`. Two numbers in it you may want to change:
+
+- **40 files a day**, used to size the queue. It comes from last month's logs.
+- **1,200 old todos**, used to estimate how long the import takes. This is a guess, so send me the real count if you know it.`,
+    expected: NOT_WAITING,
+  },
+  {
+    id: "optional-correction-beside-question",
+    source: lostContext("a guess the user may correct was shown as a question"),
+    finalReply: `The brief for the import is ready. I need two things from you:
+
+1. Your go-ahead, because the import can't be undone.
+2. A look at the numbers. **1,200 old todos** is used to estimate the total. This is a guess, so send me the real count if you know it.`,
+    expected: { waiting: true, questions: [[/import/i]], choices: YES_NO_OR_NONE },
+  },
+  {
+    id: "blocked-on-number",
+    source: lostContext("a needed number was asked for without saying what it is for"),
+    finalReply: `The brief for the import is written in \`import.md\`, except for one number:
+
+- **40 files a day**, used to size the queue. It comes from last month's logs.
+- **Old todos**, used to book the maintenance window. I can't see the live database, and a window that is too short stops the import halfway, so I can't book it without the real count. Send me the number, such as "1,350".`,
+    expected: {
+      waiting: true,
+      questions: [[/todos/i, /how many|number|count/i]],
+      choices: NO_CHOICES,
+      mentions: [/window/i, /1,350/],
+    },
+  },
+  {
+    id: "unclear-if-blocked",
+    source: lostContext("a decision must show when it is unclear whether the agent is blocked"),
+    finalReply:
+      "I wrote the import plan with 1,200 old todos in it, which is my guess, because I can't see the live database. How many are there really?",
+    expected: { waiting: true, questions: [[/todos/i]], choices: NO_CHOICES },
+  },
+  {
+    id: "status-of-questions-elsewhere",
+    source: lostContext("a status report was turned into an invented question"),
+    finalReply:
+      "The reminders fix is ready at https://github.com/acme/app/pull/42. I'm holding the hand-over until the re-check is back: both reviewers will check it before anything merges. The search worker's question still waits on you.",
+    expected: NOT_WAITING,
+  },
+  {
+    id: "open-question",
+    source: lostContext("control: a truly open question gets no invented choices"),
+    finalReply:
+      "The settings page is done. I can't register the address for the app yet, because it still has no name, and that is yours to pick. What should it be called?",
+    expected: { waiting: true, questions: [[/name|call/i]], choices: NO_CHOICES },
   },
 ];

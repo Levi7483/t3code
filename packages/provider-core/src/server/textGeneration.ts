@@ -139,6 +139,8 @@ export interface WaitingQuestionsResult {
   questions: ReadonlyArray<{
     header: string;
     question: string;
+    /** What the user needs to know to answer. Missing when the question is clear alone. */
+    context?: string;
     options: ReadonlyArray<{ label: string; description: string }>;
   }>;
   /** The positions in `shownQuestions` of those the agent no longer needs answered. */

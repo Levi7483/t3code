@@ -85,7 +85,10 @@ interface Attempts {
   readonly byModel: Map<string, { readonly count: number; readonly lastAt: number }>;
 }
 
-type FoundQuestion = Pick<OrchestrationV2UserInputQuestion, "header" | "question" | "options">;
+type FoundQuestion = Pick<
+  OrchestrationV2UserInputQuestion,
+  "header" | "question" | "context" | "options"
+>;
 
 /** Whether to leave a turn alone for now because looking at it has failed. */
 type IsHeldBack = (runId: RunId, projectId: ProjectId) => boolean;
@@ -566,10 +569,11 @@ const make = Effect.gen(function* () {
         openRequestIds: shown.map(({ requestId }) => requestId),
         closesOpenRequests: change.closesAll === true,
         ...(change.keeps === undefined ? {} : { keptQuestionIds: change.keeps }),
-        questions: questions.map(({ header, question, options }, index) => ({
+        questions: questions.map(({ header, question, context, options }, index) => ({
           id: `question-${index + 1}`,
           header,
           question,
+          ...(context === undefined ? {} : { context }),
           options,
           allowCustomAnswer: true,
         })),

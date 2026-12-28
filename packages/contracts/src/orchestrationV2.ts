@@ -1817,6 +1817,8 @@ export const OrchestrationV2UserInputQuestion = Schema.Struct({
   id: TrimmedNonEmptyString,
   header: TrimmedNonEmptyString,
   question: TrimmedNonEmptyString,
+  /** What the user needs to know to answer, for a question T3 Code found in an agent's reply. */
+  context: Schema.optional(TrimmedNonEmptyString),
   options: Schema.Array(
     Schema.Struct({
       label: TrimmedNonEmptyString,
