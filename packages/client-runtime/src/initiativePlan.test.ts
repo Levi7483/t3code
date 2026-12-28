@@ -453,6 +453,12 @@ it.each<[string, Partial<InitiativeTask>, boolean, ReturnType<typeof waitOf>]>([
     true,
     { kind: "tasks", taskIds: [InitiativeTaskId.make("b")] },
   ],
+  [
+    "deleted, completed in Linear",
+    { ...worker(deleted), ...linear("done") },
+    true,
+    { kind: "tasks", taskIds: [InitiativeTaskId.make("b")] },
+  ],
 ])("a failed worker holds back what waits for its task: %s", (_name, fields, workersRead, says) => {
   const row = rowOf("a", { plan: plan({ waitsFor: [InitiativeTaskId.make("b")] }) });
   const rows = [rowOf("b", fields, "done", true)];

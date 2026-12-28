@@ -205,7 +205,27 @@ describe("initiativeTaskRows", () => {
       { ...archived({ ...kept, ...broke }), ...resolved("done") },
       "done finished",
     ],
-    ["deleted, settled, failed", deleted({ ...kept, ...broke }), "todo"],
+    ["deleted, settled, failed", deleted({ ...kept, ...broke }), "todo held"],
+    [
+      "deleted, settled, failed, one open",
+      deleted({ ...kept, ...broke, ...unmerged }),
+      "in-review held",
+    ],
+    [
+      "deleted, settled, failed, completed in Linear",
+      { ...planned, ...deleted({ ...kept, ...broke }), ...closedInLinear("done") },
+      "done finished held",
+    ],
+    [
+      "deleted, settled, failed, canceled in Linear",
+      { ...planned, ...deleted({ ...kept, ...broke }), ...closedInLinear("canceled") },
+      "canceled finished",
+    ],
+    [
+      "deleted, failed, marked done, completed in Linear",
+      { ...planned, ...deleted(broke), ...closedInLinear("done"), ...resolved("done") },
+      "done finished",
+    ],
     [
       "deleted, settled, failed, merged",
       deleted({ ...kept, ...broke, ...merged }),

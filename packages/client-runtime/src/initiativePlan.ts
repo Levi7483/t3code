@@ -6,7 +6,7 @@ import {
   type InitiativeTaskId,
   type InitiativeTaskLinearMark,
   type InitiativeTaskWait,
-  ownPullRequests,
+  isOwnWorkMerged,
 } from "@t3tools/contracts/initiativeTask";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { isProviderAvailable, type ServerProvider } from "@t3tools/contracts/server";
@@ -31,8 +31,7 @@ function isFinished(task: InitiativeTask): boolean {
   // The thread of a live worker is not loaded here, so this goes by what the server says about it.
   const { worker } = task;
   if (worker === null) return false;
-  const own = ownPullRequests(worker.pullRequests);
-  return worker.resolved || (own.length > 0 && own.every(({ state }) => state === "merged"));
+  return worker.resolved || isOwnWorkMerged(worker);
 }
 
 /**

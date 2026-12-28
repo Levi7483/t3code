@@ -428,15 +428,6 @@ export function InitiativeTaskPage({
                 <T>Cancel task</T>
               </Button>
             </>
-          ) : doneBy === null ? (
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={isChanging}
-              onClick={() => onDecide({ resolution: null })}
-            >
-              <T>Reopen</T>
-            </Button>
           ) : (
             <>
               {heldByFailure ? (
@@ -449,14 +440,25 @@ export function InitiativeTaskPage({
                   <T>Mark done</T>
                 </Button>
               ) : null}
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={isChanging}
-                onClick={() => onDecide({ worker: null })}
-              >
-                <T>Unlink worker</T>
-              </Button>
+              {doneBy === null ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={isChanging}
+                  onClick={() => onDecide({ resolution: null })}
+                >
+                  <T>Reopen</T>
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={isChanging}
+                  onClick={() => onDecide({ worker: null })}
+                >
+                  <T>Unlink worker</T>
+                </Button>
+              )}
             </>
           )
         }

@@ -904,15 +904,37 @@ it.effect("a task is done for the ones that wait for it once its work is", () =>
         linear.issue(index + 1);
         yield* website.create(id, { issue: issue(`ENG-${index + 1}`) });
       }
+      const deletedInLinear: ReadonlyArray<
+        readonly [string, Facts, OrchestrationV2Run["status"], isDone: boolean]
+      > = [
+        ["Linear completed, settled, failed, deleted", settled, "failed", false],
+        ["Linear completed, failed, deleted", {}, "failed", false],
+        ["Linear completed, failed, deleted, marked done", settled, "failed", true],
+        ["Linear completed, merged, failed, deleted", merged, "failed", true],
+        ["Linear completed, finished, deleted", {}, "completed", true],
+        ["Linear completed, stopped, deleted", {}, "interrupted", true],
+      ];
+      for (const [index, [id, facts, lastTurn]] of deletedInLinear.entries()) {
+        linear.issue(index + 4);
+        const gone = yield* kit.createThread(id, website.projectId, website.initiativeId);
+        yield* kit.createRun(gone, lastTurn);
+        yield* website.create(id, { issue: issue(`ENG-${index + 4}`), worker: gone.id });
+        yield* kit.saveThread("thread.deleted", { ...gone, ...facts, ...deleted });
+      }
       const worker = yield* kit.createThread("at-work", website.projectId, website.initiativeId);
       yield* kit.createRun(worker, "completed");
       yield* website.update("Linear completed, worker at work", { worker: worker.id });
       yield* website.link(WEBSITE);
-      for (const number of [1, 3]) linear.issue(number, { state: done });
+      for (const number of [1, 3, 4, 5, 6, 7, 8, 9]) linear.issue(number, { state: done });
       linear.issue(2, { state: canceled });
       yield* website.refresh();
 
+      yield* website.update("Linear completed, failed, deleted, marked done", {
+        resolution: "done",
+      });
+
       const outcomes: ReadonlyArray<readonly [string, "done" | "canceled" | "not done"]> = [
+        ...deletedInLinear.map(([id, , , isDone]) => [id, isDone ? "done" : "not done"] as const),
         ...workers.map(([id, , , isDone]) => [id, isDone ? "done" : "not done"] as const),
         [failedAndArchived, "done"],
         ["nothing", "not done"],

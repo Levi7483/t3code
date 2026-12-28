@@ -346,7 +346,7 @@ const make = Effect.gen(function* () {
                       ? [id]
                       : [
                           id,
-                          other.outcome,
+                          other.outcomeForWaiting,
                           other.task.worker?.threadId ?? null,
                           other.lastTurn,
                           other.worker,
@@ -388,7 +388,7 @@ const make = Effect.gen(function* () {
       (yield* threadLaunch.isNonGitProject(projectId))
     ) {
       // Without one repository there is no branch to build on, so only what is done counts.
-      const open = task.waitsFor.filter((id) => awaitedTasks.get(id)?.outcome !== "done");
+      const open = task.waitsFor.filter((id) => awaitedTasks.get(id)?.outcomeForWaiting !== "done");
       return {
         base: open.length === 0 ? ({ kind: "default" } as const) : waitForTasks(open),
         below: null,
@@ -530,9 +530,10 @@ const make = Effect.gen(function* () {
     const readAwaited = Effect.fnUntraced(function* (id: InitiativeTaskId) {
       const entry = awaitedTasks.get(id);
       const isRework = (entry?.reworkDecisionId ?? null) !== null;
-      const known = { id, outcome: entry?.outcome ?? null, isRework };
+      const outcome = entry?.outcomeForWaiting ?? null;
+      const known = { id, outcome, isRework };
       // The host needn't be asked about what is still going on.
-      if (entry === undefined || (entry.outcome === null && entry.worker !== "stopped")) {
+      if (entry === undefined || (outcome === null && entry.worker !== "stopped")) {
         const worker = entry?.worker ?? "none";
         return { ...known, worker, pullRequests: [], local: null } satisfies AwaitedTask;
       }

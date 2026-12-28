@@ -62,6 +62,7 @@ import {
   type TaskBases,
   type TaskFacts,
   taskOutcome,
+  taskOutcomeForWaiting,
   type TaskPlanRow,
 } from "./taskPlans.ts";
 
@@ -783,9 +784,11 @@ const make = Effect.gen(function* () {
           const { resolution, linearOutcome } = row;
           const reworkState = row.isRework === 1 ? row.reworkState : undefined;
           const { lastTurnId, lastTurnStatus } = workerFacts;
+          const outcomeFacts = { ...workerFacts, resolution, linearOutcome, reworkState };
           return {
             task,
-            outcome: taskOutcome({ ...workerFacts, resolution, linearOutcome, reworkState }),
+            outcome: taskOutcome(outcomeFacts),
+            outcomeForWaiting: taskOutcomeForWaiting(outcomeFacts),
             lastTurn:
               lastTurnId === null || lastTurnStatus === null
                 ? null
@@ -851,13 +854,14 @@ const make = Effect.gen(function* () {
             WHERE coordinator_thread_id = ${initiativeId} AND task_id IN ${sql.in(compared)}
           `;
     const descriptions = new Map(saved.map(({ id: taskId, description }) => [taskId, description]));
-    return facts.map(({ task, outcome, lastTurn }): PlannedTask => {
+    return facts.map(({ task, outcome, outcomeForWaiting, lastTurn }): PlannedTask => {
       const row = rows.get(task.id);
       const modelSelection = row?.modelSelection ?? coordinators;
       const description = descriptions.get(task.id);
       return {
         task,
         outcome,
+        outcomeForWaiting,
         lastTurn,
         row,
         modelSelection,
@@ -1034,6 +1038,7 @@ const make = Effect.gen(function* () {
           return planned.map((entry) => ({
             task: entry.task,
             outcome: entry.outcome,
+            outcomeForWaiting: entry.outcomeForWaiting,
             lastTurn: entry.lastTurn,
             isQueued: approvalOf(entry) === "approved" && entry.outcome === null,
             waitsFor: entry.row?.waitsFor ?? [],

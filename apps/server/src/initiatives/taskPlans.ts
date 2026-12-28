@@ -6,7 +6,7 @@ import {
   type InitiativeTaskOutcome,
   type InitiativeTaskPlan,
   type InitiativeTaskWait,
-  ownPullRequests,
+  isOwnWorkMerged,
 } from "@t3tools/contracts/initiativeTask";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
@@ -45,6 +45,8 @@ export interface TaskPlanRow {
 export interface TaskFacts {
   readonly task: InitiativeTask;
   readonly outcome: InitiativeTaskOutcome | null;
+  /** What `outcome` is to the tasks that wait for this one. */
+  readonly outcomeForWaiting: InitiativeTaskOutcome | null;
   /** The worker's. Null without one, or before it ran. */
   readonly lastTurn: Pick<OrchestrationV2Run, "id" | "status"> | null;
 }
@@ -60,15 +62,7 @@ export interface PlannedTask extends TaskFacts {
 export const hasLiveWorker = ({ worker }: Pick<InitiativeTask, "worker">) =>
   worker !== null && worker.gone !== "deleted";
 
-/** Whether tasks that wait for this one may go on. */
-export const taskOutcome = ({
-  resolution,
-  worker,
-  lastTurnStatus,
-  settledOverride,
-  linearOutcome,
-  reworkState,
-}: {
+interface OutcomeFacts {
   readonly resolution: InitiativeTaskOutcome | null;
   readonly worker: InitiativeTask["worker"];
   readonly lastTurnStatus: OrchestrationV2Run["status"] | null;
@@ -76,12 +70,20 @@ export const taskOutcome = ({
   readonly linearOutcome: InitiativeTaskOutcome | null;
   /** Undefined unless the task carries out a changed answer. */
   readonly reworkState: string | null | undefined;
-}): InitiativeTaskOutcome | null => {
+}
+
+export const taskOutcome = ({
+  resolution,
+  worker,
+  lastTurnStatus,
+  settledOverride,
+  linearOutcome,
+  reworkState,
+}: OutcomeFacts): InitiativeTaskOutcome | null => {
   if (resolution !== null) return resolution;
   if (reworkState !== undefined) return reworkState === "done" ? "done" : null;
   if (worker !== null) {
-    const own = ownPullRequests(worker.pullRequests);
-    const merged = own.length > 0 && own.every(({ state }) => state === "merged");
+    const merged = isOwnWorkMerged(worker);
     if (worker.gone !== null) {
       if (merged || (worker.resolved && lastTurnStatus !== "failed")) return "done";
     } else {
@@ -98,6 +100,23 @@ export const taskOutcome = ({
     }
   }
   return hasLiveWorker({ worker }) ? null : linearOutcome;
+};
+
+/**
+ * A completed Linear issue finishes the task of a deleted worker, but says nothing about what a
+ * worker that failed left undone, so the tasks that wait for it stay on hold.
+ */
+export const taskOutcomeForWaiting = (facts: OutcomeFacts): InitiativeTaskOutcome | null => {
+  const { resolution, reworkState, worker, lastTurnStatus } = facts;
+  const outcome = taskOutcome(facts);
+  const isHeld =
+    outcome === "done" &&
+    resolution === null &&
+    reworkState === undefined &&
+    worker !== null &&
+    lastTurnStatus === "failed" &&
+    !isOwnWorkMerged(worker);
+  return isHeld ? null : outcome;
 };
 
 /** Names exactly what an approval covers. */
@@ -196,7 +215,9 @@ export const planTasks = ({
   readonly bases?: TaskBases | undefined;
   readonly now: string;
 }): ReadonlyMap<InitiativeTaskId, InitiativeTaskPlan> => {
-  const outcomes = new Map(tasks.map(({ task, outcome }) => [task.id, outcome]));
+  const outcomes = new Map(
+    tasks.map(({ task, outcomeForWaiting }) => [task.id, outcomeForWaiting]),
+  );
 
   const waitOf = (task: InitiativeTask, row: TaskPlanRow): InitiativeTaskWait | null => {
     const mark = task.linear?.mark ?? null;

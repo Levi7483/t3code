@@ -1196,25 +1196,33 @@ it("Save takes clicks right after a shorter description moved the view", async (
 });
 
 it("a task that its closed Linear issue finished reopens, also with a deleted worker", async () => {
-  const deleted = workedBy(threadWithHistory("reopen-worker", 1).id, { gone: "deleted" });
-  const closed = (outcome: "done" | "canceled") => ({
-    ...deleted,
+  const { id: workerId } = threadWithHistory("reopen-worker", 1);
+  const closed = (outcome: "done" | "canceled", lastTurnFailed?: true) => ({
+    ...workedBy(workerId, { gone: "deleted", ...(lastTurnFailed && { lastTurnFailed }) }),
     linear: { state: { name: "Closed", type: "completed" }, mark: null, outcome },
   });
   await using opened = await openPlan("reopen", "Tasks", {
     tasks: [
       plannedTask("csv", CSV, {}, closed("done")),
       plannedTask("notes", NOTES, {}, closed("canceled")),
+      plannedTask("speed", SPEED, {}, closed("done", true)),
     ],
   });
   const { panel } = opened;
   await panel.getByRole("button", { name: /^Finished/ }).click();
-  for (const title of [CSV, NOTES]) {
+  // Only the failed worker's task holds others back until it is marked done.
+  for (const [title, markDone] of [
+    [CSV, 0],
+    [NOTES, 0],
+    [SPEED, 1],
+  ] as const) {
     await panel.getByRole("button", { name: `Actions for ${title}` }).click();
     await expect.element(page.getByRole("menuitem", { name: "Reopen" })).toBeVisible();
+    expect(page.getByRole("menuitem", { name: "Mark done" }).elements()).toHaveLength(markDone);
     await userEvent.keyboard("{Escape}");
     await panel.getByRole("button", { name: title, exact: true }).click();
     await expect.element(panel.getByRole("button", { name: "Reopen" })).toBeVisible();
+    expect(panel.getByRole("button", { name: "Mark done" }).elements()).toHaveLength(markDone);
     await panel.getByRole("button", { name: "Back to tasks" }).click();
   }
 });

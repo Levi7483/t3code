@@ -52,6 +52,15 @@ export const ownPullRequests = <PullRequest extends { readonly stacked?: boolean
   return own.length === 0 ? pullRequests : own;
 };
 
+export const isOwnWorkMerged = ({
+  pullRequests,
+}: {
+  readonly pullRequests: ReadonlyArray<InitiativeTaskPullRequest>;
+}): boolean => {
+  const own = ownPullRequests(pullRequests);
+  return own.length > 0 && own.every(({ state }) => state === "merged");
+};
+
 /** Read from the worker's own thread each time; nothing of it but the id is saved on the task. */
 export const InitiativeTaskWorker = Schema.Struct({
   threadId: ThreadId,

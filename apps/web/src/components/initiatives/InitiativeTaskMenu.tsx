@@ -98,10 +98,6 @@ export function InitiativeTaskMenu({
               <T>Cancel task</T>
             </MenuItem>
           </>
-        ) : doneBy === null ? (
-          <MenuItem onClick={() => onDecide(id, { resolution: null })}>
-            <T>Reopen</T>
-          </MenuItem>
         ) : (
           <>
             {heldByFailure ? (
@@ -109,9 +105,15 @@ export function InitiativeTaskMenu({
                 <T>Mark done</T>
               </MenuItem>
             ) : null}
-            <MenuItem onClick={() => onDecide(id, { worker: null })}>
-              <T>Unlink worker</T>
-            </MenuItem>
+            {doneBy === null ? (
+              <MenuItem onClick={() => onDecide(id, { resolution: null })}>
+                <T>Reopen</T>
+              </MenuItem>
+            ) : (
+              <MenuItem onClick={() => onDecide(id, { worker: null })}>
+                <T>Unlink worker</T>
+              </MenuItem>
+            )}
           </>
         )}
       </MenuPopup>
