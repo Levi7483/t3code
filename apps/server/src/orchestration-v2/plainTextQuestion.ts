@@ -11,7 +11,10 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2ServerCommand,
 } from "@t3tools/contracts/orchestrationV2";
-import { MAX_EARLIER_REPLIES_LENGTH } from "@t3tools/provider-core/server/waitingQuestion";
+import {
+  fitEarlierReplies,
+  MAX_EARLIER_REPLIES_LENGTH,
+} from "@t3tools/provider-core/server/waitingQuestion";
 import { latestExecutedRun, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import {
   isPlainTextQuestionId,
@@ -153,13 +156,17 @@ export const unreadReplies = ({ runs, messages, replies, checked, role }: Turns)
 };
 
 export const repliesToRead = (turns: Turns) => {
-  const [finalReply, ...earlier] = unreadReplies(turns).map(({ reply }) => reply);
-  if (finalReply === undefined) return null;
+  const [last, ...earlier] = unreadReplies(turns);
+  if (!last) return { replies: null, covered: [] };
   // Later reports can answer the question, but too many of them would crowd it out of the prompt.
-  const fits = earlier.reduce((sum, { length }) => sum + length, 0) <= MAX_EARLIER_REPLIES_LENGTH;
+  const fits =
+    earlier.reduce((sum, { reply }) => sum + reply.length, 0) <= MAX_EARLIER_REPLIES_LENGTH;
+  const selected = fits ? earlier : earlier.filter(({ reply }) => mayContainQuestion(reply));
+  const earlierReplies = selected.map(({ reply }) => reply).reverse();
+  const { complete } = fitEarlierReplies(earlierReplies);
   return {
-    finalReply,
-    earlierReplies: (fits ? earlier : earlier.filter(mayContainQuestion)).toReversed(),
+    replies: { finalReply: last.reply, earlierReplies },
+    covered: selected.slice(0, complete).map(({ run }) => run.id),
   };
 };
 

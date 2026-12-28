@@ -35,7 +35,6 @@ import * as Predicate from "effect/Predicate";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
-import type * as Statement from "effect/sql/Statement";
 import * as Stream from "effect/Stream";
 
 import { isFundamentalProblem } from "../initiatives/initiativeRunRules.ts";
@@ -44,6 +43,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import { CommandReceiptStoreV2 } from "./CommandReceiptStore.ts";
 import { DELEGATED_TASK_MESSAGE_CONDITION } from "./delegatedTaskMessage.ts";
 import { hasThreadStopped } from "./DelegatedWork.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -162,6 +162,7 @@ const pullRequestsFinishedSince = (
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const receiptStore = yield* CommandReceiptStoreV2;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const initiatives = yield* InitiativeStore.InitiativeStore;
@@ -185,37 +186,40 @@ const make = Effect.gen(function* () {
     });
 
   const { isIdleCompactionMessage } = ProjectionStore.shellRunSql(sql);
-  // Don't let the helper suppress the worker's own question while checking it. Only a saved
-  // check can retire the helper's question. A failed or interrupted delivery can still say "delivered".
-  const handledReport = (
-    threadId: ThreadId | Statement.Fragment,
-    runId: RunId | Statement.Fragment,
+  const parentDisposition = Effect.fnUntraced(function* (
+    report: OrchestrationV2Run,
     initiativeId: ThreadId,
-    checking?: OrchestrationV2Run,
-  ) => sql`
-      SELECT 1 FROM orchestration_v2_projection_threads child
+    { runs, messages }: Pick<Parameters<typeof unreadReplies>[0], "runs" | "messages">,
+  ) {
+    // Automatic continuations are agent messages, even when resuming a user's steer.
+    let source = report;
+    for (let depth = 0; ; depth++) {
+      const inputs = messages.filter((message) => message.runId === source.id);
+      if (inputs.length === 0 || inputs.some((message) => message.createdBy === "user")) return;
+      const previous = source.usageLimitContinuationOfRunId ?? source.restartContinuationOfRunId;
+      if (previous === undefined) break;
+      const prior = runs.find((run) => run.id === previous);
+      if (prior === undefined || depth >= RECENT_RUN_LIMIT) return;
+      source = prior;
+    }
+    const [row] = yield* sql<{ readonly closed: number }>`
+      SELECT (parent.deleted_at IS NOT NULL OR parent.archived_at IS NOT NULL
+          OR json_extract(parent.payload_json, '$.settledAt') IS NOT NULL
+          OR json_extract(parent.payload_json, '$.settledOverride') IS 'settled') AS closed
+      FROM orchestration_v2_projection_threads child
       JOIN orchestration_v2_projection_threads parent
         ON parent.thread_id = json_extract(child.payload_json, '$.lineage.parentThreadId')
-      JOIN orchestration_v2_projection_runs report ON report.run_id = ${runId}
+      JOIN orchestration_v2_projection_runs report ON report.run_id = ${report.id}
         AND report.thread_id = child.thread_id
       JOIN orchestration_v2_projection_subagents task ON task.subagent_id = COALESCE(
         json_extract(report.payload_json, '$.delegatedTaskId'),
         json_extract(child.payload_json, '$.forkedFrom.nodeId')
       ) AND task.thread_id = parent.thread_id AND task.child_thread_id = child.thread_id
         AND task.origin = 'app_owned'
-      WHERE child.thread_id = ${threadId}
+      WHERE child.thread_id = ${report.threadId}
         AND json_extract(child.payload_json, '$.lineage.relationshipToParent') = 'subagent'
         AND parent.thread_id <> ${initiativeId} AND child.thread_id <> ${initiativeId}
-        -- A user send can create a delegated follow-up too. Steers share the running turn.
         AND json_extract(task.payload_json, '$.createdBy') <> 'user'
-        AND (
-          SELECT max(CASE WHEN input.role = 'user' THEN json_extract(input.payload_json, '$.createdBy') = 'user' END)
-          FROM (
-            SELECT role, payload_json FROM orchestration_v2_projection_messages
-            WHERE run_id = report.run_id LIMIT ${RECENT_RUN_LIMIT}
-          ) input
-          HAVING count(*) < ${RECENT_RUN_LIMIT}
-        ) = 0
         -- A first task can span several turns. Only its result transfer identifies the final one.
         AND (report.ordinal = 1 OR json_extract(report.payload_json, '$.delegatedTaskId') IS NOT NULL
           OR EXISTS (
@@ -229,9 +233,7 @@ const make = Effect.gen(function* () {
           )
         )
         AND (
-          parent.deleted_at IS NOT NULL OR parent.archived_at IS NOT NULL
-          OR json_extract(parent.payload_json, '$.settledAt') IS NOT NULL
-          OR json_extract(parent.payload_json, '$.settledOverride') = 'settled'
+          closed
           OR (
             task.status = 'completed' AND task.completed_at >= report.completed_at
             AND EXISTS (
@@ -253,24 +255,17 @@ const make = Effect.gen(function* () {
                     LIMIT 1
                   )
                 END
-                AND (
-                  ${checking === undefined ? sql`` : sql`(parent.thread_id = ${checking.threadId} AND received.ordinal <= ${checking.ordinal}) OR`}
-                  EXISTS (
+                AND EXISTS (
                     SELECT 1 FROM orchestration_command_receipts
                     WHERE command_id = ${PLAIN_TEXT_QUESTION_COMMAND_PREFIX} || received.run_id
                       AND status = 'accepted'
-                  )
                 )
             )
           )
         )
-    `;
-
-  const parentHandled = (threadId: ThreadId, runId: RunId, initiativeId: ThreadId) =>
-    handledReport(threadId, runId, initiativeId).pipe(
-      NodeSqliteClient.readOnly,
-      Effect.map((rows) => rows.length > 0),
-    );
+    `.pipe(NodeSqliteClient.readOnly);
+    if (row) return row.closed ? "closed" : "handled";
+  });
 
   const clearOvertaken = Effect.fn("PlainTextQuestionReactor.clearOvertaken")(function* (
     threadId: ThreadId,
@@ -301,7 +296,11 @@ const make = Effect.gen(function* () {
       if (
         !isOvertaken(asking, runs, messages, role) &&
         !(asking && pullRequestsFinishedSince(asking, role, thread.pullRequests)) &&
-        !(role === "worker" && (yield* parentHandled(threadId, askingId, initiativeId)))
+        !(
+          role === "worker" &&
+          asking &&
+          (yield* parentDisposition(asking, initiativeId, { runs, messages }))
+        )
       ) {
         continue;
       }
@@ -335,7 +334,6 @@ const make = Effect.gen(function* () {
   const readFamily = Effect.fn("PlainTextQuestionReactor.readFamily")(function* (
     threadId: ThreadId,
     initiativeId: ThreadId,
-    checking: OrchestrationV2Run,
   ) {
     const relatives = yield* sql<{ readonly id: ThreadId; readonly isBelow: 0 | 1 }>`
       WITH RECURSIVE below(id) AS (
@@ -364,15 +362,11 @@ const make = Effect.gen(function* () {
         relatives.map(({ id }) => id),
       )}
         AND request.status = 'pending' AND request.kind = 'user_input' AND t.deleted_at IS NULL
-        -- The parent can be checked before the sweep clears its helper's question.
-        AND NOT (
-          request.runtime_request_id GLOB ${`${PLAIN_TEXT_QUESTION_REQUEST_PREFIX}*`}
-          AND EXISTS (${handledReport(
-            sql`request.thread_id`,
-            sql`substr(request.runtime_request_id, ${PLAIN_TEXT_QUESTION_REQUEST_PREFIX.length + 1})`,
-            initiativeId,
-            checking,
-          )})
+        -- A helper's copy can disappear in the next sweep, even several levels down.
+        AND (
+          request.runtime_request_id NOT GLOB ${`${PLAIN_TEXT_QUESTION_REQUEST_PREFIX}*`}
+          OR request.thread_id = ${initiativeId}
+          OR json_extract(t.payload_json, '$.lineage.parentThreadId') = ${initiativeId}
         )
       ORDER BY request.created_at DESC
     `;
@@ -538,7 +532,9 @@ const make = Effect.gen(function* () {
     if (!hasStopped) return null;
 
     const handled =
-      role === "worker" && (yield* parentHandled(threadId, run.id, membership.initiativeId));
+      role === "worker" &&
+      (yield* parentDisposition(run, membership.initiativeId, { runs, messages }));
+    if (handled === "closed") return null;
     const runIds = candidates.map((candidate) => candidate.id);
     const spoken = {
       ...(yield* projections.getThreadRecords(threadId, ["messages"], {
@@ -590,10 +586,10 @@ const make = Effect.gen(function* () {
         role === "coordinator" &&
         (yield* hasButton(threadId, oldestRead.startedAt ?? oldestRead.requestedAt)),
       worktreePath: shell.worktreePath,
-      replies: repliesToRead(turns),
+      ...repliesToRead(turns),
       ...(handled
         ? { below: [], openQuestions: [] }
-        : yield* readFamily(threadId, membership.initiativeId, run)),
+        : yield* readFamily(threadId, membership.initiativeId)),
     };
   });
 
@@ -617,7 +613,13 @@ const make = Effect.gen(function* () {
 
   const record = (
     threadId: ThreadId,
-    { runId, latestRunId, role, shown }: Stopped,
+    {
+      runId,
+      latestRunId,
+      role,
+      shown,
+      covered,
+    }: Pick<Stopped, "runId" | "latestRunId" | "role" | "shown" | "covered">,
     questions: FoundQuestions,
     change: { readonly closesAll?: true; readonly keeps?: ReadonlyArray<string> } = {},
   ) =>
@@ -640,7 +642,28 @@ const make = Effect.gen(function* () {
           allowCustomAnswer: true,
         })),
       })
-      .pipe(Effect.andThen(Effect.sync(() => failedAttempts.delete(threadId))));
+      .pipe(
+        Effect.tap(({ sequence }) =>
+          Effect.gen(function* () {
+            // Save coverage only after the worker's own question is durable. A crash here can
+            // leave a duplicate, but cannot clear the only copy.
+            if (role !== "worker" || covered.length === 0) return;
+            const acceptedAt = yield* DateTime.now;
+            for (const id of covered) {
+              yield* receiptStore.insertIfAbsent({
+                commandId: plainTextQuestionIds(id).commandId,
+                threadId,
+                commandType: "plain_text_question.record",
+                acceptedAt,
+                resultSequence: sequence,
+                status: "accepted",
+                error: null,
+              });
+            }
+          }),
+        ),
+        Effect.andThen(Effect.sync(() => failedAttempts.delete(threadId))),
+      );
 
   const logFailure = (threadId: ThreadId, runId: RunId, cause: Cause.Cause<unknown>) => {
     const details = { threadId, runId, reason: reasonOf(cause) };
@@ -676,14 +699,15 @@ const make = Effect.gen(function* () {
     });
     if (stopped === null) return;
     const { runId, replies } = stopped;
+    const fundamental = replies !== null && isFundamentalProblem(replies.finalReply);
     if (
       replies === null ||
-      isFundamentalProblem(replies.finalReply) ||
+      fundamental ||
       // Any reply can settle a question that is already shown.
       (stopped.shown.length === 0 &&
         ![replies.finalReply, ...replies.earlierReplies].some(mayContainQuestion))
     ) {
-      yield* record(threadId, stopped, []).pipe(
+      yield* record(threadId, fundamental ? { ...stopped, covered: [] } : stopped, []).pipe(
         catchFailure((cause) => logFailure(threadId, runId, cause)),
       );
       return;
@@ -704,7 +728,8 @@ const make = Effect.gen(function* () {
       if (current?.runId !== runId) return null;
       const { projectId, openQuestions, approvesTasksInApp, shown, dismissed } = current;
       below = current.below;
-      if (current.replies === null) return { questions: [], settled: [], openQuestions, shown };
+      if (current.replies === null)
+        return { questions: [], settled: [], openQuestions, shown, covered: [] };
       const busy = new Set(yield* threadLock.activeKeys);
       if (below.some((id) => busy.has(id))) return "wait";
       asked = true;
@@ -725,7 +750,7 @@ const make = Effect.gen(function* () {
         .pipe(
           timeoutResponse({ operation: "findWaitingQuestions", responseTimeout: CHECK_TIMEOUT }),
         );
-      return { questions, settled, openQuestions, shown };
+      return { questions, settled, openQuestions, shown, covered: current.covered };
     });
     // The user is asked once, so the threads below go first: what they ask is then known to be open.
     // This only waits downwards and without one of the places, so two checks can't block each other.
@@ -764,16 +789,17 @@ const make = Effect.gen(function* () {
       ) {
         return false;
       }
+      const checked = { ...still, covered: answer.covered };
       const shown = still.shown.flatMap((request) => request.questions);
       const waiting = shown.filter((_, index) => !answer.settled.includes(index));
       const keepsRequest = waiting.length > 0 && still.shown.length === 1;
       if (questions.length === 0 && (keepsRequest || shown.length === 0)) {
         // The same request stays, so the user isn't alerted again and keeps a started answer.
         const keeps = waiting.map(({ id }) => id);
-        yield* record(threadId, still, [], waiting.length < shown.length ? { keeps } : {});
+        yield* record(threadId, checked, [], waiting.length < shown.length ? { keeps } : {});
         return true;
       }
-      yield* record(threadId, still, [...waiting, ...questions], { closesAll: true });
+      yield* record(threadId, checked, [...waiting, ...questions], { closesAll: true });
       return true;
     });
     yield* Effect.gen(function* () {

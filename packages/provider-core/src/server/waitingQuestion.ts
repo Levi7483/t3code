@@ -70,8 +70,11 @@ const escapeTags = (text: string) =>
 /** Cuts before escaping, so that a huge reply costs nothing, and again if that made it longer. */
 const escapedEnd = (reply: string, limit: number) => {
   const end = escapeTags(reply.slice(-limit));
-  if (reply.length <= limit && end.length <= limit) return end;
-  return CUT_MARKER + end.slice(CUT_MARKER.length - limit).replace(/^[\uDC00-\uDFFF]/, "");
+  if (reply.length <= limit && end.length <= limit) return { text: end, complete: true };
+  return {
+    text: CUT_MARKER + end.slice(CUT_MARKER.length - limit).replace(/^[\uDC00-\uDFFF]/, ""),
+    complete: false,
+  };
 };
 
 const listOpenQuestions = (
@@ -87,6 +90,21 @@ const listOpenQuestions = (
     MAX_OPEN_QUESTIONS_LENGTH,
   );
 
+export const fitEarlierReplies = (earlierReplies: ReadonlyArray<string>) => {
+  const earlier: Array<string> = [];
+  let used = 0;
+  let complete = 0;
+  for (const reply of earlierReplies.toReversed()) {
+    const left = MAX_EARLIER_REPLIES_LENGTH - used;
+    if (left <= CUT_MARKER.length) break;
+    const block = escapedEnd(reply, left);
+    if (block.complete) complete++;
+    earlier.unshift(block.text);
+    used += block.text.length;
+  }
+  return { earlier, used, complete };
+};
+
 export const buildWaitingQuestionsPrompt = (
   input: Pick<
     WaitingQuestionsInput,
@@ -95,16 +113,8 @@ export const buildWaitingQuestionsPrompt = (
 ) => {
   const open = listOpenQuestions(input.openQuestions);
   const shown = listOpenQuestions(input.shownQuestions, (index) => `${index + 1}.`);
-  const earlier: Array<string> = [];
-  let used = 0;
-  for (const reply of input.earlierReplies.toReversed()) {
-    const left = MAX_EARLIER_REPLIES_LENGTH - used;
-    if (left <= CUT_MARKER.length) break;
-    const text = escapedEnd(reply, left);
-    earlier.unshift(text);
-    used += text.length;
-  }
-  const finalReply = escapedEnd(
+  const { earlier, used } = fitEarlierReplies(input.earlierReplies);
+  const { text: finalReply } = escapedEnd(
     input.finalReply,
     MAX_REPLIES_LENGTH - used - open.length - shown.length,
   );
