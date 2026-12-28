@@ -194,7 +194,7 @@ const between = (turn: Partial<Turn>): ReadonlyArray<Turn> => [
 it.each<{
   readonly when: string;
   readonly turns: ReadonlyArray<Turn>;
-  readonly expected: ReturnType<typeof repliesToRead>["replies"];
+  readonly expected: ReturnType<typeof repliesToRead>;
 }>([
   {
     when: "a message was queued before the question was asked",
@@ -314,14 +314,12 @@ it.each<{
   },
 ])("the replies to read when $when", ({ turns, expected }) => {
   const { runs, messages, replies, checked } = thread(turns);
-  expect(repliesToRead({ runs, messages, replies, checked, role: "worker" }).replies).toEqual(
-    expected,
-  );
+  expect(repliesToRead({ runs, messages, replies, checked, role: "worker" })).toEqual(expected);
 });
 
 it("another agent's message doesn't answer a coordinator", () => {
   const read = (message: NonNullable<Turn["message"]>) =>
-    repliesToRead({ ...thread(between({ message })), role: "coordinator" }).replies;
+    repliesToRead({ ...thread(between({ message })), role: "coordinator" });
   expect(read({ createdBy: "agent" })).toEqual(both);
   expect(read({})).toEqual(onlyLatest);
 });
