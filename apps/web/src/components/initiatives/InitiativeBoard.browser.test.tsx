@@ -503,6 +503,25 @@ it("Explain on the board opens beside it, with the question still there to answe
   await expect.element(pane).toBeVisible();
 });
 
+it("an explanation that starts late doesn't take the place of a task opened meanwhile", async () => {
+  const fixture = fakeInitiative("explaining-beside-task");
+  const dates = asking(fixture.worker("dates", "Date worker"), "Which time zone?", 0);
+  const release = Deferred.makeUnsafe<void>();
+  await using opened = await openBoard(fixture, {
+    tasks: [savedTask("csv", CSV)],
+    threads: [dates],
+  });
+  using _held = heldFork(release);
+  const explain = openRequests().getByRole("button", { name: "Explain", exact: true });
+  await explain.click();
+  await card("To do", CSV).getByRole("button", { name: CSV, exact: true }).click();
+  await expect.element(page.getByRole("region", { name: "Task", exact: true })).toBeVisible();
+  Deferred.doneUnsafe(release, Effect.void);
+  await expect.element(explain).toBeEnabled();
+  expect(opened.app.router.state.location.search).toMatchObject({ task: "csv" });
+  await expect.element(page.getByTestId("side-thread-pane")).not.toBeInTheDocument();
+});
+
 it("an explanation that starts late leaves the user at the question they opened meanwhile", async () => {
   const fixture = fakeInitiative("explaining-late");
   const dates = asking(fixture.worker("dates", "Date worker"), "Which time zone?", 0);

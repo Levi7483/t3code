@@ -20,7 +20,6 @@ import { Link } from "@tanstack/react-router";
 import { msg, T, useGT, useLocale, useMessages } from "gt-react";
 import { type ReactNode, useId, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { create } from "zustand";
 
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
@@ -41,6 +40,7 @@ import { Button } from "../../ui/button";
 import { Radio, RadioGroup } from "../../ui/radio-group";
 import { Textarea } from "../../ui/textarea";
 import { HoldPicker, useHasUnsavedPick } from "./HoldPicker";
+import { createInterviewDrafts } from "./interviewDrafts";
 import { PullRequestNames } from "./PullRequestNames";
 import type { InterviewActions } from "./useInterviewActions";
 
@@ -56,8 +56,7 @@ interface AnswerDraft {
   readonly text: string;
 }
 
-/** What the user entered and hasn't saved, by decision, so that leaving the page loses none of it. */
-const useAnswerDrafts = create<Readonly<Record<string, AnswerDraft | undefined>>>(() => ({}));
+const useAnswerDrafts = createInterviewDrafts<AnswerDraft>("answers");
 
 /** Whether the user typed or picked something for one of these and hasn't saved it. */
 export function useHasUnsavedAnswer(decisions: ReadonlyArray<InitiativeRunDecision>) {

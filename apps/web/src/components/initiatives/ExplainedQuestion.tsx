@@ -1,13 +1,8 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import {
-  type ExplainableQuestion,
-  isExplanationOf,
-  isQuestionExplanation,
-} from "@t3tools/client-runtime/question-explanation";
+import { isExplanationOfQuestion } from "@t3tools/client-runtime/question-explanation";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-
 import { useNavigate } from "@tanstack/react-router";
 
 import { useRightPanelStore } from "~/rightPanelStore";
@@ -32,9 +27,7 @@ export default function ExplainedQuestion(props: ExplainedQuestionProps) {
   const asking = useQuietThreadShell(
     askingId === null ? null : scopeThreadRef(panelRef.environmentId, askingId),
   );
-  if (asking === null || asking.id === panelRef.threadId || !isQuestionExplanation(explanationId)) {
-    return null;
-  }
+  if (asking === null || asking.id === panelRef.threadId) return null;
   return <OpenQuestion {...props} asking={asking} />;
 }
 
@@ -46,12 +39,12 @@ function OpenQuestion({
 }: ExplainedQuestionProps & { readonly asking: EnvironmentThreadShell }) {
   const navigate = useNavigate();
   const { cards } = useAskingRequests(scopeThreadRef(asking.environmentId, asking.id));
-  const isExplained = (question: ExplainableQuestion & { readonly context?: string }) =>
-    isExplanationOf(explanationId, { question, context: question.context });
   const isHere = (card: RequestCard) =>
     card.approval === null &&
     card.thread.id === asking.id &&
-    derivePendingUserInputs(card.requests.userInputs)[0]?.questions.some(isExplained) === true;
+    derivePendingUserInputs(card.requests.userInputs)[0]?.questions.some((question) =>
+      isExplanationOfQuestion(explanationId, question),
+    ) === true;
   const shown = cards.filter(isHere);
   if (shown.length === 0) return null;
   return (

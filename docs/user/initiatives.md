@@ -20,7 +20,7 @@ In the mobile app, the coordinator and its workers open as ordinary threads. Cre
 
 The **Overview** panel beside the coordinator chat groups the workers by what they need: waiting on you, ready for review, working, done or settled. Select a worker to open its thread. **Settled** starts closed; select it to see the workers in it.
 
-When a worker asks a question or needs an approval, answer it right in the panel or on the [board](#board). Requests are queued with the longest waiting first. Once your answer is accepted, the next one opens by itself. Requests that arrive in the meantime join the end of the queue. Drag the panel's left edge to make room for long questions. To attach a file to an answer, open the worker's thread; anything you typed in the panel is there too. An answer with files attached is sent from there. If a question doesn't give you enough to decide, select **Explain**: a [side chat](./thread-sidebar.md#side-chats) with a recommendation opens as a tab next to **Overview**.
+When a worker asks a question or needs an approval, answer it right in the panel or on the [board](#board). Requests are queued with the longest waiting first. Once your answer is accepted, the next one opens by itself. Requests that arrive in the meantime join the end of the queue. Drag the panel's left edge to make room for long questions. To attach a file to an answer, open the worker's thread; anything you typed in the panel is there too. An answer with files attached is sent from there. If a question doesn't give you enough to decide, select **Explain**: a [side chat](./thread-sidebar.md#side-chats) with a recommendation opens as a tab next to **Overview**, below the question, so you can answer while you read.
 
 If an agent stops with a question it only wrote in the chat, it shows up here too. T3 Code uses your [text generation model](./text-generation.md) to notice it, so it can miss one or show one that isn't needed; dismiss it if so. A coordinator's question shows while its workers go on. It stays until you answer or dismiss it, write to the coordinator, or T3 Code notices that a later reply has settled it. A question a worker asked before its pull requests were merged or closed goes away by itself once they all are.
 
@@ -70,7 +70,7 @@ The board shows the same tasks in columns: **To do**, **Queued**, **Working**, *
 
 - Drag a card from **To do** to **Queued** to approve it at that place, and back to withdraw it. Before you let go, **Queued** says whether it would start now or what it would wait for. Drag inside either column to change the order of the work. The other columns fill by themselves as workers, pull requests and linked Linear issues change, so you can't drag a card there. A card's menu can move it too, and marks its task done or cancels it.
 - Select a card's title to open its task beside the board, where you can edit it, mark it done or cancel it. **New task** adds one. What you type is also there in the **Tasks** tab until you save it. Back closes the task first, and then leaves the board.
-- **Needs you** holds everything that waits for you, longest wait first: tasks, workers without a task, and the coordinator. Answer questions and approvals there without opening a thread. **Explain** on a question takes you to the worker's chat, with the explanation beside it; Back returns to the board.
+- **Needs you** holds everything that waits for you, longest wait first: tasks, workers without a task, and the coordinator. Answer questions and approvals there without opening a thread. **Explain** on a question opens the explanation beside the board, and the question stays there to answer. Back closes it.
 - Workers without a task are otherwise not on the board. The line above the columns says how many there are and opens them in the **Overview** panel.
 - Select **Mark as seen**, and the board says above the columns what has changed since then, such as "2 finished, 3 new", until you select it again. Select a count to see its tasks. Everyone who is signed in to the same server shares this, on all their devices.
 
@@ -103,6 +103,8 @@ When the run has ended, select **Open interview**. An agent that built nothing f
 - Pull requests that no changed answer affects are marked ready. T3 Code doesn't merge them.
 - Pull requests that a changed answer affects, and those stacked on them, stay drafts. The coordinator proposes the rework, and it starts only once you approve it. A short interview about it follows.
 - If you change a decision of a task without a pull request, such as research, the pull requests of the tasks that waited for it stay drafts too. If no task waited for it, you pick which pull requests to hold, or that you hold none, before you can finish.
+
+Not sure about a decision? Select **Explain**: the explanation opens beside the interview, where you can ask more while you answer. Drag its left edge to resize it. In a narrow window it covers part of the interview until you close it.
 
 You can stop halfway and come back; saved answers stay.
 

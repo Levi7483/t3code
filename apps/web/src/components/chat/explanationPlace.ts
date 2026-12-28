@@ -5,7 +5,10 @@ import { createContext, use } from "react";
 export interface ExplanationPlace {
   /** The one on screen. */
   readonly openId: ThreadId | null;
-  /** Call on the click. What it returns shows the explanation, unless the user asked for another. */
+  /**
+   * Call on the click. What it returns shows the explanation, unless the user asked for another or
+   * opened something else in its place meanwhile.
+   */
   readonly ask: () => (explanationId: ThreadId) => void;
   readonly close: () => void;
 }

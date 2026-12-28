@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { isExplanationOfQuestion } from "@t3tools/client-runtime/question-explanation";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { threadErrorText } from "@t3tools/client-runtime/state/threads";
@@ -13,7 +14,14 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as DateTime from "effect/DateTime";
 import * as Atom from "effect/reactivity/Atom";
 import { T, useGT, useMessages, Var } from "gt-react";
-import { type KeyboardEvent, useEffect, useEffectEvent, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useShallow } from "zustand/react/shallow";
 
 import { useComposerDraftStore } from "~/composerDraftStore";
@@ -29,6 +37,7 @@ import { ChildApproval } from "../chat/ChildThreadApprovals";
 import { ComposerBanner } from "../chat/ComposerBanner";
 import { ComposerPendingUserInputPanel } from "../chat/ComposerPendingUserInputPanel";
 import { ComposerPrimaryActions } from "../chat/ComposerPrimaryActions";
+import { useExplanationPlace } from "../chat/explanationPlace";
 import { LandedClickGuard } from "../chat/LandedClickGuard";
 import { finishResponse, requestResponseKey, useRequestResponses } from "../chat/requestResponses";
 import {
@@ -336,6 +345,17 @@ function WorkerQuestion({
   );
   const response = useRequestResponses((responses) => responses[responseKey]);
   const question = activePendingProgress?.activeQuestion;
+  const formRef = useRef<HTMLFormElement>(null);
+  const openExplanation = useExplanationPlace()?.openId ?? null;
+  const isExplainedBeside =
+    isAlone &&
+    openExplanation !== null &&
+    question != null &&
+    isExplanationOfQuestion(openExplanation, question);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- an explanation leaves the board less width, which can scroll its question out of the DOM's view
+  useLayoutEffect(() => {
+    if (isExplainedBeside) scrollToWorker(formRef.current);
+  }, [isExplainedBeside]);
   if (!activePendingUserInput || !activePendingProgress || !question) return null;
   const gone = activePendingUserInput.responseCapability === "not_resumable";
   const openThread = <OpenThreadLink thread={thread} onOpenThread={onOpenThread} />;
@@ -356,6 +376,7 @@ function WorkerQuestion({
   };
   return (
     <form
+      ref={formRef}
       onSubmit={(event) => {
         event.preventDefault();
         advance();

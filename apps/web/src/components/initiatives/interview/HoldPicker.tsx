@@ -14,7 +14,6 @@ import type {
 } from "@t3tools/contracts/initiativeRun";
 import { T, useGT } from "gt-react";
 import { useId, useRef, useState } from "react";
-import { create } from "zustand";
 
 import { initiativeTasksAtom } from "~/state/initiativeTasks";
 import { useEnvironmentQuery } from "~/state/query";
@@ -22,17 +21,17 @@ import { serverEnvironment } from "~/state/server";
 import { textDirection } from "~/textDirection";
 import { Button } from "../../ui/button";
 import { Checkbox } from "../../ui/checkbox";
+import { createInterviewDrafts } from "./interviewDrafts";
 import { PullRequestNames } from "./PullRequestNames";
 import type { InterviewActions } from "./useInterviewActions";
 
 interface PickDraft {
   /** The decision's when this was started: it must not replace what was saved elsewhere since. */
   readonly answeredAt: string | null;
-  readonly keys: ReadonlySet<string>;
+  readonly keys: ReadonlyArray<string>;
 }
 
-/** The keys the user ticked and hasn't saved, by decision, so that leaving the page loses none. */
-const usePickDrafts = create<Readonly<Record<string, PickDraft | undefined>>>(() => ({}));
+const usePickDrafts = createInterviewDrafts<PickDraft>("picks");
 
 const draftOf = (
   drafts: ReturnType<typeof usePickDrafts.getState>,
@@ -81,7 +80,7 @@ export function HoldPicker({
   if (!canPick(decision) || pick === null || answerText === null) return null;
 
   const setDraft = (next: ReadonlySet<string> | undefined) =>
-    usePickDrafts.setState({ [id]: next && { answeredAt, keys: next } });
+    usePickDrafts.setState({ [id]: next && { answeredAt, keys: [...next] } });
   const saved = new Set(pick.hold.map(pullRequestKey));
   const isOpen = isPickOpen(decision);
   if (!isOpen && draft === undefined) {
@@ -94,7 +93,7 @@ export function HoldPicker({
     );
   }
 
-  const ticked = draft ?? saved;
+  const ticked = draft === undefined ? saved : new Set(draft);
   const held = withStacked(ticked, pullRequests);
   const offered = pickable(decision, pullRequests);
   const isHeld = (pr: InitiativeRunPullRequest) => held.has(pullRequestKey(pr));

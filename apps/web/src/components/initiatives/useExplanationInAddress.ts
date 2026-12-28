@@ -26,6 +26,9 @@ export const explanationSearchFromUrl = ({
   explain: typeof explain === "string" && isQuestionExplanation(explain) ? explain : undefined,
 });
 
+/** What else is open beside the page. */
+const othersIn = ({ explain: _, ...others }: Record<string, unknown>) => JSON.stringify(others);
+
 /**
  * Opens and closes explanations through the address. However many the user goes through, they are one
  * step in the history, so Back closes the last one and then leaves the page.
@@ -63,8 +66,10 @@ export function useExplanationInAddress(
     ask: () => {
       lastAsk.current += 1;
       const asked = lastAsk.current;
+      const others = othersIn(router.latestLocation.search);
       return (explanationId) => {
-        if (asked === lastAsk.current) show(explanationId);
+        if (asked !== lastAsk.current || others !== othersIn(router.latestLocation.search)) return;
+        show(explanationId);
       };
     },
     close: () => {

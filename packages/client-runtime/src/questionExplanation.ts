@@ -61,6 +61,12 @@ export const isQuestionExplanation = (threadId: string): threadId is ThreadId =>
 export const isExplanationOf = (threadId: ThreadId, explained: QuestionToExplain): boolean =>
   threadId.startsWith(explanationIdPrefix(questionExplanationDigest(explained)));
 
+/** The same for a question that carries its own context. */
+export const isExplanationOfQuestion = (
+  threadId: ThreadId,
+  question: ExplainableQuestion & { readonly context?: string | undefined },
+): boolean => isExplanationOf(threadId, { question, context: question.context });
+
 /** The newest explanation that got its message, and those that did not, newest first. */
 export function findQuestionExplanation(
   sideChats: ReadonlyArray<
