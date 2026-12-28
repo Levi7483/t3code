@@ -31,10 +31,10 @@ export function decisionToExplain(decision: InitiativeRunDecision): QuestionToEx
   ].flatMap(([label, value]) => (value ? [`${label}: ${value}`] : []));
   return {
     question: { header: header || "Decision", question, options },
-    context: [
-      "This came up while the initiative ran on its own, without the user. The user now answers it on the initiative's interview page, not in the main thread.",
-      ...facts,
-    ].join("\n"),
+    context: ["This came up while the initiative ran on its own, without the user.", ...facts].join(
+      "\n",
+    ),
+    answeredIn: "interview",
   };
 }
 

@@ -1,6 +1,12 @@
 import { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { InitiativeRunDecision } from "@t3tools/contracts/initiativeRun";
+import {
+  SKILL_MENTION_PATTERN,
+  SKILL_TRAILING_BOUNDARY,
+} from "@t3tools/shared/composerInlineTokens";
 import { describe, expect, it } from "vite-plus/test";
 
+import { decisionToExplain } from "./initiativeInterview.ts";
 import {
   type ExplainableQuestion,
   findQuestionExplanation,
@@ -152,6 +158,7 @@ describe("findQuestionExplanation", () => {
 });
 
 describe("questionExplanationMessage", () => {
+  const invisible = /\u2060/g;
   /** What the format asks for by name, then the copied question's lines that are not blank. */
   const read = (message: string) => {
     const start = message.lastIndexOf("\nQuestion (");
@@ -162,6 +169,7 @@ describe("questionExplanationMessage", () => {
       ),
       question: message
         .slice(start, end)
+        .replace(invisible, "")
         .split("\n")
         .map((line) => line.trim())
         .filter((line) => line !== ""),
@@ -256,9 +264,90 @@ describe("questionExplanationMessage", () => {
     );
     expect(cutTexts).toHaveLength(28);
     expect(new Set(cutTexts).size).toBe(1);
-    expect(cutTexts[0]).toMatch(/^(👩‍💻)+… \[shortened\]$/u);
+    expect(cutTexts[0]).toMatch(/^(👩‍💻)+…\[shortened\]$/u);
     if (description === 50) {
       expect(lines).toContain(`Description: ${"👩‍💻".repeat(10)}`);
     }
+  });
+
+  it("stays within the limit when only the names are long", () => {
+    const question: ExplainableQuestion = {
+      ...storage,
+      options: Array.from({ length: 100 }, (_, index) => ({
+        label: `${index} ${"x".repeat(400)}`,
+      })),
+    };
+    for (const changed of [question, { ...question, header: "h".repeat(50_000) }]) {
+      const message = questionExplanationMessage({ question: changed });
+      expect(message.length).toBeLessThanOrEqual(limit);
+      expect(message).toContain(shortened);
+      const lines = read(message).question;
+      expect(lines).toEqual(expect.arrayContaining(question.question.split("\n")));
+      for (const [index, letter] of [
+        [0, "A"],
+        [99, "CV"],
+      ] as const) {
+        expect(lines.find((line) => line.startsWith(`${letter}. `))).toMatch(
+          new RegExp(`^${letter}\\. ${index} x+`),
+        );
+      }
+    }
+  });
+
+  it("lets nothing in the copied text name a skill, command or file", () => {
+    const trap =
+      '$price €price US$price **$price** `$a:b` [$price](skill://x) "$price" $unslop $5 $50-100k\n/price /a:b (/price) @src/a.ts @agent [@x](plugin://x)';
+    const untouched = "/usr/bin/env src/price and/or https://a.b/price me@a.b packages/@a/b ${x}";
+    const text = `${trap}\n${untouched}`;
+    // Cut inside a path, which must not leave a command behind.
+    const cut = `\n/price${"x".repeat(50_000)}/x`;
+    // Cursor's own: a command wherever a word may start.
+    const command = new RegExp(`(?<![\\w./:-])/[a-z][\\w:-]*${SKILL_TRAILING_BOUNDARY}`, "giu");
+    for (const long of ["", cut]) {
+      const message = questionExplanationMessage({
+        question: {
+          header: text,
+          question: text + long,
+          options: [
+            { label: text, description: `${text}.${long}`, preview: text + long },
+            { label: "$price", description: "/price" },
+          ],
+        },
+        context: text + long,
+      });
+      // The pattern T3's adapters use, then the looser ones of the agents themselves.
+      expect([...message.matchAll(SKILL_MENTION_PATTERN)].map((match) => match[2])).toEqual([
+        "unslop",
+      ]);
+      expect(message.match(/\p{Sc}[\w:-]+/gu)).toEqual(["$unslop"]);
+      expect(message.match(command)).toBeNull();
+      expect(message.match(/(?<![\w./-])@[^\s\u2060]/g)).toBeNull();
+      if (long === "") {
+        expect(message.replace(invisible, "").split(trap)).toHaveLength(7);
+        expect(message.split(untouched)).toHaveLength(7);
+      }
+    }
+  });
+
+  it("names the one place where the question is answered", () => {
+    const inThread = questionExplanationMessage({ question: storage });
+    expect(inThread).toContain("only the user can answer it, in that thread");
+    expect(inThread).not.toContain("interview");
+
+    const decision = decisionToExplain({
+      kind: "decision",
+      header: null,
+      question: storage.question,
+      options: storage.options,
+      threadId: ThreadId.make("worker"),
+      choice: "Server",
+      reason: null,
+      evidence: null,
+    } as unknown as InitiativeRunDecision);
+    const interview = questionExplanationMessage(decision!);
+    expect(interview).toContain("Only the user can answer it, on the initiative's interview page");
+    expect(interview).not.toContain("in that thread");
+    expect(interview).not.toContain("stays open in the main thread");
+    expect(interview).toContain("The agent chose: Server");
   });
 });
