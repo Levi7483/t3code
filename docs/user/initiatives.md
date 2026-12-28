@@ -34,7 +34,7 @@ A worker counts as settled once all its pull requests are merged, or when you se
 
 The coordinator proposes tasks, and nothing starts until you approve them, except in [autonomous mode](#autonomous-mode). They wait under **Waiting for your approval** above the coordinator's message box, in the **Tasks** tab and under **Needs you** on the [board](#board). Each one shows its description, the model, what it waits for, the files it is expected to change and any other task that is expected to change the same ones.
 
-To remove the banner above the message box in all your initiatives, select **Hide** on it. The tasks still wait in the **Tasks** tab and on the board. To bring it back, select **Show approval banner** in the **Tasks** tab, or turn on **Approval banner** under **Settings → Chat**. Questions, requests from workers and autonomous mode still show above the message box.
+To remove the banner above the message box in all your initiatives, select **Hide** on it. The tasks still wait in the **Tasks** tab and on the board. To bring it back, select **Show approval banner** in the **Tasks** tab, or turn on **Approval banner** under **Settings → Chat**. The coordinator's questions, workers' approval requests and autonomous mode still show above the message box; when a worker asks a question, only a notice with its name shows there, and you answer in the panel.
 
 - **Approve** one task, or select **Approve all**. The tasks become **Queued**. You approve exactly what is on your screen: if a task changed in the meantime, it shows the new text and waits for your approval again.
 - **Send back** declines a proposal. You can add a note that tells the coordinator what to change.
