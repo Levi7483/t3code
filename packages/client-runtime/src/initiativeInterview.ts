@@ -5,6 +5,7 @@ import type {
 } from "@t3tools/contracts/initiativeRun";
 
 import type { QuestionToExplain } from "./questionExplanation.ts";
+import type { QuestionPosition } from "./questionPosition.ts";
 
 type PullRequests = ReadonlyArray<InitiativeRunPullRequest>;
 type Decisions = ReadonlyArray<InitiativeRunDecision>;
@@ -43,9 +44,19 @@ const isRequired = (decision: InitiativeRunDecision) =>
   // The rework of a small choice needs a look like that of any other.
   isAnswerable(decision) && (decision.important || decision.reworkState === "ready");
 
-/** Hard to undo first, then what the agent was least sure of. Unknown counts as the worse one. */
-const urgency = ({ undoable, confidence }: InitiativeRunDecision) =>
-  (undoable === true ? 3 : 0) + (confidence === "high" ? 2 : confidence === "medium" ? 1 : 0);
+/** Whether it was the user's to make, being hard to undo. Unknown counts as such. */
+export const isOneWayDoor = ({ kind, undoable }: InitiativeRunDecision) =>
+  kind === "decision" && undoable !== true;
+
+const oneWayFirst = (decisions: Decisions) =>
+  decisions.toSorted((left, right) => Number(isOneWayDoor(right)) - Number(isOneWayDoor(left)));
+
+/** One-way doors first, then what the agent was least sure of. Unknown counts as the worse one. */
+const urgency = (decision: InitiativeRunDecision) =>
+  (isOneWayDoor(decision) ? 0 : 3) + confidenceRank(decision);
+
+const confidenceRank = ({ confidence }: InitiativeRunDecision) =>
+  confidence === "high" ? 2 : confidence === "medium" ? 1 : 0;
 
 /** What the interview shows, in the order in which it shows it. */
 export function interviewSections({ run, decisions }: InitiativeInterview) {
@@ -61,13 +72,15 @@ export function interviewSections({ run, decisions }: InitiativeInterview) {
         (left, right) =>
           urgency(left) - urgency(right) || left.createdAt.localeCompare(right.createdAt),
       ),
-    small: toAnswer.filter((decision) => !isRequired(decision)),
+    small: oneWayFirst(toAnswer.filter((decision) => !isRequired(decision))),
     /** Changed in an earlier interview, and not reworked yet. */
-    waiting: decisions.filter(isWaiting),
+    waiting: oneWayFirst(decisions.filter(isWaiting)),
     /** Settled by an earlier interview. */
-    settled: decisions.filter(
-      (decision) =>
-        decision.round < run.round && decision.kind !== "left-for-you" && !isWaiting(decision),
+    settled: oneWayFirst(
+      decisions.filter(
+        (decision) =>
+          decision.round < run.round && decision.kind !== "left-for-you" && !isWaiting(decision),
+      ),
     ),
     // These are for the user to do, so another interview doesn't end them.
     leftForYou: decisions.filter(({ kind }) => kind === "left-for-you"),
@@ -195,6 +208,16 @@ export function finishPreview(interview: InitiativeInterview) {
     kept: held.filter((pr) => blocking.has(pullRequestKey(pr))),
     canAnswer: run.state === "ended" || run.state === "rework",
   };
+}
+
+/** The place of each question that needs an answer, in the order of the page. No answer moves one. */
+export function questionPositions(
+  interview: InitiativeInterview,
+  isAbout: boolean,
+): ReadonlyMap<InitiativeRunDecision["id"], QuestionPosition> {
+  const { canAnswer, toAnswer, required: total } = finishPreview(interview);
+  const numbered = canAnswer ? toAnswer.filter(isRequired) : [];
+  return new Map(numbered.map(({ id }, index) => [id, { position: index + 1, total, isAbout }]));
 }
 
 /** The first after `last` in the order of the page that needs the user, or else from the top. */

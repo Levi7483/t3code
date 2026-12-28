@@ -13,6 +13,7 @@ import {
   finishPreview,
   interviewSections,
   nextUnanswered,
+  questionPositions,
   pullRequestKey,
   pullRequestStanding,
   withStacked,
@@ -121,6 +122,31 @@ describe("the order of an interview", () => {
       ]),
     );
     expect(ids(important)).toEqual(["unknown", "hard", "unsure", "first", "second", "sure"]);
+  });
+
+  it("numbers only what needs an answer, and an answer moves no number", () => {
+    const asked = [
+      decision("easy"),
+      decision("small and hard", { important: false, undoable: false }),
+      decision("small", { important: false }),
+      decision("small and unknown", { important: false, undoable: null }),
+      decision("hard", { undoable: false }),
+      decision("open question", { kind: "fundamental", undoable: null }),
+      decision("yours", { kind: "left-for-you" }),
+    ];
+    const places = questionPositions(interview(asked), false);
+    expect([...places]).toEqual([
+      ["open question", { position: 1, total: 3, isAbout: false }],
+      ["hard", { position: 2, total: 3, isAbout: false }],
+      ["easy", { position: 3, total: 3, isAbout: false }],
+    ]);
+    const answered = asked.map((entry) => ({ ...entry, answer: "keep" as const }));
+    expect(questionPositions(interview(answered), false)).toEqual(places);
+    expect(ids(interviewSections(interview(asked)).small)).toEqual([
+      "small and hard",
+      "small and unknown",
+      "small",
+    ]);
   });
 
   it("puts each item in one place", () => {

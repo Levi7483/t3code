@@ -100,6 +100,8 @@ The run ends when the goal is reached, when there is nothing more to do, at the 
 
 When the run has ended, select **Open interview**. An agent that built nothing first checks the pull requests for decisions nobody wrote down. For each important decision, keep what the agent chose or say what you want instead, then select **Finish interview**.
 
+Each decision that needs your answer shows its number and the total. **One-way door** marks one that is hard to undo later, so keeping it is your approval. Those come first. **Two-way door** marks one you can still change later at little cost. If an agent didn't say which it is, it counts as a one-way door.
+
 - Pull requests that no changed answer affects are marked ready. T3 Code doesn't merge them.
 - Pull requests that a changed answer affects, and those stacked on them, stay drafts. The coordinator proposes the rework, and it starts only once you approve it. A short interview about it follows.
 - If you change a decision of a task without a pull request, such as research, the pull requests of the tasks that waited for it stay drafts too. If no task waited for it, you pick which pull requests to hold, or that you hold none, before you can finish.

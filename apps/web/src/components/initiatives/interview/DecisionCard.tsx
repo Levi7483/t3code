@@ -1,12 +1,14 @@
 import {
   changeEffect,
   decisionToExplain,
+  isOneWayDoor,
   isOpenQuestion,
   isReadyAlready,
   pullRequestKey,
 } from "@t3tools/client-runtime/initiative-interview";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { isExplanationOf } from "@t3tools/client-runtime/question-explanation";
+import type { QuestionPosition as Place } from "@t3tools/client-runtime/question-position";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
@@ -35,8 +37,10 @@ import {
 } from "../../ui/alert-dialog";
 import { ExplainQuestionButton } from "../../chat/ExplainQuestionButton";
 import { useExplanationPlace } from "../../chat/explanationPlace";
+import { QuestionPosition } from "../../chat/QuestionPosition";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
+import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
 import { Radio, RadioGroup } from "../../ui/radio-group";
 import { Textarea } from "../../ui/textarea";
 import { HoldPicker, useHasUnsavedPick } from "./HoldPicker";
@@ -113,19 +117,23 @@ export function UserText({ children }: { readonly children: string }) {
 export function DecisionCard({
   threadRef,
   decision,
+  place,
   pullRequests,
   actions,
   children,
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly decision: InitiativeRunDecision;
+  /** Left out for one that needs no answer. */
+  readonly place?: Place | undefined;
   readonly pullRequests: PullRequests;
   readonly actions?: InterviewActions | null;
   readonly children?: ReactNode;
 }) {
   const m = useMessages();
   const headingId = useId();
-  const { kind, question, choice, reason, evidence, confidence, undoable } = decision;
+  const placeId = useId();
+  const { kind, question, choice, reason, evidence, confidence } = decision;
   const isDecision = kind === "decision";
   const isFromReviewer = decision.source === "reviewer";
   const otherOptions = otherOptionsOf(decision);
@@ -149,7 +157,7 @@ export function DecisionCard({
       <article
         id={cardId(decision.id)}
         tabIndex={-1}
-        aria-labelledby={headingId}
+        aria-labelledby={place === undefined ? headingId : `${placeId} ${headingId}`}
         // The one whose explanation is beside the page.
         aria-current={isExplained || undefined}
         className={cn(
@@ -158,9 +166,20 @@ export function DecisionCard({
         )}
       >
         <div className="flex flex-col gap-1.5">
-          <h3 id={headingId} className="font-medium wrap-anywhere" dir={textDirection(question)}>
-            {question}
-          </h3>
+          <div className="flex items-baseline justify-between gap-3">
+            <h3
+              id={headingId}
+              className="min-w-0 flex-1 font-medium wrap-anywhere"
+              dir={textDirection(question)}
+            >
+              {question}
+            </h3>
+            {place === undefined ? null : (
+              <span id={placeId} className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                <QuestionPosition place={place} />
+              </span>
+            )}
+          </div>
           {isDecision || isFromReviewer ? (
             <div className="flex flex-wrap gap-1.5">
               {isFromReviewer ? (
@@ -168,11 +187,7 @@ export function DecisionCard({
                   <T>Found by the independent check</T>
                 </Badge>
               ) : null}
-              {!isDecision || undoable === true ? null : (
-                <Badge variant="warning">
-                  {undoable === false ? <T>Hard to undo</T> : <T>May be hard to undo</T>}
-                </Badge>
-              )}
+              {isDecision ? <Door decision={decision} /> : null}
               {!isDecision || confidence === null ? null : (
                 <Badge variant={confidence === "low" ? "warning" : "outline"}>
                   {m(CONFIDENCE[confidence])}
@@ -224,9 +239,7 @@ export function DecisionCard({
             <T>You kept what the agent chose after all.</T>
           </p>
         ) : decision.answer === "keep" ? (
-          <p>
-            <T>You kept this.</T>
-          </p>
+          <p>{isOneWayDoor(decision) ? <T>You approved this.</T> : <T>You kept this.</T>}</p>
         ) : decision.answer === "change" &&
           decision.answerText !== null &&
           decision.answerText !== decision.changedTo ? (
@@ -236,7 +249,11 @@ export function DecisionCard({
         ) : null}
         {decision.reworkState === "ready" ? (
           <p>
-            <T>The rework is done. Look at it, then keep it or ask for something else.</T>
+            {isOneWayDoor(decision) ? (
+              <T>The rework is done. Look at it, then approve it or ask for something else.</T>
+            ) : (
+              <T>The rework is done. Look at it, then keep it or ask for something else.</T>
+            )}
           </p>
         ) : null}
         {touched.length === 0 || showsEffect ? null : (
@@ -281,6 +298,38 @@ export function DecisionCard({
         </div>
       </article>
     </li>
+  );
+}
+
+/** Says whether a decision can still be changed later. */
+function Door({ decision }: { readonly decision: InitiativeRunDecision }) {
+  const meaningId = useId();
+  const isOneWay = isOneWayDoor(decision);
+  const meaning = !isOneWay ? (
+    <T>You can still change this later at little cost.</T>
+  ) : decision.undoable === false ? (
+    <T>Hard or impossible to undo later.</T>
+  ) : (
+    <T>The agent didn't say whether this can be undone, so it counts as a one-way door.</T>
+  );
+  return (
+    <Popover>
+      <PopoverTrigger
+        openOnHover
+        aria-describedby={meaningId}
+        render={
+          <Badge variant={isOneWay ? "warning" : "outline"} render={<button type="button" />} />
+        }
+      >
+        {isOneWay ? <T>One-way door</T> : <T>Two-way door</T>}
+      </PopoverTrigger>
+      <span id={meaningId} hidden>
+        {meaning}
+      </span>
+      <PopoverPopup tooltipStyle side="top" align="start" className="max-w-72">
+        {meaning}
+      </PopoverPopup>
+    </Popover>
   );
 }
 
@@ -412,7 +461,11 @@ function Answer({
               else void save(actions.answer(decision, "keep"), keepRef.current);
             }}
           >
-            <T context="verb, accepts what an agent decided">Keep</T>
+            {isOneWayDoor(decision) ? (
+              <T context="verb, accepts what an agent decided">Approve</T>
+            ) : (
+              <T context="verb, accepts what an agent decided">Keep</T>
+            )}
           </Button>
         ) : null}
         <Button
@@ -564,7 +617,7 @@ function Answer({
               {decision.undoable === true || !canKeep ? null : (
                 <p>
                   {decision.undoable === false ? (
-                    <T>What the agent chose is hard to undo.</T>
+                    <T>What the agent chose is a one-way door: hard to undo later.</T>
                   ) : (
                     <T>The agent didn't say whether its choice can be undone.</T>
                   )}

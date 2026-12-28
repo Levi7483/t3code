@@ -62,7 +62,9 @@ async function openInterview(id: string, options: ServeInterviewOptions, path = 
   return { server, app, [Symbol.asyncDispose]: () => opened.disposeAsync() };
 }
 
-const card = (question: string) => page.getByRole("article", { name: question });
+/** Its name starts with its number, if it has one. */
+const card = (question: string) =>
+  page.getByRole("article", { name: new RegExp(`(^|\\d )${RegExp.escape(question)}$`) });
 const button = (question: string, name: string) =>
   card(question).getByRole("button", { name, exact: true });
 const finish = () => page.getByRole("button", { name: "Finish…" });
@@ -111,6 +113,53 @@ it("puts what matters most first, and small choices apart", async () => {
     await page.getByRole("button", { name: "Next without an answer" }).click();
     await expect.element(card(question)).toHaveFocus();
   }
+});
+
+it("numbers what needs an answer, and marks one-way doors as the user's to approve", async () => {
+  const oneWay = "Where are orders saved?";
+  const unknown = "Who hosts the shop?";
+  const twoWay = "Which colors do links have?";
+  const small = "Which date format?";
+  await using opened = await openInterview("interview-numbers", {
+    decisions: [
+      decision(twoWay, []),
+      decision(small, [], { important: false }),
+      decision(unknown, [], { undoable: null }),
+      decision(oneWay, [], { undoable: false }),
+    ],
+  });
+  const place = (question: string, position: number) =>
+    page.getByRole("article", { name: `Question ${position} of 3 ${question}` });
+  await expect.element(place(unknown, 1)).toBeVisible();
+  await expect.element(place(oneWay, 2)).toBeVisible();
+  await expect.element(place(twoWay, 3).getByText("3/3")).toBeVisible();
+  await expect.element(card(small).getByText(/^Question/)).not.toBeInTheDocument();
+
+  await expect
+    .element(button(unknown, "One-way door"))
+    .toHaveAccessibleDescription(/didn't say whether/);
+  await expect
+    .element(button(twoWay, "Two-way door"))
+    .toHaveAccessibleDescription("You can still change this later at little cost.");
+  await button(oneWay, "One-way door").hover();
+  await expect.element(page.getByText("Hard or impossible to undo later.").last()).toBeVisible();
+
+  await expect.element(button(twoWay, "Keep")).toBeVisible();
+  await expect.element(button(oneWay, "Keep")).not.toBeInTheDocument();
+  await button(oneWay, "Approve").click();
+  await expect.element(button(oneWay, "Approve")).toHaveAttribute("aria-pressed", "true");
+  expect(opened.server.calls).toMatchObject([{ input: { answer: "keep" } }]);
+  await expect.element(page.getByText("1 of 3 decisions answered")).toBeVisible();
+  await expect.element(place(oneWay, 2)).toBeVisible();
+
+  opened.server.setRun({ review: { threadId: null, state: "running" } });
+  await expect
+    .element(card(oneWay).getByText("Question 2 of about 3", { exact: true }))
+    .toBeVisible();
+  await expect.element(page.getByText("1 of about 3 answered")).toBeVisible();
+  opened.server.setRun({ state: "closed" });
+  await expect.element(card(oneWay).getByText("You approved this.")).toBeVisible();
+  await expect.element(card(oneWay).getByText(/^Question/)).not.toBeInTheDocument();
 });
 
 it("names every pull request a change reworks, asks first, and starts nothing", async () => {

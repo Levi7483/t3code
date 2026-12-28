@@ -75,6 +75,37 @@ it.each<{ focus: string; control: ReactNode; toggles: boolean }>([
   },
 );
 
+it("shows the agent's own count of a long interview in place of the count of one request", async () => {
+  const [question] = prompt.questions;
+  const asking = (...headers: ReadonlyArray<string>) => (
+    <ComposerPendingUserInputPanel
+      pendingUserInputs={[
+        {
+          ...prompt,
+          questions: headers.map((header, index) => ({ ...question!, id: `q${index}`, header })),
+        },
+      ]}
+      cwd={undefined}
+      threadRef={threadRef}
+      respondingRequestIds={[]}
+      answers={{}}
+      questionIndex={0}
+      onToggleOption={vi.fn()}
+      onAdvance={vi.fn()}
+      onDismiss={vi.fn()}
+    />
+  );
+  await using screen = await render(asking("5/12 Layout", "6/12 Colors"));
+  const header = screen.getByRole("button", { name: /Layout/ });
+  await expect.element(header).toHaveAccessibleName("Layout Question 5 of 12");
+  await screen.rerender(asking("5/~12 Layout"));
+  await expect.element(header).toHaveAccessibleName("Layout Question 5 of about 12");
+  await screen.rerender(asking("Layout", "Colors"));
+  await expect.element(header).toHaveAccessibleName("Layout Question 1 of 2");
+  await screen.rerender(asking("Layout"));
+  await expect.element(header).toHaveAccessibleName("Layout");
+});
+
 it("picks an option with Alt+1 from the answer box while keeping bare digits typing", async () => {
   const onToggleOption = vi.fn(() => true);
   await using screen = await render(
