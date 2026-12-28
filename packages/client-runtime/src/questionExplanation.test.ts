@@ -155,18 +155,20 @@ describe("questionExplanationMessage", () => {
   /** What the format asks for by name, then the copied question's lines that are not blank. */
   const read = (message: string) => {
     const start = message.lastIndexOf("\nQuestion (");
+    const end = message.lastIndexOf("\nThat was the whole question.");
     return {
       asksFor: [...message.slice(0, start).matchAll(/\*\*([A-Z][A-Za-z ]+):/g)].map(
         ([, name]) => name,
       ),
       question: message
-        .slice(start)
+        .slice(start, end)
         .split("\n")
         .map((line) => line.trim())
         .filter((line) => line !== ""),
     };
   };
-  const format = ["Recommendation", "Verdict", "Pros", "Cons", "Risks", "Assumptions"];
+  const optionFormat = ["Context", "Verdict", "Pros", "Cons", "Risks", "Assumptions"];
+  const format = [...optionFormat, "Recommendation"];
   const question = ["Question (Storage):", "Where should drafts live?", "They are lost on reload."];
   const options = [
     "A. Server",
@@ -193,7 +195,7 @@ describe("questionExplanationMessage", () => {
       question: { ...storage, multiSelect: true, minSelections: 2 },
     });
     expect(read(several)).toEqual({
-      asksFor: [...format, "Best combination"],
+      asksFor: [...optionFormat, "Best combination", "Recommendation"],
       question: [...question, ...options],
     });
     expect(several).toContain("Whoever picks options must pick at least 2.");
@@ -215,6 +217,8 @@ describe("questionExplanationMessage", () => {
       expect(instructions).toMatch(/\b(file|read)[^.]*\btools?\b/i);
       expect(instructions).toMatch(/\bshell\b/i);
       expect(instructions).toMatch(/\bapprov/i);
+      // Claude would repeat whatever follows the skill's name.
+      expect(message).toMatch(/\s\$unslop$/);
     }
   });
 

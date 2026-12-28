@@ -126,11 +126,11 @@ function explanationMessage(
   return [
     "Explain this question from the main thread to the user, so they can decide. Only advise: don't answer it for them, don't message any thread, and don't change files or run commands that change anything. The question stays open in the main thread, and only the user can answer it, in that thread: T3 refuses any answer or message you send there, even if the user asks you to.",
     "",
-    "First use t3_thread_peek to read the main thread without marking results delivered. If t3_thread_peek is unavailable, use t3_thread_read. Read any files you need, so that the reasons come from this work and not from general knowledge. Read files with your own file-reading tools if you have them, not with shell commands, which would stop and wait for the user's approval. If you couldn't check something important, say so.",
+    "First use t3_thread_peek to read the main thread without marking results delivered. If t3_thread_peek is unavailable, use t3_thread_read. Read any files you need, so that the reasons come from this work and not from general knowledge. Read files with your own file-reading tools if you have them, not with shell commands, which would stop and wait for the user's approval.",
     "",
-    "Reply in the language of the question, in plain words, in this format and nothing before it:",
+    "Write for someone who hasn't followed the work. Reply in the language of the question, in this format and nothing before it:",
     "",
-    `**Recommendation: ${multiSelect ? "<letters and options>" : "<letter>. <option>"}.** Two or three sentences: what is being decided and why it matters here, why this option fits best, and what would change your mind.`,
+    "**Context:** At most six short sentences: what is being built, what led to this question, what has to be decided, and what each answer would change. Leave pros and cons to the options. Explain every term, file or feature name the user may not know. Say here if you couldn't check something important.",
     "",
     options.length === 0
       ? `The question came without options. Suggest 2-4 possible answers, letter them A, B, C, and write this line before them: "These are my own suggestions, not the main thread's." Then each one:`
@@ -145,11 +145,17 @@ function explanationMessage(
     "",
     ...(multiSelect
       ? [
-          `The user can choose several options. Judge each one on its own, then end with **Best combination:** and say which options go together and why.${minSelections === undefined ? "" : ` Whoever picks options must pick at least ${minSelections}.`}`,
+          `The user can choose several options. Judge each one on its own. After the last one, write **Best combination:** and say which options go together and why.${minSelections === undefined ? "" : ` Whoever picks options must pick at least ${minSelections}.`}`,
           "",
         ]
       : []),
+    "End with your recommendation and write nothing after it:",
+    "",
+    `**Recommendation: ${multiSelect ? "<letters and options>" : "<letter>. <option>"}.** Two or three sentences: why this fits best here, and what would change your mind.`,
+    "",
     `Use "choose" instead of "implement" when nothing gets built. If no option is good, say so in the recommendation and say what you would answer instead. Keep each option short; the user can ask for more here.`,
+    "",
+    "Writing rules: plain words. Whole sentences with one idea each. No em dashes; use a period or a comma. No filler, no praise. Once you have named a thing, keep using that name.",
     "",
     ...(shortened
       ? [
@@ -172,6 +178,10 @@ function explanationMessage(
         ...(preview ? ["Preview:", preview] : []),
       ];
     }),
+    "",
+    // A `$` mention loads the skill without the approval that Codex needs to read its file. It comes
+    // last because Claude repeats everything after it as the skill's arguments.
+    "That was the whole question. If the unslop skill is loaded, follow it in your reply too, but keep the format above. If it isn't, don't search for it or open its file; the writing rules above are enough. Skill: $unslop",
   ].join("\n");
 }
 
