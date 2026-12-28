@@ -13,12 +13,14 @@ import { T } from "gt-react";
 import { PlusIcon } from "lucide-react";
 import { useRef, useState } from "react";
 
+import { updateClientSettings, useClientSettings } from "~/hooks/useSettings";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useWaitingLinearSuggestions } from "~/state/initiatives";
 import {
   initiativeQueueAtom,
   initiativeTaskRowsAtom,
   useInitiativeOverlaps,
+  useInitiativePlanSupported,
 } from "~/state/initiativeTasks";
 import { type EnvironmentQueryView, useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
@@ -110,6 +112,8 @@ function LoadedTasks({
   );
   const archived = initiative.status === "archived";
   const canChange = canOperate && !archived;
+  const showsBanner = useClientSettings((settings) => settings.showInitiativeApprovalBanner);
+  const canShowBanner = useInitiativePlanSupported(environmentId) && !archived && !showsBanner;
   const { page, change } = useInitiativeTaskDrafts(threadRef);
   const changes = useInitiativeTaskChanges(threadRef, rows);
   const [openLimit, setOpenLimit] = useState(TASKS_PAGE_COUNT);
@@ -204,6 +208,7 @@ function LoadedTasks({
     ...above,
     `plan:${queue?.stopped?.at ?? ""}:${plannedShown.map(layoutOf).join()}`,
     `lines:${JSON.stringify(lines)}`,
+    `banner:${canShowBanner}`,
     ...(planHeights === null ? [] : [`plan heights:${planHeights}`]),
     `rows:${finished.length > 0}:${open.length > shownOpen.length}:${shown.map(layoutOf).join()}`,
   ]);
@@ -326,16 +331,29 @@ function LoadedTasks({
                   <PlanQueue {...planSection} />
                 </div>
               )}
-              {canChange ? (
-                <div className="flex justify-end">
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    onClick={() => change(() => ({ page: { kind: "new" } }))}
-                  >
-                    <PlusIcon />
-                    <T>New task</T>
-                  </Button>
+              {canChange || canShowBanner ? (
+                <div className="flex flex-wrap justify-end gap-1.5">
+                  {canShowBanner ? (
+                    <Button
+                      size="xs"
+                      variant="ghost-muted"
+                      onClick={() =>
+                        void updateClientSettings({ showInitiativeApprovalBanner: true })
+                      }
+                    >
+                      <T>Show approval banner</T>
+                    </Button>
+                  ) : null}
+                  {canChange ? (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() => change(() => ({ page: { kind: "new" } }))}
+                    >
+                      <PlusIcon />
+                      <T>New task</T>
+                    </Button>
+                  ) : null}
                 </div>
               ) : null}
               {rows.length === 0 ? (
