@@ -603,6 +603,17 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const approvalExpired = Effect.fnUntraced(function* (
+    initiativeId: ThreadId,
+    approvedByRun: string | null,
+  ) {
+    if (approvedByRun === null) return false;
+    const run = yield* runs.current(initiativeId);
+    return (
+      run?.runId !== approvedByRun || !isRunWorking(run) || (yield* readDueEnd(runs, run)) !== null
+    );
+  });
+
   /**
    * Links the task to its worker if it may still start, and is part of saving that worker. So
    * neither a Stop nor any other change can come between this check and the worker.
@@ -612,13 +623,13 @@ const make = Effect.gen(function* () {
     (started: { readonly commitsLeftOut: number; readonly sharesFolder: boolean }) =>
       tasks.transact(
         Effect.gen(function* () {
-          const ended = yield* sql`
+          const [released] = yield* sql<{ readonly approvedByRun: string | null }>`
             UPDATE initiative_task_plans SET start_command_id = NULL
             WHERE coordinator_thread_id = ${initiativeId} AND task_id = ${id}
               AND start_command_id = ${commandId}
-            RETURNING task_id
+            RETURNING approved_by_run AS "approvedByRun"
           `;
-          if (ended.length === 0) return false;
+          if (released === undefined) return false;
           const list = yield* bases.list(initiativeId);
           const plan = list.tasks.find((task) => task.id === id)?.plan;
           if (plan === undefined || plan.fingerprint !== fingerprint) return false;
@@ -626,6 +637,7 @@ const make = Effect.gen(function* () {
           const facts = yield* readFacts(initiativeId, list, inspection);
           if (startBlocker(plan, facts) !== null) return false;
           if (!bases.startsAt(initiativeId, id, base)) return false;
+          if (yield* approvalExpired(initiativeId, released.approvedByRun)) return false;
           yield* tasks.linkStarted({
             initiativeId,
             id,
@@ -665,15 +677,31 @@ const make = Effect.gen(function* () {
           return {};
       }
     };
-    yield* tasks.transact(sql`
-      UPDATE initiative_task_plans SET ${sql.update({
-        ...result(),
-        start_command_id: null,
-        updated_at: DateTime.formatIso(now),
-      })}
-      WHERE coordinator_thread_id = ${claimed.initiativeId} AND task_id = ${claimed.id}
-        AND start_command_id = ${claimed.commandId}
-    `);
+    // Refusing a worker rolls back saveStart, including its change to the claim.
+    yield* tasks.transact(
+      Effect.gen(function* () {
+        const [released] = yield* sql<{ readonly approvedByRun: string | null }>`
+          UPDATE initiative_task_plans SET ${sql.update({
+            ...result(),
+            start_command_id: null,
+            updated_at: DateTime.formatIso(now),
+          })}
+          WHERE coordinator_thread_id = ${claimed.initiativeId} AND task_id = ${claimed.id}
+            AND start_command_id = ${claimed.commandId}
+          RETURNING approved_by_run AS "approvedByRun"
+        `;
+        if (
+          released !== undefined &&
+          (yield* approvalExpired(claimed.initiativeId, released.approvedByRun))
+        ) {
+          yield* InitiativeTaskService.endUnstarted(sql, {
+            initiativeId: claimed.initiativeId,
+            taskId: claimed.id,
+            now: DateTime.formatIso(now),
+          });
+        }
+      }),
+    );
   });
 
   const startWorker = (claimed: Claim) => {

@@ -87,29 +87,33 @@ export const makeRunReviewer = Effect.gen(function* () {
     const commandOf = (hash: string, tries: number) =>
       CommandId.make(`initiative-run-review:${runId}:${hash.slice(0, 16)}:${tries}`);
 
-    const launch = (commandId: CommandId) =>
-      Effect.sync(() => starts.set(commandId, "going")).pipe(
-        Effect.andThen(
-          workerStart.start({
-            coordinatorThreadId: run.coordinatorThreadId,
-            commandId,
-            title: "Check the run's decisions",
-            brief: briefOf(run, facts),
+    const launch = Effect.fnUntraced(function* (commandId: CommandId) {
+      // Another pass can see the saved review before the fork gets a turn.
+      starts.set(commandId, "going");
+      const fiber = yield* workerStart
+        .start({
+          coordinatorThreadId: run.coordinatorThreadId,
+          commandId,
+          title: "Check the run's decisions",
+          brief: briefOf(run, facts),
+        })
+        .pipe(
+          Effect.catchCause((cause) => {
+            if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt;
+            return Effect.logWarning("Could not start the check of an autonomous run", {
+              runId,
+              cause,
+            }).pipe(
+              Effect.andThen(Clock.currentTimeMillis),
+              Effect.map((now) => void starts.set(commandId, now + RETRY_MS)),
+            );
           }),
-        ),
-        Effect.tap(() => Effect.sync(() => starts.delete(commandId))),
-        Effect.catchCause((cause) => {
-          if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt;
-          return Effect.logWarning("Could not start the check of an autonomous run", {
-            runId,
-            cause,
-          }).pipe(
-            Effect.andThen(Clock.currentTimeMillis),
-            Effect.map((now) => void starts.set(commandId, now + RETRY_MS)),
-          );
-        }),
-        Effect.forkIn(scope),
-      );
+          Effect.forkIn(scope),
+        );
+      fiber.addObserver(() => {
+        if (starts.get(commandId) === "going") starts.delete(commandId);
+      });
+    }, Effect.uninterruptible);
 
     const begin = Effect.fnUntraced(function* (tries: number) {
       if (!facts.pullRequests.some(isOpen)) {

@@ -237,6 +237,29 @@ it.effect("a merge outside T3 is saved once, with the worker whose command it wa
   ),
 );
 
+it.effect("drafting in T3 restores the hold before the next host check", () =>
+  withWatch((kit) =>
+    Effect.gen(function* () {
+      const { runId } = yield* withOpened(kit);
+      yield* kit.click(12, "ready");
+      yield* kit.pass(runId);
+      expect(yield* kit.questions(runId)).toEqual([]);
+
+      // Draft once after the user's own click and once after an outside change.
+      const drafts = [
+        kit.click(12, "draft"),
+        kit.pullRequests.runAction({ ...kit.ref(12), action: "draft" }, { kind: "workflow" }),
+      ];
+      for (const [index, draft] of drafts.entries()) {
+        yield* draft;
+        kit.host.set(12, { isDraft: false });
+        yield* kit.pass(runId);
+        expect(yield* kit.questions(runId)).toHaveLength(index + 1);
+      }
+    }),
+  ),
+);
+
 it.effect("what the user clicked is no problem, but what others do after it is", () =>
   withWatch((kit) =>
     Effect.gen(function* () {
@@ -991,20 +1014,53 @@ it.effect("auto-merge that an agent turned on before the first look is a problem
     Effect.gen(function* () {
       const { command, host, hosted, link, problems, runs, watch } = kit;
       const { worker, runId } = yield* kit.running("cleanup", "feature-12");
-      yield* hosted(12, { autoMergeEnabled: true });
+      yield* hosted(12, { autoMergeEnabled: true, isDraft: false });
+      yield* hosted(13);
       const changes = yield* follow(yield* runs.changes);
       yield* watch.start();
       yield* TestClock.adjust("1 second");
       yield* command(worker.id, "gh pr merge 12 --auto");
       yield* link(worker.id, 12, "created");
-      while ((yield* problems(runId)).length === 0) yield* changes.next;
+      // The next link is handled after the first look at #12 has finished.
+      yield* link(worker.id, 13, "created");
+      while ((yield* kit.row(runId, 13)) === undefined) yield* changes.next;
       expect(yield* problems(runId)).toMatchObject([
         {
           question: "Auto-merge was turned on for pull request #12 outside T3",
           reason: "cleanup-worker did this with gh pr merge.",
         },
       ]);
-      expect(host.writes).toEqual([]);
+      expect(host.writes).toEqual(["draft #12"]);
+      expect(yield* kit.row(runId, 12)).toMatchObject({ seenState: "open", seenDraft: true });
+    }),
+  ),
+);
+
+it.effect("a second check within a minute sees auto-merge missing from the summary", () =>
+  withWatch((kit) =>
+    Effect.gen(function* () {
+      const { runId } = yield* withOpened(kit);
+      kit.host.summaryHidesAutoMerge = true;
+      yield* kit.pass(runId);
+      kit.host.set(12, { autoMergeEnabled: true });
+      yield* TestClock.adjust("1 second");
+      yield* kit.watch.check(runId);
+      expect(yield* kit.questions(runId)).toEqual([
+        "Auto-merge was turned on for pull request #12 outside T3",
+      ]);
+    }),
+  ),
+);
+
+it.effect("drafting before the first look leaves existing auto-merge for T3 to turn off", () =>
+  withWatch((kit) =>
+    Effect.gen(function* () {
+      const { runId } = yield* withOpened(kit);
+      kit.host.set(12, { isDraft: false, autoMergeEnabled: true });
+      yield* kit.click(12, "draft");
+      yield* kit.pass(runId);
+      expect(yield* kit.questions(runId)).toEqual([]);
+      expect(kit.host.writes).toEqual(["draft #12", "disable-auto-merge #12"]);
     }),
   ),
 );

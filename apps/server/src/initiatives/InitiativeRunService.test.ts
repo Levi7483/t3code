@@ -24,6 +24,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as Scheduler from "effect/Scheduler";
 import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -180,14 +181,18 @@ const makeServiceKit = Effect.fn("makeServiceKit")(function* (kit: HeldPullReque
     );
     const services = yield* InitiativeRunService.layer.pipe(
       Layer.provideMerge(InitiativeQueueService.layer),
-      Layer.provide(Layer.mergeAll(layerStart, InitiativeRunWatch.layer, RunMessages.layer)),
+      Layer.provideMerge(Layer.mergeAll(layerStart, InitiativeRunWatch.layer, RunMessages.layer)),
       Layer.provide(layerShared),
       Layer.fresh,
       Layer.buildWithScope(scope),
     );
     const service = Context.get(services, InitiativeRunService.InitiativeRunService);
     yield* service.work().pipe(Scope.provide(scope));
-    return { ...service, crash: Scope.close(scope, Exit.void) };
+    return {
+      ...service,
+      watch: Context.get(services, InitiativeRunWatch.InitiativeRunWatch),
+      crash: Scope.close(scope, Exit.void),
+    };
   });
 
   const runsOf = (threadId: ThreadId) =>
@@ -838,6 +843,47 @@ it.effect("a new run waits until the last one's pull requests are ready", () =>
   ),
 );
 
+it.effect("marking a held draft ready again ends the continued run again", () =>
+  withRunService((kit) =>
+    Effect.gen(function* () {
+      const server = yield* kit.serve;
+      const run = yield* kit.create(server);
+      yield* run.running();
+      const worker = yield* run.busy("Building");
+      kit.host.summaryHidesAutoMerge = true;
+      yield* kit.hosted(1);
+      yield* kit.join(worker, 1);
+      const { runId } = run.ref;
+      const problems = Effect.map(kit.runs.decisions(runId), (rows) =>
+        rows.filter(({ kind }) => kind === "problem"),
+      );
+      const ready = Effect.gen(function* () {
+        kit.host.set(1, { isDraft: false });
+        yield* server.watch.check(runId);
+        yield* TICK;
+      });
+      yield* ready;
+      expect(yield* run.ended).toMatchObject({ state: "ended", reason: "bypassed" });
+      kit.host.set(1, { isDraft: true });
+      yield* server.watch.check(runId);
+      yield* run.start();
+      yield* TICK;
+      expect(yield* run.state).toBe("running");
+      yield* ready;
+      expect(yield* run.ended).toMatchObject({ state: "ended", reason: "bypassed" });
+      expect(yield* problems).toHaveLength(2);
+
+      yield* run.start();
+      yield* server.crash;
+      const restarted = yield* kit.serve;
+      yield* restarted.watch.check(runId);
+      yield* TICK;
+      expect(yield* run.state).toBe("running");
+      expect(yield* problems).toHaveLength(2);
+    }),
+  ),
+);
+
 it.effect("each thing that ends a run ends it once, and it can go on after that", () =>
   withRunService((kit) =>
     Effect.gen(function* () {
@@ -1069,6 +1115,10 @@ it.effect("an agent of its own checks the finished work, once for each version o
       yield* TICK;
       expect(kit.reviews).toEqual([]);
       yield* kit.endTurn(run.worker);
+      // Run the next pass before the queued reviewer fiber can start.
+      yield* Effect.andThen(first.sweep, first.sweep).pipe(
+        Effect.provideService(Scheduler.PreventSchedulerYield, true),
+      );
       yield* TestClock.adjust("1 minute");
       expect(kit.reviews).toHaveLength(1);
       expect(kit.reviews[0]!.brief).toContain("https://github.com/acme/web/pull/1");
