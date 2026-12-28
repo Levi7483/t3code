@@ -79,6 +79,7 @@ export function CreateInitiativeDialog({ onClose }: { readonly onClose: () => vo
   if (picked === null && first !== undefined) setPicked(first);
   const pickedKey = picked && projectKey(picked);
   const project = allProjects.find((entry) => projectKey(entry) === pickedKey) ?? picked;
+  const listed = projects.some((entry) => projectKey(entry) === pickedKey);
 
   return (
     <Dialog
@@ -128,8 +129,10 @@ export function CreateInitiativeDialog({ onClose }: { readonly onClose: () => vo
                 <Select
                   value={projectKey(project)}
                   disabled={busy}
-                  // Called with no value when the picked project leaves the list.
-                  onValueChange={(key) => {
+                  onValueChange={(key, { reason }) => {
+                    // When the picked project leaves the list, the select falls back to the
+                    // project it opened with. Only the user changes the project.
+                    if (!listed && reason !== "item-press") return;
                     const entry = projects.find((other) => projectKey(other) === key);
                     if (entry !== undefined) setPicked(entry);
                   }}
