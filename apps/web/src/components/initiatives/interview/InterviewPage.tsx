@@ -4,6 +4,7 @@ import {
   nextUnanswered,
   questionPositions,
 } from "@t3tools/client-runtime/initiative-interview";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   InitiativeInterview,
@@ -67,7 +68,12 @@ export function InterviewPage({
   const name = useInitiative(threadRef)?.name ?? null;
   const query = useInitiativeInterview(threadRef);
   const disconnected = useDisconnected(environmentId);
-  const explanation = useExplanationInAddress(search);
+  const explanation = useExplanationInAddress(threadRef, search, {
+    isHere: (found) =>
+      query.data === null
+        ? null
+        : decisionExplainedBy(found, threadRef, query.data.decisions) !== null,
+  });
   const isAbsent = supported === false || (query.isSuccess && query.data === null);
   return (
     <SidebarInset
@@ -106,12 +112,13 @@ export function InterviewPage({
           </WorkspaceBreadcrumb>
         </WorkspacePageHeader>
         {query.data !== null ? (
-          <ExplanationBeside threadRef={threadRef} place={explanation}>
+          <ExplanationBeside place={explanation}>
             <Interview
               // Another run starts with its own answers.
               key={query.data.run.id}
               threadRef={threadRef}
               interview={query.data}
+              linkedExplanation={search.explain ?? null}
               notice={<UpdatesStopped query={query} />}
             />
           </ExplanationBeside>
@@ -152,23 +159,29 @@ export function InterviewPage({
 function Interview({
   threadRef,
   interview,
+  linkedExplanation,
   notice,
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly interview: InitiativeInterview;
+  /** The one in the address. Read only when this mounts. */
+  readonly linkedExplanation: ThreadId | null;
   readonly notice: ReactNode;
 }) {
   const contentRef = useRef<HTMLDivElement>(null);
   const lastFocused = useRef<InitiativeRunDecisionId | null>(null);
   useSteadyCards(contentRef);
-  const openExplanation = useExplanationPlace()?.openId ?? null;
-  const showExplained = useEffectEvent(() => {
-    const id =
-      openExplanation === null ? null : decisionExplainedBy(openExplanation, interview.decisions);
+  const openExplanation = useExplanationPlace()?.open ?? null;
+  const openId = openExplanation?.id ?? null;
+  const toReveal = useRef(linkedExplanation);
+  const revealLinked = useEffectEvent((shownId: ThreadId | null) => {
+    if (openExplanation === null || shownId !== toReveal.current) return;
+    toReveal.current = null;
+    const id = decisionExplainedBy(openExplanation, threadRef, interview.decisions);
     if (id !== null) focusDecision(id);
   });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a reload or a link with an explanation in it scrolls the DOM to its decision
-  useEffect(() => showExplained(), []);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a reload or a link with an explanation in it scrolls the DOM to its decision, once it is found
+  useEffect(() => revealLinked(openId), [openId]);
   const { run, pullRequests, approvedTasks } = interview;
   const actions = useInterviewActions(threadRef, run.id);
   const sections = interviewSections(interview);

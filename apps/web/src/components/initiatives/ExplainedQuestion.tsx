@@ -1,16 +1,14 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { isExplanationOfQuestion } from "@t3tools/client-runtime/question-explanation";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useNavigate } from "@tanstack/react-router";
 
 import { useRightPanelStore } from "~/rightPanelStore";
-import { derivePendingUserInputs } from "~/session-logic";
 import { useQuietThreadShell } from "~/state/entities";
 import { buildThreadRouteParams } from "~/threadRoutes";
 import { ExplanationPlaceContext } from "../chat/explanationPlace";
-import { type RequestCard, useAskingRequests, WorkerRequests } from "./WorkerRequests";
+import { isExplainedRequest, useAskingRequests, WorkerRequests } from "./WorkerRequests";
 
 interface ExplainedQuestionProps {
   /** The thread whose panel has the explanation as a tab. */
@@ -39,20 +37,17 @@ function OpenQuestion({
 }: ExplainedQuestionProps & { readonly asking: EnvironmentThreadShell }) {
   const navigate = useNavigate();
   const { environmentId } = asking;
-  const { cards } = useAskingRequests(scopeThreadRef(environmentId, asking.id));
-  const isHere = (card: RequestCard) =>
-    card.approval === null &&
-    card.thread.id === asking.id &&
-    derivePendingUserInputs(card.requests.userInputs)[0]?.questions.some((question) =>
-      isExplanationOfQuestion(explanationId, question),
-    ) === true;
-  const shown = cards.filter(isHere);
+  const askingRef = scopeThreadRef(environmentId, asking.id);
+  const { cards } = useAskingRequests(askingRef);
+  const explanation = { id: explanationId, askingRef };
+  const shown = cards.filter((card) => isExplainedRequest(explanation, card));
   if (shown.length === 0) return null;
   return (
     <div data-keeps-typing className="max-h-1/2 shrink-0 overflow-y-auto border-b border-border/60">
       <ExplanationPlaceContext
         value={{
-          openId: explanationId,
+          environmentId,
+          open: explanation,
           ask: () => (threadId) => useRightPanelStore.getState().openThread(panelRef, threadId),
           close: onClose,
         }}

@@ -43,6 +43,7 @@ export function useOpenRequest({
   threadRef: { environmentId, threadId },
   asking,
   asked: initiallyAsked,
+  only = null,
   onScreen,
 }: {
   /** The coordinator, which can be one of `asking` too, with only its own requests. */
@@ -51,18 +52,36 @@ export function useOpenRequest({
   readonly asking: ReadonlyArray<AskingThread>;
   /** Opens first. Read only when this mounts. */
   readonly asked: AskingThread | null;
+  /**
+   * While an explanation is beside them, no request but the explained one opens by itself. Null as
+   * `askerId` when that one is not among them.
+   */
+  readonly only?: {
+    readonly explanationId: ThreadId;
+    readonly askerId: ThreadId | null;
+  } | null;
   /** What is on screen around the open request. When one of these goes, the rest may have moved. */
   readonly onScreen: (openId: ThreadId | null) => ReadonlyArray<string>;
 }) {
+  /** The explanation that the user leaves by opening another request, until it is gone. */
+  const [leftId, setLeftId] = useState<ThreadId | null>(null);
+  if (leftId !== null && only?.explanationId !== leftId) setLeftId(null);
+  const pinned = only === null || only.explanationId === leftId ? null : only;
+  const mayOpen = pinned === null ? asking : asking.filter(({ id }) => id === pinned.askerId);
   const next = (advanced: boolean) =>
-    asking[0] === undefined ? null : openThreadOf(asking[0], advanced);
+    mayOpen[0] === undefined ? null : openThreadOf(mayOpen[0], advanced);
   // Until the user opens or closes a request here.
   const [asked, setAsked] = useState(initiallyAsked);
   const [open, setOpen] = useState(() => {
-    const thread = asking.find(({ id }) => id === asked?.id);
+    const thread = mayOpen.find(({ id }) => id === asked?.id);
     return thread === undefined ? next(false) : openThreadOf(thread, false);
   });
   const [closedByUser, setClosedByUser] = useState(false);
+  const [pinnedId, setPinnedId] = useState(pinned?.explanationId ?? null);
+  if (pinnedId !== (pinned?.explanationId ?? null)) {
+    setPinnedId(pinned?.explanationId ?? null);
+    if (pinned !== null) setClosedByUser(false);
+  }
   const [resolvedElsewhere, setResolvedElsewhere] = useState(() =>
     asked === null || asking.some(({ id }) => id === asked.id) ? null : asked.title,
   );
@@ -81,7 +100,7 @@ export function useOpenRequest({
   );
 
   if (open === null) {
-    if (!closedByUser && asking.length > 0) setOpen(next(false));
+    if (!closedByUser && mayOpen.length > 0) setOpen(next(false));
   } else if (!asking.some(({ id }) => id === open.id)) {
     const elsewhere =
       open.shown.some(({ key, isQuestion }) => isQuestion && !open.answered.includes(key)) ||
@@ -89,6 +108,8 @@ export function useOpenRequest({
       (open.shown.length === 0 && open.id === asked?.id);
     setResolvedElsewhere(elsewhere ? open.title : null);
     setOpen(next(open.answered.length > 0));
+  } else if (pinned !== null && open.id !== pinned.askerId) {
+    setOpen(next(false));
   } else if (requests.cards.length > 0) {
     const shown = requests.cards.map(({ key, approval }) => ({
       key,
@@ -113,6 +134,9 @@ export function useOpenRequest({
   }
 
   const openByHand = (thread: OpenThread | null) => {
+    if (thread !== null && only !== null && thread.id !== only.askerId) {
+      setLeftId(only.explanationId);
+    }
     setAsked(null);
     setClosedByUser(thread === null);
     setResolvedElsewhere(null);

@@ -70,7 +70,7 @@ The board shows the same tasks in columns: **To do**, **Queued**, **Working**, *
 
 - Drag a card from **To do** to **Queued** to approve it at that place, and back to withdraw it. Before you let go, **Queued** says whether it would start now or what it would wait for. Drag inside either column to change the order of the work. The other columns fill by themselves as workers, pull requests and linked Linear issues change, so you can't drag a card there. A card's menu can move it too, and marks its task done or cancels it.
 - Select a card's title to open its task beside the board, where you can edit it, mark it done or cancel it. **New task** adds one. What you type is also there in the **Tasks** tab until you save it. Back closes the task first, and then leaves the board.
-- **Needs you** holds everything that waits for you, longest wait first: tasks, workers without a task, and the coordinator. Answer questions and approvals there without opening a thread. **Explain** on a question opens the explanation beside the board, and the question stays there to answer. Back closes it.
+- **Needs you** holds everything that waits for you, longest wait first: tasks, workers without a task, and the coordinator. Answer questions and approvals there without opening a thread. **Explain** on a question opens the explanation beside the board, and the question stays there to answer. No other question can be answered next to it until you close it or select **Answer** on another card. Back closes it.
 - Workers without a task are otherwise not on the board. The line above the columns says how many there are and opens them in the **Overview** panel.
 - Select **Mark as seen**, and the board says above the columns what has changed since then, such as "2 finished, 3 new", until you select it again. Select a count to see its tasks. Everyone who is signed in to the same server shares this, on all their devices.
 
@@ -108,7 +108,7 @@ Each decision that needs your answer shows its number and the total. **One-way d
 
 Not sure about a decision? Select **Explain**: the explanation opens beside the interview, where you can ask more while you answer. Drag its left edge to resize it. In a narrow window it covers part of the interview until you close it.
 
-You can stop halfway and come back; saved answers stay.
+You can stop halfway and come back; saved answers stay. If a decision was answered somewhere else while you were writing your own answer, you choose which one to keep.
 
 ### What T3 Code can't stop
 

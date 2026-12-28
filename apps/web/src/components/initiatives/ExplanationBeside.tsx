@@ -1,6 +1,5 @@
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import type { QuestionExplanation } from "@t3tools/client-runtime/question-explanation";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
 import { type ReactNode, useEffect, useEffectEvent, useRef } from "react";
@@ -10,7 +9,6 @@ import { useClientSettings } from "~/hooks/useSettings";
 import type { SideChatParentPanel } from "~/lib/sideChatPane";
 import { requestWorkspaceFocus } from "~/lib/workspaceFocus";
 import { openPanelInPlace, showPanelOnPage, useRightPanelStore } from "~/rightPanelStore";
-import { useQuietThreadShell } from "~/state/entities";
 import { useThreadPopout } from "~/threadPopoutStore";
 import { buildThreadRouteParams } from "~/threadRoutes";
 import { type ExplanationPlace, ExplanationPlaceContext } from "../chat/explanationPlace";
@@ -27,19 +25,17 @@ const buttonOf = (explanationId: ThreadId) => `[data-explanation="${CSS.escape(e
  * narrow window. The page stays mounted when one opens, changes or closes.
  */
 export function ExplanationBeside({
-  threadRef,
   place,
   children,
 }: {
-  /** The initiative. */
-  readonly threadRef: ScopedThreadRef;
   readonly place: ExplanationPlace;
   readonly children: ReactNode;
 }) {
   const gt = useGT();
   const isSheet = useRightPanelSheetLayout();
   const sharedWidth = useClientSettings((settings) => settings.sharedPanelWidth);
-  const { openId, close } = place;
+  const { open, close } = place;
+  const openId = open?.id ?? null;
   const shownOver = useRef<ThreadId | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- returns DOM focus to the question once the sheet, which hides the page from the keyboard, is gone
   useEffect(() => {
@@ -48,20 +44,15 @@ export function ExplanationBeside({
     if (closed !== null) requestWorkspaceFocus({ area: "content", selector: buttonOf(closed) });
   }, [isSheet, openId]);
   const pane =
-    openId === null ? null : (
+    open === null ? null : (
       <PreviewPanelShell
         mode={isSheet ? "sheet" : "inline"}
         workspaceArea
         workspaceLabel={gt`Explanation`}
         {...(sharedWidth ? {} : { widthStorageKey: WIDTH_STORAGE_KEY })}
-        restoreFocusOnUnmount={() => document.querySelector<HTMLElement>(buttonOf(openId))}
+        restoreFocusOnUnmount={() => document.querySelector<HTMLElement>(buttonOf(open.id))}
       >
-        <Explanation
-          key={openId}
-          initiativeRef={threadRef}
-          explanationId={openId}
-          onClose={close}
-        />
+        <Explanation key={open.id} explanation={open} onClose={close} />
       </PreviewPanelShell>
     );
   return (
@@ -81,19 +72,14 @@ export function ExplanationBeside({
 }
 
 function Explanation({
-  initiativeRef: { environmentId, threadId: initiativeId },
-  explanationId,
+  explanation: { id: explanationId, askingRef: mainRef },
   onClose,
 }: {
-  readonly initiativeRef: ScopedThreadRef;
-  readonly explanationId: ThreadId;
+  readonly explanation: QuestionExplanation;
   readonly onClose: () => void;
 }) {
   const navigate = useNavigate();
-  const explanation = useQuietThreadShell(scopeThreadRef(environmentId, explanationId));
-  // The thread that asks: the initiative's coordinator, or one of its workers.
-  const mainId = explanation?.lineage.parentThreadId ?? initiativeId;
-  const mainRef = scopeThreadRef(environmentId, mainId);
+  const { environmentId, threadId: mainId } = mainRef;
   const poppedOut = useThreadPopout(mainRef) !== undefined;
   const openMain = () =>
     void navigate({

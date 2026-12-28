@@ -503,6 +503,72 @@ it("Explain on the board opens beside it, with the question still there to answe
   await expect.element(pane).toBeVisible();
 });
 
+it("only the question that an explanation is about can be answered beside it", async () => {
+  const fixture = fakeInitiative("explaining-alike");
+  const first = asking(fixture.worker("first", "Date worker"), "Which time zone?", 0);
+  const second = asking(fixture.worker("second", "Docs worker"), "Which time zone?", 5);
+  await using opened = await openBoard(fixture, { threads: [first, second] });
+  const answer = (title: string) =>
+    card("Needs you", title).getByRole("button", { name: /^Answer: / });
+  const inForm = (name: string) => openRequests().getByRole("button", { name, exact: true });
+  const formOf = (title: string) =>
+    expect.element(openRequests()).toHaveAccessibleName(`Requests from ${title}`);
+  const pane = page.getByTestId("side-thread-pane");
+  await answer(second.title).click();
+  await formOf(second.title);
+  await inForm("Explain").click();
+  await expect.element(pane).toBeVisible();
+  const send = dispatchedCommands().find((command) => command.type === "message.dispatch");
+  if (send?.type !== "message.dispatch") throw new Error("The explanation was not sent");
+  addThread({ ...threadWithHistory(send.threadId, 1), title: "Zones", sideChatOf: second.id });
+
+  // From its link the longest wait is not what opens.
+  const { href } = opened.app.router.state.location;
+  await opened.app.router.navigate({ to: "/initiatives" });
+  await expect.element(pane).not.toBeInTheDocument();
+  await opened.app.router.navigate({ href });
+  await expect.element(pane).toBeVisible();
+  await formOf(second.title);
+  await expect.element(inForm("Close explanation")).toBeVisible();
+
+  // Another question at the same card stays out of the way, but in reach.
+  const helper = asking(
+    { ...fixture.worker("helper", "Docs helper"), workerOf: second.id },
+    "Which language?",
+    6,
+  );
+  addThread(helper);
+  const others = card("Needs you", second.title).getByRole("button", { name: /^Close the expl/ });
+  await expect.element(others).toBeVisible();
+  await expect.element(openRequests()).not.toMatchTextContent(/Which language/);
+  await others.click();
+  await expect.element(pane).not.toBeInTheDocument();
+  await expect.element(openRequests()).toMatchTextContent(/Which time zone.*Which language/);
+  addThread(running(helper));
+  await opened.app.router.navigate({ href });
+  await expect.element(pane).toBeVisible();
+
+  // The other one asks the same, and is not explained.
+  await answer(first.title).click();
+  await expect.element(pane).not.toBeInTheDocument();
+  await formOf(first.title);
+  await expect.element(inForm("Explain")).toBeVisible();
+
+  // Once it is answered, no other form takes its place there.
+  await opened.app.router.navigate({ href });
+  await expect.element(pane).toBeVisible();
+  await formOf(second.title);
+  await openRequests().getByRole("textbox", { name: "Your answer" }).fill("UTC");
+  await openRequests()
+    .getByRole("button", { name: /^Submit/ })
+    .click();
+  await eventually(() => expect(sentAnswers()).toMatchObject([{ threadId: second.id }]));
+  addThread(running(second));
+  await showsTitles("Needs you", [first.title]);
+  await expect.element(openRequests()).not.toBeInTheDocument();
+  await expect.element(pane).toBeVisible();
+});
+
 it("an explanation that starts late doesn't take the place of a task opened meanwhile", async () => {
   const fixture = fakeInitiative("explaining-beside-task");
   const dates = asking(fixture.worker("dates", "Date worker"), "Which time zone?", 0);

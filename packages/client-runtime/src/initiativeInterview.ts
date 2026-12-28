@@ -39,6 +39,21 @@ export function decisionToExplain(decision: InitiativeRunDecision): QuestionToEx
   };
 }
 
+/** What of a decision the user saw when they began to answer it. */
+export type SeenDecision = Pick<InitiativeRunDecision, "round" | "choice" | "answeredAt">;
+
+export const seenDecision = ({ round, choice, answeredAt }: SeenDecision): SeenDecision => ({
+  round,
+  choice,
+  answeredAt,
+});
+
+/** What changed since, so that an answer begun back then must not simply replace it. */
+export const changedSince = (now: SeenDecision, seen: SeenDecision) => ({
+  choice: now.round !== seen.round || now.choice !== seen.choice,
+  answer: now.answeredAt !== seen.answeredAt,
+});
+
 /** Whether the interview can't be finished without an answer to it. */
 const isRequired = (decision: InitiativeRunDecision) =>
   // The rework of a small choice needs a look like that of any other.

@@ -79,8 +79,9 @@ function ExplainQuestion({
   const gt = useGT();
   const m = useMessages();
   const router = useRouter();
-  const place = useExplanationPlace();
   const { environmentId } = threadRef;
+  const placeOnPage = useExplanationPlace();
+  const place = placeOnPage?.environmentId === environmentId ? placeOnPage : null;
   // A panel shows threads of its own machine only.
   const panel = panelRef?.environmentId === environmentId ? panelRef : null;
   const poppedOut = useThreadPopout(panel ?? threadRef) !== undefined && place === null;
@@ -101,7 +102,9 @@ function ExplainQuestion({
   const explanation = findQuestionExplanation(sideChats, digest);
   const starting = start === "starting";
   const isShown =
-    place !== null && place.openId !== null && isExplanationOf(place.openId, { question, context });
+    place !== null &&
+    place.open !== null &&
+    isExplanationOf(place.open, threadRef, { question, context });
   const { started } = explanation;
   const startable = started === null && !starting && isLive;
   const unavailable = poppedOut

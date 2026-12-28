@@ -1,15 +1,20 @@
 import {
+  changedSince,
   changeEffect,
   decisionToExplain,
   isOneWayDoor,
   isOpenQuestion,
   isReadyAlready,
   pullRequestKey,
+  type SeenDecision,
+  seenDecision,
 } from "@t3tools/client-runtime/initiative-interview";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { isExplanationOf } from "@t3tools/client-runtime/question-explanation";
+import {
+  isExplanationOf,
+  type QuestionExplanation,
+} from "@t3tools/client-runtime/question-explanation";
 import type { QuestionPosition as Place } from "@t3tools/client-runtime/question-position";
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   INITIATIVE_RUN_TEXT_MAX_CHARS,
@@ -38,6 +43,7 @@ import {
 import { ExplainQuestionButton } from "../../chat/ExplainQuestionButton";
 import { useExplanationPlace } from "../../chat/explanationPlace";
 import { QuestionPosition } from "../../chat/QuestionPosition";
+import { LandedClickGuard, useLandedClicks } from "../../chat/LandedClickGuard";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
@@ -54,6 +60,8 @@ type PullRequests = ReadonlyArray<InitiativeRunPullRequest>;
 const OWN_WORDS = "";
 
 interface AnswerDraft {
+  /** The decision as it was when this was begun: what was saved elsewhere since stays. */
+  readonly seen: SeenDecision;
   /** The label of an option, `OWN_WORDS`, or null before the first pick. */
   readonly picked: string | null;
   /** Kept while an option is picked, so that a stray click loses none of it. */
@@ -88,15 +96,21 @@ export const decisionAround = (
   return decisions.find(({ id }) => cardId(id) === card)?.id ?? null;
 };
 
-/** Which of these a side chat explains. */
+const isExplainedBy = (
+  explanation: QuestionExplanation,
+  initiativeRef: ScopedThreadRef,
+  decision: InitiativeRunDecision,
+) => {
+  const explained = decisionToExplain(decision);
+  return explained !== null && isExplanationOf(explanation, initiativeRef, explained);
+};
+
+/** Which of an initiative's decisions a side chat explains. */
 export const decisionExplainedBy = (
-  explanationId: ThreadId,
+  explanation: QuestionExplanation,
+  initiativeRef: ScopedThreadRef,
   decisions: ReadonlyArray<InitiativeRunDecision>,
-) =>
-  decisions.find((decision) => {
-    const explained = decisionToExplain(decision);
-    return explained !== null && isExplanationOf(explanationId, explained);
-  })?.id ?? null;
+) => decisions.find((decision) => isExplainedBy(explanation, initiativeRef, decision))?.id ?? null;
 
 /** Leads to the card of a decision, also for a keyboard and a screen reader. */
 export function focusDecision(id: InitiativeRunDecisionId) {
@@ -146,9 +160,9 @@ export function DecisionCard({
   const undecided = new Set(decision.pick?.undecided.map(pullRequestKey));
   const unsure = pullRequests.filter((pr) => undecided.has(pullRequestKey(pr)));
   const explained = decisionToExplain(decision);
-  const openExplanation = useExplanationPlace()?.openId ?? null;
+  const openExplanation = useExplanationPlace()?.open ?? null;
   const isExplained =
-    openExplanation !== null && explained !== null && isExplanationOf(openExplanation, explained);
+    openExplanation !== null && isExplainedBy(openExplanation, threadRef, decision);
   const isTyping = useAnswerDrafts((drafts) => drafts[decision.id] !== undefined);
   // What a change does names them too.
   const showsEffect = actions != null && (isTyping || decision.answer === "change");
@@ -375,7 +389,8 @@ function Answer({
   const { id, answer, answerText, question } = decision;
   const draft = useAnswerDrafts((drafts) => drafts[id]);
   const [isSaving, setIsSaving] = useState(false);
-  const [isAsking, setIsAsking] = useState(false);
+  /** What a change that waits for the user's confirmation replaces. */
+  const [confirming, setConfirming] = useState<SeenDecision | null>(null);
   const [error, setError] = useState<string | null>(null);
   const effect = changeEffect(decision, pullRequests);
   // Nothing was chosen that could be kept.
@@ -387,10 +402,15 @@ function Answer({
   const pickedOption = draft?.picked != null && isOption(draft.picked) ? draft.picked : null;
   const text = (pickedOption ?? draft?.text ?? "").trim();
   const isTooLong = text.length > INITIATIVE_RUN_TEXT_MAX_CHARS;
+  const seen = draft?.seen ?? seenDecision(decision);
+  const changed = changedSince(decision, seen);
+  // The user's own answer arrives before the server's reply that it was saved.
+  const isOutdated = (changed.choice || changed.answer) && !isSaving;
+  const clicks = useLandedClicks([`outdated:${isOutdated}`]);
   const startEditing = () => {
-    if (answerText === null) setDraft({ picked: null, text: "" });
-    else if (isOption(answerText)) setDraft({ picked: answerText, text: "" });
-    else setDraft({ picked: OWN_WORDS, text: answerText });
+    if (answerText === null) setDraft({ seen, picked: null, text: "" });
+    else if (isOption(answerText)) setDraft({ seen, picked: answerText, text: "" });
+    else setDraft({ seen, picked: OWN_WORDS, text: answerText });
   };
 
   const rootRef = useRef<HTMLDivElement>(null);
@@ -426,9 +446,18 @@ function Answer({
       if (failure === null) setDraft(undefined);
     });
   };
-  const saveChange = () => {
-    setIsAsking(false);
-    void save(actions.answer(decision, "change", text), changeRef.current, submitRef.current);
+  const saveChange = (replaced: SeenDecision) => {
+    setConfirming(null);
+    void save(
+      actions.answer({ ...decision, ...replaced }, "change", text),
+      changeRef.current,
+      submitRef.current,
+    );
+  };
+  const submit = (replaced: SeenDecision) => {
+    if (text === "" || isTooLong || isSaving) return;
+    if (effect.needsConfirmation) setConfirming(replaced);
+    else saveChange(replaced);
   };
   const ownWords = (
     <Textarea
@@ -439,7 +468,7 @@ function Answer({
       aria-invalid={isTooLong}
       readOnly={isSaving}
       value={draft?.text ?? ""}
-      onChange={(event) => setDraft({ picked: OWN_WORDS, text: event.target.value })}
+      onChange={(event) => setDraft({ seen, picked: OWN_WORDS, text: event.target.value })}
     />
   );
   return (
@@ -504,9 +533,7 @@ function Answer({
           className="flex flex-col gap-3 rounded-md bg-muted/50 p-3"
           onSubmit={(event) => {
             event.preventDefault();
-            if (text === "" || isTooLong || isSaving) return;
-            if (effect.needsConfirmation) setIsAsking(true);
-            else saveChange();
+            if (!isOutdated) submit(seen);
           }}
         >
           {otherOptions.length === 0 ? (
@@ -565,6 +592,17 @@ function Answer({
             </p>
           ) : null}
           <ChangeEffect effect={effect} pullRequests={pullRequests} />
+          {isOutdated ? (
+            <LandedClickGuard guarded={clicks.moved}>
+              <Outdated
+                decision={decision}
+                changed={changed}
+                canUse={text !== "" && !isTooLong}
+                onUse={() => submit(seenDecision(decision))}
+                onDiscard={() => refocus(changeRef.current, () => setDraft(undefined))}
+              />
+            </LandedClickGuard>
+          ) : null}
           <div className="flex flex-wrap justify-end gap-2">
             <Button
               size="sm"
@@ -578,7 +616,7 @@ function Answer({
               ref={submitRef}
               size="sm"
               type="submit"
-              disabled={text === "" || isTooLong || isSaving}
+              disabled={text === "" || isTooLong || isSaving || isOutdated}
             >
               <T>Save answer</T>
             </Button>
@@ -599,12 +637,17 @@ function Answer({
           />
         </>
       ) : null}
-      {error === null ? null : (
+      {error === null || (isEditing && isOutdated) ? null : (
         <p className="text-destructive" role="alert">
           {error}
         </p>
       )}
-      <AlertDialog open={isAsking} onOpenChange={setIsAsking}>
+      <AlertDialog
+        open={confirming !== null}
+        onOpenChange={(open) => {
+          if (!open) setConfirming(null);
+        }}
+      >
         <AlertDialogPopup
           // Once the answer is saved, the form that led here is gone.
           finalFocus={() => submitRef.current ?? changeRef.current}
@@ -630,12 +673,65 @@ function Answer({
             <AlertDialogClose render={<Button variant="outline" />}>
               <T>Cancel</T>
             </AlertDialogClose>
-            <Button onClick={saveChange}>
+            <Button onClick={() => saveChange(confirming ?? seen)}>
               <T>Save answer</T>
             </Button>
           </AlertDialogFooter>
         </AlertDialogPopup>
       </AlertDialog>
+    </div>
+  );
+}
+
+/** Asks what to do with an answer when the decision changed after the user began it. */
+function Outdated({
+  decision,
+  changed,
+  canUse,
+  onUse,
+  onDiscard,
+}: {
+  readonly decision: InitiativeRunDecision;
+  readonly changed: ReturnType<typeof changedSince>;
+  readonly canUse: boolean;
+  readonly onUse: () => void;
+  readonly onDiscard: () => void;
+}) {
+  const { answer, answerText } = decision;
+  return (
+    <div role="alert" className="flex flex-col gap-2 rounded-md border border-warning/40 p-3">
+      <p className="text-warning-foreground">
+        {changed.choice ? (
+          <T>What the agent chose has changed since you began your answer. See above.</T>
+        ) : (
+          <T>This was answered somewhere else after you began your answer.</T>
+        )}
+      </p>
+      {changed.answer ? (
+        <Fact label={<T>The saved answer is now</T>}>
+          {answer === "change" && answerText !== null ? (
+            <UserText>{answerText}</UserText>
+          ) : (
+            <p>
+              {answer === "keep" && isOneWayDoor(decision) ? (
+                <T>You approved this.</T>
+              ) : answer === "keep" ? (
+                <T>Keep what the agent chose</T>
+              ) : (
+                <T context="nobody has answered it">No answer</T>
+              )}
+            </p>
+          )}
+        </Fact>
+      ) : null}
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" variant="outline" onClick={onDiscard}>
+          <T context="verb, drops the user's own unsaved answer">Discard mine</T>
+        </Button>
+        <Button size="sm" variant="outline" disabled={!canUse} onClick={onUse}>
+          <T context="verb, saves the user's own answer over another one">Use mine instead</T>
+        </Button>
+      </div>
     </div>
   );
 }

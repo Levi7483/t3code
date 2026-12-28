@@ -164,7 +164,10 @@ function LoadedInitiative({
   const canChange = canOperate && initiative.status !== "archived";
   const tasks = useBoardTasks(threadRef, search, canChange, contentRef);
   // It can leave room for one column only, which is then the one with the question.
-  const explanation = useExplanationInAddress(search, () => tasks.pick("needs-you"));
+  const explanation = useExplanationInAddress(threadRef, search, {
+    isHere: ({ askedIn }) => askedIn.includes(threadId),
+    onShow: () => tasks.pick("needs-you"),
+  });
   return (
     <BoardPageFrame
       name={initiative.name}
@@ -192,7 +195,7 @@ function LoadedInitiative({
         </>
       }
     >
-      <ExplanationBeside threadRef={threadRef} place={explanation}>
+      <ExplanationBeside place={explanation}>
         <div ref={contentRef} tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none">
           <RunCard threadRef={threadRef} className="mx-4 mt-3 shrink-0" />
           {rows !== null ? (
@@ -204,6 +207,7 @@ function LoadedInitiative({
               query={query}
               canChange={canChange}
               tasks={tasks}
+              explanation={explanation.open}
               onHold={setHeld}
             />
           ) : disconnected !== null ? (
