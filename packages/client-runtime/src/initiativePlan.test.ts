@@ -327,6 +327,7 @@ const rowOf = (
   id: string,
   fields: Partial<InitiativeTask> = {},
   stage: InitiativeTaskRow["stage"] = "todo",
+  heldByFailure = false,
 ): InitiativeTaskRow => ({
   task: task(id, { plan: plan(), ...fields }),
   stage,
@@ -335,6 +336,7 @@ const rowOf = (
   failedSetup: null,
   canAnswer: false,
   workerTitle: null,
+  heldByFailure,
 });
 type Approval = Parameters<typeof waitOnceApproved>[0];
 /** What the column says of `row`. Unless told otherwise, one of three workers is busy. */
@@ -435,6 +437,22 @@ it.each<
   expect(waitOf(row, { rows: [rowOf("b", fields, stage)] })).toEqual(
     counts === "done" ? "now" : counts === "unsure" ? "unsure" : waits,
   );
+});
+
+it.each<[string, Partial<InitiativeTask>, boolean, ReturnType<typeof waitOf>]>([
+  [
+    "settled",
+    worker({ resolved: true }),
+    true,
+    { kind: "tasks", taskIds: [InitiativeTaskId.make("b")] },
+  ],
+  ["settled, not read", worker({ resolved: true }), false, "unsure"],
+  ["settled, archived", worker({ gone: "archived", resolved: true }), true, "now"],
+  ["marked done", { ...done, ...worker({ resolved: true }) }, true, "now"],
+])("a failed worker holds back what waits for its task: %s", (_name, fields, workersRead, says) => {
+  const row = rowOf("a", { plan: plan({ waitsFor: [InitiativeTaskId.make("b")] }) });
+  const rows = [rowOf("b", fields, "done", true)];
+  expect(waitOf(row, { rows, workersRead })).toEqual(says);
 });
 
 it("a live worker counts as settled only once the workers were read", () => {

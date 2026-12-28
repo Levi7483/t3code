@@ -130,7 +130,7 @@ describe("initiativeTaskRows", () => {
   } as const;
   /**
    * The stage, `finished` for that section, what made it done, and `answer` when that is offered, and
-   * the run whose setup can be tried again.
+   * the run whose setup can be tried again, and `held` when a failure holds back what waits for it.
    * The saved order mixes open and finished tasks, and `?` is a worker not known yet.
    */
   const cases: ReadonlyArray<readonly [string, Partial<InitiativeTask>, string]> = [
@@ -155,7 +155,22 @@ describe("initiativeTaskRows", () => {
     ["approval", loaded("c", asks("command")), "needs-you answer"],
     ["question", loaded("d", asks("user_input")), "needs-you answer"],
     ["a thread below it asks", loaded("parent", running), "needs-you answer"],
-    ["failed", loaded("e", { status: "failed" }), "needs-you"],
+    ["failed", loaded("e", { status: "failed" }), "needs-you held"],
+    [
+      "failed, settled",
+      loaded("n", { ...settled, status: "failed" }),
+      "done finished settled held",
+    ],
+    [
+      "failed behind a removed message, settled",
+      loaded("o", { ...settled, status: "cancelled", lastTurnFailed: true }),
+      "done finished settled held",
+    ],
+    [
+      "failed, settled, marked done",
+      { ...loaded("p", { ...settled, status: "failed" }), ...resolved("done") },
+      "done finished",
+    ],
     [
       "failed before it had a workspace",
       loaded("setup", {
@@ -163,7 +178,7 @@ describe("initiativeTaskRows", () => {
         latestRunId: RunId.make("run-setup"),
         lastErrorCode: "workspace_preparation_failed",
       }),
-      "needs-you run-setup",
+      "needs-you run-setup held",
     ],
     ["stopped", loaded("f", stopped, undefined, { unfinished: true }), "needs-you"],
     ["one open", loaded("g", {}, "open"), "in-review"],
@@ -213,14 +228,15 @@ describe("initiativeTaskRows", () => {
       workersPending,
       readPullRequestState: () => null,
     });
-    const shown = rows.map(({ task, stage, finished, doneBy, canAnswer, failedSetup }) => [
-      task.id,
+    const shown = rows.map((row) => [
+      row.task.id,
       [
-        stage,
-        finished ? "finished" : null,
-        doneBy,
-        canAnswer ? "answer" : null,
-        failedSetup?.runId ?? null,
+        row.stage,
+        row.finished ? "finished" : null,
+        row.doneBy,
+        row.canAnswer ? "answer" : null,
+        row.failedSetup?.runId ?? null,
+        row.heldByFailure ? "held" : null,
       ]
         .filter((word) => word !== null)
         .join(" "),

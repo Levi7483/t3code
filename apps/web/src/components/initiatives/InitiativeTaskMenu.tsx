@@ -13,7 +13,7 @@ export type InitiativeTaskMenuMove = "top" | "up" | "down";
 
 /** What can be done with a task without opening it. */
 export function InitiativeTaskMenu({
-  row: { task, finished, doneBy },
+  row: { task, finished, doneBy, heldByFailure },
   moves,
   approve,
   onWithdraw,
@@ -103,9 +103,16 @@ export function InitiativeTaskMenu({
             <T>Reopen</T>
           </MenuItem>
         ) : (
-          <MenuItem onClick={() => onDecide(id, { worker: null })}>
-            <T>Unlink worker</T>
-          </MenuItem>
+          <>
+            {heldByFailure ? (
+              <MenuItem onClick={() => onDecide(id, { resolution: "done" })}>
+                <T>Mark done</T>
+              </MenuItem>
+            ) : null}
+            <MenuItem onClick={() => onDecide(id, { worker: null })}>
+              <T>Unlink worker</T>
+            </MenuItem>
+          </>
         )}
       </MenuPopup>
     </Menu>

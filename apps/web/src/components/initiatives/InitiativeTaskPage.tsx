@@ -236,7 +236,7 @@ export function InitiativeTaskPage({
 }) {
   const gt = useGT();
   const { environmentId, threadId: initiativeId } = threadRef;
-  const { task, finished, doneBy } = row;
+  const { task, finished, doneBy, heldByFailure } = row;
   const { id, issue } = task;
   const { edits, changeEdit } = useInitiativeTaskDrafts(threadRef);
   const edit = edits.get(id);
@@ -438,14 +438,26 @@ export function InitiativeTaskPage({
               <T>Reopen</T>
             </Button>
           ) : (
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={isChanging}
-              onClick={() => onDecide({ worker: null })}
-            >
-              <T>Unlink worker</T>
-            </Button>
+            <>
+              {heldByFailure ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={isChanging}
+                  onClick={() => onDecide({ resolution: "done" })}
+                >
+                  <T>Mark done</T>
+                </Button>
+              ) : null}
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={isChanging}
+                onClick={() => onDecide({ worker: null })}
+              >
+                <T>Unlink worker</T>
+              </Button>
+            </>
           )
         }
         // Below the buttons, so it never moves them under the pointer.

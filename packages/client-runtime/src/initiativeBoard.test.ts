@@ -55,6 +55,7 @@ const row = (
   stage: InitiativeTaskRow["stage"],
   fields: Partial<InitiativeTask> = {},
 ): InitiativeTaskRow => ({
+  heldByFailure: false,
   task: task(id, fields),
   stage,
   finished: stage === "done" || stage === "canceled",
