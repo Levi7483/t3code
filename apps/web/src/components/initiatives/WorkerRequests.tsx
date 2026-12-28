@@ -147,6 +147,7 @@ export function WorkerRequests({
   asking: { cards, others },
   isNew,
   advanced,
+  isFocusDefault = true,
   ...context
 }: RequestContext & {
   readonly worker: Pick<EnvironmentThreadShell, "id" | "title">;
@@ -155,6 +156,8 @@ export function WorkerRequests({
   readonly isNew: (key: string) => boolean;
   /** A request was just answered here, so the next question scrolls into view. */
   readonly advanced: boolean;
+  /** Whether they get the focus when what they are in opens. */
+  readonly isFocusDefault?: boolean;
 }) {
   const gt = useGT();
   return (
@@ -162,7 +165,7 @@ export function WorkerRequests({
       role="group"
       aria-label={gt`Requests from ${{ title: worker.title }}`}
       tabIndex={-1}
-      data-workspace-focus-default
+      data-workspace-focus-default={isFocusDefault ? "" : undefined}
       className="flex flex-col gap-2 px-2 pt-1 pb-2 wrap-anywhere outline-none [--inline-button-text-align:start] [--inline-button-white-space:normal]"
     >
       {cards.map((card) => {

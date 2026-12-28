@@ -38,7 +38,8 @@ function OpenQuestion({
   asking,
 }: ExplainedQuestionProps & { readonly asking: EnvironmentThreadShell }) {
   const navigate = useNavigate();
-  const { cards } = useAskingRequests(scopeThreadRef(asking.environmentId, asking.id));
+  const { environmentId } = asking;
+  const { cards } = useAskingRequests(scopeThreadRef(environmentId, asking.id));
   const isHere = (card: RequestCard) =>
     card.approval === null &&
     card.thread.id === asking.id &&
@@ -61,11 +62,13 @@ function OpenQuestion({
           asking={{ cards: shown, others: [] }}
           isNew={() => false}
           advanced={false}
+          // Opening an explanation leads to its message box, for a question back.
+          isFocusDefault={false}
           coordinatorRef={panelRef}
-          onOpenThread={(threadId, environmentId = asking.environmentId) =>
+          onOpenThread={(threadId, target = environmentId) =>
             void navigate({
               to: "/$environmentId/$threadId",
-              params: buildThreadRouteParams(scopeThreadRef(environmentId, threadId)),
+              params: buildThreadRouteParams(scopeThreadRef(target, threadId)),
             })
           }
         />
