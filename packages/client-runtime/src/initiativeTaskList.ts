@@ -1,12 +1,21 @@
 import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { InitiativeTask, InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
+import {
+  type InitiativeTask,
+  type InitiativeTaskId,
+  type InitiativeTaskWorker,
+  ownPullRequests,
+} from "@t3tools/contracts/initiativeTask";
 import {
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 
 import type { groupInitiativeWorkers, ReadBranchPullRequestState } from "./initiativeOverview.ts";
-import { type InitiativeTaskStage, initiativeTaskStage } from "./initiativeTaskStage.ts";
+import {
+  type InitiativeTaskStage,
+  initiativeTaskStage,
+  isSettledGone,
+} from "./initiativeTaskStage.ts";
 import { formatSubagentDisplayTitle } from "./state/subagentDisplay.ts";
 
 type InitiativeWorker = ReturnType<typeof groupInitiativeWorkers>[number]["workers"][number];
@@ -26,10 +35,17 @@ export interface InitiativeTaskRow {
   readonly failedSetup: FailedSetup | null;
   /**
    * Its worker's last turn failed, so the work may be incomplete. The server then holds back what
-   * waits for the task until it is marked done, even once the worker is settled.
+   * waits for the task until it is marked done, even once the worker is settled or archived.
    */
   readonly heldByFailure: boolean;
 }
+
+/** Merged pull requests finish an archived worker's task, whatever came after them. */
+const isArchivedFailure = ({ gone, lastTurnFailed, pullRequests }: InitiativeTaskWorker) => {
+  const own = ownPullRequests(pullRequests);
+  const merged = own.length > 0 && own.every(({ state }) => state === "merged");
+  return gone === "archived" && lastTurnFailed === true && !merged;
+};
 
 /** A worker's run whose workspace could not be set up, which the user can try again. */
 export interface FailedSetup {
@@ -76,7 +92,7 @@ export function initiativeTaskRows(input: {
       task.worker !== null &&
       (task.worker.gone === null
         ? worker?.shell.settledOverride === "settled"
-        : task.worker.resolved);
+        : isSettledGone(task.worker));
     const stageOf = (of: InitiativeTask) =>
       initiativeTaskStage(
         of,
@@ -106,8 +122,10 @@ export function initiativeTaskRows(input: {
         stage !== "needs-you" || worker === undefined ? null : failedSetupOf(worker.shell),
       heldByFailure:
         task.resolution === null &&
-        task.worker?.gone === null &&
-        (worker?.shell.status === "failed" || worker?.shell.lastTurnFailed === true),
+        task.worker !== null &&
+        (task.worker.gone === null
+          ? worker?.shell.status === "failed" || worker?.shell.lastTurnFailed === true
+          : isArchivedFailure(task.worker)),
     };
   });
 }

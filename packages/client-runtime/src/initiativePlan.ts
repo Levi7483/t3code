@@ -268,7 +268,7 @@ function countsAsDone(
   workersRead: boolean,
 ): "done" | "not-done" | "unsure" {
   if (!isFinished(task)) return "not-done";
-  if (initiativeTaskStage(task, null) !== null) return "done";
+  if (initiativeTaskStage(task, null) !== null) return heldByFailure ? "not-done" : "done";
   // Whether a live worker is still done only its own thread can tell.
   if (!workersRead) return "unsure";
   if (heldByFailure) return "not-done";

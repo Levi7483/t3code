@@ -83,7 +83,7 @@ export const taskOutcome = ({
     const own = ownPullRequests(worker.pullRequests);
     const merged = own.length > 0 && own.every(({ state }) => state === "merged");
     if (worker.gone !== null) {
-      if (worker.resolved || merged) return "done";
+      if (merged || (worker.resolved && lastTurnStatus !== "failed")) return "done";
     } else {
       switch (lastTurnStatus) {
         case "preparing":

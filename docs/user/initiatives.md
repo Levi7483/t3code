@@ -48,7 +48,7 @@ T3 Code starts queued tasks in order, also while you're away, as long as the ser
 
 In a Git repository, each worker gets its own worktree and branch. It starts from the newest code on `origin` or in your project folder. If the two have gone separate ways, it starts from `origin`, and the task says how many of your commits aren't in it. In a folder without Git, one queued task at a time runs in the folder.
 
-A queued task says what it waits for. A task that waits for another one starts once that one is done, which usually means that its pull request is merged; in autonomous mode it starts earlier. If the other task's worker failed or hit a usage limit, settling that worker is not enough, because its work may be incomplete: mark the task done to let the next one start. If the other task is canceled, the task keeps waiting until you or the coordinator change it.
+A queued task says what it waits for. A task that waits for another one starts once that one is done, which usually means that its pull request is merged; in autonomous mode it starts earlier. If the other task's worker failed or hit a usage limit, settling or archiving that worker is not enough, because its work may be incomplete: mark the task done to let the next one start. If the other task is canceled, the task keeps waiting until you or the coordinator change it.
 
 If something goes wrong:
 

@@ -720,6 +720,7 @@ const make = Effect.gen(function* () {
               gone: deletedAt !== null ? "deleted" : archivedAt !== null ? "archived" : null,
               resolved: thread.settledOverride === "settled",
               unfinished: isUnfinished(lastTurn),
+              ...(lastTurn.lastTurnStatus === "failed" ? { lastTurnFailed: true } : {}),
               pullRequests: workerPullRequests(thread).map((pullRequest) =>
                 mergedPullRequests.has(pullRequestKey(pullRequest))
                   ? { ...pullRequest, state: "merged" }

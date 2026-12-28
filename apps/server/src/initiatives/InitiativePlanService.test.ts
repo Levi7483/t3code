@@ -851,7 +851,11 @@ it.effect("a task is done for the ones that wait for it once its work is", () =>
         ["settled, waiting", settled, "waiting", false],
         ["settled, failed", settled, "failed", false],
         ["settled, running, archived", { ...settled, ...archived }, "running", true],
-        ["settled, failed, deleted", { ...settled, ...deleted }, "failed", true],
+        ["settled, archived", { ...settled, ...archived }, "completed", true],
+        ["settled, deleted", { ...settled, ...deleted }, "completed", true],
+        ["settled, stopped, archived", { ...settled, ...archived }, "interrupted", true],
+        ["settled, failed, archived", { ...settled, ...archived }, "failed", false],
+        ["settled, failed, deleted", { ...settled, ...deleted }, "failed", false],
         ["merged", merged, "completed", true],
         ["merged and open", partly("open"), "completed", false],
         ["merged and closed", partly("closed"), "completed", false],
@@ -860,6 +864,13 @@ it.effect("a task is done for the ones that wait for it once its work is", () =>
         ["merged, failed", merged, "failed", false],
         ["merged, reopened", { ...merged, ...reopened }, "completed", false],
         ["merged, failed, archived", { ...merged, ...archived }, "failed", true],
+        ["merged, failed, deleted", { ...merged, ...deleted }, "failed", true],
+        [
+          "merged, settled, failed, archived",
+          { ...merged, ...settled, ...archived },
+          "failed",
+          true,
+        ],
         ["merged, reopened, archived", { ...merged, ...reopened, ...archived }, "completed", true],
         ["merged, reopened, deleted", { ...merged, ...reopened, ...deleted }, "completed", true],
       ];
@@ -875,6 +886,16 @@ it.effect("a task is done for the ones that wait for it once its work is", () =>
               : "thread.metadata-updated";
         yield* kit.saveThread(type, { ...worker, ...facts });
       }
+      const failedAndArchived = "settled, failed, archived, marked done";
+      const failedWorker = yield* kit.createThread(
+        failedAndArchived,
+        website.projectId,
+        website.initiativeId,
+      );
+      yield* kit.createRun(failedWorker, "failed");
+      yield* website.create(failedAndArchived, { worker: failedWorker.id });
+      yield* kit.saveThread("thread.archived", { ...failedWorker, ...settled, ...archived });
+      yield* website.update(failedAndArchived, { resolution: "done" });
       for (const id of ["nothing", "marked done", "marked canceled"]) yield* website.create(id);
       yield* website.update("marked done", { resolution: "done" });
       yield* website.update("marked canceled", { resolution: "canceled" });
@@ -893,6 +914,7 @@ it.effect("a task is done for the ones that wait for it once its work is", () =>
 
       const outcomes: ReadonlyArray<readonly [string, "done" | "canceled" | "not done"]> = [
         ...workers.map(([id, , , isDone]) => [id, isDone ? "done" : "not done"] as const),
+        [failedAndArchived, "done"],
         ["nothing", "not done"],
         ["marked done", "done"],
         ["marked canceled", "canceled"],

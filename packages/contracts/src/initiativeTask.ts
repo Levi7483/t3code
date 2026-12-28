@@ -60,6 +60,8 @@ export const InitiativeTaskWorker = Schema.Struct({
   resolved: Schema.Boolean,
   /** Its last turn was cut short, or it has not run one. */
   unfinished: Schema.Boolean,
+  /** So settling it doesn't finish its task. Absent from older servers, where it does. */
+  lastTurnFailed: Schema.optional(Schema.Literal(true)),
   pullRequests: Schema.Array(InitiativeTaskPullRequest),
 });
 export type InitiativeTaskWorker = typeof InitiativeTaskWorker.Type;
