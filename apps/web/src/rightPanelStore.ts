@@ -633,7 +633,8 @@ export function rightPanelHostRef(ref: ScopedThreadRef): ScopedThreadRef {
 }
 
 // A thread shown without its side panel, as in a workflow run, has it on its own page.
-const panelPages = new Map<string, () => void>();
+// The one shown last counts: its explanation can be next to a question of the same thread.
+const panelPages = new Map<string, ReadonlyArray<() => void>>();
 let panelPagesShown = 0;
 let openingInPlace = false;
 let openedPanelPage: (() => void) | undefined;
@@ -644,10 +645,12 @@ let openedPanelPage: (() => void) | undefined;
  */
 export function showPanelOnPage(ref: ScopedThreadRef, show: () => void): () => void {
   const threadKey = scopedThreadKey(ref);
-  panelPages.set(threadKey, show);
+  panelPages.set(threadKey, [...(panelPages.get(threadKey) ?? []), show]);
   panelPagesShown += 1;
   return () => {
-    if (panelPages.get(threadKey) === show) panelPages.delete(threadKey);
+    const rest = (panelPages.get(threadKey) ?? []).filter((entry) => entry !== show);
+    if (rest.length === 0) panelPages.delete(threadKey);
+    else panelPages.set(threadKey, rest);
   };
 }
 
@@ -717,7 +720,7 @@ const userActionOnThread = (
     nextThread.isOpen &&
     updated.byThreadKey[threadKey] !== state.byThreadKey[threadKey]
   ) {
-    openedPanelPage = panelPages.get(threadKey);
+    openedPanelPage = panelPages.get(threadKey)?.at(-1);
   }
   const threadPanelVisibilityByThreadKey =
     nextThread.isOpen && !closesView

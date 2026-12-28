@@ -56,6 +56,7 @@ import { type EnvironmentQueryView, useEnvironmentQuery } from "~/state/query";
 import { providersIgnoringCheckedAtAtom, serverEnvironment } from "~/state/server";
 import { threadFamilies } from "~/state/threads";
 import { textDirection } from "~/textDirection";
+import { useExplanationPlace } from "../chat/explanationPlace";
 import { Button, InlineButton } from "../ui/button";
 import { usePortalContainer } from "../ui/portal-container";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
@@ -330,6 +331,7 @@ export function InitiativeBoard({
   const decide = useStableCallback(changes.decide);
   const openTask = useStableCallback((id: InitiativeTaskId) => tasks.show({ task: id }, selected));
   const isOpen = tasks.open !== null;
+  const hasExplanation = (useExplanationPlace()?.openId ?? null) !== null;
   useBoardIssueTrackers(
     environmentId,
     rows.some(({ task: { issue } }) => issue !== null && mayContainStandaloneIssueLink(issue.url)),
@@ -363,8 +365,8 @@ export function InitiativeBoard({
     summaryMoves,
     queue?.stopped?.at,
   ]);
-  // The open task takes some or all of the columns' width.
-  const layoutAbove = `${isOpen}:${aboveTask}`;
+  // The open task takes some or all of the columns' width, and an explanation some.
+  const layoutAbove = `${isOpen}:${hasExplanation}:${aboveTask}`;
   const takesDrops = drag?.byPointer === true;
   const boardPlan = hasPlan
     ? { tasks: orderedTasks, approving, approvable: plan.approvable, refused: plan.refused }

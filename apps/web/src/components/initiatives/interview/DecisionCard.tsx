@@ -6,6 +6,8 @@ import {
   pullRequestKey,
 } from "@t3tools/client-runtime/initiative-interview";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { isExplanationOf } from "@t3tools/client-runtime/question-explanation";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   INITIATIVE_RUN_TEXT_MAX_CHARS,
@@ -20,6 +22,7 @@ import { type ReactNode, useId, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { create } from "zustand";
 
+import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { buildThreadRouteParams } from "~/threadRoutes";
 import {
@@ -32,6 +35,7 @@ import {
   AlertDialogTitle,
 } from "../../ui/alert-dialog";
 import { ExplainQuestionButton } from "../../chat/ExplainQuestionButton";
+import { useExplanationPlace } from "../../chat/explanationPlace";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { Radio, RadioGroup } from "../../ui/radio-group";
@@ -81,6 +85,16 @@ export const decisionAround = (
   return decisions.find(({ id }) => cardId(id) === card)?.id ?? null;
 };
 
+/** Which of these a side chat explains. */
+export const decisionExplainedBy = (
+  explanationId: ThreadId,
+  decisions: ReadonlyArray<InitiativeRunDecision>,
+) =>
+  decisions.find((decision) => {
+    const explained = decisionToExplain(decision);
+    return explained !== null && isExplanationOf(explanationId, explained);
+  })?.id ?? null;
+
 /** Leads to the card of a decision, also for a keyboard and a screen reader. */
 export function focusDecision(id: InitiativeRunDecisionId) {
   const card = document.getElementById(cardId(id));
@@ -125,6 +139,9 @@ export function DecisionCard({
   const undecided = new Set(decision.pick?.undecided.map(pullRequestKey));
   const unsure = pullRequests.filter((pr) => undecided.has(pullRequestKey(pr)));
   const explained = decisionToExplain(decision);
+  const openExplanation = useExplanationPlace()?.openId ?? null;
+  const isExplained =
+    openExplanation !== null && explained !== null && isExplanationOf(openExplanation, explained);
   const isTyping = useAnswerDrafts((drafts) => drafts[decision.id] !== undefined);
   // What a change does names them too.
   const showsEffect = actions != null && (isTyping || decision.answer === "change");
@@ -134,7 +151,12 @@ export function DecisionCard({
         id={cardId(decision.id)}
         tabIndex={-1}
         aria-labelledby={headingId}
-        className="flex scroll-mt-4 outline-none focus-visible:border-ring flex-col gap-3 rounded-lg border border-border bg-background p-3 text-sm sm:p-4"
+        // The one whose explanation is beside the page.
+        aria-current={isExplained || undefined}
+        className={cn(
+          "flex scroll-mt-4 outline-none focus-visible:border-ring flex-col gap-3 rounded-lg border bg-background p-3 text-sm sm:p-4",
+          isExplained ? "border-primary/60 ring-1 ring-primary/60" : "border-border",
+        )}
       >
         <div className="flex flex-col gap-1.5">
           <h3 id={headingId} className="font-medium wrap-anywhere" dir={textDirection(question)}>

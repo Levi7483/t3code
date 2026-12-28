@@ -44,7 +44,8 @@ export function questionExplanationDigest({ question, context }: QuestionToExpla
   });
 }
 
-const explanationIdPrefix = (digest: string) => `side-chat:explain:${digest}:`;
+const EXPLANATION_ID_PREFIX = "side-chat:explain:";
+const explanationIdPrefix = (digest: string) => `${EXPLANATION_ID_PREFIX}${digest}:`;
 
 /**
  * The id names the question, so every client finds its explanation among the thread's side chats.
@@ -52,6 +53,13 @@ const explanationIdPrefix = (digest: string) => `side-chat:explain:${digest}:`;
  */
 export const newQuestionExplanationThreadId = (digest: string, random: string): ThreadId =>
   ThreadId.make(`${explanationIdPrefix(digest)}${random}`);
+
+export const isQuestionExplanation = (threadId: string): threadId is ThreadId =>
+  threadId.startsWith(EXPLANATION_ID_PREFIX);
+
+/** Whether the thread was made to explain exactly this. */
+export const isExplanationOf = (threadId: ThreadId, explained: QuestionToExplain): boolean =>
+  threadId.startsWith(explanationIdPrefix(questionExplanationDigest(explained)));
 
 /** The newest explanation that got its message, and those that did not, newest first. */
 export function findQuestionExplanation(

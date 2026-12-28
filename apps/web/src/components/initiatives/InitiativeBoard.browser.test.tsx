@@ -469,7 +469,7 @@ const heldFork = (release: Deferred.Deferred<void>) =>
       : usual(),
   );
 
-it("Explain on the board leads to the worker's chat with the explanation beside it, and Back returns", async () => {
+it("Explain on the board opens beside it, with the question still there to answer, and Back closes it", async () => {
   const fixture = fakeInitiative("explaining");
   const dates = asking(fixture.worker("dates", "Date worker"), "Which time zone?", 0);
   const release = Deferred.makeUnsafe<void>();
@@ -482,14 +482,25 @@ it("Explain on the board leads to the worker's chat with the explanation beside 
   await showsTitles("Needs you", [dates.title, late.title]);
   await goesTo(opened.app, boardPath(fixture.initiative.id));
   Deferred.doneUnsafe(release, Effect.void);
-  await goesTo(opened.app, threadPath(dates.id));
-  await expect.element(page.getByTestId("side-thread-pane")).toBeVisible();
-  await expect.element(main().getByRole("group", { name: "Which time zone?" })).toBeInTheDocument();
-  expect(sentAnswers()).toEqual([]);
+  const pane = page.getByTestId("side-thread-pane");
+  await expect.element(pane).toBeVisible();
+  await expect.element(openRequests()).toMatchTextContent(/Which time zone\?/);
+  await goesTo(opened.app, boardPath(fixture.initiative.id));
+  await openRequests().getByRole("textbox", { name: "Your answer" }).fill("UTC");
 
   opened.app.router.history.back();
+  await expect.element(pane).not.toBeInTheDocument();
   await goesTo(opened.app, boardPath(fixture.initiative.id));
-  await expect.element(openRequests()).toMatchTextContent(/Which time zone\?/);
+  opened.app.router.history.forward();
+  await expect.element(pane).toBeVisible();
+  expect(sentAnswers()).toEqual([]);
+  await openRequests()
+    .getByRole("button", { name: /^Submit/ })
+    .click();
+  await eventually(() =>
+    expect(sentAnswers()).toMatchObject([{ threadId: dates.id, answers: { answer: "UTC" } }]),
+  );
+  await expect.element(pane).toBeVisible();
 });
 
 it("an explanation that starts late leaves the user at the question they opened meanwhile", async () => {

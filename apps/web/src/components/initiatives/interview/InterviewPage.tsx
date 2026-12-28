@@ -12,7 +12,7 @@ import type {
 import { Link } from "@tanstack/react-router";
 import { part, plural, T, useGT, useMessages } from "gt-react";
 import { MessagesSquareIcon } from "lucide-react";
-import { type ReactNode, useId, useRef, useState } from "react";
+import { type ReactNode, useEffect, useEffectEvent, useId, useRef, useState } from "react";
 
 import { isElectron } from "~/env";
 import { workspaceAreaProps } from "~/lib/workspaceFocus";
@@ -32,23 +32,41 @@ import {
   WorkspaceBreadcrumbSeparator,
 } from "../../WorkspaceBreadcrumb";
 import { WorkspacePageHeader } from "../../WorkspacePageHeader";
+import { useExplanationPlace } from "../../chat/explanationPlace";
+import { ExplanationBeside } from "../ExplanationBeside";
 import { NotLoaded, UpdatesStopped } from "../PanelMessage";
 import { RUN_END_REASONS } from "../runEndReasons";
 import { useDisconnected } from "../useDisconnected";
-import { decisionAround, DecisionCard, Fact, focusDecision, UserText } from "./DecisionCard";
+import { type ExplanationSearch, useExplanationInAddress } from "../useExplanationInAddress";
+import {
+  decisionAround,
+  DecisionCard,
+  decisionExplainedBy,
+  Fact,
+  focusDecision,
+  UserText,
+} from "./DecisionCard";
 import { FinishDialog } from "./FinishDialog";
 import { ReworkList } from "./ReworkList";
 import { RunPullRequests } from "./RunPullRequests";
 import { type InterviewActions, useInterviewActions } from "./useInterviewActions";
+import { useSteadyCards } from "./useSteadyCards";
 
 /** Where the user goes through what the agents decided while an initiative ran on its own. */
-export function InterviewPage({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
+export function InterviewPage({
+  threadRef,
+  search,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly search: ExplanationSearch;
+}) {
   const gt = useGT();
   const { environmentId, threadId } = threadRef;
   const supported = useInitiativeRunsSupported(environmentId);
   const name = useInitiative(threadRef)?.name ?? null;
   const query = useInitiativeInterview(threadRef);
   const disconnected = useDisconnected(environmentId);
+  const explanation = useExplanationInAddress(search);
   const isAbsent = supported === false || (query.isSuccess && query.data === null);
   return (
     <SidebarInset
@@ -87,13 +105,15 @@ export function InterviewPage({ threadRef }: { readonly threadRef: ScopedThreadR
           </WorkspaceBreadcrumb>
         </WorkspacePageHeader>
         {query.data !== null ? (
-          <Interview
-            // Another run starts with its own answers.
-            key={query.data.run.id}
-            threadRef={threadRef}
-            interview={query.data}
-            notice={<UpdatesStopped query={query} />}
-          />
+          <ExplanationBeside threadRef={threadRef} place={explanation}>
+            <Interview
+              // Another run starts with its own answers.
+              key={query.data.run.id}
+              threadRef={threadRef}
+              interview={query.data}
+              notice={<UpdatesStopped query={query} />}
+            />
+          </ExplanationBeside>
         ) : isAbsent ? (
           <div className="flex min-h-0 flex-1 items-center p-6">
             <PageEmptyState
@@ -139,6 +159,15 @@ function Interview({
 }) {
   const contentRef = useRef<HTMLDivElement>(null);
   const lastFocused = useRef<InitiativeRunDecisionId | null>(null);
+  useSteadyCards(contentRef);
+  const openExplanation = useExplanationPlace()?.openId ?? null;
+  const showExplained = useEffectEvent(() => {
+    const id =
+      openExplanation === null ? null : decisionExplainedBy(openExplanation, interview.decisions);
+    if (id !== null) focusDecision(id);
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a reload or a link with an explanation in it scrolls the DOM to its decision
+  useEffect(() => showExplained(), []);
   const { run, pullRequests, approvedTasks } = interview;
   const actions = useInterviewActions(threadRef, run.id);
   const sections = interviewSections(interview);

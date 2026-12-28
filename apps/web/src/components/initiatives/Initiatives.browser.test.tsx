@@ -1392,6 +1392,10 @@ it("Explain opens a tab beside the Overview, which then shows the same question 
     sideChatOf: second.id,
     shell: { projectId: TODO_CLI, status: "running" },
   });
+  // The question is above it, with what was typed.
+  const above = page.getByRole("group", { name: `Requests from ${second.title}` });
+  await expect.element(above.getByText(zoneQuestion.question)).toBeVisible();
+  await expect.element(above.getByRole("textbox", { name: "Your answer" })).toHaveValue("UTC");
 
   await page.getByRole("button", { name: "Overview", exact: true }).click();
   await expect.element(pane).not.toBeInTheDocument();
@@ -1437,7 +1441,10 @@ it("Explain opens a tab beside the Overview, which then shows the same question 
   await panel.getByRole("button", { name: `Answer: ${second.title}`, exact: true }).click();
   await expect.element(typed).toHaveValue("UTC");
   await reread();
+  await expect.element(above).toBeVisible();
   addThread(runningWorker(second));
+  await expect.element(above).not.toBeInTheDocument();
+  await expect.element(pane).toBeVisible();
   await overview();
   await expect.element(panel.getByText("Which registry?")).toBeVisible();
   await expect.element(panel).not.toMatchTextContent(/no longer needs your answer/);

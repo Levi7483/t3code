@@ -8,6 +8,7 @@ import { flushSync } from "react-dom";
 
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { useCreatedTask } from "./initiativeTaskDrafts";
+import { type ExplanationSearch, explanationSearchFromUrl } from "./useExplanationInAddress";
 
 declare module "@tanstack/react-router" {
   interface HistoryState {
@@ -20,7 +21,7 @@ declare module "@tanstack/react-router" {
 }
 
 /** What is open beside the board, in its address. */
-export interface BoardSearch {
+export interface BoardSearch extends ExplanationSearch {
   readonly task?: InitiativeTaskId | undefined;
   readonly new?: true | undefined;
 }
@@ -30,7 +31,10 @@ const isTaskId = Schema.is(InitiativeTaskId);
 /** Names what it drops: the router keeps the raw value of a field that is missing here. */
 export const boardSearchFromUrl = (raw: Record<string, unknown>): BoardSearch => {
   const task = isTaskId(raw.task) ? raw.task : undefined;
-  return { task, new: task === undefined && raw.new === true ? true : undefined };
+  const isNew = task === undefined && raw.new === true ? true : undefined;
+  // One thing at a time is open beside the board.
+  const { explain } = explanationSearchFromUrl(raw);
+  return { task, new: isNew, explain: task === undefined && !isNew ? explain : undefined };
 };
 
 type OpenOnBoard =

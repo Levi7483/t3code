@@ -37,11 +37,13 @@ import {
 } from "../WorkspaceBreadcrumb";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { BoardWorkers } from "./BoardWorkers";
+import { ExplanationBeside } from "./ExplanationBeside";
 import { InitiativeBoard, NewTaskButton } from "./InitiativeBoard";
 import { openInitiativeChat } from "./openInitiative";
 import { type BoardSearch, useBoardTasks } from "./useBoardTasks";
 import { RunCard } from "./RunCard";
 import { useDisconnected } from "./useDisconnected";
+import { useExplanationInAddress } from "./useExplanationInAddress";
 
 type BoardInitiative =
   | { readonly kind: "loading" | "missing" | "unsupported" }
@@ -161,6 +163,8 @@ function LoadedInitiative({
   );
   const canChange = canOperate && initiative.status !== "archived";
   const tasks = useBoardTasks(threadRef, search, canChange, contentRef);
+  // It can leave room for one column only, which is then the one with the question.
+  const explanation = useExplanationInAddress(search, () => tasks.pick("needs-you"));
   return (
     <BoardPageFrame
       name={initiative.name}
@@ -188,27 +192,29 @@ function LoadedInitiative({
         </>
       }
     >
-      <div ref={contentRef} tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none">
-        <RunCard threadRef={threadRef} className="mx-4 mt-3 shrink-0" />
-        {rows !== null ? (
-          <InitiativeBoard
-            threadRef={threadRef}
-            initiative={initiative}
-            initiativeQuery={initiativeQuery}
-            rows={rows}
-            query={query}
-            canChange={canChange}
-            tasks={tasks}
-            onHold={setHeld}
-          />
-        ) : disconnected !== null ? (
-          <BoardDisconnected reason={disconnected.reason} />
-        ) : query.error === null || query.isPending ? (
-          <BoardLoading hasPlan={hasPlan} />
-        ) : (
-          <BoardFailed query={query} />
-        )}
-      </div>
+      <ExplanationBeside threadRef={threadRef} place={explanation}>
+        <div ref={contentRef} tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none">
+          <RunCard threadRef={threadRef} className="mx-4 mt-3 shrink-0" />
+          {rows !== null ? (
+            <InitiativeBoard
+              threadRef={threadRef}
+              initiative={initiative}
+              initiativeQuery={initiativeQuery}
+              rows={rows}
+              query={query}
+              canChange={canChange}
+              tasks={tasks}
+              onHold={setHeld}
+            />
+          ) : disconnected !== null ? (
+            <BoardDisconnected reason={disconnected.reason} />
+          ) : query.error === null || query.isPending ? (
+            <BoardLoading hasPlan={hasPlan} />
+          ) : (
+            <BoardFailed query={query} />
+          )}
+        </div>
+      </ExplanationBeside>
     </BoardPageFrame>
   );
 }

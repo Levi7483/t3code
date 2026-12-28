@@ -1,7 +1,12 @@
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { type InitiativeRunDecision, InitiativeRunError } from "@t3tools/contracts/initiativeRun";
 import { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
+import {
+  ORCHESTRATION_V2_WS_METHODS,
+  type OrchestrationV2Command,
+} from "@t3tools/contracts/orchestrationV2";
 import type * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { expect, it, vi } from "vite-plus/test";
@@ -9,7 +14,16 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
-import { ENVIRONMENT_ID, type FakeDriver } from "../../../../test/fakeEnvironment";
+import { startWorkspaceFocus } from "~/lib/workspaceFocus";
+
+import {
+  addThread,
+  answerRpc,
+  dispatchedCommands,
+  ENVIRONMENT_ID,
+  type FakeDriver,
+  threadWithHistory,
+} from "../../../../test/fakeEnvironment";
 import { plannedTask, proposed } from "../../../../test/initiativePlanFixtures";
 import {
   decision,
@@ -43,6 +57,7 @@ async function openInterview(id: string, options: ServeInterviewOptions, path = 
   const server = stack.use(serveInterview(id, options));
   await page.viewport(1400, 900);
   const app = stack.use(await openApp(`/initiatives/${ENVIRONMENT_ID}/${id}${path}`));
+  stack.defer(startWorkspaceFocus(app.router));
   const opened = stack.move();
   return { server, app, [Symbol.asyncDispose]: () => opened.disposeAsync() };
 }
@@ -124,11 +139,40 @@ it("names every pull request a change reworks, asks first, and starts nothing", 
   expect(opened.server.planCalls).toEqual([]);
 });
 
-it("explains a decision in a side chat of the coordinator, and only what can be answered", async () => {
+const pane = () => page.getByTestId("side-thread-pane");
+/** Explains a decision, and has the agent of its side chat answer. */
+async function explain(server: ReturnType<typeof serveInterview>, question: string) {
+  const before = dispatchedCommands().length;
+  await button(question, "Explain").click();
+  const id = await vi.waitFor(() => {
+    const send = dispatchedCommands()
+      .slice(before)
+      .find((command) => command.type === "message.dispatch");
+    if (send?.type !== "message.dispatch") throw new Error("The explanation was not sent");
+    return send.threadId;
+  });
+  addThread({
+    ...threadWithHistory(id, 1),
+    title: `Explain: ${question}`,
+    sideChatOf: server.initiative.id,
+  });
+  await expect.element(button(question, "Close explanation")).toBeVisible();
+  await expect.element(pane().getByRole("heading", { name: `Explain: ${question}` })).toBeVisible();
+}
+
+const interviewPath = (id: string) => `/initiatives/${ENVIRONMENT_ID}/${id}/interview`;
+const topOf = (question: string) => card(question).element().getBoundingClientRect().top;
+const explained = (question: string, index: number) =>
+  decision(question, [], { choice: `Choice ${index}`, reason: "It is the simplest. ".repeat(20) });
+
+it("explains a decision beside the interview, which keeps its place and what was typed", async () => {
   const domain = "Buy the domain";
+  const many = Array.from({ length: 8 }, (_, index) => `Which page comes at place ${index}?`);
   await using opened = await openInterview("interview-explain", {
     decisions: [
-      decision(FRAMEWORK, [], { choice: "Next.js" }),
+      ...many.map(explained),
+      explained(FRAMEWORK, 8),
+      explained(COLORS, 9),
       decision(domain, [], { kind: "left-for-you", choice: null }),
     ],
   });
@@ -136,12 +180,95 @@ it("explains a decision in a side chat of the coordinator, and only what can be 
   await expect.element(button(domain, "Explain")).not.toBeInTheDocument();
   await button(FRAMEWORK, "Change").click();
   await page.getByLabelText("What do you want instead?").fill("Astro");
-  await button(FRAMEWORK, "Explain").click();
-  await expect.element(page.getByTestId("side-thread-pane")).toBeVisible();
+  button(FRAMEWORK, "Explain").element().scrollIntoView({ block: "nearest" });
+  const top = topOf(FRAMEWORK);
+  const fullWidth = card(FRAMEWORK).element().clientWidth;
+  await explain(opened.server, FRAMEWORK);
+  await expect.element(card(FRAMEWORK)).toHaveAttribute("aria-current", "true");
+  await vi.waitFor(() => expect(topOf(FRAMEWORK)).toBeCloseTo(top, -1));
+  expect(card(FRAMEWORK).element().clientWidth).toBeLessThan(fullWidth);
   expect(opened.server.calls).toEqual([]);
+
+  // Another decision takes its place, and an answer can be saved meanwhile.
+  await explain(opened.server, COLORS);
+  await expect.element(card(COLORS)).toHaveAttribute("aria-current", "true");
+  await expect.element(card(FRAMEWORK)).not.toHaveAttribute("aria-current");
+  await button(FRAMEWORK, "Save answer").click();
+  await expect.element(card(FRAMEWORK).getByText("Saved")).toBeVisible();
+  await button(FRAMEWORK, "Open explanation").click();
+  await expect.element(button(FRAMEWORK, "Close explanation")).toBeVisible();
+  expect(pane().elements()).toHaveLength(1);
+
+  const beside = topOf(FRAMEWORK);
+  await page.getByRole("button", { name: "Close side chat" }).click();
+  await expect.element(pane()).not.toBeInTheDocument();
+  await expect.element(button(FRAMEWORK, "Open explanation")).toHaveFocus();
+  await vi.waitFor(() => expect(topOf(FRAMEWORK)).toBeCloseTo(beside, -1));
+  expect(card(FRAMEWORK).element().clientWidth).toBe(fullWidth);
+
+  // However many were read, they are one step to go back.
+  await button(FRAMEWORK, "Open explanation").click();
+  await button(COLORS, "Open explanation").click();
+  await expect.element(card(COLORS)).toHaveAttribute("aria-current", "true");
   opened.app.router.history.back();
-  await expect.element(page.getByLabelText("What do you want instead?")).toHaveValue("Astro");
-  await button(FRAMEWORK, "Cancel").click();
+  await expect.element(pane()).not.toBeInTheDocument();
+  expect(opened.app.router.state.location.pathname).toBe(interviewPath("interview-explain"));
+});
+
+it("a link opens the explanation beside its decision, also in a narrow window, and nothing else", async () => {
+  const id = "interview-explain-link";
+  const many = Array.from({ length: 8 }, (_, index) => `Which text comes at place ${index}?`);
+  const options = { decisions: [...many, HOSTING].map(explained) };
+  {
+    await using opened = await openInterview(id, options);
+    await explain(opened.server, HOSTING);
+    const { href } = opened.app.router.state.location;
+    await opened.app.router.navigate({ to: "/initiatives" });
+    await expect.element(card(HOSTING)).not.toBeInTheDocument();
+    await opened.app.router.navigate({ href });
+    await expect.element(pane()).toBeVisible();
+    await expect.element(card(HOSTING)).toBeInViewport();
+    await page.viewport(800, 900);
+    await expect.element(dialog()).toBeVisible();
+    await expect.element(dialog().getByTestId("side-thread-pane")).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(pane()).not.toBeInTheDocument();
+    await expect.element(button(HOSTING, "Open explanation")).toHaveFocus();
+  }
+  await using _ = await openInterview(id, options, "/interview?explain=another-thread");
+  await expect.element(card(HOSTING)).toBeInTheDocument();
+  await expect.element(pane()).not.toBeInTheDocument();
+});
+
+it("an explanation that starts late doesn't replace the one asked for after it, or take the focus", async () => {
+  const release = Deferred.makeUnsafe<void>();
+  await using opened = await openInterview("interview-explain-late", {
+    decisions: [explained(FRAMEWORK, 0), explained(COLORS, 1)],
+  });
+  await explain(opened.server, COLORS);
+  await button(COLORS, "Close explanation").click();
+  let forks = 0;
+  using _held = answerRpc(
+    ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+    (command: OrchestrationV2Command, usual) =>
+      command.type === "thread.fork" && forks++ === 0
+        ? Effect.andThen(
+            Deferred.await(release),
+            Effect.suspend(usual as () => Effect.Effect<unknown>),
+          )
+        : usual(),
+  );
+  await button(FRAMEWORK, "Explain").click();
+  await button(COLORS, "Open explanation").click();
+  await expect.element(card(COLORS)).toHaveAttribute("aria-current", "true");
+  await button(COLORS, "Change").click();
+  const answer = page.getByLabelText("What do you want instead?");
+  await answer.fill("Green");
+  Deferred.doneUnsafe(release, Effect.void);
+  await expect.element(button(FRAMEWORK, "Explain")).toBeEnabled();
+  await expect.element(card(COLORS)).toHaveAttribute("aria-current", "true");
+  await expect.element(answer).toHaveFocus();
+  await button(COLORS, "Cancel").click();
 });
 
 it("shows the options, and lets a change pick one of them", async () => {
