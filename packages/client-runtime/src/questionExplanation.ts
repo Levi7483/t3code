@@ -31,13 +31,22 @@ const SHORTENED = "…[shortened]";
 
 /** A word joiner: invisible, and part of no skill, command or file name. */
 const DEFUSE_MARK = "\u2060";
-// What a provider may act on wherever it stands: `$skill` with any currency sign (Codex also inside
-// a word), `@file` or `@agent`, and `/command`. Addresses and longer paths stay as they are.
-const TRIGGERS =
-  /\p{Sc}(?=[\w:-])|(?<![\p{L}\p{N}_./-])@(?=\S)|(?<![\p{L}\p{N}_./~:-])\/(?=[a-z0-9][\w:-]*(?![\w:-]|\/|\.\w))/giu;
+// What may keep its sign, because no provider finds a name there. In ASCII only: a web address, an
+// email address, `a/@b`, a slash inside a path, or the first one of `./a` or `~/a`.
+const HARMLESS = [
+  String.raw`https?:\/\/[\w.~:\/?#%&=+@-]+`,
+  String.raw`(?<=[a-zA-Z0-9])@(?=[\w-]+\.\w)`,
+  String.raw`(?<=[a-zA-Z0-9]\/)@`,
+  String.raw`(?<=[a-zA-Z0-9])\/`,
+  String.raw`(?<![^\s\/"'\x60([])(?:\.{1,2}|~)\/`,
+].join("|");
+// Every other sign before anything but a space counts as the start of a name. That is wider than
+// each provider's own rule: Pi takes a name in any script, and Codex finds one inside a word.
+const SIGNS = new RegExp(`(${HARMLESS})|[\\p{Sc}@/](?=\\S)`, "gu");
 
 /** Copied text is read and never acted on, so nothing in it may name a skill, command or file. */
-const defuse = (text: string) => text.replace(TRIGGERS, `$&${DEFUSE_MARK}`);
+const defuse = (text: string) =>
+  text.replace(SIGNS, (sign, harmless?: string) => harmless ?? sign + DEFUSE_MARK);
 
 /** The same for a question asked again word for word, and different once anything in it changes. */
 export function questionExplanationDigest({ question, context }: QuestionToExplain): string {

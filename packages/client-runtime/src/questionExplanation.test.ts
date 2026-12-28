@@ -1,9 +1,6 @@
 import { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { InitiativeRunDecision } from "@t3tools/contracts/initiativeRun";
-import {
-  SKILL_MENTION_PATTERN,
-  SKILL_TRAILING_BOUNDARY,
-} from "@t3tools/shared/composerInlineTokens";
+import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { describe, expect, it } from "vite-plus/test";
 
 import { decisionToExplain } from "./initiativeInterview.ts";
@@ -295,38 +292,51 @@ describe("questionExplanationMessage", () => {
   });
 
   it("lets nothing in the copied text name a skill, command or file", () => {
-    const trap =
-      '$price €price US$price **$price** `$a:b` [$price](skill://x) "$price" $unslop $5 $50-100k\n/price /a:b (/price) @src/a.ts @agent [@x](plugin://x)';
-    const untouched = "/usr/bin/env src/price and/or https://a.b/price me@a.b packages/@a/b ${x}";
-    const text = `${trap}\n${untouched}`;
+    const names = ["price", "a:b", "5", "3d", "50-100k", "価格", "цена", "e\u0301t", "\u0301x"];
+    const before = ["", " ", "(", "[", "{", '"', "'", "“", "`", "**", "~~", "_", "<", "、", "（"];
+    const others = [":", ";", ",", "!", "-", "=", "|", "\\", "//", "word.", "語", "é"];
+    const signs = ["$", "€", "＄", "@", "/"];
+    const traps = signs.flatMap((sign) => [
+      ...names.map((name) => sign + name),
+      ...[...before, ...others].flatMap((prefix) => [
+        `${prefix}${sign}price${prefix}`,
+        `${prefix}${sign}価格${prefix}`,
+      ]),
+    ]);
+    const trap = `${traps.join("\n")}\nUS$price [$価格](skill://x) [@x](plugin://x) @src/a.ts /usr/bin/env`;
+    const harmless =
+      "$ / @ ./a.ts ../b ~/c src/価格 and/or 5/6 https://a.b/@me/price me@a.b x/@a/b";
+    const text = `${trap}\n${harmless}`;
     // Cut inside a path, which must not leave a command behind.
     const cut = `\n/price${"x".repeat(50_000)}/x`;
-    // Cursor's own: a command wherever a word may start.
-    const command = new RegExp(`(?<![\\w./:-])/[a-z][\\w:-]*${SKILL_TRAILING_BOUNDARY}`, "giu");
-    for (const long of ["", cut]) {
-      const message = questionExplanationMessage({
-        question: {
-          header: text,
-          question: text + long,
-          options: [
-            { label: text, description: `${text}.${long}`, preview: text + long },
-            { label: "$price", description: "/price" },
-          ],
-        },
-        context: text + long,
-      });
-      // The pattern T3's adapters use, then the looser ones of the agents themselves.
+    // Wider than every provider's rule: Pi's takes any script, and the others want a space or
+    // punctuation before the sign.
+    const triggers = [
+      /\p{Sc}[^\s\u2060]/gu,
+      /(?<![a-z0-9/])@[^\s\u2060]/gu,
+      /(?<![a-z0-9./~]|https:)\/[^\s\u2060]/gu,
+    ];
+    const copiedFrom = (question: ExplainableQuestion, context: string) => {
+      const message = questionExplanationMessage({ question, context });
       expect([...message.matchAll(SKILL_MENTION_PATTERN)].map((match) => match[2])).toEqual([
         "unslop",
       ]);
-      expect(message.match(/\p{Sc}[\w:-]+/gu)).toEqual(["$unslop"]);
-      expect(message.match(command)).toBeNull();
-      expect(message.match(/(?<![\w./-])@[^\s\u2060]/g)).toBeNull();
-      if (long === "") {
-        expect(message.replace(invisible, "").split(trap)).toHaveLength(7);
-        expect(message.split(untouched)).toHaveLength(7);
-      }
-    }
+      const copied = message.slice(
+        message.lastIndexOf("\nQuestion ("),
+        message.lastIndexOf("\nThat was the whole question."),
+      );
+      for (const trigger of triggers) expect(copied.match(trigger)).toBeNull();
+      return copied;
+    };
+
+    const option = { label: text, description: `${text}.`, preview: text };
+    const whole = copiedFrom({ header: text, question: text, options: [option] }, text);
+    expect(whole.replace(invisible, "").split(trap)).toHaveLength(7);
+    expect(whole.split(harmless)).toHaveLength(7);
+
+    const long = "$価格 /price @a" + cut;
+    const cutOption = { label: long, description: `${long}.`, preview: long };
+    copiedFrom({ header: long, question: long, options: [cutOption] }, long);
   });
 
   it("names the one place where the question is answered", () => {
@@ -349,5 +359,7 @@ describe("questionExplanationMessage", () => {
     expect(interview).not.toContain("in that thread");
     expect(interview).not.toContain("stays open in the main thread");
     expect(interview).toContain("The agent chose: Server");
+    // The explanations that users already have are found by this id.
+    expect(questionExplanationDigest(decision!)).toBe("f40468d5de98145d");
   });
 });
