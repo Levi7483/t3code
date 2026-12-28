@@ -431,10 +431,14 @@ export const endDecision = (sql: SqlClient.SqlClient) => sql`
   END
 `;
 
-/** Has every approval up to `until` that hasn't started wait for the user again. */
+/** Return unstarted approvals to the user at run end or when a late claim is released. */
 export const endUnstarted = (
   sql: SqlClient.SqlClient,
-  { initiativeId, until, now }: Record<"initiativeId" | "until" | "now", string>,
+  {
+    initiativeId,
+    now,
+    ...target
+  }: Record<"initiativeId" | "now", string> & ({ until: string } | { taskId: InitiativeTaskId }),
 ) => sql`
   UPDATE initiative_task_plans SET ${sql.update({
     approved_at: null,
@@ -444,8 +448,8 @@ export const endUnstarted = (
     retry_at: null,
     updated_at: now,
   })}, proposed_at = COALESCE(proposed_at, ${now}), ${endDecision(sql)}
-  WHERE coordinator_thread_id = ${initiativeId} AND approved_at <= ${until}
-    AND start_command_id IS NULL
+  WHERE coordinator_thread_id = ${initiativeId} AND start_command_id IS NULL
+    AND ${"until" in target ? sql`approved_at <= ${target.until}` : sql`task_id = ${target.taskId} AND approved_by_run IS NOT NULL`}
 `;
 
 /**

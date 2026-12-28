@@ -191,7 +191,14 @@ const make = Effect.gen(function* () {
       seen.state === "open" &&
       (seen.autoMergeEnabled === undefined || seen.isDraft === undefined || row.seenAt === null)
     ) {
-      seen = yield* pullRequests.detail({ ...ref, allowStale: false });
+      // Detail can be cached for a minute. Keep what the fresh summary already told us.
+      const detail = yield* pullRequests.detail({ ...ref, allowStale: false });
+      seen = {
+        ...detail,
+        ...seen,
+        isDraft: seen.isDraft ?? detail.isDraft,
+        autoMergeEnabled: seen.autoMergeEnabled ?? detail.autoMergeEnabled,
+      };
     }
     return { seen, observedAt: Math.min(askedAt, seen.observedAt ?? askedAt) };
   });
@@ -405,7 +412,7 @@ const make = Effect.gen(function* () {
         headBranch: isFork ? null : seen.headBranch,
         baseBranch: seen.baseBranch,
         seenState: seen.state,
-        seenDraft: seen.isDraft ?? null,
+        seenDraft: seen.isDraft ?? row.seenDraft,
         seenAt: DateTime.formatIso(yield* DateTime.now),
         ...(isOpen && seen.isDraft === true ? { notDraft: false, userReadied: false } : {}),
         ...(isOver ? { userMerged: null } : {}),

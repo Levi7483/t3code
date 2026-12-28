@@ -237,6 +237,25 @@ it.effect("a merge outside T3 is saved once, with the worker whose command it wa
   ),
 );
 
+it.effect("drafting in T3 restores the hold before the next host check", () =>
+  withWatch((kit) =>
+    Effect.gen(function* () {
+      const { runId } = yield* withOpened(kit);
+      yield* kit.click(12, "ready");
+      yield* kit.pass(runId);
+      expect(yield* kit.questions(runId)).toEqual([]);
+
+      // Draft once after the user's own click and once after an outside change.
+      for (const count of [1, 2]) {
+        yield* kit.click(12, "draft");
+        kit.host.set(12, { isDraft: false });
+        yield* kit.pass(runId);
+        expect(yield* kit.questions(runId)).toHaveLength(count);
+      }
+    }),
+  ),
+);
+
 it.effect("what the user clicked is no problem, but what others do after it is", () =>
   withWatch((kit) =>
     Effect.gen(function* () {

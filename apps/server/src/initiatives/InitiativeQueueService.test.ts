@@ -1917,6 +1917,10 @@ it.effect.each(["stop", "deadline"] as const)(
         yield* manual.release;
         yield* twoPasses;
         expect(yield* t3.workersOf(website)).toEqual(["Manual"]);
+        const automaticPlan = (yield* website.planned).tasks.find(
+          ({ id }) => id === "Automatic",
+        )!.plan;
+        expect(automaticPlan?.approval).toBe("proposed");
         expect(
           yield* t3.sql`SELECT task_id FROM initiative_task_plans WHERE start_command_id IS NOT NULL`,
         ).toEqual([]);

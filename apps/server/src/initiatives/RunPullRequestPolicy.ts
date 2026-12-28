@@ -18,6 +18,7 @@ import type { ProviderChangeRequestDetail } from "@t3tools/source-control-core/s
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
@@ -36,7 +37,7 @@ import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 
 type HeldAction = InitiativeHeldPullRequestInput["action"];
 type Row = InitiativeRunStore.StoredRunPullRequest;
-type Marks = Partial<Pick<Row, "userReadied" | "userMerged">>;
+type Marks = Partial<Pick<Row, "userReadied" | "userMerged" | "seenDraft" | "seenAt" | "notDraft">>;
 
 export const nameOf = ({ host, repository, number }: Pick<Row, "host" | "repository" | "number">) =>
   `${host}/${repository}#${number}`;
@@ -852,11 +853,15 @@ const make = Effect.gen(function* () {
     ) {
       if (action !== "draft" && action !== "disable-auto-merge") return;
       const held = yield* readHeld(access);
+      const seenAt = DateTime.formatIso(yield* DateTime.now);
       const changes =
         action === "draft"
           ? held
-              .filter(({ number, userReadied }) => number === access.number && userReadied)
-              .map((row) => ({ row, marks: { userReadied: false } }))
+              .filter(({ number }) => number === access.number)
+              .map((row) => ({
+                row,
+                marks: { userReadied: false, notDraft: false, seenDraft: true, seenAt },
+              }))
           : held.some(({ userMerged }) => userMerged === "auto-merge")
             ? (yield* landingOf(access, {
                 action: "enable-auto-merge",

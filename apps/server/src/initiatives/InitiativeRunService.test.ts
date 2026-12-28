@@ -849,6 +849,7 @@ it.effect("marking a held draft ready again ends the continued run again", () =>
       const run = yield* kit.create(server);
       yield* run.running();
       const worker = yield* run.busy("Building");
+      kit.host.summaryHidesAutoMerge = true;
       yield* kit.hosted(1);
       yield* kit.join(worker, 1);
       const { runId } = run.ref;
