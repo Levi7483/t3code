@@ -531,6 +531,23 @@ it("only the question that an explanation is about can be answered beside it", a
   await formOf(second.title);
   await expect.element(inForm("Close explanation")).toBeVisible();
 
+  // Another question at the same card stays out of the way, but in reach.
+  const helper = asking(
+    { ...fixture.worker("helper", "Docs helper"), workerOf: second.id },
+    "Which language?",
+    6,
+  );
+  addThread(helper);
+  const others = card("Needs you", second.title).getByRole("button", { name: /^Close the expl/ });
+  await expect.element(others).toBeVisible();
+  await expect.element(openRequests()).not.toMatchTextContent(/Which language/);
+  await others.click();
+  await expect.element(pane).not.toBeInTheDocument();
+  await expect.element(openRequests()).toMatchTextContent(/Which time zone.*Which language/);
+  addThread(running(helper));
+  await opened.app.router.navigate({ href });
+  await expect.element(pane).toBeVisible();
+
   // The other one asks the same, and is not explained.
   await answer(first.title).click();
   await expect.element(pane).not.toBeInTheDocument();

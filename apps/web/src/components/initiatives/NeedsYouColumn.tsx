@@ -92,8 +92,10 @@ function useExplainedAsker(
     askerId === threadId ? "own" : "family",
   );
   if (explanation === null) return null;
-  // `others` are still loading, or just answered.
-  const isAsked = others.length > 0 || cards.some((card) => isExplainedRequest(explanation, card));
+  const isAsked =
+    cards.some((card) => isExplainedRequest(explanation, card)) ||
+    // Still loading, or just answered.
+    others.some(({ id }) => id === explanation.askingRef.threadId);
   return {
     explanationId: explanation.id,
     askerId: askerId !== undefined && isAsked ? askerId : null,
@@ -271,6 +273,7 @@ export function NeedsYouColumn({
               canChange={canChange}
               isChanging={row !== null && changing.includes(row.task.id)}
               request={canAnswer && request.openId === threadId ? request : null}
+              explanation={explained?.askerId === threadId ? explanation : null}
               onToggle={toggle}
               onOpen={onOpen}
               onOpenThread={openThread}
@@ -299,6 +302,7 @@ const NeedsYouCard = memo(function NeedsYouCard({
   canChange,
   isChanging,
   request,
+  explanation,
   onToggle,
   onOpen,
   onOpenThread,
@@ -318,6 +322,8 @@ const NeedsYouCard = memo(function NeedsYouCard({
     ReturnType<typeof useOpenRequest>,
     "requests" | "isNew" | "advanced"
   > | null;
+  /** The one beside the board, when it is about a question here. */
+  readonly explanation: FoundExplanation | null;
   readonly onToggle: ReturnType<typeof useOpenRequest>["toggle"];
   readonly onOpen: OpenTask;
   readonly onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
@@ -326,6 +332,19 @@ const NeedsYouCard = memo(function NeedsYouCard({
   const gt = useGT();
   const m = useMessages();
   const opened = request !== null;
+  const place = useExplanationPlace();
+  const asked = request?.requests ?? null;
+  const shown =
+    asked === null || explanation === null
+      ? asked
+      : {
+          cards: asked.cards.filter((card) => isExplainedRequest(explanation, card)),
+          others: asked.others.filter(({ id }) => id === explanation.askingRef.threadId),
+        };
+  const hidesSome =
+    asked !== null &&
+    shown !== null &&
+    shown.cards.length + shown.others.length < asked.cards.length + asked.others.length;
   return (
     <li
       data-board-card
@@ -401,16 +420,23 @@ const NeedsYouCard = memo(function NeedsYouCard({
           />
         </div>
       ) : null}
-      {request === null ? null : (
+      {request === null || shown === null ? null : (
         <WorkerRequests
           worker={{ id: threadId, title: row?.workerTitle ?? title }}
-          asking={request.requests}
+          asking={shown}
           isNew={request.isNew}
           advanced={request.advanced}
           coordinatorRef={null}
           onOpenThread={onOpenThread}
         />
       )}
+      {hidesSome ? (
+        <div>
+          <Button size="xs" variant="ghost-muted" onClick={() => place?.close()}>
+            <T>Close the explanation to see its other requests</T>
+          </Button>
+        </div>
+      ) : null}
     </li>
   );
 });
