@@ -897,6 +897,10 @@ it.effect.each([false, true])(
       );
       yield* deleteThread({ ...renamed, title: ProjectionMaintenance.DELETED_THREAD_TITLE }, now);
       yield* writeThread(deleted, now);
+      const failed = makeRun(deleted.id, RunId.make("run:purge-failed"), now, { status: "failed" });
+      yield* Effect.flatMap(EventSink.EventSinkV2, (sink) =>
+        sink.write({ events: [runEvent("event:purge:failed-run", "run.created", failed)] }),
+      );
       yield* deleteThread(deleted, now);
       // A late transcript import leaves a content event as the stream head.
       const sink = yield* EventSink.EventSinkV2;
@@ -922,6 +926,14 @@ it.effect.each([false, true])(
 
       assert.isAbove((yield* prune()).purgedRowCount, 0);
       assert.equal(yield* contentRowCount(deleted.id), 0);
+      // All that is left of its runs, for an initiative whose worker it was.
+      assert.deepEqual(
+        yield* sql`
+          SELECT json_extract(payload_json, ${ProjectionMaintenance.PURGED_LAST_TURN_STATUS}) AS status
+          FROM orchestration_v2_projection_threads WHERE thread_id = ${deleted.id}
+        `,
+        [{ status: "failed" }],
+      );
       assert.deepEqual(yield* sql`SELECT effect_id FROM orchestration_v2_effect_outbox`, []);
       const stream = yield* EventStore.EventStoreV2.pipe(
         Effect.flatMap((store) => store.read({ threadId: deleted.id }).pipe(Stream.runCollect)),

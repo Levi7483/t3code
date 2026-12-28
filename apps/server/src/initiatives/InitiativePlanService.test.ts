@@ -18,6 +18,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import {
@@ -32,6 +33,7 @@ import {
   withServer,
 } from "../../testkit/InitiativeLinearHarness.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
+import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 
 const NOW = "1970-01-01T00:00:00.000Z";
 const LATER = "1970-01-01T01:00:00.000Z";
@@ -837,6 +839,7 @@ it.effect("a task is done for the ones that wait for it once its work is", () =>
       });
       const archived = { archivedAt: now };
       const deleted = { deletedAt: now };
+      const { purgeDeletedThread: purge } = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
       type Facts = Partial<OrchestrationV2AppThread>;
       const workers: ReadonlyArray<
         readonly [string, Facts, OrchestrationV2Run["status"], isDone: boolean]
@@ -885,6 +888,7 @@ it.effect("a task is done for the ones that wait for it once its work is", () =>
               ? "thread.archived"
               : "thread.metadata-updated";
         yield* kit.saveThread(type, { ...worker, ...facts });
+        if ("deletedAt" in facts) yield* purge(worker.id);
       }
       const failedAndArchived = "settled, failed, archived, marked done";
       const failedWorker = yield* kit.createThread(
@@ -920,6 +924,7 @@ it.effect("a task is done for the ones that wait for it once its work is", () =>
         yield* kit.createRun(gone, lastTurn);
         yield* website.create(id, { issue: issue(`ENG-${index + 4}`), worker: gone.id });
         yield* kit.saveThread("thread.deleted", { ...gone, ...facts, ...deleted });
+        yield* purge(gone.id);
       }
       const worker = yield* kit.createThread("at-work", website.projectId, website.initiativeId);
       yield* kit.createRun(worker, "completed");
@@ -963,7 +968,10 @@ it.effect("a task is done for the ones that wait for it once its work is", () =>
           ]),
         ),
       );
-    }),
+    }).pipe(
+      Effect.provide(ProjectionMaintenance.layer),
+      Effect.provideService(SqlClient.SqlClient, kit.sql),
+    ),
   ),
 );
 

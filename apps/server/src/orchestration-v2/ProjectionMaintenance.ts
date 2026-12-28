@@ -73,6 +73,8 @@ const RETAINED_EVENT_HISTORY = Duration.days(1);
 const PAGE_SIZE = 50;
 const REFERENCE_SCAN_WINDOW = 1000;
 const HEAD_SCAN_STREAMS = 500;
+/** Where the thread's row keeps the status of a failed last turn once its runs are purged. */
+export const PURGED_LAST_TURN_STATUS = "$.purgedLastTurnStatus";
 // Bounds how long one purge statement holds the writer: on a real database a 500-row batch of
 // turn items took about 400 ms, index and count-trigger work included.
 const PURGE_BATCH_SIZE = 50;
@@ -578,6 +580,22 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
         }
     `.pipe(NodeSqliteClient.readOnly);
 
+    const { lastTurnRunId } = ProjectionStore.shellRunSql(sql);
+
+    /**
+     * The purge deletes the thread's runs, but an initiative still needs to know that its worker
+     * failed. Goes before them. Doing it again after an interrupted purge changes nothing.
+     */
+    const keepLastTurnFailure = (threadId: string) => sql`
+      UPDATE orchestration_v2_projection_threads
+      SET payload_json = json_set(payload_json, ${PURGED_LAST_TURN_STATUS}, 'failed')
+      WHERE thread_id = ${threadId} AND deleted_at IS NOT NULL
+        AND EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_runs
+          WHERE run_id = ${lastTurnRunId(sql`${threadId}`)} AND status = 'failed'
+        )
+    `;
+
     const purgeThreads = Effect.fnUntraced(function* (
       deletedThreadId: ThreadId | undefined,
       betweenPages: Effect.Effect<void>,
@@ -637,6 +655,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
             )
             AND ${stillDeleted}
         `;
+        yield* keepLastTurnFailure(threadId);
         for (const table of DELETED_THREAD_CONTENT_TABLES) {
           yield* drain(sql`
             DELETE FROM ${sql(table)}
@@ -751,6 +770,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
                   event_type = 'run.updated' AND json_extract(payload_json, '$.status') = 'running'
                 )
             `;
+            yield* keepLastTurnFailure(threadId);
             for (const table of DELETED_THREAD_CONTENT_TABLES) {
               yield* sql`DELETE FROM ${sql(table)} WHERE thread_id = ${threadId}`;
               purged += yield* readChanges();

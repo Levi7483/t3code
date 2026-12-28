@@ -42,6 +42,7 @@ import type * as Statement from "effect/sql/Statement";
 import * as Stream from "effect/Stream";
 
 import * as EventSink from "../orchestration-v2/EventSink.ts";
+import { PURGED_LAST_TURN_STATUS } from "../orchestration-v2/ProjectionMaintenance.ts";
 import { shellRunSql } from "../orchestration-v2/ProjectionStore.ts";
 import {
   legacyThreadPullRequestKey,
@@ -672,7 +673,13 @@ const make = Effect.gen(function* () {
     >`
       SELECT t.thread_id AS "id", t.archived_at AS "archivedAt", t.deleted_at AS "deletedAt",
         t.payload_json AS "payload",
-        last_turn.run_id AS "lastTurnId", last_turn.status AS "lastTurnStatus",
+        last_turn.run_id AS "lastTurnId",
+        COALESCE(
+          last_turn.status,
+          CASE WHEN t.deleted_at IS NOT NULL
+            THEN json_extract(t.payload_json, ${PURGED_LAST_TURN_STATUS})
+          END
+        ) AS "lastTurnStatus",
         ${stopEnded(sql, sql.literal("t.thread_id"), sql.literal("last_turn.run_id"))} AS "stopEnded"
       FROM orchestration_v2_projection_threads t
       LEFT JOIN orchestration_v2_projection_runs last_turn ON last_turn.run_id = ${lastTurnRunId(sql.literal("t.thread_id"))}
