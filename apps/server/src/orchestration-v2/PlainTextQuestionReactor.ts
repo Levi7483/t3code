@@ -44,6 +44,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import { DELEGATED_TASK_MESSAGE_CONDITION } from "./delegatedTaskMessage.ts";
 import { hasThreadStopped } from "./DelegatedWork.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import {
@@ -184,51 +185,82 @@ const make = Effect.gen(function* () {
     });
 
   const { isIdleCompactionMessage } = ProjectionStore.shellRunSql(sql);
-  // A delivered task belongs to one report. A later send in the same helper can ask a new question.
+  // Don't let the helper suppress the worker's own question while checking it. Only a saved
+  // check can retire the helper's question. A failed or interrupted delivery can still say "delivered".
   const handledReport = (
     threadId: ThreadId | Statement.Fragment,
     runId: RunId | Statement.Fragment,
     initiativeId: ThreadId,
+    checking?: OrchestrationV2Run,
   ) => sql`
       SELECT 1 FROM orchestration_v2_projection_threads child
       JOIN orchestration_v2_projection_threads parent
         ON parent.thread_id = json_extract(child.payload_json, '$.lineage.parentThreadId')
       JOIN orchestration_v2_projection_runs report ON report.run_id = ${runId}
         AND report.thread_id = child.thread_id
-      LEFT JOIN orchestration_v2_projection_subagents task ON task.subagent_id = COALESCE(
+      JOIN orchestration_v2_projection_subagents task ON task.subagent_id = COALESCE(
         json_extract(report.payload_json, '$.delegatedTaskId'),
-        CASE WHEN report.ordinal = 1 THEN json_extract(child.payload_json, '$.forkedFrom.nodeId') END
+        json_extract(child.payload_json, '$.forkedFrom.nodeId')
       ) AND task.thread_id = parent.thread_id AND task.child_thread_id = child.thread_id
         AND task.origin = 'app_owned'
       WHERE child.thread_id = ${threadId}
         AND json_extract(child.payload_json, '$.lineage.relationshipToParent') = 'subagent'
         AND parent.thread_id <> ${initiativeId} AND child.thread_id <> ${initiativeId}
+        -- A user send can create a delegated follow-up too. Steers share the running turn.
+        AND json_extract(task.payload_json, '$.createdBy') <> 'user'
+        AND (
+          SELECT max(CASE WHEN input.role = 'user' THEN json_extract(input.payload_json, '$.createdBy') = 'user' END)
+          FROM (
+            SELECT role, payload_json FROM orchestration_v2_projection_messages
+            WHERE run_id = report.run_id LIMIT ${RECENT_RUN_LIMIT}
+          ) input
+          HAVING count(*) < ${RECENT_RUN_LIMIT}
+        ) = 0
+        -- A first task can span several turns. Only its result transfer identifies the final one.
+        AND (report.ordinal = 1 OR json_extract(report.payload_json, '$.delegatedTaskId') IS NOT NULL
+          OR EXISTS (
+            SELECT 1 FROM (
+              SELECT target_run_id, payload_json FROM orchestration_v2_projection_context_transfers
+              WHERE source_thread_id = child.thread_id AND target_thread_id = parent.thread_id
+                AND type = 'subagent_result' LIMIT ${RECENT_RUN_LIMIT}
+            ) transfer
+            WHERE transfer.target_run_id = task.run_id
+              AND json_extract(transfer.payload_json, '$.sourcePoint.runId') = report.run_id
+          )
+        )
         AND (
           parent.deleted_at IS NOT NULL OR parent.archived_at IS NOT NULL
           OR json_extract(parent.payload_json, '$.settledAt') IS NOT NULL
           OR json_extract(parent.payload_json, '$.settledOverride') = 'settled'
           OR (
             task.status = 'completed' AND task.completed_at >= report.completed_at
-            AND json_extract(task.payload_json, '$.completionDelivery.state') IN ('delivered', 'acknowledged')
             AND EXISTS (
-              SELECT 1 FROM (
-                SELECT ordinal, status, payload_json FROM orchestration_v2_projection_runs
-                WHERE thread_id = parent.thread_id ORDER BY ordinal DESC LIMIT ${RECENT_RUN_LIMIT}
-              ) later
-              JOIN orchestration_v2_projection_runs original ON original.run_id = task.run_id
-              JOIN orchestration_v2_projection_messages prompt
-                ON prompt.message_id = json_extract(later.payload_json, '$.userMessageId')
-              WHERE later.ordinal > original.ordinal AND later.status = 'completed'
-                AND json_extract(later.payload_json, '$.startedAt') >= task.completed_at
-                AND CASE json_extract(task.payload_json, '$.completionDelivery.state')
-                  WHEN 'delivered' THEN EXISTS (
-                    SELECT 1 FROM json_each(prompt.payload_json, '$.delegatedCompletion.taskIds')
-                    WHERE value = task.subagent_id
+              SELECT 1 FROM orchestration_v2_projection_runs received
+              WHERE received.thread_id = parent.thread_id AND received.status = 'completed'
+                AND received.run_id = CASE json_extract(task.payload_json, '$.completionDelivery.state')
+                  WHEN 'acknowledged' THEN json_extract(task.payload_json, '$.completionDelivery.observedByRunId')
+                  WHEN 'delivered' THEN (
+                    SELECT message.run_id FROM (
+                      SELECT run_id, payload_json FROM orchestration_v2_projection_messages
+                      WHERE thread_id = parent.thread_id AND ${sql.literal(DELEGATED_TASK_MESSAGE_CONDITION)}
+                      ORDER BY created_at DESC, message_id DESC LIMIT ${RECENT_RUN_LIMIT}
+                    ) message
+                    WHERE EXISTS (
+                      SELECT 1 FROM json_each(message.payload_json, '$.delegatedCompletion.taskIds')
+                      WHERE value = task.subagent_id
+                    )
+                    ORDER BY json_extract(message.payload_json, '$.delegatedCompletion.generation') DESC
+                    LIMIT 1
                   )
-                  WHEN 'acknowledged' THEN
-                    json_extract(task.payload_json, '$.completionDelivery.observedByRunId') IS NOT NULL
-                    AND NOT ${isIdleCompactionMessage("prompt")}
                 END
+                AND (
+                  ${checking === undefined ? sql`` : sql`(parent.thread_id = ${checking.threadId} AND received.ordinal <= ${checking.ordinal}) OR`}
+                  EXISTS (
+                    SELECT 1 FROM orchestration_command_receipts
+                    WHERE command_id = ${PLAIN_TEXT_QUESTION_COMMAND_PREFIX} || received.run_id
+                      AND status = 'accepted'
+                  )
+                )
             )
           )
         )
@@ -303,6 +335,7 @@ const make = Effect.gen(function* () {
   const readFamily = Effect.fn("PlainTextQuestionReactor.readFamily")(function* (
     threadId: ThreadId,
     initiativeId: ThreadId,
+    checking: OrchestrationV2Run,
   ) {
     const relatives = yield* sql<{ readonly id: ThreadId; readonly isBelow: 0 | 1 }>`
       WITH RECURSIVE below(id) AS (
@@ -338,6 +371,7 @@ const make = Effect.gen(function* () {
             sql`request.thread_id`,
             sql`substr(request.runtime_request_id, ${PLAIN_TEXT_QUESTION_REQUEST_PREFIX.length + 1})`,
             initiativeId,
+            checking,
           )})
         )
       ORDER BY request.created_at DESC
@@ -488,8 +522,7 @@ const make = Effect.gen(function* () {
       // The save would be refused every time.
       run.rootNodeId === null ||
       !DateTime.isGreaterThan(run.completedAt, floor) ||
-      isHeldBack(run.id, shell.projectId) ||
-      (role === "worker" && (yield* parentHandled(threadId, run.id, membership.initiativeId)))
+      isHeldBack(run.id, shell.projectId)
     ) {
       return null;
     }
@@ -504,6 +537,8 @@ const make = Effect.gen(function* () {
     );
     if (!hasStopped) return null;
 
+    const handled =
+      role === "worker" && (yield* parentHandled(threadId, run.id, membership.initiativeId));
     const runIds = candidates.map((candidate) => candidate.id);
     const spoken = {
       ...(yield* projections.getThreadRecords(threadId, ["messages"], {
@@ -525,7 +560,7 @@ const make = Effect.gen(function* () {
     const checked = new Map(
       candidates.map((candidate) => {
         const { id: runId } = candidate;
-        if (pullRequestsFinishedSince(candidate, role, shell.pullRequests)) {
+        if (handled || pullRequestsFinishedSince(candidate, role, shell.pullRequests)) {
           return [runId, "done"] as const;
         }
         const { commandId, requestId } = plainTextQuestionIds(runId);
@@ -556,7 +591,9 @@ const make = Effect.gen(function* () {
         (yield* hasButton(threadId, oldestRead.startedAt ?? oldestRead.requestedAt)),
       worktreePath: shell.worktreePath,
       replies: repliesToRead(turns),
-      ...(yield* readFamily(threadId, membership.initiativeId)),
+      ...(handled
+        ? { below: [], openQuestions: [] }
+        : yield* readFamily(threadId, membership.initiativeId, run)),
     };
   });
 

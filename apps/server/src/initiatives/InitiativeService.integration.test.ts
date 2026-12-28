@@ -4388,6 +4388,185 @@ it.effect(
     ),
 );
 
+it.effect("a helper's reply to the user stays open even after the worker reads it or settles", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const team = yield* startTeam(t3);
+        const worker = yield* team.start("Import files");
+        const helper = yield* team.start("Check files", worker);
+        const { threadId } = helper.turn;
+        const parent = worker.turn.threadId;
+        yield* t3.finish(worker);
+        yield* t3.finish(helper, "Checked.");
+        yield* t3.finish(yield* t3.turnOf(parent, 2), "Done.");
+        yield* t3.resultDelivered(threadId);
+        yield* t3.send(threadId, "What about old files?");
+        const reply = yield* t3.turnOf(threadId, 2);
+        yield* t3.finish(reply, CHOICES);
+        yield* t3.finish(yield* t3.turnOf(parent, 3), "Noted.");
+        yield* t3.resultDelivered(threadId, CHOICES);
+        const questions = yield* lookForQuestions(FORMAT_FOUND);
+        yield* questions.react(parent);
+        yield* questions.react(threadId);
+        const pending = [[plainTextQuestionIds(reply.turn.runId).requestId, "pending"]];
+        expect(yield* requestStatuses(t3, threadId)).toEqual(pending);
+        yield* t3.orchestrator.dispatch({
+          type: "thread.settle",
+          commandId: CommandId.make("settle"),
+          threadId: parent,
+        });
+        yield* questions.sweep;
+        expect(yield* requestStatuses(t3, threadId)).toEqual(pending);
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("a helper can finish its first report after hearing back from its own helper", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const team = yield* startTeam(t3);
+        const worker = yield* team.start("Import files");
+        const helper = yield* team.start("Check files", worker);
+        const nested = yield* team.start("Find formats", helper);
+        yield* t3.finish(worker);
+        yield* t3.finish(helper);
+        yield* t3.finish(nested, "Found three.");
+        const report = yield* t3.turnOf(helper.turn.threadId, 2);
+        yield* t3.finish(report, CHOICES);
+        yield* t3.finish(yield* t3.turnOf(worker.turn.threadId, 2), "Kept both.");
+        yield* t3.resultDelivered(helper.turn.threadId, CHOICES);
+        const questions = yield* lookForQuestions(FORMAT_FOUND);
+        yield* questions.react(worker.turn.threadId);
+        yield* questions.react(helper.turn.threadId);
+        expect(questions.asked).toEqual([]);
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect.each(["acknowledged", "steered", "steered and handled", "later observation"] as const)(
+  "a worker takes over its helper's question only after a successful check: %s",
+  (delivery) =>
+    scenario(
+      Effect.gen(function* () {
+        const install = yield* makeInstall();
+        yield* Effect.gen(function* () {
+          const t3 = yield* useServer(install.turns);
+          yield* t3.addProject(install.checkout);
+          const { threadId: id } = (yield* t3.createIdle("Todo cleanup")).turn;
+          const { workerThreadId } = yield* t3.startWorker(id, "Import files", {
+            target: { providerInstanceId: ProviderInstanceId.make(codex), model: "codex-test" },
+          });
+          const worker = yield* t3.turnOf(workerThreadId, 1);
+          const helper = yield* t3.delegate(worker, "Check old files");
+          const { threadId, runId } = helper.turn;
+          const { subagents } = yield* t3.orchestrator.getThreadProjection(workerThreadId);
+          const taskId = subagents[0]!.id;
+          if (delivery === "acknowledged") {
+            yield* t3.orchestrator.dispatch({
+              type: "delegated_task.wake-policy",
+              commandId: CommandId.make("wait"),
+              parentThreadId: workerThreadId,
+              taskId,
+              completionWake: "settled_only",
+            });
+          }
+          install.unreadSteers.add(workerThreadId);
+          yield* t3.finish(helper, CHOICES);
+          yield* t3.recorded(
+            ({ type, payload }) =>
+              type === "subagent.updated" && payload.id === taskId && payload.result === CHOICES,
+          );
+          if (delivery === "acknowledged") {
+            yield* t3.agents.taskStatus(scopeOf(worker), taskId);
+          } else {
+            yield* t3.resultDelivered(threadId);
+            const notice = (status: "pending" | "completed") =>
+              t3.recorded(
+                ({ type, payload, threadId }) =>
+                  threadId === workerThreadId &&
+                  type === "turn-item.updated" &&
+                  payload.type === "notification" &&
+                  payload.status === status,
+              );
+            yield* notice("pending");
+            const { messages } = yield* t3.orchestrator.getThreadProjection(workerThreadId);
+            yield* Queue.offer(worker.events, {
+              type: "steer.updated",
+              driver: worker.turn.providerThread.driver,
+              threadId: workerThreadId,
+              runId: worker.turn.runId,
+              messageId: messages.find((message) => message.delegatedCompletion !== undefined)!.id,
+              status: "completed",
+            });
+            yield* notice("completed");
+          }
+          const questions = yield* lookForQuestions((input) =>
+            input.openQuestions.includes(FORMAT_QUESTION.question)
+              ? NOTHING_FOUND(input)
+              : FORMAT_FOUND(input),
+          );
+          yield* questions.react(threadId);
+          const statuses = requestStatuses(t3, threadId);
+          const requestId = plainTextQuestionIds(runId).requestId;
+          expect(yield* statuses).toEqual([[requestId, "pending"]]);
+          if (delivery === "steered and handled") {
+            yield* t3.finish(worker, "Kept both formats.");
+            yield* t3.checkpointSaved(worker);
+            yield* questions.react(workerThreadId);
+            for (const ordinal of [2, 3]) {
+              yield* t3.send(workerThreadId, `Check ${ordinal}`);
+              yield* t3.finish(yield* t3.turnOf(workerThreadId, ordinal), "Done.");
+            }
+            yield* questions.sweep;
+            expect(yield* statuses).toEqual([[requestId, "cancel"]]);
+            expect(yield* requestStatuses(t3, workerThreadId)).toEqual([]);
+            return;
+          }
+          if (delivery === "later observation") {
+            yield* t3.finish(worker, "Started.");
+            yield* t3.send(workerThreadId, "Continue");
+            yield* t3.finish(yield* t3.turnOf(workerThreadId, 2), "Continuing.");
+            yield* questions.react(workerThreadId);
+            yield* t3.send(workerThreadId, "Read the report");
+            const reading = yield* t3.turnOf(workerThreadId, 3);
+            yield* t3.agents.taskStatus(scopeOf(reading), taskId);
+            yield* endTurn(reading, "interrupted");
+            yield* t3.runEnds(reading, "interrupted");
+            yield* questions.react(threadId);
+            expect(yield* statuses).toEqual([[requestId, "pending"]]);
+            return;
+          }
+          yield* t3.finish(worker, CHOICES);
+          yield* t3.checkpointSaved(worker);
+          yield* questions.react(threadId);
+          expect(yield* statuses).toEqual([[requestId, "pending"]]);
+          const offline = yield* lookForQuestions(() =>
+            Effect.fail(new TextGenerationError({ operation: "test", detail: "Offline" })),
+          );
+          yield* offline.react(workerThreadId);
+          yield* questions.react(threadId);
+          expect(yield* statuses).toEqual([[requestId, "pending"]]);
+          yield* questions.react(workerThreadId);
+          expect(yield* requestStatuses(t3, workerThreadId)).toEqual([
+            [plainTextQuestionIds(worker.turn.runId).requestId, "pending"],
+          ]);
+          yield* questions.sweep;
+          expect(yield* statuses).toEqual([[requestId, "cancel"]]);
+        }).pipe(Effect.provide(install.server({ restarted: false })));
+      }),
+    ),
+);
+
 it.effect("a stopped worker leaves its helper's question open until the worker is closed", () =>
   scenario(
     Effect.gen(function* () {
@@ -4473,6 +4652,7 @@ it.effect(
           yield* t3.finish(unseen, CHOICES);
           yield* t3.finish(yield* t3.turnOf(other.turn.threadId, 2), "Handled.");
           yield* t3.resultDelivered(unseen.turn.threadId);
+          yield* questions.react(other.turn.threadId);
           yield* t3.effects.drain();
           return { shown: shown.turn, unseen: unseen.turn };
         }).pipe(Effect.provide(install.server({ restarted: false })));
@@ -4487,6 +4667,9 @@ it.effect(
           yield* t3.effects.drain();
           expect(questions.asked).toEqual([]);
           expect(yield* requestStatuses(t3, unseen.threadId)).toEqual([]);
+          expect(yield* t3.threads.hasReceipt(plainTextQuestionIds(unseen.runId).commandId)).toBe(
+            true,
+          );
           expect(yield* requestStatuses(t3, shown.threadId)).toEqual([
             [plainTextQuestionIds(shown.runId).requestId, "cancel"],
           ]);

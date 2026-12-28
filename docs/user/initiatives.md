@@ -24,7 +24,9 @@ When a worker asks a question or needs an approval, answer it right in the panel
 
 If an agent stops with a question it only wrote in the chat, it shows up here too. T3 Code uses your [text generation model](./text-generation.md) to notice it, so it can miss one or show one that isn't needed; dismiss it if so. A coordinator's question shows while its workers go on. It stays until you answer or dismiss it, write to the coordinator, or T3 Code notices that a later reply has settled it. A question a worker asked before its pull requests were merged or closed goes away by itself once they all are.
 
-If a worker asks a helper for a report, a question in that report goes away once the worker receives it and finishes a later turn, or when you settle, archive or delete the worker. The worker can still ask you the question itself. This check only applies to questions T3 Code finds in chat text.
+When a worker receives a helper's report, T3 Code checks the worker's reply before clearing a question it found in the report. If the worker asks you the same question, answer it on the worker. If you write directly to the helper, its question stays with the helper.
+
+Settling, archiving or deleting the worker clears questions T3 Code found in its helpers' reports. Reopening the worker doesn't bring them back. This check only applies to questions found in chat text.
 
 In the sidebar, the target icon marks coordinator chats, so you can tell them from ordinary threads.
 
