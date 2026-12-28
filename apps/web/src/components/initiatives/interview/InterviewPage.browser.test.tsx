@@ -158,6 +158,7 @@ async function explain(server: ReturnType<typeof serveInterview>, question: stri
   });
   await expect.element(button(question, "Close explanation")).toBeVisible();
   await expect.element(pane().getByRole("heading", { name: `Explain: ${question}` })).toBeVisible();
+  return id;
 }
 
 const interviewPath = (id: string) => `/initiatives/${ENVIRONMENT_ID}/${id}/interview`;
@@ -205,6 +206,10 @@ it("explains a decision beside the interview, which keeps its place and what was
   await expect.element(button(FRAMEWORK, "Open explanation")).toHaveFocus();
   await vi.waitFor(() => expect(topOf(FRAMEWORK)).toBeCloseTo(beside, -1));
   expect(card(FRAMEWORK).element().clientWidth).toBe(fullWidth);
+  opened.app.router.history.forward();
+  await expect.element(pane()).toBeVisible();
+  await page.getByRole("button", { name: "Close side chat" }).click();
+  await expect.element(pane()).not.toBeInTheDocument();
 
   // However many were read, they are one step to go back.
   await button(FRAMEWORK, "Open explanation").click();
@@ -221,7 +226,7 @@ it("a link opens the explanation beside its decision, also in a narrow window, a
   const options = { decisions: [...many, HOSTING].map(explained) };
   {
     await using opened = await openInterview(id, options);
-    await explain(opened.server, HOSTING);
+    const explanationId = await explain(opened.server, HOSTING);
     const { href } = opened.app.router.state.location;
     await opened.app.router.navigate({ to: "/initiatives" });
     await expect.element(card(HOSTING)).not.toBeInTheDocument();
@@ -234,10 +239,59 @@ it("a link opens the explanation beside its decision, also in a narrow window, a
     await userEvent.keyboard("{Escape}");
     await expect.element(pane()).not.toBeInTheDocument();
     await expect.element(button(HOSTING, "Open explanation")).toHaveFocus();
+
+    // Another initiative was asked the very same.
+    const elsewhere = threadWithHistory("interview-explain-elsewhere", 1);
+    const foreign = threadWithHistory(`${explanationId}-elsewhere`, 1);
+    addThread(elsewhere);
+    addThread({ ...foreign, sideChatOf: elsewhere.id });
+    for (const explain of [foreign.id, elsewhere.id]) {
+      await opened.app.router.navigate({ href: href.replace(/\?.*/, `?explain=${explain}`) });
+      await vi.waitFor(() => expect(opened.app.router.state.location.searchStr).toBe(""));
+      await expect.element(card(HOSTING)).toBeVisible();
+      await expect.element(pane()).not.toBeInTheDocument();
+    }
   }
-  await using _ = await openInterview(id, options, "/interview?explain=another-thread");
-  await expect.element(card(HOSTING)).toBeInTheDocument();
-  await expect.element(pane()).not.toBeInTheDocument();
+});
+
+it("an answer begun before another one was saved elsewhere replaces it only when the user says so", async () => {
+  const answeredAt = "2026-03-17T20:00:00.000Z";
+  await using opened = await openInterview("interview-outdated", {
+    decisions: [decision(FRAMEWORK, [])],
+  });
+  const { router } = opened.app;
+  const mine = page.getByLabelText("What do you want instead?");
+  await button(FRAMEWORK, "Change").click();
+  await mine.fill("Astro");
+  const { href } = router.state.location;
+  await router.navigate({ to: "/initiatives" });
+  await expect.element(card(FRAMEWORK)).not.toBeInTheDocument();
+  opened.server.setDecision(FRAMEWORK, { answer: "change", answerText: "SvelteKit", answeredAt });
+  await router.navigate({ href });
+
+  await expect.element(card(FRAMEWORK).getByText("SvelteKit")).toBeVisible();
+  await expect.element(mine).toHaveValue("Astro");
+  await expect.element(button(FRAMEWORK, "Save answer")).toBeDisabled();
+  await mine.fill("Astro after all");
+  await userEvent.keyboard("{Enter}");
+  expect(opened.server.calls).toEqual([]);
+  await button(FRAMEWORK, "Use mine instead").click();
+  await expect.element(card(FRAMEWORK).getByText("Saved")).toBeVisible();
+  expect(opened.server.calls).toMatchObject([
+    { input: { answer: "change", answeredAt, text: expect.stringMatching(/^Astro after all/) } },
+  ]);
+
+  // With no room to save it, nothing older may come back in its place.
+  await button(FRAMEWORK, "Change").click();
+  await mine.fill("Hugo");
+  expect(Object.values(sessionStorage).join()).toContain("Hugo");
+  using _full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new DOMException("Full", "QuotaExceededError");
+  });
+  await mine.fill("Hugo, or Jekyll");
+  expect(Object.values(sessionStorage).join()).not.toContain("Hugo");
+  await expect.element(mine).toHaveValue("Hugo, or Jekyll");
+  await button(FRAMEWORK, "Cancel").click();
 });
 
 it("an explanation that starts late doesn't replace the one asked for after it, or take the focus", async () => {
@@ -259,10 +313,10 @@ it("an explanation that starts late doesn't replace the one asked for after it, 
         : usual(),
   );
   await button(FRAMEWORK, "Explain").click();
-  await button(COLORS, "Open explanation").click();
+  opened.app.router.history.forward();
   await expect.element(card(COLORS)).toHaveAttribute("aria-current", "true");
   await button(COLORS, "Change").click();
-  const answer = page.getByLabelText("What do you want instead?");
+  const answer = card(COLORS).getByLabelText("What do you want instead?");
   await answer.fill("Green");
   Deferred.doneUnsafe(release, Effect.void);
   await expect.element(button(FRAMEWORK, "Explain")).toBeEnabled();

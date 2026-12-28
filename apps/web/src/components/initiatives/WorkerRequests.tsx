@@ -1,6 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { isExplanationOfQuestion } from "@t3tools/client-runtime/question-explanation";
+import {
+  isExplanationOfAny,
+  type QuestionExplanation,
+} from "@t3tools/client-runtime/question-explanation";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { threadErrorText } from "@t3tools/client-runtime/state/threads";
@@ -72,6 +75,15 @@ export type RequestCard = {
   | { readonly approval: ThreadPendingApproval }
   | { readonly approval: null; readonly requests: PendingThreadRequests }
 );
+
+/** Whether the explanation is about a question in this request. */
+export const isExplainedRequest = (explanation: QuestionExplanation, card: RequestCard) => {
+  if (card.approval !== null) return false;
+  const { environmentId, id } = card.thread;
+  // The one that the card shows.
+  const questions = derivePendingUserInputs(card.requests.userInputs)[0]?.questions ?? [];
+  return isExplanationOfAny(explanation, scopeThreadRef(environmentId, id), questions);
+};
 
 interface AskingRequests {
   readonly cards: ReadonlyArray<RequestCard>;
@@ -349,12 +361,12 @@ function WorkerQuestion({
   const response = useRequestResponses((responses) => responses[responseKey]);
   const question = activePendingProgress?.activeQuestion;
   const formRef = useRef<HTMLFormElement>(null);
-  const openExplanation = useExplanationPlace()?.openId ?? null;
+  const openExplanation = useExplanationPlace()?.open ?? null;
   const isExplainedBeside =
     isAlone &&
     openExplanation !== null &&
     question != null &&
-    isExplanationOfQuestion(openExplanation, question);
+    isExplanationOfAny(openExplanation, threadRef, [question]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- an explanation leaves the board less width, which can scroll its question out of the DOM's view
   useLayoutEffect(() => {
     if (isExplainedBeside) scrollToWorker(formRef.current);

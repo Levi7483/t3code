@@ -18,8 +18,10 @@ import { memo, useRef, useState } from "react";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { cn } from "~/lib/utils";
 import { initiativeNeedsYouAtom } from "~/state/initiativeBoard";
+import type { FoundExplanation } from "~/state/questionExplanations";
 import { textDirection } from "~/textDirection";
 import { buildThreadRouteParams } from "~/threadRoutes";
+import { useExplanationPlace } from "../chat/explanationPlace";
 import { useLandedClicks } from "../chat/LandedClickGuard";
 import { RelativeTime } from "../RelativeTime";
 import { Button, InlineButton } from "../ui/button";
@@ -38,8 +40,8 @@ import { useArrivalOrder } from "./useArrivalOrder";
 import type { InitiativeTaskDecision } from "./useInitiativeTaskChanges";
 import type { usePlanActions, PlanVersion } from "./usePlanActions";
 import { usePlanHeights } from "./usePlanHeights";
-import { ignoreHeldEnter, useOpenRequest } from "./useOpenRequest";
-import { WorkerRequests } from "./WorkerRequests";
+import { type AskingThread, ignoreHeldEnter, useOpenRequest } from "./useOpenRequest";
+import { isExplainedRequest, useAskingRequests, WorkerRequests } from "./WorkerRequests";
 
 /** Why a thread waits. What no thread asks has a card of its own. */
 type ThreadReason = Exclude<NeedsYouReason, "not-started" | "plan" | "interview">;
@@ -75,6 +77,29 @@ function useNeedsYouOrder(
   return useArrivalOrder(entries, keyOf, isFixed, unread.map(keyOf));
 }
 
+/**
+ * Which of `asking` the explained question can be answered at. None once it is no longer open, even
+ * if the same thread asks something else by then.
+ */
+function useExplainedAsker(
+  { environmentId, threadId }: ScopedThreadRef,
+  explanation: FoundExplanation | null,
+  asking: ReadonlyArray<AskingThread>,
+) {
+  const askerId = explanation?.askedIn.find((id) => asking.some((asker) => asker.id === id));
+  const { cards, others } = useAskingRequests(
+    askerId === undefined ? null : scopeThreadRef(environmentId, askerId),
+    askerId === threadId ? "own" : "family",
+  );
+  if (explanation === null) return null;
+  // `others` are still loading, or just answered.
+  const isAsked = others.length > 0 || cards.some((card) => isExplainedRequest(explanation, card));
+  return {
+    explanationId: explanation.id,
+    askerId: askerId !== undefined && isAsked ? askerId : null,
+  };
+}
+
 /** All that waits for the user, answered right here with the rules of the Overview panel. */
 export function NeedsYouColumn({
   threadRef,
@@ -86,6 +111,7 @@ export function NeedsYouColumn({
   takesDrops,
   layoutAbove,
   returnedTo,
+  explanation,
   approvable,
   onOpen,
   onDecide,
@@ -105,6 +131,8 @@ export function NeedsYouColumn({
   readonly layoutAbove: string;
   /** The task that was just open, which shows even past the limit. */
   readonly returnedTo: InitiativeTaskId | null;
+  /** The one beside the board, next to which only its own question may be answered. */
+  readonly explanation: FoundExplanation | null;
   readonly approvable: ReturnType<typeof usePlanActions>["approvable"];
   readonly onOpen: OpenTask;
   readonly onDecide: (id: InitiativeTaskId, decision: InitiativeTaskDecision) => void;
@@ -132,16 +160,19 @@ export function NeedsYouColumn({
         (canAnswer && openId === threadId) ||
         (row !== null && row.task.id === returnedTo),
     );
+  const asking = canChange
+    ? ordered.flatMap((entry) =>
+        entry.canAnswer && entry.threadId !== null
+          ? [{ id: entry.threadId, title: titleOf(entry) }]
+          : [],
+      )
+    : [];
+  const explained = useExplainedAsker(threadRef, explanation, asking);
   const request = useOpenRequest({
     threadRef,
-    asking: canChange
-      ? ordered.flatMap((entry) =>
-          entry.canAnswer && entry.threadId !== null
-            ? [{ id: entry.threadId, title: titleOf(entry) }]
-            : [],
-        )
-      : [],
+    asking,
     asked: null,
+    only: explained,
     // With its place, so that a card that comes between others counts and one at the end doesn't.
     onScreen: (openId) => [
       `above:${layoutAbove}`,
@@ -168,8 +199,10 @@ export function NeedsYouColumn({
         params: buildThreadRouteParams(scopeThreadRef(target, threadId)),
       }),
   );
+  const place = useExplanationPlace();
   const toggle = useStableCallback<Parameters<typeof request.toggle>, void>((thread, opened) => {
     if (opened) setPlanOpened(false);
+    if (opened && explained !== null && explained.askerId !== thread.id) place?.close();
     request.toggle(thread, opened);
   });
   return (

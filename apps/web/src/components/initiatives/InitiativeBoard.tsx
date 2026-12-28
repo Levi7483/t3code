@@ -48,6 +48,7 @@ import { useStableCallback } from "~/hooks/useStableCallback";
 import { cn } from "~/lib/utils";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useProject } from "~/state/entities";
+import type { FoundExplanation } from "~/state/questionExplanations";
 import { initiativeNeedsYouAtom } from "~/state/initiativeBoard";
 import { useInitiativeRunStatus } from "~/state/initiativeRuns";
 import { initiativeQueueAtom, useInitiativePlanSupported } from "~/state/initiativeTasks";
@@ -56,7 +57,6 @@ import { type EnvironmentQueryView, useEnvironmentQuery } from "~/state/query";
 import { providersIgnoringCheckedAtAtom, serverEnvironment } from "~/state/server";
 import { threadFamilies } from "~/state/threads";
 import { textDirection } from "~/textDirection";
-import { useExplanationPlace } from "../chat/explanationPlace";
 import { Button, InlineButton } from "../ui/button";
 import { usePortalContainer } from "../ui/portal-container";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
@@ -130,6 +130,7 @@ export function InitiativeBoard({
   query,
   canChange,
   tasks,
+  explanation,
   onHold,
 }: {
   readonly threadRef: ScopedThreadRef;
@@ -140,6 +141,8 @@ export function InitiativeBoard({
   readonly query: EnvironmentQueryView<unknown>;
   readonly canChange: boolean;
   readonly tasks: BoardTasks;
+  /** The one open beside the board. */
+  readonly explanation: FoundExplanation | null;
   /** Says what the drag under way keeps where it was, and that nothing is once it ends. */
   readonly onHold: (held: HeldTasks | undefined) => void;
 }) {
@@ -331,7 +334,6 @@ export function InitiativeBoard({
   const decide = useStableCallback(changes.decide);
   const openTask = useStableCallback((id: InitiativeTaskId) => tasks.show({ task: id }, selected));
   const isOpen = tasks.open !== null;
-  const hasExplanation = (useExplanationPlace()?.openId ?? null) !== null;
   useBoardIssueTrackers(
     environmentId,
     rows.some(({ task: { issue } }) => issue !== null && mayContainStandaloneIssueLink(issue.url)),
@@ -366,7 +368,7 @@ export function InitiativeBoard({
     queue?.stopped?.at,
   ]);
   // The open task takes some or all of the columns' width, and an explanation some.
-  const layoutAbove = `${isOpen}:${hasExplanation}:${aboveTask}`;
+  const layoutAbove = `${isOpen}:${explanation !== null}:${aboveTask}`;
   const takesDrops = drag?.byPointer === true;
   const boardPlan = hasPlan
     ? { tasks: orderedTasks, approving, approvable: plan.approvable, refused: plan.refused }
@@ -512,6 +514,7 @@ export function InitiativeBoard({
                   takesDrops={takesDrops}
                   layoutAbove={layoutAbove}
                   returnedTo={tasks.returnedTo}
+                  explanation={explanation}
                   approvable={plan.approvable}
                   onOpen={openTask}
                   onDecide={decide}

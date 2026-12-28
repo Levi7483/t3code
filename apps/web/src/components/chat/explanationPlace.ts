@@ -1,13 +1,16 @@
-import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { QuestionExplanation } from "@t3tools/client-runtime/question-explanation";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { createContext, use } from "react";
 
 /** Where a page shows explanations next to the questions they explain. */
 export interface ExplanationPlace {
+  /** It shows threads of this environment only. */
+  readonly environmentId: EnvironmentId;
   /** The one on screen. */
-  readonly openId: ThreadId | null;
+  readonly open: QuestionExplanation | null;
   /**
    * Call on the click. What it returns shows the explanation, unless the user asked for another or
-   * opened something else in its place meanwhile.
+   * went anywhere meanwhile.
    */
   readonly ask: () => (explanationId: ThreadId) => void;
   readonly close: () => void;
