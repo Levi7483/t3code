@@ -119,17 +119,22 @@ export interface TranscriptionPostProcessingResult {
   transcription: string;
 }
 
+interface AskedQuestion {
+  readonly question: string;
+  readonly context?: string | undefined;
+}
+
 export interface WaitingQuestionsInput {
   cwd: string;
   finalReply: string;
   /** Replies nobody has responded to since, oldest first. */
   earlierReplies: ReadonlyArray<string>;
   /** Questions that other agents of the same work already have open. They are left out. */
-  openQuestions: ReadonlyArray<string>;
+  openQuestions: ReadonlyArray<AskedQuestion>;
   /** Whether the user approves new tasks with a button, so that a reply about it asks nothing. */
   approvesTasksInApp: boolean;
   /** What this thread already asks the user, found in its earlier replies. */
-  shownQuestions: ReadonlyArray<string>;
+  shownQuestions: ReadonlyArray<AskedQuestion>;
   modelSelection: ModelSelection;
   projectId?: ProjectId | null | undefined;
 }

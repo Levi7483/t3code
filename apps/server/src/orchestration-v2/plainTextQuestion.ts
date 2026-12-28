@@ -262,3 +262,17 @@ export const mayContainQuestion = (text: string) => {
     WAITING_PHRASES.test(prose.replaceAll("’", "'").replace(/\s+/g, " "))
   );
 };
+
+/**
+ * Puts the context into the text of questions that read the same. Answers and saved decisions name
+ * a question by its text alone.
+ */
+export const tellApart = <Question extends { question: string; context?: string | undefined }>(
+  questions: ReadonlyArray<Question>,
+): ReadonlyArray<Question> =>
+  questions.map((asked) => {
+    const isAlone = questions.filter(({ question }) => question === asked.question).length === 1;
+    return isAlone || asked.context === undefined
+      ? asked
+      : { ...asked, question: `${asked.context} ${asked.question}`, context: undefined };
+  });

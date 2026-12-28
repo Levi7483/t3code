@@ -357,6 +357,27 @@ it.effect("a question that only takes options gets the recommended ones, by thei
   ),
 );
 
+it.effect("the interview keeps the context of a question, which its agent may leave out", () =>
+  withRun(({ worker, isLeftOpen, rows }, kit) =>
+    Effect.gen(function* () {
+      const context = "The import waits for this.";
+      yield* isLeftOpen({ plainText: true, questions: [{ ...QUESTION, context }] });
+      yield* kit.runs.record({
+        threadId: worker.id,
+        source: "agent",
+        question: QUESTION.question,
+        choice: "JSON",
+        reason: "Easy to read",
+        confidence: "high",
+        undoable: true,
+      });
+      expect(yield* rows).toEqual([
+        { question: `Which format?\n\n${context}`, choice: "JSON", questionState: "answered" },
+      ]);
+    }),
+  ),
+);
+
 it.effect("what T3 Code can't or shouldn't answer waits for the user, unsaved", () =>
   withRun(({ isLeftOpen, rows }, kit) =>
     Effect.gen(function* () {

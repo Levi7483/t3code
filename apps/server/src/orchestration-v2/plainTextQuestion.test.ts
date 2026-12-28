@@ -7,7 +7,12 @@ import * as DateTime from "effect/DateTime";
 import { expect, it } from "vite-plus/test";
 
 import { makeMessage, makeRun } from "../../testkit/PersistenceFixtures.ts";
-import { latestRealRun, mayContainQuestion, repliesToRead } from "./plainTextQuestion.ts";
+import {
+  latestRealRun,
+  mayContainQuestion,
+  repliesToRead,
+  tellApart,
+} from "./plainTextQuestion.ts";
 
 it.each([
   "Which one do you want: A, B or C?",
@@ -354,4 +359,18 @@ it.each<{ readonly top: string; readonly turn: Turn; readonly expected: number }
 ])("the latest real run under $top", ({ turn, expected }) => {
   const { runs, messages, runIds } = thread([asked, turn]);
   expect(latestRealRun(runs, messages)?.id).toBe(runIds[expected - 1]);
+});
+
+it("questions that read the same are told apart by their context", () => {
+  const questions = [
+    { question: "Delete it?", context: "The backup is old." },
+    { question: "Delete it?", context: "The archive is big." },
+    { question: "Delete it?" },
+    { question: "Ship it?", context: "It is ready." },
+  ];
+  expect(tellApart(questions)).toEqual([
+    { question: "The backup is old. Delete it?" },
+    { question: "The archive is big. Delete it?" },
+    ...questions.slice(2),
+  ]);
 });

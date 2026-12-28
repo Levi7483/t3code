@@ -1333,7 +1333,12 @@ const sentTo = (threadId: ThreadId) =>
   );
 /** The question copied into the message, without blank lines. */
 const copiedQuestion = (text: string) =>
-  text.slice(text.lastIndexOf("Question (")).split(/\n\s*/).filter(Boolean);
+  text
+    .slice(text.lastIndexOf("Question ("))
+    // What a message says after its question is no part of it.
+    .split("\nThat was the whole question.")[0]!
+    .split(/\n\s*/)
+    .filter(Boolean);
 
 it("Explain sends the question on screen to a supervised side chat, and opens that one from then on", async () => {
   await page.viewport(1400, 900);

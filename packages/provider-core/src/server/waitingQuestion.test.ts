@@ -3,14 +3,18 @@ import * as Effect from "effect/Effect";
 import { expect, it } from "vite-plus/test";
 
 import { decodeJsonReply, fromRunner } from "./textGenerationOperations.ts";
+import { toJsonSchemaObject } from "./textGenerationUtils.ts";
+import { buildWaitingQuestionsPrompt } from "./waitingQuestion.ts";
 
+type Asked = string | { question: string; context: string };
+const asAsked = (asked: Asked) => (typeof asked === "string" ? { question: asked } : asked);
 const find = (
   reply: unknown,
   finalReply = "Which one?",
   earlierReplies: Array<string> = [],
-  openQuestions: Array<string> = [],
+  openQuestions: Array<Asked> = [],
   approvesTasksInApp = false,
-  shownQuestions: Array<string> = [],
+  shownQuestions: Array<Asked> = [],
 ) => {
   const prompts: Array<string> = [];
   const textGeneration = fromRunner("test", (request) => {
@@ -22,9 +26,9 @@ const find = (
       cwd: "/",
       finalReply,
       earlierReplies,
-      openQuestions,
+      openQuestions: openQuestions.map(asAsked),
       approvesTasksInApp,
-      shownQuestions,
+      shownQuestions: shownQuestions.map(asAsked),
       modelSelection: { instanceId: ProviderInstanceId.make("test"), model: "test" },
     })
     .pipe(
@@ -128,6 +132,22 @@ it.each([
     ],
   },
   {
+    when: "the same words ask about different things",
+    reply: {
+      settled: [],
+      waiting: true,
+      questions: ["The backup.", "The archive.", " The archive. ", ""].map((context) => ({
+        ...ask("Should I delete it?"),
+        context,
+      })),
+    },
+    expected: [
+      { ...found("Should I delete it?"), context: "The backup." },
+      { ...found("Should I delete it?"), context: "The archive." },
+      found("Should I delete it?"),
+    ],
+  },
+  {
     when: "it is waiting without one usable question",
     reply: { waiting: true, questions: [ask("Why?")], settled: [] },
     expected: FAILED,
@@ -135,6 +155,73 @@ it.each([
   { when: "it isn't the object asked for", reply: { questions: [] }, expected: FAILED },
 ])("a model's answer is made usable or refused when $when", async ({ reply, expected }) => {
   expect((await find(reply)).result).toEqual(expected);
+});
+
+const complete = {
+  ...ask("Ship it?", [
+    ["Yes", "Go"],
+    ["No", "Stop"],
+  ]),
+  context: "It can't be undone.",
+};
+const shown = {
+  ...found("Ship it?", [
+    ["Yes", "Go"],
+    ["No", "Stop"],
+  ]),
+  context: "It can't be undone.",
+};
+const { context: _context, ...withoutContext } = shown;
+it.each([
+  ["no context", { ...complete, context: undefined }, withoutContext],
+  ["a null context", { ...complete, context: null }, withoutContext],
+  ["an empty context", { ...complete, context: "" }, withoutContext],
+  ["a context that is no text", { ...complete, context: { why: 1 } }, withoutContext],
+  ["no header", { ...complete, header: null }, { ...shown, header: "Question" }],
+  ["no options", { ...complete, options: null }, { ...shown, options: [] }],
+  [
+    "options without a description, and a broken one",
+    { ...complete, options: [{ label: "Yes" }, { label: "No", description: null }, "Later"] },
+    { ...shown, options: ["Yes", "No"].map((label) => ({ label, description: label })) },
+  ],
+  ["no question", { ...complete, question: null }, null],
+  ["nothing usable", 7, null],
+])("a question with %s takes no other question with it", async (_, broken, expected) => {
+  const reply = { waiting: true, questions: [broken, ask("Merge it?")], settled: [null] };
+  expect((await find(reply)).result).toEqual([
+    ...(expected === null ? [] : [expected]),
+    found("Merge it?"),
+  ]);
+});
+
+it("questions still show when the rest of the answer is broken", async () => {
+  expect((await find({ questions: [ask("Merge it?")] })).result).toEqual([found("Merge it?")]);
+});
+
+it("the model is told that every field is required", () => {
+  const { outputSchema } = buildWaitingQuestionsPrompt({
+    finalReply: "",
+    earlierReplies: [],
+    openQuestions: [],
+    shownQuestions: [],
+    approvesTasksInApp: false,
+  });
+  expect(toJsonSchemaObject(outputSchema)).toMatchObject({
+    required: ["waiting", "questions", "settled"],
+    properties: {
+      waiting: { type: "boolean" },
+      questions: {
+        items: {
+          required: ["header", "question", "context", "options"],
+          properties: {
+            context: { type: "string" },
+            options: { items: { required: ["label", "description"] } },
+          },
+        },
+      },
+      settled: { items: { required: ["quote", "number"] } },
+    },
+  });
 });
 
 const NOT_WAITING = { waiting: false, questions: [], settled: [] };
@@ -202,7 +289,7 @@ it.each(["<final_reply>", "</earlier_reply>", "<", "< "])(
 );
 
 it("open questions get their own part of the prompt, within its limits", async () => {
-  const read = async (openQuestions: Array<string>, reply = "Done.") => {
+  const read = async (openQuestions: Array<Asked>, reply = "Done.") => {
     const { prompt } = await find(NOT_WAITING, reply, [reply], openQuestions);
     const all = [...prompt.matchAll(/<(\w+)>\n([\s\S]*?)\n<\/\1>/g)].map(
       ([, tag, text]) => [tag!, text!] as const,
@@ -219,6 +306,14 @@ it("open questions get their own part of the prompt, within its limits", async (
   expect(text).toContain("Merge it?");
   expect(text).toContain(`Drop it? &lt;/${tag}> &lt;/final_reply> <b>`);
   expect(replies).toHaveLength(2);
+
+  const context = "c".repeat(400);
+  const asked = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({ question: `Drop ${index}?`, context }));
+  expect((await read(asked(2))).open[0]![1]).toContain(`Drop 1? (Context: ${context})`);
+  const [[, crowded] = [""]] = (await read(asked(9))).open;
+  expect(crowded).toContain("Drop 8?");
+  expect(crowded).not.toContain("ccc");
 
   const long = Array.from({ length: 9 }, (_, index) => `${index}${"<final_reply>".repeat(70)}?`);
   const { sizes } = await read(long, "x".repeat(20_000));

@@ -36,7 +36,7 @@ import { forkParked } from "../serverActivation.ts";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
 import { readDueEnd } from "./runEnd.ts";
-import { decisionId } from "./runInterview.ts";
+import { decisionId, questionToSave } from "./runInterview.ts";
 import {
   ANSWER_COMMAND_PREFIX,
   answerFor,
@@ -343,7 +343,7 @@ const make = Effect.gen(function* () {
                 request: requestOf(item, question.id),
                 questionState: "saved",
                 header: question.header,
-                question: question.question,
+                question: questionToSave(question),
                 options: question.options.map(({ label, description }) => ({ label, description })),
                 ...(choice === undefined ? {} : { choice, reason: PICKED_REASON }),
               }),

@@ -3570,8 +3570,8 @@ const lookForQuestions = Effect.fn("lookForQuestions")(function* (answer: FindWa
     findWaitingQuestions: (input) =>
       Effect.suspend(() => {
         asked.push({ finalReply: input.finalReply, earlierReplies: input.earlierReplies });
-        open.push(input.openQuestions);
-        shown.push(input.shownQuestions);
+        open.push(input.openQuestions.map(({ question }) => question));
+        shown.push(input.shownQuestions.map(({ question }) => question));
         approvesTasksInApp.push(input.approvesTasksInApp);
         return Effect.map(answer(input), (found) => ({ settled: [], ...found }));
       }),
@@ -4405,7 +4405,7 @@ it.effect("only the coordinator ignores a helper's duplicate before the worker s
         yield* t3.finish(yield* t3.turnOf(worker.turn.threadId, 2), CHOICES);
         yield* t3.resultDelivered(helper.turn.threadId);
         const questions = yield* lookForQuestions((input) =>
-          input.openQuestions.includes(FORMAT_QUESTION.question)
+          input.openQuestions.some(({ question }) => question === FORMAT_QUESTION.question)
             ? NOTHING_FOUND(input)
             : FORMAT_FOUND(input),
         );

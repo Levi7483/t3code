@@ -13,7 +13,7 @@ export type Expected =
       readonly questions: ReadonlyArray<ReadonlyArray<RegExp>>;
       /** The sets of choices the first question may have, by letter or name. Null allows any. */
       readonly choices: ReadonlyArray<ReadonlyArray<string>> | null;
-      /** Choices the first question must have, in any order and beside any others. */
+      /** The choices the first question must have, one label each, in any order and no others. */
       readonly offers?: ReadonlyArray<RegExp>;
       /** What the first question or its context has to say. */
       readonly mentions?: ReadonlyArray<RegExp>;
@@ -43,8 +43,15 @@ export function problemsWith(expected: Expected, found: Found): ReadonlyArray<st
     choices.every((choice, index) => names(labels[index]!, choice));
   if (expected.choices !== null && !expected.choices.some(isExpected))
     problems.push("wrong choices");
-  if (!(expected.offers ?? []).every((choice) => labels.some((label) => choice.test(label))))
-    problems.push("a choice is missing");
+  const { offers } = expected;
+  if (offers !== undefined) {
+    const count = (label: string) => offers.filter((choice) => choice.test(label)).length;
+    if (!offers.every((choice) => labels.some((label) => choice.test(label))))
+      problems.push("a choice is missing");
+    if (labels.some((label) => count(label) > 1)) problems.push("one label holds two choices");
+    if (labels.some((label) => count(label) === 0)) problems.push("an invented choice");
+    if (labels.length > offers.length) problems.push("too many choices");
+  }
   const { question, context = "" } = found[0]!;
   if (!(expected.mentions ?? []).every((words) => words.test(`${question}\n${context}`)))
     problems.push("the context misses something");

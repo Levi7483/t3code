@@ -58,6 +58,23 @@ export const decisionId = (runId: InitiativeRunId, from: DecisionSource) => {
   return InitiativeRunDecisionId.make(hashOf([runId, ...source]));
 };
 
+/** What the user sees of a caught question in the interview, which has no other place for its context. */
+export const questionToSave = ({
+  question,
+  context,
+}: {
+  readonly question: string;
+  readonly context?: string | undefined;
+}) => (context === undefined ? question : `${question}\n\n${context}`);
+
+/** An agent repeats a caught question without the context it was saved with. */
+const asksTheSame = (saved: string, question: string) => {
+  const asked = normalizedQuestion(question);
+  return (
+    normalizedQuestion(saved) === asked || normalizedQuestion(saved.split("\n\n")[0]!) === asked
+  );
+};
+
 type NamedTasks = ReadonlyArray<InitiativeTaskId> | null;
 
 /** Whether both name the same tasks. None named isn't the same as named as none. */
@@ -68,7 +85,11 @@ export const sameTasks = (left: NamedTasks, right: NamedTasks) =>
 
 /** Of a thread's own decisions, those that a question can mean. More than one is ambiguous. */
 export const decisionsMeant = <
-  Decision extends { readonly question: string; readonly taskIds: NamedTasks },
+  Decision extends {
+    readonly question: string;
+    readonly taskIds: NamedTasks;
+    readonly plainText?: boolean | null;
+  },
 >(
   decisions: ReadonlyArray<Decision>,
   question: string,
@@ -76,7 +97,9 @@ export const decisionsMeant = <
 ) =>
   decisions.filter(
     (decision) =>
-      normalizedQuestion(decision.question) === normalizedQuestion(question) &&
+      (decision.plainText === true
+        ? asksTheSame(decision.question, question)
+        : normalizedQuestion(decision.question) === normalizedQuestion(question)) &&
       (taskIds === undefined || sameTasks(decision.taskIds, taskIds)),
   );
 

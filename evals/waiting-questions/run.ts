@@ -16,12 +16,14 @@ import * as ServerConfig from "../../apps/server/src/config.ts";
 import { makeClaudeTextGeneration } from "../../apps/server/src/textGeneration/ClaudeTextGeneration.ts";
 import { makeCodexTextGeneration } from "../../apps/server/src/textGeneration/CodexTextGeneration.ts";
 import { hasPassingMajority } from "../shared/samples.ts";
-import { cases } from "./cases.ts";
+import { cases, type WaitingQuestionCase } from "./cases.ts";
 import { problemsWith } from "./grade.ts";
 
 const encode = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeCodexSettings = Schema.decodeEffect(CodexSettings);
 const decodeClaudeSettings = Schema.decodeEffect(ClaudeSettings);
+const askedOf = (questions: WaitingQuestionCase["openQuestions"] = []) =>
+  questions.map((asked) => (typeof asked === "string" ? { question: asked } : asked));
 const decodeBaseline = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
     Schema.Array(
@@ -68,8 +70,8 @@ const command = Command.make(
             cwd,
             finalReply: test.finalReply,
             earlierReplies: test.earlierReplies ?? [],
-            openQuestions: test.openQuestions ?? [],
-            shownQuestions: test.shownQuestions ?? [],
+            openQuestions: askedOf(test.openQuestions),
+            shownQuestions: askedOf(test.shownQuestions),
             approvesTasksInApp: test.approvesTasksInApp ?? false,
             modelSelection: { instanceId: ProviderInstanceId.make(driver), model },
           })

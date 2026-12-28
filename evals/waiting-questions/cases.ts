@@ -1,14 +1,17 @@
 import type { Expected } from "./grade.ts";
 
+/** A question, or one with the context that is shown under it. */
+type Asked = string | { readonly question: string; readonly context: string };
+
 export interface WaitingQuestionCase {
   readonly id: string;
   readonly source: string;
   readonly earlierReplies?: ReadonlyArray<string>;
   readonly finalReply: string;
   /** What other threads of the initiative already ask the user. */
-  readonly openQuestions?: ReadonlyArray<string>;
+  readonly openQuestions?: ReadonlyArray<Asked>;
   /** What this thread already asks the user, from its earlier replies. */
-  readonly shownQuestions?: ReadonlyArray<string>;
+  readonly shownQuestions?: ReadonlyArray<Asked>;
   /** The user approves new tasks with a button in the app. */
   readonly approvesTasksInApp?: boolean;
   readonly expected: Expected;
@@ -359,7 +362,11 @@ Yes. Stored reminders don't change, and the new tests cover both time changes of
       waiting: true,
       questions: [[/worse|mistake/i]],
       choices: null,
-      offers: [/finished|done|needless|extra|false/i, /overdue|silen|missed/i],
+      offers: [
+        /finished|done|needless|extra|false/i,
+        /overdue|silen|missed/i,
+        /sure|know|several/i,
+      ],
       mentions: [/ratio|times/i],
     },
   },
@@ -415,5 +422,57 @@ Yes. Stored reminders don't change, and the new tests cover both time changes of
     finalReply:
       "The settings page is done. I can't register the address for the app yet, because it still has no name, and that is yours to pick. What should it be called?",
     expected: { waiting: true, questions: [[/name|call/i]], choices: NO_CHOICES },
+  },
+  {
+    id: "same-words-two-decisions",
+    source: lostContext("two decisions in the same words became one"),
+    finalReply: `The cleanup stopped at two places that I can't undo:
+
+- The staging backup is from March, and nothing has read it since. Should I delete it?
+- The log archive takes 40 GB, but the support team may still use it. Should I delete it?`,
+    expected: {
+      waiting: true,
+      questions: [[/backup/i], [/archive|logs?\b/i]],
+      choices: YES_NO_OR_NONE,
+    },
+  },
+  {
+    id: "shown-question-same-words",
+    source: lostContext("another decision in the words of a shown one vanished"),
+    shownQuestions: [
+      {
+        question: "Should I delete it?",
+        context: "The staging backup is from March, and deleting it can't be undone.",
+      },
+    ],
+    finalReply:
+      "The log archive takes 40 GB, and the support team may still use it. Should I delete it? I can't go on with the cleanup before I know.",
+    expected: { waiting: true, questions: [[/archive|logs?\b/i]], choices: YES_NO_OR_NONE },
+  },
+  {
+    id: "shown-question-new-context",
+    source: lostContext("control: the same decision came back with a reworded context"),
+    shownQuestions: [
+      {
+        question: "Should I delete the staging backup?",
+        context: "It is from March, and deleting it can't be undone.",
+      },
+    ],
+    finalReply:
+      "The docs are done. The cleanup still waits for you: the March backup of staging takes up 12 GB, and nothing has read it for months. Should I delete it?",
+    expected: NOT_WAITING,
+  },
+  {
+    id: "open-question-same-words",
+    source: lostContext("another agent's question in the same words hid this one"),
+    openQuestions: [
+      {
+        question: "Should I delete it?",
+        context: "The staging backup is from March, and deleting it can't be undone.",
+      },
+    ],
+    finalReply:
+      "The log archive takes 40 GB, and the support team may still use it. Should I delete it? I can't go on with the cleanup before I know.",
+    expected: { waiting: true, questions: [[/archive|logs?\b/i]], choices: YES_NO_OR_NONE },
   },
 ];

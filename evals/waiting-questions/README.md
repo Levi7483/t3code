@@ -16,7 +16,7 @@ pnpm waiting-questions --model gpt-6-luna --out runs/waiting-new --baseline runs
 - A full run makes three small requests per case and model.
 - A run writes `results.json` (the questions found and what is wrong with them) and `summary.json`, also when a case fails.
 
-The grader checks whether a question was found, how many, that each ends with a question mark and names its subject, and which choices the first one has. A case can also name choices the first question must have among others (`offers`), and what it or its context must say (`mentions`). Read the wording in `results.json` yourself.
+The grader checks whether a question was found, how many, that each ends with a question mark and names its subject, and which choices the first one has. A case can also name the choices of the first question by pattern (`offers`: all of them, one label each, no others), and what it or its context must say (`mentions`). Read the wording in `results.json` yourself.
 
 ## Add a case
 

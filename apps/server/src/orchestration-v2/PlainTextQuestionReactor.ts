@@ -56,6 +56,7 @@ import {
   repliesToRead,
   runsToRead,
   unreadReplies,
+  tellApart,
 } from "./plainTextQuestion.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { linkTerminalAtMs } from "./ThreadSettlementService.ts";
@@ -325,17 +326,15 @@ const make = Effect.gen(function* () {
         }),
         ({ turnItems }) => ({
           requestId: request.id,
-          texts: turnItems.flatMap((item) =>
-            item.type === "user_input_request"
-              ? item.questions.map(({ question }) => question)
-              : [],
+          questions: turnItems.flatMap((item) =>
+            item.type === "user_input_request" ? item.questions : [],
           ),
         }),
       ),
     );
     return {
       below: relatives.flatMap(({ id, isBelow }) => (isBelow === 1 ? [id] : [])),
-      openQuestions: openQuestions.filter(({ texts }) => texts.length > 0),
+      openQuestions: openQuestions.filter(({ questions }) => questions.length > 0),
     };
   });
 
@@ -395,7 +394,7 @@ const make = Effect.gen(function* () {
       threadId,
       requests.flatMap(({ id, createdAt }) => (Date.parse(createdAt) > lastWritten ? [id] : [])),
     );
-    return shown.flatMap(({ questions }) => questions.map(({ question }) => question));
+    return shown.flatMap(({ questions }) => questions);
   });
 
   /** The unread replies of a thread that has stopped, or null when it isn't to be checked now. */
@@ -650,12 +649,9 @@ const make = Effect.gen(function* () {
         .findWaitingQuestions({
           cwd,
           ...current.replies,
-          openQuestions: openQuestions.flatMap(({ texts }) => texts),
+          openQuestions: openQuestions.flatMap(({ questions }) => questions),
           // A dismissed one must not come back either when a later reply repeats it.
-          shownQuestions: [
-            ...shown.flatMap(({ questions }) => questions.map(({ question }) => question)),
-            ...dismissed,
-          ],
+          shownQuestions: [...shown.flatMap(({ questions }) => questions), ...dismissed],
           approvesTasksInApp,
           modelSelection,
           projectId,
@@ -711,7 +707,7 @@ const make = Effect.gen(function* () {
         yield* record(threadId, still, [], waiting.length < shown.length ? { keeps } : {});
         return true;
       }
-      yield* record(threadId, still, [...waiting, ...questions], { closesAll: true });
+      yield* record(threadId, still, tellApart([...waiting, ...questions]), { closesAll: true });
       return true;
     });
     yield* Effect.gen(function* () {
