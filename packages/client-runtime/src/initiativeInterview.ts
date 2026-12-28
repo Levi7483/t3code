@@ -64,7 +64,7 @@ export const isOneWayDoor = ({ kind, undoable }: InitiativeRunDecision) =>
   kind === "decision" && undoable !== true;
 
 const oneWayFirst = (decisions: Decisions) =>
-  decisions.toSorted((left, right) => Number(isOneWayDoor(right)) - Number(isOneWayDoor(left)));
+  [...decisions].sort((left, right) => Number(isOneWayDoor(right)) - Number(isOneWayDoor(left)));
 
 /** One-way doors first, then what the agent was least sure of. Unknown counts as the worse one. */
 const urgency = (decision: InitiativeRunDecision) =>

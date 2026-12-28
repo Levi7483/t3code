@@ -63,8 +63,10 @@ async function openInterview(id: string, options: ServeInterviewOptions, path = 
 }
 
 /** Its name starts with its number, if it has one. */
-const card = (question: string) =>
-  page.getByRole("article", { name: new RegExp(`(^|\\d )${RegExp.escape(question)}$`) });
+const card = (question: string) => {
+  const escaped = question.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return page.getByRole("article", { name: new RegExp(`(^|\\d )${escaped}$`) });
+};
 const button = (question: string, name: string) =>
   card(question).getByRole("button", { name, exact: true });
 const finish = () => page.getByRole("button", { name: "Finish…" });
