@@ -42,8 +42,7 @@ import type * as Statement from "effect/sql/Statement";
 import * as Stream from "effect/Stream";
 
 import * as EventSink from "../orchestration-v2/EventSink.ts";
-import { PURGED_LAST_TURN_STATUS } from "../orchestration-v2/ProjectionMaintenance.ts";
-import { shellRunSql } from "../orchestration-v2/ProjectionStore.ts";
+import { LAST_TURN_STATUS_AT_DELETION, shellRunSql } from "../orchestration-v2/ProjectionStore.ts";
 import {
   legacyThreadPullRequestKey,
   threadPullRequestKeysEqual,
@@ -674,15 +673,14 @@ const make = Effect.gen(function* () {
       SELECT t.thread_id AS "id", t.archived_at AS "archivedAt", t.deleted_at AS "deletedAt",
         t.payload_json AS "payload",
         last_turn.run_id AS "lastTurnId",
-        COALESCE(
-          last_turn.status,
-          CASE WHEN t.deleted_at IS NOT NULL
-            THEN json_extract(t.payload_json, ${PURGED_LAST_TURN_STATUS})
-          END
-        ) AS "lastTurnStatus",
+        CASE WHEN t.deleted_at IS NULL THEN last_turn.status
+          ELSE json_extract(t.payload_json, ${LAST_TURN_STATUS_AT_DELETION})
+        END AS "lastTurnStatus",
         ${stopEnded(sql, sql.literal("t.thread_id"), sql.literal("last_turn.run_id"))} AS "stopEnded"
       FROM orchestration_v2_projection_threads t
-      LEFT JOIN orchestration_v2_projection_runs last_turn ON last_turn.run_id = ${lastTurnRunId(sql.literal("t.thread_id"))}
+      -- A purge may have left a deleted thread any of its runs, so none of them count.
+      LEFT JOIN orchestration_v2_projection_runs last_turn ON t.deleted_at IS NULL
+        AND last_turn.run_id = ${lastTurnRunId(sql.literal("t.thread_id"))}
       WHERE t.thread_id IN ${sql.in(ids)}
     `;
     return yield* Effect.forEach(rows, ({ payload, ...row }) =>

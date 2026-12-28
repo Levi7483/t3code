@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest";
-import { CommandId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, ProviderThreadId, RunId } from "@t3tools/contracts/baseSchemas";
 import type { InitiativeTaskProposal } from "@t3tools/contracts/initiativePlan";
 import type {
   InitiativeTaskError,
@@ -11,7 +11,7 @@ import type {
   OrchestrationV2AppThread,
   OrchestrationV2Run,
 } from "@t3tools/contracts/orchestrationV2";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { PullRequestState } from "@t3tools/contracts/pullRequest";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import * as DateTime from "effect/DateTime";
@@ -19,6 +19,7 @@ import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
 import * as TestClock from "effect/testing/TestClock";
 
 import {
@@ -32,6 +33,7 @@ import {
   WEBSITE,
   withServer,
 } from "../../testkit/InitiativeLinearHarness.ts";
+import { makeProviderThread } from "../../testkit/PersistenceFixtures.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 
@@ -973,6 +975,124 @@ it.effect("a task is done for the ones that wait for it once its work is", () =>
       Effect.provideService(SqlClient.SqlClient, kit.sql),
     ),
   ),
+);
+
+it.effect.each([false, true])(
+  "what a deleted worker's last turn came to is fixed when it is deleted (offline=%s)",
+  (offline) =>
+    withServer((kit) =>
+      Effect.gen(function* () {
+        const { sql } = kit;
+        const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+        const website = yield* alone(kit);
+        const now = yield* DateTime.now;
+        const workers = [
+          { id: "failed last", older: "completed", last: "failed", isDone: false },
+          { id: "succeeded last", older: "failed", last: "completed", isDone: true },
+          // Deleting it cancels the turn that had not started, so the failed one was its last.
+          { id: "failed, then preparing", older: "completed", last: "failed", isDone: false },
+        ] as const;
+        const threads: Array<OrchestrationV2AppThread> = [];
+        for (const { id, older, last } of workers) {
+          const thread = yield* kit.createThread(id, website.projectId, website.initiativeId, {
+            settledOverride: "settled",
+            settledAt: now,
+          });
+          threads.push(thread);
+          // One more than a purge deletes at a time. The run that ended last goes in the first batch.
+          for (let ordinal = 1; ordinal <= 51; ordinal++) {
+            yield* kit.createRun(thread, ordinal === 1 ? last : older, {
+              id: RunId.make(`run:${id}:${ordinal}`),
+              ordinal,
+              ...(ordinal === 1
+                ? { completedAt: DateTime.add(now, { minutes: 1 }) }
+                : { providerInstanceId: ProviderInstanceId.make("other") }),
+            });
+          }
+          yield* website.create(id, { worker: thread.id });
+        }
+        const [failed, , preparing] = threads;
+        const next = yield* kit.createRun(preparing!, "preparing", {
+          id: RunId.make("run:preparing"),
+          ordinal: 52,
+          startedAt: null,
+        });
+        yield* website.propose(
+          workers.map(({ id }) => proposal(`after: ${id}`, { waitsFor: [id] })),
+        );
+        yield* approve(
+          website,
+          workers.map(({ id }) => `after: ${id}`),
+        );
+        const expectFixed = Effect.fn("expectFixed")(function* (when: string) {
+          const all = yield* plans(website);
+          expect(
+            workers.map(({ id }) => all[`after: ${id}`]!.waiting),
+            when,
+          ).toEqual(
+            workers.map(({ id, isDone }) =>
+              isDone ? undefined : { kind: "tasks", taskIds: [id] },
+            ),
+          );
+        });
+        const deleteAll = Effect.forEach(threads, (thread) =>
+          kit.saveThread("thread.deleted", { ...thread, deletedAt: now }),
+        );
+
+        yield* deleteAll;
+        yield* kit.record({
+          type: "run.updated",
+          threadId: preparing!.id,
+          runId: next.id,
+          payload: { ...next, status: "cancelled", completedAt: now },
+        });
+        yield* kit.record({
+          type: "provider-thread.updated",
+          threadId: failed!.id,
+          driver: ProviderDriverKind.make("codex"),
+          payload: makeProviderThread(failed!.id, ProviderThreadId.make("provider-thread"), now),
+        });
+        yield* expectFixed("deleted");
+
+        for (const thread of threads) {
+          let batches = 0;
+          const stopAfterFirstBatch: Statement.Transformer = (statement) =>
+            statement.compile()[0].includes('DELETE FROM "orchestration_v2_projection_runs"') &&
+            ++batches > 1
+              ? Effect.die("interrupted")
+              : Effect.succeed(statement);
+          yield* maintenance
+            .purgeDeletedThread(thread.id)
+            .pipe(
+              Effect.provideService(Statement.CurrentTransformer, stopAfterFirstBatch),
+              Effect.exit,
+            );
+        }
+        const left = yield* sql`
+          SELECT thread_id AS "id", status AS "older" FROM orchestration_v2_projection_runs
+          WHERE status <> 'cancelled'
+        `;
+        expect(left).toEqual(
+          expect.arrayContaining(workers.map(({ id, older }) => ({ id, older }))),
+        );
+        yield* expectFixed("purge interrupted");
+
+        yield* deleteAll;
+        yield* expectFixed("deleted again");
+
+        yield* offline
+          ? maintenance.pruneEventStore(Effect.void, { offline })
+          : Effect.forEach(threads, ({ id }) => maintenance.purgeDeletedThread(id));
+        expect(yield* sql`SELECT run_id FROM orchestration_v2_projection_runs`).toEqual([]);
+        yield* expectFixed("purge resumed");
+
+        yield* deleteAll;
+        yield* expectFixed("deleted once more");
+      }).pipe(
+        Effect.provide(ProjectionMaintenance.layer),
+        Effect.provideService(SqlClient.SqlClient, kit.sql),
+      ),
+    ),
 );
 
 it.effect("an open list follows a pause, a resume and the coordinator's model", () =>
