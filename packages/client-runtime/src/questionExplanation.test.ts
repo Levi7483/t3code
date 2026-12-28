@@ -185,7 +185,7 @@ describe("questionExplanationMessage", () => {
     const one = questionExplanationMessage({ question: storage });
     expect(read(one)).toEqual({ asksFor: format, question: [...question, ...options] });
     expect(one).toContain("t3_thread_peek");
-    expect(one).not.toContain("t3_thread_read");
+    expect(one).toContain("If t3_thread_peek is unavailable, use t3_thread_read.");
     expect(one).not.toContain(ownIdeas);
     expect(one).not.toContain(shortened);
 

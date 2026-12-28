@@ -126,7 +126,7 @@ function explanationMessage(
   return [
     "Explain this question from the main thread to the user, so they can decide. Only advise: don't answer it for them, don't message any thread, and don't change files or run commands that change anything. The question stays open in the main thread, and only the user can answer it, in that thread: T3 refuses any answer or message you send there, even if the user asks you to.",
     "",
-    "First use t3_thread_peek to read the main thread without marking results delivered. Read any files you need, so that the reasons come from this work and not from general knowledge. Read files with your own file-reading tools if you have them, not with shell commands, which would stop and wait for the user's approval. If you couldn't check something important, say so.",
+    "First use t3_thread_peek to read the main thread without marking results delivered. If t3_thread_peek is unavailable, use t3_thread_read. Read any files you need, so that the reasons come from this work and not from general knowledge. Read files with your own file-reading tools if you have them, not with shell commands, which would stop and wait for the user's approval. If you couldn't check something important, say so.",
     "",
     "Reply in the language of the question, in plain words, in this format and nothing before it:",
     "",

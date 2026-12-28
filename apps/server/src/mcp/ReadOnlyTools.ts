@@ -38,18 +38,26 @@ export const readOnlyThreadTools = [
   .filter(isReadOnly)
   .map((tool) => tool.name);
 
-// These tools can publish a message, result or page even though they leave the workspace alone.
-const publishesOutput = new Set(["send_to_user", "t3_submit_output", "html_render"]);
-
-export const supervisedCodexReadOnlyTools: ReadonlySet<string> = new Set([
-  ...readOnlyThreadTools.filter((name) => !publishesOutput.has(name)),
-  ...[
-    ...Object.values(IssuesToolkit.tools),
-    ...Object.values(PullRequestsToolkit.tools),
-    ...Object.values(PreviewToolkit.tools),
-    ...Object.values(DeviceToolkit.tools),
-    ...Object.values(ToolSearchToolkit.tools),
-  ]
-    .filter(isReadOnly)
-    .map((tool) => tool.name),
+// Read-only tools can still publish output, run page scripts with network access
+// (html_preview), or install and start the device hub (device_list).
+const requiresApproval = new Set([
+  "send_to_user",
+  "t3_submit_output",
+  "html_render",
+  "html_preview",
+  "device_list",
 ]);
+
+const otherReadOnlyTools = [
+  ...Object.values(IssuesToolkit.tools),
+  ...Object.values(PullRequestsToolkit.tools),
+  ...Object.values(PreviewToolkit.tools),
+  ...Object.values(DeviceToolkit.tools),
+  ...Object.values(ToolSearchToolkit.tools),
+]
+  .filter(isReadOnly)
+  .map((tool) => tool.name);
+
+export const supervisedCodexReadOnlyTools: ReadonlySet<string> = new Set(
+  [...readOnlyThreadTools, ...otherReadOnlyTools].filter((name) => !requiresApproval.has(name)),
+);
