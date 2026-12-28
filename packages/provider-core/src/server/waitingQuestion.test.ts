@@ -309,17 +309,25 @@ it("open questions get their own part of the prompt, within its limits", async (
 
   const context = "c".repeat(400);
   const asked = (count: number) =>
-    Array.from({ length: count }, (_, index) => ({ question: `Drop ${index}?`, context }));
-  expect((await read(asked(2))).open[0]![1]).toContain(`Drop 1? (Context: ${context})`);
-  const [[, crowded] = [""]] = (await read(asked(9))).open;
-  expect(crowded).toContain("Drop 8?");
-  expect(crowded).not.toContain("ccc");
+    Array.from({ length: count }, (_, index) => ({
+      question: `Drop ${index}, or keep it?`,
+      context: `File ${index}. ${context}`.slice(0, 400),
+    }));
+  expect((await read(asked(2))).open[0]![1]).toContain(`(Context: ${asked(2)[1]!.context})`);
+  for (const count of [9, 40]) {
+    const crowded = (await read(asked(count))).open[0]![1].split("\n");
+    expect(
+      crowded.map((line) => /^- (.*\?) \(Context: (File \d+)\. c.* … c+\)$/.exec(line)?.slice(1)),
+    ).toEqual(asked(count).map(({ question }, index) => [question, `File ${index}`]));
+  }
+  expect((await read(asked(9))).sizes[0]).toBeLessThanOrEqual(2_000);
 
   const long = Array.from({ length: 9 }, (_, index) => `${index}${"<final_reply>".repeat(70)}?`);
-  const { sizes } = await read(long, "x".repeat(20_000));
-  expect(sizes[0]).toBeGreaterThan(900);
-  expect(sizes[0]).toBeLessThanOrEqual(2_000);
-  expect(sizes[1]).toBeLessThanOrEqual(8_000);
+  const { open: whole, replies: read9 } = await read(long, "x".repeat(20_000));
+  expect(whole[0]![1].split("\n")).toEqual(
+    long.map((question) => `- ${question.replaceAll("<", "&lt;")}`),
+  );
+  expect(read9.at(-1)![1].length, "the reply keeps its place").toBeGreaterThan(2_000);
 });
 
 it("speaks of the Approve button only where there is one", async () => {
@@ -344,4 +352,25 @@ it("shown questions are numbered, and the settled ones come back by position", a
   );
   expect(result).toEqual([1]);
   expect((await find(NOT_WAITING)).prompt).not.toContain("shown_questions");
+});
+
+it.each([
+  ["no quote", undefined, []],
+  ["a null quote", null, []],
+  ["an empty quote", " ", []],
+  ["a quote of marks alone", "**.**", []],
+  ["a quote that no reply has", "I dropped the old one.", []],
+  ["the question asked again", "Keep both formats?", []],
+  ["a quote without the reply's formatting", "I kept both formats", [0]],
+  ["a quote from an earlier reply", "“The import is gone.”", [0]],
+])("a shown question with %s as its evidence", async (_, quote, expected) => {
+  const { result } = await find(
+    { ...NOT_WAITING, settled: [{ quote, number: 1 }] },
+    "Keep both formats? I **kept** both\nformats.",
+    ["The import is gone."],
+    [],
+    false,
+    ["Keep both formats?"],
+  );
+  expect(result).toEqual(expected);
 });

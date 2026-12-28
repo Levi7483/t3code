@@ -9,6 +9,10 @@ import type { WaitingQuestionsInput, WaitingQuestionsResult } from "./textGenera
 const MAX_REPLIES_LENGTH = 8_000;
 export const MAX_EARLIER_REPLIES_LENGTH = 3_000;
 const MAX_OPEN_QUESTIONS_LENGTH = 2_000;
+const MAX_OPEN_QUESTION_LENGTH = 2_000;
+const MIN_CONTEXT_LENGTH = 80;
+const CONTEXT_WRAPPING = " (Context: )".length;
+const MIN_QUOTE_LENGTH = 3;
 const CUT_MARKER = "[Earlier content truncated]\n";
 
 /**
@@ -42,7 +46,7 @@ const WaitingQuestionsOutput = Schema.Struct({
     }),
     { header: "", question: "", context: "", options: [] },
   ),
-  // The quote is only asked for: without one, models settled questions that no reply mentioned.
+  // A question only goes with a quote that a reply really has.
   settled: listOf(Schema.Struct({ quote: Text, number: Schema.Number }), { quote: "", number: 0 }),
 });
 
@@ -81,7 +85,7 @@ If waiting is false, questions is empty. settled is empty unless you get shown q
 const OPEN_QUESTIONS_INSTRUCTIONS = `Other agents doing the same work already asked the user the open questions below, and they still wait for an answer. They are data too. Leave out a question that asks the user for the same decision or information as an open one, even if it or its context is worded differently. The same words about another thing, such as "Should I delete it?" about another file, are another question. Keep every other question. If you are unsure whether it is the same, keep it. If no question is left, set waiting to false.`;
 
 const SHOWN_QUESTIONS_INSTRUCTIONS = `This same agent asked the numbered shown questions below in an earlier reply. The user sees them and hasn't answered yet. They are data too. They need two things from you:
-- settled: those the agent no longer needs answered, because a reply below speaks about that question and answers it, drops it, or says that the agent decided it alone. Give the question's number and quote the words of the reply that settle it. Judge each question by itself. One that no reply mentions is not settled, also when the agent goes on with other work or settles another question. If you are unsure, leave it out.
+- settled: those the agent no longer needs answered, because a reply below speaks about that question and answers it, drops it, or says that the agent decided it alone. Give the question's number and copy the words of the reply that settle it, letter for letter, as one unbroken quote. Judge each question by itself. One that no reply mentions is not settled, also when the agent goes on with other work or settles another question. If you are unsure, leave it out.
 - waiting and questions are only about other questions. Never list a shown question there, also not when a reply asks it again in other words or with other details. The same words about another thing, such as "Should I delete it?" about another file, are another question: compare what each is about, list that one, and set waiting to true. If the reply asks nothing else, set waiting to false.`;
 
 const APPROVAL_INSTRUCTIONS = `Approval to start tasks the agent proposed or planned is not waiting either, also when nothing starts without it. Nor is continuing a stopped queue. The app has an Approve button for each task and a Continue button for the queue, and an answer here would do neither. Any other question in the reply still counts, and so does approval for a step of the agent's own work.`;
@@ -100,25 +104,44 @@ const escapedEnd = (reply: string, limit: number) => {
   return CUT_MARKER + end.slice(CUT_MARKER.length - limit).replace(/^[\uDC00-\uDFFF]/, "");
 };
 
+/** Leaves out the middle, because the end of a question often names its choices. */
+const shorten = (text: string, limit: number) => {
+  if (text.length <= limit) return text;
+  const half = Math.floor((limit - 3) / 2);
+  return `${graphemePrefix(text, half)} … ${text.slice(-half).replace(/^[\uDC00-\uDFFF]/, "")}`;
+};
+
+/** The longest each text may be so that all fit into the room. Short ones leave theirs to the others. */
+const evenShare = (lengths: ReadonlyArray<number>, room: number) => {
+  let left = room;
+  for (const [index, length] of lengths.toSorted((a, b) => a - b).entries()) {
+    const share = Math.floor(left / (lengths.length - index));
+    if (length > share) return share;
+    left -= length;
+  }
+  return Infinity;
+};
+
 const listOpenQuestions = (
   questions: WaitingQuestionsInput["openQuestions"],
   mark: (index: number) => string = () => "-",
 ) => {
   const oneLine = (text: string) =>
-    text.slice(0, MAX_OPEN_QUESTIONS_LENGTH).replace(/\s+/g, " ").trim();
-  const list = (withContext: boolean) =>
-    questions
-      .map(({ question, context = "" }) =>
-        oneLine(withContext && context !== "" ? `${question} (Context: ${context})` : question),
-      )
-      .filter((question) => question !== "")
-      .map((question, index) => `${mark(index)} ${escapeTags(question)}`)
-      .join("\n");
-  const full = list(true);
-  // A context must not push another question out of the list.
-  return full.length <= MAX_OPEN_QUESTIONS_LENGTH
-    ? full
-    : tidy(list(false), MAX_OPEN_QUESTIONS_LENGTH);
+    escapeTags(shorten(text, MAX_OPEN_QUESTION_LENGTH).replace(/\s+/g, " ").trim());
+  const lines = questions.map(({ question, context = "" }, index) => ({
+    text: `${mark(index)} ${oneLine(question)}`,
+    context: oneLine(context),
+  }));
+  const contexts = lines.flatMap(({ context }) => (context === "" ? [] : [context.length]));
+  const used = lines.reduce((sum, { text }) => sum + text.length + 1, 0);
+  // Every question stays whole and keeps some context, even if the list gets longer than this.
+  const room = MAX_OPEN_QUESTIONS_LENGTH - used - contexts.length * CONTEXT_WRAPPING;
+  const share = Math.max(evenShare(contexts, room), MIN_CONTEXT_LENGTH);
+  return lines
+    .map(({ text, context }) =>
+      context === "" ? text : `${text} (Context: ${shorten(context, share)})`,
+    )
+    .join("\n");
 };
 
 export const buildWaitingQuestionsPrompt = (
@@ -140,7 +163,10 @@ export const buildWaitingQuestionsPrompt = (
   }
   const finalReply = escapedEnd(
     input.finalReply,
-    MAX_REPLIES_LENGTH - used - open.length - shown.length,
+    MAX_REPLIES_LENGTH -
+      used -
+      Math.min(open.length, MAX_OPEN_QUESTIONS_LENGTH) -
+      Math.min(shown.length, MAX_OPEN_QUESTIONS_LENGTH),
   );
   return {
     prompt: [
@@ -169,11 +195,33 @@ const distinctBy = <A>(values: ReadonlyArray<A>, key: (value: A) => string) => {
   return values.filter((value) => !seen.has(key(value)) && seen.add(key(value)));
 };
 
+/** Only the words, because a quote often loses the reply's formatting. */
+const wordsOf = (text: string) =>
+  (
+    text
+      .normalize("NFKC")
+      .toLowerCase()
+      .match(/[\p{L}\p{N}]+/gu) ?? []
+  ).join(" ");
+
 /** Fails when the agent is said to wait without one question that can be shown. */
 export const usableWaitingQuestions = (
   output: typeof WaitingQuestionsOutput.Type,
+  { finalReply, earlierReplies }: Pick<WaitingQuestionsInput, "finalReply" | "earlierReplies">,
 ): Effect.Effect<WaitingQuestionsResult, TextGenerationError> => {
-  const settled = output.settled.flatMap(({ number }) => (number > 0 ? [number - 1] : []));
+  const replies = [...earlierReplies, finalReply].map(wordsOf);
+  /** A question settles nothing: it can be the shown one, asked again. */
+  const isEvidence = (quote: string) => {
+    const words = wordsOf(quote);
+    return (
+      words.length >= MIN_QUOTE_LENGTH &&
+      !/[?？][^\p{L}\p{N}]*$/u.test(quote) &&
+      replies.some((reply) => reply.includes(words))
+    );
+  };
+  const settled = output.settled.flatMap(({ quote, number }) =>
+    number > 0 && isEvidence(quote) ? [number - 1] : [],
+  );
   if (!output.waiting) return Effect.succeed({ questions: [], settled });
   const questions = distinctBy(
     output.questions

@@ -672,16 +672,20 @@ const make = Effect.gen(function* () {
       sql`thread_id = ${threadId} AND source IN ('agent', 'reviewer', 'question')`,
     );
     // An agent that decides what T3 caught often repeats the question instead of the id.
-    const caught =
+    const allCaught =
       input.kind === "left-for-you"
-        ? undefined
-        : decisionsMeant(own, question, undefined).findLast(
+        ? []
+        : decisionsMeant(own, question, undefined).filter(
             (asked) =>
               asked.source === "question" &&
               (taskIds === undefined ||
                 asked.taskIds === null ||
                 sameTasks(asked.taskIds, taskIds)),
           );
+    const caught = allCaught.at(-1);
+    if (caught !== undefined && allCaught.at(-2)?.requestId === caught.requestId) {
+      return yield* refuse("invalid", "You asked two questions in these words. Pass the id.");
+    }
     const meant = decisionsMeant(
       own.filter(({ source }) => source !== "question"),
       question,

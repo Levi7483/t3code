@@ -47,6 +47,7 @@ import { hasThreadStopped } from "./DelegatedWork.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import {
   isOvertaken,
+  joinQuestions,
   lastWrittenAt,
   latestRealRun,
   mayContainQuestion,
@@ -56,7 +57,6 @@ import {
   repliesToRead,
   runsToRead,
   unreadReplies,
-  tellApart,
 } from "./plainTextQuestion.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { linkTerminalAtMs } from "./ThreadSettlementService.ts";
@@ -88,7 +88,7 @@ interface Attempts {
 
 type FoundQuestion = Pick<
   OrchestrationV2UserInputQuestion,
-  "header" | "question" | "context" | "options"
+  "id" | "header" | "question" | "context" | "options"
 >;
 
 /** Whether to leave a turn alone for now because looking at it has failed. */
@@ -568,8 +568,8 @@ const make = Effect.gen(function* () {
         openRequestIds: shown.map(({ requestId }) => requestId),
         closesOpenRequests: change.closesAll === true,
         ...(change.keeps === undefined ? {} : { keptQuestionIds: change.keeps }),
-        questions: questions.map(({ header, question, context, options }, index) => ({
-          id: `question-${index + 1}`,
+        questions: questions.map(({ id, header, question, context, options }) => ({
+          id,
           header,
           question,
           ...(context === undefined ? {} : { context }),
@@ -699,15 +699,20 @@ const make = Effect.gen(function* () {
         return false;
       }
       const shown = still.shown.flatMap((request) => request.questions);
-      const waiting = shown.filter((_, index) => !answer.settled.includes(index));
+      const { waiting, added } = joinQuestions({
+        shown,
+        settled: answer.settled,
+        found: questions,
+        openElsewhere: still.openQuestions.flatMap((request) => request.questions),
+      });
       const keepsRequest = waiting.length > 0 && still.shown.length === 1;
-      if (questions.length === 0 && (keepsRequest || shown.length === 0)) {
+      if (added.length === 0 && (keepsRequest || shown.length === 0)) {
         // The same request stays, so the user isn't alerted again and keeps a started answer.
         const keeps = waiting.map(({ id }) => id);
         yield* record(threadId, still, [], waiting.length < shown.length ? { keeps } : {});
         return true;
       }
-      yield* record(threadId, still, tellApart([...waiting, ...questions]), { closesAll: true });
+      yield* record(threadId, still, [...waiting, ...added], { closesAll: true });
       return true;
     });
     yield* Effect.gen(function* () {

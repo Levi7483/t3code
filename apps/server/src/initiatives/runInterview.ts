@@ -67,12 +67,12 @@ export const questionToSave = ({
   readonly context?: string | undefined;
 }) => (context === undefined ? question : `${question}\n\n${context}`);
 
-/** An agent repeats a caught question without the context it was saved with. */
+/** An agent repeats a caught question without its context, or with it in front as in its answer. */
 const asksTheSame = (saved: string, question: string) => {
-  const asked = normalizedQuestion(question);
-  return (
-    normalizedQuestion(saved) === asked || normalizedQuestion(saved.split("\n\n")[0]!) === asked
-  );
+  const [text = "", ...context] = saved.split("\n\n");
+  return [saved, text, `${context.join("\n\n")} ${text}`]
+    .map(normalizedQuestion)
+    .includes(normalizedQuestion(question));
 };
 
 type NamedTasks = ReadonlyArray<InitiativeTaskId> | null;

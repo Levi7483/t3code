@@ -126,7 +126,12 @@ import {
   turnItemsSinceContextBoundary,
 } from "./contextBoundary.ts";
 import { isPlaceholderThreadTitle } from "./placeholderThreadTitle.ts";
-import { CLOSED_BY_T3, leavesNoReceipt, plainTextQuestionIds } from "./plainTextQuestion.ts";
+import {
+  CLOSED_BY_T3,
+  leavesNoReceipt,
+  plainTextQuestionIds,
+  tellApart,
+} from "./plainTextQuestion.ts";
 import {
   combinePullRequestWatchWakes,
   extendQueuedApproval,
@@ -14424,7 +14429,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             cause: "Answer each question before sending.",
           });
         }
-        for (const question of approvalTurnItem.questions) {
+        for (const question of tellApart(approvalTurnItem.questions)) {
           const answer = answers?.[question.id];
           if (
             question.multiSelect === true &&
@@ -14465,7 +14470,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         approvalTurnItem?.type === "user_input_request" &&
         resolvedNodeStatus === "completed"
       ) {
-        for (const question of approvalTurnItem.questions) {
+        for (const question of tellApart(approvalTurnItem.questions)) {
           const answer = answers?.[question.id];
           if (!isMessageQuestionAnswer(answer)) continue;
           replies.push(`${question.question}\n${formatQuestionReplyText(question, answer)}`);
@@ -14622,7 +14627,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                     answers,
                     attachmentsByQuestionId: command.attachmentsByQuestionId ?? {},
                     questionTextById: Object.fromEntries(
-                      approvalTurnItem.questions.map((question) => [
+                      tellApart(approvalTurnItem.questions).map((question) => [
                         question.id,
                         question.question,
                       ]),

@@ -10,6 +10,7 @@ import {
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   type OrchestrationV2ServerCommand,
+  type OrchestrationV2UserInputQuestion,
 } from "@t3tools/contracts/orchestrationV2";
 import { MAX_EARLIER_REPLIES_LENGTH } from "@t3tools/provider-core/server/waitingQuestion";
 import { latestExecutedRun, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
@@ -264,9 +265,57 @@ export const mayContainQuestion = (text: string) => {
 };
 
 /**
- * Puts the context into the text of questions that read the same. Answers and saved decisions name
- * a question by its text alone.
+ * Puts the context into the text of questions that read the same, for an answer that names its
+ * question by the text alone. Never save it as the question: its text has to stay the same.
  */
+type AskedQuestion = Pick<OrchestrationV2UserInputQuestion, "question" | "context">;
+
+/** Equal only for the same words about the same thing. */
+const askedKey = ({ question, context = "" }: AskedQuestion) =>
+  JSON.stringify([question, context].map((text) => text.trim().replace(/\s+/g, " ").toLowerCase()));
+
+/**
+ * The questions to show after a check, each once and under an id that it keeps for as long as it
+ * waits. `RunQuestionReactor` follows a question by that id.
+ */
+export const joinQuestions = <Found extends AskedQuestion>({
+  shown,
+  settled,
+  found,
+  openElsewhere,
+}: {
+  readonly shown: ReadonlyArray<OrchestrationV2UserInputQuestion>;
+  /** Positions in `shown`. */
+  readonly settled: ReadonlyArray<number>;
+  readonly found: ReadonlyArray<Found>;
+  readonly openElsewhere: ReadonlyArray<AskedQuestion>;
+}) => {
+  const askedNow = new Set(found.map(askedKey));
+  // One that the same reply asks again isn't settled.
+  const waiting = shown.filter(
+    (question, index) => !settled.includes(index) || askedNow.has(askedKey(question)),
+  );
+  const known = new Set([
+    ...waiting.map(askedKey),
+    // Without a context, the same words of another agent can be about something else.
+    ...openElsewhere.filter(({ context }) => context !== undefined).map(askedKey),
+  ]);
+  // Above every id in use, also of a settled one, so that no new question passes for an old one.
+  let last = Math.max(0, ...shown.map(({ id }) => Number(/^question-(\d+)$/.exec(id)?.[1] ?? 0)));
+  const nextId = () => `question-${(last += 1)}`;
+  const taken = new Set<string>();
+  return {
+    waiting: waiting.map((question) => {
+      const id = taken.has(question.id) ? nextId() : question.id;
+      taken.add(id);
+      return { ...question, id };
+    }),
+    added: found
+      .filter((question) => !known.has(askedKey(question)))
+      .map((question) => ({ ...question, id: nextId() })),
+  };
+};
+
 export const tellApart = <Question extends { question: string; context?: string | undefined }>(
   questions: ReadonlyArray<Question>,
 ): ReadonlyArray<Question> =>

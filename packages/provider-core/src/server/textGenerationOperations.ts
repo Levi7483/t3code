@@ -257,7 +257,7 @@ export function fromRunner(
       modelSelection: input.modelSelection,
       ...buildWaitingQuestionsPrompt(input),
     });
-    return yield* usableWaitingQuestions(generated);
+    return yield* usableWaitingQuestions(generated, input);
   });
 
   const judgeGoalFit: ProviderTextGeneration["judgeGoalFit"] = Effect.fn(`${name}.judgeGoalFit`)(

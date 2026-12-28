@@ -1334,9 +1334,8 @@ const sentTo = (threadId: ThreadId) =>
 /** The question copied into the message, without blank lines. */
 const copiedQuestion = (text: string) =>
   text
-    .slice(text.lastIndexOf("Question ("))
-    // What a message says after its question is no part of it.
-    .split("\nThat was the whole question.")[0]!
+    .slice(text.lastIndexOf("Question ("), text.lastIndexOf("That was the whole question."))
+    .replaceAll("\u2060", "")
     .split(/\n\s*/)
     .filter(Boolean);
 
@@ -1366,7 +1365,7 @@ it("Explain sends the question on screen to a supervised side chat, and opens th
   expect(rest).toEqual([]);
   expect(mode).toMatchObject({ type: "thread.runtime-mode.set", runtimeMode: "approval-required" });
   if (message?.type !== "message.dispatch") throw new Error("The question was not sent");
-  expect(copiedQuestion(message.text)).toEqual([
+  expect(copiedQuestion(`${message.text}\n`)).toEqual([
     "Question (Storage):",
     "Where should drafts live?",
     "Context for this question:",
@@ -1417,7 +1416,7 @@ it("Explain sends the question on screen to a supervised side chat, and opens th
   expect(second).not.toBe(targetThreadId);
   await vi.waitFor(() => expect(sentTo(second)).toHaveLength(2));
   const [, secondMessage] = sentTo(second);
-  expect(copiedQuestion((secondMessage as typeof message).text)).toEqual([
+  expect(copiedQuestion(`${(secondMessage as typeof message).text}\n`)).toEqual([
     "Question (Expiry):",
     "When do drafts expire?",
     "A. Never",

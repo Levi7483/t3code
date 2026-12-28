@@ -3860,6 +3860,7 @@ it.effect.each([
   { what: "another agent writes", expected: "stays" },
   { what: "a schedule's turn fails", expected: "stays" },
   { what: "a schedule's turn is stopped", expected: "stays" },
+  { what: "a schedule's turn asks it again", expected: "stays" },
   { what: "a schedule's turn asks something else", expected: "is joined" },
   { what: "a schedule's turn settles one of two", expected: "loses the settled part" },
   { what: "the user writes", expected: "goes" },
@@ -3883,6 +3884,7 @@ it.effect.each([
           "another agent writes": NOTHING_FOUND,
           "a schedule's turn fails": NOTHING_FOUND,
           "a schedule's turn is stopped": NOTHING_FOUND,
+          "a schedule's turn asks it again": FORMAT_FOUND,
           "a schedule's turn asks something else": () => Effect.succeed({ questions: [version] }),
           "a schedule's turn settles one of two": () =>
             Effect.succeed({ questions: [], settled: [0] }),

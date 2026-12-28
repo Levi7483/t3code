@@ -30,7 +30,7 @@ import * as Stream from "effect/Stream";
 
 import { DispatchCondition } from "../orchestration-v2/DispatchCondition.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
-import { CLOSED_BY_T3 } from "../orchestration-v2/plainTextQuestion.ts";
+import { CLOSED_BY_T3, plainTextQuestionIds } from "../orchestration-v2/plainTextQuestion.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
@@ -105,7 +105,12 @@ const make = Effect.gen(function* () {
     )
   )`;
 
-  const countAnswered = Effect.fnUntraced(function* (runId: InitiativeRunId, threadId: ThreadId) {
+  /** Since the last message before this was asked, so that a later report can't take it from the user. */
+  const countAnswered = Effect.fnUntraced(function* (
+    runId: InitiativeRunId,
+    threadId: ThreadId,
+    requestId: RuntimeRequestId,
+  ) {
     const [row] = yield* sql<{ readonly count: number }>`
       SELECT COUNT(DISTINCT request_id) AS "count" FROM initiative_run_decisions
       WHERE run_id = ${runId} AND thread_id = ${threadId} AND question_state = 'answered'
@@ -119,6 +124,10 @@ const make = Effect.gen(function* () {
         AND created_at > COALESCE((
           SELECT MAX(message.created_at) FROM orchestration_v2_projection_messages message
           WHERE message.thread_id = ${threadId} AND message.role = 'user'
+            AND message.created_at <= (
+              SELECT created_at FROM orchestration_v2_projection_runtime_requests
+              WHERE runtime_request_id = ${requestId}
+            )
             AND message.message_id NOT IN (
               SELECT ${answerMessageId("")} || request_id FROM initiative_run_decisions
               WHERE run_id = ${runId} AND thread_id = ${threadId} AND request_id IS NOT NULL
@@ -164,13 +173,14 @@ const make = Effect.gen(function* () {
   const askedEarlier = Effect.fnUntraced(function* (item: QuestionItem) {
     const rows = yield* sql<{ readonly runId: RunId }>`
       -- Followed question by question: what was open beside it may have come from elsewhere.
-      WITH RECURSIVE asking(run_id, question) AS (
-        SELECT item.run_id, json_extract(asked.value, '$.question')
+      -- By id, because the words of a question can change.
+      WITH RECURSIVE asking(run_id, question_id) AS (
+        SELECT item.run_id, json_extract(asked.value, '$.id')
         FROM orchestration_v2_projection_turn_items item,
           json_each(item.payload_json, '$.questions') asked
         WHERE item.turn_item_id = ${item.id}
         UNION
-        SELECT earlier.run_id, asking.question FROM asking
+        SELECT earlier.run_id, json_extract(was.value, '$.id') FROM asking
         JOIN orchestration_v2_projection_runs run ON run.run_id = asking.run_id
         JOIN orchestration_v2_projection_runs prior
           ON prior.thread_id = run.thread_id AND prior.ordinal < run.ordinal
@@ -179,12 +189,27 @@ const make = Effect.gen(function* () {
         JOIN orchestration_v2_projection_turn_items earlier
           ON earlier.run_id = prior.run_id AND earlier.type = 'user_input_request'
           AND json_extract(earlier.payload_json, '$.requestId') = request.runtime_request_id
+        JOIN json_each(earlier.payload_json, '$.questions') was
         WHERE json_extract(request.payload_json, '$.decision') = ${CLOSED_BY_T3}
           -- Closed by the check of this turn, not by that of a turn between them.
           AND request.resolved_at >= run.completed_at
-          AND EXISTS (
-            SELECT 1 FROM json_each(earlier.payload_json, '$.questions') asked
-            WHERE json_extract(asked.value, '$.question') = asking.question
+          AND (
+            json_extract(was.value, '$.id') = asking.question_id
+            -- One that is gone may be the new one in other words, so the user decides.
+            OR (
+              NOT EXISTS (
+                SELECT 1 FROM json_each(earlier.payload_json, '$.questions') old
+                WHERE json_extract(old.value, '$.id') = asking.question_id
+              )
+              AND json_extract(was.value, '$.id') NOT IN (
+                SELECT json_extract(now.value, '$.id')
+                FROM orchestration_v2_projection_turn_items later,
+                  json_each(later.payload_json, '$.questions') now
+                WHERE later.run_id = asking.run_id AND later.type = 'user_input_request'
+                  AND json_extract(later.payload_json, '$.requestId')
+                    = ${PLAIN_TEXT_QUESTION_REQUEST_PREFIX} || asking.run_id
+              )
+            )
           )
       )
       SELECT DISTINCT run_id AS "runId" FROM asking WHERE run_id <> ${item.runId}
@@ -302,14 +327,21 @@ const make = Effect.gen(function* () {
       return;
     }
     if (saved.length === 0) {
+      const isPlainText = isPlainTextQuestionId(requestId);
+      const earlier = isPlainText ? yield* askedEarlier(item) : [];
       const reason = waitsForUser({
         request,
         questions: item.questions,
-        answeredSinceMessage: yield* countAnswered(runId, threadId),
+        answeredSinceMessage: Math.max(
+          ...(yield* Effect.forEach(
+            [requestId, ...earlier.map((asked) => plainTextQuestionIds(asked).requestId)],
+            (asked) => countAnswered(runId, threadId, asked),
+          )),
+        ),
         repeatsInText:
-          isPlainTextQuestionId(requestId) &&
+          isPlainText &&
           Option.isSome(
-            yield* Effect.findFirst([askedRunId, ...(yield* askedEarlier(item))], (asked) =>
+            yield* Effect.findFirst([askedRunId, ...earlier], (asked) =>
               repeatsInText(runId, threadId, asked),
             ),
           ),

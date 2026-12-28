@@ -8,6 +8,7 @@ import { expect, it } from "vite-plus/test";
 
 import { makeMessage, makeRun } from "../../testkit/PersistenceFixtures.ts";
 import {
+  joinQuestions,
   latestRealRun,
   mayContainQuestion,
   repliesToRead,
@@ -373,4 +374,41 @@ it("questions that read the same are told apart by their context", () => {
     { question: "The archive is big. Delete it?" },
     ...questions.slice(2),
   ]);
+});
+
+it("a check shows each question once, and one that still waits keeps its text and id", () => {
+  const ask = (question: string, context?: string) => ({
+    header: "Cleanup",
+    question,
+    ...(context === undefined ? {} : { context }),
+    options: [],
+  });
+  const backup = { ...ask("Delete it?", "The backup is old."), id: "question-1" };
+  const port = { ...ask("Which port?"), id: "question-3" };
+  const join = (
+    settled: ReadonlyArray<number>,
+    found: ReadonlyArray<ReturnType<typeof ask>>,
+    shown = [backup, port],
+  ) =>
+    joinQuestions({
+      shown,
+      settled,
+      found,
+      openElsewhere: [ask("Ship it?", "The docs are done."), ask("Merge it?")],
+    });
+  const archive = ask("Delete it?", "The archive is big.");
+  const again = ask("delete  it?", "The backup is old. ");
+
+  expect(join([], [again, ask("Which port?")])).toEqual({ waiting: [backup, port], added: [] });
+  expect(join([], [archive]).added).toEqual([{ ...archive, id: "question-4" }]);
+  expect(join([0], [again]).waiting, "settled and asked again").toEqual([backup, port]);
+  expect(join([0, 1], [archive])).toEqual({
+    waiting: [],
+    added: [{ ...archive, id: "question-4" }],
+  });
+  const found = [ask("Ship it?", "The docs are done."), ask("Merge it?")];
+  expect(join([], found).added).toMatchObject([{ question: "Merge it?" }]);
+  // Two open requests from before questions were joined.
+  const both = join([], [], [backup, { ...port, id: backup.id }]);
+  expect(both.waiting.map(({ id }) => id)).toEqual(["question-1", "question-2"]);
 });
