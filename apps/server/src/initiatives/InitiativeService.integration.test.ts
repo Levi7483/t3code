@@ -1923,7 +1923,11 @@ it.effect("two initiatives in one project never see each other, nor does an ordi
           coordinator: yield* (yield* agentOf(release.coordinator)).tools,
           worker: yield* (yield* agentOf(release.worker)).tools,
           ordinary: yield* stranger.tools,
-        }).toEqual({ coordinator: memoryTools, worker: memoryTools, ordinary: [] });
+        }).toEqual({
+          coordinator: memoryTools,
+          worker: [...memoryTools, "initiative_phase"],
+          ordinary: [],
+        });
 
         yield* (yield* agentOf(cleanup.worker)).write({ text: "Only for Cleanup" });
         expect((yield* t3.details(cleanup.id)).memory.trimEnd()).toBe("Only for Cleanup");

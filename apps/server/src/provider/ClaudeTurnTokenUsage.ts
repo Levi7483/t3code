@@ -49,22 +49,47 @@ function withEarlierSegmentUsage(
   return total;
 }
 
+/** One model's counts. `input` includes the cache reads and writes. */
+interface ClaudeModelCounts {
+  readonly input: number;
+  readonly cacheRead: number;
+  readonly cacheWrite: number;
+  readonly output: number;
+}
+
 /** Per-model totals from the SDK's `modelUsage`, which grows for the life of one CLI process. */
-export type ClaudeModelLedger = ReadonlyMap<
-  string,
-  { readonly input: number; readonly output: number }
->;
+export type ClaudeModelLedger = ReadonlyMap<string, ClaudeModelCounts>;
 
 export interface ClaudeLedgerUsage {
   readonly inputTokens: number;
   readonly outputTokens: number;
+  readonly models: ClaudeModelLedger;
 }
+
+export const NO_CLAUDE_LEDGER_USAGE: ClaudeLedgerUsage = {
+  inputTokens: 0,
+  outputTokens: 0,
+  models: new Map(),
+};
+
+const NO_COUNTS: ClaudeModelCounts = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+
+const combineCounts = (
+  left: ClaudeModelCounts,
+  right: ClaudeModelCounts,
+  sign: 1 | -1,
+): ClaudeModelCounts => ({
+  input: left.input + sign * right.input,
+  cacheRead: left.cacheRead + sign * right.cacheRead,
+  cacheWrite: left.cacheWrite + sign * right.cacheWrite,
+  output: left.output + sign * right.output,
+});
 
 /** Unknown when absent or empty: a process that did model work never reports an empty ledger. */
 export function claudeModelLedger(modelUsage: unknown): ClaudeModelLedger | undefined {
   if (typeof modelUsage !== "object" || modelUsage === null) return undefined;
   if (Object.keys(modelUsage).length === 0) return undefined;
-  const ledger = new Map<string, { readonly input: number; readonly output: number }>();
+  const ledger = new Map<string, ClaudeModelCounts>();
   for (const [model, entry] of Object.entries(modelUsage as Record<string, unknown>)) {
     const fields = (entry ?? {}) as Record<string, unknown>;
     const input = finiteNonNegativeInteger(fields.inputTokens);
@@ -72,7 +97,12 @@ export function claudeModelLedger(modelUsage: unknown): ClaudeModelLedger | unde
     if (input === undefined || output === undefined) return undefined;
     const cacheRead = finiteNonNegativeInteger(fields.cacheReadInputTokens) ?? 0;
     const cacheWrite = finiteNonNegativeInteger(fields.cacheCreationInputTokens) ?? 0;
-    ledger.set(model, { input: input + cacheRead + cacheWrite, output });
+    ledger.set(model, {
+      input: input + cacheRead + cacheWrite,
+      cacheRead,
+      cacheWrite,
+      output,
+    });
   }
   return ledger;
 }
@@ -120,24 +150,63 @@ export function claudeLedgerDelta(
       return undefined;
     }
   }
+  const models = new Map<string, ClaudeModelCounts>();
   for (const [model, after] of current) {
-    const before = previous.get(model);
-    inputTokens += after.input - (before?.input ?? 0);
-    outputTokens += after.output - (before?.output ?? 0);
+    const growth = combineCounts(after, previous.get(model) ?? NO_COUNTS, -1);
+    inputTokens += growth.input;
+    outputTokens += growth.output;
+    models.set(model, growth);
   }
-  return { inputTokens, outputTokens };
+  return { inputTokens, outputTokens, models };
 }
 
 export function addClaudeLedgerUsage(
   left: ClaudeLedgerUsage | undefined,
   right: ClaudeLedgerUsage | undefined,
 ): ClaudeLedgerUsage | undefined {
-  return left === undefined || right === undefined
-    ? undefined
-    : {
-        inputTokens: left.inputTokens + right.inputTokens,
-        outputTokens: left.outputTokens + right.outputTokens,
-      };
+  if (left === undefined || right === undefined) return undefined;
+  const models = new Map(left.models);
+  for (const [model, counts] of right.models) {
+    models.set(model, combineCounts(models.get(model) ?? NO_COUNTS, counts, 1));
+  }
+  return {
+    inputTokens: left.inputTokens + right.inputTokens,
+    outputTokens: left.outputTokens + right.outputTokens,
+    models,
+  };
+}
+
+/** What each model used beyond the main agent. Unknown when the main agent's part can't be told apart. */
+function otherUsageByModel(
+  ledger: ClaudeModelLedger,
+  rootModels: ReadonlySet<string> | undefined,
+  main: ClaudeModelCounts,
+) {
+  const [rootModel] = rootModels?.size === 1 ? rootModels : [];
+  // The ledger can name a model with the `[1m]` suffix that its messages leave out.
+  const rootEntries = [...ledger.keys()].filter(
+    (model) => model.replace(CLAUDE_1M_SUFFIX, "") === rootModel?.replace(CLAUDE_1M_SUFFIX, ""),
+  );
+  if (rootEntries.length !== 1) return undefined;
+  const models = [];
+  for (const [model, counts] of ledger) {
+    const other = model === rootEntries[0] ? combineCounts(counts, main, -1) : counts;
+    if (
+      Math.min(other.cacheRead, other.cacheWrite, other.output) < 0 ||
+      other.cacheRead + other.cacheWrite > other.input
+    ) {
+      return undefined;
+    }
+    if (other.input + other.output === 0) continue;
+    models.push({
+      model,
+      inputTokens: other.input,
+      cachedInputTokens: other.cacheRead,
+      cacheCreationTokens: other.cacheWrite,
+      outputTokens: other.output,
+    });
+  }
+  return models.length === 0 ? undefined : models;
 }
 
 export interface ClaudeTurnObservations {
@@ -207,6 +276,15 @@ export function normalizeClaudeTurnTokenUsage(
   }
 
   // The result omits subagent and compaction work that the process-wide ledger records.
+  const otherModels =
+    observed.ledger === undefined || inputTokens === undefined || rawOutputTokens === undefined
+      ? undefined
+      : otherUsageByModel(observed.ledger.models, observed.rootModels, {
+          input: inputTokens,
+          cacheRead: cachedInputTokens ?? 0,
+          cacheWrite: cacheCreationTokens ?? 0,
+          output: rawOutputTokens,
+        });
   const otherUsage =
     observed.ledger !== undefined &&
     inputTokens !== undefined &&
@@ -216,6 +294,7 @@ export function normalizeClaudeTurnTokenUsage(
       ? {
           inputTokens: observed.ledger.inputTokens - inputTokens,
           outputTokens: observed.ledger.outputTokens - rawOutputTokens,
+          ...(otherModels === undefined ? {} : { models: otherModels }),
         }
       : undefined;
   const commonUsage = {

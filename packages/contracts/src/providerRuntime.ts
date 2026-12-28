@@ -66,7 +66,22 @@ const TurnTokenUsageCommonFields = {
   localCommand: Schema.optional(Schema.Boolean),
   // Provider-ledger counts beyond the main agent, such as native subagents and compaction.
   otherUsage: Schema.optional(
-    Schema.Struct({ inputTokens: NonNegativeInt, outputTokens: NonNegativeInt }),
+    Schema.Struct({
+      inputTokens: NonNegativeInt,
+      outputTokens: NonNegativeInt,
+      // The same counts by model. Absent when unknown, and on turns from before it was recorded.
+      models: Schema.optional(
+        Schema.Array(
+          Schema.Struct({
+            model: TrimmedNonEmptyStringSchema,
+            inputTokens: NonNegativeInt,
+            cachedInputTokens: NonNegativeInt,
+            cacheCreationTokens: NonNegativeInt,
+            outputTokens: NonNegativeInt,
+          }),
+        ),
+      ),
+    }),
   ),
 };
 export const TurnTokenUsage = Schema.Union([

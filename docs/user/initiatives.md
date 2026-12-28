@@ -125,6 +125,14 @@ Both are stored with T3 Code's data on that environment, not in your repository,
 
 Tasks you add in the **Scheduled tasks** tab send their prompt to the coordinator chat. They also appear in **Settings → Scheduled tasks**. See [Scheduled tasks and webhooks](./project-settings.md#scheduled-tasks-and-webhooks).
 
+## See where the tokens go
+
+The **Tokens** tab in the **Overview** panel adds up what the coordinator, its workers and their helpers used: by kind of work, by task and worker, and by model. New input, cached input and output are counted apart. Select **Refresh** to include turns that ended since you opened the tab. The cost is an estimate at API prices, not a bill.
+
+Agents say what kind of work each turn does, such as planning, review or testing. A turn with several kinds, or whose agent didn't say, counts as **Mixed**, so older work is mostly there. The coordinator's chat is always **Coordination**, and what you ask in side chats is **Other**.
+
+The numbers cover only what providers report to T3 Code. The tab lists what is missing, such as turns that ended without a count. A deleted worker stays in the total.
+
 ## Link a Linear project
 
 An initiative can follow one Linear project, so its open issues become the initiative's tasks. You need a Linear API key saved in **Settings** first. See [Issues](./source-control.md#issues).

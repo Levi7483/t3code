@@ -1,0 +1,147 @@
+import type * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import { InitiativeError } from "@t3tools/contracts/initiative";
+import { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
+import type { InitiativeUsage, InitiativeUsageAmount } from "@t3tools/contracts/initiativeUsage";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
+
+import "~/index.css";
+
+import { ENVIRONMENT_ID, type FakeDriver } from "../../../test/fakeEnvironment";
+import { fakeInitiative, serveInitiative } from "../../../test/initiativeFixtures";
+import { openApp } from "../../../test/openApp";
+
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the socket is the only fake layer, and openApp needs it mocked from the test file
+vi.mock(
+  "../../../../../packages/client-runtime/src/connection/driver.ts",
+  async (importOriginal) => {
+    const [actual, { fakeDriver }, Layer] = await Promise.all([
+      importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
+      import("../../../test/fakeEnvironment"),
+      import("effect/Layer"),
+    ]);
+    return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
+  },
+);
+
+const amount = (
+  newInputTokens: number,
+  cachedInputTokens: number,
+  outputTokens: number,
+  costUsd: number,
+  change: Partial<InitiativeUsageAmount> = {},
+): InitiativeUsageAmount => ({
+  newInputTokens,
+  cachedInputTokens,
+  unsplitInputTokens: 0,
+  outputTokens,
+  costUsd,
+  unpricedTokens: 0,
+  ...change,
+});
+
+it("shows tokens by kind, worker and model, reads them again on request, and says what is missing", async () => {
+  const { initiative, coordinator, worker } = fakeInitiative("tokens");
+  const builder = worker("builder", "Build the landing page");
+  const chat = amount(10_000, 400_000, 2_000, 0.5);
+  const building = amount(200_000, 3_000_000, 40_000, 4.25);
+  const old = amount(0, 0, 1_000, 0, { unsplitInputTokens: 90_000, unpricedTokens: 91_000 });
+  const usage: InitiativeUsage = {
+    total: amount(210_000, 3_400_000, 43_000, 4.75, {
+      unsplitInputTokens: 90_000,
+      unpricedTokens: 91_000,
+    }),
+    kinds: [
+      { kind: "implementation", total: building },
+      { kind: "coordination", total: chat },
+      { kind: "mixed", total: old },
+    ],
+    models: [
+      { model: "claude-opus-5-6", total: amount(210_000, 3_400_000, 42_000, 4.75) },
+      { model: null, total: old },
+    ],
+    threads: [
+      {
+        threadId: builder.id,
+        title: builder.title,
+        role: "worker",
+        deleted: false,
+        tasks: [{ id: InitiativeTaskId.make("landing"), title: "Landing page" }],
+        total: building,
+        helpers: amount(50_000, 0, 0, 0.5),
+      },
+      {
+        threadId: initiative.id,
+        title: initiative.name,
+        role: "coordinator",
+        deleted: false,
+        tasks: [],
+        total: chat,
+        helpers: amount(0, 0, 0, 0),
+      },
+      {
+        threadId: ThreadId.make("gone"),
+        title: "",
+        role: "worker",
+        deleted: true,
+        tasks: [],
+        total: old,
+        helpers: amount(0, 0, 0, 0),
+      },
+    ],
+    otherThreads: { count: 0, total: amount(0, 0, 0, 0) },
+    notCounted: { runningTurns: 1, silentTurns: 2, partialTurns: 0 },
+    pricesFrom: "2026-03-01T00:00:00.000Z",
+  };
+  using server = serveInitiative(initiative, [coordinator, builder], {
+    usage: (index) =>
+      index === 1
+        ? Effect.fail(
+            new InitiativeError({
+              reason: "failed",
+              message: "Could not read this initiative's tokens.",
+            }),
+          )
+        : Effect.succeed(
+            index === 0 ? usage : { ...usage, total: { ...usage.total, outputTokens: 1_043_000 } },
+          ),
+  });
+  await page.viewport(1400, 900);
+  await using app = await openApp("/initiatives");
+  await page.getByRole("main").getByText(initiative.name, { exact: true }).click();
+  await page.getByRole("button", { name: "Tokens", exact: true }).click();
+
+  await expect.element(page.getByText("3.74M tokens")).toBeVisible();
+  await expect.element(page.getByText("about $4.75")).toBeVisible();
+  await expect.element(page.getByText(/not a bill.*leaves out 91K tokens/)).toBeVisible();
+  const cells = (table: string, row: RegExp) =>
+    page
+      .getByRole("table", { name: table })
+      .getByRole("row", { name: row })
+      .getByRole("cell")
+      .elements()
+      .map(({ textContent }) => textContent);
+  expect(cells("By kind of work", /^Implementation/)).toEqual(["200K", "3M", "0", "40K", "$4.25"]);
+  expect(cells("By kind of work", /^Mixed/)).toEqual(["0", "0", "90K", "1K", "Unpriced"]);
+  expect(cells("By task and worker", /Landing page.*50K by its helpers/)).toHaveLength(5);
+  expect(cells("By task and worker", /^The initiative's own chat/)).toHaveLength(5);
+  expect(cells("By task and worker", /^Deleted worker/)).toHaveLength(5);
+  expect(cells("By model", /^Model not reported/)).toHaveLength(5);
+  await expect.element(page.getByText(/^1 turn is still running/)).toBeVisible();
+  await expect.element(page.getByText(/^2 turns ended without a token count/)).toBeVisible();
+  expect(server.usageReads()).toBe(1);
+
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect.element(page.getByText("Could not read this initiative's tokens.")).toBeVisible();
+  await expect.element(page.getByText("3.74M tokens")).toBeVisible();
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await expect.element(page.getByText("4.74M tokens")).toBeVisible();
+  expect(server.usageReads()).toBe(3);
+
+  await page.getByRole("link", { name: builder.title }).click();
+  await vi.waitFor(() => {
+    expect(app.router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${builder.id}`);
+  });
+});

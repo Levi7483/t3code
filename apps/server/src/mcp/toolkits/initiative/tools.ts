@@ -1,3 +1,4 @@
+import { InitiativeWorkPhase } from "@t3tools/contracts/initiativeUsage";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Schema from "effect/Schema";
 import * as McpSchema from "effect/ai/McpSchema";
@@ -61,4 +62,24 @@ const MemoryWriteTool = Tool.make("initiative_memory_write", {
   .annotate(Tool.Destructive, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.onlyInInitiative);
 
-export const InitiativeToolkit = Toolkit.make(MemoryReadTool, MemoryWriteTool);
+const PhaseTool = Tool.make("initiative_phase", {
+  ...shared,
+  description:
+    "Say what kind of work this turn is mainly for, so the user sees where tokens go. Call it once in every turn, together with your first other tool call: a new message starts a new turn, and an earlier call doesn't count for it. Call it again only if the turn takes on a second job: it then counts as mixed. Only the thread's main agent calls it, not its built-in subagents.",
+  parameters: Schema.Struct({
+    phase: InitiativeWorkPhase.annotate({
+      description:
+        "fixing: correcting work that a review, a check or the user found wrong. testing: only when testing is the job. Testing your own change belongs to implementation or fixing.",
+    }),
+  }),
+  success: Schema.Struct({ saved: Schema.Literal(true) }),
+})
+  .annotate(Tool.Title, "Name this turn's kind of work")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  // Loaded up front: finding it first would cost a request in every turn.
+  .annotate(Tool.Meta, { "anthropic/alwaysLoad": true })
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.onlyForWorkers);
+
+export const InitiativeToolkit = Toolkit.make(MemoryReadTool, MemoryWriteTool, PhaseTool);

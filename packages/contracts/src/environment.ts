@@ -259,6 +259,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   initiatives: Schema.optionalKey(Schema.Boolean),
   /** Server saves what the user last saw of an initiative; older servers answer with a defect. */
   initiativeLastSeen: Schema.optionalKey(Schema.Boolean),
+  /** Server adds up an initiative's tokens; older servers answer the call with a defect. */
+  initiativeUsage: Schema.optionalKey(Schema.Boolean),
   /** Server keeps each initiative's tasks; older servers answer their calls with a defect. */
   initiativeTasks: Schema.optionalKey(Schema.Boolean),
   /** Server saves which of an initiative's tasks the user approved, and starts those itself. */

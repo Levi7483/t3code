@@ -43,6 +43,8 @@ export const claudeReadOnlyTools = [
   MessageToolkit.tools.send_to_user,
   ThreadToolkit.tools.t3_submit_output,
   InitiativeToolkit.tools.initiative_memory_read,
+  // Saves a label for the initiative's token view. Asking for it would stop every turn.
+  InitiativeToolkit.tools.initiative_phase,
   InitiativeTaskToolkit.tools.initiative_task_list,
   InitiativeTaskToolkit.tools.initiative_task_read,
 ] as const;
@@ -67,6 +69,7 @@ export const codexReadOnlyTools = [
   HomeWidgetToolkit.tools.t3_widget_list,
   PreviewControlsToolkit.tools.t3_preview_list,
   InitiativeToolkit.tools.initiative_memory_read,
+  InitiativeToolkit.tools.initiative_phase,
   InitiativeTaskToolkit.tools.initiative_task_list,
   InitiativeTaskToolkit.tools.initiative_task_read,
   IssuesToolkit.tools.list_issues,

@@ -1824,6 +1824,11 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.initiativeTasksSubscribeDetails,
       idleTtlMs: 0,
     }),
+    // The server reads every turn for this, so it is asked when the view opens and on request only.
+    initiativeUsage: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:initiatives:usage",
+      tag: WS_METHODS.initiativeUsageRead,
+    }),
     initiativeLinearLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:initiative-linear:live",
       tag: WS_METHODS.initiativeLinearSubscribe,

@@ -439,6 +439,7 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Update", "Updating", "Updated", "initiative memory"],
     "thread-update",
   ),
+  initiative_phase: tool(["Name", "Naming", "Named", "this turn's kind of work"], "thread-update"),
   initiative_task_list: tool(["List", "Listing", "Listed", "initiative tasks"], "environment-read"),
   initiative_task_read: tool(["Read", "Reading", "Read", "an initiative task"], "environment-read"),
   initiative_task_create: tool(

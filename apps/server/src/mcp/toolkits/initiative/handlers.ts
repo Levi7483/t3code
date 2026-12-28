@@ -54,4 +54,20 @@ export const layer = McpToolAccess.toLayer(InitiativeToolkit, {
       }),
     { linkedCallers: { refused: "change this environment's initiatives" } },
   ),
+  initiative_phase: McpToolAccess.actsAsCaller(({ phase }, runId) =>
+    Effect.gen(function* () {
+      const { store, id, role } = yield* callingInitiative;
+      if (role === "coordinator" || runId === null) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message:
+            role === "coordinator"
+              ? "The coordinator's own turns always count as coordination."
+              : "This thread has no turn running, so nothing was saved.",
+        });
+      }
+      yield* store.markWork({ id, runId, phase }).pipe(Effect.mapError(toFailure));
+      return { saved: true as const };
+    }),
+  ),
 });

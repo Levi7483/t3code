@@ -998,6 +998,7 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
       [
         ...readOnlyToolNames,
         "mcp__t3-code__initiative_memory_read",
+        "mcp__t3-code__initiative_phase",
         "mcp__t3-code__initiative_task_list",
         "mcp__t3-code__initiative_task_read",
       ].sort(),
@@ -7143,12 +7144,17 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
         const [ownIn, ownOut] = scenario === "per-process" ? [2000, 60] : [110, 2];
         yield* h.claude.emitAll([
           F.init({ claude_code_version: scenario === "per-process" ? "2.1.111" : "2.1.332" }),
+          F.assistantText("OK", { model: main }),
           F.result({
             result: "OK",
             usage: { ...zeroUsage, input_tokens: ownIn, output_tokens: ownOut },
             modelUsage: {
               [main]: modelUsage(histIn + ownIn, histOut + ownOut),
-              [helper]: modelUsage(90_000, 3000),
+              [helper]: {
+                ...modelUsage(20_000, 3000),
+                cacheReadInputTokens: 60_000,
+                cacheCreationInputTokens: 10_000,
+              },
             },
           }),
         ]);
@@ -7164,7 +7170,21 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
         });
         assert.deepEqual(
           completed.providerTurn.turnTokenUsage?.otherUsage,
-          scenario === "no anchor" ? undefined : { inputTokens: 90_000, outputTokens: 3000 },
+          scenario === "no anchor"
+            ? undefined
+            : {
+                inputTokens: 90_000,
+                outputTokens: 3000,
+                models: [
+                  {
+                    model: helper,
+                    inputTokens: 90_000,
+                    cachedInputTokens: 60_000,
+                    cacheCreationTokens: 10_000,
+                    outputTokens: 3000,
+                  },
+                ],
+              },
         );
       }).pipe(Effect.provide(layerAdapterTest)),
   );

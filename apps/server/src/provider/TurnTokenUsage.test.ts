@@ -151,8 +151,20 @@ describe("billable native turn usage", () => {
 
   it("measures Claude ledger growth only from a known, nondecreasing baseline", () => {
     const ledger = (output: number) =>
-      claudeModelLedger({ "claude-sonnet-4-6": { inputTokens: 100, outputTokens: output } });
-    expect(claudeLedgerDelta(ledger(10), ledger(25))).toEqual({ inputTokens: 0, outputTokens: 15 });
+      claudeModelLedger({
+        "claude-sonnet-4-6": {
+          inputTokens: 100,
+          cacheReadInputTokens: output * 2,
+          outputTokens: output,
+        },
+      });
+    expect(claudeLedgerDelta(ledger(10), ledger(25))).toEqual({
+      inputTokens: 30,
+      outputTokens: 15,
+      models: new Map([
+        ["claude-sonnet-4-6", { input: 30, cacheRead: 30, cacheWrite: 0, output: 15 }],
+      ]),
+    });
     expect(claudeLedgerDelta(ledger(25), ledger(10))).toBeUndefined();
     expect(claudeLedgerDelta(undefined, ledger(10))).toBeUndefined();
     expect(claudeModelLedger({})).toBeUndefined();
