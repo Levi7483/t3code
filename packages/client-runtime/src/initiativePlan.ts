@@ -264,13 +264,15 @@ export function canStartOn({
 
 /** Whether a task that others wait for is done, by what the server goes by. */
 function countsAsDone(
-  { task, stage }: InitiativeTaskRow,
+  { task, stage, heldByFailure }: InitiativeTaskRow,
   workersRead: boolean,
 ): "done" | "not-done" | "unsure" {
   if (!isFinished(task)) return "not-done";
+  if (initiativeTaskStage(task, null) !== null) return "done";
   // Whether a live worker is still done only its own thread can tell.
-  const isKnown = initiativeTaskStage(task, null) !== null || (workersRead && stage === "done");
-  return isKnown ? "done" : "unsure";
+  if (!workersRead) return "unsure";
+  if (heldByFailure) return "not-done";
+  return stage === "done" ? "done" : "unsure";
 }
 
 /** What a task would wait for once approved. "unsure" wherever the server may see it otherwise. */

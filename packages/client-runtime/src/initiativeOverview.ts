@@ -95,23 +95,21 @@ export function initiativeWorkerPlacement(
     shell.lastTurnFailed ? { ...shell, status: "failed" } : shell,
     pendingSubagentRequest,
   );
-  switch (resolveThreadListStatus(thread)) {
+  const status = resolveThreadListStatus(thread);
+  switch (status) {
     case "approval":
       return { group: "waiting", reason: "approval" };
     case "input":
     case "action":
     case "request":
       return { group: "waiting", reason: "answer" };
-    case "failed":
-      return { group: "waiting", reason: "failed" };
-    case "limited":
-      return { group: "waiting", reason: "limited" };
     case "preparing":
     case "working":
     case "waiting":
       return { group: "working", reason: null };
   }
   if (shell.settledOverride === "settled") return { group: "resolved", reason: null };
+  if (status === "failed" || status === "limited") return { group: "waiting", reason: status };
   const linked = visibleThreadPullRequests(thread.pullRequests);
   // One found a moment ago, or that could not be read, has no state; it is almost always open.
   const branch = thread.branchPullRequest;

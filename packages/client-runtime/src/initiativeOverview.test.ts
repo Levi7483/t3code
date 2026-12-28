@@ -87,9 +87,34 @@ describe("initiativeWorkerPlacement", () => {
     ],
     ["a question", asks("user_input"), { group: "waiting", reason: "answer" }],
     [
-      "a failure beats a mark resolved and a merged pull request",
+      "marked resolved beats a failure",
       { status: "failed", ...settled, pullRequests: [pullRequest(12, "merged")] },
-      { group: "waiting", reason: "failed" },
+      { group: "resolved", reason: null },
+    ],
+    [
+      "marked resolved beats a failure behind a message removed before it started",
+      { status: "cancelled", lastTurnFailed: true, ...settled },
+      { group: "resolved", reason: null },
+    ],
+    [
+      "marked resolved beats a usage limit",
+      { status: "failed", lastErrorClass: "usage_limit", ...settled },
+      { group: "resolved", reason: null },
+    ],
+    [
+      "an approval beats marked resolved",
+      { ...asks("command"), ...settled },
+      { group: "waiting", reason: "approval" },
+    ],
+    [
+      "a question beats marked resolved",
+      { ...asks("user_input"), ...settled },
+      { group: "waiting", reason: "answer" },
+    ],
+    [
+      "running beats marked resolved",
+      { status: "running", ...settled },
+      { group: "working", reason: null },
     ],
     [
       "a failure behind a message removed before it started",

@@ -24,6 +24,11 @@ export interface InitiativeTaskRow {
   /** Null while the worker's thread is not loaded. */
   readonly workerTitle: string | null;
   readonly failedSetup: FailedSetup | null;
+  /**
+   * Its worker's last turn failed, so the work may be incomplete. The server then holds back what
+   * waits for the task until it is marked done, even once the worker is settled.
+   */
+  readonly heldByFailure: boolean;
 }
 
 /** A worker's run whose workspace could not be set up, which the user can try again. */
@@ -99,6 +104,10 @@ export function initiativeTaskRows(input: {
       workerTitle: worker === undefined ? null : formatSubagentDisplayTitle(worker.shell.title),
       failedSetup:
         stage !== "needs-you" || worker === undefined ? null : failedSetupOf(worker.shell),
+      heldByFailure:
+        task.resolution === null &&
+        task.worker?.gone === null &&
+        (worker?.shell.status === "failed" || worker?.shell.lastTurnFailed === true),
     };
   });
 }
