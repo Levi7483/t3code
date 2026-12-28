@@ -860,7 +860,12 @@ const make = Effect.gen(function* () {
               .filter(({ number }) => number === access.number)
               .map((row) => ({
                 row,
-                marks: { userReadied: false, notDraft: false, seenDraft: true, seenAt },
+                marks: {
+                  userReadied: false,
+                  notDraft: false,
+                  seenDraft: true,
+                  seenAt: row.seenAt === null ? null : seenAt,
+                },
               }))
           : held.some(({ userMerged }) => userMerged === "auto-merge")
             ? (yield* landingOf(access, {
@@ -885,6 +890,8 @@ const make = Effect.gen(function* () {
       const { access, caller, confirmHeld, stackNumbers, operation } = input;
       const action = heldAction(input.action);
       if (action === null) {
+        // The watch saves its own draft in the same look. Marking it changed would discard that look.
+        if (input.action === "draft" && caller.kind !== "user") return yield* send(undefined);
         return yield* send(undefined).pipe(
           Effect.tap(() => forgetMarks(access, input.action, stackNumbers)),
         );

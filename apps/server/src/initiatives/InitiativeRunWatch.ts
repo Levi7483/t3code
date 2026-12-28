@@ -191,14 +191,7 @@ const make = Effect.gen(function* () {
       seen.state === "open" &&
       (seen.autoMergeEnabled === undefined || seen.isDraft === undefined || row.seenAt === null)
     ) {
-      // Detail can be cached for a minute. Keep what the fresh summary already told us.
-      const detail = yield* pullRequests.detail({ ...ref, allowStale: false });
-      seen = {
-        ...detail,
-        ...seen,
-        isDraft: seen.isDraft ?? detail.isDraft,
-        autoMergeEnabled: seen.autoMergeEnabled ?? detail.autoMergeEnabled,
-      };
+      seen = yield* readFresh(ref);
     }
     return { seen, observedAt: Math.min(askedAt, seen.observedAt ?? askedAt) };
   });
