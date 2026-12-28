@@ -10794,7 +10794,9 @@ it.effect(
           expect(yield* state).toBe("ended");
           yield* review;
 
-          yield* answer(FORMAT_QUESTION.question, { answer: "keep" });
+          yield* answer(`${FORMAT_QUESTION.question}\n\n${FORMAT_QUESTION.context}`, {
+            answer: "keep",
+          });
           const encoding = yield* answer("Which encoding?", { answer: "change", text: "UTF-8" });
           yield* finishInterview;
           expect(host.writes).toEqual(["ready #1"]);
