@@ -246,11 +246,15 @@ it.effect("drafting in T3 restores the hold before the next host check", () =>
       expect(yield* kit.questions(runId)).toEqual([]);
 
       // Draft once after the user's own click and once after an outside change.
-      for (const count of [1, 2]) {
-        yield* kit.click(12, "draft");
+      const drafts = [
+        kit.click(12, "draft"),
+        kit.pullRequests.runAction({ ...kit.ref(12), action: "draft" }, { kind: "workflow" }),
+      ];
+      for (const [index, draft] of drafts.entries()) {
+        yield* draft;
         kit.host.set(12, { isDraft: false });
         yield* kit.pass(runId);
-        expect(yield* kit.questions(runId)).toHaveLength(count);
+        expect(yield* kit.questions(runId)).toHaveLength(index + 1);
       }
     }),
   ),

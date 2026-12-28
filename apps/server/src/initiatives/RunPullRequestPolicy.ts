@@ -891,7 +891,7 @@ const make = Effect.gen(function* () {
       const action = heldAction(input.action);
       if (action === null) {
         // The watch saves its own draft in the same look. Marking it changed would discard that look.
-        if (input.action === "draft" && caller.kind !== "user") return yield* send(undefined);
+        if (input.action === "draft" && caller.kind === "server") return yield* send(undefined);
         return yield* send(undefined).pipe(
           Effect.tap(() => forgetMarks(access, input.action, stackNumbers)),
         );

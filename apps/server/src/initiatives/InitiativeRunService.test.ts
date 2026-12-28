@@ -24,6 +24,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
+import * as Scheduler from "effect/Scheduler";
 import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -1114,6 +1115,10 @@ it.effect("an agent of its own checks the finished work, once for each version o
       yield* TICK;
       expect(kit.reviews).toEqual([]);
       yield* kit.endTurn(run.worker);
+      // Run the next pass before the queued reviewer fiber can start.
+      yield* Effect.andThen(first.sweep, first.sweep).pipe(
+        Effect.provideService(Scheduler.PreventSchedulerYield, true),
+      );
       yield* TestClock.adjust("1 minute");
       expect(kit.reviews).toHaveLength(1);
       expect(kit.reviews[0]!.brief).toContain("https://github.com/acme/web/pull/1");
