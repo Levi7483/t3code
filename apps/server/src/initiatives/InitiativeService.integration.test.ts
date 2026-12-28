@@ -4461,6 +4461,13 @@ it.effect("an old user message protects later helper questions after the worker 
         const reply = yield* t3.turnOf(threadId, 3);
         yield* t3.finish(reply, CHOICES);
         yield* t3.checkpointSaved(reply);
+        yield* t3.finish(yield* t3.turnOf(parent, 4), "Noted.");
+        yield* t3.resultDelivered(threadId, CHOICES);
+        yield* t3.orchestrator.dispatch({
+          type: "thread.settle",
+          threadId: parent,
+          commandId: CommandId.make("close-again"),
+        });
         const questions = yield* lookForQuestions(FORMAT_FOUND);
         yield* questions.react(threadId);
         yield* questions.sweep;
