@@ -110,7 +110,7 @@ it.each<[string, Task, OrchestrationV2ThreadShell | null, ReturnType<typeof init
   ["worker not loaded", task({ resolved: true }), null, null],
   ["approval", task(), shell(asks("command"), "open"), "needs-you"],
   ["question", task(), shell(asks("user_input")), "needs-you"],
-  ["failed, marked resolved", task(), shell({ ...failed, ...settled }, "merged"), "needs-you"],
+  ["failed, marked resolved", task(), shell({ ...failed, ...settled }, "merged"), "done"],
   [
     "failed, then a follow-up cancelled",
     task(unfinished),
@@ -118,6 +118,8 @@ it.each<[string, Task, OrchestrationV2ThreadShell | null, ReturnType<typeof init
     "needs-you",
   ],
   ["usage limit", task(), shell(outOfUsage), "needs-you"],
+  ["usage limit, marked resolved", task(), shell({ ...outOfUsage, ...settled }), "done"],
+  ["question, marked resolved", task(), shell({ ...asks("user_input"), ...settled }), "needs-you"],
   ["running, one open", task(), shell(running, "open"), "working"],
   ["running, all merged", task(), shell(running, "merged"), "working"],
   ["first run queued", task(), shell({ status: "queued" }), "working"],
