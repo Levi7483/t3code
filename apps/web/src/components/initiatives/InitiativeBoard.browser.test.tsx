@@ -569,6 +569,43 @@ it("only the question that an explanation is about can be answered beside it", a
   await expect.element(pane).toBeVisible();
 });
 
+it("a link to an explanation opens its question among several, which can still be gone through", async () => {
+  const fixture = fakeInitiative("explaining-several");
+  const question = (id: string, text: string) => ({
+    id,
+    header: "Question",
+    question: text,
+    options: [],
+  });
+  const dates = asking(
+    fixture.worker("dates", "Date worker"),
+    [question("zone", "Which time zone?"), question("form", "Which date format?")],
+    0,
+  );
+  await using opened = await openBoard(fixture, { threads: [dates] });
+  const form = openRequests();
+  const pane = page.getByTestId("side-thread-pane");
+  await form.getByRole("textbox", { name: "Your answer" }).fill("UTC");
+  await form.getByRole("button", { name: "Next", exact: true }).click();
+  await expect.element(form).toMatchTextContent(/Which date format/);
+  await form.getByRole("button", { name: "Explain", exact: true }).click();
+  await expect.element(pane).toBeVisible();
+  const { href } = opened.app.router.state.location;
+  // The user goes back and forth beside it, and leaves at the other question.
+  await form.getByRole("button", { name: /^Previous/ }).click();
+  await expect.element(form).toMatchTextContent(/Which time zone/);
+  await opened.app.router.navigate({ to: "/initiatives" });
+  await expect.element(pane).not.toBeInTheDocument();
+
+  await opened.app.router.navigate({ href });
+  await expect.element(pane).toBeVisible();
+  await expect.element(form).toMatchTextContent(/Which date format/);
+  await form.getByRole("button", { name: /^Previous/ }).click();
+  await expect.element(form).toMatchTextContent(/Which time zone/);
+  await form.getByRole("button", { name: "Next", exact: true }).click();
+  await expect.element(form).toMatchTextContent(/Which date format/);
+});
+
 it("an explanation that starts late doesn't take the place of a task opened meanwhile", async () => {
   const fixture = fakeInitiative("explaining-beside-task");
   const dates = asking(fixture.worker("dates", "Date worker"), "Which time zone?", 0);

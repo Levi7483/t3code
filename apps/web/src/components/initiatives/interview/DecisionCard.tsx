@@ -58,6 +58,8 @@ const OWN_WORDS = "";
 interface AnswerDraft {
   /** The decision as it was when this was begun: what was saved elsewhere since stays. */
   readonly seen: SeenDecision;
+  /** What was last sent of it, which is no other answer once it is saved. */
+  readonly sent?: string;
   /** The label of an option, `OWN_WORDS`, or null before the first pick. */
   readonly picked: string | null;
   /** Kept while an option is picked, so that a stray click loses none of it. */
@@ -355,8 +357,9 @@ function Answer({
   const isTooLong = text.length > INITIATIVE_RUN_TEXT_MAX_CHARS;
   const seen = draft?.seen ?? seenDecision(decision);
   const changed = changedSince(decision, seen);
+  const isOwn = answer === "change" && answerText !== null && answerText === draft?.sent;
   // The user's own answer arrives before the server's reply that it was saved.
-  const isOutdated = (changed.choice || changed.answer) && !isSaving;
+  const isOutdated = (changed.choice || (changed.answer && !isOwn)) && !isSaving;
   const clicks = useLandedClicks([`outdated:${isOutdated}`]);
   const startEditing = () => {
     if (answerText === null) setDraft({ seen, picked: null, text: "" });
@@ -388,17 +391,20 @@ function Answer({
     /** Has the focus after a refusal. */
     retryButton = button,
   ) => {
+    // The user can leave, come back and write on before the reply.
+    const sentDraft = useAnswerDrafts.getState()[id];
     setIsSaving(true);
     setError(null);
     const failure = await request;
     refocus(failure === null ? button : retryButton, () => {
       setIsSaving(false);
       setError(failure);
-      if (failure === null) setDraft(undefined);
+      if (failure === null && useAnswerDrafts.getState()[id] === sentDraft) setDraft(undefined);
     });
   };
   const saveChange = (replaced: SeenDecision) => {
     setConfirming(null);
+    if (draft !== undefined) setDraft({ ...draft, sent: text });
     void save(
       actions.answer({ ...decision, ...replaced }, "change", text),
       changeRef.current,
@@ -419,7 +425,9 @@ function Answer({
       aria-invalid={isTooLong}
       readOnly={isSaving}
       value={draft?.text ?? ""}
-      onChange={(event) => setDraft({ seen, picked: OWN_WORDS, text: event.target.value })}
+      onChange={(event) =>
+        setDraft({ ...draft, seen, picked: OWN_WORDS, text: event.target.value })
+      }
     />
   );
   return (
@@ -480,7 +488,7 @@ function Answer({
           className="flex flex-col gap-3 rounded-md bg-muted/50 p-3"
           onSubmit={(event) => {
             event.preventDefault();
-            if (!isOutdated) submit(seen);
+            if (!isOutdated) submit(isOwn ? { ...seen, answeredAt: decision.answeredAt } : seen);
           }}
         >
           {otherOptions.length === 0 ? (
@@ -584,7 +592,7 @@ function Answer({
           />
         </>
       ) : null}
-      {error === null || (isEditing && isOutdated) ? null : (
+      {error === null ? null : (
         <p className="text-destructive" role="alert">
           {error}
         </p>

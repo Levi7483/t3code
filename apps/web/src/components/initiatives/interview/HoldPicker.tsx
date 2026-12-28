@@ -29,16 +29,21 @@ interface PickDraft {
   /** The decision's when this was started: it must not replace what was saved elsewhere since. */
   readonly answeredAt: string | null;
   readonly keys: ReadonlyArray<string>;
+  /** What was last sent of it, which is no other pick once it is saved. */
+  readonly sent?: ReadonlyArray<string>;
 }
 
 const usePickDrafts = createInterviewDrafts<PickDraft>("picks");
 
 const draftOf = (
   drafts: ReturnType<typeof usePickDrafts.getState>,
-  { id, answeredAt }: InitiativeRunDecision,
+  { id, answeredAt, pick }: InitiativeRunDecision,
 ) => {
   const draft = drafts[id];
-  return draft?.answeredAt === answeredAt ? draft.keys : undefined;
+  if (draft === undefined) return undefined;
+  const isOwn =
+    draft.sent !== undefined && draft.sent.join() === pick?.hold.map(pullRequestKey).join();
+  return draft.answeredAt === answeredAt || isOwn ? draft.keys : undefined;
 };
 
 const canPick = ({ answer, pick }: InitiativeRunDecision) => answer === "change" && pick !== null;
@@ -80,7 +85,9 @@ export function HoldPicker({
   if (!canPick(decision) || pick === null || answerText === null) return null;
 
   const setDraft = (next: ReadonlySet<string> | undefined) =>
-    usePickDrafts.setState({ [id]: next && { answeredAt, keys: [...next] } });
+    usePickDrafts.setState((drafts) => ({
+      [id]: next && { ...drafts[id], answeredAt, keys: [...next] },
+    }));
   const saved = new Set(pick.hold.map(pullRequestKey));
   const isOpen = isPickOpen(decision);
   if (!isOpen && draft === undefined) {
@@ -101,17 +108,21 @@ export function HoldPicker({
   const save = async () => {
     const keysOf = (prs: ReadonlyArray<InitiativeRunPullRequest>) =>
       prs.map(({ host, repository, number }) => ({ host, repository, number }));
+    const hold = offered.filter(isHeld);
+    // The user can leave, come back and pick others before the reply.
+    const sentDraft = { answeredAt, keys: [...ticked], sent: hold.map(pullRequestKey) };
+    usePickDrafts.setState({ [id]: sentDraft });
     setIsSaving(true);
     setError(null);
     const failure = await actions.answer(decision, "change", answerText, {
-      hold: keysOf(offered.filter(isHeld)),
+      hold: keysOf(hold),
       letGo: keysOf(offered.filter((pr) => !isHeld(pr))),
     });
     setIsSaving(false);
     setError(failure);
     if (failure !== null) return;
     const focused = document.activeElement;
-    setDraft(undefined);
+    if (usePickDrafts.getState()[id] === sentDraft) setDraft(undefined);
     if (focused === document.body || rootRef.current?.contains(focused) === true) onSaved();
   };
   return (
