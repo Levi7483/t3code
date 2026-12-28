@@ -182,10 +182,45 @@ const make = Effect.gen(function* () {
       requestId,
     });
 
+  // User messages and steers share this index with agent prompts. If the full history
+  // doesn't fit, keep the question just as we do for an unknown author.
+  const helperWithoutUser = (initiativeId: ThreadId) => sql`
+    json_extract(t.payload_json, '$.lineage.relationshipToParent') IS 'subagent'
+    AND json_extract(t.payload_json, '$.lineage.parentThreadId') IS NOT NULL
+    AND json_extract(t.payload_json, '$.lineage.parentThreadId') <> ${initiativeId}
+    AND (
+      SELECT count(*) BETWEEN 1 AND ${RECENT_RUN_LIMIT}
+        AND count(*) = count(*) FILTER (WHERE json_extract(payload_json, '$.createdBy') IN ('agent', 'system'))
+      FROM (
+        SELECT payload_json FROM orchestration_v2_projection_messages
+        WHERE thread_id = t.thread_id AND role = 'user'
+        ORDER BY updated_at DESC, message_id DESC LIMIT ${RECENT_RUN_LIMIT + 1}
+      )
+    )
+  `;
+
+  const hasClosedWorker = Effect.fn("PlainTextQuestionReactor.hasClosedWorker")(function* (
+    threadId: ThreadId,
+    membership: InitiativeStore.InitiativeMembership,
+  ) {
+    if (membership.role !== "worker") return false;
+    const rows = yield* sql`
+      SELECT 1 FROM orchestration_v2_projection_threads t
+      JOIN orchestration_v2_projection_threads parent
+        ON parent.thread_id = json_extract(t.payload_json, '$.lineage.parentThreadId')
+      WHERE t.thread_id = ${threadId} AND ${helperWithoutUser(membership.initiativeId)}
+        AND (parent.deleted_at IS NOT NULL OR parent.archived_at IS NOT NULL
+          OR json_extract(parent.payload_json, '$.settledAt') IS NOT NULL
+          OR json_extract(parent.payload_json, '$.settledOverride') IS 'settled')
+    `.pipe(NodeSqliteClient.readOnly);
+    return rows.length > 0;
+  });
+
   const clearOvertaken = Effect.fn("PlainTextQuestionReactor.clearOvertaken")(function* (
     threadId: ThreadId,
-    role: InitiativeStore.InitiativeMembership["role"],
+    membership: InitiativeStore.InitiativeMembership,
   ) {
+    const { role } = membership;
     const { thread, runtimeRequests } = yield* projections.getThreadRecords(
       threadId,
       ["runtimeRequests"],
@@ -210,7 +245,8 @@ const make = Effect.gen(function* () {
         null;
       if (
         !isOvertaken(asking, runs, messages, role) &&
-        !(asking && pullRequestsFinishedSince(asking, role, thread.pullRequests))
+        !(asking && pullRequestsFinishedSince(asking, role, thread.pullRequests)) &&
+        !(yield* hasClosedWorker(threadId, membership))
       ) {
         continue;
       }
@@ -243,6 +279,7 @@ const make = Effect.gen(function* () {
   /** The threads below this one in its initiative, and the questions its family has open. */
   const readFamily = Effect.fn("PlainTextQuestionReactor.readFamily")(function* (
     threadId: ThreadId,
+    role: InitiativeStore.InitiativeMembership["role"],
   ) {
     const relatives = yield* sql<{ readonly id: ThreadId; readonly isBelow: 0 | 1 }>`
       WITH RECURSIVE below(id) AS (
@@ -271,6 +308,10 @@ const make = Effect.gen(function* () {
         relatives.map(({ id }) => id),
       )}
         AND request.status = 'pending' AND request.kind = 'user_input' AND t.deleted_at IS NULL
+        -- The coordinator needs its own copy if closing a worker could remove this one.
+        AND NOT (${role} = 'coordinator'
+          AND request.runtime_request_id GLOB ${`${PLAIN_TEXT_QUESTION_REQUEST_PREFIX}*`}
+          AND ${helperWithoutUser(threadId)})
       ORDER BY request.created_at DESC
     `;
     const openQuestions = yield* Effect.forEach(requests, (request) =>
@@ -389,7 +430,7 @@ const make = Effect.gen(function* () {
         SELECT 1 FROM orchestration_v2_projection_subagents
         WHERE child_thread_id = ${threadId} AND origin = 'app_owned' LIMIT 1
       `;
-      if (tasks.length === 0) return null;
+      if (tasks.length === 0 || (yield* hasClosedWorker(threadId, membership))) return null;
     }
     const { runs, runtimeRequests } = yield* projections.getThreadRecords(
       threadId,
@@ -486,7 +527,7 @@ const make = Effect.gen(function* () {
         (yield* hasButton(threadId, oldestRead.startedAt ?? oldestRead.requestedAt)),
       worktreePath: shell.worktreePath,
       replies: repliesToRead(turns),
-      ...(yield* readFamily(threadId)),
+      ...(yield* readFamily(threadId, role)),
     };
   });
 
@@ -693,7 +734,7 @@ const make = Effect.gen(function* () {
       const membership = yield* initiatives.membershipOf(threadId);
       if (membership === null) return;
       // Not behind a check, which can wait for its model for a long time.
-      yield* clearOvertaken(threadId, membership.role);
+      yield* clearOvertaken(threadId, membership);
       if (nextInLine.has(threadId)) return;
       nextInLine.add(threadId);
       let started = false;
@@ -703,7 +744,7 @@ const make = Effect.gen(function* () {
           Effect.gen(function* () {
             started = true;
             nextInLine.delete(threadId);
-            yield* clearOvertaken(threadId, membership.role);
+            yield* clearOvertaken(threadId, membership);
             yield* check(threadId);
           }),
         )
