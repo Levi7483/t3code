@@ -706,7 +706,7 @@ it.effect("an answer isn't saved for a choice that the user didn't see", () =>
 );
 
 it.effect("an answer counts only for the kind of door that the user saw", () =>
-  withInterview(({ start, service, runs, decide }) =>
+  withInterview(({ start, service, serve, runs, decide }) =>
     Effect.gen(function* () {
       const run = yield* start({ a: { number: 1 } });
       const decisionId = yield* run.decide("a", "Dates?");
@@ -720,8 +720,11 @@ it.effect("an answer counts only for the kind of door that the user saw", () =>
         message: "The agent changed this decision. Look at it again.",
       });
       // An older app, which can't say what it showed.
-      const old = refusal(service.answer({ ...keep, version: undefined }));
-      expect(yield* old).toMatchObject({ reason: "invalid" });
+      const { service: server } = yield* serve;
+      const shown = { choice: "Temporal", round: 1, answeredAt: null };
+      expect(yield* refusal(server.answer({ ...keep, ...shown }))).toMatchObject({
+        reason: "invalid",
+      });
       expect((yield* runs.decisions(run.runId))[0]!.answer).toBeNull();
       yield* service.answer({ ...keep, version: yield* readVersion });
     }),
