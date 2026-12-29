@@ -1,6 +1,8 @@
 import type {
   InitiativeInterview,
+  InitiativeRunAnswer,
   InitiativeRunDecision,
+  InitiativeRunPick,
   InitiativeRunPullRequest,
 } from "@t3tools/contracts/initiativeRun";
 
@@ -52,6 +54,49 @@ export const changedSince = (now: SeenDecision, seen: SeenDecision) => ({
   choice: now.round !== seen.round || now.choice !== seen.choice,
   answer: now.answeredAt !== seen.answeredAt,
 });
+
+/** What an answer sends of itself. */
+export interface SentAnswer {
+  readonly answer: InitiativeRunAnswer | null;
+  readonly text?: string | undefined;
+  readonly pick?: InitiativeRunPick | undefined;
+}
+
+/** The decision as the server has it once it took this answer. */
+export function withAnswer(
+  decision: InitiativeRunDecision,
+  { answer, text = "", pick }: SentAnswer,
+  answeredAt: string,
+): InitiativeRunDecision {
+  const answered = {
+    ...decision,
+    answer,
+    answerText: answer === "change" ? text.trim() : null,
+    answeredAt,
+  };
+  const { pick: last, pullRequests } = decision;
+  if (pick !== undefined) {
+    const asked = new Set(last && [...last.hold, ...last.letGo].map(pullRequestKey));
+    const others = pullRequests.filter((pr) => !asked.has(pullRequestKey(pr)));
+    return {
+      ...answered,
+      pick: { ...pick, undecided: [] },
+      pullRequests: [...others, ...pick.hold],
+    };
+  }
+  if (last === null || answer !== "change" || decision.answer === "change") return answered;
+  // Another answer can touch other work, so the user is asked again about what they let go.
+  return {
+    ...answered,
+    pick: { ...last, letGo: [], undecided: [...last.undecided, ...last.letGo] },
+  };
+}
+
+/** Whether the user's answer in `saved` was given after the one in `listed`. */
+export const isAnsweredLater = (saved: SeenDecision, listed: SeenDecision) =>
+  saved.round === listed.round &&
+  saved.answeredAt !== null &&
+  (listed.answeredAt === null || Date.parse(saved.answeredAt) > Date.parse(listed.answeredAt));
 
 /** Whether the interview can't be finished without an answer to it. */
 const isRequired = (decision: InitiativeRunDecision) =>

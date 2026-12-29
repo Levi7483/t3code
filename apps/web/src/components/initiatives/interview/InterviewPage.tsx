@@ -47,6 +47,7 @@ import {
   focusDecision,
   UserText,
 } from "./DecisionCard";
+import { useNewestInterview } from "./decisionSaves";
 import { FinishDialog } from "./FinishDialog";
 import { ReworkList } from "./ReworkList";
 import { RunPullRequests } from "./RunPullRequests";
@@ -157,7 +158,7 @@ export function InterviewPage({
 
 function Interview({
   threadRef,
-  interview,
+  interview: listed,
   linkedExplanation,
   notice,
 }: {
@@ -167,6 +168,7 @@ function Interview({
   readonly linkedExplanation: ThreadId | null;
   readonly notice: ReactNode;
 }) {
+  const interview = useNewestInterview(listed);
   const contentRef = useRef<HTMLDivElement>(null);
   const lastFocused = useRef<InitiativeRunDecisionId | null>(null);
   useSteadyCards(contentRef);
@@ -274,6 +276,7 @@ function Interview({
       {answering === null || onlyWaits ? null : (
         <FinishBar
           interview={interview}
+          isBehind={interview !== listed}
           actions={answering}
           onNext={() => {
             const next = nextUnanswered(interview, lastFocused.current);
@@ -407,11 +410,14 @@ function Standing({
 
 function FinishBar({
   interview,
+  isBehind,
   actions,
   onNext,
   onFinished,
 }: {
   readonly interview: InitiativeInterview;
+  /** The server's list, which finishing goes by, doesn't have the last answer yet. */
+  readonly isBehind: boolean;
   readonly actions: InterviewActions;
   readonly onNext: () => void;
   readonly onFinished: () => void;
@@ -440,7 +446,7 @@ function FinishBar({
         </Button>
       )}
       <Button
-        disabled={unanswered.length + unpicked.length > 0 || !actions.canFinish}
+        disabled={unanswered.length + unpicked.length > 0 || isBehind || !actions.canFinish}
         onClick={() => setIsOpen(true)}
       >
         <T context="verb, ends the interview">Finish…</T>

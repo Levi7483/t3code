@@ -53,7 +53,7 @@ export const useHasUnsavedPick = (decisions: ReadonlyArray<InitiativeRunDecision
 /** Asks which pull requests a changed answer holds, where T3 found none that was built on it. */
 export function HoldPicker({
   threadRef,
-  decision: listed,
+  decision,
   pullRequests,
   actions,
   onSaved,
@@ -74,7 +74,7 @@ export function HoldPicker({
   const gt = useGT();
   const headingId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
-  const { isSaving, error, decision } = useDecisionSave(actions.runId, listed, "pick");
+  const { isSaving, error } = useDecisionSave(actions.runId, decision, "pick");
   const draft = usePickDrafts((drafts) => draftOf(drafts, decision));
   const { id, pick, answerText, answeredAt } = decision;
   if (!canPick(decision) || pick === null || answerText === null) return null;

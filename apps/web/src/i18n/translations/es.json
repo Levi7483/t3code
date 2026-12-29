@@ -12891,6 +12891,7 @@
   "d60b6b409d88cae5": "Fusionado",
   "a847a3b378ffee7d": ["Volver a marcar #", ["number"], " como listo"],
   "c7daaa9c37ea67be": "Aún no se ha leído del host",
+  "395d46859a471d1b": "El servidor no respondió a tiempo, así que no se sabe si esto se guardó. Puedes guardarlo de nuevo.",
   "0812557d180cd6b3": "Hubo un problema en la entrevista",
   "54be3592ceac7c09": [["total", "plural", { "one": ["código eliminado, se muestra ", ["shown"], " de ", ["total"], " línea del diff"], "other": ["código eliminado, se muestran ", ["shown"], " de ", ["total"], " líneas del diff"] }]],
   "e76447cde59a33dc": [["total", "plural", { "one": ["se muestra ", ["shown"], " de ", ["total"], " línea del diff"], "other": ["se muestran ", ["shown"], " de ", ["total"], " líneas del diff"] }]],

@@ -12954,6 +12954,7 @@
   "d60b6b409d88cae5": "Fusionnée",
   "a847a3b378ffee7d": ["Marquer de nouveau #", ["number"], " comme prête"],
   "c7daaa9c37ea67be": "Pas encore lue depuis l’hôte",
+  "395d46859a471d1b": "Le serveur n’a pas répondu à temps. On ne sait donc pas si cela a été enregistré. Vous pouvez l’enregistrer à nouveau.",
   "0812557d180cd6b3": "L’entretien a rencontré un problème",
   "54be3592ceac7c09": [["total", "plural", { "one": ["code supprimé, ", ["shown"], " ligne de diff affichée sur ", ["total"]], "other": ["code supprimé, ", ["shown"], " lignes de diff affichées sur ", ["total"]] }]],
   "e76447cde59a33dc": [["total", "plural", { "one": [["shown"], " ligne de diff affichée sur ", ["total"]], "other": [["shown"], " lignes de diff affichées sur ", ["total"]] }]],

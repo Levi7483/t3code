@@ -12853,6 +12853,7 @@
   "d60b6b409d88cae5": "Mesclado",
   "a847a3b378ffee7d": ["Marcar #", ["number"], " como pronto novamente"],
   "c7daaa9c37ea67be": "Ainda não lido do host",
+  "395d46859a471d1b": "O servidor não respondeu a tempo, então não se sabe se isto foi salvo. Você pode salvar de novo.",
   "0812557d180cd6b3": "Ocorreu um problema na entrevista",
   "54be3592ceac7c09": [["total", "plural", { "one": ["código removido, mostrando ", ["shown"], " de ", ["total"], " linha do diff"], "other": ["código removido, mostrando ", ["shown"], " de ", ["total"], " linhas do diff"] }]],
   "e76447cde59a33dc": [["total", "plural", { "one": ["mostrando ", ["shown"], " de ", ["total"], " linha do diff"], "other": ["mostrando ", ["shown"], " de ", ["total"], " linhas do diff"] }]],
