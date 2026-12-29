@@ -26,7 +26,12 @@ import * as InitiativeStore from "./InitiativeStore.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
 import * as InitiativeWorkerStart from "./InitiativeWorkerStart.ts";
 import { readInterviewFacts } from "./interviewFacts.ts";
-import { interviewFingerprint, isInterviewReady, wasMergedInto } from "./runInterview.ts";
+import {
+  interviewFingerprint,
+  isInterviewReady,
+  needsAnswer,
+  wasMergedInto,
+} from "./runInterview.ts";
 
 /** The events that can change whether a worker works. */
 const WORK_CHANGES = [
@@ -192,7 +197,6 @@ const make = Effect.gen(function* () {
         const [counts] = yield* sql<{
           readonly held: number;
           readonly notReadied: number;
-          readonly unanswered: number;
           readonly awaitingRework: number;
         }>`
           SELECT
@@ -209,15 +213,10 @@ const make = Effect.gen(function* () {
             ) AS "notReadied",
             (
               SELECT COUNT(*) FROM initiative_run_decisions
-              WHERE run_id = ${run.runId} AND round = ${run.round}
-                AND (important = 1 OR rework_state = 'ready')
-                AND kind IN ('decision', 'fundamental') AND answer IS NULL
-            ) AS "unanswered",
-            (
-              SELECT COUNT(*) FROM initiative_run_decisions
               WHERE run_id = ${run.runId} AND rework_state = 'waiting'
             ) AS "awaitingRework"
         `;
+        const decisions = yield* runs.decisions(run.runId);
         const interviewReady =
           run.state === "rework"
             ? yield* Effect.map(readInterviewFacts(sql, runs, run), (facts) =>
@@ -229,7 +228,7 @@ const make = Effect.gen(function* () {
           goalCheck,
           heldPullRequests: counts!.held,
           notReadied: counts!.notReadied,
-          unanswered: counts!.unanswered,
+          unanswered: decisions.filter((decision) => needsAnswer(decision, run.round)).length,
           awaitingRework: counts!.awaitingRework,
           interviewReady,
         };

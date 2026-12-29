@@ -138,18 +138,15 @@ describe("the order of an interview", () => {
       decision("yours", { kind: "left-for-you" }),
     ];
     const places = questionPositions(interview(asked), false);
-    expect([...places]).toEqual([
-      ["open question", { position: 1, total: 3, isAbout: false }],
-      ["hard", { position: 2, total: 3, isAbout: false }],
-      ["easy", { position: 3, total: 3, isAbout: false }],
-    ]);
+    // A small choice is the user's as well when it is hard to undo.
+    const order = ["open question", "small and hard", "small and unknown", "hard", "easy"];
+    expect([...places]).toEqual(
+      order.map((id, index) => [id, { position: index + 1, total: 5, isAbout: false }]),
+    );
+    expect(ids(finishPreview(interview(asked)).unanswered)).toEqual(order);
     const answered = asked.map((entry) => ({ ...entry, answer: "keep" as const }));
     expect(questionPositions(interview(answered), false)).toEqual(places);
-    expect(ids(interviewSections(interview(asked)).small)).toEqual([
-      "small and hard",
-      "small and unknown",
-      "small",
-    ]);
+    expect(ids(interviewSections(interview(asked)).small)).toEqual(["small"]);
   });
 
   it("puts each item in one place", () => {

@@ -34,6 +34,7 @@ import { normalizeThreadPullRequestKey } from "../sourceControl/threadPullReques
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { containsHeld, HeldCommitsError } from "./heldCommits.ts";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
+import { needsAnswer } from "./runInterview.ts";
 
 type HeldAction = InitiativeHeldPullRequestInput["action"];
 type Row = InitiativeRunStore.StoredRunPullRequest;
@@ -1085,13 +1086,7 @@ const make = Effect.gen(function* () {
           initiativeId,
           name: yield* readName(initiativeId),
           unanswered: decisions
-            .filter(
-              ({ important, kind, round, answer }) =>
-                important &&
-                (kind === "decision" || kind === "fundamental") &&
-                round === run?.round &&
-                answer === null,
-            )
+            .filter((decision) => run !== null && needsAnswer(decision, run.round))
             .map(({ question }) => question),
         };
       }),

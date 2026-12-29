@@ -168,14 +168,16 @@ export function useInterviewStep({
   const goOn = useEffectEvent((id: InitiativeRunDecisionId, visit: number) => {
     // The user went on meanwhile, also if they are back by now.
     if (visit !== visits.current) return;
-    const decision = decisions.find((entry) => entry.id === id);
-    if (shown !== id || (decision !== undefined && isPickOpen(decision))) return;
-    go(interviewStepAfter(interview, id));
+    if (shown === id) go(interviewStepAfter(interview, id));
   });
+  /** Also when the reply to a pick comes before the page shows that pick. */
+  const isStillAsked = decisions.some(
+    (decision) => decision.id === saved?.id && isPickOpen(decision),
+  );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a save can end after other answers came in, so the next step is chosen from what is shown then
   useEffect(() => {
-    if (saved !== null) goOn(saved.id, saved.visit);
-  }, [saved]);
+    if (saved !== null && !isStillAsked) goOn(saved.id, saved.visit);
+  }, [saved, isStillAsked]);
 
   const isWholePage = isPreferenceKnown && shown === null;
   const noteOnWholePage = (step: InterviewStep) => {

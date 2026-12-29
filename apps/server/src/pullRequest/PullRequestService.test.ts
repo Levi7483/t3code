@@ -5053,13 +5053,15 @@ it.effect("the app is told what a click would land, and whose decisions are open
       yield* kit.setDecision(answered.decision.decisionId, { answer: "keep" });
       yield* kit.decide(cleanup.worker.id, { question: "Which library?" });
       yield* kit.decide(cleanup.worker.id, { question: "Small?", important: false });
+      const oneWay = { question: "Small, for good?", important: false, undoable: false };
+      yield* kit.decide(cleanup.worker.id, oneWay);
 
       const ask = (number: number, action: "ready" | "merge") =>
         pullRequests.heldPullRequest({ ...ref(number), action });
       const ofCleanup = {
         initiativeId: cleanup.initiativeId,
         name: "cleanup",
-        unanswered: ["Which library?"],
+        unanswered: ["Which library?", "Small, for good?"],
       };
       const key = (number: number) => ({ repository: "acme/web", number });
       expect(yield* ask(14, "merge")).toEqual({

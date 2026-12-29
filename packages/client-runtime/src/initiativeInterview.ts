@@ -1,11 +1,16 @@
-import type {
-  InitiativeInterview,
-  InitiativeRunDecision,
-  InitiativeRunPullRequest,
+import {
+  type InitiativeInterview,
+  type InitiativeRunDecision,
+  type InitiativeRunPullRequest,
+  isAnswerable,
+  isAnswerRequired,
+  isOneWayDoor,
 } from "@t3tools/contracts/initiativeRun";
 
 import type { QuestionToExplain } from "./questionExplanation.ts";
 import type { QuestionPosition } from "./questionPosition.ts";
+
+export { isOneWayDoor };
 
 type PullRequests = ReadonlyArray<InitiativeRunPullRequest>;
 type Decisions = ReadonlyArray<InitiativeRunDecision>;
@@ -15,10 +20,6 @@ export const pullRequestKey = ({
   repository,
   number,
 }: InitiativeRunDecision["pullRequests"][number]) => `${host}/${repository}#${number}`;
-
-/** Whether the user can answer it. The other kinds are only shown. */
-const isAnswerable = ({ kind }: InitiativeRunDecision) =>
-  kind === "decision" || kind === "fundamental";
 
 /** What a side chat needs to explain a decision. The user's own answer is left out of it. */
 export function decisionToExplain(decision: InitiativeRunDecision): QuestionToExplain | null {
@@ -54,15 +55,6 @@ export const changedSince = (now: SeenDecision, seen: SeenDecision) => ({
   answer: now.answeredAt !== seen.answeredAt,
 });
 
-/** Whether the interview can't be finished without an answer to it. */
-const isRequired = (decision: InitiativeRunDecision) =>
-  // The rework of a small choice needs a look like that of any other.
-  isAnswerable(decision) && (decision.important || decision.reworkState === "ready");
-
-/** Whether it was the user's to make, being hard to undo. Unknown counts as such. */
-export const isOneWayDoor = ({ kind, undoable }: InitiativeRunDecision) =>
-  kind === "decision" && undoable !== true;
-
 const oneWayFirst = (decisions: Decisions) =>
   [...decisions].sort((left, right) => Number(isOneWayDoor(right)) - Number(isOneWayDoor(left)));
 
@@ -82,12 +74,12 @@ export function interviewSections({ run, decisions }: InitiativeInterview) {
     problems: now.filter(({ kind }) => kind === "problem"),
     fundamental: toAnswer.filter(({ kind }) => kind === "fundamental"),
     important: toAnswer
-      .filter((decision) => decision.kind === "decision" && isRequired(decision))
+      .filter((decision) => decision.kind === "decision" && isAnswerRequired(decision))
       .sort(
         (left, right) =>
           urgency(left) - urgency(right) || left.createdAt.localeCompare(right.createdAt),
       ),
-    small: oneWayFirst(toAnswer.filter((decision) => !isRequired(decision))),
+    small: toAnswer.filter((decision) => !isAnswerRequired(decision)),
     /** Changed in an earlier interview, and not reworked yet. */
     waiting: oneWayFirst(decisions.filter(isWaiting)),
     /** Settled by an earlier interview. */
@@ -196,7 +188,7 @@ export function finishPreview(interview: InitiativeInterview) {
   const { fundamental, important, small } = interviewSections(interview);
   const current: Decisions = [...fundamental, ...important, ...small];
   const changed = current.filter(({ answer }) => answer === "change");
-  const required = current.filter(isRequired);
+  const required = current.filter(isAnswerRequired);
   const blocking = new Set(
     [...changed, ...decisions.filter(({ reworkState }) => reworkState === "waiting")].flatMap(
       ({ pullRequests: touched, pick }) =>
@@ -227,7 +219,7 @@ export function finishPreview(interview: InitiativeInterview) {
 
 function numberedQuestions(interview: InitiativeInterview): Decisions {
   const { canAnswer, toAnswer } = finishPreview(interview);
-  return canAnswer ? toAnswer.filter(isRequired) : [];
+  return canAnswer ? toAnswer.filter(isAnswerRequired) : [];
 }
 
 /** The place of each question that needs an answer, in the order of the page. No answer moves one. */

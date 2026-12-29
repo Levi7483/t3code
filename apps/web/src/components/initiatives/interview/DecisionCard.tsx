@@ -49,6 +49,7 @@ import { Button } from "../../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
 import { Radio, RadioGroup } from "../../ui/radio-group";
 import { Textarea } from "../../ui/textarea";
+import { useDecisionSave } from "./decisionSaves";
 import { HoldPicker, useHasUnsavedPick } from "./HoldPicker";
 import { createInterviewDrafts } from "./interviewDrafts";
 import { PullRequestNames } from "./PullRequestNames";
@@ -392,7 +393,7 @@ export function Fact({
 
 function Answer({
   threadRef,
-  decision,
+  decision: listed,
   pullRequests,
   actions,
   onAnswer,
@@ -406,12 +407,11 @@ function Answer({
   const gt = useGT();
   const locale = useLocale();
   const formId = useId();
+  const { isSaving, error, decision } = useDecisionSave(actions.runId, listed, "answer");
   const { id, answer, answerText, question } = decision;
   const draft = useAnswerDrafts((drafts) => drafts[id]);
-  const [isSaving, setIsSaving] = useState(false);
   /** What a change that waits for the user's confirmation replaces. */
   const [confirming, setConfirming] = useState<SeenDecision | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const effect = changeEffect(decision, pullRequests);
   // Nothing was chosen that could be kept.
   const canKeep = !isOpenQuestion(decision);
@@ -424,8 +424,10 @@ function Answer({
   const isTooLong = text.length > INITIATIVE_RUN_TEXT_MAX_CHARS;
   const seen = draft?.seen ?? seenDecision(decision);
   const changed = changedSince(decision, seen);
+  // The very same answer replaces nothing. A lost reply can leave the user with that.
+  const isSame = answer === "change" && answerText === text;
   // The user's own answer arrives before the server's reply that it was saved.
-  const isOutdated = (changed.choice || changed.answer) && !isSaving;
+  const isOutdated = (changed.choice || (changed.answer && !isSame)) && !isSaving;
   const clicks = useLandedClicks([`outdated:${isOutdated}`]);
   const startEditing = () => {
     if (answerText === null) setDraft({ seen, picked: null, text: "" });
@@ -462,14 +464,11 @@ function Answer({
       isAnswered = false,
     } = {},
   ) => {
-    setIsSaving(true);
-    setError(null);
     const goOn = isAnswered ? onAnswer?.(id) : undefined;
+    const sentDraft = useAnswerDrafts.getState()[id];
     const failure = await request;
     const hadFocus = refocus(failure === null ? button : retryButton, () => {
-      setIsSaving(false);
-      setError(failure);
-      if (failure === null) setDraft(undefined);
+      if (failure === null && useAnswerDrafts.getState()[id] === sentDraft) setDraft(undefined);
     });
     if (failure === null && hadFocus) goOn?.();
   };
@@ -672,7 +671,7 @@ function Answer({
           />
         </>
       ) : null}
-      {error === null || (isEditing && isOutdated) ? null : (
+      {error === null ? null : (
         <p className="text-destructive" role="alert">
           {error}
         </p>

@@ -1,15 +1,17 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
+  type ExplainableQuestion,
   isExplanationOfAny,
   type QuestionExplanation,
 } from "@t3tools/client-runtime/question-explanation";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { threadErrorText } from "@t3tools/client-runtime/state/threads";
-import type {
-  PendingThreadRequests,
-  ThreadPendingApproval,
+import {
+  type PendingThreadRequests,
+  type ThreadPendingApproval,
+  userInputDraftKey,
 } from "@t3tools/client-runtime/state/thread-requests";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -28,7 +30,10 @@ import {
 import { useShallow } from "zustand/react/shallow";
 
 import { useComposerDraftStore } from "~/composerDraftStore";
-import { questionAttachmentDraftId } from "~/questionAttachments";
+import {
+  questionAttachmentDraftId,
+  usePendingUserInputQuestionPosition,
+} from "~/questionAttachments";
 import { showPanelOnPage } from "~/rightPanelStore";
 import { derivePendingUserInputs } from "~/session-logic";
 import { useProject, useThreadError } from "~/state/entities";
@@ -362,11 +367,29 @@ function WorkerQuestion({
   const question = activePendingProgress?.activeQuestion;
   const formRef = useRef<HTMLFormElement>(null);
   const openExplanation = useExplanationPlace()?.open ?? null;
-  const isExplainedBeside =
-    isAlone &&
-    openExplanation !== null &&
-    question != null &&
-    isExplanationOfAny(openExplanation, threadRef, [question]);
+  const isExplained = (asked: ExplainableQuestion) =>
+    openExplanation !== null && isExplanationOfAny(openExplanation, threadRef, [asked]);
+  const isExplainedBeside = isAlone && question != null && isExplained(question);
+  // From then on the user goes through the questions as usual.
+  const opensAtExplained =
+    activePendingUserInput?.questions.some(isExplained) === true
+      ? `${openExplanation?.id}:${activePendingUserInput.requestId}`
+      : null;
+  const goToExplained = useEffectEvent(() => {
+    if (activePendingUserInput === null || (question != null && isExplained(question))) return;
+    const { requestId, questions } = activePendingUserInput;
+    const questionIndex = questions.findIndex(isExplained);
+    usePendingUserInputQuestionPosition.setState({
+      [userInputDraftKey(environmentId, threadId, requestId)]: {
+        questionIndex,
+        questionId: questions[questionIndex]?.id,
+      },
+    });
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the store that all forms of this request share which question an opened explanation is about
+  useLayoutEffect(() => {
+    if (opensAtExplained !== null) goToExplained();
+  }, [opensAtExplained]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- an explanation leaves the board less width, which can scroll its question out of the DOM's view
   useLayoutEffect(() => {
     if (isExplainedBeside) scrollToWorker(formRef.current);

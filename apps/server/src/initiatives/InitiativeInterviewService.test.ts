@@ -254,7 +254,10 @@ it.effect(
         yield* run.end;
         const change = { ...run.ref, decisionId, answer: "change", text: "The other one" } as const;
         const pickOf = Effect.map(run.interview, ({ decisions }) => decisions[0]!.pick);
-        yield* service.answer(change);
+        const saved = yield* service.answer(change);
+        expect(saved).toEqual({
+          answeredAt: (yield* runs.decisions(run.ref.runId))[0]!.answeredAt,
+        });
         expect(yield* refusal(run.finish)).toEqual({
           reason: "wrong-status",
           message: "Say which pull requests 1 changed answer holds back.",
@@ -594,9 +597,11 @@ it.effect("finishing marks ready what no changed answer touches, and holds the r
       const dates = yield* run.decide("a", "Dates?");
       const sorting = yield* run.decide("sorting", "Sorting?");
       yield* run.decide("b", "Small?", { important: false });
+      const oneWay = { important: false, undoable: false };
+      const forGood = yield* run.decide("b", "Small, for good?", oneWay);
       yield* run.end;
       writes();
-      expect(yield* refusal(run.finish)).toEqual({ reason: "wrong-status", message: missing(2) });
+      expect(yield* refusal(run.finish)).toEqual({ reason: "wrong-status", message: missing(3) });
 
       yield* service.answer({ ...run.ref, decisionId: dates, answer: "keep" });
       const change = { ...run.ref, decisionId: sorting, answer: "change" } as const;
@@ -608,8 +613,10 @@ it.effect("finishing marks ready what no changed answer touches, and holds the r
       });
       yield* service.answer({ ...change, text: "Nope" });
       yield* service.answer({ ...run.ref, decisionId: sorting, answer: null });
-      expect(yield* refusal(run.finish)).toMatchObject({ message: missing(1) });
+      expect(yield* refusal(run.finish)).toMatchObject({ message: missing(2) });
       yield* service.answer({ ...change, text: " By name " });
+      expect(yield* refusal(run.finish)).toMatchObject({ message: missing(1) });
+      yield* service.answer({ ...run.ref, decisionId: forGood, answer: "keep" });
       // An answer alone changes nothing on the host, and tells nobody.
       expect(writes()).toEqual([]);
       expect(coordinator.told).toEqual([]);
@@ -628,6 +635,7 @@ it.effect("finishing marks ready what no changed answer touches, and holds the r
         "Dates?": { ...none, answer: "keep" },
         "Sorting?": { answer: "change", changedTo: "By name", reworkState: "waiting" },
         "Small?": none,
+        "Small, for good?": { ...none, answer: "keep" },
       });
       expect(coordinator.told).toHaveLength(1);
       expect(coordinator.told[0]!.text).toContain("The user wants: By name");
