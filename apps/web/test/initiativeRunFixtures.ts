@@ -17,6 +17,7 @@ import {
   InitiativeRunId,
 } from "@t3tools/contracts/initiativeRun";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 
@@ -176,15 +177,20 @@ export function serveInterview(id: string, options: ServeInterviewOptions) {
         }),
       ),
     );
-  answer(WS_METHODS.initiativeRunAnswer, (sent: InitiativeRunAnswerInput) =>
+  answer(WS_METHODS.initiativeRunAnswer, (sent: InitiativeRunAnswerInput) => {
+    const answeredAt = DateTime.formatIso(
+      DateTime.add(DateTime.makeUnsafe(sent.answeredAt ?? AT), { seconds: 1 }),
+    );
     setDecision(sent.decisionId, {
       answer: sent.answer,
       answerText: sent.text ?? null,
+      answeredAt,
       ...(sent.pick === undefined
         ? {}
         : { pick: { ...sent.pick, undecided: [] }, pullRequests: sent.pick.hold }),
-    }),
-  );
+    });
+    return { answeredAt };
+  });
   answer(WS_METHODS.initiativeRunFinish, (_sent: InitiativeRunFinishInput) =>
     setRun({ state: "finished" }),
   );

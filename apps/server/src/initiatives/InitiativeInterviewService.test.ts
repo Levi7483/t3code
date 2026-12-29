@@ -254,7 +254,10 @@ it.effect(
         yield* run.end;
         const change = { ...run.ref, decisionId, answer: "change", text: "The other one" } as const;
         const pickOf = Effect.map(run.interview, ({ decisions }) => decisions[0]!.pick);
-        yield* service.answer(change);
+        const saved = yield* service.answer(change);
+        expect(saved).toEqual({
+          answeredAt: (yield* runs.decisions(run.ref.runId))[0]!.answeredAt,
+        });
         expect(yield* refusal(run.finish)).toEqual({
           reason: "wrong-status",
           message: "Say which pull requests 1 changed answer holds back.",

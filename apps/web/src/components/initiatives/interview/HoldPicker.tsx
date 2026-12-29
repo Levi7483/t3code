@@ -13,7 +13,7 @@ import type {
   InitiativeRunPullRequest,
 } from "@t3tools/contracts/initiativeRun";
 import { T, useGT } from "gt-react";
-import { useId, useRef, useState } from "react";
+import { useId, useRef } from "react";
 
 import { initiativeTasksAtom } from "~/state/initiativeTasks";
 import { useEnvironmentQuery } from "~/state/query";
@@ -21,6 +21,7 @@ import { serverEnvironment } from "~/state/server";
 import { textDirection } from "~/textDirection";
 import { Button } from "../../ui/button";
 import { Checkbox } from "../../ui/checkbox";
+import { useDecisionSave } from "./decisionSaves";
 import { createInterviewDrafts } from "./interviewDrafts";
 import { PullRequestNames } from "./PullRequestNames";
 import type { InterviewActions } from "./useInterviewActions";
@@ -29,21 +30,16 @@ interface PickDraft {
   /** The decision's when this was started: it must not replace what was saved elsewhere since. */
   readonly answeredAt: string | null;
   readonly keys: ReadonlyArray<string>;
-  /** What was last sent of it, which is no other pick once it is saved. */
-  readonly sent?: ReadonlyArray<string>;
 }
 
 const usePickDrafts = createInterviewDrafts<PickDraft>("picks");
 
 const draftOf = (
   drafts: ReturnType<typeof usePickDrafts.getState>,
-  { id, answeredAt, pick }: InitiativeRunDecision,
+  { id, answeredAt }: InitiativeRunDecision,
 ) => {
   const draft = drafts[id];
-  if (draft === undefined) return undefined;
-  const isOwn =
-    draft.sent !== undefined && draft.sent.join() === pick?.hold.map(pullRequestKey).join();
-  return draft.answeredAt === answeredAt || isOwn ? draft.keys : undefined;
+  return draft?.answeredAt === answeredAt ? draft.keys : undefined;
 };
 
 const canPick = ({ answer, pick }: InitiativeRunDecision) => answer === "change" && pick !== null;
@@ -57,7 +53,7 @@ export const useHasUnsavedPick = (decisions: ReadonlyArray<InitiativeRunDecision
 /** Asks which pull requests a changed answer holds, where T3 found none that was built on it. */
 export function HoldPicker({
   threadRef,
-  decision,
+  decision: listed,
   pullRequests,
   actions,
   onSaved,
@@ -78,48 +74,42 @@ export function HoldPicker({
   const gt = useGT();
   const headingId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
+  const { isSaving, error, decision } = useDecisionSave(actions.runId, listed, "pick");
   const draft = usePickDrafts((drafts) => draftOf(drafts, decision));
-  const [isSaving, setIsSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const { id, pick, answerText, answeredAt } = decision;
   if (!canPick(decision) || pick === null || answerText === null) return null;
 
   const setDraft = (next: ReadonlySet<string> | undefined) =>
-    usePickDrafts.setState((drafts) => ({
-      [id]: next && { ...drafts[id], answeredAt, keys: [...next] },
-    }));
+    usePickDrafts.setState({ [id]: next && { answeredAt, keys: [...next] } });
   const saved = new Set(pick.hold.map(pullRequestKey));
   const isOpen = isPickOpen(decision);
   if (!isOpen && draft === undefined) {
     return (
       <div>
-        <Button size="xs" variant="outline" onClick={() => setDraft(saved)}>
+        <Button size="xs" variant="outline" disabled={isSaving} onClick={() => setDraft(saved)}>
           <T>Change which ones to hold</T>
         </Button>
       </div>
     );
   }
 
-  const ticked = draft === undefined ? saved : new Set(draft);
-  const held = withStacked(ticked, pullRequests);
   const offered = pickable(decision, pullRequests);
+  // One that was merged or closed since is no longer offered, and takes only its own tick along.
+  const ticked =
+    draft === undefined
+      ? saved
+      : new Set(offered.map(pullRequestKey).filter((key) => draft.includes(key)));
+  const held = withStacked(ticked, pullRequests);
   const isHeld = (pr: InitiativeRunPullRequest) => held.has(pullRequestKey(pr));
   const holdsAny = offered.some(isHeld);
   const save = async () => {
     const keysOf = (prs: ReadonlyArray<InitiativeRunPullRequest>) =>
       prs.map(({ host, repository, number }) => ({ host, repository, number }));
-    const hold = offered.filter(isHeld);
-    // The user can leave, come back and pick others before the reply.
-    const sentDraft = { answeredAt, keys: [...ticked], sent: hold.map(pullRequestKey) };
-    usePickDrafts.setState({ [id]: sentDraft });
-    setIsSaving(true);
-    setError(null);
+    const sentDraft = usePickDrafts.getState()[id];
     const failure = await actions.answer(decision, "change", answerText, {
-      hold: keysOf(hold),
+      hold: keysOf(offered.filter(isHeld)),
       letGo: keysOf(offered.filter((pr) => !isHeld(pr))),
     });
-    setIsSaving(false);
-    setError(failure);
     if (failure !== null) return;
     const focused = document.activeElement;
     if (usePickDrafts.getState()[id] === sentDraft) setDraft(undefined);

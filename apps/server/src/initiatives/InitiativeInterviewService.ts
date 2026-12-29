@@ -3,6 +3,7 @@ import {
   INITIATIVE_RUN_TEXT_MAX_CHARS,
   type InitiativeInterview,
   type InitiativeRunAnswerInput,
+  type InitiativeRunAnswerResult,
   type InitiativeRunCloseInput,
   InitiativeRunError,
   type InitiativeRunFinishInput,
@@ -65,7 +66,9 @@ export class InitiativeInterviewService extends Context.Service<
     readonly subscribe: (
       initiativeId: ThreadId,
     ) => Stream.Stream<InitiativeInterview | null, InitiativeRunError>;
-    readonly answer: (input: InitiativeRunAnswerInput) => Effect.Effect<void, InitiativeRunError>;
+    readonly answer: (
+      input: InitiativeRunAnswerInput,
+    ) => Effect.Effect<InitiativeRunAnswerResult, InitiativeRunError>;
     /** Settles every answer and releases what none of them holds back, or changes nothing. */
     readonly finish: (input: InitiativeRunFinishInput) => Effect.Effect<void, InitiativeRunError>;
     /** Gives up a changed answer whose rework hasn't started. */
@@ -464,7 +467,7 @@ const make = Effect.gen(function* () {
     if (input.pick !== undefined && text === null) {
       return yield* refuse("invalid", "Only a changed answer holds pull requests back.");
     }
-    yield* sql.withTransaction(
+    return yield* sql.withTransaction(
       Effect.gen(function* () {
         const run = yield* readRun(input);
         if (run.state !== "ended" && run.state !== "rework") {
@@ -518,7 +521,7 @@ const make = Effect.gen(function* () {
           decision.answerText === text &&
           Equal.equals(pick, decision.pick)
         ) {
-          return;
+          return { answeredAt: decision.answeredAt };
         }
         if (input.answeredAt !== decision.answeredAt) {
           return yield* refuse(
@@ -526,13 +529,15 @@ const make = Effect.gen(function* () {
             "You answered this somewhere else since. Look at it first.",
           );
         }
+        // Stays when it is cleared, and never repeats: it tells an answer sent before from one after.
+        const answeredAt = yield* laterThan(decision.answeredAt);
         yield* runs.updateDecision(run.runId, input.decisionId, {
           answer: input.answer,
           answerText: text,
-          // Stays when it is cleared, and never repeats: it tells an answer sent before from one after.
-          answeredAt: yield* laterThan(decision.answeredAt),
+          answeredAt,
           pick,
         });
+        return { answeredAt };
       }),
     );
   }, Effect.mapError(saveFailed));

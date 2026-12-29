@@ -287,6 +287,12 @@ export const InitiativeRunAnswerInput = Schema.Struct({
 });
 export type InitiativeRunAnswerInput = typeof InitiativeRunAnswerInput.Type;
 
+export const InitiativeRunAnswerResult = Schema.Struct({
+  /** The decision's from now on, by which a client knows its own answer. Older servers don't say. */
+  answeredAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+});
+export type InitiativeRunAnswerResult = typeof InitiativeRunAnswerResult.Type;
+
 export const InitiativeRunFinishInput = Schema.Struct({
   ...InitiativeRunRef,
   /** The interview's, as the user saw it. */

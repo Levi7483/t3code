@@ -225,6 +225,8 @@ it("explains a decision beside the interview, which keeps its place and what was
       ...many.map(explained),
       explained(FRAMEWORK, 8),
       explained(COLORS, 9),
+      // At its very end the page has no room to keep a card in place when it gets shorter.
+      ...["Which picture is first?", "Which one is second?", "Which one is last?"].map(explained),
       decision(domain, [], { kind: "left-for-you", choice: null }),
     ],
   });
@@ -380,34 +382,103 @@ it("an explanation that starts late doesn't replace the one asked for after it, 
   await button(COLORS, "Cancel").click();
 });
 
-it("a reply that comes late leaves what was typed after the answer was sent", async () => {
+/** Leaves the interview and comes back to it. */
+async function revisit(
+  { router }: Awaited<ReturnType<typeof openInterview>>["app"],
+  question: string,
+) {
+  const { href } = router.state.location;
+  await router.navigate({ to: "/initiatives" });
+  await expect.element(card(question)).not.toBeInTheDocument();
+  await router.navigate({ href });
+  await expect.element(card(question)).toBeVisible();
+}
+
+it("an answer on its way can't be edited until the reply, and is the user's own from then on", async () => {
   const release = Deferred.makeUnsafe<void>();
   await using opened = await openInterview("interview-late-reply", {
     decisions: [decision(HOSTING, [])],
-    reply: (save, index) => (index === 0 ? Effect.tap(save, () => Deferred.await(release)) : save),
+    reply: (save, index) =>
+      index === 0
+        ? Effect.tap(save, () => Deferred.await(release))
+        : index === 1
+          ? refusedInterview("failed", "The disk is full.")
+          : save,
   });
-  const { router } = opened.app;
   const mine = card(HOSTING).getByLabelText("What do you want instead?");
   await button(HOSTING, "Change").click();
   await mine.fill("At home");
   await button(HOSTING, "Save answer").click();
   await vi.waitFor(() => expect(opened.server.calls).toHaveLength(1));
-  opened.server.setDecision(HOSTING, { answeredAt: "2026-03-17T20:00:00.000Z" });
-  const { href } = router.state.location;
-  await router.navigate({ to: "/initiatives" });
-  await expect.element(card(HOSTING)).not.toBeInTheDocument();
-  await router.navigate({ href });
-  await mine.fill("At home, with a backup");
+  await revisit(opened.app, HOSTING);
+  await expect.element(mine).toHaveValue("At home");
+  await expect.element(mine).toHaveAttribute("readonly");
   Deferred.doneUnsafe(release, Effect.void);
-  // The user's own answer is nothing to choose between.
+  await expect.element(card(HOSTING).getByText("Saved")).toBeVisible();
+
+  await button(HOSTING, "Change").click();
+  await mine.fill("At home, with a backup");
   await button(HOSTING, "Save answer").click();
-  await expect
-    .element(card(HOSTING).getByText("At home, with a backup", { exact: true }))
-    .toBeVisible();
-  expect(opened.server.calls).toMatchObject([
-    { input: { text: "At home" } },
-    { input: { text: "At home, with a backup", answeredAt: "2026-03-17T20:00:00.000Z" } },
-  ]);
+  await expect.element(card(HOSTING).getByText("The disk is full.")).toBeVisible();
+  await expect.element(mine).toHaveValue("At home, with a backup");
+  // Nobody else answered, so there is nothing to choose between.
+  await expect.element(card(HOSTING).getByText(/somewhere else/)).not.toBeInTheDocument();
+  await button(HOSTING, "Save answer").click();
+  await expect.element(card(HOSTING).getByText("Saved")).toBeVisible();
+  expect(opened.server.calls.at(-1)).toMatchObject({ input: { text: "At home, with a backup" } });
+});
+
+it("ticks that aren't saved yet stay with their own answer", async () => {
+  const question = "Which work waits for the server?";
+  const release = Deferred.makeUnsafe<void>();
+  const picked = (hold: ReadonlyArray<number>, letGo: ReadonlyArray<number>) => ({
+    pick: { hold: hold.map(keyOf), letGo: letGo.map(keyOf), undecided: [] },
+  });
+  await using opened = await openInterview("interview-late-pick", {
+    decisions: [
+      decision(question, [], {
+        answer: "change",
+        answerText: "On our own server",
+        pick: { hold: [], letGo: [], undecided: [11, 12, 13].map(keyOf) },
+      }),
+    ],
+    pullRequests: [heldPullRequest(11), heldPullRequest(12), heldPullRequest(13)],
+    reply: (save, index) =>
+      index === 0
+        ? Effect.andThen(Deferred.await(release), save)
+        : refusedInterview("failed", "The disk is full."),
+  });
+  const hold = (number: number) =>
+    card(question).getByRole("checkbox", { name: `Hold #${number}` });
+  await hold(11).click();
+  await button(question, "Hold the selected ones").click();
+  await vi.waitFor(() => expect(opened.server.calls).toHaveLength(1));
+  await revisit(opened.app, question);
+  // A second pick can't overtake the first.
+  await expect.element(hold(11)).toBeDisabled();
+  Deferred.doneUnsafe(release, Effect.void);
+  await button(question, "Change which ones to hold").click();
+  await hold(12).click();
+  await button(question, "Hold the selected ones").click();
+  await expect.element(card(question).getByText("The disk is full.")).toBeVisible();
+  await revisit(opened.app, question);
+  await expect.element(card(question).getByText("The disk is full.")).toBeVisible();
+  await expect.element(hold(12)).toBeChecked();
+
+  // One that was merged takes only its own tick along.
+  opened.server.setDecision(question, picked([], [12, 13]));
+  await expect.element(hold(11)).not.toBeInTheDocument();
+  await expect.element(hold(12)).toBeChecked();
+  await expect.element(hold(13)).not.toBeChecked();
+
+  // Another answer from somewhere else, which happens to hold the same.
+  opened.server.setDecision(question, {
+    answerText: "At a provider",
+    answeredAt: "2026-03-18T19:12:28.000Z",
+  });
+  await expect.element(card(question).getByText("At a provider")).toBeVisible();
+  await expect.element(hold(12)).not.toBeInTheDocument();
+  await expect.element(card(question).getByText("The disk is full.")).not.toBeInTheDocument();
 });
 
 it("shows the options, and lets a change pick one of them", async () => {
