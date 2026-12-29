@@ -345,7 +345,9 @@ it("goes one question at a time to a summary, and an answer leads to the next op
   await expect.element(card(FRAMEWORK).getByText("1/3")).toBeVisible();
   await button(FRAMEWORK, "Approve").click();
   await isAlone(COLORS);
-  button(COLORS, "Keep").element().click();
+  button(COLORS, "Keep")
+    .element()
+    .dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
   await navigation("Next").click();
   await isAlone(HOSTING);
   expect(calls).toHaveLength(1);
@@ -442,8 +444,9 @@ it("keeps the place, what was typed and a failed answer when the way to show the
   await expect.element(card(last).getByRole("textbox")).toHaveValue("The harbor");
   // A scroll counts too.
   card(many[1]!).element().scrollIntoView({ block: "start" });
-  await new Promise(requestAnimationFrame);
-  await new Promise(requestAnimationFrame);
+  await vi.waitFor(() =>
+    expect(sessionStorage.getItem("t3code:interview-place:v1")).toContain(many[1]),
+  );
   await showOneAtATime(true);
   await expect.element(card(many[1]!)).toBeVisible();
   expect(page.getByRole("article").elements()).toHaveLength(1);
