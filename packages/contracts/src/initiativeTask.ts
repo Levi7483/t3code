@@ -52,6 +52,15 @@ export const ownPullRequests = <PullRequest extends { readonly stacked?: boolean
   return own.length === 0 ? pullRequests : own;
 };
 
+export const isOwnWorkMerged = ({
+  pullRequests,
+}: {
+  readonly pullRequests: ReadonlyArray<InitiativeTaskPullRequest>;
+}): boolean => {
+  const own = ownPullRequests(pullRequests);
+  return own.length > 0 && own.every(({ state }) => state === "merged");
+};
+
 /** Read from the worker's own thread each time; nothing of it but the id is saved on the task. */
 export const InitiativeTaskWorker = Schema.Struct({
   threadId: ThreadId,
@@ -60,6 +69,8 @@ export const InitiativeTaskWorker = Schema.Struct({
   resolved: Schema.Boolean,
   /** Its last turn was cut short, or it has not run one. */
   unfinished: Schema.Boolean,
+  /** So settling it doesn't finish its task. Absent from older servers, where it does. */
+  lastTurnFailed: Schema.optional(Schema.Literal(true)),
   pullRequests: Schema.Array(InitiativeTaskPullRequest),
 });
 export type InitiativeTaskWorker = typeof InitiativeTaskWorker.Type;

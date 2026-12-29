@@ -592,6 +592,10 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.showSkillsInSlashMenu !== DEFAULT_UNIFIED_SETTINGS.showSkillsInSlashMenu
       ? [gt`Show skills in slash menu`]
       : []),
+    ...(settings.showInitiativeApprovalBanner !==
+    DEFAULT_UNIFIED_SETTINGS.showInitiativeApprovalBanner
+      ? [gt`Approval banner`]
+      : []),
     ...(settings.composerRichTextEnabled !== DEFAULT_UNIFIED_SETTINGS.composerRichTextEnabled
       ? [gt`Rich text composer`]
       : []),
@@ -745,6 +749,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       diffLayout: DEFAULT_UNIFIED_SETTINGS.diffLayout,
       proactivePanelsEnabled: DEFAULT_UNIFIED_SETTINGS.proactivePanelsEnabled,
       showSkillsInSlashMenu: DEFAULT_UNIFIED_SETTINGS.showSkillsInSlashMenu,
+      showInitiativeApprovalBanner: DEFAULT_UNIFIED_SETTINGS.showInitiativeApprovalBanner,
       composerRichTextEnabled: DEFAULT_UNIFIED_SETTINGS.composerRichTextEnabled,
       sendShortcut: DEFAULT_UNIFIED_SETTINGS.sendShortcut,
       followUpBehavior: DEFAULT_UNIFIED_SETTINGS.followUpBehavior,
@@ -1438,6 +1443,33 @@ export function ChatSettingsPanel() {
               checked={resizeImageAttachments}
               onCheckedChange={(checked) => setResizeImageAttachments(Boolean(checked))}
               aria-label={gt`Resize image attachments`}
+            />
+          }
+        />
+        <SettingsRow
+          {...setting("initiative-approval-banner")}
+          description={gt`Show an initiative's tasks that wait for your approval above the coordinator's message box. They always show in its Tasks tab and on its board.`}
+          resetAction={
+            settings.showInitiativeApprovalBanner !==
+            DEFAULT_UNIFIED_SETTINGS.showInitiativeApprovalBanner ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset approval banner to default`}
+                onClick={() =>
+                  updateSettings({
+                    showInitiativeApprovalBanner:
+                      DEFAULT_UNIFIED_SETTINGS.showInitiativeApprovalBanner,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={settings.showInitiativeApprovalBanner}
+              onCheckedChange={(checked) =>
+                updateSettings({ showInitiativeApprovalBanner: Boolean(checked) })
+              }
+              aria-label={gt`Approval banner`}
             />
           }
         />

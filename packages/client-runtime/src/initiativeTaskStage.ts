@@ -1,4 +1,8 @@
-import { ownPullRequests, type InitiativeTask } from "@t3tools/contracts/initiativeTask";
+import {
+  ownPullRequests,
+  type InitiativeTask,
+  type InitiativeTaskWorker,
+} from "@t3tools/contracts/initiativeTask";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 
 import {
@@ -27,6 +31,11 @@ function stageWithoutWorker({
   return plan.problem === undefined ? "queued" : "needs-you";
 }
 
+/** Whether settling an archived or deleted worker still puts its task under Done. */
+export const isSettledGone = ({ gone, resolved, lastTurnFailed }: InitiativeTaskWorker) =>
+  // The server starts over with the task of a deleted worker that failed.
+  gone !== null && resolved && !(gone === "deleted" && lastTurnFailed === true);
+
 /** Where a task stands: the first that fits. Null while that is not known yet. */
 export function initiativeTaskStage(
   task: Pick<InitiativeTask, "resolution" | "worker" | "linear" | "plan">,
@@ -47,7 +56,7 @@ export function initiativeTaskStage(
         : (readPullRequestState(pullRequest) ?? pullRequest.state ?? "open"),
     );
     const allMerged = states.length > 0 && states.every((state) => state === "merged");
-    if (worker.resolved || allMerged) return "done";
+    if (isSettledGone(worker) || allMerged) return "done";
     if (worker.gone === "archived") return "in-review";
     // Without plan approval, a deleted worker's task stays where that worker left it.
     const planned = task.plan === undefined ? null : stageWithoutWorker(task);
