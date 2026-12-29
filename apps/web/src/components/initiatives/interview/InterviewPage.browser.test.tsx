@@ -640,7 +640,7 @@ it.each([
     await navigation("Back").click();
   }
   await expect.element(card(FRAMEWORK).getByText("Saved")).toBeVisible();
-  if (saved === pickedNone) {
+  if (clicks.includes(PICK)) {
     await button(FRAMEWORK, PICK).click();
     await expect.element(tick).not.toBeChecked();
     await button(FRAMEWORK, "Cancel").click();
