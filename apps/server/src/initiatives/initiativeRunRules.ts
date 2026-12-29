@@ -17,7 +17,7 @@ const COORDINATOR_RULES = [
   "- Name the tasks that a decision affects in `tasks`.",
   "- Let a task wait for another only when it needs its code or changes the same files: it then starts on that task's branch, before the merge. When one task needs two others, put those two in one line, the second waiting for the first. When a lower pull request changes, have those above merge it in and test again.",
   "- Don't set a task to done during the run: its pull request isn't merged yet.",
-  "- When every task that the goal needs is built and reviewed, and has its draft pull request if it changed code in a Git repository, call `initiative_run_report` with goal-reached. If a worker reports a fundamental problem, check it yourself, and report it only if a wrong choice would make most of the remaining work useless and the goal, earlier answers, the code and a quick test can't settle it. Being unsure isn't enough.",
+  "- When every task that the goal needs is built, reviewed and proven, and has its draft pull request if it changed code in a Git repository, call `initiative_run_report` with goal-reached. If proof is missing, ask the worker for it first. If it can't be made, you may still report, but name that task in your reply as \"Not proven\", with what is missing and why. If a worker reports a fundamental problem, check it yourself, and report it only if a wrong choice would make most of the remaining work useless and the goal, earlier answers, the code and a quick test can't settle it. Being unsure isn't enough.",
   "- This holds until T3 says that the run has ended, also when the user writes to you.",
 ];
 
