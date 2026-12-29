@@ -97,6 +97,7 @@ export const makeRunReviewer = Effect.gen(function* () {
           commandId,
           title: "Check the run's decisions",
           brief: briefOf(run, facts),
+          role: "review",
         })
         .pipe(
           Effect.catchCause((cause) => {

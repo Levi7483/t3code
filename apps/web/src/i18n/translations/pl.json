@@ -7536,6 +7536,85 @@
   "3ea437f214bc0c1d": "Wstecz",
   "b33f35083757b42c": ["Zobacz", " ", { "t": "a", "i": 1, "c": "politykę prywatności" }, "."],
   "f77d000c0710f066": "Włącz",
+  "c37e4ad8c3ff1406": "Planowanie",
+  "fc36e77aa7bc5b64": "Implementacja",
+  "33e13cdce81907d2": "Przegląd kodu",
+  "3ea3f71a1ba46ca4": "Poprawki",
+  "ef1824d8c5d05458": "Testowanie",
+  "2c9d0e21f35123b9": "Badanie",
+  "d5f4ca04963955ae": "Inne",
+  "d1898fd18d217d41": "Koordynacja",
+  "ceb8cbac36463690": "Mieszane",
+  "88f275a11255e7bd": "Własny czat inicjatywy",
+  "c7af7bf1ebad4f41": "Tury z kilkoma rodzajami pracy lub bez podanego rodzaju",
+  "db146a2bd2b87652": [["tokens"], " przez pomocników i czaty boczne"],
+  "03a8b8b61225d442": [["tokens"], " przez pomocników"],
+  "6cbe479a48398706": "Według rodzaju pracy",
+  "e12ad37e5c06bf85": "Według zadania i wątku roboczego",
+  "0f5fbfc3ff7777b4": [["count", "plural", { "one": ["Jeszcze ", ["count"], " wątek roboczy"], "few": ["Jeszcze ", ["count"], " wątki robocze"], "many": ["Jeszcze ", ["count"], " wątków roboczych"], "other": ["Jeszcze ", ["count"], " wątku roboczego"] }]],
+  "6c9aa89730dc32f3": "Według modelu",
+  "1bbdd0e2913dc2e3": [
+    [
+      "runningTurns",
+      "plural",
+      {
+        "one": [["runningTurns"], " tura nadal trwa. Zostanie dodana po zakończeniu."],
+        "few": [["runningTurns"], " tury nadal trwają. Zostaną dodane po zakończeniu."],
+        "many": [["runningTurns"], " tur nadal trwa. Zostaną dodane po zakończeniu."],
+        "other": [["runningTurns"], " tury nadal trwa. Zostaną dodane po zakończeniu."]
+      }
+    ]
+  ],
+  "7e882969c6cd4532": [
+    [
+      "silentTurns",
+      "plural",
+      {
+        "one": [["silentTurns"], " tura zakończyła się bez liczby tokenów od dostawcy."],
+        "few": [["silentTurns"], " tury zakończyły się bez liczby tokenów od dostawcy."],
+        "many": [["silentTurns"], " tur zakończyło się bez liczby tokenów od dostawcy."],
+        "other": [["silentTurns"], " tury zakończyło się bez liczby tokenów od dostawcy."]
+      }
+    ]
+  ],
+  "5dc89cba991728a9": [
+    [
+      "unclearHelperTurns",
+      "plural",
+      {
+        "one": ["W ", ["unclearHelperTurns"], " turze nie cały udział pomocników jest znany. Jest wliczony w sumy, ale pomocnicy mogli zużyć więcej, niż pokazano."],
+        "few": ["W ", ["unclearHelperTurns"], " turach nie cały udział pomocników jest znany. Jest wliczony w sumy, ale pomocnicy mogli zużyć więcej, niż pokazano."],
+        "many": ["W ", ["unclearHelperTurns"], " turach nie cały udział pomocników jest znany. Jest wliczony w sumy, ale pomocnicy mogli zużyć więcej, niż pokazano."],
+        "other": ["W ", ["unclearHelperTurns"], " tury nie cały udział pomocników jest znany. Jest wliczony w sumy, ale pomocnicy mogli zużyć więcej, niż pokazano."]
+      }
+    ]
+  ],
+  "3bef9c8a43f4230c": [
+    [
+      "partialTurns",
+      "plural",
+      {
+        "one": [["partialTurns"], " tura została przerwana, więc może brakować części tokenów."],
+        "few": [["partialTurns"], " tury zostały przerwane, więc może brakować części tokenów."],
+        "many": [["partialTurns"], " tur zostało przerwanych, więc może brakować części tokenów."],
+        "other": [["partialTurns"], " tury zostało przerwanych, więc może brakować części tokenów."]
+      }
+    ]
+  ],
+  "9d6e9685dc42273c": "Nie zużyto jeszcze żadnych tokenów.",
+  "89e4f55f2e81f88a": ["Tokeny: ", { "i": 1, "v": "v" }],
+  "d3358263633cf5eb": ["około ", { "i": 1, "v": "v" }],
+  "e53ae6f8ea87928f": "Cena tych tokenów nie jest znana, więc nie ma szacunku kosztów.",
+  "2bd21f1c059eba28": "Nie udało się wczytać cennika, więc nie ma szacunku kosztów.",
+  "43a2376b727edc1e": "Koszt to szacunek według cen API, a nie rachunek. Subskrypcja jest rozliczana inaczej.",
+  "37afbc6adb53ab9c": ["Nie obejmuje tokenów o nieznanej cenie: ", { "i": 1, "v": "v" }, "."],
+  "1596c06aac3fd334": "Nie podano modelu",
+  "56cfcb0096a938a3": "Nowe wejście",
+  "6e9bcb9fa7170748": "Wejście z cache",
+  "5298b12bd200ae9b": "Wejście bez podziału",
+  "051959d13e652f37": "Wyjście",
+  "0cadd55f11530680": "Szacowany koszt",
+  "1d0f167de6bffdf2": "Razem",
   "867aad9fa51d58df": "Skonfiguruj wszystkie",
   "d45aa3e45e1f98e3": ["Sprawdzanie ", { "i": 1, "v": "v" }, "…"],
   "41c978af6006ea19": "Więcej agentów w rejestrze ACP",
@@ -8019,6 +8098,7 @@
   "4b6691bdc680904e": "Tytuł i opis zmieniły się podczas edycji.",
   "a970bd54a979d688": "Tytuł zmienił się podczas edycji.",
   "982dce952ac923f1": "Opis zmienił się podczas edycji.",
+  "6b9f3445366221e0": "Pokaż baner zatwierdzania",
   "538be4ca037ffc3a": "Ta inicjatywa jest zarchiwizowana. Przywróć ją z archiwum, aby kontynuować.",
   "5ca5781dbdc76f93": "Ta inicjatywa jest wstrzymana.",
   "adfac3e40001bb46": "Nie ma jeszcze zadań",
@@ -11069,6 +11149,7 @@
   "7ab7e47220db2448": "Domyślny stan pliku w diffach",
   "705185649eb930eb": "Zmiany białych znaków w diffach",
   "086390aaf8ac8864": "Pokazuj umiejętności w menu slash",
+  "849fcd7b68579399": "Baner zatwierdzania",
   "a8b9148b7c375981": "Composer tekstu sformatowanego",
   "707775b217e0ff0b": "Skrót wysyłania",
   "606a5e428d8689d7": "Zachowanie kontynuacji",
@@ -12599,6 +12680,7 @@
   "057b5e3a90013be0": "Diffy i pull requesty",
   "6cc80e231e32f6d3": "Skróty klawiszowe",
   "c1d65ff684515b18": "Zaplanowane zadania",
+  "7878dd52447a6e19": "Tokeny",
   "26ea1bc60a71e117": "Czekają na Ciebie",
   "6d094f19f872ffda": "Narzędzia",
   "d539069ef50b4453": "Kontrola wersji i zgłoszenia",
@@ -12705,6 +12787,7 @@
   "3d6868c98d7d9bc1": "zwinięty rozwinięty zwiń rozwiń pliki pull request pr zakładka kodu",
   "569646fa8c570d95": "pionowo podziel obok siebie ujednolicony w linii widok",
   "4a474a930795b92a": "menu komend dolar $ ukośnik /",
+  "ccc1542348625015": "inicjatywa zadania do zatwierdzenia ukryj pokaż nad polem wiadomości koordynator",
   "6f260bda07e34519": "composer rich text tiptap pogrubienie kursywa markdown stylizowany wysiwyg",
   "6aa85bf2d9d5f5e1": "enter return komenda ctrl wielolinijkowy prompt nowa linia composer",
   "f4746c09bca05263": "kolejka steruj uruchomione tura wyślij domyślne zachowanie composer",
@@ -13221,6 +13304,9 @@
   "b4ae29a86f8a6ade": "Tokeny",
   "49c4cd88ca4d260a": "Brak aktywności w tym oknie.",
   "0a492183a4c7bb3d": "Bez ceny",
+  "85a653dee0f330f0": "Czego brakuje w tych liczbach",
+  "27c4f70f545ebedd": "„Wejście bez podziału” to wejście, dla którego dostawca lub starsza wersja T3 Code nie podali, ile pochodziło z cache.",
+  "23649b7a472efb02": "Małe żądania poza czatem nie są mierzone, na przykład nadawanie nazwy wątkowi lub automatyczne sprawdzanie zgód w Codex.",
   "7853bd9e23f25bb6": "Razem",
   "873ae13250e5bc5c": "Wszystkie środowiska",
   "e051bdc6c63a0b4b": "Brak połączonych środowisk.",
@@ -13998,6 +14084,8 @@
   "291741e84bb0c0fd": "Zmieniaj rozmiar załączonych obrazów",
   "0385e3e3daecde0e": "Skaluj załączone obrazy do maksymalnie 2000px na dłuższym boku. Wyłącz, aby zachować oryginalne wymiary do 10 MB; niektórzy dostawcy odrzucają zbyt duże obrazy w długich wątkach. Zapisane na tym urządzeniu.",
   "1665f300c7036112": "Przywróć domyślne skalowanie załączonych obrazów",
+  "7b396090681067da": "Pokazuje nad polem wiadomości koordynatora zadania inicjatywy, które czekają na Twoje zatwierdzenie. Zawsze są widoczne na jej karcie Zadania i na jej tablicy.",
+  "bc8c2891fc711092": "Przywróć domyślne ustawienie banera zatwierdzania",
   "299583213d216715": "skalowanie zmniejszanie 2000px oryginał pełna rozdzielczość zdjęcie zrzut ekranu przesyłanie edytor",
   "ade31d8f3cd4a6ba": ["Kopiuj link ", ["term", "select", { "cr": "żądania zmiany", "mr": "MR", "other": "PR" }]],
   "c1326b53eb15df5e": ["Skopiowano link ", ["term", "select", { "cr": "żądania zmiany", "mr": "MR", "other": "PR" }]],
@@ -14368,6 +14456,12 @@
   "423eb2ed73839df5": "Zatwierdź wszystkie",
   "7496bc6edc5be636": "Nie możesz zatwierdzić wszystkich, dopóki któreś zadanie ma niezapisane zmiany.",
   "f66dc3e891fa1d39": "Notatka dla koordynatora (opcjonalnie)",
+  "d7b2d44e531b04b0": "Zwiń zadania do zatwierdzenia",
+  "f6c71d8b3e446d06": "Rozwiń zadania do zatwierdzenia",
+  "e2896e830dd7c2b9": "Ukryj baner zatwierdzania",
+  "4833214e4585d6f1": "Zwiń",
+  "2bf58ac997b11c59": "Rozwiń",
+  "0ebecf74fa04c4f3": "Ukryj",
   "86e76342d29fef7e": [["count", "plural", { "few": [["count"], " zadania czekają na twoje zatwierdzenie"], "many": [["count"], " zadań czeka na twoje zatwierdzenie"], "one": [["count"], " zadanie czeka na twoje zatwierdzenie"], "other": [["count"], " zadania czeka na twoje zatwierdzenie"] }]],
   "40d37817285e2fd7": "Ukryj: Plan",
   "98af397692432040": "Sprawdź: Plan",
@@ -14375,10 +14469,6 @@
   "8efe165e7c00b505": "Plan",
   "1f71e673545a9276": "Ukryj",
   "aa6ec354f8005e51": "Sprawdź",
-  "d4f6784c8ba88767": "Ukryj zadania do zatwierdzenia",
-  "393e0370c7771718": "Pokaż zadania do zatwierdzenia",
-  "b042c9a47852695d": "Ukryj",
-  "07ba2f45905ab86f": "Pokaż",
   "703b05c595a6ff1e": "Czeka na twoje zatwierdzenie",
   "70dd625f5eefd600": "Wycofaj",
   "69a05e7f8fbef773": ["Wycofaj: ", ["title"]],

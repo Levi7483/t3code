@@ -28,6 +28,14 @@ const initiativeLinearSupportedAtom = Atom.family((environmentId: EnvironmentId)
   ),
 );
 
+const initiativeUsageSupportedAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make(
+    (get) =>
+      get(environmentPresentations.serverConfigsAtom).get(environmentId)?.environment.capabilities
+        .initiativeUsage === true,
+  ),
+);
+
 const linearSuggestionsSupportedAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make(
     (get) =>
@@ -89,6 +97,11 @@ export function useInitiativesSupported(): boolean {
 /** Whether an environment can link its initiatives to Linear projects. */
 export function useInitiativeLinearSupported(environmentId: EnvironmentId): boolean {
   return useAtomValue(initiativeLinearSupportedAtom(environmentId));
+}
+
+/** Whether an environment can add up an initiative's tokens. */
+export function useInitiativeUsageSupported(environmentId: EnvironmentId): boolean {
+  return useAtomValue(initiativeUsageSupportedAtom(environmentId));
 }
 
 /** An initiative's suggested Linear updates, or null where the server has none. */

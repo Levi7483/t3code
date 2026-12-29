@@ -1333,11 +1333,17 @@ const sentTo = (threadId: ThreadId) =>
   );
 /** The question copied into the message, without blank lines. */
 const copiedQuestion = (text: string) =>
-  text.slice(text.lastIndexOf("Question (")).split(/\n\s*/).filter(Boolean);
+  text
+    .slice(text.lastIndexOf("Question ("), text.lastIndexOf("That was the whole question."))
+    .replaceAll("\u2060", "")
+    .split(/\n\s*/)
+    .filter(Boolean);
 
 it("Explain sends the question on screen to a supervised side chat, and opens that one from then on", async () => {
   await page.viewport(1400, 900);
-  const thread = asking(threadWithHistory("explain", 1), draftQuestions, 0);
+  const [storage, expiry] = draftQuestions;
+  const questions = [{ ...storage!, context: "They are lost on reload." }, expiry!];
+  const thread = asking(threadWithHistory("explain", 1), questions, 0);
   using _environment = installFakeEnvironment([thread], { acceptCommands: true });
   await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
   await expect.element(explainButton()).toBeEnabled();
@@ -1359,9 +1365,11 @@ it("Explain sends the question on screen to a supervised side chat, and opens th
   expect(rest).toEqual([]);
   expect(mode).toMatchObject({ type: "thread.runtime-mode.set", runtimeMode: "approval-required" });
   if (message?.type !== "message.dispatch") throw new Error("The question was not sent");
-  expect(copiedQuestion(message.text)).toEqual([
+  expect(copiedQuestion(`${message.text}\n`)).toEqual([
     "Question (Storage):",
     "Where should drafts live?",
+    "Context for this question:",
+    "They are lost on reload.",
     "A. Server",
     "Description: Synced everywhere",
     "Preview:",
@@ -1408,7 +1416,7 @@ it("Explain sends the question on screen to a supervised side chat, and opens th
   expect(second).not.toBe(targetThreadId);
   await vi.waitFor(() => expect(sentTo(second)).toHaveLength(2));
   const [, secondMessage] = sentTo(second);
-  expect(copiedQuestion((secondMessage as typeof message).text)).toEqual([
+  expect(copiedQuestion(`${(secondMessage as typeof message).text}\n`)).toEqual([
     "Question (Expiry):",
     "When do drafts expire?",
     "A. Never",

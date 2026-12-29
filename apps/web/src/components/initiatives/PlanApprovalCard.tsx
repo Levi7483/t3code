@@ -7,6 +7,7 @@ import { part, plural, T, useGT } from "gt-react";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { create } from "zustand";
 
+import { updateClientSettings, useClientSettings } from "~/hooks/useSettings";
 import { observeResize } from "~/lib/observeResize";
 import { initiativeTasksAtom, useInitiativePlanSupported } from "~/state/initiativeTasks";
 import { useEnvironmentQuery } from "~/state/query";
@@ -18,8 +19,8 @@ import { PlanApproval } from "./PlanApproval";
 import { usePanelFocus } from "./usePanelFocus";
 import { useCanDecidePlan, useForgetDecided } from "./usePlanActions";
 
-/** The proposals that showed when the user hid the card, by thread. Any other one opens it again. */
-const useHiddenProposals = create<Readonly<Record<string, ReadonlyArray<string> | undefined>>>(
+/** The proposals that showed when the user collapsed it, by thread. Any other one opens it again. */
+const useCollapsedProposals = create<Readonly<Record<string, ReadonlyArray<string> | undefined>>>(
   () => ({}),
 );
 
@@ -62,7 +63,8 @@ function LiveCard({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
   );
   const list = useAtomValue(initiativeTasksAtom(key));
   const tasks = list ?? [];
-  const hidden = useHiddenProposals((byThread) => byThread[key]);
+  const shown = useClientSettings((settings) => settings.showInitiativeApprovalBanner);
+  const collapsed = useCollapsedProposals((byThread) => byThread[key]);
   const canChange = useCanDecidePlan(threadRef);
   const cardRef = useRef<HTMLDivElement>(null);
   const focus = usePanelFocus(cardRef);
@@ -72,13 +74,14 @@ function LiveCard({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
   );
   const waiting = tasks.filter(awaitsApproval);
   const proposals = waiting.map(({ id, plan }) => JSON.stringify([id, plan?.fingerprint]));
-  const open = proposals.some((proposal) => hidden?.includes(proposal) !== true);
+  const open = proposals.some((proposal) => collapsed?.includes(proposal) !== true);
   const count = waiting.length;
-  useForgetDecided(threadRef, open);
+  useForgetDecided(threadRef, shown && open);
   return (
-    // Stays when it is empty, so focus has somewhere to go once the last task is approved.
+    // Stays when it is empty, so focus has somewhere to go once the last task is approved, or the
+    // card is hidden.
     <div ref={cardRef} tabIndex={-1} className="outline-none" {...focus}>
-      {count === 0 ? (
+      {!shown ? null : count === 0 ? (
         list === null && query.error !== null ? (
           <div className="mb-2 rounded-lg border border-border bg-background px-3 py-2">
             <UpdatesStopped query={query} />
@@ -103,14 +106,24 @@ function LiveCard({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
               size="xs"
               variant="ghost-muted"
               aria-expanded={open}
-              aria-label={open ? gt`Hide tasks to approve` : gt`Show tasks to approve`}
-              onClick={() => useHiddenProposals.setState({ [key]: open ? proposals : undefined })}
+              aria-label={open ? gt`Collapse tasks to approve` : gt`Expand tasks to approve`}
+              onClick={() =>
+                useCollapsedProposals.setState({ [key]: open ? proposals : undefined })
+              }
             >
               {open ? (
-                <T context="verb, collapses the tasks to approve">Hide</T>
+                <T context="verb, collapses the tasks to approve">Collapse</T>
               ) : (
-                <T context="verb, opens the tasks to approve">Show</T>
+                <T context="verb, opens the tasks to approve">Expand</T>
               )}
+            </Button>
+            <Button
+              size="xs"
+              variant="ghost-muted"
+              aria-label={gt`Hide approval banner`}
+              onClick={() => void updateClientSettings({ showInitiativeApprovalBanner: false })}
+            >
+              <T context="verb, hides the approval banner">Hide</T>
             </Button>
           </div>
           {query.error === null ? null : (

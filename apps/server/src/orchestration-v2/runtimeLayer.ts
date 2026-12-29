@@ -28,6 +28,7 @@ import * as IssueTrackerBindings from "../persistence/IssueTrackerBindings.ts";
 import * as InitiativeLinearService from "../initiatives/InitiativeLinearService.ts";
 import * as InitiativeLinearSuggestionPoster from "../initiatives/InitiativeLinearSuggestionPoster.ts";
 import * as InitiativeLinearSuggestions from "../initiatives/InitiativeLinearSuggestions.ts";
+import * as InitiativeUsageService from "../initiatives/InitiativeUsageService.ts";
 import * as InitiativePlanService from "../initiatives/InitiativePlanService.ts";
 import * as InitiativeQueueService from "../initiatives/InitiativeQueueService.ts";
 import * as InitiativeRunFeed from "../initiatives/InitiativeRunFeed.ts";
@@ -567,6 +568,7 @@ export const layerCore = Layer.mergeAll(
   BackgroundCompactionService.layer,
   InitiativeStore.layer,
   InitiativeLastSeenService.layer.pipe(Layer.provide(layerEventSink)),
+  InitiativeUsageService.layer,
   layerInitiativeTaskServiceProvided,
   layerOrchestratorProvided,
   layerMcpAppRequestsProvided,

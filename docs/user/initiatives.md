@@ -20,9 +20,9 @@ In the mobile app, the coordinator and its workers open as ordinary threads. Cre
 
 The **Overview** panel beside the coordinator chat groups the workers by what they need: waiting on you, ready for review, working, done or settled. Select a worker to open its thread. **Settled** starts closed; select it to see the workers in it.
 
-When a worker asks a question or needs an approval, answer it right in the panel or on the [board](#board). Requests are queued with the longest waiting first. Once your answer is accepted, the next one opens by itself. Requests that arrive in the meantime join the end of the queue. Drag the panel's left edge to make room for long questions. To attach a file to an answer, open the worker's thread; anything you typed in the panel is there too. An answer with files attached is sent from there. If a question doesn't give you enough to decide, select **Explain**: a [side chat](./thread-sidebar.md#side-chats) with a recommendation opens as a tab next to **Overview**, below the question, so you can answer while you read.
+When a worker asks a question or needs an approval, answer it right in the panel or on the [board](#board). Requests are queued with the longest waiting first. Once your answer is accepted, the next one opens by itself. Requests that arrive in the meantime join the end of the queue. Drag the panel's left edge to make room for long questions. To attach a file to an answer, open the worker's thread; anything you typed in the panel is there too. An answer with files attached is sent from there. If a question doesn't give you enough to decide, select **Explain**: a [side chat](./thread-sidebar.md#side-chats) with the background, each option's pros and cons, and a recommendation opens as a tab next to **Overview**, below the question, so you can answer while you read.
 
-If an agent stops with a question it only wrote in the chat, it shows up here too. T3 Code uses your [text generation model](./text-generation.md) to notice it, so it can miss one or show one that isn't needed; dismiss it if so. A coordinator's question shows while its workers go on. It stays until you answer or dismiss it, write to the coordinator, or T3 Code notices that a later reply has settled it. A question a worker asked before its pull requests were merged or closed goes away by itself once they all are.
+If an agent stops with a question it only wrote in the chat, it shows up here too. T3 Code uses your [text generation model](./text-generation.md) to notice it, so it can miss one or show one that isn't needed; dismiss it if so. Where a question isn't clear alone, a line under it says what it is about and what the agent does if you don't know. A coordinator's question shows while its workers go on. It stays until you answer or dismiss it, write to the coordinator, or T3 Code notices that a later reply has settled it. A question a worker asked before its pull requests were merged or closed goes away by itself once they all are.
 
 A helper's old question can still show while its worker is open. Receiving the report doesn't tell T3 Code whether the worker answered the question. When you settle, archive or delete a worker, T3 Code clears questions it found in that worker's helpers' chat replies, unless you've ever written to the helper yourself. This rule doesn't clear explicit requests for input or approval.
 
@@ -33,6 +33,8 @@ A worker counts as settled once all its pull requests are merged, or when you se
 ## Approve work
 
 The coordinator proposes tasks, and nothing starts until you approve them, except in [autonomous mode](#autonomous-mode). They wait under **Waiting for your approval** above the coordinator's message box, in the **Tasks** tab and under **Needs you** on the [board](#board). Each one shows its description, the model, what it waits for, the files it is expected to change and any other task that is expected to change the same ones.
+
+To remove the banner above the message box in all your initiatives, select **Hide** on it. The tasks still wait in the **Tasks** tab and on the board. To bring it back, select **Show approval banner** in the **Tasks** tab, or turn on **Approval banner** under **Settings → Chat**. The coordinator's questions, workers' approval requests and autonomous mode still show above the message box; when a worker asks a question, only a notice with its name shows there, and you answer in the panel.
 
 - **Approve** one task, or select **Approve all**. The tasks become **Queued**. You approve exactly what is on your screen: if a task changed in the meantime, it shows the new text and waits for your approval again.
 - **Send back** declines a proposal. You can add a note that tells the coordinator what to change.
@@ -48,7 +50,7 @@ T3 Code starts queued tasks in order, also while you're away, as long as the ser
 
 In a Git repository, each worker gets its own worktree and branch. It starts from the newest code on `origin` or in your project folder. If the two have gone separate ways, it starts from `origin`, and the task says how many of your commits aren't in it. In a folder without Git, one queued task at a time runs in the folder.
 
-A queued task says what it waits for. A task that waits for another one starts once that one is done, which usually means that its pull request is merged; in autonomous mode it starts earlier. If the other task's worker failed or hit a usage limit, settling that worker is not enough, because its work may be incomplete: mark the task done to let the next one start. If the other task is canceled, the task keeps waiting until you or the coordinator change it.
+A queued task says what it waits for. A task that waits for another one starts once that one is done, which usually means that its pull request is merged; in autonomous mode it starts earlier. If the other task's worker failed or hit a usage limit, settling, archiving or deleting that worker is not enough, because its work may be incomplete. Closing its Linear issue is not enough either: mark the task done to let the next one start. If the other task is canceled, the task keeps waiting until you or the coordinator change it.
 
 If something goes wrong:
 
@@ -130,6 +132,14 @@ Both are stored with T3 Code's data on that environment, not in your repository,
 ## Scheduled tasks
 
 Tasks you add in the **Scheduled tasks** tab send their prompt to the coordinator chat. They also appear in **Settings → Scheduled tasks**. See [Scheduled tasks and webhooks](./project-settings.md#scheduled-tasks-and-webhooks).
+
+## See where the tokens go
+
+The **Tokens** tab in the **Overview** panel adds up what the coordinator, its workers and their helpers used: by kind of work, by task and worker, and by model. New input, cached input and output are counted apart. Select **Refresh** to include turns that ended since you opened the tab. The cost is an estimate at API prices, not a bill.
+
+Agents say what kind of work each turn does, such as planning, review or testing. A turn with several kinds, or whose agent didn't say, counts as **Mixed**, so older work is mostly there. The coordinator's chat is always **Coordination**, and what you ask in side chats is **Other**.
+
+The numbers cover only what providers report to T3 Code. The tab lists what is missing, such as turns that ended without a count. A deleted worker stays in the total. Work of an agent's built-in subagents, and older work, can be without a cost when T3 Code doesn't know at which speed it ran.
 
 ## Link a Linear project
 
