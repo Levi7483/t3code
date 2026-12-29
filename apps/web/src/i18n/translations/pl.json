@@ -8472,6 +8472,19 @@
   "541ad3d6bee48de9": "Serwer nie odpowiedział. Nic nie zostało zmienione. Spróbuj ponownie.",
   "f79a308db73a5ac7": ["T3 nie udało się sprawdzić tego ", ["term", "select", { "cr": "change request", "mr": "merge request", "other": "pull request" }]],
   "a3affcf03ebbbc7f": ["Ten ", ["term", "select", { "cr": "change request", "mr": "merge request", "other": "pull request" }], " czeka na wywiad"],
+  "835b74de56da0711": [["count", "plural", {"one": "Jeśli przejdziesz dalej, zatwierdzisz te drzwi w jedną stronę, czyli decyzję, którą może być trudno cofnąć:", "few": "Jeśli przejdziesz dalej, zatwierdzisz te drzwi w jedną stronę, czyli decyzje, które może być trudno cofnąć:", "many": "Jeśli przejdziesz dalej, zatwierdzisz te drzwi w jedną stronę, czyli decyzje, które może być trudno cofnąć:", "other": "Jeśli przejdziesz dalej, zatwierdzisz te drzwi w jedną stronę, czyli decyzje, które może być trudno cofnąć:"}]]
+    [
+      "count",
+      "plural",
+      {
+        "one": "Jeśli przejdziesz dalej, zatwierdzisz te drzwi w jedną stronę, czyli decyzję, którą może być trudno cofnąć:",
+        "few": "Jeśli przejdziesz dalej, zatwierdzisz te drzwi w jedną stronę, czyli decyzje, które może być trudno cofnąć:",
+        "many": "Jeśli przejdziesz dalej, zatwierdzisz te drzwi w jedną stronę, czyli decyzje, które może być trudno cofnąć:",
+        "other": "Jeśli przejdziesz dalej, zatwierdzisz te drzwi w jedną stronę, czyli decyzje, które może być trudno cofnąć:"
+      }
+    ]
+  ],
+  "11bad1ae9e72cc59": ["Agent wybrał: ", ["choice"]],
   "e41b68c01eeb607c": ["Na wszystkie dotychczasowe decyzje z „", ["name"], "” udzielono odpowiedzi, ale wywiad nie jest zakończony."],
   "4f3aec5393eeae5f": [
     [
@@ -8485,6 +8498,9 @@
   "3122a86c27645868": ["To scali zmiany do gałęzi ", ["numbers"], "."],
   "3f786b41ef2fad61": "Może należeć do autonomicznego przebiegu, który nadal czeka na Twój wywiad.",
   "39bc75d8e44b792f": "T3 nie udało się sprawdzić wszystkiego, więc może być tego więcej.",
+  "955111a36b227da4": "Zatwierdź i scal",
+  "6e66aeac2ec75c8b": "Zatwierdź i oznacz jako gotowy",
+  "54d43daae2e43ee5": "Zatwierdź i włącz automatyczne scalanie",
   "a5f8e170be4585f7": "Scal mimo to",
   "41d50141dec572fd": "Oznacz jako gotowy mimo to",
   "fe4d12aabb303882": "Włącz automatyczne scalanie mimo to",
@@ -13591,7 +13607,7 @@
   "60f81b596ed01e54": "Poprosić o tę zmianę?",
   "fe493f94d08a7fd8": "Wybór agenta to drzwi w jedną stronę: później trudno go cofnąć.",
   "24d67672bf197e7c": "Agent nie podał, czy jego wybór da się cofnąć.",
-  "69debc0ad69ba18c": "Wybór agenta zmienił się, odkąd zacząłeś pisać odpowiedź. Zobacz powyżej.",
+  "bcb48791598a1d40": "Agent zmienił tę decyzję po rozpoczęciu Twojej odpowiedzi. Zobacz powyżej.",
   "6dcc144db202903b": "Odpowiedziano na to w innym miejscu, po tym jak zacząłeś pisać swoją odpowiedź.",
   "d000775a217073be": "Zapisana odpowiedź to teraz",
   "c632dcf5ea30ecf0": "Zostaw wybór agenta",

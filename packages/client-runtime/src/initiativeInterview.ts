@@ -41,17 +41,26 @@ export function decisionToExplain(decision: InitiativeRunDecision): QuestionToEx
 }
 
 /** What of a decision the user saw when they began to answer it. */
-export type SeenDecision = Pick<InitiativeRunDecision, "round" | "choice" | "answeredAt">;
+export type SeenDecision = Pick<
+  InitiativeRunDecision,
+  "round" | "choice" | "answeredAt" | "version"
+>;
 
-export const seenDecision = ({ round, choice, answeredAt }: SeenDecision): SeenDecision => ({
+export const seenDecision = ({
   round,
   choice,
   answeredAt,
+  version,
+}: SeenDecision): SeenDecision => ({
+  round,
+  choice,
+  answeredAt,
+  ...(version === undefined ? {} : { version }),
 });
 
 /** What changed since, so that an answer begun back then must not simply replace it. */
 export const changedSince = (now: SeenDecision, seen: SeenDecision) => ({
-  choice: now.round !== seen.round || now.choice !== seen.choice,
+  choice: now.round !== seen.round || now.choice !== seen.choice || now.version !== seen.version,
   answer: now.answeredAt !== seen.answeredAt,
 });
 

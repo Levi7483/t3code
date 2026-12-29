@@ -705,7 +705,7 @@ function Outdated({
     <div role="alert" className="flex flex-col gap-2 rounded-md border border-warning/40 p-3">
       <p className="text-warning-foreground">
         {changed.choice ? (
-          <T>What the agent chose has changed since you began your answer. See above.</T>
+          <T>The agent changed this decision since you began your answer. See above.</T>
         ) : (
           <T>This was answered somewhere else after you began your answer.</T>
         )}

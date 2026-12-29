@@ -164,6 +164,23 @@ it("numbers what needs an answer, and marks one-way doors as the user's to appro
   await expect.element(card(oneWay).getByText(/^Question/)).not.toBeInTheDocument();
 });
 
+it("says why an answer didn't count when the agent changed the decision meanwhile", async () => {
+  const question = "Where are orders saved?";
+  const refused = "The agent changed this decision. Look at it again.";
+  await using opened = await openInterview("interview-changed-door", {
+    decisions: [decision(question, [], { version: "1" })],
+    reply: () =>
+      Effect.suspend(() => {
+        opened.server.setDecision(question, { undoable: false, version: "2" });
+        return refusedInterview("changed", refused);
+      }),
+  });
+  await button(question, "Keep").click();
+  await expect.element(card(question).getByText(refused)).toBeVisible();
+  await expect.element(button(question, "Approve")).toHaveAttribute("aria-pressed", "false");
+  expect(opened.server.calls).toMatchObject([{ input: { version: "1" } }]);
+});
+
 it("names every pull request a change reworks, asks first, and starts nothing", async () => {
   await using opened = await openInterview("interview-change", {
     decisions: [decision(FRAMEWORK, [11, 12])],

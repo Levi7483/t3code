@@ -24,7 +24,7 @@ import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import * as InitiativeRunWatch from "./InitiativeRunWatch.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
 import * as InitiativeWorkerStart from "./InitiativeWorkerStart.ts";
-import { reviewCovers } from "./runInterview.ts";
+import { decisionVersion, reviewCovers } from "./runInterview.ts";
 import * as RunMessages from "./runMessages.ts";
 import * as RunPullRequestPolicy from "./RunPullRequestPolicy.ts";
 
@@ -77,6 +77,9 @@ const makeInterviewKit = Effect.fn("makeInterviewKit")(function* (kit: HeldPullR
     ) =>
       Effect.flatMap(runs.decisions(input.runId), (saved) =>
         server.answer({
+          ...saved
+            .filter(({ decisionId }) => decisionId === input.decisionId)
+            .map((decision) => ({ version: decisionVersion(decision) }))[0],
           choice: saved.find(({ decisionId }) => decisionId === input.decisionId)?.choice ?? null,
           round: saved.find(({ decisionId }) => decisionId === input.decisionId)?.round ?? 1,
           answeredAt:
@@ -698,6 +701,68 @@ it.effect("an answer isn't saved for a choice that the user didn't see", () =>
         reason: "changed",
       });
       yield* service.answer({ ...keep, choice: "Moment" });
+    }),
+  ),
+);
+
+it.effect("an answer counts only for the kind of door that the user saw", () =>
+  withInterview(({ start, service, runs, decide }) =>
+    Effect.gen(function* () {
+      const run = yield* start({ a: { number: 1 } });
+      const decisionId = yield* run.decide("a", "Dates?");
+      yield* run.end;
+      const readVersion = Effect.map(run.interview, ({ decisions }) => decisions[0]!.version!);
+      const seen = yield* readVersion;
+      yield* decide(run.worker("a"), { id: decisionId, undoable: false });
+      const keep = { ...run.ref, decisionId, answer: "keep" } as const;
+      expect(yield* refusal(service.answer({ ...keep, version: seen }))).toEqual({
+        reason: "changed",
+        message: "The agent changed this decision. Look at it again.",
+      });
+      // An older app, which can't say what it showed.
+      const old = refusal(service.answer({ ...keep, version: undefined }));
+      expect(yield* old).toMatchObject({ reason: "invalid" });
+      expect((yield* runs.decisions(run.runId))[0]!.answer).toBeNull();
+      yield* service.answer({ ...keep, version: yield* readVersion });
+    }),
+  ),
+);
+
+it.effect("nothing the interview let go of is marked ready past a later one-way door", () =>
+  withInterview(({ start, service, serve, host, runs, writes, pullRequests, ref }) =>
+    Effect.gen(function* () {
+      const run = yield* start({ a: { number: 1 }, b: { number: 2 } });
+      const changed = yield* run.decide("b", "Sorting?");
+      yield* run.end;
+      yield* service.answer({ ...run.ref, decisionId: changed, answer: "change", text: "Other" });
+      host.refusing.add(1);
+      yield* run.finish;
+      host.refusing.clear();
+      expect(yield* run.state).toBe("rework");
+      const door = yield* run.decide("a", "Delete the old data?", { undoable: false });
+      writes();
+
+      const [row] = yield* runs.pullRequests(run.runId);
+      const again = service.retryReady({ ...run.ref, ...prKey(1), headSha: row!.headSha });
+      const waits = expect.stringContaining("one-way door that you haven't approved");
+      expect(yield* refusal(again)).toEqual({ reason: "wrong-status", message: waits });
+      // As if the server had stopped right before it marked the pull request ready.
+      yield* runs.updatePullRequest(row!, { readyError: null });
+      const restarted = yield* serve;
+      yield* restarted.service.start();
+      yield* run.settle;
+      expect((yield* run.rows)[0]).toEqual([1, "released", waits]);
+      for (const kind of ["workflow", "client"] as const) {
+        const merge = pullRequests.runAction({ ...ref(1), action: "merge" }, { kind });
+        yield* Effect.flip(merge);
+      }
+      expect(writes()).toEqual([]);
+
+      yield* service.answer({ ...run.ref, decisionId: door, answer: "keep" });
+      yield* again;
+      yield* run.settle;
+      expect(writes()).toEqual(["ready #1"]);
+      expect((yield* run.rows)[0]).toEqual([1, "released", "ready"]);
     }),
   ),
 );

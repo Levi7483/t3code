@@ -7806,6 +7806,18 @@
   "541ad3d6bee48de9": "O servidor não respondeu. Nada foi alterado. Tente novamente.",
   "f79a308db73a5ac7": ["O T3 não conseguiu verificar ", ["term", "select", { "cr": "esta solicitação de alteração", "mr": "este merge request", "other": "este pull request" }]],
   "a3affcf03ebbbc7f": [["term", "select", { "cr": "Esta solicitação de alteração", "mr": "Este merge request", "other": "Este pull request" }], " aguarda uma entrevista"],
+  "835b74de56da0711": [["count", "plural", {"one": "Se você continuar, aprova esta porta de mão única, uma decisão que pode ser difícil de desfazer:", "many": "Se você continuar, aprova estas portas de mão única, decisões que podem ser difíceis de desfazer:", "other": "Se você continuar, aprova estas portas de mão única, decisões que podem ser difíceis de desfazer:"}]]
+    [
+      "count",
+      "plural",
+      {
+        "one": "Se você continuar, aprova esta porta de mão única, uma decisão que pode ser difícil de desfazer:",
+        "many": "Se você continuar, aprova estas portas de mão única, decisões que podem ser difíceis de desfazer:",
+        "other": "Se você continuar, aprova estas portas de mão única, decisões que podem ser difíceis de desfazer:"
+      }
+    ]
+  ],
+  "11bad1ae9e72cc59": ["O agente escolheu: ", ["choice"]],
   "e41b68c01eeb607c": ["Todas as decisões de “", ["name"], "” até agora foram respondidas, mas a entrevista não terminou."],
   "4f3aec5393eeae5f": [["count", "plural", { "one": ["“", ["name"], "” ainda tem ", ["count"], " decisão para você:"], "other": ["“", ["name"], "” ainda tem ", ["count"], " decisões para você:"] }]],
   "9bfb06fb47f757bb": ["e mais ", ["count"]],
@@ -7813,6 +7825,9 @@
   "3122a86c27645868": ["Isso mescla no branch de ", ["numbers"], "."],
   "3f786b41ef2fad61": "Pode pertencer a uma execução autônoma que ainda aguarda sua entrevista.",
   "39bc75d8e44b792f": "O T3 não conseguiu verificar tudo, então pode haver mais.",
+  "955111a36b227da4": "Aprovar e mesclar",
+  "6e66aeac2ec75c8b": "Aprovar e marcar como pronto",
+  "54d43daae2e43ee5": "Aprovar e ativar merge automático",
   "a5f8e170be4585f7": "Mesclar mesmo assim",
   "41d50141dec572fd": "Marcar como pronto mesmo assim",
   "fe4d12aabb303882": "Ativar merge automático mesmo assim",
@@ -12767,7 +12782,7 @@
   "60f81b596ed01e54": "Pedir esta alteração?",
   "fe493f94d08a7fd8": "O que o agente escolheu é uma porta de mão única: difícil de desfazer depois.",
   "24d67672bf197e7c": "O agente não informou se a escolha pode ser desfeita.",
-  "69debc0ad69ba18c": "O que o agente escolheu mudou desde que você começou sua resposta. Veja acima.",
+  "bcb48791598a1d40": "O agente mudou esta decisão depois que você começou sua resposta. Veja acima.",
   "6dcc144db202903b": "Isto foi respondido em outro lugar depois que você começou sua resposta.",
   "d000775a217073be": "A resposta salva agora é",
   "c632dcf5ea30ecf0": "Manter o que o agente escolheu",

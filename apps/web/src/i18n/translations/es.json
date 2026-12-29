@@ -7845,6 +7845,18 @@
   "541ad3d6bee48de9": "El servidor no respondió. No se cambió nada. Inténtalo de nuevo.",
   "f79a308db73a5ac7": ["T3 no pudo comprobar esta ", ["term", "select", { "cr": "solicitud de cambios", "mr": "merge request", "other": "pull request" }]],
   "a3affcf03ebbbc7f": ["Esta ", ["term", "select", { "cr": "solicitud de cambios", "mr": "merge request", "other": "pull request" }], " espera una entrevista"],
+  "835b74de56da0711": [["count", "plural", {"one": "Si continúas, apruebas esta puerta sin retorno, una decisión que puede ser difícil de deshacer:", "many": "Si continúas, apruebas estas puertas sin retorno, decisiones que pueden ser difíciles de deshacer:", "other": "Si continúas, apruebas estas puertas sin retorno, decisiones que pueden ser difíciles de deshacer:"}]]
+    [
+      "count",
+      "plural",
+      {
+        "one": "Si continúas, apruebas esta puerta sin retorno, una decisión que puede ser difícil de deshacer:",
+        "many": "Si continúas, apruebas estas puertas sin retorno, decisiones que pueden ser difíciles de deshacer:",
+        "other": "Si continúas, apruebas estas puertas sin retorno, decisiones que pueden ser difíciles de deshacer:"
+      }
+    ]
+  ],
+  "11bad1ae9e72cc59": ["El agente eligió: ", ["choice"]],
   "e41b68c01eeb607c": ["Todas las decisiones de «", ["name"], "» hasta ahora están respondidas, pero su entrevista no ha terminado."],
   "4f3aec5393eeae5f": [["count", "plural", { "one": ["«", ["name"], "» aún tiene ", ["count"], " decisión para ti:"], "other": ["«", ["name"], "» aún tiene ", ["count"], " decisiones para ti:"] }]],
   "9bfb06fb47f757bb": ["y ", ["count"], " más"],
@@ -7852,6 +7864,9 @@
   "3122a86c27645868": ["Esto se fusiona en la rama de ", ["numbers"], "."],
   "3f786b41ef2fad61": "Puede pertenecer a una ejecución autónoma que aún espera tu entrevista.",
   "39bc75d8e44b792f": "T3 no pudo comprobarlo todo, así que puede haber más.",
+  "955111a36b227da4": "Aprobar y fusionar",
+  "6e66aeac2ec75c8b": "Aprobar y marcar como lista",
+  "54d43daae2e43ee5": "Aprobar y activar la fusión automática",
   "a5f8e170be4585f7": "Fusionar de todos modos",
   "41d50141dec572fd": "Marcar como lista de todos modos",
   "fe4d12aabb303882": "Activar la fusión automática de todos modos",
@@ -12805,7 +12820,7 @@
   "60f81b596ed01e54": "¿Pedir este cambio?",
   "fe493f94d08a7fd8": "Lo que eligió el agente es una puerta sin retorno: difícil de deshacer más adelante.",
   "24d67672bf197e7c": "El agente no indicó si su elección se puede deshacer.",
-  "69debc0ad69ba18c": "Lo que eligió el agente ha cambiado desde que empezaste tu respuesta. Míralo arriba.",
+  "bcb48791598a1d40": "El agente cambió esta decisión desde que empezaste tu respuesta. Mira arriba.",
   "6dcc144db202903b": "Esto se respondió en otro lugar después de que empezaras tu respuesta.",
   "d000775a217073be": "La respuesta guardada es ahora",
   "c632dcf5ea30ecf0": "Mantener lo que eligió el agente",

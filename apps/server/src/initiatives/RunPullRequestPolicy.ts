@@ -9,6 +9,7 @@ import type {
 } from "@t3tools/contracts/initiativeRun";
 import {
   type PullRequestAction,
+  type PullRequestConfirmedDecision,
   PullRequestOperationError,
   type PullRequestStack,
 } from "@t3tools/contracts/pullRequest";
@@ -34,6 +35,7 @@ import { normalizeThreadPullRequestKey } from "../sourceControl/threadPullReques
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { containsHeld, HeldCommitsError } from "./heldCommits.ts";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
+import { approveDoors, readOpenDoors } from "./interviewFacts.ts";
 import { needsAnswer } from "./runInterview.ts";
 
 type HeldAction = InitiativeHeldPullRequestInput["action"];
@@ -222,6 +224,10 @@ const GO_ON = " Don't try another way, such as gh or git push. Go on with other 
 const RUN_UNREAD =
   "T3 couldn't check whether this belongs to an autonomous run, so nothing was changed. Try again.";
 
+/** Of a pull request that the interview let go of, for the user. */
+export const DOOR_OPEN =
+  "It stays a draft, because it rests on a one-way door that you haven't approved. Answer it in the interview, then try again.";
+
 const LEFT_DRAFT =
   "Nothing was changed. An autonomous run let go of this PR, but T3 couldn't mark it ready yet, as when it got commits that the interview didn't cover. The user marks it ready with Try again in the interview.";
 
@@ -275,7 +281,7 @@ function lostContact(cause: Cause.Cause<unknown>) {
 interface Landing {
   /** The rows of the pull request itself. */
   readonly self: ReadonlyArray<Row>;
-  /** The held pull requests that would be marked ready or merged, itself included. */
+  /** Those that would be marked ready or merged and are held or have an open one-way door. */
   readonly lands: ReadonlyArray<Row>;
   /** The held pull requests whose branches it would be merged into. */
   readonly into: ReadonlyArray<Row>;
@@ -344,6 +350,8 @@ export class RunPullRequestPolicy extends Context.Service<
         readonly action: PullRequestAction;
         readonly caller: PullRequestCaller;
         readonly confirmHeld: boolean;
+        /** The one-way doors that the user was shown. Going on approves them. */
+        readonly confirmedDecisions?: ReadonlyArray<PullRequestConfirmedDecision> | undefined;
         /** The layers that a merge of a native stack names. */
         readonly stackNumbers?: ReadonlyArray<number> | undefined;
         readonly operation: string;
@@ -396,6 +404,15 @@ export class RunPullRequestPolicy extends Context.Service<
     ) => ReturnType<InitiativeRunStore.InitiativeRunStore["Service"]["joinPullRequest"]>;
     /** Tells the user in the interview that a held pull request may still merge itself. */
     readonly recordAutoMergeLeftOn: (
+      row: Row,
+    ) => ReturnType<InitiativeRunStore.InitiativeRunStore["Service"]["record"]>;
+    /**
+     * Whether the user turned on auto-merge before a one-way door came up that they haven't
+     * approved, so that the host mustn't go on by itself.
+     */
+    readonly hasOutdatedAutoMerge: (row: Row) => Effect.Effect<boolean, InitiativeRunError | SqlError.SqlError>;
+    /** Tells the user in the interview that T3 turned it off for that. */
+    readonly recordAutoMergeOff: (
       row: Row,
     ) => ReturnType<InitiativeRunStore.InitiativeRunStore["Service"]["record"]>;
     /** What the action would touch, for the user to confirm. */
@@ -540,6 +557,29 @@ const make = Effect.gen(function* () {
       ),
     );
 
+  /** What runs let go of in the repository and what a one-way door has come up for since. */
+  const readReopened = Effect.fnUntraced(function* (access: PullRequestAccess) {
+    const open = yield* sql<{ readonly runId: InitiativeRunId }>`
+      SELECT DISTINCT r.run_id AS "runId"
+      FROM initiative_runs r JOIN initiative_run_pull_requests p ON p.run_id = r.run_id
+      WHERE r.state <> 'finished' AND p.state = 'released'
+    `.pipe(NodeSqliteClient.readOnly);
+    const rows = yield* Effect.forEach(open, ({ runId }) => runs.pullRequests(runId));
+    const { host, repository, number, url } = access;
+    const doors = yield* readOpenDoors(
+      sql,
+      runs,
+      rows
+        .flat()
+        .filter(
+          (row) =>
+            row.state === "released" &&
+            isSamePullRequest({ ...row, number }, { host, repository, number, url }),
+        ),
+    );
+    return distinct(doors.flatMap(({ pullRequests }) => pullRequests));
+  });
+
   /**
    * What a run holds of what the action touches. With `stopEarly` it ends at the first that it
    * finds, which is enough to refuse.
@@ -586,12 +626,14 @@ const make = Effect.gen(function* () {
 
     const { host, repository } = access;
     const held = (yield* attempt(readHeld(access))) ?? [];
-    for (const row of held.filter(isSelf)) lands.add(row);
+    const reopened = (yield* attempt(readReopened(access))) ?? [];
+    const waiting = [...held, ...reopened];
+    for (const row of waiting.filter(isSelf)) lands.add(row);
     if (lands.size > 0 && (stopEarly || action === "ready")) return landing();
     const branches = lands.size > 0 ? [] : ((yield* attempt(readRunBranches(access))) ?? []);
-    if (branches.length === 0 && (action === "ready" || held.length === 0)) return landing();
+    if (branches.length === 0 && (action === "ready" || waiting.length === 0)) return landing();
     const landNumbers = (numbers: ReadonlyArray<number>) => {
-      for (const row of held) if (numbers.includes(row.number)) lands.add(row);
+      for (const row of waiting) if (numbers.includes(row.number)) lands.add(row);
     };
     if (action !== "ready") landNumbers(stackNumbers);
     if (stopEarly && lands.size > 0) return landing();
@@ -618,7 +660,7 @@ const make = Effect.gen(function* () {
       if (joined?.state === "held") lands.add(joined);
       if (stopEarly && lands.size > 0) return landing();
     }
-    if (action === "ready" || held.length === 0) return landing();
+    if (action === "ready" || waiting.length === 0) return landing();
 
     const bases = [baseBranch];
     const landsStack = access.landsLayersBelow || stackNumbers.length > 0;
@@ -744,6 +786,9 @@ const make = Effect.gen(function* () {
       case "note":
         return null;
       case "held":
+        if (caller.kind === "server" && landing.self.every(({ state }) => state === "released")) {
+          return DOOR_OPEN;
+        }
         return `Nothing was changed. This PR belongs to an autonomous run and can't be marked ready or merged until the user has finished its interview.${ending}`;
       case "lands-held": {
         const { lands, into } = landing;
@@ -766,6 +811,75 @@ const make = Effect.gen(function* () {
       case "confirm-unread":
         return `T3 couldn't check whether this belongs to an autonomous run. Open it in an up-to-date app to confirm.`;
     }
+  });
+
+  /** The one-way doors that the action would pass, read again now. */
+  const doorsOf = Effect.fnUntraced(function* (access: PullRequestAccess, landing: Landing) {
+    const reopened = yield* readReopened(access);
+    return yield* readOpenDoors(
+      sql,
+      runs,
+      distinct([...landing.lands, ...reopened.filter(({ number }) => number === access.number)]),
+    );
+  });
+
+  /**
+   * Fails unless the user was shown every one-way door that this passes, and gives those. For
+   * anyone else there may be none at all.
+   */
+  const passDoors = Effect.fnUntraced(function* (
+    {
+      access,
+      caller,
+      confirmHeld = false,
+      confirmed,
+      operation,
+    }: {
+      readonly access: PullRequestAccess;
+      readonly caller: PullRequestCaller;
+      readonly confirmHeld?: boolean;
+      readonly confirmed: ReadonlyArray<PullRequestConfirmedDecision> | undefined;
+      readonly operation: string;
+    },
+    landing: Landing,
+  ) {
+    const refuse = (detail: string, cause?: unknown) =>
+      new PullRequestOperationError({
+        operation,
+        detail,
+        ...(cause === undefined ? {} : { cause }),
+      });
+    const doors = yield* doorsOf(access, landing).pipe(
+      Effect.catch((cause) =>
+        // The user confirmed that T3 couldn't check.
+        landing.unreadable && caller.kind === "user" && confirmHeld
+          ? Effect.succeed([])
+          : Effect.fail(refuse(RUN_UNREAD, cause)),
+      ),
+    );
+    if (doors.length === 0) return doors;
+    if (caller.kind === "server") return yield* refuse(DOOR_OPEN);
+    if (caller.kind !== "user") {
+      return yield* refuse(
+        `Nothing was changed. This PR rests on a one-way door of an autonomous run that the user hasn't approved.${caller.kind === "workflow" ? "" : GO_ON}`,
+      );
+    }
+    const unanswered = doors.filter(({ state }) => state === "unanswered");
+    const unseen = unanswered.filter(
+      ({ decision, version }) =>
+        !confirmed?.some((shown) => shown.id === decision.decisionId && shown.version === version),
+    );
+    if (unseen.length > 0) {
+      const names = listOf(unseen.map(({ decision }) => `"${decision.question}"`));
+      return yield* refuse(
+        `Nothing was changed. This would approve ${names}, which you haven't answered yet. ${
+          confirmed === undefined
+            ? "Use the button in an up-to-date app, which shows what you approve, or answer in the interview first."
+            : "Try again to look at it, or answer in the interview first."
+        }`,
+      );
+    }
+    return unanswered;
   });
 
   /**
@@ -888,7 +1002,7 @@ const make = Effect.gen(function* () {
 
   const authorize: RunPullRequestPolicy["Service"]["authorize"] = Effect.fnUntraced(
     function* (input, send) {
-      const { access, caller, confirmHeld, stackNumbers, operation } = input;
+      const { access, caller, confirmHeld, confirmedDecisions, stackNumbers, operation } = input;
       const action = heldAction(input.action);
       if (action === null) {
         // The watch saves its own draft in the same look. Marking it changed would discard that look.
@@ -904,6 +1018,10 @@ const make = Effect.gen(function* () {
       });
       const detail = yield* refusalOf({ access, action, caller, confirmHeld }, landing);
       if (detail !== null) return yield* new PullRequestOperationError({ operation, detail });
+      const approved = yield* passDoors(
+        { access, caller, confirmHeld, confirmed: confirmedDecisions, operation },
+        landing,
+      );
       const marks: Marks =
         action === "ready"
           ? { userReadied: true }
@@ -916,10 +1034,18 @@ const make = Effect.gen(function* () {
           seen: landing.seen,
           changes:
             caller.kind === "user"
-              ? (action === "ready" ? landing.self : landing.lands).map((row) => ({ row, marks }))
+              ? (action === "ready" ? landing.self : landing.lands).flatMap((row) =>
+                  row.state === "held" ? [{ row, marks }] : [],
+                )
               : [],
         },
-        send(landing.checkedHead),
+        send(landing.checkedHead).pipe(
+          Effect.tap(() =>
+            approved.length === 0
+              ? Effect.void
+              : approveDoors(sql, runs, approved).pipe(Effect.ignoreCause({ log: true })),
+          ),
+        ),
       );
     },
   );
@@ -935,6 +1061,7 @@ const make = Effect.gen(function* () {
     const landing = yield* landingOf(access, { action, stopEarly: true });
     const detail = yield* refusalOf({ access, action, caller, confirmHeld: false }, landing);
     if (detail !== null) return yield* new PullRequestOperationError({ operation, detail });
+    yield* passDoors({ access, caller, confirmed: undefined, operation }, landing);
   });
 
   const authorizeText: RunPullRequestPolicy["Service"]["authorizeText"] = Effect.fnUntraced(
@@ -960,7 +1087,19 @@ const make = Effect.gen(function* () {
           ? null
           : yield* landingOf(access, { action: "ready", stopEarly });
       if (caller.kind === "user") {
-        const rows = distinct([...(merged?.lands ?? []), ...(readied?.self ?? [])]);
+        const isReadyAlready =
+          ready === undefined &&
+          readied !== null &&
+          touchedBy(readied).length > 0 &&
+          (yield* access.read.pipe(Effect.orElseSucceed(() => null)))?.isDraft === false;
+        for (const landing of [merged, isReadyAlready ? null : readied]) {
+          // Text can't show what it would approve.
+          if (landing === null) continue;
+          yield* passDoors({ access, caller, confirmed: undefined, operation }, landing);
+        }
+        const rows = distinct([...(merged?.lands ?? []), ...(readied?.self ?? [])]).filter(
+          ({ state }) => state === "held",
+        );
         const changes = [...new Map(rows.map((row) => [`${row.runId} ${row.number}`, row]))].map(
           ([, row]) => ({
             row,
@@ -1070,6 +1209,27 @@ const make = Effect.gen(function* () {
       pullRequestKey: keyOf(row),
     });
 
+  const hasOutdatedAutoMerge: RunPullRequestPolicy["Service"]["hasOutdatedAutoMerge"] = (row) =>
+    row.userMerged !== "auto-merge"
+      ? Effect.succeed(false)
+      : readOpenDoors(sql, runs, [row]).pipe(
+          Effect.map((doors) => doors.some(({ state }) => state === "unanswered")),
+        );
+
+  const recordAutoMergeOff: RunPullRequestPolicy["Service"]["recordAutoMergeOff"] = (row) =>
+    runs.record({
+      threadId: null,
+      runId: row.runId,
+      source: "t3",
+      kind: "problem",
+      key: `auto-merge-off:${nameOf(row)}`,
+      question: `T3 turned off auto-merge for pull request #${row.number}`,
+      reason:
+        "It rests on a one-way door that came up after you turned it on. Answer that, then turn it on again.",
+      important: false,
+      pullRequestKey: keyOf(row),
+    });
+
   const heldPullRequest: RunPullRequestPolicy["Service"]["heldPullRequest"] = Effect.fn(
     "RunPullRequestPolicy.heldPullRequest",
   )(function* (access, input) {
@@ -1077,9 +1237,9 @@ const make = Effect.gen(function* () {
     const lands = input.action === "ready" ? landing.self : landing.lands;
     const into = input.action === "ready" ? [] : landing.into;
     if (lands.length + into.length === 0 && !landing.unreadable) return null;
-    const initiatives = yield* Effect.forEach(
-      initiativesOf([...lands, ...into]),
-      Effect.fnUntraced(function* (initiativeId) {
+    const readInitiatives = Effect.gen(function* () {
+      const doors = yield* readOpenDoors(sql, runs, lands);
+      const read = Effect.fnUntraced(function* (initiativeId: ThreadId) {
         const run = yield* runs.current(initiativeId);
         const decisions = run === null ? [] : yield* runs.decisions(run.runId);
         return {
@@ -1088,9 +1248,23 @@ const make = Effect.gen(function* () {
           unanswered: decisions
             .filter((decision) => run !== null && needsAnswer(decision, run.round))
             .map(({ question }) => question),
+          oneWayDoors: doors.flatMap(({ state, version, decision }) =>
+            state === "unanswered" && decision.coordinatorThreadId === initiativeId
+              ? [
+                  {
+                    id: decision.decisionId,
+                    version,
+                    question: decision.question,
+                    choice: decision.choice,
+                  },
+                ]
+              : [],
+          ),
         };
-      }),
-    ).pipe(
+      });
+      return yield* Effect.forEach(initiativesOf([...lands, ...into]), read);
+    });
+    const initiatives = yield* readInitiatives.pipe(
       Effect.mapError(
         (cause) =>
           new PullRequestOperationError({
@@ -1116,6 +1290,8 @@ const make = Effect.gen(function* () {
     hasOpenRun,
     join,
     recordAutoMergeLeftOn,
+    hasOutdatedAutoMerge,
+    recordAutoMergeOff,
     heldPullRequest,
     mergeClickedOn: (row) => mergeClicks.get(nameOf(row)),
     unlessChanged,

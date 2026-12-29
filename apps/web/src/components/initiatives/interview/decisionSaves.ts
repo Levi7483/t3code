@@ -29,8 +29,8 @@ const keyOf = (runId: InitiativeRunId, { id }: Pick<InitiativeRunDecision, "id">
   `${runId}:${id}`;
 
 const isAt = (decision: SeenDecision, version: SeenDecision) => {
-  const { choice, answer } = changedSince(decision, version);
-  return !choice && !answer;
+  const changed = changedSince(decision, version);
+  return !changed.choice && !changed.answer;
 };
 
 /** Sends one save of a decision after another. `send` resolves to the error, or to the version. */
@@ -71,9 +71,12 @@ export function useDecisionSave(
   const save = useSaves((saves) => saves[keyOf(runId, listed)]);
   // Once the page shows another version, the save has arrived, or is not the last word.
   const last = save !== undefined && isAt(listed, save.replaced) ? save : undefined;
+  // A refusal because the agent changed the decision still counts once the page shows that.
+  const failed =
+    save !== undefined && !changedSince(listed, save.replaced).answer ? save.failed : undefined;
   return {
     isSaving: save?.isOut === true,
-    error: last?.failed?.part === part ? last.failed.error : null,
+    error: failed?.part === part ? failed.error : null,
     decision: last?.answeredAt == null ? listed : { ...listed, answeredAt: last.answeredAt },
   };
 }

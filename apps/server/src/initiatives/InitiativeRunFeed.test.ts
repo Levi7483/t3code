@@ -364,6 +364,7 @@ it.effect("the interview has the run's decisions with their pull requests and re
         reworkTaskIds: ["rework"],
         pullRequests: [key(1), key(2)],
         pick: null,
+        version: expect.any(String),
         createdAt: at,
         updatedAt: at,
       };
