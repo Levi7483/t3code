@@ -225,10 +225,7 @@ export function serveInterview(id: string, options: ServeInterviewOptions) {
           heldPullRequests: pullRequests.filter((pr) => pr.state === "held" && !isReadyAlready(pr))
             .length,
           notReadied: pullRequests.filter(({ readyError }) => readyError !== null).length,
-          unanswered: decisions.filter(
-            ({ kind, important, answer: given }) =>
-              kind === "decision" && important && given === null,
-          ).length,
+          unanswered: finishPreview(current).unanswered.length,
           awaitingRework: decisions.filter(({ reworkState }) => reworkState === "waiting").length,
           workersWorking: options.workersWorking ?? 0,
           goalCheck: { enabled: false, modelSelection: null },

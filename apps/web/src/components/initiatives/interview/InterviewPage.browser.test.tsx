@@ -127,7 +127,7 @@ it("numbers what needs an answer, and marks one-way doors as the user's to appro
       decision(twoWay, []),
       decision(small, [], { important: false }),
       decision(unknown, [], { undoable: null }),
-      decision(oneWay, [], { undoable: false }),
+      decision(oneWay, [], { important: false, undoable: false }),
     ],
   });
   const place = (question: string, position: number) =>

@@ -10,6 +10,7 @@ import {
   type InitiativeRunPick,
   type InitiativeRunKeepAfterAllInput,
   type InitiativeRunRetryReadyInput,
+  isAnswerable,
 } from "@t3tools/contracts/initiativeRun";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -41,7 +42,6 @@ import { readInterviewFacts } from "./interviewFacts.ts";
 import {
   finishBlocker,
   interviewFingerprint,
-  isAnswerable,
   isBlocking,
   isReviewed,
   lowestFirst,

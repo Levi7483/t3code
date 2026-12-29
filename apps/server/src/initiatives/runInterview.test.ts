@@ -408,6 +408,7 @@ const decided = (more: Partial<Answered> = {}): Answered => ({
   kind: "decision",
   round: 1,
   important: true,
+  undoable: true,
   answer: null,
   answerText: null,
   reworkState: null,
@@ -534,7 +535,12 @@ describe("what Finish needs", () => {
     ["nothing to answer", {}, null],
     ["every answer", { decisions: [{ answer: "keep" }, { answer: "change" }] }, null],
     ["a small choice left alone", { decisions: [{ important: false }] }, null],
-    ["a problem, which has no answer", { decisions: [{ kind: "problem" }] }, null],
+    [
+      "small choices that are hard to undo, or may be",
+      { decisions: [false, null].map((undoable) => ({ important: false, undoable })) },
+      "2 decisions still need your answer.",
+    ],
+    ["a problem, which has no answer", { decisions: [{ kind: "problem", undoable: null }] }, null],
     [
       "a changed answer without a pick",
       { decisions: [{ answer: "change", important: false, pick: { undecided: [key(1)] } }] },

@@ -110,7 +110,7 @@ export const InitiativeRunDecision = Schema.Struct({
   /** The interview it belongs to. */
   round: Schema.Int,
   kind: ForwardCompatibleNullable(InitiativeRunDecisionKind),
-  /** False for a small choice, which is listed apart. */
+  /** False for a small choice, which is listed apart if it is easy to undo. */
   important: Schema.Boolean,
   source: ForwardCompatibleNullable(InitiativeRunDecisionSource),
   threadId: Schema.NullOr(ThreadId),
@@ -148,6 +148,24 @@ export const InitiativeRunDecision = Schema.Struct({
   updatedAt: IsoDateTime,
 });
 export type InitiativeRunDecision = typeof InitiativeRunDecision.Type;
+
+/** Whether the user can answer it in an interview. The other kinds are only shown. */
+export const isAnswerable = ({ kind }: Pick<InitiativeRunDecision, "kind">) =>
+  kind === "decision" || kind === "fundamental";
+
+/** Whether it was the user's to make, being hard to undo. Unknown counts as such. */
+export const isOneWayDoor = ({
+  kind,
+  undoable,
+}: Pick<InitiativeRunDecision, "kind" | "undoable">) => kind === "decision" && undoable !== true;
+
+/** Whether its interview can't be finished without an answer, also after one was given. */
+export const isAnswerRequired = (
+  decision: Pick<InitiativeRunDecision, "kind" | "important" | "undoable" | "reworkState">,
+) =>
+  isAnswerable(decision) &&
+  // An agent can call a choice small, but not one that is the user's, nor the rework of one.
+  (decision.important || isOneWayDoor(decision) || decision.reworkState === "ready");
 
 export const InitiativeRunPullRequest = Schema.Struct({
   ...PullRequestKey.fields,
@@ -216,7 +234,7 @@ export const InitiativeRunStatus = Schema.Struct({
   heldPullRequests: Schema.Int,
   /** Released, but T3 couldn't mark them ready. */
   notReadied: Schema.Int,
-  /** Important decisions of the current round that wait for the user. */
+  /** Decisions of the current round that need an answer and have none. */
   unanswered: Schema.Int,
   /** Changed answers whose rework isn't done. */
   awaitingRework: Schema.Int,

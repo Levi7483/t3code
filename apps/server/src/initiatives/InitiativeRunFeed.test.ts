@@ -105,8 +105,12 @@ it.effect("a client follows the run's status, and its working workers only while
       yield* kit.setDecision(answered.decision.decisionId, { answer: "keep" });
       const steps = [
         [decide(initiativeId, { question: "Small?", important: false }), { unanswered: 0 }],
-        [decide(initiativeId, { question: "Later?", kind: "left-for-you" }), { unanswered: 0 }],
-        [decide(initiativeId, { question: "Open?" }), { unanswered: 1 }],
+        [
+          decide(initiativeId, { question: "Small, for good?", important: false, undoable: false }),
+          { unanswered: 1 },
+        ],
+        [decide(initiativeId, { question: "Later?", kind: "left-for-you" }), { unanswered: 1 }],
+        [decide(initiativeId, { question: "Open?" }), { unanswered: 2 }],
         [
           runs.record({
             threadId: null,
@@ -116,7 +120,7 @@ it.effect("a client follows the run's status, and its working workers only while
             key: "stop",
             question: "Stop?",
           }),
-          { unanswered: 2 },
+          { unanswered: 3 },
         ],
         [kit.join(initiativeId, 1), { heldPullRequests: 1 }],
         [kit.join(initiativeId, 2, { state: "before" }), { heldPullRequests: 1 }],

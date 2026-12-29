@@ -13,6 +13,8 @@ import {
   type InitiativeRunReviewState,
   type InitiativeRunReworkState,
   type InitiativeRunState,
+  isAnswerable,
+  isAnswerRequired,
 } from "@t3tools/contracts/initiativeRun";
 import type { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import type { PullRequestState } from "@t3tools/contracts/pullRequest";
@@ -306,6 +308,8 @@ interface AnsweredDecision {
   readonly kind: InitiativeRunDecisionKind;
   readonly round: number;
   readonly important: boolean;
+  /** Null while unknown. */
+  readonly undoable: boolean | null;
   readonly answer: InitiativeRunAnswer | null;
   readonly reworkState: InitiativeRunReworkState | null;
   /** What changing it would touch. */
@@ -327,10 +331,6 @@ interface HeldPullRequest extends PullRequestKey {
 
 const isSame = (left: PullRequestKey, right: PullRequestKey) =>
   left.host === right.host && left.repository === right.repository && left.number === right.number;
-
-/** Whether the user can answer it in an interview. The other kinds are only shown. */
-export const isAnswerable = ({ kind }: Pick<AnsweredDecision, "kind">) =>
-  kind === "decision" || kind === "fundamental";
 
 /** Unlike its answer, a rework that isn't over says for sure that the work may still change. */
 const isReworking = ({ reworkState }: Pick<AnsweredDecision, "reworkState">) =>
@@ -579,11 +579,12 @@ export const finishBlocker = ({
     : "The pull requests haven't been checked as they are now. Try again when that is done.";
 };
 
-/** Whether the interview can't be finished without an answer to it. */
-const needsAnswer = (decision: AnsweredDecision, round: number) =>
-  isAnswerable(decision) &&
-  // A small choice was changed by the user, so its rework needs a look like any other.
-  (decision.important || decision.reworkState === "ready") &&
+/** Whether it still needs an answer before the interview can be finished. */
+export const needsAnswer = (
+  decision: Omit<AnsweredDecision, "pullRequests" | "pick">,
+  round: number,
+) =>
+  isAnswerRequired(decision) &&
   decision.round === round &&
   decision.reworkState !== "waiting" &&
   decision.answer === null;
