@@ -48,10 +48,9 @@ const keyOf = (runId: InitiativeRunId, { id }: Pick<InitiativeRunDecision, "id">
 const setSave = (key: string, next: (last: DecisionSave | undefined) => DecisionSave) =>
   useSaves.setState((saves) => ({ [key]: next(saves[key]) }));
 
-const isAt = (decision: SeenDecision, version: SeenDecision) => {
-  const { choice, answer } = changedSince(decision, version);
-  return !choice && !answer;
-};
+/** A refusal because the agent changed the decision still counts once the page shows that. */
+const isStillFailed = (now: SeenDecision, replaced: SeenDecision) =>
+  !changedSince(now, replaced).answer;
 
 const hasAnswer = (listed: InitiativeRunDecision, { answer, text = "", pick }: SentAnswer) => {
   const held = new Set(listed.pick?.hold.map(pullRequestKey));
@@ -149,7 +148,7 @@ function catchUp(saves: Saves, { run, decisions }: InitiativeInterview) {
     save?.onListed?.(listed);
     if (save === undefined || save.isOut) continue;
     const now = newest(listed, save.saved);
-    const isFailed = save.failed !== undefined && isAt(now, save.failed.replaced);
+    const isFailed = save.failed !== undefined && isStillFailed(now, save.failed.replaced);
     if (now === listed && !isFailed) delete left[key];
   }
   if (Object.keys(left).length < Object.keys(saves).length) useSaves.setState(left, true);
@@ -182,6 +181,6 @@ export function useDecisionSave(
   const failed = save?.failed;
   return {
     isSaving: save?.isOut === true,
-    error: failed?.part === part && isAt(decision, failed.replaced) ? failed.error : null,
+    error: failed?.part === part && isStillFailed(decision, failed.replaced) ? failed.error : null,
   };
 }

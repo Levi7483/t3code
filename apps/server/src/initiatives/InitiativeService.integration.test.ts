@@ -10706,9 +10706,9 @@ it.effect(
               | { readonly answer: "keep" }
               | { readonly answer: "change"; readonly text: string },
           ) {
-            const { decisionId, round, answeredAt, choice } = (yield* runs.decisions(runId)).find(
-              (saved) => saved.question === question,
-            )!;
+            const { decisions } = yield* page;
+            const shown = decisions.find((decision) => decision.question === question)!;
+            const { id: decisionId, round, answeredAt, choice, version } = shown;
             yield* interview.answer({
               initiativeId: id,
               runId,
@@ -10716,6 +10716,7 @@ it.effect(
               round,
               answeredAt,
               choice,
+              version: version!,
               ...reply,
             });
             return decisionId;

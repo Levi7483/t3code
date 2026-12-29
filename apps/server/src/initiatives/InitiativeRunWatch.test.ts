@@ -612,6 +612,31 @@ it.effect("only what was written on a worker's branch counts, in whichever versi
   ),
 );
 
+it.effect("auto-merge doesn't outlast a one-way door that the user hasn't seen", () =>
+  withWatch((kit) =>
+    Effect.gen(function* () {
+      const { click, host, pass, questions, row } = kit;
+      const { worker, runId } = yield* withOpened(kit);
+      yield* click(12, "enable-auto-merge");
+      yield* pass(runId);
+      expect(yield* row(runId, 12)).toMatchObject({ userMerged: "auto-merge" });
+      yield* kit.decide(worker.id, { question: "Delete the old data?", undoable: false });
+      const { action } = host;
+      host.action = "refuses";
+      yield* pass(runId);
+      expect(yield* questions(runId)).toEqual([
+        "T3 couldn't turn off auto-merge for pull request #12",
+      ]);
+      host.action = action;
+      yield* pass(runId);
+      const off = "disable-auto-merge #12";
+      expect(host.writes).toEqual(["enable-auto-merge #12", off, off]);
+      expect(yield* row(runId, 12)).toMatchObject({ userMerged: null });
+      expect(yield* questions(runId)).toEqual(["T3 turned off auto-merge for pull request #12"]);
+    }),
+  ),
+);
+
 it.effect("the user's auto-merge ends with the pull request it was turned on for", () =>
   withWatch((kit) =>
     Effect.gen(function* () {

@@ -309,8 +309,11 @@ const make = Effect.gen(function* () {
   ) {
     const { runId } = before;
     const name = RunPullRequestPolicy.nameOf(before);
-    const leftOnId = decisionId(runId, { key: RunPullRequestPolicy.autoMergeLeftOnKey(before) });
-    const isLeftOn = (yield* runs.decisions(runId)).some(({ decisionId: id }) => id === leftOnId);
+    const leftOnId = decisionId(runId, { key: RunPullRequestPolicy.autoMergeKey(before) });
+    const isLeftOn = (yield* runs.decisions(runId)).some(
+      ({ decisionId: id, question }) =>
+        id === leftOnId && question === RunPullRequestPolicy.autoMergeLeftOn(before),
+    );
     if (read.seen.headSha != null) hostHeads.set(`${runId} ${name}`, read.seen.headSha);
     const isNew = before.seenAt === null;
     let { seen } = read;
@@ -344,11 +347,17 @@ const make = Effect.gen(function* () {
     // T3 undoes only what was set before the run had it, not what an agent did since.
     const isAgents = matching("merge", threads, before.number).length > 0;
     const wasLeftOn = mergesItself(seen) && isUnmerged && (isLeftOn || (isNew && !isAgents));
-    if (wasLeftOn) {
-      yield* turnOffAutoMerge(before, refOf(before)).pipe(
+    const isOutdated =
+      mergesItself(seen) &&
+      saved !== undefined &&
+      (yield* policy.hasOutdatedAutoMerge(saved)) &&
+      (yield* policy.unlessChanged(before, read.observedAt, Effect.void));
+    if (wasLeftOn || isOutdated) {
+      const isOff = yield* turnOffAutoMerge(before, refOf(before)).pipe(
         Effect.provideService(PullRequestService.PullRequestService, pullRequests),
         Effect.provideService(RunPullRequestPolicy.RunPullRequestPolicy, policy),
       );
+      if (isOutdated && isOff) yield* policy.recordAutoMergeOff(saved);
     }
 
     const save = Effect.gen(function* () {
@@ -388,7 +397,7 @@ const make = Effect.gen(function* () {
       if (seen.state === "merged" && row.userMerged === null) {
         yield* problem("merged", `Pull request #${row.number} was merged outside T3`, "merge");
       }
-      if (isArmed && !wasLeftOn && row.userMerged === null) {
+      if (isArmed && !wasLeftOn && !isOutdated && row.userMerged === null) {
         yield* problem(
           "auto-merge",
           `Auto-merge was turned on for pull request #${row.number} outside T3`,

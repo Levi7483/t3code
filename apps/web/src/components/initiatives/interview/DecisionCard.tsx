@@ -2,6 +2,7 @@ import {
   changedSince,
   changeEffect,
   decisionToExplain,
+  isOneWayDoor,
   isOpenQuestion,
   isReadyAlready,
   pullRequestKey,
@@ -13,6 +14,7 @@ import {
   isExplanationOf,
   type QuestionExplanation,
 } from "@t3tools/client-runtime/question-explanation";
+import type { QuestionPosition as Place } from "@t3tools/client-runtime/question-position";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   INITIATIVE_RUN_TEXT_MAX_CHARS,
@@ -40,11 +42,14 @@ import {
 } from "../../ui/alert-dialog";
 import { ExplainQuestionButton } from "../../chat/ExplainQuestionButton";
 import { useExplanationPlace } from "../../chat/explanationPlace";
+import { QuestionPosition } from "../../chat/QuestionPosition";
 import { LandedClickGuard, useLandedClicks } from "../../chat/LandedClickGuard";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
+import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
 import { Radio, RadioGroup } from "../../ui/radio-group";
 import { Textarea } from "../../ui/textarea";
+import { DecisionOutcome, Fact, UserText } from "./DecisionOutcome";
 import { useDecisionSave } from "./decisionSaves";
 import { HoldPicker, useHasUnsavedPick } from "./HoldPicker";
 import { createInterviewDrafts } from "./interviewDrafts";
@@ -116,31 +121,27 @@ export function focusDecision(id: InitiativeRunDecisionId) {
   card?.focus({ preventScroll: true });
 }
 
-export function UserText({ children }: { readonly children: string }) {
-  return (
-    <p className="whitespace-pre-wrap wrap-anywhere" dir={textDirection(children)}>
-      {children}
-    </p>
-  );
-}
-
 /** One item of the interview. Without `actions` it is only shown. */
 export function DecisionCard({
   threadRef,
   decision,
+  place,
   pullRequests,
   actions,
   children,
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly decision: InitiativeRunDecision;
+  /** Left out for one that needs no answer. */
+  readonly place?: Place | undefined;
   readonly pullRequests: PullRequests;
   readonly actions?: InterviewActions | null;
   readonly children?: ReactNode;
 }) {
   const m = useMessages();
   const headingId = useId();
-  const { kind, question, choice, reason, evidence, confidence, undoable } = decision;
+  const placeId = useId();
+  const { kind, question, reason, evidence, confidence } = decision;
   const isDecision = kind === "decision";
   const isFromReviewer = decision.source === "reviewer";
   const otherOptions = otherOptionsOf(decision);
@@ -164,7 +165,7 @@ export function DecisionCard({
       <article
         id={cardId(decision.id)}
         tabIndex={-1}
-        aria-labelledby={headingId}
+        aria-labelledby={place === undefined ? headingId : `${placeId} ${headingId}`}
         // The one whose explanation is beside the page.
         aria-current={isExplained || undefined}
         className={cn(
@@ -173,13 +174,20 @@ export function DecisionCard({
         )}
       >
         <div className="flex flex-col gap-1.5">
-          <h3
-            id={headingId}
-            className="font-medium whitespace-pre-wrap wrap-anywhere"
-            dir={textDirection(question)}
-          >
-            {question}
-          </h3>
+          <div className="flex items-baseline justify-between gap-3">
+            <h3
+              id={headingId}
+              className="min-w-0 flex-1 font-medium whitespace-pre-wrap wrap-anywhere"
+              dir={textDirection(question)}
+            >
+              {question}
+            </h3>
+            {place === undefined ? null : (
+              <span id={placeId} className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                <QuestionPosition place={place} />
+              </span>
+            )}
+          </div>
           {isDecision || isFromReviewer ? (
             <div className="flex flex-wrap gap-1.5">
               {isFromReviewer ? (
@@ -187,11 +195,7 @@ export function DecisionCard({
                   <T>Found by the independent check</T>
                 </Badge>
               ) : null}
-              {!isDecision || undoable === true ? null : (
-                <Badge variant="warning">
-                  {undoable === false ? <T>Hard to undo</T> : <T>May be hard to undo</T>}
-                </Badge>
-              )}
+              {isDecision ? <Door decision={decision} /> : null}
               {!isDecision || confidence === null ? null : (
                 <Badge variant={confidence === "low" ? "warning" : "outline"}>
                   {m(CONFIDENCE[confidence])}
@@ -200,63 +204,48 @@ export function DecisionCard({
             </div>
           ) : null}
         </div>
-        {choice !== null ? (
-          <Fact label={<T>The agent chose</T>}>
-            <UserText>{choice}</UserText>
-          </Fact>
-        ) : isDecision ? (
-          <p className="text-muted-foreground">
-            <T>The agent didn't record what it chose.</T>
-          </p>
-        ) : null}
-        {otherOptions.length === 0 || (isTyping && actions != null) ? null : (
-          <Fact label={isChoiceLeftOut ? <T>The other options were</T> : <T>The options were</T>}>
-            <ul className="list-disc ps-5">
-              {otherOptions.map(({ label, description }) => (
-                <li key={label} dir={textDirection(label)}>
-                  {label}
-                  {description === "" || description === label ? null : (
-                    <span className="block text-muted-foreground">{description}</span>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </Fact>
-        )}
-        {reason === null ? null : (
-          <Fact label={<T>Why</T>}>
-            <UserText>{reason}</UserText>
-          </Fact>
-        )}
-        {evidence === null || evidence === "" ? null : (
-          <Fact label={<T>Based on</T>}>
-            <UserText>{evidence}</UserText>
-          </Fact>
-        )}
-        {decision.changedTo === null ? null : (
-          <Fact label={<T>You asked for</T>}>
-            <UserText>{decision.changedTo}</UserText>
-          </Fact>
-        )}
+        <DecisionOutcome decision={decision}>
+          {otherOptions.length === 0 || (isTyping && actions != null) ? null : (
+            <Fact label={isChoiceLeftOut ? <T>The other options were</T> : <T>The options were</T>}>
+              <ul className="list-disc ps-5">
+                {otherOptions.map(({ label, description }) => (
+                  <li key={label} dir={textDirection(label)}>
+                    {label}
+                    {description === "" || description === label ? null : (
+                      <span className="block text-muted-foreground">{description}</span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </Fact>
+          )}
+          {reason === null ? null : (
+            <Fact label={<T>Why</T>}>
+              <UserText>{reason}</UserText>
+            </Fact>
+          )}
+          {evidence === null || evidence === "" ? null : (
+            <Fact label={<T>Based on</T>}>
+              <UserText>{evidence}</UserText>
+            </Fact>
+          )}
+        </DecisionOutcome>
         {actions != null ? null : decision.reworkState === "kept" ? (
           <p>
-            <T>You kept what the agent chose after all.</T>
+            {isOneWayDoor(decision) ? (
+              <T>You approved what the agent chose after all.</T>
+            ) : (
+              <T>You kept what the agent chose after all.</T>
+            )}
           </p>
         ) : decision.answer === "keep" ? (
-          <p>
-            <T>You kept this.</T>
-          </p>
+          <p>{isOneWayDoor(decision) ? <T>You approved this.</T> : <T>You kept this.</T>}</p>
         ) : decision.answer === "change" &&
           decision.answerText !== null &&
           decision.answerText !== decision.changedTo ? (
           <Fact label={<T>You want</T>}>
             <UserText>{decision.answerText}</UserText>
           </Fact>
-        ) : null}
-        {decision.reworkState === "ready" ? (
-          <p>
-            <T>The rework is done. Look at it, then keep it or ask for something else.</T>
-          </p>
         ) : null}
         {touched.length === 0 || showsEffect ? null : (
           <Fact label={<T>Pull requests it may affect</T>}>
@@ -303,6 +292,38 @@ export function DecisionCard({
   );
 }
 
+/** Says whether a decision can still be changed later. */
+function Door({ decision }: { readonly decision: InitiativeRunDecision }) {
+  const meaningId = useId();
+  const isOneWay = isOneWayDoor(decision);
+  const meaning = !isOneWay ? (
+    <T>You can still change this later at little cost.</T>
+  ) : decision.undoable === false ? (
+    <T>Hard or impossible to undo later.</T>
+  ) : (
+    <T>The agent didn't say whether this can be undone, so it counts as a one-way door.</T>
+  );
+  return (
+    <Popover>
+      <PopoverTrigger
+        openOnHover
+        aria-describedby={meaningId}
+        render={
+          <Badge variant={isOneWay ? "warning" : "outline"} render={<button type="button" />} />
+        }
+      >
+        {isOneWay ? <T>One-way door</T> : <T>Two-way door</T>}
+      </PopoverTrigger>
+      <span id={meaningId} hidden>
+        {meaning}
+      </span>
+      <PopoverPopup tooltipStyle side="top" align="start" className="max-w-72">
+        {meaning}
+      </PopoverPopup>
+    </Popover>
+  );
+}
+
 /** Agents mark an option as recommended, and leave that out when they say what they chose. */
 const plainLabel = (label: string) =>
   label
@@ -312,21 +333,6 @@ const plainLabel = (label: string) =>
 
 const otherOptionsOf = ({ options, choice }: InitiativeRunDecision) =>
   options.filter(({ label }) => choice === null || plainLabel(label) !== plainLabel(choice));
-
-export function Fact({
-  label,
-  children,
-}: {
-  readonly label: ReactNode;
-  readonly children: ReactNode;
-}) {
-  return (
-    <div className="flex flex-col gap-0.5">
-      <p className="text-xs text-muted-foreground">{label}</p>
-      {children}
-    </div>
-  );
-}
 
 function Answer({
   threadRef,
@@ -446,7 +452,11 @@ function Answer({
               else void save(actions.answer(decision, "keep"), keepRef.current);
             }}
           >
-            <T context="verb, accepts what an agent decided">Keep</T>
+            {isOneWayDoor(decision) ? (
+              <T context="verb, accepts what an agent decided">Approve</T>
+            ) : (
+              <T context="verb, accepts what an agent decided">Keep</T>
+            )}
           </Button>
         ) : null}
         <Button
@@ -612,7 +622,7 @@ function Answer({
               {decision.undoable === true || !canKeep ? null : (
                 <p>
                   {decision.undoable === false ? (
-                    <T>What the agent chose is hard to undo.</T>
+                    <T>What the agent chose is a one-way door: hard to undo later.</T>
                   ) : (
                     <T>The agent didn't say whether its choice can be undone.</T>
                   )}
@@ -637,7 +647,7 @@ function Answer({
 
 /** Asks what to do with an answer when the decision changed after the user began it. */
 function Outdated({
-  decision: { answer, answerText },
+  decision,
   changed,
   canUse,
   onUse,
@@ -649,11 +659,12 @@ function Outdated({
   readonly onUse: () => void;
   readonly onDiscard: () => void;
 }) {
+  const { answer, answerText } = decision;
   return (
     <div role="alert" className="flex flex-col gap-2 rounded-md border border-warning/40 p-3">
       <p className="text-warning-foreground">
         {changed.choice ? (
-          <T>What the agent chose has changed since you began your answer. See above.</T>
+          <T>The agent changed this decision since you began your answer. See above.</T>
         ) : (
           <T>This was answered somewhere else after you began your answer.</T>
         )}
@@ -664,7 +675,9 @@ function Outdated({
             <UserText>{answerText}</UserText>
           ) : (
             <p>
-              {answer === "keep" ? (
+              {answer === "keep" && isOneWayDoor(decision) ? (
+                <T>You approved this.</T>
+              ) : answer === "keep" ? (
                 <T>Keep what the agent chose</T>
               ) : (
                 <T context="nobody has answered it">No answer</T>

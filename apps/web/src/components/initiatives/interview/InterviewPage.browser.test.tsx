@@ -64,7 +64,11 @@ async function openInterview(id: string, options: ServeInterviewOptions, path = 
   return { server, app, [Symbol.asyncDispose]: () => opened.disposeAsync() };
 }
 
-const card = (question: string) => page.getByRole("article", { name: question });
+/** Its name starts with its number, if it has one. */
+const card = (question: string) => {
+  const escaped = question.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return page.getByRole("article", { name: new RegExp(`(^|\\d )${escaped}$`) });
+};
 const button = (question: string, name: string) =>
   card(question).getByRole("button", { name, exact: true });
 const finish = () => page.getByRole("button", { name: "Finish…" });
@@ -113,6 +117,70 @@ it("puts what matters most first, and small choices apart", async () => {
     await page.getByRole("button", { name: "Next without an answer" }).click();
     await expect.element(card(question)).toHaveFocus();
   }
+});
+
+it("numbers what needs an answer, and marks one-way doors as the user's to approve", async () => {
+  const oneWay = "Where are orders saved?";
+  const unknown = "Who hosts the shop?";
+  const twoWay = "Which colors do links have?";
+  const small = "Which date format?";
+  await using opened = await openInterview("interview-numbers", {
+    decisions: [
+      decision(twoWay, []),
+      decision(small, [], { important: false }),
+      decision(unknown, [], { undoable: null }),
+      decision(oneWay, [], { important: false, undoable: false }),
+    ],
+  });
+  const place = (question: string, position: number) =>
+    page.getByRole("article", { name: `Question ${position} of 3 ${question}` });
+  await expect.element(place(unknown, 1)).toBeVisible();
+  await expect.element(place(oneWay, 2)).toBeVisible();
+  await expect.element(place(twoWay, 3).getByText("3/3")).toBeVisible();
+  await expect.element(card(small).getByText(/^Question/)).not.toBeInTheDocument();
+
+  await expect
+    .element(button(unknown, "One-way door"))
+    .toHaveAccessibleDescription(/didn't say whether/);
+  await expect
+    .element(button(twoWay, "Two-way door"))
+    .toHaveAccessibleDescription("You can still change this later at little cost.");
+  await button(oneWay, "One-way door").hover();
+  await expect.element(page.getByText("Hard or impossible to undo later.").last()).toBeVisible();
+
+  await expect.element(button(twoWay, "Keep")).toBeVisible();
+  await expect.element(button(oneWay, "Keep")).not.toBeInTheDocument();
+  await button(oneWay, "Approve").click();
+  await expect.element(button(oneWay, "Approve")).toHaveAttribute("aria-pressed", "true");
+  expect(opened.server.calls).toMatchObject([{ input: { answer: "keep" } }]);
+  await expect.element(page.getByText("1 of 3 decisions answered")).toBeVisible();
+  await expect.element(place(oneWay, 2)).toBeVisible();
+
+  opened.server.setRun({ review: { threadId: null, state: "running" } });
+  await expect
+    .element(card(oneWay).getByText("Question 2 of about 3", { exact: true }))
+    .toBeVisible();
+  await expect.element(page.getByText("1 of about 3 answered")).toBeVisible();
+  opened.server.setRun({ state: "closed" });
+  await expect.element(card(oneWay).getByText("You approved this.")).toBeVisible();
+  await expect.element(card(oneWay).getByText(/^Question/)).not.toBeInTheDocument();
+});
+
+it("says why an answer didn't count when the agent changed the decision meanwhile", async () => {
+  const question = "Where are orders saved?";
+  const refused = "The agent changed this decision. Look at it again.";
+  await using opened = await openInterview("interview-changed-door", {
+    decisions: [decision(question, [], { version: "1" })],
+    reply: () =>
+      Effect.suspend(() => {
+        opened.server.setDecision(question, { undoable: false, version: "2" });
+        return refusedInterview("changed", refused);
+      }),
+  });
+  await button(question, "Keep").click();
+  await expect.element(card(question).getByText(refused)).toBeVisible();
+  await expect.element(button(question, "Approve")).toHaveAttribute("aria-pressed", "false");
+  expect(opened.server.calls).toMatchObject([{ input: { version: "1" } }]);
 });
 
 it("names every pull request a change reworks, asks first, and starts nothing", async () => {
@@ -770,6 +838,28 @@ it("lists the changed answers before it finishes, and lets a slip be put back", 
   ]);
 });
 
+it("says that putting back the choice of a one-way door approves it", async () => {
+  await using opened = await openInterview("interview-approve-back", {
+    decisions: [
+      decision(HOSTING, [], { undoable: false, answer: "change", answerText: "Here" }),
+      decision(COLORS, [], { undoable: null, answer: "change", answerText: "Dark blue" }),
+      decision(FRAMEWORK, [], { answer: "change", answerText: "Use Astro" }),
+    ],
+  });
+  await finish().click();
+  await expect
+    .element(dialog().getByRole("button", { name: `Put back “${FRAMEWORK}”` }))
+    .toBeVisible();
+  await expect
+    .element(dialog().getByRole("button", { name: `Approve one-way door: ${COLORS}` }))
+    .toHaveTextContent("Approve one-way door");
+  await dialog()
+    .getByRole("button", { name: `Approve one-way door: ${HOSTING}` })
+    .click();
+  await expect.element(dialog().getByText(HOSTING)).not.toBeInTheDocument();
+  expect(opened.server.calls).toMatchObject([{ input: { decisionId: HOSTING, answer: "keep" } }]);
+});
+
 it("doesn't finish once an answered question is put back, and leads to it", async () => {
   await using _ = await openInterview("interview-put-back", {
     decisions: [
@@ -930,12 +1020,21 @@ it("keeps what was typed when saving fails, and says why", async () => {
   await expect.element(page.getByLabelText("What do you want instead?")).toHaveValue("Use Astro");
 });
 
-it("shows the proposed rework for approval, and can keep the choice after all", async () => {
+it.for([
+  { door: "two-way", undoable: true, keep: "Keep after all", title: /^Keep what the agent chose/ },
+  {
+    door: "one-way",
+    undoable: false,
+    keep: "Approve one-way door",
+    title: /^Approve this one-way/,
+  },
+])("shows the proposed rework, and can keep the choice of a $door door after all", async (kind) => {
   const rework = plannedTask("rework-1", "Rebuild it with Astro", proposed);
-  await using opened = await openInterview("interview-rework", {
+  await using opened = await openInterview(`interview-rework-${kind.door}`, {
     run: { state: "rework", round: 2 },
     decisions: [
       decision(FRAMEWORK, [11], {
+        undoable: kind.undoable,
         answer: "change",
         answerText: "Use Astro",
         changedTo: "Use Astro",
@@ -953,11 +1052,10 @@ it("shows the proposed rework for approval, and can keep the choice after all", 
   await expect.element(page.getByText("Unrelated task")).not.toBeInTheDocument();
   // Only the rework is left, so there is nothing to finish.
   await expect.element(finish()).not.toBeInTheDocument();
-  await card(FRAMEWORK)
-    .getByRole("button", { name: /^Keep after all/ })
-    .click();
+  await button(FRAMEWORK, `${kind.keep}: ${FRAMEWORK}`).click();
   expect(opened.server.calls).toEqual([]);
-  await confirmation().getByRole("button", { name: "Keep after all" }).click();
+  await expect.element(confirmation().getByRole("heading", { name: kind.title })).toBeVisible();
+  await confirmation().getByRole("button", { name: kind.keep }).click();
   await expect.element(page.getByRole("heading", { name: "Already settled" })).toBeVisible();
   expect(opened.server.calls).toMatchObject([
     { method: WS_METHODS.initiativeRunKeepAfterAll, input: { round: 1 } },
@@ -1114,6 +1212,12 @@ it.for([0, 60])("fits a narrow window with %i decisions", async (count) => {
   expect(page.getByRole("article").elements()).toHaveLength(count);
   const main = document.querySelector("main")!;
   expect(main.scrollWidth).toBeLessThanOrEqual(main.clientWidth);
+  // Only the list scrolls, so that the bar with Finish stays at the bottom.
+  document.querySelectorAll("article").forEach((article) => article.scrollIntoView());
+  await expect.element(finish()).toBeInViewport();
+  expect(finish().element().getBoundingClientRect().bottom).toBeGreaterThan(
+    window.innerHeight - 40,
+  );
   for (const article of page.getByRole("article").elements()) {
     expect(article.scrollWidth).toBeLessThanOrEqual(article.clientWidth);
   }

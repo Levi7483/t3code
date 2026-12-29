@@ -1,6 +1,7 @@
 import {
   changeEffect,
   finishPreview,
+  isOneWayDoor,
   isOpenQuestion,
   isReadyAlready,
 } from "@t3tools/client-runtime/initiative-interview";
@@ -24,7 +25,8 @@ import {
   DialogPopup,
   DialogTitle,
 } from "../../ui/dialog";
-import { ChangeEffect, Fact, ReadyAlready, useHasUnsavedAnswer, UserText } from "./DecisionCard";
+import { ChangeEffect, ReadyAlready, useHasUnsavedAnswer } from "./DecisionCard";
+import { Fact, UserText } from "./DecisionOutcome";
 import { PullRequestNames } from "./PullRequestNames";
 import type { InterviewActions } from "./useInterviewActions";
 
@@ -250,6 +252,7 @@ function ChangedAnswer({
 }) {
   const gt = useGT();
   const { question, choice, answerText } = decision;
+  const isOneWay = isOneWayDoor(decision);
   return (
     <li className="flex flex-col gap-2 rounded-md border border-border p-3">
       <div className="flex items-start gap-2">
@@ -259,11 +262,17 @@ function ChangedAnswer({
         <Button
           size="xs"
           variant="outline"
-          aria-label={gt`Put back “${{ question }}”`}
+          aria-label={
+            isOneWay ? gt`Approve one-way door: ${{ question }}` : gt`Put back “${{ question }}”`
+          }
           disabled={isBusy}
           onClick={onPutBack}
         >
-          <T context="verb, undoes a changed answer">Put back</T>
+          {isOneWay ? (
+            <T>Approve one-way door</T>
+          ) : (
+            <T context="verb, undoes a changed answer">Put back</T>
+          )}
         </Button>
       </div>
       {choice === null ? null : (

@@ -71,7 +71,10 @@ import {
   usePullRequestDefaultMergeMethodResolver,
   writeHandoffToComposer,
 } from "./usePullRequestActions";
-import { useHeldPullRequestQuestion } from "./useHeldPullRequestQuestion";
+import {
+  type HeldPullRequestConfirmation,
+  useHeldPullRequestQuestion,
+} from "./useHeldPullRequestQuestion";
 import { offHeadPullRequestCheckoutToast } from "./pullRequestCheckoutToast";
 import { usePreparePullRequestThreadAction } from "~/state/sourceControlActions";
 import { cn } from "~/lib/utils";
@@ -1022,7 +1025,7 @@ export function PullRequestDetailPanel({
     action: PullRequestAction,
     method?: PullRequestMergeMethod,
     updateMethod?: PullRequestUpdateMethod,
-    confirmed: { readonly confirmHeld?: true } = {},
+    confirmed: HeldPullRequestConfirmation = {},
   ) => {
     onActed?.(action, "sent");
     const result = await runAction({

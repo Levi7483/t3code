@@ -14,6 +14,9 @@ import {
   type InitiativeRunReviewState,
   type InitiativeRunReworkState,
   type InitiativeRunState,
+  isAnswerable,
+  isAnswerRequired,
+  isOneWayDoor,
 } from "@t3tools/contracts/initiativeRun";
 import type { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import type { PullRequestState } from "@t3tools/contracts/pullRequest";
@@ -350,6 +353,8 @@ interface AnsweredDecision {
   readonly kind: InitiativeRunDecisionKind;
   readonly round: number;
   readonly important: boolean;
+  /** Null while unknown. */
+  readonly undoable: boolean | null;
   readonly answer: InitiativeRunAnswer | null;
   readonly reworkState: InitiativeRunReworkState | null;
   /** What changing it would touch. */
@@ -371,10 +376,6 @@ interface HeldPullRequest extends PullRequestKey {
 
 const isSame = (left: PullRequestKey, right: PullRequestKey) =>
   left.host === right.host && left.repository === right.repository && left.number === right.number;
-
-/** Whether the user can answer it in an interview. The other kinds are only shown. */
-export const isAnswerable = ({ kind }: Pick<AnsweredDecision, "kind">) =>
-  kind === "decision" || kind === "fundamental";
 
 /** Unlike its answer, a rework that isn't over says for sure that the work may still change. */
 const isReworking = ({ reworkState }: Pick<AnsweredDecision, "reworkState">) =>
@@ -508,6 +509,21 @@ export const reviewCovers = (
       .toSorted(byText),
   ]);
 
+/** What the user answers. Another value means that it, or its rework, has changed since. */
+export const decisionVersion = ({
+  round,
+  kind,
+  question,
+  choice,
+  undoable,
+  changedTo,
+  reworkState,
+}: Pick<ReviewedDecision, "kind" | "question" | "choice" | "undoable"> & {
+  readonly round: number;
+  readonly changedTo: string | null;
+  readonly reworkState: InitiativeRunReworkState | null;
+}) => hashOf([round, kind, question, choice, undoable, changedTo, reworkState]);
+
 /** What the user looks at, so that nothing else is finished. The revision alone misses some of it. */
 export const interviewFingerprint = (
   revision: number,
@@ -623,14 +639,25 @@ export const finishBlocker = ({
     : "The pull requests haven't been checked as they are now. Try again when that is done.";
 };
 
-/** Whether the interview can't be finished without an answer to it. */
-const needsAnswer = (decision: AnsweredDecision, round: number) =>
-  isAnswerable(decision) &&
-  // A small choice was changed by the user, so its rework needs a look like any other.
-  (decision.important || decision.reworkState === "ready") &&
+/** Whether it still needs an answer before the interview can be finished. */
+export const needsAnswer = (
+  decision: Omit<AnsweredDecision, "pullRequests" | "pick">,
+  round: number,
+) =>
+  isAnswerRequired(decision) &&
   decision.round === round &&
   decision.reworkState !== "waiting" &&
   decision.answer === null;
+
+/** Whether it is a one-way door that still needs the user's answer. */
+export const isOpenDoor = (decision: Parameters<typeof needsAnswer>[0], round: number) =>
+  isOneWayDoor(decision) && needsAnswer(decision, round);
+
+/** Which of these wait for a decision. */
+export const touchedBy = <PullRequest extends PullRequestKey>(
+  decision: Pick<AnsweredDecision, "pullRequests" | "pick">,
+  prs: ReadonlyArray<PullRequest>,
+) => prs.filter((pr) => heldBy(decision).some((key) => isSame(key, pr)));
 
 /** Whether the user still has to say which pull requests their changed answer holds. */
 const needsPick = ({ answer, pick, ...decision }: AnsweredDecision, round: number) =>

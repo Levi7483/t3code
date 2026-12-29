@@ -2,6 +2,7 @@ import {
   finishPreview,
   interviewSections,
   nextUnanswered,
+  questionPositions,
 } from "@t3tools/client-runtime/initiative-interview";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -39,14 +40,8 @@ import { NotLoaded, UpdatesStopped } from "../PanelMessage";
 import { RUN_END_REASONS } from "../runEndReasons";
 import { useDisconnected } from "../useDisconnected";
 import { type ExplanationSearch, useExplanationInAddress } from "../useExplanationInAddress";
-import {
-  decisionAround,
-  DecisionCard,
-  decisionExplainedBy,
-  Fact,
-  focusDecision,
-  UserText,
-} from "./DecisionCard";
+import { decisionAround, DecisionCard, decisionExplainedBy, focusDecision } from "./DecisionCard";
+import { Fact, UserText } from "./DecisionOutcome";
 import { useNewestInterview } from "./decisionSaves";
 import { FinishDialog } from "./FinishDialog";
 import { ReworkList } from "./ReworkList";
@@ -187,6 +182,8 @@ function Interview({
   const actions = useInterviewActions(threadRef, run.id);
   const sections = interviewSections(interview);
   const { canAnswer, onlyWaits } = finishPreview(interview);
+  const isTotalOpen = useIsTotalOpen(threadRef, interview);
+  const places = questionPositions(interview, isTotalOpen);
   const answering = canAnswer && actions.canAnswer ? actions : null;
   const cards = (decisions: ReadonlyArray<InitiativeRunDecision>, by: InterviewActions | null) => (
     <ul className="flex flex-col gap-3">
@@ -195,6 +192,7 @@ function Interview({
           key={decision.id}
           threadRef={threadRef}
           decision={decision}
+          place={places.get(decision.id)}
           pullRequests={pullRequests}
           actions={by}
         />
@@ -256,7 +254,7 @@ function Interview({
             <Section title={<T>Decisions</T>}>{cards(sections.important, answering)}</Section>
           )}
           {sections.small.length === 0 ? null : (
-            <Section title={<T>Small choices, which need no answer</T>}>
+            <Section title={<T>Small choices, not counted because they need no answer</T>}>
               {cards(sections.small, answering)}
             </Section>
           )}
@@ -276,6 +274,7 @@ function Interview({
       {answering === null || onlyWaits ? null : (
         <FinishBar
           interview={interview}
+          isTotalOpen={isTotalOpen}
           isBehind={interview !== listed}
           actions={answering}
           onNext={() => {
@@ -287,6 +286,12 @@ function Interview({
       )}
     </>
   );
+}
+
+/** Whether an agent at work can still add a question. */
+function useIsTotalOpen(threadRef: ScopedThreadRef, { run }: InitiativeInterview) {
+  const working = useInitiativeRunStatus(threadRef)?.workersWorking ?? 0;
+  return working > 0 || run.review?.state === "running";
 }
 
 function Section({ title, children }: { readonly title: ReactNode; readonly children: ReactNode }) {
@@ -410,12 +415,14 @@ function Standing({
 
 function FinishBar({
   interview,
+  isTotalOpen,
   isBehind,
   actions,
   onNext,
   onFinished,
 }: {
   readonly interview: InitiativeInterview;
+  readonly isTotalOpen: boolean;
   /** The server's list, which finishing goes by, doesn't have the last answer yet. */
   readonly isBehind: boolean;
   readonly actions: InterviewActions;
@@ -430,6 +437,8 @@ function FinishBar({
       <p role="status" className="flex-1">
         {required === 0 ? (
           <T>Nothing needs your answer.</T>
+        ) : isTotalOpen ? (
+          gt`${{ answered: required - unanswered.length }} of about ${{ count: required }} answered`
         ) : (
           gt`${plural(
             { count: required },
