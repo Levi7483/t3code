@@ -176,37 +176,28 @@ export function addClaudeLedgerUsage(
   };
 }
 
-/** What each model used beyond the main agent. Unknown when the main agent's part can't be told apart. */
-function otherUsageByModel(
-  ledger: ClaudeModelLedger,
-  rootModels: ReadonlySet<string> | undefined,
-  main: ClaudeModelCounts,
-) {
-  const [rootModel] = rootModels?.size === 1 ? rootModels : [];
-  // The ledger can name a model with the `[1m]` suffix that its messages leave out.
-  const rootEntries = [...ledger.keys()].filter(
-    (model) => model.replace(CLAUDE_1M_SUFFIX, "") === rootModel?.replace(CLAUDE_1M_SUFFIX, ""),
-  );
-  if (rootEntries.length !== 1) return undefined;
-  const models = [];
+const withoutWindowSuffix = (model: string) => model.replace(CLAUDE_1M_SUFFIX, "");
+
+/** The whole turn by model. Unknown when the ledger holds less than the main agent used. */
+function usageByModel(ledger: ClaudeModelLedger, main: ClaudeModelCounts) {
+  const models = new Map<string, ClaudeModelCounts>();
+  let beyondMain = combineCounts(NO_COUNTS, main, -1);
   for (const [model, counts] of ledger) {
-    const other = model === rootEntries[0] ? combineCounts(counts, main, -1) : counts;
-    if (
-      Math.min(other.cacheRead, other.cacheWrite, other.output) < 0 ||
-      other.cacheRead + other.cacheWrite > other.input
-    ) {
-      return undefined;
-    }
-    if (other.input + other.output === 0) continue;
-    models.push({
-      model,
-      inputTokens: other.input,
-      cachedInputTokens: other.cacheRead,
-      cacheCreationTokens: other.cacheWrite,
-      outputTokens: other.output,
-    });
+    if (Math.min(...Object.values(counts)) < 0) return undefined;
+    beyondMain = combineCounts(beyondMain, counts, 1);
+    if (counts.input + counts.output === 0) continue;
+    // The ledger can name a model with the `[1m]` suffix that its messages leave out.
+    const name = withoutWindowSuffix(model);
+    models.set(name, combineCounts(models.get(name) ?? NO_COUNTS, counts, 1));
   }
-  return models.length === 0 ? undefined : models;
+  if (Math.min(...Object.values(beyondMain)) < 0) return undefined;
+  return [...models].map(([model, counts]) => ({
+    model,
+    inputTokens: counts.input,
+    cachedInputTokens: counts.cacheRead,
+    cacheCreationTokens: counts.cacheWrite,
+    outputTokens: counts.output,
+  }));
 }
 
 export interface ClaudeTurnObservations {
@@ -214,6 +205,8 @@ export interface ClaudeTurnObservations {
   readonly rootModels?: ReadonlySet<string>;
   // Ledger growth across every result this turn consumed, including steered segments.
   readonly ledger?: ClaudeLedgerUsage | undefined;
+  // Whether Claude summarized the conversation in this turn, which the ledger counts too.
+  readonly compacted?: boolean;
 }
 
 export function normalizeClaudeTurnTokenUsage(
@@ -276,10 +269,10 @@ export function normalizeClaudeTurnTokenUsage(
   }
 
   // The result omits subagent and compaction work that the process-wide ledger records.
-  const otherModels =
+  const byModel =
     observed.ledger === undefined || inputTokens === undefined || rawOutputTokens === undefined
       ? undefined
-      : otherUsageByModel(observed.ledger.models, observed.rootModels, {
+      : usageByModel(observed.ledger.models, {
           input: inputTokens,
           cacheRead: cachedInputTokens ?? 0,
           cacheWrite: cacheCreationTokens ?? 0,
@@ -294,12 +287,35 @@ export function normalizeClaudeTurnTokenUsage(
       ? {
           inputTokens: observed.ledger.inputTokens - inputTokens,
           outputTokens: observed.ledger.outputTokens - rawOutputTokens,
-          ...(otherModels === undefined ? {} : { models: otherModels }),
         }
       : undefined;
+  // Compaction runs on the main agent's model, so only other models are surely the subagents'.
+  const rootModels = new Set([...(observed.rootModels ?? [])].map(withoutWindowSuffix));
+  const subagentTokens =
+    !hasSubagents || otherUsage === undefined
+      ? undefined
+      : observed.compacted !== true
+        ? otherUsage.inputTokens + otherUsage.outputTokens
+        : rootModels.size === 0
+          ? undefined
+          : byModel
+              ?.filter(({ model }) => !rootModels.has(model))
+              .reduce((sum, counts) => sum + counts.inputTokens + counts.outputTokens, 0);
   const commonUsage = {
     ...observedFields,
-    ...(otherUsage === undefined ? {} : { otherUsage }),
+    ...(otherUsage === undefined
+      ? {}
+      : {
+          otherUsage: {
+            ...otherUsage,
+            ...(subagentTokens === undefined ? {} : { subagentTokens }),
+          },
+        }),
+    // One model without other usage says no more than `models` does.
+    ...(byModel === undefined ||
+    (byModel.length < 2 && otherUsage?.inputTokens === 0 && otherUsage.outputTokens === 0)
+      ? {}
+      : { usageByModel: byModel }),
     usageScope: "main_agent",
     ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
     ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),

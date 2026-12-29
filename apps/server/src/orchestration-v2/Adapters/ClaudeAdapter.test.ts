@@ -2506,6 +2506,14 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
       decision: undefined,
       behavior: "deny",
     },
+    {
+      runtimeMode: "approval-required" as const,
+      toolName: "mcp__t3-code__initiative_phase",
+      toolInput: { phase: "planning" },
+      kind: "command",
+      decision: undefined,
+      behavior: "allow",
+    },
   ])("Plan-mode tool approval: $toolName in $runtimeMode (policy=$approvalPolicy)", (row) =>
     Effect.gen(function* () {
       const h = yield* makeClaudeHarness({
@@ -2529,9 +2537,9 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
         h.harness.awaitRequest().pipe(Effect.map((req) => ({ type: "request", req }) as const)),
         Fiber.join(perm).pipe(Effect.map((result) => ({ type: "decision", result }) as const)),
       );
-      if (row.approvalPolicy === "never") {
+      if (row.decision === undefined) {
         assert.equal(first.type, "decision");
-        if (first.type === "decision") assert.equal(first.result?.behavior, "deny");
+        if (first.type === "decision") assert.equal(first.result?.behavior, row.behavior);
         return;
       }
       assert.equal(first.type, "request");
@@ -2539,7 +2547,7 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
       assert.equal(first.req.kind, row.kind);
       yield* h.runtime.respondToRuntimeRequest({
         requestId: first.req.id,
-        decision: row.decision!,
+        decision: row.decision,
       });
       const result = yield* Fiber.join(perm);
       assert.equal(result?.behavior, row.behavior);
@@ -7086,107 +7094,128 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  it.effect.each(["reopened", "new runtime", "no anchor", "fresh", "per-process"] as const)(
-    "a resumed process's first result charges only its own growth (%s)",
-    (scenario) =>
-      Effect.gen(function* () {
-        const h = yield* makeClaudeHarness();
-        const zeroUsage = {
-          input_tokens: 0,
-          output_tokens: 0,
-          cache_creation_input_tokens: 0,
-          cache_read_input_tokens: 0,
-        };
-        const modelUsage = (inputTokens: number, outputTokens: number) => ({
-          inputTokens,
-          outputTokens,
-          cacheReadInputTokens: 0,
-          cacheCreationInputTokens: 0,
-          webSearchRequests: 0,
-          costUSD: 0,
-          contextWindow: 200_000,
-          maxOutputTokens: 32_000,
-        });
-        const main = CLAUDE_TEST_MODEL_SELECTION.model;
-        const helper = "claude-haiku-4-5";
-        const reopen =
-          scenario === "reopened" || scenario === "new runtime" || scenario === "per-process";
-        if (reopen) {
-          yield* h.startTurn("Earlier.");
-          yield* h.claude.emit(
-            F.result({
-              result: "OK",
-              usage: { ...zeroUsage, input_tokens: 1700, output_tokens: 50 },
-              modelUsage: { [main]: modelUsage(1700, 50) },
-            }),
-          );
-          assert.equal((yield* h.awaitTerminal(1)).status, "completed");
-        }
-        const activeHarness =
-          scenario === "new runtime"
-            ? yield* AdapterHarness.open(h.adapter, {
-                threadId: h.threadId,
-                providerSessionId: ProviderSessionId.make("new-runtime-ledger"),
-                modelSelection: CLAUDE_TEST_MODEL_SELECTION,
-                runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
-              })
-            : h.harness;
-        const input = yield* h.buildTurnInput("Continue.", {
-          nativeThreadHasTurns: scenario !== "fresh",
-        });
-        yield* activeHarness.session.startTurn({ ...input, ...(reopen ? { resume: true } : {}) });
-        assert.equal(
-          h.claude.latestOptions()?.resume,
-          scenario === "fresh" ? undefined : NATIVE_SESSION,
-        );
-        const [histIn, histOut] =
-          scenario === "fresh" || scenario === "per-process" ? [0, 0] : [1700, 50];
-        const [ownIn, ownOut] = scenario === "per-process" ? [2000, 60] : [110, 2];
-        yield* h.claude.emitAll([
-          F.init({ claude_code_version: scenario === "per-process" ? "2.1.111" : "2.1.332" }),
-          F.assistantText("OK", { model: main }),
+  it.effect.each([
+    "reopened",
+    "new runtime",
+    "no anchor",
+    "fresh",
+    "per-process",
+    "fresh, compacted beside a subagent",
+  ] as const)("a resumed process's first result charges only its own growth (%s)", (scenario) =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      const zeroUsage = {
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_creation_input_tokens: 0,
+        cache_read_input_tokens: 0,
+      };
+      const modelUsage = (inputTokens: number, outputTokens: number) => ({
+        inputTokens,
+        outputTokens,
+        cacheReadInputTokens: 0,
+        cacheCreationInputTokens: 0,
+        webSearchRequests: 0,
+        costUSD: 0,
+        contextWindow: 200_000,
+        maxOutputTokens: 32_000,
+      });
+      const main = CLAUDE_TEST_MODEL_SELECTION.model;
+      const helper = "claude-haiku-4-5";
+      const reopen =
+        scenario === "reopened" || scenario === "new runtime" || scenario === "per-process";
+      if (reopen) {
+        yield* h.startTurn("Earlier.");
+        yield* h.claude.emit(
           F.result({
             result: "OK",
-            usage: { ...zeroUsage, input_tokens: ownIn, output_tokens: ownOut },
-            modelUsage: {
-              [main]: modelUsage(histIn + ownIn, histOut + ownOut),
-              [helper]: {
-                ...modelUsage(20_000, 3000),
-                cacheReadInputTokens: 60_000,
-                cacheCreationInputTokens: 10_000,
-              },
-            },
+            usage: { ...zeroUsage, input_tokens: 1700, output_tokens: 50 },
+            modelUsage: { [main]: modelUsage(1700, 50) },
           }),
-        ]);
-        const completed = yield* activeHarness.awaitEventOf(
-          "provider_turn.updated",
-          (e) =>
-            e.providerTurn.status === "completed" &&
-            e.providerTurn.runAttemptId === input.attemptId,
         );
-        assert.include(completed.providerTurn.turnTokenUsage ?? {}, {
-          inputTokens: ownIn,
-          outputTokens: ownOut,
-        });
-        assert.deepEqual(
-          completed.providerTurn.turnTokenUsage?.otherUsage,
-          scenario === "no anchor"
-            ? undefined
-            : {
-                inputTokens: 90_000,
-                outputTokens: 3000,
-                models: [
-                  {
-                    model: helper,
-                    inputTokens: 90_000,
-                    cachedInputTokens: 60_000,
-                    cacheCreationTokens: 10_000,
-                    outputTokens: 3000,
-                  },
-                ],
+        assert.equal((yield* h.awaitTerminal(1)).status, "completed");
+      }
+      const activeHarness =
+        scenario === "new runtime"
+          ? yield* AdapterHarness.open(h.adapter, {
+              threadId: h.threadId,
+              providerSessionId: ProviderSessionId.make("new-runtime-ledger"),
+              modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+              runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
+            })
+          : h.harness;
+      const fresh = scenario.startsWith("fresh");
+      const input = yield* h.buildTurnInput("Continue.", {
+        nativeThreadHasTurns: !fresh,
+      });
+      yield* activeHarness.session.startTurn({ ...input, ...(reopen ? { resume: true } : {}) });
+      assert.equal(h.claude.latestOptions()?.resume, fresh ? undefined : NATIVE_SESSION);
+      const [histIn, histOut] = fresh || scenario === "per-process" ? [0, 0] : [1700, 50];
+      const [ownIn, ownOut] = scenario === "per-process" ? [2000, 60] : [110, 2];
+      const compacted = scenario === "fresh, compacted beside a subagent" ? 500 : 0;
+      yield* h.claude.emitAll([
+        F.init({ claude_code_version: scenario === "per-process" ? "2.1.111" : "2.1.332" }),
+        F.assistantText("OK", { model: main }),
+        ...(compacted === 0
+          ? []
+          : [
+              F.taskStarted({ taskId: "helper", toolUseId: "tool", taskType: "local_agent" }),
+              F.compactBoundary({ trigger: "auto", pre_tokens: 1500, post_tokens: 400 }),
+            ]),
+        F.result({
+          result: "OK",
+          usage: { ...zeroUsage, input_tokens: ownIn, output_tokens: ownOut },
+          modelUsage: {
+            [main]: modelUsage(histIn + ownIn + compacted, histOut + ownOut),
+            [helper]: {
+              ...modelUsage(20_000, 3000),
+              cacheReadInputTokens: 60_000,
+              cacheCreationInputTokens: 10_000,
+            },
+          },
+        }),
+      ]);
+      const completed = yield* activeHarness.awaitEventOf(
+        "provider_turn.updated",
+        (e) =>
+          e.providerTurn.status === "completed" && e.providerTurn.runAttemptId === input.attemptId,
+      );
+      assert.include(completed.providerTurn.turnTokenUsage ?? {}, {
+        inputTokens: ownIn,
+        outputTokens: ownOut,
+      });
+      assert.deepEqual(
+        completed.providerTurn.turnTokenUsage?.otherUsage,
+        scenario === "no anchor"
+          ? undefined
+          : {
+              inputTokens: 90_000 + compacted,
+              outputTokens: 3000,
+              ...(compacted === 0 ? {} : { subagentTokens: 93_000 }),
+            },
+      );
+      assert.deepEqual(
+        completed.providerTurn.turnTokenUsage?.usageByModel,
+        scenario === "no anchor"
+          ? undefined
+          : [
+              {
+                model: main,
+                inputTokens: ownIn + compacted,
+                cachedInputTokens: 0,
+                cacheCreationTokens: 0,
+                outputTokens: ownOut,
               },
-        );
-      }).pipe(Effect.provide(layerAdapterTest)),
+              {
+                model: helper,
+                inputTokens: 90_000,
+                cachedInputTokens: 60_000,
+                cacheCreationTokens: 10_000,
+                outputTokens: 3000,
+              },
+            ],
+      );
+    }).pipe(Effect.provide(layerAdapterTest)),
   );
 
   it.effect("only changes Claude prompt suggestions when the query can safely resume", () =>

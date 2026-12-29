@@ -47,6 +47,9 @@ const tokensOf = (amount: InitiativeUsageAmount) =>
   amount.unsplitInputTokens +
   amount.outputTokens;
 
+const isUnpriced = (amount: InitiativeUsageAmount) =>
+  amount.unpricedTokens > 0 && amount.unpricedTokens === tokensOf(amount);
+
 interface Row {
   readonly key: string;
   readonly label: ReactNode;
@@ -107,7 +110,7 @@ function Total({
               <Var>{tokens}</Var> tokens
             </T>
           </span>
-          {pricesFrom === null ? null : (
+          {pricesFrom === null || isUnpriced(total) ? null : (
             <span className="text-sm font-normal text-muted-foreground">
               <T>
                 about <Var>{formatUsd(total.costUsd, locale)}</Var>
@@ -123,13 +126,15 @@ function Total({
       <p className="text-xs text-muted-foreground">
         {pricesFrom === null ? (
           <T>The price list could not be loaded, so there is no cost estimate.</T>
+        ) : isUnpriced(total) ? (
+          <T>No price is known for these tokens, so there is no cost estimate.</T>
         ) : (
           <T>
             The cost is an estimate at API prices, not a bill. A subscription is charged
             differently.
           </T>
         )}
-        {pricesFrom !== null && total.unpricedTokens > 0 ? (
+        {pricesFrom !== null && total.unpricedTokens > 0 && !isUnpriced(total) ? (
           <>
             {" "}
             <T>
@@ -166,47 +171,44 @@ function Breakdown({
     hasUnsplit: total.unsplitInputTokens > 0,
     hasCost: usage.pricesFrom !== null,
   };
-  const rows = threads.map(({ threadId, title, deleted, tasks, helpers, ...row }): Row => {
-    const helperTokens = tokensOf(helpers);
-    return {
-      key: threadId,
-      total: row.total,
-      label:
-        threadId === coordinatorId ? (
-          m(COORDINATOR_LABEL)
-        ) : deleted ? (
-          <T>Deleted worker</T>
-        ) : (
-          <InlineButton
-            render={
-              <Link
-                to="/$environmentId/$threadId"
-                params={buildThreadRouteParams(scopeThreadRef(environmentId, threadId))}
-                dir={textDirection(title)}
-              />
-            }
-          >
-            {title}
-          </InlineButton>
-        ),
-      notes: [
-        ...tasks
-          .filter((task) => deleted || task.title !== title)
-          .map((task) => (
-            <span key={task.id} dir={textDirection(task.title)}>
-              {task.title}
-            </span>
-          )),
-        ...(helperTokens === 0
-          ? []
-          : [
-              threadId === coordinatorId
-                ? gt`${{ tokens: formatTokens(helperTokens, locale) }} by helpers and side chats`
-                : gt`${{ tokens: formatTokens(helperTokens, locale) }} by its helpers`,
-            ]),
-      ],
-    };
-  });
+  const rows = threads.map(({ threadId, title, deleted, tasks, helperTokens, ...row }): Row => ({
+    key: threadId,
+    total: row.total,
+    label:
+      threadId === coordinatorId ? (
+        m(COORDINATOR_LABEL)
+      ) : deleted ? (
+        <T>Deleted worker</T>
+      ) : (
+        <InlineButton
+          render={
+            <Link
+              to="/$environmentId/$threadId"
+              params={buildThreadRouteParams(scopeThreadRef(environmentId, threadId))}
+              dir={textDirection(title)}
+            />
+          }
+        >
+          {title}
+        </InlineButton>
+      ),
+    notes: [
+      ...tasks
+        .filter((task) => deleted || task.title !== title)
+        .map((task) => (
+          <span key={task.id} dir={textDirection(task.title)}>
+            {task.title}
+          </span>
+        )),
+      ...(helperTokens === 0
+        ? []
+        : [
+            threadId === coordinatorId
+              ? gt`${{ tokens: formatTokens(helperTokens, locale) }} by helpers and side chats`
+              : gt`${{ tokens: formatTokens(helperTokens, locale) }} by its helpers`,
+          ]),
+    ],
+  }));
   const isLastPage = shown >= rows.length;
   return (
     <>
@@ -288,13 +290,7 @@ function UsageTable({
       {hasUnsplit ? <td>{count(total.unsplitInputTokens)}</td> : null}
       <td>{count(total.outputTokens)}</td>
       {hasCost ? (
-        <td>
-          {total.unpricedTokens > 0 && total.costUsd === 0 ? (
-            <T>Unpriced</T>
-          ) : (
-            formatUsd(total.costUsd, locale)
-          )}
-        </td>
+        <td>{isUnpriced(total) ? <T>Unpriced</T> : formatUsd(total.costUsd, locale)}</td>
       ) : null}
     </>
   );
@@ -366,7 +362,7 @@ function UsageTable({
 function NotCounted({
   usage: {
     total,
-    notCounted: { runningTurns, silentTurns, partialTurns },
+    notCounted: { runningTurns, silentTurns, partialTurns, unclearHelperTurns },
   },
 }: {
   readonly usage: InitiativeUsage;
@@ -407,6 +403,17 @@ function NotCounted({
               {
                 one: part`${{ partialTurns }} turn was cut short, so some of its tokens may be missing.`,
                 other: part`${{ partialTurns }} turns were cut short, so some of their tokens may be missing.`,
+              },
+            )}`}
+          </li>
+        )}
+        {unclearHelperTurns === 0 ? null : (
+          <li>
+            {gt`${plural(
+              { unclearHelperTurns },
+              {
+                one: part`In ${{ unclearHelperTurns }} turn, not all of the helpers' share is known. It is in the totals, but the helpers may have used more than shown.`,
+                other: part`In ${{ unclearHelperTurns }} turns, not all of the helpers' share is known. It is in the totals, but the helpers may have used more than shown.`,
               },
             )}`}
           </li>

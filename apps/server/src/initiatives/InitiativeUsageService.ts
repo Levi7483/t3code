@@ -5,6 +5,7 @@ import { type InitiativeUsage, InitiativeWorkPhase } from "@t3tools/contracts/in
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { DelegatedTaskRole } from "@t3tools/contracts/orchestrationV2";
 import { TurnTokenUsage } from "@t3tools/contracts/providerRuntime";
+import type { UsageSpeed } from "@t3tools/provider-core/server/usage";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -73,18 +74,20 @@ const toThread = (row: ThreadRow): UsageThread => ({
   deleted: row.deleted === 1,
 });
 
+/** Any other tier costs the standard price. */
+const speedOf = (selection: ModelSelection): UsageSpeed => {
+  const tier = selectedServiceTier(selection);
+  return tier === "fast" || tier === "ultrafast" ? tier : "standard";
+};
+
 const toTurn = (row: TurnRow): UsageTurn => {
-  const tier = Option.match(decodeSelection(row.selection), {
-    onNone: () => undefined,
-    onSome: selectedServiceTier,
-  });
   return {
     threadId: ThreadId.make(row.threadId),
     runId: row.runId === null ? null : RunId.make(row.runId),
     ended: !RUNNING.has(row.status),
     usage: Option.getOrNull(decodeUsage(row.usage)),
     model: row.model,
-    speed: tier === "fast" || tier === "ultrafast" ? tier : "standard",
+    speed: Option.getOrNull(Option.map(decodeSelection(row.selection), speedOf)),
     lastPromptTokens: row.lastPromptTokens,
     cacheTtlMs: row.cacheTtlMs,
     reportsHelpers: row.driver === "claudeAgent",
@@ -120,27 +123,16 @@ const make = Effect.gen(function* () {
                 title, deleted_at IS NOT NULL AS "deleted"
               FROM orchestration_v2_projection_threads WHERE thread_id IN (${family})
             `,
-            // A provider's own helper has no attempt, so its turns belong to the run that started it.
             turns: sql<TurnRow>`
               SELECT turn.thread_id AS "threadId", turn.status,
-                COALESCE(attempt.run_id, starter.run_id) AS "runId",
+                source.run_id AS "runId", source.model_selection AS "selection",
                 json_extract(turn.payload_json, '$.turnTokenUsage') AS "usage",
                 json_extract(turn.payload_json, '$.model') AS "model",
                 json_extract(turn.payload_json, '$.nativeTurnRef.driver') AS "driver",
                 json_extract(turn.payload_json, '$.tokenUsage.inputTokens') AS "lastPromptTokens",
-                json_extract(turn.payload_json, '$.tokenUsage.promptCacheTtlMs') AS "cacheTtlMs",
-                json_extract(run.payload_json, '$.modelSelection') AS "selection"
+                json_extract(turn.payload_json, '$.tokenUsage.promptCacheTtlMs') AS "cacheTtlMs"
               FROM orchestration_v2_projection_provider_turns AS turn
-              JOIN orchestration_v2_projection_threads AS thread
-                ON thread.thread_id = turn.thread_id
-              LEFT JOIN orchestration_v2_projection_run_attempts AS attempt
-                ON attempt.attempt_id = turn.run_attempt_id
-              LEFT JOIN orchestration_v2_projection_nodes AS starter
-                ON turn.run_attempt_id IS NULL
-                  AND json_extract(thread.payload_json, '$.creationSource') = 'provider'
-                  AND starter.node_id = json_extract(thread.payload_json, '$.forkedFrom.nodeId')
-              LEFT JOIN orchestration_v2_projection_runs AS run
-                ON run.run_id = COALESCE(attempt.run_id, starter.run_id)
+              LEFT JOIN initiative_turn_sources AS source USING (provider_turn_id)
               WHERE turn.thread_id IN (${family}) AND turn.started_at IS NOT NULL
             `,
             marks: sql<{ readonly runId: string; readonly kind: string }>`

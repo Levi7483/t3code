@@ -53,6 +53,7 @@ import * as IssueTrackerRegistry from "../issue/IssueTrackerRegistry.ts";
 import {
   claudeReadOnlyTools,
   codexReadOnlyTools,
+  savesOnlyLabel,
   supervisedCodexReadOnlyTools,
 } from "../mcp/ReadOnlyTools.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
@@ -398,20 +399,24 @@ const scriptedClaude: ProviderInstance = {
 };
 
 it.layer(makeToolLayer(true))("MCP approval lists", (it) => {
-  it.effect("Claude and Codex exemptions name registered read-only tools", () =>
-    Effect.gen(function* () {
-      const { tools } = yield* McpServer.McpServer;
-      const registered = new Map(tools.map(({ tool, annotations }) => [tool.name, annotations]));
-      for (const tool of [...claudeReadOnlyTools, ...codexReadOnlyTools]) {
-        const annotations = registered.get(tool.name);
-        expect(annotations && Context.get(annotations, Tool.Readonly), tool.name).toBe(true);
-      }
-      expect(Context.get(registered.get("device_list")!, Tool.Readonly)).toBe(true);
-      expect(supervisedCodexReadOnlyTools.has("device_list")).toBe(false);
-      expect([...supervisedCodexReadOnlyTools]).toEqual(
-        codexReadOnlyTools.map((tool) => tool.name),
-      );
-    }),
+  it.effect(
+    "Claude and Codex exemptions name registered read-only tools, and the one that saves a label",
+    () =>
+      Effect.gen(function* () {
+        const { tools } = yield* McpServer.McpServer;
+        const registered = new Map(tools.map(({ tool, annotations }) => [tool.name, annotations]));
+        for (const tool of [...claudeReadOnlyTools, ...codexReadOnlyTools]) {
+          const annotations = registered.get(tool.name);
+          expect(annotations && Context.get(annotations, Tool.Readonly), tool.name).toBe(
+            !savesOnlyLabel(tool),
+          );
+        }
+        expect(Context.get(registered.get("device_list")!, Tool.Readonly)).toBe(true);
+        expect(supervisedCodexReadOnlyTools.has("device_list")).toBe(false);
+        expect([...supervisedCodexReadOnlyTools]).toEqual(
+          codexReadOnlyTools.map((tool) => tool.name),
+        );
+      }),
   );
 });
 

@@ -75,9 +75,9 @@ const PhaseTool = Tool.make("initiative_phase", {
   success: Schema.Struct({ saved: Schema.Literal(true) }),
 })
   .annotate(Tool.Title, "Name this turn's kind of work")
-  .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, false)
   // Loaded up front: finding it first would cost a request in every turn.
   .annotate(Tool.Meta, { "anthropic/alwaysLoad": true })
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.onlyForWorkers);

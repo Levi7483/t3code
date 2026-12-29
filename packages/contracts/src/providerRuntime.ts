@@ -69,19 +69,22 @@ const TurnTokenUsageCommonFields = {
     Schema.Struct({
       inputTokens: NonNegativeInt,
       outputTokens: NonNegativeInt,
-      // The same counts by model. Absent when unknown, and on turns from before it was recorded.
-      models: Schema.optional(
-        Schema.Array(
-          Schema.Struct({
-            model: TrimmedNonEmptyStringSchema,
-            inputTokens: NonNegativeInt,
-            cachedInputTokens: NonNegativeInt,
-            cacheCreationTokens: NonNegativeInt,
-            outputTokens: NonNegativeInt,
-          }),
-        ),
-      ),
+      // How many of these are known to be native subagents'. The rest may be compaction.
+      subagentTokens: Schema.optional(NonNegativeInt),
     }),
+  ),
+  // The whole turn by model, the main agent and `otherUsage` together. Absent when unknown, or when
+  // the main agent's one model did it all.
+  usageByModel: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        model: TrimmedNonEmptyStringSchema,
+        inputTokens: NonNegativeInt,
+        cachedInputTokens: NonNegativeInt,
+        cacheCreationTokens: NonNegativeInt,
+        outputTokens: NonNegativeInt,
+      }),
+    ),
   ),
 };
 export const TurnTokenUsage = Schema.Union([

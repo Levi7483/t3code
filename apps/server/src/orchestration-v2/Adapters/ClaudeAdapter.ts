@@ -6242,6 +6242,8 @@ interface ActiveClaudeTurnContext {
   // Ledger growth of the steered segments; undefined once any segment's growth is unknown.
   steeredLedgerUsage: ClaudeLedgerUsage | undefined;
   readonly rootModels: Set<string>;
+  // Set once this turn starts a compaction, even one that fails: its tokens count too.
+  compacted: boolean;
   readonly subagentsByTaskId: Map<string, ActiveClaudeSubagent>;
   readonly subagentsByToolUseId: Map<string, ActiveClaudeSubagent>;
   readonly promptUuid: string | null;
@@ -12055,6 +12057,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                     input.context.steeredSegmentUsage,
                     {
                       rootModels: input.context.rootModels,
+                      compacted: input.context.compacted,
                       ...(input.result === undefined
                         ? {}
                         : {
@@ -13941,6 +13944,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             (message.subtype === "compact_boundary" ||
               (message.subtype === "status" && message.status === "compacting"))
           ) {
+            context.compacted = true;
             if (message.subtype === "status" && context.compaction?.status === "running") return;
             // Native compaction owns this turn, even if it finishes before the watcher catches up.
             yield* Deferred.succeed(context.canPrepareCompaction, false);
@@ -15643,6 +15647,18 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             } satisfies PermissionResult;
           }
 
+          // Claude's Plan mode asks for a listed tool that isn't marked read-only.
+          if (
+            callbackOptions.matchedAskRule === undefined &&
+            CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS.includes(toolName)
+          ) {
+            return {
+              behavior: "allow",
+              updatedInput: toolInput,
+              toolUseID: callbackOptions.toolUseID,
+            } satisfies PermissionResult;
+          }
+
           if (
             context.input.runtimePolicy.interactionMode === "plan" &&
             context.input.runtimePolicy.approvalPolicy === "never"
@@ -17222,6 +17238,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               steersClosed: false,
               steeredLedgerUsage: NO_CLAUDE_LEDGER_USAGE,
               rootModels: new Set(),
+              compacted: false,
               subagentsByTaskId: new Map(),
               subagentsByToolUseId: new Map(),
               promptUuid,

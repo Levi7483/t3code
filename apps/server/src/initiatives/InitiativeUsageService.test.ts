@@ -13,6 +13,7 @@ import type {
   OrchestrationV2AppThread,
   OrchestrationV2ProviderTurn,
 } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { TurnTokenUsage } from "@t3tools/contracts/providerRuntime";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -22,10 +23,15 @@ import { type InitiativeRunKit, projectId, withRuns } from "../../testkit/Initia
 import * as McpToolServer from "../../testkit/McpToolServer.ts";
 import * as InitiativeHandlers from "../mcp/toolkits/initiative/handlers.ts";
 import { InitiativeToolkit } from "../mcp/toolkits/initiative/tools.ts";
+import { DELETED_THREAD_CONTENT_TABLES } from "../orchestration-v2/ProjectionMaintenance.ts";
+import saveOlderTurns from "../persistence/Migrations/193_InitiativeWorkMarks.ts";
 import { parseRateTable } from "../usage/usagePricing.ts";
 import * as InitiativeUsageService from "./InitiativeUsageService.ts";
 
-/** Dollars per token: 10 for new input, 1 for cached and 100 for output, twice that past 1,000. */
+/**
+ * Dollars per token: 10 for new input, 1 for cached and 100 for output, twice that past 1,000 or in
+ * fast mode.
+ */
 const RATES = {
   table: parseRateTable({
     "gpt-test": {
@@ -33,9 +39,18 @@ const RATES = {
       input_cost_per_token: 10,
       cache_read_input_token_cost: 1,
       output_cost_per_token: 100,
+      input_cost_per_token_priority: 20,
+      cache_read_input_token_cost_priority: 2,
+      output_cost_per_token_priority: 200,
       input_cost_per_token_above_1k_tokens: 20,
       cache_read_input_token_cost_above_1k_tokens: 2,
       output_cost_per_token_above_1k_tokens: 200,
+    },
+    second: {
+      mode: "chat",
+      input_cost_per_token: 1,
+      cache_read_input_token_cost: 0.1,
+      output_cost_per_token: 1,
     },
   }),
   overrides: new Map(),
@@ -173,7 +188,14 @@ it.effect("each turn counts once, under the kind its agent named, its worker and
           ...change,
         },
       });
-      const builder = yield* kit.worker("builder", initiativeId);
+      const slow = yield* kit.worker("builder", initiativeId);
+      const builder = {
+        ...slow,
+        modelSelection: {
+          ...slow.modelSelection,
+          options: [{ id: "serviceTier", value: "priority" }],
+        },
+      };
       const stranger = yield* kit.worker("stranger", other.initiativeId);
       const reviewer = yield* kit.createThread(
         "reviewer",
@@ -187,31 +209,56 @@ it.effect("each turn counts once, under the kind its agent named, its worker and
         lead.id,
         under(lead, { relationshipToParent: "fork", sideChat: true }),
       );
-      yield* kit.record({
-        type: "node.updated",
-        threadId: builder.id,
-        payload: {
-          id: NodeId.make("spawn"),
-          threadId: builder.id,
-          runId: RunId.make(`run:${builder.id}:1`),
-          parentNodeId: null,
-          rootNodeId: NodeId.make("spawn"),
-          kind: "subagent",
-          status: "completed",
-          countsForRun: true,
-          providerThreadId: null,
-          providerTurnId: null,
-          nativeItemRef: null,
-          runtimeRequestId: null,
-          checkpointScopeId: null,
-          startedAt: null,
-          completedAt: null,
-        },
-      });
       const native = yield* kit.createThread("native helper", projectId, builder.id, {
         ...under(builder),
         creationSource: "provider",
         forkedFrom: { type: "node", nodeId: NodeId.make("spawn") },
+      });
+      /** The provider keeps one record of its helper, which moves to the run that last used it. */
+      const helperIs = Effect.fn("helperIs")(function* (
+        status: "running" | "completed",
+        runId: RunId,
+      ) {
+        const now = yield* DateTime.now;
+        yield* kit.record({
+          type: "subagent.updated",
+          threadId: builder.id,
+          payload: {
+            id: NodeId.make("spawn"),
+            threadId: builder.id,
+            runId,
+            parentNodeId: NodeId.make("root"),
+            origin: "provider_native",
+            createdBy: "agent",
+            driver: ProviderDriverKind.make("codex"),
+            providerInstanceId: builder.providerInstanceId,
+            providerThreadId: null,
+            childThreadId: native.id,
+            nativeTaskRef: null,
+            prompt: "Help",
+            title: "Help",
+            model: null,
+            status,
+            result: null,
+            startedAt: now,
+            completedAt: status === "running" ? null : now,
+            updatedAt: now,
+          },
+        });
+      });
+
+      /** What is shown when every turn so far is from before T3 Code saved its run. */
+      const readOlder = Effect.gen(function* () {
+        const saved = yield* kit.sql<Record<string, string>>`SELECT * FROM initiative_turn_sources`;
+        yield* kit.sql`DELETE FROM initiative_turn_sources`;
+        yield* saveOlderTurns;
+        const usage = yield* kit.read(initiativeId);
+        yield* kit.sql`DELETE FROM initiative_turn_sources`;
+        yield* Effect.forEach(
+          saved,
+          (row) => kit.sql`INSERT INTO initiative_turn_sources ${kit.sql.insert(row)}`,
+        );
+        return usage;
       });
 
       const agentOf = yield* McpToolServer.serveTools(InitiativeToolkit, InitiativeHandlers.layer);
@@ -238,17 +285,26 @@ it.effect("each turn counts once, under the kind its agent named, its worker and
       expect(yield* says(builder, "implementation")).toEqual({ saved: true });
       expect(yield* says(builder, "implementation")).toEqual({ saved: true });
       yield* kit.turn(builder, first, { turnTokenUsage: own(200, 150, 2) });
+      yield* helperIs("running", first);
       yield* kit.turn(native, null, { turnTokenUsage: own(20, 0, 3) });
       yield* kit.createRun(builder, "completed", { id: first });
+      // The only turn of a helper is certain without what T3 Code saves now.
+      expect(yield* readOlder).toEqual(yield* kit.read(initiativeId));
 
-      // The next turn says it again, or it is mixed. Two kinds are mixed too.
+      // The next turn says it again, or it is mixed. Two kinds are mixed too. While a helper of an
+      // earlier turn runs, the call may be the helper's, so it is refused.
       const second = yield* kit.run(builder, 2);
+      expect(yield* says(builder, "research")).toMatchObject({ code: "invalid_request" });
+      yield* helperIs("completed", first);
       yield* kit.turn(builder, second, { turnTokenUsage: own(300, 200, 4) });
       yield* kit.createRun(builder, "completed", { id: second, ordinal: 2 });
       const third = yield* kit.run(builder, 3);
       yield* says(builder, "testing");
       yield* says(builder, "fixing");
       yield* kit.turn(builder, third, { turnTokenUsage: own(400, 0, 5) });
+      yield* helperIs("running", third);
+      yield* kit.turn(native, null, { turnTokenUsage: own(10, 0, 1) });
+      yield* helperIs("completed", third);
 
       yield* kit.turn(reviewer, yield* kit.run(reviewer), { turnTokenUsage: own(500, 0, 6) });
       yield* kit.turn(sideChat, yield* kit.run(sideChat), { turnTokenUsage: own(600, 0, 7) });
@@ -257,8 +313,8 @@ it.effect("each turn counts once, under the kind its agent named, its worker and
       const usage = yield* kit.read(initiativeId);
       expect(Object.fromEntries(usage.kinds.map(({ kind, total }) => [kind, total]))).toEqual({
         coordination: amount(40, 60, 1),
-        implementation: amount(70, 150, 5),
-        mixed: amount(500, 200, 9),
+        implementation: amount(70, 150, 5, 2_700),
+        mixed: amount(510, 200, 10, 12_600),
         review: amount(500, 0, 6),
         other: amount(600, 0, 7),
       });
@@ -266,22 +322,38 @@ it.effect("each turn counts once, under the kind its agent named, its worker and
         {
           threadId: builder.id,
           role: "worker",
-          total: amount(1_070, 350, 20),
-          helpers: amount(520, 0, 9),
+          total: amount(1_080, 350, 21, 20_900),
+          helperTokens: 540,
         },
         {
           threadId: initiativeId,
           role: "coordinator",
           total: amount(640, 60, 8),
-          helpers: amount(600, 0, 7),
+          helperTokens: 607,
         },
       ]);
       expect(usage.models).toEqual([{ model: "gpt-test", total: usage.total }]);
       expect(sum(usage.kinds)).toEqual(usage.total);
       expect(sum(usage.threads)).toEqual(usage.total);
 
-      // Cleaning up a worker doesn't make the initiative look cheaper.
+      // Both turns of the helper could be from either run, so neither gets its kind or its speed.
+      const older = yield* readOlder;
+      expect(older.total).toEqual({
+        ...amount(1_720, 410, 29, usage.total.costUsd - 1_400),
+        unpricedTokens: 34,
+      });
+      expect(older.kinds).toContainEqual({
+        kind: "implementation",
+        total: amount(50, 150, 2, 1_700),
+      });
+
+      // Cleaning up a worker changes nothing about the past.
       yield* kit.saveThread("thread.deleted", { ...builder, deletedAt: yield* DateTime.now });
+      yield* Effect.forEach(
+        DELETED_THREAD_CONTENT_TABLES,
+        (table) =>
+          kit.sql`DELETE FROM ${kit.sql(table)} WHERE thread_id IN ${kit.sql.in([builder.id, native.id])}`,
+      );
       const after = yield* kit.read(initiativeId);
       expect(after.total).toEqual(usage.total);
       expect(after.kinds).toEqual(usage.kinds);
@@ -330,24 +402,24 @@ it.effect("what a provider leaves out is said, and never guessed or priced", () 
         amount(3_600, 0, 2, 18_100 + 2 * 18_100),
       );
 
-      // The helpers inside a Claude turn: named by model, or only as one sum.
+      // A Claude turn by model, main agent and helpers together. Of what the main agent didn't use,
+      // only a part is surely its helpers': the rest may be compaction. An older turn says neither.
+      const counts = (inputTokens: number, cachedInputTokens: number, outputTokens: number) => ({
+        inputTokens,
+        cachedInputTokens,
+        cacheCreationTokens: 0,
+        outputTokens,
+      });
       yield* report(
         {
           ...own(10, 0, 1),
+          models: ["gpt-test", "second"],
           hasSubagents: true,
-          otherUsage: {
-            inputTokens: 50,
-            outputTokens: 2,
-            models: [
-              {
-                model: "gpt-test",
-                inputTokens: 50,
-                cachedInputTokens: 30,
-                cacheCreationTokens: 0,
-                outputTokens: 2,
-              },
-            ],
-          },
+          otherUsage: { inputTokens: 50, outputTokens: 2, subagentTokens: 32 },
+          usageByModel: [
+            { model: "gpt-test", ...counts(30, 0, 1) },
+            { model: "second", ...counts(30, 30, 2) },
+          ],
         },
         claude,
       );
@@ -360,14 +432,14 @@ it.effect("what a provider leaves out is said, and never guessed or priced", () 
         unpricedTokens: 83,
       };
       expect(usage.models).toEqual([
-        { model: "gpt-test", total: amount(3_630, 30, 5, 54_300 + 200 + 430) },
+        { model: "gpt-test", total: amount(3_630, 0, 3, 54_300 + 400) },
         { model: null, total: unknown },
+        { model: "second", total: amount(0, 30, 2, 5) },
         { model: "unlisted", total: { ...amount(5, 0, 5, 0), unpricedTokens: 10 } },
       ]);
       expect(sum(usage.models)).toEqual(usage.total);
-      expect(usage.threads).toMatchObject([
-        { helpers: { newInputTokens: 20, cachedInputTokens: 30, unsplitInputTokens: 80 } },
-      ]);
+      expect(usage.threads).toMatchObject([{ helperTokens: 32 }]);
+      expect(usage.notCounted).toMatchObject({ unclearHelperTurns: 2 });
     }),
   ),
 );

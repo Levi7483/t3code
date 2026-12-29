@@ -45,8 +45,8 @@ export const InitiativeUsageThread = Schema.Struct({
   deleted: Schema.Boolean,
   tasks: Schema.Array(Schema.Struct({ id: InitiativeTaskId, title: Schema.String })),
   total: InitiativeUsageAmount,
-  /** The part of `total` that its helpers and side chats used. */
-  helpers: InitiativeUsageAmount,
+  /** The part of `total` known to be its helpers' and side chats'. */
+  helperTokens: NonNegativeInt,
 });
 export type InitiativeUsageThread = typeof InitiativeUsageThread.Type;
 
@@ -67,6 +67,8 @@ export const InitiativeUsage = Schema.Struct({
     silentTurns: NonNegativeInt,
     /** Turns of which the provider may have reported only a part, such as one cut short. */
     partialTurns: NonNegativeInt,
+    /** Turns whose helpers may have used more than `helperTokens` says. Their totals are right. */
+    unclearHelperTurns: NonNegativeInt,
   }),
   /** Null when no price list could be loaded. */
   pricesFrom: Schema.NullOr(IsoDateTime),

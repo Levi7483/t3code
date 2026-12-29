@@ -6745,10 +6745,18 @@
   "6c9aa89730dc32f3": "Per modell",
   "1bbdd0e2913dc2e3": [["runningTurns", "plural", { "one": [["runningTurns"], " tur pågår fortfarande. Den läggs till när den är klar."], "other": [["runningTurns"], " turer pågår fortfarande. De läggs till när de är klara."] }]],
   "7e882969c6cd4532": [["silentTurns", "plural", { "one": [["silentTurns"], " tur slutade utan tokenantal från leverantören."], "other": [["silentTurns"], " turer slutade utan tokenantal från leverantören."] }]],
+  "5dc89cba991728a9": [
+    [
+      "unclearHelperTurns",
+      "plural",
+      { "one": ["I ", ["unclearHelperTurns"], " tur är hjälparnas del inte helt känd. Den ingår i summorna, men hjälparna kan ha använt mer än vad som visas."], "other": ["I ", ["unclearHelperTurns"], " turer är hjälparnas del inte helt känd. Den ingår i summorna, men hjälparna kan ha använt mer än vad som visas."] }
+    ]
+  ],
   "3bef9c8a43f4230c": [["partialTurns", "plural", { "one": [["partialTurns"], " tur avbröts, så en del av dess token kan saknas."], "other": [["partialTurns"], " turer avbröts, så en del av deras token kan saknas."] }]],
   "9d6e9685dc42273c": "Inga token har använts än.",
   "89e4f55f2e81f88a": [{ "i": 1, "v": "v" }, " token"],
   "d3358263633cf5eb": ["ungefär ", { "i": 1, "v": "v" }],
+  "e53ae6f8ea87928f": "Inget pris är känt för dessa token, så det finns ingen kostnadsuppskattning.",
   "2bd21f1c059eba28": "Prislistan kunde inte läsas in, så det finns ingen kostnadsuppskattning.",
   "43a2376b727edc1e": "Kostnaden är en uppskattning enligt API-priser, inte en faktura. Ett abonnemang debiteras på annat sätt.",
   "37afbc6adb53ab9c": ["Den omfattar inte ", { "i": 1, "v": "v" }, " token vars pris är okänt."],

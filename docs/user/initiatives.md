@@ -131,7 +131,7 @@ The **Tokens** tab in the **Overview** panel adds up what the coordinator, its w
 
 Agents say what kind of work each turn does, such as planning, review or testing. A turn with several kinds, or whose agent didn't say, counts as **Mixed**, so older work is mostly there. The coordinator's chat is always **Coordination**, and what you ask in side chats is **Other**.
 
-The numbers cover only what providers report to T3 Code. The tab lists what is missing, such as turns that ended without a count. A deleted worker stays in the total.
+The numbers cover only what providers report to T3 Code. The tab lists what is missing, such as turns that ended without a count. A deleted worker stays in the total. Older work of an agent's built-in subagents can be without a cost, because T3 Code didn't save which turn it belonged to.
 
 ## Link a Linear project
 

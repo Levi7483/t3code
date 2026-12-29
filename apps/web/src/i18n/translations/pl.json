@@ -7574,6 +7574,18 @@
       }
     ]
   ],
+  "5dc89cba991728a9": [
+    [
+      "unclearHelperTurns",
+      "plural",
+      {
+        "one": ["W ", ["unclearHelperTurns"], " turze nie cały udział pomocników jest znany. Jest wliczony w sumy, ale pomocnicy mogli zużyć więcej, niż pokazano."],
+        "few": ["W ", ["unclearHelperTurns"], " turach nie cały udział pomocników jest znany. Jest wliczony w sumy, ale pomocnicy mogli zużyć więcej, niż pokazano."],
+        "many": ["W ", ["unclearHelperTurns"], " turach nie cały udział pomocników jest znany. Jest wliczony w sumy, ale pomocnicy mogli zużyć więcej, niż pokazano."],
+        "other": ["W ", ["unclearHelperTurns"], " tury nie cały udział pomocników jest znany. Jest wliczony w sumy, ale pomocnicy mogli zużyć więcej, niż pokazano."]
+      }
+    ]
+  ],
   "3bef9c8a43f4230c": [
     [
       "partialTurns",
@@ -7589,6 +7601,7 @@
   "9d6e9685dc42273c": "Nie zużyto jeszcze żadnych tokenów.",
   "89e4f55f2e81f88a": ["Tokeny: ", { "i": 1, "v": "v" }],
   "d3358263633cf5eb": ["około ", { "i": 1, "v": "v" }],
+  "e53ae6f8ea87928f": "Cena tych tokenów nie jest znana, więc nie ma szacunku kosztów.",
   "2bd21f1c059eba28": "Nie udało się wczytać cennika, więc nie ma szacunku kosztów.",
   "43a2376b727edc1e": "Koszt to szacunek według cen API, a nie rachunek. Subskrypcja jest rozliczana inaczej.",
   "37afbc6adb53ab9c": ["Nie obejmuje tokenów o nieznanej cenie: ", { "i": 1, "v": "v" }, "."],

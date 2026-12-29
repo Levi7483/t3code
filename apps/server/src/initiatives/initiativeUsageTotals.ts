@@ -16,6 +16,8 @@ const MAX_THREADS = 100;
 
 const HOUR_MS = 3_600_000;
 
+const SPEEDS: ReadonlyArray<UsageSpeed> = ["standard", "fast", "ultrafast"];
+
 export interface UsageThread {
   readonly id: ThreadId;
   readonly parentId: ThreadId | null;
@@ -34,7 +36,8 @@ export interface UsageTurn {
   /** The turn's own use. Null when the provider reported nothing. */
   readonly usage: TurnTokenUsage | null;
   readonly model: string | null;
-  readonly speed: UsageSpeed;
+  /** Null when unknown: the turn is from before it was saved, and its run is gone. */
+  readonly speed: UsageSpeed | null;
   /** The input of the turn's last request, which tells the price tier of a long prompt. */
   readonly lastPromptTokens: number | null;
   readonly cacheTtlMs: number | null;
@@ -163,44 +166,52 @@ export function initiativeUsageTotals({
     const isSplit = counts.cachedInputTokens !== undefined || inputTokens === 0;
     const newInput = isSplit ? inputTokens - cached : 0;
     const cacheWrites = isSplit ? Math.min(counts.cacheCreationTokens, newInput) : 0;
-    const priced = priceUsageWithCacheSavings(
-      rates.table,
-      {
-        model: model ?? "",
-        totals: {
-          uncachedInputTokens: newInput - cacheWrites,
-          cachedInputTokens: isSplit ? cached : 0,
-          cacheCreationTokens: cacheWrites,
-          outputTokens,
-          reasoningTokens: 0,
+    const costAt = (speed: UsageSpeed) => {
+      const { costUsd, costSource } = priceUsageWithCacheSavings(
+        rates.table,
+        {
+          model: model ?? "",
+          totals: {
+            uncachedInputTokens: newInput - cacheWrites,
+            cachedInputTokens: isSplit ? cached : 0,
+            cacheCreationTokens: cacheWrites,
+            outputTokens,
+            reasoningTokens: 0,
+          },
+          cacheCreation1hTokens: (turn.cacheTtlMs ?? 0) >= HOUR_MS ? cacheWrites : 0,
+          speed,
+          // A turn sums many requests, and a long prompt costs more per request, not per turn.
+          modelCalls:
+            turn.lastPromptTokens === null || turn.lastPromptTokens === 0
+              ? Infinity
+              : Math.max(1, inputTokens / turn.lastPromptTokens),
+          reportedCostUsd: null,
         },
-        cacheCreation1hTokens: (turn.cacheTtlMs ?? 0) >= HOUR_MS ? cacheWrites : 0,
-        speed: turn.speed,
-        // A turn sums many requests, and a long prompt costs more per request, not per turn.
-        modelCalls:
-          turn.lastPromptTokens === null || turn.lastPromptTokens === 0
-            ? Infinity
-            : Math.max(1, inputTokens / turn.lastPromptTokens),
-        reportedCostUsd: null,
-      },
-      rates.overrides,
+        rates.overrides,
+      );
+      return costSource === "unpriced" ? null : costUsd;
+    };
+    // A turn of unknown speed has a price only if every speed costs the same.
+    const [costUsd = null, ...otherCosts] = (turn.speed === null ? SPEEDS : [turn.speed]).map(
+      costAt,
     );
+    const isPriced = costUsd !== null && otherCosts.every((cost) => cost === costUsd);
     const unsplit = isSplit ? 0 : inputTokens;
     return {
       newInputTokens: newInput,
       cachedInputTokens: isSplit ? cached : 0,
       unsplitInputTokens: unsplit,
       outputTokens,
-      costUsd: priced.costUsd,
-      unpricedTokens: priced.costSource === "unpriced" ? inputTokens + outputTokens : unsplit,
+      costUsd: isPriced ? costUsd : 0,
+      unpricedTokens: isPriced ? unsplit : inputTokens + outputTokens,
     };
   };
 
   const total = none();
   const kinds = new Map<InitiativeWorkKind, Amount>();
   const models = new Map<string | null, Amount>();
-  const rows = new Map<ThreadId, { readonly total: Amount; readonly helpers: Amount }>();
-  const notCounted = { runningTurns: 0, silentTurns: 0, partialTurns: 0 };
+  const rows = new Map<ThreadId, { readonly total: Amount; helperTokens: number }>();
+  const notCounted = { runningTurns: 0, silentTurns: 0, partialTurns: 0, unclearHelperTurns: 0 };
 
   const paths = new Map<ThreadId, ReturnType<typeof pathOf>>();
   for (const turn of turns) {
@@ -235,9 +246,9 @@ export function initiativeUsageTotals({
     // The coordinator's own row, or that of the worker it started directly.
     const worker = path.at(-2);
     const top = worker?.relation === "subagent" && !worker.native ? worker.id : coordinatorId;
-    const row = rows.get(top) ?? { total: none(), helpers: none() };
+    const row = rows.get(top) ?? { total: none(), helperTokens: 0 };
     rows.set(top, row);
-    const count = (model: string | null, counts: Counts, byHelper: boolean) => {
+    const count = (model: string | null, counts: Counts) => {
       if (counts.inputTokens + counts.outputTokens === 0) return;
       const name = model === null ? null : modelName(model);
       const amount = amountOf(turn, name, counts);
@@ -245,32 +256,31 @@ export function initiativeUsageTotals({
       addTo(kinds, kind, amount);
       addTo(models, name, amount);
       add(row.total, amount);
-      if (byHelper) add(row.helpers, amount);
     };
 
-    const byHelper = turn.threadId !== top;
-    const reportedModels = usage.models ?? [];
-    count(
-      reportedModels.length > 1 ? null : (reportedModels[0] ?? turn.model),
-      {
-        inputTokens: usage.inputTokens ?? 0,
-        cachedInputTokens: usage.cachedInputTokens,
-        cacheCreationTokens: usage.cacheCreationTokens ?? 0,
-        outputTokens: usage.outputTokens ?? 0,
-      },
-      byHelper,
-    );
-    if (otherUsage === undefined) continue;
-    const isHelperUse = byHelper || usage.hasSubagents;
-    if (otherUsage.models === undefined) {
-      count(
-        null,
-        { ...otherUsage, cachedInputTokens: undefined, cacheCreationTokens: 0 },
-        isHelperUse,
-      );
+    const { inputTokens = 0, outputTokens = 0, models: reportedModels = [] } = usage;
+    const otherTokens =
+      otherUsage === undefined ? 0 : otherUsage.inputTokens + otherUsage.outputTokens;
+    if (turn.threadId !== top) {
+      row.helperTokens += inputTokens + outputTokens + otherTokens;
+    } else if (usage.hasSubagents) {
+      const known = otherUsage?.subagentTokens ?? 0;
+      row.helperTokens += known;
+      if (known < otherTokens) notCounted.unclearHelperTurns += 1;
+    }
+    if (usage.usageByModel !== undefined) {
+      for (const { model, ...counts } of usage.usageByModel) count(model, counts);
       continue;
     }
-    for (const { model, ...counts } of otherUsage.models) count(model, counts, isHelperUse);
+    count(reportedModels.length > 1 ? null : (reportedModels[0] ?? turn.model), {
+      inputTokens,
+      cachedInputTokens: usage.cachedInputTokens,
+      cacheCreationTokens: usage.cacheCreationTokens ?? 0,
+      outputTokens,
+    });
+    if (otherUsage !== undefined) {
+      count(null, { ...otherUsage, cachedInputTokens: undefined, cacheCreationTokens: 0 });
+    }
   }
 
   const bySize = <Entry extends { readonly total: InitiativeUsageAmount }>(entries: Entry[]) =>

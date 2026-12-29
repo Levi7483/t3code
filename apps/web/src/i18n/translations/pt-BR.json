@@ -6950,10 +6950,21 @@
   "6c9aa89730dc32f3": "Por modelo",
   "1bbdd0e2913dc2e3": [["runningTurns", "plural", { "one": [["runningTurns"], " turno ainda está em execução. Ele é somado quando termina."], "other": [["runningTurns"], " turnos ainda estão em execução. Eles são somados quando terminam."] }]],
   "7e882969c6cd4532": [["silentTurns", "plural", { "one": [["silentTurns"], " turno terminou sem a contagem de tokens do provedor."], "other": [["silentTurns"], " turnos terminaram sem a contagem de tokens do provedor."] }]],
+  "5dc89cba991728a9": [
+    [
+      "unclearHelperTurns",
+      "plural",
+      {
+        "one": ["Em ", ["unclearHelperTurns"], " turno, nem toda a parte dos ajudantes é conhecida. Ela está nos totais, mas os ajudantes podem ter usado mais do que o mostrado."],
+        "other": ["Em ", ["unclearHelperTurns"], " turnos, nem toda a parte dos ajudantes é conhecida. Ela está nos totais, mas os ajudantes podem ter usado mais do que o mostrado."]
+      }
+    ]
+  ],
   "3bef9c8a43f4230c": [["partialTurns", "plural", { "one": [["partialTurns"], " turno foi interrompido, então alguns de seus tokens podem faltar."], "other": [["partialTurns"], " turnos foram interrompidos, então alguns de seus tokens podem faltar."] }]],
   "9d6e9685dc42273c": "Nenhum token usado ainda.",
   "89e4f55f2e81f88a": [{ "i": 1, "v": "v" }, " tokens"],
   "d3358263633cf5eb": ["cerca de ", { "i": 1, "v": "v" }],
+  "e53ae6f8ea87928f": "Nenhum preço é conhecido para esses tokens, então não há estimativa de custo.",
   "2bd21f1c059eba28": "Não foi possível carregar a lista de preços, então não há estimativa de custo.",
   "43a2376b727edc1e": "O custo é uma estimativa a preços de API, não uma fatura. Uma assinatura é cobrada de outra forma.",
   "37afbc6adb53ab9c": ["Não inclui ", { "i": 1, "v": "v" }, " tokens cujo preço é desconhecido."],

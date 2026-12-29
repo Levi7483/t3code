@@ -70,7 +70,7 @@ it("shows tokens by kind, worker and model, reads them again on request, and say
         deleted: false,
         tasks: [{ id: InitiativeTaskId.make("landing"), title: "Landing page" }],
         total: building,
-        helpers: amount(50_000, 0, 0, 0.5),
+        helperTokens: 50_000,
       },
       {
         threadId: initiative.id,
@@ -79,7 +79,7 @@ it("shows tokens by kind, worker and model, reads them again on request, and say
         deleted: false,
         tasks: [],
         total: chat,
-        helpers: amount(0, 0, 0, 0),
+        helperTokens: 0,
       },
       {
         threadId: ThreadId.make("gone"),
@@ -88,11 +88,11 @@ it("shows tokens by kind, worker and model, reads them again on request, and say
         deleted: true,
         tasks: [],
         total: old,
-        helpers: amount(0, 0, 0, 0),
+        helperTokens: 0,
       },
     ],
     otherThreads: { count: 0, total: amount(0, 0, 0, 0) },
-    notCounted: { runningTurns: 1, silentTurns: 2, partialTurns: 0 },
+    notCounted: { runningTurns: 1, silentTurns: 2, partialTurns: 0, unclearHelperTurns: 1 },
     pricesFrom: "2026-03-01T00:00:00.000Z",
   };
   using server = serveInitiative(initiative, [coordinator, builder], {
@@ -105,7 +105,17 @@ it("shows tokens by kind, worker and model, reads them again on request, and say
             }),
           )
         : Effect.succeed(
-            index === 0 ? usage : { ...usage, total: { ...usage.total, outputTokens: 1_043_000 } },
+            index === 0
+              ? usage
+              : {
+                  ...usage,
+                  total: {
+                    ...usage.total,
+                    outputTokens: 1_043_000,
+                    costUsd: 0,
+                    unpricedTokens: 4_743_000,
+                  },
+                },
           ),
   });
   await page.viewport(1400, 900);
@@ -131,6 +141,7 @@ it("shows tokens by kind, worker and model, reads them again on request, and say
   expect(cells("By model", /^Model not reported/)).toHaveLength(5);
   await expect.element(page.getByText(/^1 turn is still running/)).toBeVisible();
   await expect.element(page.getByText(/^2 turns ended without a token count/)).toBeVisible();
+  await expect.element(page.getByText(/^In 1 turn, not all of the helpers' share/)).toBeVisible();
   expect(server.usageReads()).toBe(1);
 
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
@@ -138,6 +149,8 @@ it("shows tokens by kind, worker and model, reads them again on request, and say
   await expect.element(page.getByText("3.74M tokens")).toBeVisible();
   await page.getByRole("button", { name: "Retry", exact: true }).click();
   await expect.element(page.getByText("4.74M tokens")).toBeVisible();
+  await expect.element(page.getByText(/^No price is known for these tokens/)).toBeVisible();
+  await expect.element(page.getByText(/^about /)).not.toBeInTheDocument();
   expect(server.usageReads()).toBe(3);
 
   await page.getByRole("link", { name: builder.title }).click();

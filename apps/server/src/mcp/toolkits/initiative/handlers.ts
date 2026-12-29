@@ -23,13 +23,18 @@ export const callingInitiative = Effect.gen(function* () {
     thread === undefined
       ? null
       : yield* store.membershipOf(thread.threadId).pipe(Effect.mapError(toFailure));
-  if (membership === null) {
+  if (thread === undefined || membership === null) {
     return yield* new OrchestratorMcpFailure({
       code: "invalid_request",
       message: "This thread is not part of an initiative.",
     });
   }
-  return { store, id: membership.initiativeId, role: membership.role };
+  return {
+    store,
+    id: membership.initiativeId,
+    role: membership.role,
+    threadId: thread.threadId,
+  };
 });
 
 export const layer = McpToolAccess.toLayer(InitiativeToolkit, {
@@ -56,7 +61,7 @@ export const layer = McpToolAccess.toLayer(InitiativeToolkit, {
   ),
   initiative_phase: McpToolAccess.actsAsCaller(({ phase }, runId) =>
     Effect.gen(function* () {
-      const { store, id, role } = yield* callingInitiative;
+      const { store, id, role, threadId } = yield* callingInitiative;
       if (role === "coordinator" || runId === null) {
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
@@ -66,7 +71,9 @@ export const layer = McpToolAccess.toLayer(InitiativeToolkit, {
               : "This thread has no turn running, so nothing was saved.",
         });
       }
-      yield* store.markWork({ id, runId, phase }).pipe(Effect.mapError(toFailure));
+      yield* store
+        .markWork({ id, workerId: threadId, runId, phase })
+        .pipe(Effect.mapError(toFailure));
       return { saved: true as const };
     }),
   ),

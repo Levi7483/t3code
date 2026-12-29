@@ -43,7 +43,6 @@ export const claudeReadOnlyTools = [
   MessageToolkit.tools.send_to_user,
   ThreadToolkit.tools.t3_submit_output,
   InitiativeToolkit.tools.initiative_memory_read,
-  // Saves a label for the initiative's token view. Asking for it would stop every turn.
   InitiativeToolkit.tools.initiative_phase,
   InitiativeTaskToolkit.tools.initiative_task_list,
   InitiativeTaskToolkit.tools.initiative_task_read,
@@ -86,8 +85,14 @@ export const codexReadOnlyTools = [
   ToolSearchToolkit.tools.tool_search,
 ] as const;
 
+/** Saves only a label for the initiative's token view. Asking for it would stop every turn. */
+export const savesOnlyLabel = (tool: Tool.Any) =>
+  tool.name === InitiativeToolkit.tools.initiative_phase.name;
+
 const readOnlyNames = (tools: ReadonlyArray<Tool.Any>) =>
-  tools.filter((tool) => Context.get(tool.annotations, Tool.Readonly)).map((tool) => tool.name);
+  tools
+    .filter((tool) => Context.get(tool.annotations, Tool.Readonly) || savesOnlyLabel(tool))
+    .map((tool) => tool.name);
 
 export const readOnlyThreadTools = readOnlyNames(claudeReadOnlyTools);
 export const supervisedCodexReadOnlyTools: ReadonlySet<string> = new Set(
