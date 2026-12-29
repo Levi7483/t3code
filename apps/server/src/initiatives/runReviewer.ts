@@ -1,4 +1,5 @@
 import { CommandId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { isAnswerable } from "@t3tools/contracts/initiativeRun";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Cause from "effect/Cause";
@@ -12,7 +13,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import * as InitiativeWorkerStart from "./InitiativeWorkerStart.ts";
 import { readInterviewFacts } from "./interviewFacts.ts";
-import { isAnswerable, isReviewed, isReviewNeeded, reviewCovers } from "./runInterview.ts";
+import { isReviewed, isReviewNeeded, reviewCovers } from "./runInterview.ts";
 
 type StoredRun = InitiativeRunStore.StoredRun;
 type Facts = Effect.Success<ReturnType<typeof readInterviewFacts>>;
@@ -96,6 +97,7 @@ export const makeRunReviewer = Effect.gen(function* () {
           commandId,
           title: "Check the run's decisions",
           brief: briefOf(run, facts),
+          role: "review",
         })
         .pipe(
           Effect.catchCause((cause) => {

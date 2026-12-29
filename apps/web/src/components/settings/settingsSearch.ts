@@ -502,6 +502,12 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("right side panel diff changes browser resize size every all threads")],
   },
   {
+    id: "interview-one-at-a-time",
+    title: msg("Show interview questions one at a time"),
+    to: "/settings/appearance",
+    searchTerms: [msg("initiative autonomous run decisions single step by step next back page")],
+  },
+  {
     id: "project-grouping",
     title: msg("Project grouping"),
     to: "/settings/general",
@@ -962,6 +968,12 @@ const SETTINGS_SEARCH_ITEMS = [
     title: msg("Show skills in slash menu"),
     to: "/settings/chat",
     searchTerms: [msg("command menu dollar $ slash /")],
+  },
+  {
+    id: "initiative-approval-banner",
+    title: msg("Approval banner"),
+    to: "/settings/chat",
+    searchTerms: [msg("initiative tasks to approve hide show above message box coordinator")],
   },
   {
     id: "composer-rich-text",

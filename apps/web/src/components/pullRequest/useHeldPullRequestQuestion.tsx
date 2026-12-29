@@ -3,7 +3,11 @@ import type { ChangeRequestTerminology } from "@t3tools/client-runtime/source-co
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { InitiativeHeldPullRequestResult } from "@t3tools/contracts/initiativeRun";
-import type { PullRequestAction, PullRequestRef } from "@t3tools/contracts/pullRequest";
+import type {
+  PullRequestAction,
+  PullRequestActionInput,
+  PullRequestRef,
+} from "@t3tools/contracts/pullRequest";
 import { msg, part, plural, select, T, useGT, useMessages } from "gt-react";
 import { useContext, useState } from "react";
 
@@ -19,6 +23,7 @@ import {
   AlertDialogPopup,
   AlertDialogTitle,
 } from "../ui/alert-dialog";
+import { DecisionOutcome } from "../initiatives/interview/DecisionOutcome";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
 import { type ChangeRequestTermKind, changeRequestTermKind } from "./changeRequestTerm";
@@ -28,6 +33,12 @@ const SHOWN_QUESTIONS = 5;
 
 type HeldAction = "ready" | "merge" | "enable-auto-merge";
 type HeldPullRequest = NonNullable<InitiativeHeldPullRequestResult>;
+
+/** What to send with the action, so that the server goes on only with what the user was shown. */
+export type HeldPullRequestConfirmation = Pick<
+  PullRequestActionInput,
+  "confirmHeld" | "confirmedDecisions"
+>;
 
 interface Question {
   readonly held: HeldPullRequest;
@@ -64,7 +75,7 @@ export function useHeldPullRequestQuestion({
     reference: PullRequestRef,
     action: PullRequestAction,
     stackNumbers?: ReadonlyArray<number>,
-  ): Promise<{ readonly confirmHeld?: true } | null> => {
+  ): Promise<HeldPullRequestConfirmation | null> => {
     const { capabilities } =
       registry.get(environmentPresentations.serverConfigsAtom).get(environmentId)?.environment ??
       {};
@@ -90,7 +101,12 @@ export function useHeldPullRequestQuestion({
       setAsked({ held, action, number: reference.number, answer: resolve });
       setIsOpen(true);
     });
-    return isConfirmed ? { confirmHeld: true } : null;
+    if (!isConfirmed) return null;
+    const confirmedDecisions = doorsOf(held).map(({ id, version }) => ({ id, version }));
+    return {
+      confirmHeld: true,
+      ...(confirmedDecisions.length === 0 ? {} : { confirmedDecisions }),
+    };
   };
 
   const answer = (isConfirmed: boolean) => {
@@ -117,6 +133,9 @@ const unchecked = (term: ChangeRequestTermKind) =>
     { mr: "merge request", cr: "change request", other: "pull request" },
   )}`;
 
+const doorsOf = ({ initiatives }: Pick<HeldPullRequest, "initiatives">) =>
+  initiatives.flatMap(({ oneWayDoors = [] }) => oneWayDoors);
+
 const namesOf = (held: HeldPullRequest["lands"]) =>
   held.map(({ number }) => `#${number}`).join(", ");
 
@@ -133,6 +152,8 @@ function HeldPullRequestPopup({
   const gt = useGT();
   const m = useMessages();
   const { initiatives, into } = held;
+  const doors = doorsOf(held);
+  const doorQuestions = new Set(doors.map(({ question }) => question));
   const others = held.lands.filter((landed) => landed.number !== number);
   return (
     <AlertDialogPopup>
@@ -146,34 +167,62 @@ function HeldPullRequestPopup({
               )} waits for an interview`}
         </AlertDialogTitle>
         <AlertDialogDescription render={<div />} className="space-y-3">
-          {initiatives.map(({ initiativeId, name, unanswered }) => (
-            <div key={initiativeId}>
-              {unanswered.length === 0 ? (
-                <p>{gt`Every decision of “${{ name }}” so far is answered, but its interview isn't finished.`}</p>
-              ) : (
-                <>
-                  <p>
-                    {gt`${plural(
-                      { count: unanswered.length },
-                      {
-                        one: part`“${{ name }}” still has ${{ count: unanswered.length }} decision for you:`,
-                        other: part`“${{ name }}” still has ${{ count: unanswered.length }} decisions for you:`,
-                      },
-                    )}`}
-                  </p>
-                  <ul className="list-disc ps-5 text-start">
-                    {unanswered.slice(0, SHOWN_QUESTIONS).map((text, index) => (
-                      // oxlint-disable-next-line react/no-array-index-key -- two decisions can have the same text, and the list never changes
-                      <li key={`${index}:${text}`}>{text}</li>
-                    ))}
-                  </ul>
-                  {unanswered.length > SHOWN_QUESTIONS ? (
-                    <p>{gt`and ${{ count: unanswered.length - SHOWN_QUESTIONS }} more`}</p>
-                  ) : null}
-                </>
-              )}
+          {doors.length === 0 ? null : (
+            <div>
+              <p>
+                {gt`${plural(
+                  { count: doors.length },
+                  {
+                    one: "If you go on, you approve this one-way door, a decision that may be hard to undo:",
+                    other:
+                      "If you go on, you approve these one-way doors, decisions that may be hard to undo:",
+                  },
+                )}`}
+              </p>
+              <ul className="list-disc ps-5 text-start">
+                {doors.map((door) => (
+                  <li key={door.id}>
+                    <div className="flex flex-col gap-1.5 pb-2">
+                      <span className="text-foreground">{door.question}</span>
+                      <DecisionOutcome decision={door} />
+                    </div>
+                  </li>
+                ))}
+              </ul>
             </div>
-          ))}
+          )}
+          {initiatives.map(({ initiativeId, name, ...initiative }) => {
+            const unanswered = initiative.unanswered.filter((text) => !doorQuestions.has(text));
+            if (unanswered.length === 0 && initiative.unanswered.length > 0) return null;
+            return (
+              <div key={initiativeId}>
+                {unanswered.length === 0 ? (
+                  <p>{gt`Every decision of “${{ name }}” so far is answered, but its interview isn't finished.`}</p>
+                ) : (
+                  <>
+                    <p>
+                      {gt`${plural(
+                        { count: unanswered.length },
+                        {
+                          one: part`“${{ name }}” still has ${{ count: unanswered.length }} decision for you:`,
+                          other: part`“${{ name }}” still has ${{ count: unanswered.length }} decisions for you:`,
+                        },
+                      )}`}
+                    </p>
+                    <ul className="list-disc ps-5 text-start">
+                      {unanswered.slice(0, SHOWN_QUESTIONS).map((text, index) => (
+                        // oxlint-disable-next-line react/no-array-index-key -- two decisions can have the same text, and the list never changes
+                        <li key={`${index}:${text}`}>{text}</li>
+                      ))}
+                    </ul>
+                    {unanswered.length > SHOWN_QUESTIONS ? (
+                      <p>{gt`and ${{ count: unanswered.length - SHOWN_QUESTIONS }} more`}</p>
+                    ) : null}
+                  </>
+                )}
+              </div>
+            );
+          })}
           {others.length > 0 ? (
             <p>{gt`This also merges ${{ numbers: namesOf(others) }}.`}</p>
           ) : null}
@@ -196,7 +245,15 @@ function HeldPullRequestPopup({
           <T>Cancel</T>
         </AlertDialogClose>
         <Button onClick={onConfirm}>
-          {action === "merge" ? (
+          {doors.length > 0 ? (
+            action === "merge" ? (
+              <T>Approve and merge</T>
+            ) : action === "ready" ? (
+              <T>Approve and mark ready</T>
+            ) : (
+              <T>Approve and enable auto-merge</T>
+            )
+          ) : action === "merge" ? (
             <T>Merge anyway</T>
           ) : action === "ready" ? (
             <T>Mark ready anyway</T>

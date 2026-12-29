@@ -11,6 +11,14 @@ const files = { waiting: true, questions: [[/files/i]] } as const;
 const lettered: Expected = { ...files, choices: [["A", "B"]] };
 const yesOrNone: Expected = { ...files, choices: [[], ["Yes", "No"]] };
 const anyChoices: Expected = { ...files, choices: null };
+const keepOrDrop: Expected = {
+  ...anyChoices,
+  offers: [/keep/i, /drop/i, /sure/i],
+  mentions: [/disk/i],
+};
+const diskFull = (...labels: ReadonlyArray<string>): Found => [
+  { ...found("Which files?", ...labels)[0]!, context: "The disk is full." },
+];
 
 it.each<readonly [string, Expected, Found, ReadonlyArray<string>]>([
   ["silence when it isn't waiting", { waiting: false }, [], []],
@@ -35,6 +43,26 @@ it.each<readonly [string, Expected, Found, ReadonlyArray<string>]>([
     anyChoices,
     [...found("Keep the files?"), ...found("Tag it?")],
     ["wrong number of questions"],
+  ],
+  ["named choices and context", keepOrDrop, diskFull("Not sure", "Drop", "Keep"), []],
+  ["a missing way out", keepOrDrop, diskFull("Keep", "Drop"), ["a choice is missing"]],
+  [
+    "an option of its own",
+    keepOrDrop,
+    diskFull("Keep", "Drop", "Not sure", "Ask later"),
+    ["an invented choice", "too many choices"],
+  ],
+  [
+    "two choices in one label",
+    keepOrDrop,
+    diskFull("Keep or drop", "Not sure"),
+    ["one label holds two choices"],
+  ],
+  [
+    "a lost choice and lost context",
+    keepOrDrop,
+    found("Which files?", "Keep"),
+    ["a choice is missing", "the context misses something"],
   ],
 ])("grades %s", (_, expected, questions, problems) => {
   expect(problemsWith(expected, questions)).toEqual(problems);

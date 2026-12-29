@@ -16,6 +16,7 @@ import { flushSync } from "react-dom";
 import { BackgroundThreadContext } from "./backgroundThread";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { type PendingUserInput } from "../../session-logic";
+import { splitQuestionHeader } from "@t3tools/client-runtime/question-position";
 import type { PendingUserInputDraftAnswer } from "@t3tools/client-runtime/state/pending-user-input";
 import { derivePendingUserInputProgress } from "../../pendingUserInput";
 import { CheckboxMark } from "../ui/checkbox";
@@ -27,6 +28,7 @@ import { useOwnerWindow } from "~/lib/ownerWindow";
 import { isInSideChatPane } from "~/lib/sideChatPane";
 import { ComposerBanner } from "./ComposerBanner";
 import { ExplainQuestionButton } from "./ExplainQuestionButton";
+import { QuestionPosition } from "./QuestionPosition";
 import ChatMarkdown from "../ChatMarkdown";
 
 interface PendingUserInputPanelProps {
@@ -123,6 +125,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   const autoAdvanceTimerRef = useRef<number | null>(null);
   const optionsRef = useRef<HTMLDivElement>(null);
   const questionTextId = useId();
+  const contextId = useId();
   const advance = useStableCallback(onAdvance);
   const [optimisticSingleSelect, setOptimisticSingleSelect] = useState<{
     questionId: string;
@@ -249,10 +252,18 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
     return null;
   }
 
+  const { title, position } = splitQuestionHeader(activeQuestion.header);
+  // The agent's own count covers the requests before and after this one too.
+  const place =
+    position ??
+    (prompt.questions.length > 1
+      ? { position: questionIndex + 1, total: prompt.questions.length, isAbout: false }
+      : null);
   const promptDirection = markdownFieldsDirection(
     prompt.questions.flatMap((question) => [
       question.header,
       question.question,
+      question.context ?? "",
       ...question.options.flatMap((option) => [option.label, option.description ?? ""]),
     ]),
   );
@@ -283,9 +294,9 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
               "min-w-0 text-muted-foreground",
               isCollapsed ? "max-w-1/2 truncate" : "wrap-anywhere",
             )}
-            dir={textDirection(activeQuestion.header)}
+            dir={textDirection(title)}
           >
-            {activeQuestion.header}
+            {title}
           </span>
           {isCollapsed ? (
             <>
@@ -300,11 +311,11 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
           ) : null}
         </ComposerBanner.Content>
         <ComposerBanner.Actions className="gap-0">
-          {prompt.questions.length > 1 ? (
+          {place === null ? null : (
             <ComposerBanner.Count>
-              {questionIndex + 1}/{prompt.questions.length}
+              <QuestionPosition place={place} />
             </ComposerBanner.Count>
-          ) : null}
+          )}
           <ComposerBanner.ToggleIcon expanded={!isCollapsed} />
           {prompt.dismissible ? (
             <ComposerBanner.Dismiss
@@ -345,11 +356,23 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
                 className={cn("pt-0.5 text-foreground/85", questionTextAlign)}
               />
             </div>
+            {activeQuestion.context ? (
+              <div id={contextId}>
+                <ChatMarkdown
+                  text={activeQuestion.context}
+                  cwd={cwd}
+                  threadRef={threadRef}
+                  lineBreaks
+                  className={cn("mt-1 text-xs text-secondary-label", questionTextAlign)}
+                />
+              </div>
+            ) : null}
             {/* Rows span the header row's width so the radios align with the question text and the shortcut column sits under the dismiss button. */}
             <div
               ref={optionsRef}
               role="group"
               aria-labelledby={questionTextId}
+              aria-describedby={activeQuestion.context ? contextId : undefined}
               className="-ms-2 mt-1.5 sm:-ms-1.5"
             >
               {activeQuestion.options.map((option, index) => {
@@ -430,6 +453,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
               <ExplainQuestionButton
                 threadRef={threadRef}
                 question={activeQuestion}
+                context={activeQuestion.context}
                 panelRef={explanationPanelRef}
                 disabled={isResponding}
                 onExplain={onExplain}

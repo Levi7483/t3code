@@ -906,6 +906,13 @@ export const PullRequestStackHead = Schema.Struct({
 });
 export type PullRequestStackHead = typeof PullRequestStackHead.Type;
 
+/** An autonomous run's decision in the version that the user saw. */
+const PullRequestConfirmedDecision = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  version: Schema.String,
+});
+export type PullRequestConfirmedDecision = typeof PullRequestConfirmedDecision.Type;
+
 export const PullRequestActionInput = Schema.Struct({
   /** Native stack scope; only send to environments advertising pullRequestStackActions. */
   stackNumber: Schema.optional(PositiveInt),
@@ -920,6 +927,8 @@ export const PullRequestActionInput = Schema.Struct({
   replyWithSummary: Schema.optional(Schema.Literal(true)),
   /** The user was told that an autonomous run's interview is still open, and wants this anyway. */
   confirmHeld: Schema.optional(Schema.Literal(true)),
+  /** The one-way doors that the user was shown with that, and approves. */
+  confirmedDecisions: Schema.optional(Schema.Array(PullRequestConfirmedDecision)),
 });
 export type PullRequestActionInput = typeof PullRequestActionInput.Type;
 

@@ -15,6 +15,7 @@ import { APP_VERSION } from "~/branding";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { showInitiativeFailure } from "../showInitiativeFailure";
+import { saveDecision } from "./decisionSaves";
 
 /** Null when it was done, else what to tell the user. */
 export type InterviewOutcome = Promise<string | null>;
@@ -62,14 +63,17 @@ export function useInterviewActions(threadRef: ScopedThreadRef, runId: Initiativ
   return {
     canAnswer,
     canFinish,
+    runId,
+    /** Replaces the decision as given, and is refused when it has another version by then. */
     answer: (
-      { id: decisionId, round, answeredAt, choice }: InitiativeRunDecision,
+      decision: InitiativeRunDecision,
       value: InitiativeRunAnswer | null,
       text?: string,
       pick?: InitiativeRunPick,
-    ) =>
-      outcomeOf(
-        answer({
+    ): InterviewOutcome =>
+      saveDecision(runId, decision, { answer: value, text, pick }, async () => {
+        const { id: decisionId, round, answeredAt, choice, version } = decision;
+        const request = answer({
           environmentId,
           input: {
             ...run,
@@ -78,11 +82,15 @@ export function useInterviewActions(threadRef: ScopedThreadRef, runId: Initiativ
             answeredAt,
             choice,
             answer: value,
+            ...(version === undefined ? {} : { version }),
             ...(text === undefined ? {} : { text }),
             ...(pick === undefined ? {} : { pick }),
           },
-        }),
-      ),
+        });
+        const error = await outcomeOf(request);
+        const result = await request;
+        return result._tag === "Failure" ? { error: error ?? "" } : result.value;
+      }),
     finish: (fingerprint: string) =>
       outcomeOf(finish({ environmentId, input: { ...run, fingerprint } })),
     keepAfterAll: ({ id: decisionId, round }: InitiativeRunDecision) =>

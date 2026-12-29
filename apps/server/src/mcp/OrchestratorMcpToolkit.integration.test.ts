@@ -1001,6 +1001,11 @@ const useInitiative = Effect.fn("useInitiative")(function* (
     running,
     store,
     threadIds,
+    roleOf: (threadId: string | null) =>
+      sql<{ readonly role: string | null }>`
+        SELECT json_extract(payload_json, '$.lineage.role') AS "role"
+        FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}
+      `.pipe(Effect.map(([row]) => row?.role)),
     /** Everything a start would have changed. */
     traces: Effect.all({
       threads: threadIds,
@@ -1231,6 +1236,7 @@ describe("coordinator needs approval", () => {
             Effect.map(({ childThreadId }) => childThreadId),
           );
         const review = yield* childOf({ ...build, role: "review" });
+        expect(yield* t3.roleOf(review)).toBe("review");
         const readable = yield* childOf(unread);
         const started = [...before, review, readable].toSorted();
         expect(yield* t3.threadIds).toEqual(started);

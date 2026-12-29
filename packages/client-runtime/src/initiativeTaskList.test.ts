@@ -116,6 +116,7 @@ describe("initiativeTaskRows", () => {
   const merged = { pullRequests: states("merged") };
   const unmerged = { pullRequests: states("open") };
   const kept = { resolved: true };
+  const broke = { unfinished: true, lastTurnFailed: true } as const;
   // As a server with plan approval sends it, where a closed issue also finishes a deleted worker's task.
   const planned = {
     plan: {
@@ -193,6 +194,43 @@ describe("initiativeTaskRows", () => {
     ["archived, settled", archived({ ...kept, ...unmerged }), "done finished settled"],
     ["archived, merged", archived(merged), "done finished merged"],
     ["archived, settled and merged", archived({ ...kept, ...merged }), "done finished settled"],
+    ["archived, settled, failed", archived({ ...kept, ...broke }), "done finished settled held"],
+    [
+      "archived, settled, failed, merged",
+      archived({ ...kept, ...broke, ...merged }),
+      "done finished settled",
+    ],
+    [
+      "archived, settled, failed, marked done",
+      { ...archived({ ...kept, ...broke }), ...resolved("done") },
+      "done finished",
+    ],
+    ["deleted, settled, failed", deleted({ ...kept, ...broke }), "todo held"],
+    [
+      "deleted, settled, failed, one open",
+      deleted({ ...kept, ...broke, ...unmerged }),
+      "in-review held",
+    ],
+    [
+      "deleted, settled, failed, completed in Linear",
+      { ...planned, ...deleted({ ...kept, ...broke }), ...closedInLinear("done") },
+      "done finished held",
+    ],
+    [
+      "deleted, settled, failed, canceled in Linear",
+      { ...planned, ...deleted({ ...kept, ...broke }), ...closedInLinear("canceled") },
+      "canceled finished",
+    ],
+    [
+      "deleted, failed, marked done, completed in Linear",
+      { ...planned, ...deleted(broke), ...closedInLinear("done"), ...resolved("done") },
+      "done finished",
+    ],
+    [
+      "deleted, settled, failed, merged",
+      deleted({ ...kept, ...broke, ...merged }),
+      "done finished merged",
+    ],
     ["deleted", deleted({}), "todo"],
     ["deleted, settled", deleted(kept), "done finished settled"],
     ["deleted, merged", deleted(merged), "done finished merged"],

@@ -4959,6 +4959,84 @@ it.effect("if the saved runs can't be read, only what lands or readies something
   ),
 );
 
+it.effect("a click approves only the one-way doors that it was shown with", () =>
+  withHeldPullRequests(
+    (kit) =>
+      Effect.gen(function* () {
+        const { host, hosted, join, pullRequests, ref, repository, runs } = kit;
+        const { worker, runId } = yield* kit.running("cleanup", "feature-12");
+        yield* repository.branch("feature-12");
+        yield* hosted(12);
+        yield* join(worker.id, 12);
+        const door = { undoable: false, important: false };
+        yield* kit.decide(worker.id, { question: "Delete the old data?", ...door });
+        yield* kit.decide(worker.id, { question: "Which color?" });
+        const click = { ...ref(12), action: "merge", confirmHeld: true } as const;
+        const shown = Effect.map(pullRequests.heldPullRequest(click), (held) =>
+          held!.initiatives.flatMap(({ oneWayDoors = [] }) =>
+            oneWayDoors.map(({ id, version }) => ({ id, version })),
+          ),
+        );
+        const answers = Effect.map(runs.decisions(runId), (saved) =>
+          saved.map(({ question, answer }) => [question, answer]),
+        );
+
+        // An app that shows no doors, and text, which can't.
+        const unshown = [
+          pullRequests.runAction(click, user),
+          pullRequests.comment({ ...ref(12), body: "/merge" }, user),
+          pullRequests.comment({ ...ref(12), body: "/ready" }, user),
+          pullRequests.update({ ...ref(12), title: "Dates" }, user),
+        ];
+        for (const send of unshown) {
+          expect(yield* refusalOf(send)).toContain('would approve "Delete the old data?"');
+        }
+        const first = yield* shown;
+        yield* kit.decide(worker.id, { question: "Publish it?", ...door });
+        const outdated = pullRequests.runAction({ ...click, confirmedDecisions: first }, user);
+        expect(yield* refusalOf(outdated)).toContain('would approve "Publish it?"');
+        const both = yield* shown;
+        yield* kit.decide(worker.id, { question: "Publish it?", ...door, choice: "On npm" });
+        const changed = pullRequests.runAction({ ...click, confirmedDecisions: both }, user);
+        expect(yield* refusalOf(changed)).toContain('would approve "Publish it?"');
+        const { decisionId } = (yield* runs.decisions(runId))[0]!;
+        for (const rework of [
+          { changedTo: "Only temporary files" },
+          { reworkState: "ready" },
+        ] as const) {
+          const confirmedDecisions = yield* shown;
+          yield* runs.updateDecision(runId, decisionId, rework);
+          const reworked = pullRequests.runAction({ ...click, confirmedDecisions }, user);
+          expect(yield* refusalOf(reworked)).toContain('would approve "Delete the old data?"');
+        }
+        expect((yield* pullRequests.heldPullRequest(click))?.initiatives[0]?.oneWayDoors).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              choice: "Temporal",
+              changedTo: "Only temporary files",
+              reworkState: "ready",
+            }),
+          ]),
+        );
+        const confirmed = { ...click, confirmedDecisions: yield* shown };
+        const agent = { kind: "thread", threadId: worker.id } as const;
+        for (const caller of [agent, { kind: "workflow" }, { kind: "client" }] as const) {
+          yield* Effect.flip(pullRequests.runAction(confirmed, caller));
+        }
+        expect(host.writes).toEqual([]);
+
+        yield* pullRequests.runAction(confirmed, user);
+        expect(host.writes).toEqual(["merge #12"]);
+        expect(yield* answers).toEqual([
+          ["Delete the old data?", "keep"],
+          ["Which color?", null],
+          ["Publish it?", "keep"],
+        ]);
+      }),
+    "gitlab",
+  ),
+);
+
 it.effect("on GitLab, text that would ready or merge a held pull request isn't sent", () =>
   withHeldPullRequests(
     (kit) =>
@@ -5053,19 +5131,24 @@ it.effect("the app is told what a click would land, and whose decisions are open
       yield* kit.setDecision(answered.decision.decisionId, { answer: "keep" });
       yield* kit.decide(cleanup.worker.id, { question: "Which library?" });
       yield* kit.decide(cleanup.worker.id, { question: "Small?", important: false });
+      const oneWay = { question: "Small, for good?", important: false, undoable: false };
+      yield* kit.decide(cleanup.worker.id, oneWay);
 
       const ask = (number: number, action: "ready" | "merge") =>
         pullRequests.heldPullRequest({ ...ref(number), action });
       const ofCleanup = {
         initiativeId: cleanup.initiativeId,
         name: "cleanup",
-        unanswered: ["Which library?"],
+        unanswered: ["Which library?", "Small, for good?"],
+        oneWayDoors: [
+          expect.objectContaining({ question: "Small, for good?", choice: "Temporal" }),
+        ],
       };
       const key = (number: number) => ({ repository: "acme/web", number });
       expect(yield* ask(14, "merge")).toEqual({
         initiatives: [
           ofCleanup,
-          { initiativeId: release.initiativeId, name: "release", unanswered: [] },
+          { initiativeId: release.initiativeId, name: "release", unanswered: [], oneWayDoors: [] },
         ],
         lands: [key(12), key(13)],
         into: [],
@@ -5077,8 +5160,9 @@ it.effect("the app is told what a click would land, and whose decisions are open
         into: [],
         unchecked: false,
       });
+      // Nothing of #12 lands, so its one-way door stays closed.
       expect(yield* ask(15, "merge")).toEqual({
-        initiatives: [ofCleanup],
+        initiatives: [{ ...ofCleanup, oneWayDoors: [] }],
         lands: [],
         into: [key(12)],
         unchecked: false,

@@ -137,6 +137,8 @@ export default function SideThreadPane(props: {
   readonly onClose: () => void;
   readonly onBackToSubagents?: (() => void) | undefined;
   readonly onOpenInMainView?: (() => void) | undefined;
+  /** Not a tab: the parent's chat, and with it its composer, is not on screen. */
+  readonly standalone?: boolean | undefined;
 }) {
   const { parentRef, surface } = props;
   const { threadId } = surface;
@@ -244,6 +246,7 @@ export default function SideThreadPane(props: {
       useComposerDraftStore.getState().clearDraftThread(threadRef);
       useRightPanelStore.getState().closeSurface(parentRef, surface.id);
       useClosedViewStore.getState().forget({ kind: "panel-tab", threadRef: parentRef, surface });
+      if (props.standalone) props.onClose();
     } else if (!isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
       toastManager.add({
@@ -350,24 +353,26 @@ export default function SideThreadPane(props: {
           <h2 className="min-w-0 flex-1 truncate text-xs font-medium" dir={textDirection(title)}>
             {title}
           </h2>
-          <SharedTooltipTrigger
-            render={
-              <Button
-                variant="ghost"
-                size="xs"
-                aria-disabled={!canAddToChat || undefined}
-                onClick={addToChat}
-              >
-                <T>Add to chat</T>
-              </Button>
-            }
-            label={
-              canAddToChat
-                ? gt`Adds this side chat to the main thread's next message.`
-                : gt`Available after the first message.`
-            }
-            side="bottom"
-          />
+          {props.standalone ? null : (
+            <SharedTooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  aria-disabled={!canAddToChat || undefined}
+                  onClick={addToChat}
+                >
+                  <T>Add to chat</T>
+                </Button>
+              }
+              label={
+                canAddToChat
+                  ? gt`Adds this side chat to the main thread's next message.`
+                  : gt`Available after the first message.`
+              }
+              side="bottom"
+            />
+          )}
           <Button
             variant="ghost"
             size="icon-xs"

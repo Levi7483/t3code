@@ -1,10 +1,18 @@
-import type {
-  InitiativeInterview,
-  InitiativeRunDecision,
-  InitiativeRunPullRequest,
+import {
+  type InitiativeInterview,
+  type InitiativeRunAnswer,
+  type InitiativeRunDecision,
+  type InitiativeRunPick,
+  type InitiativeRunPullRequest,
+  isAnswerable,
+  isAnswerRequired,
+  isOneWayDoor,
 } from "@t3tools/contracts/initiativeRun";
 
 import type { QuestionToExplain } from "./questionExplanation.ts";
+import type { QuestionPosition } from "./questionPosition.ts";
+
+export { isOneWayDoor };
 
 type PullRequests = ReadonlyArray<InitiativeRunPullRequest>;
 type Decisions = ReadonlyArray<InitiativeRunDecision>;
@@ -14,10 +22,6 @@ export const pullRequestKey = ({
   repository,
   number,
 }: InitiativeRunDecision["pullRequests"][number]) => `${host}/${repository}#${number}`;
-
-/** Whether the user can answer it. The other kinds are only shown. */
-const isAnswerable = ({ kind }: InitiativeRunDecision) =>
-  kind === "decision" || kind === "fundamental";
 
 /** What a side chat needs to explain a decision. The user's own answer is left out of it. */
 export function decisionToExplain(decision: InitiativeRunDecision): QuestionToExplain | null {
@@ -31,21 +35,90 @@ export function decisionToExplain(decision: InitiativeRunDecision): QuestionToEx
   ].flatMap(([label, value]) => (value ? [`${label}: ${value}`] : []));
   return {
     question: { header: header || "Decision", question, options },
+    // An explanation's id is made from this text, so other wording would lose the existing ones.
     context: [
       "This came up while the initiative ran on its own, without the user. The user now answers it on the initiative's interview page, not in the main thread.",
       ...facts,
     ].join("\n"),
+    answeredIn: "interview",
   };
 }
 
-/** Whether the interview can't be finished without an answer to it. */
-const isRequired = (decision: InitiativeRunDecision) =>
-  // The rework of a small choice needs a look like that of any other.
-  isAnswerable(decision) && (decision.important || decision.reworkState === "ready");
+/** What of a decision the user saw when they began to answer it. */
+export type SeenDecision = Pick<
+  InitiativeRunDecision,
+  "round" | "choice" | "answeredAt" | "version"
+>;
 
-/** Hard to undo first, then what the agent was least sure of. Unknown counts as the worse one. */
-const urgency = ({ undoable, confidence }: InitiativeRunDecision) =>
-  (undoable === true ? 3 : 0) + (confidence === "high" ? 2 : confidence === "medium" ? 1 : 0);
+export const seenDecision = ({
+  round,
+  choice,
+  answeredAt,
+  version,
+}: SeenDecision): SeenDecision => ({
+  round,
+  choice,
+  answeredAt,
+  ...(version === undefined ? {} : { version }),
+});
+
+/** What changed since, so that an answer begun back then must not simply replace it. */
+export const changedSince = (now: SeenDecision, seen: SeenDecision) => ({
+  choice: now.round !== seen.round || now.choice !== seen.choice || now.version !== seen.version,
+  answer: now.answeredAt !== seen.answeredAt,
+});
+
+const oneWayFirst = (decisions: Decisions) =>
+  [...decisions].sort((left, right) => Number(isOneWayDoor(right)) - Number(isOneWayDoor(left)));
+/** What an answer sends of itself. */
+export interface SentAnswer {
+  readonly answer: InitiativeRunAnswer | null;
+  readonly text?: string | undefined;
+  readonly pick?: InitiativeRunPick | undefined;
+}
+
+/** The decision as the server has it once it took this answer. */
+export function withAnswer(
+  decision: InitiativeRunDecision,
+  { answer, text = "", pick }: SentAnswer,
+  answeredAt: string,
+): InitiativeRunDecision {
+  const answered = {
+    ...decision,
+    answer,
+    answerText: answer === "change" ? text.trim() : null,
+    answeredAt,
+  };
+  const { pick: last, pullRequests } = decision;
+  if (pick !== undefined) {
+    const asked = new Set(last && [...last.hold, ...last.letGo].map(pullRequestKey));
+    const others = pullRequests.filter((pr) => !asked.has(pullRequestKey(pr)));
+    return {
+      ...answered,
+      pick: { ...pick, undecided: [] },
+      pullRequests: [...others, ...pick.hold],
+    };
+  }
+  if (last === null || answer !== "change" || decision.answer === "change") return answered;
+  // Another answer can touch other work, so the user is asked again about what they let go.
+  return {
+    ...answered,
+    pick: { ...last, letGo: [], undecided: [...last.undecided, ...last.letGo] },
+  };
+}
+
+/** Whether the user's answer in `saved` was given after the one in `listed`. */
+export const isAnsweredLater = (saved: SeenDecision, listed: SeenDecision) =>
+  saved.round === listed.round &&
+  saved.answeredAt !== null &&
+  (listed.answeredAt === null || Date.parse(saved.answeredAt) > Date.parse(listed.answeredAt));
+
+/** One-way doors first, then what the agent was least sure of. Unknown counts as the worse one. */
+const urgency = (decision: InitiativeRunDecision) =>
+  (isOneWayDoor(decision) ? 0 : 3) + confidenceRank(decision);
+
+const confidenceRank = ({ confidence }: InitiativeRunDecision) =>
+  confidence === "high" ? 2 : confidence === "medium" ? 1 : 0;
 
 /** What the interview shows, in the order in which it shows it. */
 export function interviewSections({ run, decisions }: InitiativeInterview) {
@@ -56,18 +129,20 @@ export function interviewSections({ run, decisions }: InitiativeInterview) {
     problems: now.filter(({ kind }) => kind === "problem"),
     fundamental: toAnswer.filter(({ kind }) => kind === "fundamental"),
     important: toAnswer
-      .filter((decision) => decision.kind === "decision" && isRequired(decision))
+      .filter((decision) => decision.kind === "decision" && isAnswerRequired(decision))
       .sort(
         (left, right) =>
           urgency(left) - urgency(right) || left.createdAt.localeCompare(right.createdAt),
       ),
-    small: toAnswer.filter((decision) => !isRequired(decision)),
+    small: toAnswer.filter((decision) => !isAnswerRequired(decision)),
     /** Changed in an earlier interview, and not reworked yet. */
-    waiting: decisions.filter(isWaiting),
+    waiting: oneWayFirst(decisions.filter(isWaiting)),
     /** Settled by an earlier interview. */
-    settled: decisions.filter(
-      (decision) =>
-        decision.round < run.round && decision.kind !== "left-for-you" && !isWaiting(decision),
+    settled: oneWayFirst(
+      decisions.filter(
+        (decision) =>
+          decision.round < run.round && decision.kind !== "left-for-you" && !isWaiting(decision),
+      ),
     ),
     // These are for the user to do, so another interview doesn't end them.
     leftForYou: decisions.filter(({ kind }) => kind === "left-for-you"),
@@ -168,7 +243,7 @@ export function finishPreview(interview: InitiativeInterview) {
   const { fundamental, important, small } = interviewSections(interview);
   const current: Decisions = [...fundamental, ...important, ...small];
   const changed = current.filter(({ answer }) => answer === "change");
-  const required = current.filter(isRequired);
+  const required = current.filter(isAnswerRequired);
   const blocking = new Set(
     [...changed, ...decisions.filter(({ reworkState }) => reworkState === "waiting")].flatMap(
       ({ pullRequests: touched, pick }) =>
@@ -195,6 +270,61 @@ export function finishPreview(interview: InitiativeInterview) {
     kept: held.filter((pr) => blocking.has(pullRequestKey(pr))),
     canAnswer: run.state === "ended" || run.state === "rework",
   };
+}
+
+function numberedQuestions(interview: InitiativeInterview): Decisions {
+  const { canAnswer, toAnswer } = finishPreview(interview);
+  return canAnswer ? toAnswer.filter(isAnswerRequired) : [];
+}
+
+/** The place of each question that needs an answer, in the order of the page. No answer moves one. */
+export function questionPositions(
+  interview: InitiativeInterview,
+  isAbout: boolean,
+): ReadonlyMap<InitiativeRunDecision["id"], QuestionPosition> {
+  const questions = numberedQuestions(interview);
+  const total = questions.length;
+  return new Map(questions.map(({ id }, index) => [id, { position: index + 1, total, isAbout }]));
+}
+
+/** What the interview shows at once when it goes one question at a time: a question, or the rest. */
+export type InterviewStep = "overview" | "summary" | InitiativeRunDecision["id"];
+
+/** All steps in order, or none when there is no question to go through. */
+export function interviewSteps(interview: InitiativeInterview): ReadonlyArray<InterviewStep> {
+  const questions = numberedQuestions(interview);
+  return questions.length === 0 ? [] : ["overview", ...questions.map(({ id }) => id), "summary"];
+}
+
+/** The step that shows a decision. */
+export function interviewStepOf(
+  interview: InitiativeInterview,
+  id: InitiativeRunDecision["id"],
+): InterviewStep {
+  if (interviewSteps(interview).includes(id)) return id;
+  const { problems, waiting } = interviewSections(interview);
+  return [...problems, ...waiting].some((decision) => decision.id === id) ? "overview" : "summary";
+}
+
+/**
+ * Where a saved answer leads: the next question that still needs the user, or the summary. The same
+ * question, as long as it needs an answer or a pick itself.
+ */
+export function interviewStepAfter(
+  interview: InitiativeInterview,
+  answered: InitiativeRunDecision["id"],
+): InterviewStep {
+  const { unanswered, unpicked } = finishPreview(interview);
+  const questions = numberedQuestions(interview);
+  const next = questions
+    .slice(
+      Math.max(
+        0,
+        questions.findIndex(({ id }) => id === answered),
+      ),
+    )
+    .find((question) => unanswered.includes(question) || unpicked.includes(question));
+  return next?.id ?? "summary";
 }
 
 /** The first after `last` in the order of the page that needs the user, or else from the top. */

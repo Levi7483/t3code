@@ -12,7 +12,11 @@ import {
   changeEffect,
   finishPreview,
   interviewSections,
+  interviewStepAfter,
+  interviewStepOf,
+  interviewSteps,
   nextUnanswered,
+  questionPositions,
   pullRequestKey,
   pullRequestStanding,
   withStacked,
@@ -121,6 +125,28 @@ describe("the order of an interview", () => {
       ]),
     );
     expect(ids(important)).toEqual(["unknown", "hard", "unsure", "first", "second", "sure"]);
+  });
+
+  it("numbers only what needs an answer, and an answer moves no number", () => {
+    const asked = [
+      decision("easy"),
+      decision("small and hard", { important: false, undoable: false }),
+      decision("small", { important: false }),
+      decision("small and unknown", { important: false, undoable: null }),
+      decision("hard", { undoable: false }),
+      decision("open question", { kind: "fundamental", undoable: null }),
+      decision("yours", { kind: "left-for-you" }),
+    ];
+    const places = questionPositions(interview(asked), false);
+    // A small choice is the user's as well when it is hard to undo.
+    const order = ["open question", "small and hard", "small and unknown", "hard", "easy"];
+    expect([...places]).toEqual(
+      order.map((id, index) => [id, { position: index + 1, total: 5, isAbout: false }]),
+    );
+    expect(ids(finishPreview(interview(asked)).unanswered)).toEqual(order);
+    const answered = asked.map((entry) => ({ ...entry, answer: "keep" as const }));
+    expect(questionPositions(interview(answered), false)).toEqual(places);
+    expect(ids(interviewSections(interview(asked)).small)).toEqual(["small"]);
   });
 
   it("puts each item in one place", () => {
@@ -265,6 +291,37 @@ it("goes from one missing answer to the next, and back to the first", () => {
     "first",
     "first",
   ]);
+});
+
+it("goes through the questions one at a time, and from an answer to the next open one", () => {
+  const page = interview(
+    [
+      decision("skipped", {}),
+      decision("answered", { answer: "keep" }),
+      decision("open", {}),
+      decision("last", { answer: "keep" }),
+      decision("small", { important: false }),
+      decision("failed", { kind: "problem" }),
+    ],
+    [],
+    1,
+  );
+  const id = (name: string) => InitiativeRunDecisionId.make(name);
+  const questions = ["skipped", "answered", "open", "last"];
+  expect(interviewSteps(page)).toEqual(["overview", ...questions, "summary"]);
+  expect(questions.map((name) => interviewStepAfter(page, id(name)))).toEqual([
+    "skipped",
+    "open",
+    "open",
+    "summary",
+  ]);
+  expect(["open", "small", "failed"].map((name) => interviewStepOf(page, id(name)))).toEqual([
+    "open",
+    "summary",
+    "overview",
+  ]);
+  const { run, ...rest } = page;
+  expect(interviewSteps({ ...rest, run: { ...run, state: "finished" } })).toEqual([]);
 });
 
 it("can be finished once nothing waits for rework any more", () => {

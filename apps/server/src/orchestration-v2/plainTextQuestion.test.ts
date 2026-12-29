@@ -7,7 +7,12 @@ import * as DateTime from "effect/DateTime";
 import { expect, it } from "vite-plus/test";
 
 import { makeMessage, makeRun } from "../../testkit/PersistenceFixtures.ts";
-import { latestRealRun, mayContainQuestion, repliesToRead } from "./plainTextQuestion.ts";
+import {
+  joinQuestions,
+  latestRealRun,
+  mayContainQuestion,
+  repliesToRead,
+} from "./plainTextQuestion.ts";
 
 it.each([
   "Which one do you want: A, B or C?",
@@ -354,4 +359,38 @@ it.each<{ readonly top: string; readonly turn: Turn; readonly expected: number }
 ])("the latest real run under $top", ({ turn, expected }) => {
   const { runs, messages, runIds } = thread([asked, turn]);
   expect(latestRealRun(runs, messages)?.id).toBe(runIds[expected - 1]);
+});
+
+it("a check shows each question once, and one that is asked again still waits", () => {
+  const backup = { question: "Delete it?", context: "The backup is old." };
+  const port = { question: "Which port?" };
+  const archive = { question: "Delete it?", context: "The archive is big." };
+  const again = { question: "Delete  it?", context: "The backup is old. " };
+  const join = (
+    settled: ReadonlyArray<number>,
+    found: ReadonlyArray<typeof backup | typeof port>,
+  ) =>
+    joinQuestions({
+      shown: [backup, port],
+      settled,
+      found,
+      openElsewhere: [
+        { question: "Ship it?", context: "The docs are done." },
+        { question: "Merge it?" },
+      ],
+    });
+  expect(join([], [again, port])).toEqual({ waiting: [backup, port], added: [] });
+  const upper = { question: "Which PORT?" };
+  expect(join([], [upper]).added, "another name").toEqual([upper]);
+  expect(join([], [archive])).toEqual({ waiting: [backup, port], added: [archive] });
+  expect(join([0], [again]), "settled and asked again").toEqual({
+    waiting: [backup, port],
+    added: [],
+  });
+  expect(join([0, 1], [archive])).toEqual({ waiting: [], added: [archive] });
+  const elsewhere = [
+    { question: "Ship it?", context: "The docs are done." },
+    { question: "Merge it?" },
+  ];
+  expect(join([], elsewhere).added).toEqual([{ question: "Merge it?" }]);
 });

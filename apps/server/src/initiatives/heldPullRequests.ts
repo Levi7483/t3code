@@ -23,21 +23,22 @@ interface PullRequestReference {
   readonly number: number;
 }
 
-/** Turns off auto-merge that is still on when a run gets a pull request, or tells the user. */
+/** Turns off auto-merge that is still on when a run gets a pull request, or tells the user. Answers whether it is off. */
 export const turnOffAutoMerge = Effect.fn("turnOffAutoMerge")(
   function* (row: StoredRunPullRequest, ref: PullRequestReference) {
     const pullRequests = yield* PullRequestService.PullRequestService;
     const policy = yield* RunPullRequestPolicy.RunPullRequestPolicy;
-    yield* pullRequests
+    return yield* pullRequests
       .runAction({ ...ref, action: "disable-auto-merge" }, { kind: "server" })
       .pipe(
+        Effect.as(true),
         Effect.tapError((error) =>
           Effect.logWarning("could not turn off auto-merge of an autonomous run's pull request", {
             error,
           }),
         ),
-        Effect.catch(() => policy.recordAutoMergeLeftOn(row)),
+        Effect.catch(() => Effect.as(policy.recordAutoMergeLeftOn(row), false)),
       );
   },
-  Effect.ignoreCause({ log: true }),
+  Effect.catchCause((cause) => Effect.as(Effect.logWarning(cause), false)),
 );

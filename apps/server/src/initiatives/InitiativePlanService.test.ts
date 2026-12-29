@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest";
-import { CommandId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, ProviderThreadId, RunId } from "@t3tools/contracts/baseSchemas";
 import type { InitiativeTaskProposal } from "@t3tools/contracts/initiativePlan";
 import type {
   InitiativeTaskError,
@@ -11,13 +11,15 @@ import type {
   OrchestrationV2AppThread,
   OrchestrationV2Run,
 } from "@t3tools/contracts/orchestrationV2";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { PullRequestState } from "@t3tools/contracts/pullRequest";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
 import * as TestClock from "effect/testing/TestClock";
 
 import {
@@ -31,7 +33,9 @@ import {
   WEBSITE,
   withServer,
 } from "../../testkit/InitiativeLinearHarness.ts";
+import { makeProviderThread } from "../../testkit/PersistenceFixtures.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
+import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 
 const NOW = "1970-01-01T00:00:00.000Z";
 const LATER = "1970-01-01T01:00:00.000Z";
@@ -837,6 +841,7 @@ it.effect("a task is done for the ones that wait for it once its work is", () =>
       });
       const archived = { archivedAt: now };
       const deleted = { deletedAt: now };
+      const { purgeDeletedThread: purge } = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
       type Facts = Partial<OrchestrationV2AppThread>;
       const workers: ReadonlyArray<
         readonly [string, Facts, OrchestrationV2Run["status"], isDone: boolean]
@@ -851,7 +856,11 @@ it.effect("a task is done for the ones that wait for it once its work is", () =>
         ["settled, waiting", settled, "waiting", false],
         ["settled, failed", settled, "failed", false],
         ["settled, running, archived", { ...settled, ...archived }, "running", true],
-        ["settled, failed, deleted", { ...settled, ...deleted }, "failed", true],
+        ["settled, archived", { ...settled, ...archived }, "completed", true],
+        ["settled, deleted", { ...settled, ...deleted }, "completed", true],
+        ["settled, stopped, archived", { ...settled, ...archived }, "interrupted", true],
+        ["settled, failed, archived", { ...settled, ...archived }, "failed", false],
+        ["settled, failed, deleted", { ...settled, ...deleted }, "failed", false],
         ["merged", merged, "completed", true],
         ["merged and open", partly("open"), "completed", false],
         ["merged and closed", partly("closed"), "completed", false],
@@ -860,6 +869,13 @@ it.effect("a task is done for the ones that wait for it once its work is", () =>
         ["merged, failed", merged, "failed", false],
         ["merged, reopened", { ...merged, ...reopened }, "completed", false],
         ["merged, failed, archived", { ...merged, ...archived }, "failed", true],
+        ["merged, failed, deleted", { ...merged, ...deleted }, "failed", true],
+        [
+          "merged, settled, failed, archived",
+          { ...merged, ...settled, ...archived },
+          "failed",
+          true,
+        ],
         ["merged, reopened, archived", { ...merged, ...reopened, ...archived }, "completed", true],
         ["merged, reopened, deleted", { ...merged, ...reopened, ...deleted }, "completed", true],
       ];
@@ -874,7 +890,18 @@ it.effect("a task is done for the ones that wait for it once its work is", () =>
               ? "thread.archived"
               : "thread.metadata-updated";
         yield* kit.saveThread(type, { ...worker, ...facts });
+        if ("deletedAt" in facts) yield* purge(worker.id);
       }
+      const failedAndArchived = "settled, failed, archived, marked done";
+      const failedWorker = yield* kit.createThread(
+        failedAndArchived,
+        website.projectId,
+        website.initiativeId,
+      );
+      yield* kit.createRun(failedWorker, "failed");
+      yield* website.create(failedAndArchived, { worker: failedWorker.id });
+      yield* kit.saveThread("thread.archived", { ...failedWorker, ...settled, ...archived });
+      yield* website.update(failedAndArchived, { resolution: "done" });
       for (const id of ["nothing", "marked done", "marked canceled"]) yield* website.create(id);
       yield* website.update("marked done", { resolution: "done" });
       yield* website.update("marked canceled", { resolution: "canceled" });
@@ -883,16 +910,40 @@ it.effect("a task is done for the ones that wait for it once its work is", () =>
         linear.issue(index + 1);
         yield* website.create(id, { issue: issue(`ENG-${index + 1}`) });
       }
+      const deletedInLinear: ReadonlyArray<
+        readonly [string, Facts, OrchestrationV2Run["status"], isDone: boolean]
+      > = [
+        ["Linear completed, settled, failed, deleted", settled, "failed", false],
+        ["Linear completed, failed, deleted", {}, "failed", false],
+        ["Linear completed, failed, deleted, marked done", settled, "failed", true],
+        ["Linear completed, merged, failed, deleted", merged, "failed", true],
+        ["Linear completed, finished, deleted", {}, "completed", true],
+        ["Linear completed, stopped, deleted", {}, "interrupted", true],
+      ];
+      for (const [index, [id, facts, lastTurn]] of deletedInLinear.entries()) {
+        linear.issue(index + 4);
+        const gone = yield* kit.createThread(id, website.projectId, website.initiativeId);
+        yield* kit.createRun(gone, lastTurn);
+        yield* website.create(id, { issue: issue(`ENG-${index + 4}`), worker: gone.id });
+        yield* kit.saveThread("thread.deleted", { ...gone, ...facts, ...deleted });
+        yield* purge(gone.id);
+      }
       const worker = yield* kit.createThread("at-work", website.projectId, website.initiativeId);
       yield* kit.createRun(worker, "completed");
       yield* website.update("Linear completed, worker at work", { worker: worker.id });
       yield* website.link(WEBSITE);
-      for (const number of [1, 3]) linear.issue(number, { state: done });
+      for (const number of [1, 3, 4, 5, 6, 7, 8, 9]) linear.issue(number, { state: done });
       linear.issue(2, { state: canceled });
       yield* website.refresh();
 
+      yield* website.update("Linear completed, failed, deleted, marked done", {
+        resolution: "done",
+      });
+
       const outcomes: ReadonlyArray<readonly [string, "done" | "canceled" | "not done"]> = [
+        ...deletedInLinear.map(([id, , , isDone]) => [id, isDone ? "done" : "not done"] as const),
         ...workers.map(([id, , , isDone]) => [id, isDone ? "done" : "not done"] as const),
+        [failedAndArchived, "done"],
         ["nothing", "not done"],
         ["marked done", "done"],
         ["marked canceled", "canceled"],
@@ -919,8 +970,129 @@ it.effect("a task is done for the ones that wait for it once its work is", () =>
           ]),
         ),
       );
-    }),
+    }).pipe(
+      Effect.provide(ProjectionMaintenance.layer),
+      Effect.provideService(SqlClient.SqlClient, kit.sql),
+    ),
   ),
+);
+
+it.effect.each([false, true])(
+  "what a deleted worker's last turn came to is fixed when it is deleted (offline=%s)",
+  (offline) =>
+    withServer((kit) =>
+      Effect.gen(function* () {
+        const { sql } = kit;
+        const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+        const website = yield* alone(kit);
+        const now = yield* DateTime.now;
+        const workers = [
+          { id: "failed last", older: "completed", last: "failed", isDone: false },
+          { id: "succeeded last", older: "failed", last: "completed", isDone: true },
+          // Deleting it cancels the turn that had not started, so the failed one was its last.
+          { id: "failed, then preparing", older: "completed", last: "failed", isDone: false },
+        ] as const;
+        const threads: Array<OrchestrationV2AppThread> = [];
+        for (const { id, older, last } of workers) {
+          const thread = yield* kit.createThread(id, website.projectId, website.initiativeId, {
+            settledOverride: "settled",
+            settledAt: now,
+          });
+          threads.push(thread);
+          // One more than a purge deletes at a time. The run that ended last goes in the first batch.
+          for (let ordinal = 1; ordinal <= 51; ordinal++) {
+            yield* kit.createRun(thread, ordinal === 1 ? last : older, {
+              id: RunId.make(`run:${id}:${ordinal}`),
+              ordinal,
+              ...(ordinal === 1
+                ? { completedAt: DateTime.add(now, { minutes: 1 }) }
+                : { providerInstanceId: ProviderInstanceId.make("other") }),
+            });
+          }
+          yield* website.create(id, { worker: thread.id });
+        }
+        const [failed, , preparing] = threads;
+        const next = yield* kit.createRun(preparing!, "preparing", {
+          id: RunId.make("run:preparing"),
+          ordinal: 52,
+          startedAt: null,
+        });
+        yield* website.propose(
+          workers.map(({ id }) => proposal(`after: ${id}`, { waitsFor: [id] })),
+        );
+        yield* approve(
+          website,
+          workers.map(({ id }) => `after: ${id}`),
+        );
+        const expectFixed = Effect.fn("expectFixed")(function* (when: string) {
+          const all = yield* plans(website);
+          expect(
+            workers.map(({ id }) => all[`after: ${id}`]!.waiting),
+            when,
+          ).toEqual(
+            workers.map(({ id, isDone }) =>
+              isDone ? undefined : { kind: "tasks", taskIds: [id] },
+            ),
+          );
+        });
+        const deleteAll = Effect.forEach(threads, (thread) =>
+          kit.saveThread("thread.deleted", { ...thread, deletedAt: now }),
+        );
+
+        yield* deleteAll;
+        yield* kit.record({
+          type: "run.updated",
+          threadId: preparing!.id,
+          runId: next.id,
+          payload: { ...next, status: "cancelled", completedAt: now },
+        });
+        yield* kit.record({
+          type: "provider-thread.updated",
+          threadId: failed!.id,
+          driver: ProviderDriverKind.make("codex"),
+          payload: makeProviderThread(failed!.id, ProviderThreadId.make("provider-thread"), now),
+        });
+        yield* expectFixed("deleted");
+
+        for (const thread of threads) {
+          let batches = 0;
+          const stopAfterFirstBatch: Statement.Transformer = (statement) =>
+            statement.compile()[0].includes('DELETE FROM "orchestration_v2_projection_runs"') &&
+            ++batches > 1
+              ? Effect.die("interrupted")
+              : Effect.succeed(statement);
+          yield* maintenance
+            .purgeDeletedThread(thread.id)
+            .pipe(
+              Effect.provideService(Statement.CurrentTransformer, stopAfterFirstBatch),
+              Effect.exit,
+            );
+        }
+        const left = yield* sql`
+          SELECT thread_id AS "id", status AS "older" FROM orchestration_v2_projection_runs
+          WHERE status <> 'cancelled'
+        `;
+        expect(left).toEqual(
+          expect.arrayContaining(workers.map(({ id, older }) => ({ id, older }))),
+        );
+        yield* expectFixed("purge interrupted");
+
+        yield* deleteAll;
+        yield* expectFixed("deleted again");
+
+        yield* offline
+          ? maintenance.pruneEventStore(Effect.void, { offline })
+          : Effect.forEach(threads, ({ id }) => maintenance.purgeDeletedThread(id));
+        expect(yield* sql`SELECT run_id FROM orchestration_v2_projection_runs`).toEqual([]);
+        yield* expectFixed("purge resumed");
+
+        yield* deleteAll;
+        yield* expectFixed("deleted once more");
+      }).pipe(
+        Effect.provide(ProjectionMaintenance.layer),
+        Effect.provideService(SqlClient.SqlClient, kit.sql),
+      ),
+    ),
 );
 
 it.effect("an open list follows a pause, a resume and the coordinator's model", () =>

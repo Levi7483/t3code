@@ -1,15 +1,30 @@
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { type InitiativeRunDecision, InitiativeRunError } from "@t3tools/contracts/initiativeRun";
 import { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
+import {
+  ORCHESTRATION_V2_WS_METHODS,
+  type OrchestrationV2Command,
+} from "@t3tools/contracts/orchestrationV2";
 import type * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
-import { expect, it, vi } from "vite-plus/test";
+import { expect, it, onTestFinished, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
-import { ENVIRONMENT_ID, type FakeDriver } from "../../../../test/fakeEnvironment";
+import { getClientSettings, updateClientSettings } from "~/hooks/useSettings";
+import { startWorkspaceFocus } from "~/lib/workspaceFocus";
+
+import {
+  addThread,
+  answerRpc,
+  dispatchedCommands,
+  ENVIRONMENT_ID,
+  type FakeDriver,
+  threadWithHistory,
+} from "../../../../test/fakeEnvironment";
 import { plannedTask, proposed } from "../../../../test/initiativePlanFixtures";
 import {
   decision,
@@ -20,6 +35,8 @@ import {
   type ServeInterviewOptions,
 } from "../../../../test/initiativeRunFixtures";
 import { openApp } from "../../../../test/openApp";
+import { fakeTimers } from "../../../../test/render";
+import { SAVE_LIMIT_MS } from "./decisionSaves";
 
 // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the socket is the only fake layer, and openApp needs it mocked from the test file
 vi.mock(
@@ -43,11 +60,16 @@ async function openInterview(id: string, options: ServeInterviewOptions, path = 
   const server = stack.use(serveInterview(id, options));
   await page.viewport(1400, 900);
   const app = stack.use(await openApp(`/initiatives/${ENVIRONMENT_ID}/${id}${path}`));
+  stack.defer(startWorkspaceFocus(app.router));
   const opened = stack.move();
   return { server, app, [Symbol.asyncDispose]: () => opened.disposeAsync() };
 }
 
-const card = (question: string) => page.getByRole("article", { name: question });
+/** Its name starts with its number, if it has one. */
+const card = (question: string) => {
+  const escaped = question.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return page.getByRole("article", { name: new RegExp(`(^|\\d )${escaped}$`) });
+};
 const button = (question: string, name: string) =>
   card(question).getByRole("button", { name, exact: true });
 const finish = () => page.getByRole("button", { name: "Finish…" });
@@ -98,6 +120,70 @@ it("puts what matters most first, and small choices apart", async () => {
   }
 });
 
+it("numbers what needs an answer, and marks one-way doors as the user's to approve", async () => {
+  const oneWay = "Where are orders saved?";
+  const unknown = "Who hosts the shop?";
+  const twoWay = "Which colors do links have?";
+  const small = "Which date format?";
+  await using opened = await openInterview("interview-numbers", {
+    decisions: [
+      decision(twoWay, []),
+      decision(small, [], { important: false }),
+      decision(unknown, [], { undoable: null }),
+      decision(oneWay, [], { important: false, undoable: false }),
+    ],
+  });
+  const place = (question: string, position: number) =>
+    page.getByRole("article", { name: `Question ${position} of 3 ${question}` });
+  await expect.element(place(unknown, 1)).toBeVisible();
+  await expect.element(place(oneWay, 2)).toBeVisible();
+  await expect.element(place(twoWay, 3).getByText("3/3")).toBeVisible();
+  await expect.element(card(small).getByText(/^Question/)).not.toBeInTheDocument();
+
+  await expect
+    .element(button(unknown, "One-way door"))
+    .toHaveAccessibleDescription(/didn't say whether/);
+  await expect
+    .element(button(twoWay, "Two-way door"))
+    .toHaveAccessibleDescription("You can still change this later at little cost.");
+  await button(oneWay, "One-way door").hover();
+  await expect.element(page.getByText("Hard or impossible to undo later.").last()).toBeVisible();
+
+  await expect.element(button(twoWay, "Keep")).toBeVisible();
+  await expect.element(button(oneWay, "Keep")).not.toBeInTheDocument();
+  await button(oneWay, "Approve").click();
+  await expect.element(button(oneWay, "Approve")).toHaveAttribute("aria-pressed", "true");
+  expect(opened.server.calls).toMatchObject([{ input: { answer: "keep" } }]);
+  await expect.element(page.getByText("1 of 3 decisions answered")).toBeVisible();
+  await expect.element(place(oneWay, 2)).toBeVisible();
+
+  opened.server.setRun({ review: { threadId: null, state: "running" } });
+  await expect
+    .element(card(oneWay).getByText("Question 2 of about 3", { exact: true }))
+    .toBeVisible();
+  await expect.element(page.getByText("1 of about 3 answered")).toBeVisible();
+  opened.server.setRun({ state: "closed" });
+  await expect.element(card(oneWay).getByText("You approved this.")).toBeVisible();
+  await expect.element(card(oneWay).getByText(/^Question/)).not.toBeInTheDocument();
+});
+
+it("says why an answer didn't count when the agent changed the decision meanwhile", async () => {
+  const question = "Where are orders saved?";
+  const refused = "The agent changed this decision. Look at it again.";
+  await using opened = await openInterview("interview-changed-door", {
+    decisions: [decision(question, [], { version: "1" })],
+    reply: () =>
+      Effect.suspend(() => {
+        opened.server.setDecision(question, { undoable: false, version: "2" });
+        return refusedInterview("changed", refused);
+      }),
+  });
+  await button(question, "Keep").click();
+  await expect.element(card(question).getByText(refused)).toBeVisible();
+  await expect.element(button(question, "Approve")).toHaveAttribute("aria-pressed", "false");
+  expect(opened.server.calls).toMatchObject([{ input: { version: "1" } }]);
+});
+
 it("names every pull request a change reworks, asks first, and starts nothing", async () => {
   await using opened = await openInterview("interview-change", {
     decisions: [decision(FRAMEWORK, [11, 12])],
@@ -124,11 +210,43 @@ it("names every pull request a change reworks, asks first, and starts nothing", 
   expect(opened.server.planCalls).toEqual([]);
 });
 
-it("explains a decision in a side chat of the coordinator, and only what can be answered", async () => {
+const pane = () => page.getByTestId("side-thread-pane");
+/** Explains a decision, and has the agent of its side chat answer. */
+async function explain(server: ReturnType<typeof serveInterview>, question: string) {
+  const before = dispatchedCommands().length;
+  await button(question, "Explain").click();
+  const id = await vi.waitFor(() => {
+    const send = dispatchedCommands()
+      .slice(before)
+      .find((command) => command.type === "message.dispatch");
+    if (send?.type !== "message.dispatch") throw new Error("The explanation was not sent");
+    return send.threadId;
+  });
+  addThread({
+    ...threadWithHistory(id, 1),
+    title: `Explain: ${question}`,
+    sideChatOf: server.initiative.id,
+  });
+  await expect.element(button(question, "Close explanation")).toBeVisible();
+  await expect.element(pane().getByRole("heading", { name: `Explain: ${question}` })).toBeVisible();
+  return id;
+}
+
+const interviewPath = (id: string) => `/initiatives/${ENVIRONMENT_ID}/${id}/interview`;
+const topOf = (question: string) => card(question).element().getBoundingClientRect().top;
+const explained = (question: string, index: number) =>
+  decision(question, [], { choice: `Choice ${index}`, reason: "It is the simplest. ".repeat(20) });
+
+it("explains a decision beside the interview, which keeps its place and what was typed", async () => {
   const domain = "Buy the domain";
+  const many = Array.from({ length: 8 }, (_, index) => `Which page comes at place ${index}?`);
   await using opened = await openInterview("interview-explain", {
     decisions: [
-      decision(FRAMEWORK, [], { choice: "Next.js" }),
+      ...many.map(explained),
+      explained(FRAMEWORK, 8),
+      explained(COLORS, 9),
+      // At its very end the page has no room to keep a card in place when it gets shorter.
+      ...["Which picture is first?", "Which one is second?", "Which one is last?"].map(explained),
       decision(domain, [], { kind: "left-for-you", choice: null }),
     ],
   });
@@ -136,12 +254,650 @@ it("explains a decision in a side chat of the coordinator, and only what can be 
   await expect.element(button(domain, "Explain")).not.toBeInTheDocument();
   await button(FRAMEWORK, "Change").click();
   await page.getByLabelText("What do you want instead?").fill("Astro");
-  await button(FRAMEWORK, "Explain").click();
-  await expect.element(page.getByTestId("side-thread-pane")).toBeVisible();
+  button(FRAMEWORK, "Explain").element().scrollIntoView({ block: "nearest" });
+  const top = topOf(FRAMEWORK);
+  const fullWidth = card(FRAMEWORK).element().clientWidth;
+  await explain(opened.server, FRAMEWORK);
+  await expect.element(card(FRAMEWORK)).toHaveAttribute("aria-current", "true");
+  await vi.waitFor(() => expect(topOf(FRAMEWORK)).toBeCloseTo(top, -1));
+  expect(card(FRAMEWORK).element().clientWidth).toBeLessThan(fullWidth);
   expect(opened.server.calls).toEqual([]);
+
+  // Another decision takes its place, and an answer can be saved meanwhile.
+  await explain(opened.server, COLORS);
+  await expect.element(card(COLORS)).toHaveAttribute("aria-current", "true");
+  await expect.element(card(FRAMEWORK)).not.toHaveAttribute("aria-current");
+  await button(FRAMEWORK, "Save answer").click();
+  await expect.element(card(FRAMEWORK).getByText("Saved")).toBeVisible();
+  await button(FRAMEWORK, "Open explanation").click();
+  await expect.element(button(FRAMEWORK, "Close explanation")).toBeVisible();
+  expect(pane().elements()).toHaveLength(1);
+
+  const beside = topOf(FRAMEWORK);
+  await page.getByRole("button", { name: "Close side chat" }).click();
+  await expect.element(pane()).not.toBeInTheDocument();
+  await expect.element(button(FRAMEWORK, "Open explanation")).toHaveFocus();
+  await vi.waitFor(() => expect(topOf(FRAMEWORK)).toBeCloseTo(beside, -1));
+  expect(card(FRAMEWORK).element().clientWidth).toBe(fullWidth);
+  opened.app.router.history.forward();
+  await expect.element(pane()).toBeVisible();
+  await page.getByRole("button", { name: "Close side chat" }).click();
+  await expect.element(pane()).not.toBeInTheDocument();
+
+  // However many were read, they are one step to go back.
+  await button(FRAMEWORK, "Open explanation").click();
+  await button(COLORS, "Open explanation").click();
+  await expect.element(card(COLORS)).toHaveAttribute("aria-current", "true");
   opened.app.router.history.back();
-  await expect.element(page.getByLabelText("What do you want instead?")).toHaveValue("Astro");
+  await expect.element(pane()).not.toBeInTheDocument();
+  expect(opened.app.router.state.location.pathname).toBe(interviewPath("interview-explain"));
+});
+
+it("a link opens the explanation beside its decision, also in a narrow window, and nothing else", async () => {
+  const id = "interview-explain-link";
+  const many = Array.from({ length: 8 }, (_, index) => `Which text comes at place ${index}?`);
+  const options = { decisions: [...many, HOSTING].map(explained) };
+  {
+    await using opened = await openInterview(id, options);
+    const explanationId = await explain(opened.server, HOSTING);
+    const { href } = opened.app.router.state.location;
+    await opened.app.router.navigate({ to: "/initiatives" });
+    await expect.element(card(HOSTING)).not.toBeInTheDocument();
+    await opened.app.router.navigate({ href });
+    await expect.element(pane()).toBeVisible();
+    await expect.element(card(HOSTING)).toBeInViewport();
+    await page.viewport(800, 900);
+    await expect.element(dialog()).toBeVisible();
+    await expect.element(dialog().getByTestId("side-thread-pane")).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(pane()).not.toBeInTheDocument();
+    await expect.element(button(HOSTING, "Open explanation")).toHaveFocus();
+
+    // Another initiative was asked the very same.
+    const elsewhere = threadWithHistory("interview-explain-elsewhere", 1);
+    const foreign = threadWithHistory(`${explanationId}-elsewhere`, 1);
+    addThread(elsewhere);
+    addThread({ ...foreign, sideChatOf: elsewhere.id });
+    for (const explain of [foreign.id, elsewhere.id]) {
+      await opened.app.router.navigate({ href: href.replace(/\?.*/, `?explain=${explain}`) });
+      await vi.waitFor(() => expect(opened.app.router.state.location.searchStr).toBe(""));
+      await expect.element(card(HOSTING)).toBeVisible();
+      await expect.element(pane()).not.toBeInTheDocument();
+    }
+  }
+});
+
+/** Turns the setting on or off, as in Settings. */
+async function showOneAtATime(interviewOneAtATime: boolean) {
+  await updateClientSettings({ interviewOneAtATime });
+  onTestFinished(() => localStorage.clear());
+}
+const navigation = (name: string) => page.getByRole("button", { name, exact: true });
+
+it("goes one question at a time to a summary, and an answer leads to the next open one", async () => {
+  await using opened = await openInterview("interview-steps", {
+    decisions: [
+      // Small, but hard to undo, so it needs an answer as well.
+      decision(FRAMEWORK, [], { undoable: false, important: false }),
+      decision(COLORS, [11, 12]),
+      decision(HOSTING, []),
+      decision("A small choice", [], { important: false }),
+      decision("A worker failed", [], { kind: "problem", choice: null }),
+      decision("Buy the domain", [], { kind: "left-for-you", choice: null }),
+    ],
+    pullRequests: [heldPullRequest(11), heldPullRequest(12)],
+  });
+  const { calls } = opened.server;
+  const isAlone = async (question: string) => {
+    await expect.element(card(question)).toHaveFocus();
+    expect(page.getByRole("article").elements()).toHaveLength(1);
+  };
+  expect(getClientSettings().interviewOneAtATime).toBe(false);
+  await expect.element(card(COLORS)).toBeVisible();
+  await showOneAtATime(true);
+  await expect.element(card("A worker failed")).toBeVisible();
+  await expect.element(page.getByText("Relaunch the website").last()).toBeVisible();
+  await expect.element(card(COLORS)).not.toBeInTheDocument();
+  await expect.element(navigation("Back")).not.toBeInTheDocument();
+
+  navigation("Next").element().focus();
+  await userEvent.keyboard("{Enter}");
+  await isAlone(FRAMEWORK);
+  await expect.element(card(FRAMEWORK).getByText("1/3")).toBeVisible();
+  await button(FRAMEWORK, "Approve").click();
+  await isAlone(COLORS);
+  await navigation("Next").click();
+  await isAlone(HOSTING);
+  expect(calls).toHaveLength(1);
+  await expect.element(finish()).not.toBeInTheDocument();
+  await navigation("Skip to unanswered").click();
+  await isAlone(COLORS);
+
+  // Asks before it saves, and moves on only after that.
+  await button(COLORS, "Change").click();
+  await page.getByLabelText("What do you want instead?").fill("Green");
+  await button(COLORS, "Save answer").click();
+  await confirmation().getByRole("button", { name: "Save answer" }).click();
+  await isAlone(HOSTING);
+  await expect.element(navigation("Skip to unanswered")).not.toBeInTheDocument();
+  await navigation("Next").click();
+  await expect
+    .element(page.getByRole("region", { name: "Summary of the interview" }))
+    .toHaveFocus();
+  const answers = page.getByRole("region", { name: "Your answers" }).getByRole("listitem");
+  await expect.element(answers.nth(0).getByText("You approved this.")).toBeVisible();
+  await expect.element(answers.nth(1).getByText("Green")).toBeVisible();
+  await expect.element(answers.nth(2).getByText("No answer")).toBeVisible();
+  for (const question of ["A small choice", "Buy the domain"]) {
+    await expect.element(card(question)).toBeVisible();
+  }
+  await expect.element(page.getByRole("heading", { name: /^Pull requests of/ })).toBeVisible();
+  await expect.element(finish()).toBeDisabled();
+  await answers
+    .nth(2)
+    .getByRole("button", { name: /^Go to question/ })
+    .click();
+  await isAlone(HOSTING);
+
+  await button(HOSTING, "Keep").click();
+  await expect.element(finish()).toBeEnabled();
+  // A small choice needs no answer, so nothing comes after it.
+  await button("A small choice", "Keep").click();
+  await expect.element(card("A small choice").getByText("Saved")).toBeVisible();
+  await expect.element(answers.nth(2).getByText("You kept this.")).toBeVisible();
+  await finish().click();
+  await dialog().getByRole("button", { name: "Finish interview" }).click();
+  await expect.element(page.getByText("You finished this interview.")).toBeVisible();
+  await expect.element(card(FRAMEWORK)).toBeVisible();
+  await expect.element(card(HOSTING)).toBeVisible();
+});
+
+it("keeps the place, what was typed and a failed answer when the way to show them changes", async () => {
+  const id = "interview-steps-switch";
+  const many = Array.from({ length: 9 }, (_, index) => `Which photo comes at place ${index}?`);
+  const last = many[8]!;
+  const release = [Deferred.makeUnsafe<void>(), Deferred.makeUnsafe<void>()] as const;
+  await using opened = await openInterview(id, {
+    decisions: many.map((question, index) => explained(question, index)),
+    reply: (save, index) =>
+      index === 0
+        ? Effect.andThen(
+            Deferred.await(release[0]),
+            refusedInterview("changed", "The server is busy."),
+          )
+        : Effect.andThen(Deferred.await(release[1]), save),
+  });
+  const { router } = opened.app;
+  await button(last, "Change").click();
+  await page.getByLabelText("What do you want instead?").fill("The harbor");
+  await showOneAtATime(true);
+  await expect.element(card(last).getByRole("textbox")).toHaveValue("The harbor");
+  expect(page.getByRole("article").elements()).toHaveLength(1);
+  // Also over another page, such as Settings.
+  await navigation("Back").click();
+  await expect.element(card(many[7]!)).toHaveFocus();
+  await button(many[7]!, "Keep").click();
+  await navigation("Back").click();
+  await expect.element(card(many[6]!)).toHaveFocus();
+  Deferred.doneUnsafe(release[0], Effect.void);
+  await navigation("Next").click();
+  await expect.element(card(many[7]!).getByRole("alert")).toHaveTextContent("The server is busy.");
+  await expect.element(card(many[7]!)).toHaveFocus();
+  // An answer that is saved late leaves the user where they went.
+  await button(many[7]!, "Keep").click();
+  await navigation("Back").click();
+  await navigation("Next").click();
+  Deferred.doneUnsafe(release[1], Effect.void);
+  await expect.element(card(many[7]!).getByText("Saved")).toBeVisible();
+  await expect.element(card(many[7]!)).toHaveFocus();
+  await navigation("Back").click();
+  await navigation("Back").click();
+  await expect.element(card(many[5]!)).toHaveFocus();
+  await navigation("Next").click();
+  await navigation("Next").click();
+  await expect.element(card(many[7]!).getByText("Saved")).toBeVisible();
+  await router.navigate({ to: "/initiatives" });
+  await router.navigate({ href: interviewPath(id) });
+  await expect.element(card(many[7]!)).toBeVisible();
+  expect(page.getByRole("article").elements()).toHaveLength(1);
+  await showOneAtATime(false);
+  await expect.element(card(many[7]!)).toBeInViewport();
+  await expect.element(card(last).getByRole("textbox")).toHaveValue("The harbor");
+  // A scroll counts too.
+  card(many[1]!).element().scrollIntoView({ block: "start" });
+  await vi.waitFor(() =>
+    expect(sessionStorage.getItem("t3code:interview-place:v1")).toContain(many[1]),
+  );
+  await showOneAtATime(true);
+  await expect.element(card(many[1]!)).toBeVisible();
+  expect(page.getByRole("article").elements()).toHaveLength(1);
+  await navigation("Summary").click();
+  await expect
+    .element(page.getByText("You began an answer here and haven't saved it."))
+    .toBeVisible();
+});
+
+it("one at a time, the explanation beside the question is always its own", async () => {
+  await using opened = await openInterview("interview-steps-explain", {
+    decisions: [FRAMEWORK, COLORS, HOSTING].map(explained),
+  });
+  const { router } = opened.app;
+  await showOneAtATime(true);
+  await navigation("Questions").click();
+  await explain(opened.server, FRAMEWORK);
+  // One without an explanation closes the panel, and nothing is started for it.
+  await navigation("Next").click();
+  await expect.element(card(COLORS)).toHaveFocus();
+  await expect.element(pane()).not.toBeInTheDocument();
+  await explain(opened.server, COLORS);
+  await navigation("Back").click();
+  await expect.element(card(FRAMEWORK)).toHaveAttribute("aria-current", "true");
+  await expect
+    .element(pane().getByRole("heading", { name: `Explain: ${FRAMEWORK}` }))
+    .toBeVisible();
+  await expect.element(card(FRAMEWORK)).toHaveFocus();
+  // Saving an answer goes on in the same way.
+  await button(FRAMEWORK, "Keep").click();
+  await expect.element(card(COLORS)).toHaveAttribute("aria-current", "true");
+  await expect.element(card(COLORS)).toHaveFocus();
+  router.history.back();
+  await expect.element(pane()).not.toBeInTheDocument();
+  await navigation("Next").click();
+  await expect.element(card(HOSTING)).toHaveFocus();
+  router.history.forward();
+  await expect.element(card(COLORS)).toHaveAttribute("aria-current", "true");
+  await expect.element(pane()).toBeVisible();
+  await expect.element(card(HOSTING)).not.toBeInTheDocument();
+});
+
+it("one at a time, whatever changes the question settles the explanation too", async () => {
+  await using opened = await openInterview("interview-steps-settle", {
+    decisions: [FRAMEWORK, COLORS, HOSTING].map(explained),
+  });
+  const { router } = opened.app;
+  await explain(opened.server, FRAMEWORK);
+  const { href } = router.state.location;
+  await button(HOSTING, "Change").click();
+  await showOneAtATime(true);
+  await expect.element(card(HOSTING)).toBeVisible();
+  await expect.element(pane()).not.toBeInTheDocument();
+  await button(HOSTING, "Cancel").click();
+
+  await explain(opened.server, HOSTING);
+  opened.server.setDecision(HOSTING, { important: false });
+  await expect
+    .element(page.getByRole("region", { name: "Overview of the interview" }))
+    .toBeVisible();
+  await expect.element(pane()).not.toBeInTheDocument();
+
+  // A link leads to its question, wherever the user was.
+  await router.navigate({ to: "/initiatives" });
+  await router.navigate({ href });
+  await expect.element(card(FRAMEWORK)).toHaveAttribute("aria-current", "true");
+  await expect.element(pane()).toBeVisible();
+});
+
+it("one at a time, ignores only the rest of a double-click after the question changed", async () => {
+  await using opened = await openInterview("interview-steps-clicks", {
+    decisions: [FRAMEWORK, COLORS, HOSTING].map(explained),
+  });
+  const { calls } = opened.server;
+  await showOneAtATime(true);
+  await navigation("Next").click();
+  await expect.element(card(FRAMEWORK)).toHaveFocus();
+  button(FRAMEWORK, "Keep").element().focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(card(COLORS)).toHaveFocus();
+  expect(calls).toHaveLength(1);
+  const clickKeep = (question: string, detail: number) => {
+    const keep = button(question, "Keep").element();
+    const { x, y } = keep.getBoundingClientRect();
+    keep.dispatchEvent(
+      new MouseEvent("click", {
+        bubbles: true,
+        cancelable: true,
+        detail,
+        clientX: x + 5,
+        clientY: y + 5,
+      }),
+    );
+  };
+  clickKeep(COLORS, 1);
+  await expect.element(card(HOSTING)).toHaveFocus();
+  clickKeep(HOSTING, 2);
+  button(HOSTING, "Keep").element().focus();
+  expect(calls).toHaveLength(2);
+  await userEvent.keyboard("{Enter}");
+  await expect
+    .element(page.getByRole("region", { name: "Summary of the interview" }))
+    .toBeVisible();
+  expect(calls).toHaveLength(3);
+});
+
+it("one at a time, a saved answer leads to what is open by then", async () => {
+  const release = Deferred.makeUnsafe<void>();
+  await using opened = await openInterview("interview-steps-newest", {
+    decisions: [FRAMEWORK, COLORS, HOSTING].map(explained),
+    reply: (save) => Effect.andThen(Deferred.await(release), save),
+  });
+  await showOneAtATime(true);
+  await navigation("Next").click();
+  await button(FRAMEWORK, "Keep").click();
+  opened.server.setDecision(COLORS, { answer: "keep", answeredAt: "2026-03-17T20:00:00.000Z" });
+  await expect.element(page.getByText("1 of 3 decisions answered")).toBeVisible();
+  Deferred.doneUnsafe(release, Effect.void);
+  await expect.element(card(HOSTING)).toHaveFocus();
+});
+
+const PICK = "Change which ones to hold";
+const picking = (held: ReadonlyArray<number>, undecided: ReadonlyArray<number>) => ({
+  answer: "change" as const,
+  answerText: "Astro",
+  pick: { hold: held.map(keyOf), letGo: [], undecided: undecided.map(keyOf) },
+});
+const pickedNone = { ...picking([], []), pick: { hold: [], letGo: [keyOf(11)], undecided: [] } };
+
+it.each([
+  {
+    name: "approving leads on, also with a pull request to pick from",
+    asked: { important: false, undoable: false, pick: picking([], [11]).pick },
+    clicks: ["Approve"],
+    saved: { answer: "keep" as const },
+    isTouched: false,
+  },
+  {
+    name: "a changed pick leads on, and shows by then",
+    asked: picking([11], []),
+    clicks: [PICK, "#11", "Hold none of them"],
+    saved: pickedNone,
+    isTouched: false,
+  },
+  {
+    name: "a pick doesn't lead on when the user went on with the question meanwhile",
+    asked: picking([], [11]),
+    clicks: ["Hold none of them"],
+    saved: pickedNone,
+    isTouched: true,
+  },
+])("one at a time, $name", async ({ asked, clicks, saved, isTouched }) => {
+  const answeredAt = "2026-03-17T20:00:00.000Z";
+  const release = Deferred.makeUnsafe<void>();
+  await using opened = await openInterview(`interview-steps-lead-${clicks.length}-${isTouched}`, {
+    decisions: [decision(FRAMEWORK, [], asked), decision(COLORS, [])],
+    pullRequests: [heldPullRequest(11)],
+    // The page isn't told before the reply.
+    reply: () => Effect.as(Deferred.await(release), { answeredAt }),
+  });
+  await showOneAtATime(true);
+  await navigation("Next").click();
+  const tick = card(FRAMEWORK).getByRole("checkbox", { name: "Hold #11" });
+  for (const name of clicks) await (name === "#11" ? tick : button(FRAMEWORK, name)).click();
+  await vi.waitFor(() => expect(opened.server.calls).toHaveLength(1));
+  if (isTouched) await card(FRAMEWORK).getByText("Astro").click();
+  Deferred.doneUnsafe(release, Effect.void);
+  if (!isTouched) {
+    await expect.element(card(COLORS)).toHaveFocus();
+    await navigation("Back").click();
+  }
+  await expect.element(card(FRAMEWORK).getByText("Saved")).toBeVisible();
+  if (clicks.includes(PICK)) {
+    await button(FRAMEWORK, PICK).click();
+    await expect.element(tick).not.toBeChecked();
+    await button(FRAMEWORK, "Cancel").click();
+  }
+
+  // The page is told only now, and that moves nobody who types.
+  await button(FRAMEWORK, "Change").click();
+  const mine = page.getByLabelText("What do you want instead?");
+  await mine.fill("Something else");
+  opened.server.setDecision(FRAMEWORK, { ...saved, answeredAt });
+  opened.server.setDecision(COLORS, { answer: "keep" });
+  await expect.element(page.getByText("2 of 2 decisions answered")).toBeVisible();
+  await expect.element(mine).toHaveFocus();
   await button(FRAMEWORK, "Cancel").click();
+});
+
+it("an answer begun before another one was saved elsewhere replaces it only when the user says so", async () => {
+  const answeredAt = "2026-03-17T20:00:00.000Z";
+  await using opened = await openInterview("interview-outdated", {
+    decisions: [decision(FRAMEWORK, [])],
+    reply: (save, index) =>
+      index === 0 ? refusedInterview("wrong-status", "The interview is closed.") : save,
+  });
+  const { router } = opened.app;
+  const mine = page.getByLabelText("What do you want instead?");
+  await button(FRAMEWORK, "Change").click();
+  await mine.fill("Astro");
+  const { href } = router.state.location;
+  await router.navigate({ to: "/initiatives" });
+  await expect.element(card(FRAMEWORK)).not.toBeInTheDocument();
+  opened.server.setDecision(FRAMEWORK, { answer: "change", answerText: "SvelteKit", answeredAt });
+  await router.navigate({ href });
+
+  await expect.element(card(FRAMEWORK).getByText("SvelteKit")).toBeVisible();
+  await expect.element(mine).toHaveValue("Astro");
+  await expect.element(button(FRAMEWORK, "Save answer")).toBeDisabled();
+  await mine.fill("Astro after all");
+  await userEvent.keyboard("{Enter}");
+  expect(opened.server.calls).toEqual([]);
+  await button(FRAMEWORK, "Use mine instead").click();
+  await expect.element(card(FRAMEWORK).getByText("The interview is closed.")).toBeVisible();
+  await expect.element(mine).toHaveValue("Astro after all\n");
+  await button(FRAMEWORK, "Use mine instead").click();
+  await expect.element(card(FRAMEWORK).getByText("Saved")).toBeVisible();
+  const sent = { input: { answer: "change", answeredAt, text: "Astro after all" } };
+  expect(opened.server.calls).toMatchObject([sent, sent]);
+
+  // With no room to save it, nothing older may come back in its place.
+  await button(FRAMEWORK, "Change").click();
+  await mine.fill("Hugo");
+  expect(Object.values(sessionStorage).join()).toContain("Hugo");
+  using _full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+    throw new DOMException("Full", "QuotaExceededError");
+  });
+  await mine.fill("Hugo, or Jekyll");
+  expect(Object.values(sessionStorage).join()).not.toContain("Hugo");
+  await expect.element(mine).toHaveValue("Hugo, or Jekyll");
+  await button(FRAMEWORK, "Cancel").click();
+});
+
+it("an explanation that starts late doesn't replace the one asked for after it, or take the focus", async () => {
+  const release = Deferred.makeUnsafe<void>();
+  await using opened = await openInterview("interview-explain-late", {
+    decisions: [explained(FRAMEWORK, 0), explained(COLORS, 1)],
+  });
+  await explain(opened.server, COLORS);
+  await button(COLORS, "Close explanation").click();
+  let forks = 0;
+  using _held = answerRpc(
+    ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+    (command: OrchestrationV2Command, usual) =>
+      command.type === "thread.fork" && forks++ === 0
+        ? Effect.andThen(
+            Deferred.await(release),
+            Effect.suspend(usual as () => Effect.Effect<unknown>),
+          )
+        : usual(),
+  );
+  await button(FRAMEWORK, "Explain").click();
+  opened.app.router.history.forward();
+  await expect.element(card(COLORS)).toHaveAttribute("aria-current", "true");
+  await button(COLORS, "Change").click();
+  const answer = card(COLORS).getByLabelText("What do you want instead?");
+  await answer.fill("Green");
+  Deferred.doneUnsafe(release, Effect.void);
+  await expect.element(button(FRAMEWORK, "Explain")).toBeEnabled();
+  await expect.element(card(COLORS)).toHaveAttribute("aria-current", "true");
+  await expect.element(answer).toHaveFocus();
+  await button(COLORS, "Cancel").click();
+});
+
+/** Leaves the interview and comes back to it. */
+async function revisit(
+  { router }: Awaited<ReturnType<typeof openInterview>>["app"],
+  question: string,
+) {
+  const { href } = router.state.location;
+  await router.navigate({ to: "/initiatives" });
+  await expect.element(card(question)).not.toBeInTheDocument();
+  await router.navigate({ href });
+  await expect.element(card(question)).toBeVisible();
+}
+
+it("an answer on its way can't be edited until the reply, and is the user's own from then on", async () => {
+  const release = Deferred.makeUnsafe<void>();
+  await using opened = await openInterview("interview-late-reply", {
+    decisions: [decision(HOSTING, [])],
+    reply: (save, index) =>
+      index === 0
+        ? Effect.tap(save, () => Deferred.await(release))
+        : index === 1
+          ? refusedInterview("failed", "The disk is full.")
+          : save,
+  });
+  const mine = card(HOSTING).getByLabelText("What do you want instead?");
+  await button(HOSTING, "Change").click();
+  await mine.fill("At home");
+  await button(HOSTING, "Save answer").click();
+  await vi.waitFor(() => expect(opened.server.calls).toHaveLength(1));
+  await revisit(opened.app, HOSTING);
+  await expect.element(mine).toHaveValue("At home");
+  await expect.element(mine).toHaveAttribute("readonly");
+  Deferred.doneUnsafe(release, Effect.void);
+  await expect.element(card(HOSTING).getByText("Saved")).toBeVisible();
+
+  await button(HOSTING, "Change").click();
+  await mine.fill("At home, with a backup");
+  await button(HOSTING, "Save answer").click();
+  await expect.element(card(HOSTING).getByText("The disk is full.")).toBeVisible();
+  await expect.element(mine).toHaveValue("At home, with a backup");
+  // Nobody else answered, so there is nothing to choose between.
+  await expect.element(card(HOSTING).getByText(/somewhere else/)).not.toBeInTheDocument();
+  await button(HOSTING, "Save answer").click();
+  await expect.element(card(HOSTING).getByText("Saved")).toBeVisible();
+  expect(opened.server.calls.at(-1)).toMatchObject({ input: { text: "At home, with a backup" } });
+});
+
+it("ticks that aren't saved yet stay with their own answer", async () => {
+  const question = "Which work waits for the server?";
+  const release = Deferred.makeUnsafe<void>();
+  const picked = (hold: ReadonlyArray<number>, letGo: ReadonlyArray<number>) => ({
+    pick: { hold: hold.map(keyOf), letGo: letGo.map(keyOf), undecided: [] },
+  });
+  await using opened = await openInterview("interview-late-pick", {
+    decisions: [
+      decision(question, [], {
+        answer: "change",
+        answerText: "On our own server",
+        pick: { hold: [], letGo: [], undecided: [11, 12, 13].map(keyOf) },
+      }),
+    ],
+    pullRequests: [heldPullRequest(11), heldPullRequest(12), heldPullRequest(13)],
+    reply: (save, index) =>
+      index === 0
+        ? Effect.andThen(Deferred.await(release), save)
+        : refusedInterview("failed", "The disk is full."),
+  });
+  const hold = (number: number) =>
+    card(question).getByRole("checkbox", { name: `Hold #${number}` });
+  await hold(11).click();
+  await button(question, "Hold the selected ones").click();
+  await vi.waitFor(() => expect(opened.server.calls).toHaveLength(1));
+  await revisit(opened.app, question);
+  // A second pick can't overtake the first.
+  await expect.element(hold(11)).toBeDisabled();
+  Deferred.doneUnsafe(release, Effect.void);
+  await button(question, "Change which ones to hold").click();
+  await hold(12).click();
+  await button(question, "Hold the selected ones").click();
+  await expect.element(card(question).getByText("The disk is full.")).toBeVisible();
+  await revisit(opened.app, question);
+  await expect.element(card(question).getByText("The disk is full.")).toBeVisible();
+  await expect.element(hold(12)).toBeChecked();
+
+  // One that was merged takes only its own tick along.
+  opened.server.setDecision(question, picked([], [12, 13]));
+  await expect.element(hold(11)).not.toBeInTheDocument();
+  await expect.element(hold(12)).toBeChecked();
+  await expect.element(hold(13)).not.toBeChecked();
+
+  // Another answer from somewhere else, which happens to hold the same.
+  opened.server.setDecision(question, {
+    answerText: "At a provider",
+    answeredAt: "2026-03-18T19:12:28.000Z",
+  });
+  await expect.element(card(question).getByText("At a provider")).toBeVisible();
+  await expect.element(hold(12)).not.toBeInTheDocument();
+  await expect.element(card(question).getByText("The disk is full.")).not.toBeInTheDocument();
+});
+
+it("goes by an answer that was saved before the interview shows it", async () => {
+  const question = "Which work waits for the server?";
+  const answeredAt = "2026-03-18T19:12:28.000Z";
+  await using opened = await openInterview("interview-saved-first", {
+    decisions: [
+      decision(question, [], {
+        answer: "change",
+        answerText: "On our own server",
+        pick: { hold: [], letGo: [], undecided: [11, 12].map(keyOf) },
+      }),
+    ],
+    pullRequests: [heldPullRequest(11), heldPullRequest(12)],
+    reply: (save, index) =>
+      index === 0
+        ? Effect.succeed({ answeredAt })
+        : index < 3
+          ? refusedInterview("failed", "The disk is full.")
+          : save,
+  });
+  const mine = card(question).getByLabelText("What do you want instead?");
+  const refusal = card(question).getByText("The disk is full.");
+  const hold = card(question).getByRole("checkbox", { name: "Hold #12" });
+  await button(question, "Change").click();
+  await mine.fill("At a provider");
+  await button(question, "Save answer").click();
+  await expect.element(card(question).getByText("At a provider")).toBeVisible();
+
+  await button(question, "Change").click();
+  await mine.fill("At home");
+  await button(question, "Save answer").click();
+  await expect.element(refusal).toBeVisible();
+  await expect.element(card(question).getByText(/somewhere else/)).not.toBeInTheDocument();
+  await button(question, "Cancel").click();
+
+  await hold.click();
+  await button(question, "Hold the selected ones").click();
+  await expect.element(refusal).toBeVisible();
+  await expect.element(hold).toBeChecked();
+  opened.server.setDecision(question, { answerText: "At a provider", answeredAt });
+  await button(question, "Hold the selected ones").click();
+  await expect.element(button(question, "Change which ones to hold")).toBeVisible();
+  // The last answer goes along with its own version, never the one before it.
+  expect(opened.server.calls.slice(1).map(({ input }) => input)).toMatchObject([
+    { text: "At home", answeredAt },
+    { text: "At a provider", answeredAt },
+    { text: "At a provider", answeredAt },
+  ]);
+});
+
+it("gives an answer back when the server never replies", async () => {
+  await using opened = await openInterview("interview-no-reply", {
+    decisions: [decision(HOSTING, [])],
+    reply: (save, index) => (index === 0 ? Effect.never : save),
+  });
+  const mine = card(HOSTING).getByLabelText("What do you want instead?");
+  await button(HOSTING, "Change").click();
+  await mine.fill("At home");
+  {
+    using _timers = fakeTimers({ shouldAdvanceTime: true });
+    await button(HOSTING, "Save answer").click();
+    await vi.waitFor(() => expect(opened.server.calls).toHaveLength(1));
+    await vi.advanceTimersByTimeAsync(SAVE_LIMIT_MS);
+  }
+  await expect.element(card(HOSTING).getByText(/isn't known whether/)).toBeVisible();
+  await expect.element(mine).toHaveValue("At home");
+  await button(HOSTING, "Save answer").click();
+  await expect.element(card(HOSTING).getByText("Saved")).toBeVisible();
 });
 
 it("shows the options, and lets a change pick one of them", async () => {
@@ -413,6 +1169,28 @@ it("lists the changed answers before it finishes, and lets a slip be put back", 
   ]);
 });
 
+it("says that putting back the choice of a one-way door approves it", async () => {
+  await using opened = await openInterview("interview-approve-back", {
+    decisions: [
+      decision(HOSTING, [], { undoable: false, answer: "change", answerText: "Here" }),
+      decision(COLORS, [], { undoable: null, answer: "change", answerText: "Dark blue" }),
+      decision(FRAMEWORK, [], { answer: "change", answerText: "Use Astro" }),
+    ],
+  });
+  await finish().click();
+  await expect
+    .element(dialog().getByRole("button", { name: `Put back “${FRAMEWORK}”` }))
+    .toBeVisible();
+  await expect
+    .element(dialog().getByRole("button", { name: `Approve one-way door: ${COLORS}` }))
+    .toHaveTextContent("Approve one-way door");
+  await dialog()
+    .getByRole("button", { name: `Approve one-way door: ${HOSTING}` })
+    .click();
+  await expect.element(dialog().getByText(HOSTING)).not.toBeInTheDocument();
+  expect(opened.server.calls).toMatchObject([{ input: { decisionId: HOSTING, answer: "keep" } }]);
+});
+
 it("doesn't finish once an answered question is put back, and leads to it", async () => {
   await using _ = await openInterview("interview-put-back", {
     decisions: [
@@ -455,7 +1233,11 @@ it("doesn't finish what the user hasn't seen", async () => {
 
 it.each<readonly [string, string, Partial<InitiativeRunDecision>]>([
   ["another change", COLORS, { choice: "Red" }],
-  ["another answer from a second device", FRAMEWORK, { answer: "change", answerText: "Hugo" }],
+  [
+    "another answer from a second device",
+    FRAMEWORK,
+    { answer: "change", answerText: "Hugo", answeredAt: "2026-03-18T19:12:28.000Z" },
+  ],
 ])("doesn't take %s for the answer that was put back", async (name, question, late) => {
   await using opened = await openInterview(`interview-put-back-late-${name.length}`, {
     decisions: [
@@ -569,12 +1351,21 @@ it("keeps what was typed when saving fails, and says why", async () => {
   await expect.element(page.getByLabelText("What do you want instead?")).toHaveValue("Use Astro");
 });
 
-it("shows the proposed rework for approval, and can keep the choice after all", async () => {
+it.for([
+  { door: "two-way", undoable: true, keep: "Keep after all", title: /^Keep what the agent chose/ },
+  {
+    door: "one-way",
+    undoable: false,
+    keep: "Approve one-way door",
+    title: /^Approve this one-way/,
+  },
+])("shows the proposed rework, and can keep the choice of a $door door after all", async (kind) => {
   const rework = plannedTask("rework-1", "Rebuild it with Astro", proposed);
-  await using opened = await openInterview("interview-rework", {
+  await using opened = await openInterview(`interview-rework-${kind.door}`, {
     run: { state: "rework", round: 2 },
     decisions: [
       decision(FRAMEWORK, [11], {
+        undoable: kind.undoable,
         answer: "change",
         answerText: "Use Astro",
         changedTo: "Use Astro",
@@ -592,11 +1383,10 @@ it("shows the proposed rework for approval, and can keep the choice after all", 
   await expect.element(page.getByText("Unrelated task")).not.toBeInTheDocument();
   // Only the rework is left, so there is nothing to finish.
   await expect.element(finish()).not.toBeInTheDocument();
-  await card(FRAMEWORK)
-    .getByRole("button", { name: /^Keep after all/ })
-    .click();
+  await button(FRAMEWORK, `${kind.keep}: ${FRAMEWORK}`).click();
   expect(opened.server.calls).toEqual([]);
-  await confirmation().getByRole("button", { name: "Keep after all" }).click();
+  await expect.element(confirmation().getByRole("heading", { name: kind.title })).toBeVisible();
+  await confirmation().getByRole("button", { name: kind.keep }).click();
   await expect.element(page.getByRole("heading", { name: "Already settled" })).toBeVisible();
   expect(opened.server.calls).toMatchObject([
     { method: WS_METHODS.initiativeRunKeepAfterAll, input: { round: 1 } },
@@ -753,6 +1543,12 @@ it.for([0, 60])("fits a narrow window with %i decisions", async (count) => {
   expect(page.getByRole("article").elements()).toHaveLength(count);
   const main = document.querySelector("main")!;
   expect(main.scrollWidth).toBeLessThanOrEqual(main.clientWidth);
+  // Only the list scrolls, so that the bar with Finish stays at the bottom.
+  document.querySelectorAll("article").forEach((article) => article.scrollIntoView());
+  await expect.element(finish()).toBeInViewport();
+  expect(finish().element().getBoundingClientRect().bottom).toBeGreaterThan(
+    window.innerHeight - 40,
+  );
   for (const article of page.getByRole("article").elements()) {
     expect(article.scrollWidth).toBeLessThanOrEqual(article.clientWidth);
   }
