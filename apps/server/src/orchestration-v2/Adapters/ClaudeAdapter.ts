@@ -1,4 +1,4 @@
-import { readOnlyThreadTools } from "../../mcp/ReadOnlyTools.ts";
+import { LABEL_TOOL, readOnlyThreadTools } from "../../mcp/ReadOnlyTools.ts";
 import * as Layer from "effect/Layer";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import {
@@ -57,6 +57,7 @@ import {
   addClaudeLedgerUsage,
   claudeLedgerDelta,
   claudeModelLedger,
+  NO_CLAUDE_LEDGER_USAGE,
   claudeReportedContextWindow,
   claudeReportedContextWindows,
   normalizeClaudeTurnTokenUsage,
@@ -6241,6 +6242,8 @@ interface ActiveClaudeTurnContext {
   // Ledger growth of the steered segments; undefined once any segment's growth is unknown.
   steeredLedgerUsage: ClaudeLedgerUsage | undefined;
   readonly rootModels: Set<string>;
+  // Set once this turn starts a compaction, even one that fails: its tokens count too.
+  compacted: boolean;
   readonly subagentsByTaskId: Map<string, ActiveClaudeSubagent>;
   readonly subagentsByToolUseId: Map<string, ActiveClaudeSubagent>;
   readonly promptUuid: string | null;
@@ -12054,6 +12057,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                     input.context.steeredSegmentUsage,
                     {
                       rootModels: input.context.rootModels,
+                      compacted: input.context.compacted,
                       ...(input.result === undefined
                         ? {}
                         : {
@@ -13940,6 +13944,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             (message.subtype === "compact_boundary" ||
               (message.subtype === "status" && message.status === "compacting"))
           ) {
+            context.compacted = true;
             if (message.subtype === "status" && context.compaction?.status === "running") return;
             // Native compaction owns this turn, even if it finishes before the watcher catches up.
             yield* Deferred.succeed(context.canPrepareCompaction, false);
@@ -15642,6 +15647,26 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             } satisfies PermissionResult;
           }
 
+          const activePermissionMode =
+            (yield* Ref.get(queryContext))?.permissionMode ?? context.queryPolicy.permissionMode;
+          // Plan mode asks for a listed tool that isn't read-only, here the one that saves a label.
+          // A user's ask rule gives another reason than the mode, and a server of the user another
+          // source. The SDK doesn't declare the reason's type: without it, the user is asked.
+          if (
+            toolName === `mcp__${CLAUDE_T3_MCP_SERVER}__${LABEL_TOOL}` &&
+            activePermissionMode === "plan" &&
+            callbackOptions.mcpServer?.name === CLAUDE_T3_MCP_SERVER &&
+            callbackOptions.mcpServer.source === "dynamic" &&
+            callbackOptions.matchedAskRule === undefined &&
+            Reflect.get(callbackOptions, "decisionReasonType") === "mode"
+          ) {
+            return {
+              behavior: "allow",
+              updatedInput: toolInput,
+              toolUseID: callbackOptions.toolUseID,
+            } satisfies PermissionResult;
+          }
+
           if (
             context.input.runtimePolicy.interactionMode === "plan" &&
             context.input.runtimePolicy.approvalPolicy === "never"
@@ -15662,8 +15687,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             } satisfies PermissionResult;
           }
 
-          const activePermissionMode =
-            (yield* Ref.get(queryContext))?.permissionMode ?? context.queryPolicy.permissionMode;
           const safetyReason = NodeUtil.stripVTControlCharacters(
             callbackOptions.decisionReason ?? "",
           ).trim();
@@ -17219,8 +17242,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               nativeSessionTitle: null,
               steeredSegmentUsage: [],
               steersClosed: false,
-              steeredLedgerUsage: { inputTokens: 0, outputTokens: 0 },
+              steeredLedgerUsage: NO_CLAUDE_LEDGER_USAGE,
               rootModels: new Set(),
+              compacted: false,
               subagentsByTaskId: new Map(),
               subagentsByToolUseId: new Map(),
               promptUuid,

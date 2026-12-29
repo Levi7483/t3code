@@ -295,6 +295,13 @@ export const onlyForCoordinator = (): boolean => {
   return scope?.initiative === "coordinator";
 };
 
+/** `McpSchema.EnabledWhen` for tools only an initiative's workers need. The handler refuses too. */
+export const onlyForWorkers = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return scope?.initiative === "worker";
+};
+
 /** `McpSchema.EnabledWhen` for agent feedback tools, for every client including `t3 feedback`. */
 export const hiddenWhileFeedbackOff = (): boolean => {
   const fiber = Fiber.getCurrent();

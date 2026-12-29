@@ -49,22 +49,47 @@ function withEarlierSegmentUsage(
   return total;
 }
 
+/** One model's counts. `input` includes the cache reads and writes. */
+interface ClaudeModelCounts {
+  readonly input: number;
+  readonly cacheRead: number;
+  readonly cacheWrite: number;
+  readonly output: number;
+}
+
 /** Per-model totals from the SDK's `modelUsage`, which grows for the life of one CLI process. */
-export type ClaudeModelLedger = ReadonlyMap<
-  string,
-  { readonly input: number; readonly output: number }
->;
+export type ClaudeModelLedger = ReadonlyMap<string, ClaudeModelCounts>;
 
 export interface ClaudeLedgerUsage {
   readonly inputTokens: number;
   readonly outputTokens: number;
+  readonly models: ClaudeModelLedger;
 }
+
+export const NO_CLAUDE_LEDGER_USAGE: ClaudeLedgerUsage = {
+  inputTokens: 0,
+  outputTokens: 0,
+  models: new Map(),
+};
+
+const NO_COUNTS: ClaudeModelCounts = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+
+const combineCounts = (
+  left: ClaudeModelCounts,
+  right: ClaudeModelCounts,
+  sign: 1 | -1,
+): ClaudeModelCounts => ({
+  input: left.input + sign * right.input,
+  cacheRead: left.cacheRead + sign * right.cacheRead,
+  cacheWrite: left.cacheWrite + sign * right.cacheWrite,
+  output: left.output + sign * right.output,
+});
 
 /** Unknown when absent or empty: a process that did model work never reports an empty ledger. */
 export function claudeModelLedger(modelUsage: unknown): ClaudeModelLedger | undefined {
   if (typeof modelUsage !== "object" || modelUsage === null) return undefined;
   if (Object.keys(modelUsage).length === 0) return undefined;
-  const ledger = new Map<string, { readonly input: number; readonly output: number }>();
+  const ledger = new Map<string, ClaudeModelCounts>();
   for (const [model, entry] of Object.entries(modelUsage as Record<string, unknown>)) {
     const fields = (entry ?? {}) as Record<string, unknown>;
     const input = finiteNonNegativeInteger(fields.inputTokens);
@@ -72,7 +97,12 @@ export function claudeModelLedger(modelUsage: unknown): ClaudeModelLedger | unde
     if (input === undefined || output === undefined) return undefined;
     const cacheRead = finiteNonNegativeInteger(fields.cacheReadInputTokens) ?? 0;
     const cacheWrite = finiteNonNegativeInteger(fields.cacheCreationInputTokens) ?? 0;
-    ledger.set(model, { input: input + cacheRead + cacheWrite, output });
+    ledger.set(model, {
+      input: input + cacheRead + cacheWrite,
+      cacheRead,
+      cacheWrite,
+      output,
+    });
   }
   return ledger;
 }
@@ -120,24 +150,54 @@ export function claudeLedgerDelta(
       return undefined;
     }
   }
+  const models = new Map<string, ClaudeModelCounts>();
   for (const [model, after] of current) {
-    const before = previous.get(model);
-    inputTokens += after.input - (before?.input ?? 0);
-    outputTokens += after.output - (before?.output ?? 0);
+    const growth = combineCounts(after, previous.get(model) ?? NO_COUNTS, -1);
+    inputTokens += growth.input;
+    outputTokens += growth.output;
+    models.set(model, growth);
   }
-  return { inputTokens, outputTokens };
+  return { inputTokens, outputTokens, models };
 }
 
 export function addClaudeLedgerUsage(
   left: ClaudeLedgerUsage | undefined,
   right: ClaudeLedgerUsage | undefined,
 ): ClaudeLedgerUsage | undefined {
-  return left === undefined || right === undefined
-    ? undefined
-    : {
-        inputTokens: left.inputTokens + right.inputTokens,
-        outputTokens: left.outputTokens + right.outputTokens,
-      };
+  if (left === undefined || right === undefined) return undefined;
+  const models = new Map(left.models);
+  for (const [model, counts] of right.models) {
+    models.set(model, combineCounts(models.get(model) ?? NO_COUNTS, counts, 1));
+  }
+  return {
+    inputTokens: left.inputTokens + right.inputTokens,
+    outputTokens: left.outputTokens + right.outputTokens,
+    models,
+  };
+}
+
+const withoutWindowSuffix = (model: string) => model.replace(CLAUDE_1M_SUFFIX, "");
+
+/** The whole turn by model. Unknown when the ledger holds less than the main agent used. */
+function usageByModel(ledger: ClaudeModelLedger, main: ClaudeModelCounts) {
+  const models = new Map<string, ClaudeModelCounts>();
+  let beyondMain = combineCounts(NO_COUNTS, main, -1);
+  for (const [model, counts] of ledger) {
+    if (Math.min(...Object.values(counts)) < 0) return undefined;
+    beyondMain = combineCounts(beyondMain, counts, 1);
+    if (counts.input + counts.output === 0) continue;
+    // The ledger can name a model with the `[1m]` suffix that its messages leave out.
+    const name = withoutWindowSuffix(model);
+    models.set(name, combineCounts(models.get(name) ?? NO_COUNTS, counts, 1));
+  }
+  if (Math.min(...Object.values(beyondMain)) < 0) return undefined;
+  return [...models].map(([model, counts]) => ({
+    model,
+    inputTokens: counts.input,
+    cachedInputTokens: counts.cacheRead,
+    cacheCreationTokens: counts.cacheWrite,
+    outputTokens: counts.output,
+  }));
 }
 
 export interface ClaudeTurnObservations {
@@ -145,6 +205,8 @@ export interface ClaudeTurnObservations {
   readonly rootModels?: ReadonlySet<string>;
   // Ledger growth across every result this turn consumed, including steered segments.
   readonly ledger?: ClaudeLedgerUsage | undefined;
+  // Whether Claude summarized the conversation in this turn, which the ledger counts too.
+  readonly compacted?: boolean;
 }
 
 export function normalizeClaudeTurnTokenUsage(
@@ -207,6 +269,15 @@ export function normalizeClaudeTurnTokenUsage(
   }
 
   // The result omits subagent and compaction work that the process-wide ledger records.
+  const byModel =
+    observed.ledger === undefined || inputTokens === undefined || rawOutputTokens === undefined
+      ? undefined
+      : usageByModel(observed.ledger.models, {
+          input: inputTokens,
+          cacheRead: cachedInputTokens ?? 0,
+          cacheWrite: cacheCreationTokens ?? 0,
+          output: rawOutputTokens,
+        });
   const otherUsage =
     observed.ledger !== undefined &&
     inputTokens !== undefined &&
@@ -218,9 +289,33 @@ export function normalizeClaudeTurnTokenUsage(
           outputTokens: observed.ledger.outputTokens - rawOutputTokens,
         }
       : undefined;
+  // Compaction runs on the main agent's model, so only other models are surely the subagents'.
+  const rootModels = new Set([...(observed.rootModels ?? [])].map(withoutWindowSuffix));
+  const subagentTokens =
+    !hasSubagents || otherUsage === undefined
+      ? undefined
+      : observed.compacted !== true
+        ? otherUsage.inputTokens + otherUsage.outputTokens
+        : rootModels.size === 0
+          ? undefined
+          : byModel
+              ?.filter(({ model }) => !rootModels.has(model))
+              .reduce((sum, counts) => sum + counts.inputTokens + counts.outputTokens, 0);
   const commonUsage = {
     ...observedFields,
-    ...(otherUsage === undefined ? {} : { otherUsage }),
+    ...(otherUsage === undefined
+      ? {}
+      : {
+          otherUsage: {
+            ...otherUsage,
+            ...(subagentTokens === undefined ? {} : { subagentTokens }),
+          },
+        }),
+    // One model without other usage says no more than `models` does.
+    ...(byModel === undefined ||
+    (byModel.length < 2 && otherUsage?.inputTokens === 0 && otherUsage.outputTokens === 0)
+      ? {}
+      : { usageByModel: byModel }),
     usageScope: "main_agent",
     ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
     ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),

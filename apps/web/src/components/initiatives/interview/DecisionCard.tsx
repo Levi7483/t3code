@@ -173,7 +173,11 @@ export function DecisionCard({
         )}
       >
         <div className="flex flex-col gap-1.5">
-          <h3 id={headingId} className="font-medium wrap-anywhere" dir={textDirection(question)}>
+          <h3
+            id={headingId}
+            className="font-medium whitespace-pre-wrap wrap-anywhere"
+            dir={textDirection(question)}
+          >
             {question}
           </h3>
           {isDecision || isFromReviewer ? (

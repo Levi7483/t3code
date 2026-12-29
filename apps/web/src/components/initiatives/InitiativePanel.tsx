@@ -58,6 +58,7 @@ import { appAtomRegistry } from "~/rpc/atomRegistry";
 import {
   useInitiative,
   useInitiativeLinearSupported,
+  useInitiativeUsageSupported,
   useWaitingLinearSuggestions,
 } from "~/state/initiatives";
 import { initiativeWorkerGroupsAtom, useInitiativeTasksSupported } from "~/state/initiativeTasks";
@@ -107,6 +108,7 @@ import { openRequestToReturnTo, pickOpenRequest } from "./openRequestToReturnTo"
 import { PanelMessage } from "./PanelMessage";
 import { SettledWorkers } from "./SettledWorkers";
 import { showInitiativeFailure } from "./showInitiativeFailure";
+import { TokensTab } from "./TokensTab";
 import { useArrivalOrder } from "./useArrivalOrder";
 import { useMovesBy } from "./useMovesBy";
 import { usePanelFocus } from "./usePanelFocus";
@@ -114,7 +116,15 @@ import { INITIATIVE_FAILURE_TITLES, useInitiativeActions } from "./useInitiative
 import { type AskingThread, ignoreHeldEnter, useOpenRequest } from "./useOpenRequest";
 import { type useAskingRequests, WorkerRequests } from "./WorkerRequests";
 
-const TABS = ["threads", "tasks", "memory", "instructions", "scheduled", "linear"] as const;
+const TABS = [
+  "threads",
+  "tasks",
+  "memory",
+  "instructions",
+  "scheduled",
+  "tokens",
+  "linear",
+] as const;
 type Tab = (typeof TABS)[number];
 
 const TAB_LABELS: Record<Tab, string | Msg> = {
@@ -123,6 +133,7 @@ const TAB_LABELS: Record<Tab, string | Msg> = {
   memory: msg({ context: "an initiative's shared notes" })`Memory`,
   instructions: msg("Instructions"),
   scheduled: msg("Scheduled tasks"),
+  tokens: msg({ context: "what an initiative's agents used" })`Tokens`,
   linear: "Linear",
 };
 
@@ -166,8 +177,12 @@ function InitiativeOverview({
   const [asked, setAsked] = useState(() => openRequestToReturnTo(threadRef));
   const tasksSupported = useInitiativeTasksSupported(threadRef.environmentId);
   const linearSupported = useInitiativeLinearSupported(threadRef.environmentId);
+  const usageSupported = useInitiativeUsageSupported(threadRef.environmentId);
   const tabs = TABS.filter(
-    (entry) => (entry !== "tasks" || tasksSupported) && (entry !== "linear" || linearSupported),
+    (entry) =>
+      (entry !== "tasks" || tasksSupported) &&
+      (entry !== "tokens" || usageSupported) &&
+      (entry !== "linear" || linearSupported),
   );
   const tab = tabs.includes(pickedTab) ? pickedTab : "threads";
   // Kept between the two tabs that show workers, so going from one to the other never drops them.
@@ -316,6 +331,8 @@ function InitiativeOverview({
         />
       ) : tab === "scheduled" ? (
         <ScheduledTasksTab threadRef={threadRef} initiative={initiative} />
+      ) : tab === "tokens" ? (
+        <TokensTab threadRef={threadRef} />
       ) : tab === "linear" ? (
         <LinearTab threadRef={threadRef} initiative={initiative} />
       ) : (

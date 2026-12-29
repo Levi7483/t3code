@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   claudeLedgerDelta,
   claudeModelLedger,
+  type ClaudeTurnObservations,
   normalizeClaudeTurnTokenUsage,
 } from "./ClaudeTurnTokenUsage.ts";
 import {
@@ -151,11 +152,51 @@ describe("billable native turn usage", () => {
 
   it("measures Claude ledger growth only from a known, nondecreasing baseline", () => {
     const ledger = (output: number) =>
-      claudeModelLedger({ "claude-sonnet-4-6": { inputTokens: 100, outputTokens: output } });
-    expect(claudeLedgerDelta(ledger(10), ledger(25))).toEqual({ inputTokens: 0, outputTokens: 15 });
+      claudeModelLedger({
+        "claude-sonnet-4-6": {
+          inputTokens: 100,
+          cacheReadInputTokens: output * 2,
+          outputTokens: output,
+        },
+      });
+    expect(claudeLedgerDelta(ledger(10), ledger(25))).toEqual({
+      inputTokens: 30,
+      outputTokens: 15,
+      models: new Map([
+        ["claude-sonnet-4-6", { input: 30, cacheRead: 30, cacheWrite: 0, output: 15 }],
+      ]),
+    });
     expect(claudeLedgerDelta(ledger(25), ledger(10))).toBeUndefined();
     expect(claudeLedgerDelta(undefined, ledger(10))).toBeUndefined();
     expect(claudeModelLedger({})).toBeUndefined();
+  });
+
+  it("claims only other models' tokens for Claude subagents in a turn that compacted", () => {
+    const counts = (inputTokens: number, outputTokens: number) => ({ inputTokens, outputTokens });
+    const ledger = claudeLedgerDelta(
+      claudeModelLedger({ main: counts(0, 0) }),
+      claudeModelLedger({
+        "main[1m]": counts(1_000, 110),
+        main: counts(0, 0),
+        small: counts(5_500, 50),
+      }),
+    );
+    const usageOf = (observed: ClaudeTurnObservations) =>
+      normalizeClaudeTurnTokenUsage(
+        { subtype: "success", usage: { input_tokens: 100, output_tokens: 10 } },
+        true,
+        "completed",
+        [],
+        { ledger, ...observed },
+      );
+    const main = { rootModels: new Set(["main"]) };
+    expect(usageOf({ ...main, compacted: false }).otherUsage?.subagentTokens).toBe(6_550);
+    expect(usageOf({ ...main, compacted: true }).otherUsage?.subagentTokens).toBe(5_550);
+    expect(usageOf({ compacted: true }).otherUsage?.subagentTokens).toBeUndefined();
+    expect(usageOf(main).usageByModel).toMatchObject([
+      { model: "main", ...counts(1_000, 110) },
+      { model: "small", ...counts(5_500, 50) },
+    ]);
   });
 
   it("adds Claude steering segments to the final measured result once", () => {

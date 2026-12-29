@@ -130,7 +130,7 @@ const REPORTED_SERVICE_TIERS: ReadonlyMap<string, string> = new Map([
   ["ultrafast", "ultrafast"],
 ]);
 
-function selectedServiceTier(selection: ModelSelection): string | undefined {
+export function selectedServiceTier(selection: ModelSelection): string | undefined {
   const tier = getModelSelectionStringOptionValue(selection, "serviceTier");
   if (tier !== undefined) return REPORTED_SERVICE_TIERS.get(tier);
   const fastMode = getModelSelectionBooleanOptionValue(selection, "fastMode");

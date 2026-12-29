@@ -1,4 +1,4 @@
-import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProjectId, type RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   type Initiative,
   type InitiativeDetails,
@@ -7,6 +7,7 @@ import {
   INITIATIVE_INSTRUCTIONS_MAX_CHARS,
   INITIATIVE_MEMORY_MAX_CHARS,
 } from "@t3tools/contracts/initiative";
+import type { InitiativeWorkPhase } from "@t3tools/contracts/initiativeUsage";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -84,6 +85,13 @@ export class InitiativeStore extends Context.Service<
       readonly text: string;
       readonly replaces?: string | undefined;
     }) => Effect.Effect<{ readonly characters: number }, InitiativeError>;
+    /** Saves what kind of work a worker's run does. A run with two kinds is mixed. */
+    readonly markWork: (input: {
+      readonly id: ThreadId;
+      readonly workerId: ThreadId;
+      readonly runId: RunId;
+      readonly phase: InitiativeWorkPhase;
+    }) => Effect.Effect<void, InitiativeError>;
     /** Removes what is saved for a deleted coordinator or worker. Safe to repeat. */
     readonly deleteForThread: (threadId: ThreadId) => Effect.Effect<void, InitiativeError>;
     /** Signals every change from when this is run, so read after it and nothing is missed. */
@@ -386,6 +394,37 @@ const make = Effect.gen(function* () {
     return { characters: next.length };
   });
 
+  const markWork: InitiativeStore["Service"]["markWork"] = Effect.fn("InitiativeStore.markWork")(
+    function* ({ id, workerId, runId, phase }) {
+      // A provider's own helper calls T3's tools as its parent. One that outlived its turn would
+      // name the kind of work of a later one, so nobody's word is taken while it runs.
+      const older = yield* sql`
+        WITH RECURSIVE helper(thread_id, run_id, status) AS (
+          SELECT child_thread_id, run_id, status FROM orchestration_v2_projection_subagents
+          WHERE thread_id = ${workerId} AND origin = 'provider_native'
+          UNION
+          SELECT nested.child_thread_id, helper.run_id, nested.status
+          FROM helper JOIN orchestration_v2_projection_subagents AS nested
+            ON nested.thread_id = helper.thread_id AND nested.origin = 'provider_native'
+        )
+        SELECT 1 FROM helper
+        WHERE run_id IS NOT ${runId} AND status IN ('pending', 'starting', 'running', 'waiting')
+        LIMIT 1
+      `.pipe(Effect.mapError(saveFailed));
+      if (older.length > 0) {
+        return yield* new InitiativeError({
+          reason: "wrong-status",
+          message:
+            "A subagent from an earlier turn is still running, and T3 Code can't tell its calls from yours. Nothing was saved, so this turn counts as mixed. Go on with your work.",
+        });
+      }
+      yield* sql`
+        INSERT OR IGNORE INTO initiative_work_marks (run_id, kind, coordinator_thread_id, created_at)
+        VALUES (${runId}, ${phase}, ${id}, ${yield* now})
+      `.pipe(Effect.mapError(saveFailed));
+    },
+  );
+
   const deleteForThread: InitiativeStore["Service"]["deleteForThread"] = Effect.fn(
     "InitiativeStore.deleteForThread",
   )(function* (threadId) {
@@ -399,6 +438,8 @@ const make = Effect.gen(function* () {
           // The row goes last: a failure before it leaves the row, so the retry finds it again.
           yield* fileSystem.remove(memoryFolder(threadId), { recursive: true, force: true });
           yield* sql`DELETE FROM initiative_last_seen WHERE coordinator_thread_id = ${threadId}`;
+          yield* sql`DELETE FROM initiative_work_marks WHERE coordinator_thread_id = ${threadId}`;
+          yield* sql`DELETE FROM initiative_turn_sources WHERE coordinator_thread_id = ${threadId}`;
           yield* sql`DELETE FROM initiative_tasks WHERE coordinator_thread_id = ${threadId}`;
           yield* sql`
             DELETE FROM initiative_linear_issues WHERE coordinator_thread_id = ${threadId}
@@ -443,6 +484,7 @@ const make = Effect.gen(function* () {
     setArchiving,
     saveMemory,
     writeMemory,
+    markWork,
     deleteForThread,
     subscribeChanges: Effect.map(PubSub.subscribe(changes), Stream.fromSubscription),
   });
