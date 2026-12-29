@@ -344,7 +344,13 @@ const make = Effect.gen(function* () {
     // T3 undoes only what was set before the run had it, not what an agent did since.
     const isAgents = matching("merge", threads, before.number).length > 0;
     const wasLeftOn = mergesItself(seen) && isUnmerged && (isLeftOn || (isNew && !isAgents));
-    if (wasLeftOn) {
+    const isOutdated =
+      mergesItself(seen) &&
+      saved !== undefined &&
+      (yield* policy.hasOutdatedAutoMerge(saved)) &&
+      (yield* policy.unlessChanged(before, read.observedAt, Effect.void));
+    if (isOutdated) yield* policy.recordAutoMergeOff(saved);
+    if (wasLeftOn || isOutdated) {
       yield* turnOffAutoMerge(before, refOf(before)).pipe(
         Effect.provideService(PullRequestService.PullRequestService, pullRequests),
         Effect.provideService(RunPullRequestPolicy.RunPullRequestPolicy, policy),
@@ -388,7 +394,7 @@ const make = Effect.gen(function* () {
       if (seen.state === "merged" && row.userMerged === null) {
         yield* problem("merged", `Pull request #${row.number} was merged outside T3`, "merge");
       }
-      if (isArmed && !wasLeftOn && row.userMerged === null) {
+      if (isArmed && !wasLeftOn && !isOutdated && row.userMerged === null) {
         yield* problem(
           "auto-merge",
           `Auto-merge was turned on for pull request #${row.number} outside T3`,

@@ -310,9 +310,9 @@ it("goes through the questions one at a time, and from an answer to the next ope
   const questions = ["skipped", "answered", "open", "last"];
   expect(interviewSteps(page)).toEqual(["overview", ...questions, "summary"]);
   expect(questions.map((name) => interviewStepAfter(page, id(name)))).toEqual([
+    "skipped",
     "open",
     "open",
-    "summary",
     "summary",
   ]);
   expect(["open", "small", "failed"].map((name) => interviewStepOf(page, id(name)))).toEqual([

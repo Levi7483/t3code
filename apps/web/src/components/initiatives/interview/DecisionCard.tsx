@@ -57,12 +57,6 @@ import type { InterviewActions } from "./useInterviewActions";
 
 type PullRequests = ReadonlyArray<InitiativeRunPullRequest>;
 
-/**
- * Called when an answer is sent. What it returns is called once that is saved and nothing more is
- * asked about it, unless the user works somewhere else by then.
- */
-type OnAnswer = (id: InitiativeRunDecisionId) => () => void;
-
 /** Stands for the user's own words among the options. */
 const OWN_WORDS = "";
 
@@ -144,7 +138,6 @@ export function DecisionCard({
   pullRequests,
   actions,
   hidden,
-  onAnswer,
   children,
 }: {
   readonly threadRef: ScopedThreadRef;
@@ -155,7 +148,6 @@ export function DecisionCard({
   readonly actions?: InterviewActions | null;
   /** Keeps what goes on in it, such as an answer on its way, without showing it. */
   readonly hidden?: boolean;
-  readonly onAnswer?: OnAnswer | undefined;
   readonly children?: ReactNode;
 }) {
   const m = useMessages();
@@ -305,7 +297,6 @@ export function DecisionCard({
             decision={decision}
             pullRequests={pullRequests}
             actions={actions}
-            onAnswer={onAnswer}
           />
         )}
         <div className="flex flex-wrap items-center gap-2">
@@ -393,21 +384,19 @@ export function Fact({
 
 function Answer({
   threadRef,
-  decision: listed,
+  decision,
   pullRequests,
   actions,
-  onAnswer,
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly decision: InitiativeRunDecision;
   readonly pullRequests: PullRequests;
   readonly actions: InterviewActions;
-  readonly onAnswer: OnAnswer | undefined;
 }) {
   const gt = useGT();
   const locale = useLocale();
   const formId = useId();
-  const { isSaving, error, decision } = useDecisionSave(actions.runId, listed, "answer");
+  const { isSaving, error } = useDecisionSave(actions.runId, decision, "answer");
   const { id, answer, answerText, question } = decision;
   const draft = useAnswerDrafts((drafts) => drafts[id]);
   /** What a change that waits for the user's confirmation replaces. */
@@ -426,7 +415,7 @@ function Answer({
   const changed = changedSince(decision, seen);
   // The very same answer replaces nothing. A lost reply can leave the user with that.
   const isSame = answer === "change" && answerText === text;
-  // The user's own answer arrives before the server's reply that it was saved.
+  // The user's own answer can arrive before the server's reply that it was saved.
   const isOutdated = (changed.choice || (changed.answer && !isSame)) && !isSaving;
   const clicks = useLandedClicks([`outdated:${isOutdated}`]);
   const startEditing = () => {
@@ -452,35 +441,31 @@ function Answer({
     const now = document.activeElement;
     const isKept = rootRef.current?.contains(now) === true && now?.matches(":disabled") === false;
     if (isHere && !isKept) button?.focus({ preventScroll: true });
-    // Safari focuses the card, not the button that is clicked in it.
-    return isHere || focused === rootRef.current?.closest("article");
   };
   const save = async (
     request: ReturnType<InterviewActions["answer"]>,
     button: HTMLButtonElement | null,
-    {
-      /** Has the focus after a refusal. */
-      retryButton = button,
-      isAnswered = false,
-    } = {},
+    /** Has the focus after a refusal. */
+    retryButton = button,
   ) => {
-    const goOn = isAnswered ? onAnswer?.(id) : undefined;
     const sentDraft = useAnswerDrafts.getState()[id];
     const failure = await request;
-    const hadFocus = refocus(failure === null ? button : retryButton, () => {
+    refocus(failure === null ? button : retryButton, () => {
       if (failure === null && useAnswerDrafts.getState()[id] === sentDraft) setDraft(undefined);
     });
-    if (failure === null && hadFocus) goOn?.();
   };
   const saveChange = (replaced: SeenDecision) => {
     setConfirming(null);
-    void save(actions.answer({ ...decision, ...replaced }, "change", text), changeRef.current, {
-      retryButton: submitRef.current,
-      isAnswered: !effect.needsPick,
-    });
+    void save(
+      actions.answer({ ...decision, ...replaced }, "change", text),
+      changeRef.current,
+      submitRef.current,
+    );
   };
-  const submit = (replaced: SeenDecision) => {
+  /** Replaces the decision as it is shown now. */
+  const submit = () => {
     if (text === "" || isTooLong || isSaving) return;
+    const replaced = seenDecision(decision);
     if (effect.needsConfirmation) setConfirming(replaced);
     else saveChange(replaced);
   };
@@ -512,9 +497,7 @@ function Answer({
             disabled={isSaving}
             onClick={() => {
               if (answer === "keep") setDraft(undefined);
-              else {
-                void save(actions.answer(decision, "keep"), keepRef.current, { isAnswered: true });
-              }
+              else void save(actions.answer(decision, "keep"), keepRef.current);
             }}
           >
             {isOneWayDoor(decision) ? (
@@ -560,7 +543,7 @@ function Answer({
           className="flex flex-col gap-3 rounded-md bg-muted/50 p-3"
           onSubmit={(event) => {
             event.preventDefault();
-            if (!isOutdated) submit(seen);
+            if (!isOutdated) submit();
           }}
         >
           {otherOptions.length === 0 ? (
@@ -625,7 +608,7 @@ function Answer({
                 decision={decision}
                 changed={changed}
                 canUse={text !== "" && !isTooLong}
-                onUse={() => submit(seenDecision(decision))}
+                onUse={submit}
                 onDiscard={() => refocus(changeRef.current, () => setDraft(undefined))}
               />
             </LandedClickGuard>
@@ -660,14 +643,7 @@ function Answer({
             decision={decision}
             pullRequests={pullRequests}
             actions={actions}
-            onSave={() => {
-              const goOn = onAnswer?.(id);
-              return () => {
-                focusDecision(id);
-                goOn?.();
-              };
-            }}
-            onCancel={() => focusDecision(id)}
+            onSaved={() => focusDecision(id)}
           />
         </>
       ) : null}
@@ -736,7 +712,7 @@ function Outdated({
     <div role="alert" className="flex flex-col gap-2 rounded-md border border-warning/40 p-3">
       <p className="text-warning-foreground">
         {changed.choice ? (
-          <T>What the agent chose has changed since you began your answer. See above.</T>
+          <T>The agent changed this decision since you began your answer. See above.</T>
         ) : (
           <T>This was answered somewhere else after you began your answer.</T>
         )}

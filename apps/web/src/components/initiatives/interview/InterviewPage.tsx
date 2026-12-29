@@ -41,6 +41,7 @@ import { RUN_END_REASONS } from "../runEndReasons";
 import { useDisconnected } from "../useDisconnected";
 import { type ExplanationSearch, useExplanationInAddress } from "../useExplanationInAddress";
 import { DecisionCard, decisionExplainedBy, Fact, UserText } from "./DecisionCard";
+import { useNewestInterview } from "./decisionSaves";
 import { FinishDialog } from "./FinishDialog";
 import { AnswerSummary, InterviewStepNav } from "./InterviewSteps";
 import { ReworkList } from "./ReworkList";
@@ -154,7 +155,7 @@ export function InterviewPage({
 
 function Interview({
   threadRef,
-  interview,
+  interview: listed,
   linkedExplanation,
   notice,
 }: {
@@ -165,6 +166,7 @@ function Interview({
   readonly notice: ReactNode;
 }) {
   const gt = useGT();
+  const interview = useNewestInterview(listed);
   const contentRef = useRef<HTMLDivElement>(null);
   const { run, pullRequests, approvedTasks } = interview;
   const actions = useInterviewActions(threadRef, run.id);
@@ -177,7 +179,7 @@ function Interview({
     threadRef,
     interview,
     contentRef,
-    canAnswer: answering !== null,
+    actions: answering,
     linkedExplanation,
   });
   const { step } = stepping;
@@ -199,7 +201,6 @@ function Interview({
           pullRequests={pullRequests}
           actions={by}
           hidden={isHiddenQuestion(decision.id)}
-          onAnswer={stepping.onAnswer}
         />
       ))}
     </ul>
@@ -247,7 +248,7 @@ function Interview({
               title={<T>Questions that stopped the run</T>}
               hidden={hidesAll(sections.fundamental)}
             >
-              {cards(sections.fundamental, answering)}
+              {cards(sections.fundamental, stepping.actions)}
             </Section>
           )}
           {sections.waiting.length === 0 ? null : (
@@ -276,7 +277,7 @@ function Interview({
           )}
           {sections.important.length === 0 ? null : (
             <Section title={<T>Decisions</T>} hidden={hidesAll(sections.important)}>
-              {cards(sections.important, answering)}
+              {cards(sections.important, stepping.actions)}
             </Section>
           )}
           {sections.small.length === 0 ? null : (
@@ -284,7 +285,7 @@ function Interview({
               title={<T>Small choices, not counted because they need no answer</T>}
               hidden={isHiddenAt("summary")}
             >
-              {cards(sections.small, answering)}
+              {cards(sections.small, stepping.actions)}
             </Section>
           )}
           {sections.leftForYou.length === 0 ? null : (
@@ -308,6 +309,7 @@ function Interview({
         <FinishBar
           interview={interview}
           isTotalOpen={isTotalOpen}
+          isBehind={interview !== listed}
           actions={answering}
           stepping={stepping}
           onFinished={() => contentRef.current?.focus({ preventScroll: true })}
@@ -453,12 +455,15 @@ function Standing({
 function FinishBar({
   interview,
   isTotalOpen,
+  isBehind,
   actions,
   stepping,
   onFinished,
 }: {
   readonly interview: InitiativeInterview;
   readonly isTotalOpen: boolean;
+  /** The server's list, which finishing goes by, doesn't have the last answer yet. */
+  readonly isBehind: boolean;
   readonly actions: InterviewActions;
   readonly stepping: InterviewStepping;
   readonly onFinished: () => void;
@@ -518,7 +523,7 @@ function FinishBar({
       )}
       {following === undefined ? (
         <Button
-          disabled={unanswered.length + unpicked.length > 0 || !actions.canFinish}
+          disabled={unanswered.length + unpicked.length > 0 || isBehind || !actions.canFinish}
           onClick={() => setIsOpen(true)}
         >
           <T context="verb, ends the interview">Finish…</T>

@@ -27,6 +27,7 @@ import * as InitiativeTaskService from "./InitiativeTaskService.ts";
 import * as InitiativeWorkerStart from "./InitiativeWorkerStart.ts";
 import { readInterviewFacts } from "./interviewFacts.ts";
 import {
+  decisionVersion,
   interviewFingerprint,
   isInterviewReady,
   needsAnswer,
@@ -286,6 +287,7 @@ const make = Effect.gen(function* () {
                   letGo: decision.pick.letGo.map(keyOf),
                   undecided: decision.pick.undecided.map(keyOf),
                 },
+          version: decisionVersion(decision),
           createdAt: decision.createdAt,
           updatedAt: decision.updatedAt,
         }));

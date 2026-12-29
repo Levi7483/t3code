@@ -71,8 +71,8 @@ export function useInterviewActions(threadRef: ScopedThreadRef, runId: Initiativ
       text?: string,
       pick?: InitiativeRunPick,
     ): InterviewOutcome =>
-      saveDecision(runId, decision, pick === undefined ? "answer" : "pick", async () => {
-        const { id: decisionId, round, answeredAt, choice } = decision;
+      saveDecision(runId, decision, { answer: value, text, pick }, async () => {
+        const { id: decisionId, round, answeredAt, choice, version } = decision;
         const request = answer({
           environmentId,
           input: {
@@ -82,6 +82,7 @@ export function useInterviewActions(threadRef: ScopedThreadRef, runId: Initiativ
             answeredAt,
             choice,
             answer: value,
+            ...(version === undefined ? {} : { version }),
             ...(text === undefined ? {} : { text }),
             ...(pick === undefined ? {} : { pick }),
           },

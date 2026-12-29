@@ -1,5 +1,6 @@
 import { scopedProjectKey } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { InitiativeRunDecisionId } from "@t3tools/contracts/initiativeRun";
 import type { PullRequestRef } from "@t3tools/contracts/pullRequest";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import * as Cause from "effect/Cause";
@@ -410,11 +411,22 @@ it("asks before it merges what waits for an interview", async () => {
     number: 3,
   };
   const unanswered = Array.from({ length: 7 }, (_, index) => `Question ${index + 1}?`);
+  const door = {
+    id: InitiativeRunDecisionId.make("door"),
+    version: "2",
+    question: "Delete the old data?",
+    choice: "Right away",
+  };
   state.heldPullRequest.mockResolvedValue({
     _tag: "Success",
     value: {
       initiatives: [
-        { initiativeId: ThreadId.make("cleanup"), name: "Clean up dates", unanswered },
+        {
+          initiativeId: ThreadId.make("cleanup"),
+          name: "Clean up dates",
+          unanswered: [door.question, ...unanswered],
+          oneWayDoors: [door],
+        },
         { initiativeId: ThreadId.make("release"), name: "Release notes", unanswered: [] },
       ],
       lands: [
@@ -438,7 +450,16 @@ it("asks before it merges what waits for an interview", async () => {
 
   await userEvent.click(merge);
   await expect.element(dialog).toBeVisible();
-  for (const text of ["Clean up dates", "Release notes", "#1", "#2", "Question 5?", "2 more"]) {
+  for (const text of [
+    "you approve this one-way door",
+    "Delete the old data?The agent chose: Right away",
+    "“Clean up dates” still has 7 decisions",
+    "Release notes",
+    "#1",
+    "#2",
+    "Question 5?",
+    "2 more",
+  ]) {
     await expect.element(dialog).toMatchTextContent(text);
   }
   await expect.element(dialog).not.toMatchTextContent("Question 6?");
@@ -448,11 +469,17 @@ it("asks before it merges what waits for an interview", async () => {
   expect(state.runAction).not.toHaveBeenCalled();
 
   await userEvent.click(merge);
-  await userEvent.click(dialog.getByRole("button", { name: "Merge anyway" }));
+  await userEvent.click(dialog.getByRole("button", { name: "Approve and merge" }));
   await expect.element(dialog).not.toBeInTheDocument();
   await expect.element(merge).toBeEnabled();
   expect(state.runAction.mock.calls.map(([call]) => call.input)).toEqual([
-    { ...reference, action: "merge", expectedHeadSha: "head-3", confirmHeld: true },
+    {
+      ...reference,
+      action: "merge",
+      expectedHeadSha: "head-3",
+      confirmHeld: true,
+      confirmedDecisions: [{ id: "door", version: "2" }],
+    },
   ]);
   expect(state.heldPullRequest.mock.calls.map(([call]) => call.input)).toEqual([
     { ...reference, action: "merge" },

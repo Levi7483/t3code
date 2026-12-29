@@ -144,6 +144,8 @@ export const InitiativeRunDecision = Schema.Struct({
       undecided: Schema.Array(PullRequestKey),
     }),
   ),
+  /** Another value means that the agent changed what the user decides about. Older servers have none. */
+  version: Schema.optionalKey(Schema.String),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });
@@ -280,6 +282,8 @@ export const InitiativeRunAnswerInput = Schema.Struct({
   answer: Schema.NullOr(InitiativeRunAnswer),
   /** What the agent had chosen when the user saw it. Another choice since then is refused. */
   choice: Schema.NullOr(Schema.String),
+  /** The decision's, as the user saw it. Older clients don't say, and can't answer a one-way door. */
+  version: Schema.optionalKey(Schema.String),
   /** What to do instead. Unchecked here so the server can refuse it with a message. */
   text: Schema.optionalKey(Schema.String),
   /** Only for a changed answer. Without it, an earlier pick for the same answer stays. */
@@ -369,6 +373,17 @@ export const InitiativeHeldPullRequestResult = Schema.NullOr(
         name: Schema.String,
         /** The questions that still wait for the user. */
         unanswered: Schema.Array(Schema.String),
+        /** Those of them that going on approves. The action has to name them as confirmed. */
+        oneWayDoors: Schema.optionalKey(
+          Schema.Array(
+            Schema.Struct({
+              id: InitiativeRunDecisionId,
+              version: Schema.String,
+              question: Schema.String,
+              choice: Schema.NullOr(Schema.String),
+            }),
+          ),
+        ),
       }),
     ),
     /** The held pull requests that would be marked ready or merged. */

@@ -15,6 +15,7 @@ import {
   type InitiativeRunState,
   isAnswerable,
   isAnswerRequired,
+  isOneWayDoor,
 } from "@t3tools/contracts/initiativeRun";
 import type { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import type { PullRequestState } from "@t3tools/contracts/pullRequest";
@@ -464,6 +465,17 @@ export const reviewCovers = (
       .toSorted(byText),
   ]);
 
+/** What the user answers. Another value means that the agent has changed it since. */
+export const decisionVersion = ({
+  round,
+  kind,
+  question,
+  choice,
+  undoable,
+}: Pick<ReviewedDecision, "kind" | "question" | "choice" | "undoable"> & {
+  readonly round: number;
+}) => hashOf([round, kind, question, choice, undoable]);
+
 /** What the user looks at, so that nothing else is finished. The revision alone misses some of it. */
 export const interviewFingerprint = (
   revision: number,
@@ -588,6 +600,16 @@ export const needsAnswer = (
   decision.round === round &&
   decision.reworkState !== "waiting" &&
   decision.answer === null;
+
+/** Whether it is a one-way door that still needs the user's answer. */
+export const isOpenDoor = (decision: Parameters<typeof needsAnswer>[0], round: number) =>
+  isOneWayDoor(decision) && needsAnswer(decision, round);
+
+/** Which of these wait for a decision. */
+export const touchedBy = <PullRequest extends PullRequestKey>(
+  decision: Pick<AnsweredDecision, "pullRequests" | "pick">,
+  prs: ReadonlyArray<PullRequest>,
+) => prs.filter((pr) => heldBy(decision).some((key) => isSame(key, pr)));
 
 /** Whether the user still has to say which pull requests their changed answer holds. */
 const needsPick = ({ answer, pick, ...decision }: AnsweredDecision, round: number) =>

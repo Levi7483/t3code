@@ -1,6 +1,8 @@
 import {
   type InitiativeInterview,
+  type InitiativeRunAnswer,
   type InitiativeRunDecision,
+  type InitiativeRunPick,
   type InitiativeRunPullRequest,
   isAnswerable,
   isAnswerRequired,
@@ -41,22 +43,73 @@ export function decisionToExplain(decision: InitiativeRunDecision): QuestionToEx
 }
 
 /** What of a decision the user saw when they began to answer it. */
-export type SeenDecision = Pick<InitiativeRunDecision, "round" | "choice" | "answeredAt">;
+export type SeenDecision = Pick<
+  InitiativeRunDecision,
+  "round" | "choice" | "answeredAt" | "version"
+>;
 
-export const seenDecision = ({ round, choice, answeredAt }: SeenDecision): SeenDecision => ({
+export const seenDecision = ({
   round,
   choice,
   answeredAt,
+  version,
+}: SeenDecision): SeenDecision => ({
+  round,
+  choice,
+  answeredAt,
+  ...(version === undefined ? {} : { version }),
 });
 
 /** What changed since, so that an answer begun back then must not simply replace it. */
 export const changedSince = (now: SeenDecision, seen: SeenDecision) => ({
-  choice: now.round !== seen.round || now.choice !== seen.choice,
+  choice: now.round !== seen.round || now.choice !== seen.choice || now.version !== seen.version,
   answer: now.answeredAt !== seen.answeredAt,
 });
 
 const oneWayFirst = (decisions: Decisions) =>
   [...decisions].sort((left, right) => Number(isOneWayDoor(right)) - Number(isOneWayDoor(left)));
+/** What an answer sends of itself. */
+export interface SentAnswer {
+  readonly answer: InitiativeRunAnswer | null;
+  readonly text?: string | undefined;
+  readonly pick?: InitiativeRunPick | undefined;
+}
+
+/** The decision as the server has it once it took this answer. */
+export function withAnswer(
+  decision: InitiativeRunDecision,
+  { answer, text = "", pick }: SentAnswer,
+  answeredAt: string,
+): InitiativeRunDecision {
+  const answered = {
+    ...decision,
+    answer,
+    answerText: answer === "change" ? text.trim() : null,
+    answeredAt,
+  };
+  const { pick: last, pullRequests } = decision;
+  if (pick !== undefined) {
+    const asked = new Set(last && [...last.hold, ...last.letGo].map(pullRequestKey));
+    const others = pullRequests.filter((pr) => !asked.has(pullRequestKey(pr)));
+    return {
+      ...answered,
+      pick: { ...pick, undecided: [] },
+      pullRequests: [...others, ...pick.hold],
+    };
+  }
+  if (last === null || answer !== "change" || decision.answer === "change") return answered;
+  // Another answer can touch other work, so the user is asked again about what they let go.
+  return {
+    ...answered,
+    pick: { ...last, letGo: [], undecided: [...last.undecided, ...last.letGo] },
+  };
+}
+
+/** Whether the user's answer in `saved` was given after the one in `listed`. */
+export const isAnsweredLater = (saved: SeenDecision, listed: SeenDecision) =>
+  saved.round === listed.round &&
+  saved.answeredAt !== null &&
+  (listed.answeredAt === null || Date.parse(saved.answeredAt) > Date.parse(listed.answeredAt));
 
 /** One-way doors first, then what the agent was least sure of. Unknown counts as the worse one. */
 const urgency = (decision: InitiativeRunDecision) =>
@@ -251,7 +304,10 @@ export function interviewStepOf(
   return [...problems, ...waiting].some((decision) => decision.id === id) ? "overview" : "summary";
 }
 
-/** Where saving an answer leads: the next question that still needs the user, or the summary. */
+/**
+ * Where a saved answer leads: the next question that still needs the user, or the summary. The same
+ * question, as long as it needs an answer or a pick itself.
+ */
 export function interviewStepAfter(
   interview: InitiativeInterview,
   answered: InitiativeRunDecision["id"],
@@ -259,7 +315,12 @@ export function interviewStepAfter(
   const { unanswered, unpicked } = finishPreview(interview);
   const questions = numberedQuestions(interview);
   const next = questions
-    .slice(questions.findIndex(({ id }) => id === answered) + 1)
+    .slice(
+      Math.max(
+        0,
+        questions.findIndex(({ id }) => id === answered),
+      ),
+    )
     .find((question) => unanswered.includes(question) || unpicked.includes(question));
   return next?.id ?? "summary";
 }

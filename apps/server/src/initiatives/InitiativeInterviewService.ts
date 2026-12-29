@@ -12,6 +12,7 @@ import {
   type InitiativeRunKeepAfterAllInput,
   type InitiativeRunRetryReadyInput,
   isAnswerable,
+  isOneWayDoor,
 } from "@t3tools/contracts/initiativeRun";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -39,8 +40,9 @@ import * as InitiativeRunFeed from "./InitiativeRunFeed.ts";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import * as InitiativeRunWatch from "./InitiativeRunWatch.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
-import { readInterviewFacts } from "./interviewFacts.ts";
+import { answerTime, readInterviewFacts } from "./interviewFacts.ts";
 import {
+  decisionVersion,
   finishBlocker,
   interviewFingerprint,
   isBlocking,
@@ -121,14 +123,6 @@ const otherHead = (now: Head, letGo: Head) =>
   now == null || letGo == null || isSameHead(now, letGo) ? null : now;
 
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
-const laterThan = (last: string | null) =>
-  Effect.map(DateTime.now, (now) =>
-    DateTime.formatIso(
-      last === null
-        ? now
-        : DateTime.max(now, DateTime.add(DateTime.makeUnsafe(last), { milliseconds: 1 })),
-    ),
-  );
 
 const isPending = (row: Row) =>
   row.state === "released" && row.readyAt === null && row.readyError === null;
@@ -499,6 +493,17 @@ const make = Effect.gen(function* () {
         if (input.answer !== null && input.choice !== decision.choice) {
           return yield* refuse("changed", "The agent changed what it chose. Look at it again.");
         }
+        if (input.answer !== null && input.version !== decisionVersion(decision)) {
+          if (input.version !== undefined) {
+            return yield* refuse("changed", "The agent changed this decision. Look at it again.");
+          }
+          if (isOneWayDoor(decision)) {
+            return yield* refuse(
+              "invalid",
+              "This is a one-way door, so only an up-to-date app can answer it. Update or reload the app.",
+            );
+          }
+        }
         const rows = input.pick === undefined ? [] : yield* runs.pullRequests(run.runId);
         const known = (keys: InitiativeRunPick["hold"]) =>
           rows.flatMap(({ host, repository, number }) =>
@@ -521,7 +526,8 @@ const make = Effect.gen(function* () {
           decision.answerText === text &&
           Equal.equals(pick, decision.pick)
         ) {
-          return { answeredAt: decision.answeredAt };
+          // Not the saved version: the page may not have seen all that this one holds.
+          return { answeredAt: input.answeredAt };
         }
         if (input.answeredAt !== decision.answeredAt) {
           return yield* refuse(
@@ -529,8 +535,8 @@ const make = Effect.gen(function* () {
             "You answered this somewhere else since. Look at it first.",
           );
         }
-        // Stays when it is cleared, and never repeats: it tells an answer sent before from one after.
-        const answeredAt = yield* laterThan(decision.answeredAt);
+        // Stays when it is cleared.
+        const answeredAt = yield* answerTime(decision.answeredAt);
         yield* runs.updateDecision(run.runId, input.decisionId, {
           answer: input.answer,
           answerText: text,

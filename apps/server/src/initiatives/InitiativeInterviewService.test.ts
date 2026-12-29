@@ -24,7 +24,7 @@ import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import * as InitiativeRunWatch from "./InitiativeRunWatch.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
 import * as InitiativeWorkerStart from "./InitiativeWorkerStart.ts";
-import { reviewCovers } from "./runInterview.ts";
+import { decisionVersion, reviewCovers } from "./runInterview.ts";
 import * as RunMessages from "./runMessages.ts";
 import * as RunPullRequestPolicy from "./RunPullRequestPolicy.ts";
 
@@ -77,6 +77,9 @@ const makeInterviewKit = Effect.fn("makeInterviewKit")(function* (kit: HeldPullR
     ) =>
       Effect.flatMap(runs.decisions(input.runId), (saved) =>
         server.answer({
+          ...saved
+            .filter(({ decisionId }) => decisionId === input.decisionId)
+            .map((decision) => ({ version: decisionVersion(decision) }))[0],
           choice: saved.find(({ decisionId }) => decisionId === input.decisionId)?.choice ?? null,
           round: saved.find(({ decisionId }) => decisionId === input.decisionId)?.round ?? 1,
           answeredAt:
@@ -463,6 +466,9 @@ it.effect("an answer that was under way doesn't replace a newer one", () =>
       yield* send([1], []);
       // Sent again because its reply got lost.
       yield* send([1], []);
+      // The same text from a page that hasn't seen that pick, which it must not take for its own.
+      const same = { ...run.ref, decisionId, answer: "change", text: "The other one" } as const;
+      expect(yield* service.answer({ ...same, answeredAt })).toEqual({ answeredAt });
       expect(yield* refusal(send([], [1]))).toMatchObject({ reason: "changed" });
       expect(yield* runs.decisions(run.runId)).toMatchObject([{ pick: { hold: [prKey(1)] } }]);
     }),
@@ -698,6 +704,32 @@ it.effect("an answer isn't saved for a choice that the user didn't see", () =>
         reason: "changed",
       });
       yield* service.answer({ ...keep, choice: "Moment" });
+    }),
+  ),
+);
+
+it.effect("an answer counts only for the kind of door that the user saw", () =>
+  withInterview(({ start, service, serve, runs, decide }) =>
+    Effect.gen(function* () {
+      const run = yield* start({ a: { number: 1 } });
+      const decisionId = yield* run.decide("a", "Dates?");
+      yield* run.end;
+      const readVersion = Effect.map(run.interview, ({ decisions }) => decisions[0]!.version!);
+      const seen = yield* readVersion;
+      yield* decide(run.worker("a"), { id: decisionId, undoable: false });
+      const keep = { ...run.ref, decisionId, answer: "keep" } as const;
+      expect(yield* refusal(service.answer({ ...keep, version: seen }))).toEqual({
+        reason: "changed",
+        message: "The agent changed this decision. Look at it again.",
+      });
+      // An older app, which can't say what it showed.
+      const { service: server } = yield* serve;
+      const shown = { choice: "Temporal", round: 1, answeredAt: null };
+      expect(yield* refusal(server.answer({ ...keep, ...shown }))).toMatchObject({
+        reason: "invalid",
+      });
+      expect((yield* runs.decisions(run.runId))[0]!.answer).toBeNull();
+      yield* service.answer({ ...keep, version: yield* readVersion });
     }),
   ),
 );

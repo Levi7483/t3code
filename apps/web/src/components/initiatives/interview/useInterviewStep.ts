@@ -4,7 +4,7 @@ import {
   interviewStepAfter,
   interviewStepOf,
   interviewSteps,
-  isPickOpen,
+  type SentAnswer,
 } from "@t3tools/client-runtime/initiative-interview";
 import {
   findQuestionExplanation,
@@ -37,7 +37,9 @@ import {
   focusDecision,
   scrollToDecision,
 } from "./DecisionCard";
+import { hasAnswer } from "./decisionSaves";
 import { createInterviewDrafts } from "./interviewDrafts";
+import type { InterviewActions } from "./useInterviewActions";
 
 interface KeptPlace {
   readonly step: InterviewStep;
@@ -56,13 +58,14 @@ export function useInterviewStep({
   threadRef,
   interview,
   contentRef,
-  canAnswer,
+  actions,
   linkedExplanation,
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly interview: InitiativeInterview;
   readonly contentRef: RefObject<HTMLElement | null>;
-  readonly canAnswer: boolean;
+  /** Null when nothing can be answered. */
+  readonly actions: InterviewActions | null;
   /** The one in the address. Read only when this mounts. */
   readonly linkedExplanation: ThreadId | null;
 }) {
@@ -73,7 +76,7 @@ export function useInterviewStep({
   const isPreferenceKnown = useClientSettingsHydrationStatus() !== "pending";
   // What is left to answer in another round is new.
   const placeKey = `${run.id}:${run.round}`;
-  const steps = canAnswer ? interviewSteps(interview) : [];
+  const steps = actions !== null ? interviewSteps(interview) : [];
   const isStepped = isPreferred && steps.length > 0;
   const known = (step: InterviewStep | undefined) =>
     step !== undefined && steps.includes(step) ? step : "overview";
@@ -81,8 +84,8 @@ export function useInterviewStep({
   /** The card with the focus, or the last one that had it. */
   const lastFocused = useRef<InitiativeRunDecisionId | null>(null);
   const toFocus = useRef<InterviewStep | null>(null);
-  /** Goes up each time another step shows. */
-  const visits = useRef(0);
+  /** Goes up with each click and key, wherever it goes, and when another step shows. */
+  const touches = useRef(0);
 
   const focusOn = (target: InterviewStep) => {
     if (target === "overview" || target === "summary") {
@@ -99,7 +102,7 @@ export function useInterviewStep({
     useKeptPlaces.setState({ [placeKey]: { step, isWholePage: false } });
   };
   const startStep = useEffectEvent((step: InterviewStep | null) => {
-    visits.current += 1;
+    touches.current += 1;
     const target = toFocus.current;
     toFocus.current = null;
     if (step === null) return;
@@ -161,23 +164,35 @@ export function useInterviewStep({
     show(step, target);
   };
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens to the window, as the user can go on outside of this page too
+  useEffect(() => {
+    const listening = new AbortController();
+    const options = { capture: true, signal: listening.signal };
+    const touch = (isNew: boolean) => {
+      if (isNew) touches.current += 1;
+    };
+    // Neither the second click of a double-click nor a key that is held down is a new one.
+    window.addEventListener("click", ({ detail }) => touch(detail < 2), options);
+    window.addEventListener("keydown", ({ repeat }) => touch(!repeat), options);
+    return () => listening.abort();
+  }, []);
   const [saved, setSaved] = useState<{
     readonly id: InitiativeRunDecisionId;
-    readonly visit: number;
+    readonly sent: SentAnswer;
+    readonly touch: number;
   } | null>(null);
-  const goOn = useEffectEvent((id: InitiativeRunDecisionId, visit: number) => {
-    // The user went on meanwhile, also if they are back by now.
-    if (visit !== visits.current) return;
-    if (shown === id) go(interviewStepAfter(interview, id));
+  /** Leads on only from the user's own answer, as the page shows it, with nothing done since. */
+  const goOn = useEffectEvent(({ id, sent, touch }: NonNullable<typeof saved>) => {
+    const decision = decisions.find((entry) => entry.id === id);
+    if (shown !== id || touch !== touches.current || !decision || !hasAnswer(decision, sent))
+      return;
+    const next = interviewStepAfter(interview, id);
+    if (next !== id) go(next);
   });
-  /** Also when the reply to a pick comes before the page shows that pick. */
-  const isStillAsked = decisions.some(
-    (decision) => decision.id === saved?.id && isPickOpen(decision),
-  );
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a save can end after other answers came in, so the next step is chosen from what is shown then
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a save ends outside of React, and the next step is chosen from what the page shows then
   useEffect(() => {
-    if (saved !== null && !isStillAsked) goOn(saved.id, saved.visit);
-  }, [saved, isStillAsked]);
+    if (saved !== null) goOn(saved);
+  }, [saved]);
 
   const isWholePage = isPreferenceKnown && shown === null;
   const noteOnWholePage = (step: InterviewStep) => {
@@ -213,10 +228,16 @@ export function useInterviewStep({
       if (shown === null) focusDecision(id);
       else go(interviewStepOf(interview, id), id);
     },
-    /** Call when an answer is sent, and what it returns once that is saved. */
-    onAnswer: (id: InitiativeRunDecisionId) => {
-      const visit = visits.current;
-      return () => setSaved({ id, visit });
+    /** The same ones, but a saved answer leads on. */
+    actions: actions && {
+      ...actions,
+      answer: async (...args: Parameters<InterviewActions["answer"]>) => {
+        const [{ id }, answer, text, pick] = args;
+        const touch = touches.current;
+        const failure = await actions.answer(...args);
+        if (failure === null) setSaved({ id, sent: { answer, text, pick }, touch });
+        return failure;
+      },
     },
     onFocus: (target: Element) => {
       const id = decisionAround(target, decisions);

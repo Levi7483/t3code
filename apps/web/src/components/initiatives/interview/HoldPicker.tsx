@@ -53,22 +53,17 @@ export const useHasUnsavedPick = (decisions: ReadonlyArray<InitiativeRunDecision
 /** Asks which pull requests a changed answer holds, where T3 found none that was built on it. */
 export function HoldPicker({
   threadRef,
-  decision: listed,
+  decision,
   pullRequests,
   actions,
-  onSave,
-  onCancel,
+  onSaved,
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly decision: InitiativeRunDecision;
   readonly pullRequests: ReadonlyArray<InitiativeRunPullRequest>;
   readonly actions: InterviewActions;
-  /**
-   * What it returns is called once it is saved, unless the user works somewhere else by then. The
-   * form is gone after this, and the focus with it.
-   */
-  readonly onSave: () => () => void;
-  readonly onCancel: () => void;
+  /** The form is gone after this, and the focus with it. */
+  readonly onSaved: () => void;
 }) {
   const { environmentId, threadId } = threadRef;
   // Keeps the tasks up to date, whose titles say more than a number.
@@ -79,7 +74,7 @@ export function HoldPicker({
   const gt = useGT();
   const headingId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
-  const { isSaving, error, decision } = useDecisionSave(actions.runId, listed, "pick");
+  const { isSaving, error } = useDecisionSave(actions.runId, decision, "pick");
   const draft = usePickDrafts((drafts) => draftOf(drafts, decision));
   const { id, pick, answerText, answeredAt } = decision;
   if (!canPick(decision) || pick === null || answerText === null) return null;
@@ -108,9 +103,6 @@ export function HoldPicker({
   const isHeld = (pr: InitiativeRunPullRequest) => held.has(pullRequestKey(pr));
   const holdsAny = offered.some(isHeld);
   const save = async () => {
-    const onSaved = onSave();
-    // The form can be gone before the reply.
-    const card = rootRef.current?.closest("article");
     const keysOf = (prs: ReadonlyArray<InitiativeRunPullRequest>) =>
       prs.map(({ host, repository, number }) => ({ host, repository, number }));
     const sentDraft = usePickDrafts.getState()[id];
@@ -121,14 +113,7 @@ export function HoldPicker({
     if (failure !== null) return;
     const focused = document.activeElement;
     if (usePickDrafts.getState()[id] === sentDraft) setDraft(undefined);
-    if (
-      focused === document.body ||
-      rootRef.current?.contains(focused) === true ||
-      // Safari focuses the card, not the button that is clicked in it.
-      focused === card
-    ) {
-      onSaved();
-    }
+    if (focused === document.body || rootRef.current?.contains(focused) === true) onSaved();
   };
   return (
     <div
@@ -200,7 +185,7 @@ export function HoldPicker({
             disabled={isSaving}
             onClick={() => {
               setDraft(undefined);
-              onCancel();
+              onSaved();
             }}
           >
             <T>Cancel</T>

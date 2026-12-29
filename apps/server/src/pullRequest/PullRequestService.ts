@@ -3051,6 +3051,7 @@ const make = Effect.gen(function* () {
             action: input.action,
             caller,
             confirmHeld: input.confirmHeld === true,
+            confirmedDecisions: input.confirmedDecisions,
             stackNumbers: input.expectedStackHeads?.map(({ number }) => number),
             operation: "runAction",
           },
