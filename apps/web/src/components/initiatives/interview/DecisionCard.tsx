@@ -57,10 +57,10 @@ import type { InterviewActions } from "./useInterviewActions";
 type PullRequests = ReadonlyArray<InitiativeRunPullRequest>;
 
 /**
- * Called once an answer is saved and nothing more is asked about it, unless the user went on
- * somewhere else meanwhile.
+ * Called when an answer is sent. What it returns is called once that is saved and nothing more is
+ * asked about it, unless the user works somewhere else by then.
  */
-type OnAnswered = (id: InitiativeRunDecisionId) => void;
+type OnAnswer = (id: InitiativeRunDecisionId) => () => void;
 
 /** Stands for the user's own words among the options. */
 const OWN_WORDS = "";
@@ -143,7 +143,7 @@ export function DecisionCard({
   pullRequests,
   actions,
   hidden,
-  onAnswered,
+  onAnswer,
   children,
 }: {
   readonly threadRef: ScopedThreadRef;
@@ -154,7 +154,7 @@ export function DecisionCard({
   readonly actions?: InterviewActions | null;
   /** Keeps what goes on in it, such as an answer on its way, without showing it. */
   readonly hidden?: boolean;
-  readonly onAnswered?: OnAnswered | undefined;
+  readonly onAnswer?: OnAnswer | undefined;
   readonly children?: ReactNode;
 }) {
   const m = useMessages();
@@ -304,7 +304,7 @@ export function DecisionCard({
             decision={decision}
             pullRequests={pullRequests}
             actions={actions}
-            onAnswered={onAnswered}
+            onAnswer={onAnswer}
           />
         )}
         <div className="flex flex-wrap items-center gap-2">
@@ -395,13 +395,13 @@ function Answer({
   decision,
   pullRequests,
   actions,
-  onAnswered,
+  onAnswer,
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly decision: InitiativeRunDecision;
   readonly pullRequests: PullRequests;
   readonly actions: InterviewActions;
-  readonly onAnswered: OnAnswered | undefined;
+  readonly onAnswer: OnAnswer | undefined;
 }) {
   const gt = useGT();
   const locale = useLocale();
@@ -450,7 +450,8 @@ function Answer({
     const now = document.activeElement;
     const isKept = rootRef.current?.contains(now) === true && now?.matches(":disabled") === false;
     if (isHere && !isKept) button?.focus({ preventScroll: true });
-    return isHere;
+    // Safari focuses the card, not the button that is clicked in it.
+    return isHere || focused === rootRef.current?.closest("article");
   };
   const save = async (
     request: ReturnType<InterviewActions["answer"]>,
@@ -463,13 +464,14 @@ function Answer({
   ) => {
     setIsSaving(true);
     setError(null);
+    const goOn = isAnswered ? onAnswer?.(id) : undefined;
     const failure = await request;
     const hadFocus = refocus(failure === null ? button : retryButton, () => {
       setIsSaving(false);
       setError(failure);
       if (failure === null) setDraft(undefined);
     });
-    if (failure === null && isAnswered && hadFocus) onAnswered?.(id);
+    if (failure === null && hadFocus) goOn?.();
   };
   const saveChange = (replaced: SeenDecision) => {
     setConfirming(null);
@@ -659,9 +661,12 @@ function Answer({
             decision={decision}
             pullRequests={pullRequests}
             actions={actions}
-            onSaved={() => {
-              focusDecision(id);
-              onAnswered?.(id);
+            onSave={() => {
+              const goOn = onAnswer?.(id);
+              return () => {
+                focusDecision(id);
+                goOn?.();
+              };
             }}
             onCancel={() => focusDecision(id)}
           />

@@ -338,16 +338,12 @@ it("goes one question at a time to a summary, and an answer leads to the next op
   await expect.element(card(COLORS)).not.toBeInTheDocument();
   await expect.element(navigation("Back")).not.toBeInTheDocument();
 
-  // With the keyboard, and the rest of a double-click doesn't answer the next one.
   navigation("Next").element().focus();
   await userEvent.keyboard("{Enter}");
   await isAlone(FRAMEWORK);
   await expect.element(card(FRAMEWORK).getByText("1/3")).toBeVisible();
   await button(FRAMEWORK, "Approve").click();
   await isAlone(COLORS);
-  button(COLORS, "Keep")
-    .element()
-    .dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
   await navigation("Next").click();
   await isAlone(HOSTING);
   expect(calls).toHaveLength(1);
@@ -428,8 +424,11 @@ it("keeps the place, what was typed and a failed answer when the way to show the
   // An answer that is saved late leaves the user where they went.
   await button(many[7]!, "Keep").click();
   await navigation("Back").click();
+  await navigation("Next").click();
   Deferred.doneUnsafe(release[1], Effect.void);
-  await expect.element(page.getByText("1 of 9 decisions answered")).toBeVisible();
+  await expect.element(card(many[7]!).getByText("Saved")).toBeVisible();
+  await expect.element(card(many[7]!)).toHaveFocus();
+  await navigation("Back").click();
   await navigation("Back").click();
   await expect.element(card(many[5]!)).toHaveFocus();
   await navigation("Next").click();
@@ -487,6 +486,85 @@ it("one at a time, the explanation beside the question is always its own", async
   await expect.element(card(COLORS)).toHaveAttribute("aria-current", "true");
   await expect.element(pane()).toBeVisible();
   await expect.element(card(HOSTING)).not.toBeInTheDocument();
+});
+
+it("one at a time, whatever changes the question settles the explanation too", async () => {
+  await using opened = await openInterview("interview-steps-settle", {
+    decisions: [FRAMEWORK, COLORS, HOSTING].map(explained),
+  });
+  const { router } = opened.app;
+  await explain(opened.server, FRAMEWORK);
+  const { href } = router.state.location;
+  await button(HOSTING, "Change").click();
+  await showOneAtATime(true);
+  await expect.element(card(HOSTING)).toBeVisible();
+  await expect.element(pane()).not.toBeInTheDocument();
+  await button(HOSTING, "Cancel").click();
+
+  await explain(opened.server, HOSTING);
+  opened.server.setDecision(HOSTING, { important: false });
+  await expect
+    .element(page.getByRole("region", { name: "Overview of the interview" }))
+    .toBeVisible();
+  await expect.element(pane()).not.toBeInTheDocument();
+
+  // A link leads to its question, wherever the user was.
+  await router.navigate({ to: "/initiatives" });
+  await router.navigate({ href });
+  await expect.element(card(FRAMEWORK)).toHaveAttribute("aria-current", "true");
+  await expect.element(pane()).toBeVisible();
+});
+
+it("one at a time, ignores only the rest of a double-click after the question changed", async () => {
+  await using opened = await openInterview("interview-steps-clicks", {
+    decisions: [FRAMEWORK, COLORS, HOSTING].map(explained),
+  });
+  const { calls } = opened.server;
+  await showOneAtATime(true);
+  await navigation("Next").click();
+  await expect.element(card(FRAMEWORK)).toHaveFocus();
+  button(FRAMEWORK, "Keep").element().focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(card(COLORS)).toHaveFocus();
+  expect(calls).toHaveLength(1);
+  const clickKeep = (question: string, detail: number) => {
+    const keep = button(question, "Keep").element();
+    const { x, y } = keep.getBoundingClientRect();
+    keep.dispatchEvent(
+      new MouseEvent("click", {
+        bubbles: true,
+        cancelable: true,
+        detail,
+        clientX: x + 5,
+        clientY: y + 5,
+      }),
+    );
+  };
+  clickKeep(COLORS, 1);
+  await expect.element(card(HOSTING)).toHaveFocus();
+  clickKeep(HOSTING, 2);
+  button(HOSTING, "Keep").element().focus();
+  expect(calls).toHaveLength(2);
+  await userEvent.keyboard("{Enter}");
+  await expect
+    .element(page.getByRole("region", { name: "Summary of the interview" }))
+    .toBeVisible();
+  expect(calls).toHaveLength(3);
+});
+
+it("one at a time, a saved answer leads to what is open by then", async () => {
+  const release = Deferred.makeUnsafe<void>();
+  await using opened = await openInterview("interview-steps-newest", {
+    decisions: [FRAMEWORK, COLORS, HOSTING].map(explained),
+    reply: (save) => Effect.andThen(Deferred.await(release), save),
+  });
+  await showOneAtATime(true);
+  await navigation("Next").click();
+  await button(FRAMEWORK, "Keep").click();
+  opened.server.setDecision(COLORS, { answer: "keep", answeredAt: "2026-03-17T20:00:00.000Z" });
+  await expect.element(page.getByText("1 of 3 decisions answered")).toBeVisible();
+  Deferred.doneUnsafe(release, Effect.void);
+  await expect.element(card(HOSTING)).toHaveFocus();
 });
 
 it("an answer begun before another one was saved elsewhere replaces it only when the user says so", async () => {

@@ -55,15 +55,18 @@ export function HoldPicker({
   decision,
   pullRequests,
   actions,
-  onSaved,
+  onSave,
   onCancel,
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly decision: InitiativeRunDecision;
   readonly pullRequests: ReadonlyArray<InitiativeRunPullRequest>;
   readonly actions: InterviewActions;
-  /** The form is gone after this, and the focus with it. */
-  readonly onSaved: () => void;
+  /**
+   * What it returns is called once it is saved, unless the user works somewhere else by then. The
+   * form is gone after this, and the focus with it.
+   */
+  readonly onSave: () => () => void;
   readonly onCancel: () => void;
 }) {
   const { environmentId, threadId } = threadRef;
@@ -101,6 +104,7 @@ export function HoldPicker({
   const isHeld = (pr: InitiativeRunPullRequest) => held.has(pullRequestKey(pr));
   const holdsAny = offered.some(isHeld);
   const save = async () => {
+    const onSaved = onSave();
     const keysOf = (prs: ReadonlyArray<InitiativeRunPullRequest>) =>
       prs.map(({ host, repository, number }) => ({ host, repository, number }));
     setIsSaving(true);
@@ -113,8 +117,16 @@ export function HoldPicker({
     setError(failure);
     if (failure !== null) return;
     const focused = document.activeElement;
+    const card = rootRef.current?.closest("article");
     setDraft(undefined);
-    if (focused === document.body || rootRef.current?.contains(focused) === true) onSaved();
+    if (
+      focused === document.body ||
+      rootRef.current?.contains(focused) === true ||
+      // Safari focuses the card, not the button that is clicked in it.
+      focused === card
+    ) {
+      onSaved();
+    }
   };
   return (
     <div

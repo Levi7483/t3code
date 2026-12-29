@@ -35,7 +35,6 @@ import {
   WorkspaceBreadcrumbSeparator,
 } from "../../WorkspaceBreadcrumb";
 import { WorkspacePageHeader } from "../../WorkspacePageHeader";
-import { LandedClickGuard, useLandedClicks } from "../../chat/LandedClickGuard";
 import { ExplanationBeside } from "../ExplanationBeside";
 import { NotLoaded, UpdatesStopped } from "../PanelMessage";
 import { RUN_END_REASONS } from "../runEndReasons";
@@ -48,6 +47,7 @@ import { ReworkList } from "./ReworkList";
 import { RunPullRequests } from "./RunPullRequests";
 import { type InterviewActions, useInterviewActions } from "./useInterviewActions";
 import { type InterviewStepping, useInterviewStep } from "./useInterviewStep";
+import { useRepeatedClicks } from "./useRepeatedClicks";
 import { useSteadyCards } from "./useSteadyCards";
 
 /** Where the user goes through what the agents decided while an initiative ran on its own. */
@@ -182,8 +182,7 @@ function Interview({
   });
   const { step } = stepping;
   useSteadyCards(contentRef, stepping.onCardsShown);
-  // Saving an answer brings the next question under the pointer.
-  const clicks = useLandedClicks([step ?? "all"]);
+  const ignoreRepeated = useRepeatedClicks(step ?? "all", contentRef);
   /** Whether a part of the page is hidden, which shows only at `at` when it goes step by step. */
   const isHiddenAt = (at: InterviewStep) => step !== null && step !== at;
   const isHiddenQuestion = (id: InitiativeRunDecisionId) => places.has(id) && isHiddenAt(id);
@@ -200,14 +199,14 @@ function Interview({
           pullRequests={pullRequests}
           actions={by}
           hidden={isHiddenQuestion(decision.id)}
-          onAnswered={stepping.afterAnswer}
+          onAnswer={stepping.onAnswer}
         />
       ))}
     </ul>
   );
   const hasPullRequests = pullRequests.some(({ state }) => state !== "before");
   return (
-    <>
+    <div className="contents" onClickCapture={ignoreRepeated}>
       {step === null ? null : <InterviewStepNav interview={interview} stepping={stepping} />}
       <div
         ref={contentRef}
@@ -221,10 +220,7 @@ function Interview({
         onFocus={({ target }) => stepping.onFocus(target)}
         className="scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto overscroll-y-contain outline-none"
       >
-        <LandedClickGuard
-          guarded={clicks.moved}
-          className="mx-auto flex w-full max-w-3xl flex-col gap-8 p-4 sm:p-6"
-        >
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 p-4 sm:p-6">
           <div className="flex flex-col gap-3 text-sm empty:hidden">
             {notice}
             {isHiddenAt("overview") && isHiddenAt("summary") ? null : (
@@ -306,7 +302,7 @@ function Interview({
               {cards(sections.settled, null)}
             </Section>
           )}
-        </LandedClickGuard>
+        </div>
       </div>
       {answering === null || onlyWaits ? null : (
         <FinishBar
@@ -317,7 +313,7 @@ function Interview({
           onFinished={() => contentRef.current?.focus({ preventScroll: true })}
         />
       )}
-    </>
+    </div>
   );
 }
 

@@ -4,6 +4,7 @@ import {
   interviewStepAfter,
   interviewStepOf,
   interviewSteps,
+  isPickOpen,
 } from "@t3tools/client-runtime/initiative-interview";
 import {
   findQuestionExplanation,
@@ -16,7 +17,14 @@ import type {
   InitiativeRunDecisionId,
 } from "@t3tools/contracts/initiativeRun";
 import { useRouter } from "@tanstack/react-router";
-import { type RefObject, useEffect, useEffectEvent, useLayoutEffect, useRef } from "react";
+import {
+  type RefObject,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { useClientSettings, useClientSettingsHydrationStatus } from "~/hooks/useSettings";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
@@ -73,6 +81,8 @@ export function useInterviewStep({
   /** The card with the focus, or the last one that had it. */
   const lastFocused = useRef<InitiativeRunDecisionId | null>(null);
   const toFocus = useRef<InterviewStep | null>(null);
+  /** Goes up each time another step shows. */
+  const visits = useRef(0);
 
   const focusOn = (target: InterviewStep) => {
     if (target === "overview" || target === "summary") {
@@ -89,6 +99,7 @@ export function useInterviewStep({
     useKeptPlaces.setState({ [placeKey]: { step, isWholePage: false } });
   };
   const startStep = useEffectEvent((step: InterviewStep | null) => {
+    visits.current += 1;
     const target = toFocus.current;
     toFocus.current = null;
     if (step === null) return;
@@ -105,33 +116,64 @@ export function useInterviewStep({
     const sideChats = appAtomRegistry.get(environmentThreadShells.sideChatsAtom(threadRef));
     return findQuestionExplanation(sideChats, questionExplanationDigest(explained)).started;
   };
+  const openExplanation = place?.open ?? null;
+  const openId = openExplanation?.id ?? null;
+  const explainedId =
+    openExplanation === null ? null : decisionExplainedBy(openExplanation, threadRef, decisions);
+  const explainedStep = explainedId === null ? null : interviewStepOf(interview, explainedId);
+  const toReveal = useRef(linkedExplanation);
+  const settledStep = useRef<InterviewStep | null>(null);
+  /**
+   * Keeps the step and the open explanation on the same decision, whatever changed one of them. The
+   * explanation follows a new step. An explanation that a link or the browser's history opened leads
+   * to its own step.
+   */
+  const settle = useEffectEvent((step: InterviewStep | null) => {
+    const isNewStep = settledStep.current !== step;
+    settledStep.current = step;
+    // Read live: what is open can be a moment behind the address.
+    const { explain } = explanationSearchFromUrl(router.latestLocation.search);
+    const isCurrent = explain !== undefined && explain === openId;
+    if (explain !== undefined && explain === toReveal.current) {
+      if (!isCurrent) return;
+      toReveal.current = null;
+      if (explainedId === null || explainedStep === null) return;
+      if (step === null) focusDecision(explainedId);
+      else show(explainedStep, explainedId);
+    } else if (step === null) {
+      return;
+    } else if (isNewStep) {
+      place?.follow?.(isCurrent && explainedStep === step ? openId : explanationOf(step));
+    } else if (isCurrent && explainedId !== null && explainedStep !== null) {
+      if (explainedStep !== step) show(explainedStep, explainedId);
+    }
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the explanation is in the browser's address, which its history, a link and the step on screen all change
+  useEffect(() => {
+    if (isPreferenceKnown) settle(shown);
+  }, [isPreferenceKnown, shown, openId, explainedStep]);
+
   const go = (step: InterviewStep, target?: InterviewStep) => {
-    if (step !== shown) place?.follow?.(explanationOf(step));
+    // The user goes on before a linked explanation was found.
+    toReveal.current = null;
     show(step, target);
   };
 
-  const openExplanation = place?.open ?? null;
-  const openId = openExplanation?.id ?? null;
-  const toReveal = useRef(linkedExplanation);
-  const revealExplained = useEffectEvent((shownId: ThreadId | null) => {
-    if (shownId === null || openExplanation === null) return;
-    const isLinked = shownId === toReveal.current;
-    if (isLinked) toReveal.current = null;
-    else if (
-      shown === null ||
-      // The user has gone on since, and the address with them.
-      explanationSearchFromUrl(router.latestLocation.search).explain !== shownId
-    ) {
-      return;
-    }
-    const id = decisionExplainedBy(openExplanation, threadRef, decisions);
-    if (id === null) return;
-    if (shown === null) return focusDecision(id);
-    const step = interviewStepOf(interview, id);
-    if (isLinked || step !== shown) show(step, id);
+  const [saved, setSaved] = useState<{
+    readonly id: InitiativeRunDecisionId;
+    readonly visit: number;
+  } | null>(null);
+  const goOn = useEffectEvent((id: InitiativeRunDecisionId, visit: number) => {
+    // The user went on meanwhile, also if they are back by now.
+    if (visit !== visits.current) return;
+    const decision = decisions.find((entry) => entry.id === id);
+    if (shown !== id || (decision !== undefined && isPickOpen(decision))) return;
+    go(interviewStepAfter(interview, id));
   });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a reload, a link or a step in the browser's history that opens an explanation leads to its decision
-  useEffect(() => revealExplained(isPreferenceKnown ? openId : null), [isPreferenceKnown, openId]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a save can end after other answers came in, so the next step is chosen from what is shown then
+  useEffect(() => {
+    if (saved !== null) goOn(saved.id, saved.visit);
+  }, [saved]);
 
   const isWholePage = isPreferenceKnown && shown === null;
   const noteOnWholePage = (step: InterviewStep) => {
@@ -167,11 +209,10 @@ export function useInterviewStep({
       if (shown === null) focusDecision(id);
       else go(interviewStepOf(interview, id), id);
     },
-    afterAnswer: (id: InitiativeRunDecisionId) => {
-      // Read live: the user can go on before the answer is saved.
-      if (shown !== null && known(useKeptPlaces.getState()[placeKey]?.step) === id) {
-        go(interviewStepAfter(interview, id));
-      }
+    /** Call when an answer is sent, and what it returns once that is saved. */
+    onAnswer: (id: InitiativeRunDecisionId) => {
+      const visit = visits.current;
+      return () => setSaved({ id, visit });
     },
     onFocus: (target: Element) => {
       const id = decisionAround(target, decisions);
