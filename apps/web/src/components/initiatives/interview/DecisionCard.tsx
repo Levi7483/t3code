@@ -177,7 +177,7 @@ export function DecisionCard({
           <div className="flex items-baseline justify-between gap-3">
             <h3
               id={headingId}
-              className="min-w-0 flex-1 font-medium wrap-anywhere"
+              className="min-w-0 flex-1 font-medium whitespace-pre-wrap wrap-anywhere"
               dir={textDirection(question)}
             >
               {question}

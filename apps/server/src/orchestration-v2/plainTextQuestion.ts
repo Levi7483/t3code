@@ -10,6 +10,7 @@ import {
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   type OrchestrationV2ServerCommand,
+  type OrchestrationV2UserInputQuestion,
 } from "@t3tools/contracts/orchestrationV2";
 import { MAX_EARLIER_REPLIES_LENGTH } from "@t3tools/provider-core/server/waitingQuestion";
 import { latestExecutedRun, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
@@ -262,3 +263,45 @@ export const mayContainQuestion = (text: string) => {
     WAITING_PHRASES.test(prose.replaceAll("’", "'").replace(/\s+/g, " "))
   );
 };
+
+/**
+ * Puts the context into the text of questions that read the same, for an answer that names its
+ * question by the text alone. Never save it as the question: its text has to stay the same.
+ */
+type AskedQuestion = Pick<OrchestrationV2UserInputQuestion, "question" | "context">;
+
+/** Equal only for the same words about the same thing. A table "Orders" is not "orders". */
+const askedKey = ({ question, context = "" }: AskedQuestion) =>
+  JSON.stringify([question, context].map((text) => text.trim().replace(/\s+/g, " ")));
+
+/**
+ * What to show after a check: the shown questions that still wait, as they are, and the new ones.
+ * An answer that lists an open question again adds nothing and settles nothing.
+ */
+export const joinQuestions = <Shown extends AskedQuestion, Found extends AskedQuestion>({
+  shown,
+  settled,
+  found,
+  openElsewhere,
+}: {
+  readonly shown: ReadonlyArray<Shown>;
+  /** Positions in `shown`. */
+  readonly settled: ReadonlyArray<number>;
+  readonly found: ReadonlyArray<Found>;
+  readonly openElsewhere: ReadonlyArray<AskedQuestion>;
+}) => {
+  const askedNow = new Set(found.map(askedKey));
+  const waiting = shown.filter(
+    (question, index) => !settled.includes(index) || askedNow.has(askedKey(question)),
+  );
+  const known = new Set([
+    ...waiting.map(askedKey),
+    // Without a context, the same words of another agent can be about something else.
+    ...openElsewhere.filter(({ context }) => context !== undefined).map(askedKey),
+  ]);
+  return { waiting, added: found.filter((question) => !known.has(askedKey(question))) };
+};
+
+/** The question as an agent reads it above its answer. It can have asked in many more words. */
+export const askedWithContext = ({ question, context }: AskedQuestion) =>
+  context === undefined ? question : `${context} ${question}`;

@@ -1,0 +1,318 @@
+import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  InitiativeUsage,
+  InitiativeUsageAmount,
+  InitiativeUsageThread,
+  InitiativeWorkKind,
+} from "@t3tools/contracts/initiativeUsage";
+import type { DelegatedTaskRole } from "@t3tools/contracts/orchestrationV2";
+import type { TurnTokenUsage } from "@t3tools/contracts/providerRuntime";
+import type { UsageSpeed } from "@t3tools/provider-core/server/usage";
+
+import { lookupRate, priceUsageWithCacheSavings, type RateTable } from "../usage/usagePricing.ts";
+
+/** How many threads are sent one by one. The rest are added up, so a large initiative stays small. */
+const MAX_THREADS = 100;
+
+const HOUR_MS = 3_600_000;
+
+const SPEEDS: ReadonlyArray<UsageSpeed> = ["standard", "fast", "ultrafast"];
+
+export interface UsageThread {
+  readonly id: ThreadId;
+  readonly parentId: ThreadId | null;
+  readonly relation: "subagent" | "side-chat" | null;
+  /** Started inside the provider, not by T3 Code. */
+  readonly native: boolean;
+  readonly role: DelegatedTaskRole | null;
+  readonly title: string;
+  readonly deleted: boolean;
+}
+
+export interface UsageTurn {
+  readonly threadId: ThreadId;
+  readonly runId: RunId | null;
+  readonly ended: boolean;
+  /** The turn's own use. Null when the provider reported nothing. */
+  readonly usage: TurnTokenUsage | null;
+  readonly model: string | null;
+  /** Null when unknown: the turn is from before it was saved, and its run is gone. */
+  readonly speed: UsageSpeed | null;
+  /** The input of the turn's last request, which tells the price tier of a long prompt. */
+  readonly lastPromptTokens: number | null;
+  readonly cacheTtlMs: number | null;
+  /** Its provider reports the helpers it runs inside a turn with that turn. */
+  readonly reportsHelpers: boolean;
+}
+
+export interface UsageTask {
+  readonly id: InitiativeUsageThread["tasks"][number]["id"];
+  readonly title: string;
+  readonly workerThreadId: ThreadId;
+}
+
+export interface UsageTotalsInput {
+  readonly coordinatorId: ThreadId;
+  readonly threads: ReadonlyArray<UsageThread>;
+  readonly turns: ReadonlyArray<UsageTurn>;
+  readonly marks: ReadonlyMap<RunId, ReadonlySet<InitiativeWorkKind>>;
+  readonly tasks: ReadonlyArray<UsageTask>;
+  readonly rates: {
+    readonly table: RateTable;
+    readonly overrides: RateTable;
+    readonly fetchedAt: string | null;
+  };
+}
+
+type Amount = { -readonly [Key in keyof InitiativeUsageAmount]: InitiativeUsageAmount[Key] };
+
+const none = (): Amount => ({
+  newInputTokens: 0,
+  cachedInputTokens: 0,
+  unsplitInputTokens: 0,
+  outputTokens: 0,
+  costUsd: 0,
+  unpricedTokens: 0,
+});
+
+const add = (to: Amount, amount: InitiativeUsageAmount) => {
+  to.newInputTokens += amount.newInputTokens;
+  to.cachedInputTokens += amount.cachedInputTokens;
+  to.unsplitInputTokens += amount.unsplitInputTokens;
+  to.outputTokens += amount.outputTokens;
+  to.costUsd += amount.costUsd;
+  to.unpricedTokens += amount.unpricedTokens;
+};
+
+const totalTokens = (amount: InitiativeUsageAmount) =>
+  amount.newInputTokens +
+  amount.cachedInputTokens +
+  amount.unsplitInputTokens +
+  amount.outputTokens;
+
+const addTo = <Key>(totals: Map<Key, Amount>, key: Key, amount: InitiativeUsageAmount) => {
+  const total = totals.get(key) ?? none();
+  totals.set(key, total);
+  add(total, amount);
+};
+
+/** The kind that follows from what a thread is for. A builder also plans and fixes, so it has none. */
+const ROLE_KINDS: Record<DelegatedTaskRole, InitiativeWorkKind> = {
+  review: "review",
+  research: "research",
+  test: "testing",
+  design: "other",
+  implementation: "mixed",
+  general: "mixed",
+};
+
+const EFFORT_SUFFIX = /-(?:minimal|low|medium|high|xhigh|max)$/u;
+
+interface Counts {
+  readonly inputTokens: number;
+  /** Undefined when the provider did not say. */
+  readonly cachedInputTokens: number | undefined;
+  readonly cacheCreationTokens: number;
+  readonly outputTokens: number;
+}
+
+/** Adds up what each turn used itself. Every turn lands in one kind, one model and one thread row. */
+export function initiativeUsageTotals({
+  coordinatorId,
+  threads: allThreads,
+  turns,
+  marks,
+  tasks,
+  rates,
+}: UsageTotalsInput): InitiativeUsage {
+  const threads = new Map(allThreads.map((thread) => [thread.id, thread]));
+
+  /** From a thread up to the coordinator, or null for one that isn't part of the initiative. */
+  const pathOf = (id: ThreadId): ReadonlyArray<UsageThread> | null => {
+    const path: UsageThread[] = [];
+    let thread = threads.get(id);
+    while (thread !== undefined && !path.includes(thread)) {
+      path.push(thread);
+      if (thread.id === coordinatorId) return path;
+      if (thread.relation === null || thread.parentId === null) return null;
+      thread = threads.get(thread.parentId);
+    }
+    return null;
+  };
+
+  const kindOfPath = (path: ReadonlyArray<UsageThread>): InitiativeWorkKind => {
+    const thread = path.find(({ native }) => !native);
+    if (thread === undefined) return "mixed";
+    if (thread.id === coordinatorId) return "coordination";
+    if (thread.relation === "side-chat") return "other";
+    return thread.role === null ? "mixed" : ROLE_KINDS[thread.role];
+  };
+
+  // Some agents report the model with its effort level, as in `gemini-4-neon-high`.
+  const modelNames = new Map<string, string>();
+  const modelName = (model: string) => {
+    const known = modelNames.get(model);
+    if (known !== undefined) return known;
+    const base = model.replace(EFFORT_SUFFIX, "");
+    const isPriced = rates.overrides.has(model) || lookupRate(rates.table, model) !== null;
+    const name = !isPriced && lookupRate(rates.table, base) !== null ? base : model;
+    modelNames.set(model, name);
+    return name;
+  };
+
+  const amountOf = (turn: UsageTurn, model: string | null, counts: Counts): Amount => {
+    const { inputTokens, outputTokens } = counts;
+    const cached = Math.min(counts.cachedInputTokens ?? 0, inputTokens);
+    const isSplit = counts.cachedInputTokens !== undefined || inputTokens === 0;
+    const newInput = isSplit ? inputTokens - cached : 0;
+    const cacheWrites = isSplit ? Math.min(counts.cacheCreationTokens, newInput) : 0;
+    const costAt = (speed: UsageSpeed) => {
+      const { costUsd, costSource } = priceUsageWithCacheSavings(
+        rates.table,
+        {
+          model: model ?? "",
+          totals: {
+            uncachedInputTokens: newInput - cacheWrites,
+            cachedInputTokens: isSplit ? cached : 0,
+            cacheCreationTokens: cacheWrites,
+            outputTokens,
+            reasoningTokens: 0,
+          },
+          cacheCreation1hTokens: (turn.cacheTtlMs ?? 0) >= HOUR_MS ? cacheWrites : 0,
+          speed,
+          // A turn sums many requests, and a long prompt costs more per request, not per turn.
+          modelCalls:
+            turn.lastPromptTokens === null || turn.lastPromptTokens === 0
+              ? Infinity
+              : Math.max(1, inputTokens / turn.lastPromptTokens),
+          reportedCostUsd: null,
+        },
+        rates.overrides,
+      );
+      return costSource === "unpriced" ? null : costUsd;
+    };
+    // A turn of unknown speed has a price only if every speed costs the same.
+    const [costUsd = null, ...otherCosts] = (turn.speed === null ? SPEEDS : [turn.speed]).map(
+      costAt,
+    );
+    const isPriced = costUsd !== null && otherCosts.every((cost) => cost === costUsd);
+    const unsplit = isSplit ? 0 : inputTokens;
+    return {
+      newInputTokens: newInput,
+      cachedInputTokens: isSplit ? cached : 0,
+      unsplitInputTokens: unsplit,
+      outputTokens,
+      costUsd: isPriced ? costUsd : 0,
+      unpricedTokens: isPriced ? unsplit : inputTokens + outputTokens,
+    };
+  };
+
+  const total = none();
+  const kinds = new Map<InitiativeWorkKind, Amount>();
+  const models = new Map<string | null, Amount>();
+  const rows = new Map<ThreadId, { readonly total: Amount; helperTokens: number }>();
+  const notCounted = { runningTurns: 0, silentTurns: 0, partialTurns: 0, unclearHelperTurns: 0 };
+
+  const paths = new Map<ThreadId, ReturnType<typeof pathOf>>();
+  for (const turn of turns) {
+    let path = paths.get(turn.threadId);
+    if (path === undefined) {
+      path = pathOf(turn.threadId);
+      paths.set(turn.threadId, path);
+    }
+    if (path === null) continue;
+    const { usage } = turn;
+    if (!turn.ended) {
+      notCounted.runningTurns += 1;
+      continue;
+    }
+    // Its counters describe a local command's output, not model work.
+    if (usage?.localCommand === true) continue;
+    if (usage === null || usage.usageStatus === "unavailable") {
+      notCounted.silentTurns += 1;
+      continue;
+    }
+    const { otherUsage } = usage;
+    if (
+      usage.usageStatus === "partial" ||
+      (turn.reportsHelpers && usage.hasSubagents && otherUsage === undefined)
+    ) {
+      notCounted.partialTurns += 1;
+    }
+
+    const marked = turn.runId === null ? undefined : marks.get(turn.runId);
+    const [mark] = marked ?? [];
+    const kind = mark === undefined ? kindOfPath(path) : marked!.size > 1 ? "mixed" : mark;
+    // The coordinator's own row, or that of the worker it started directly.
+    const worker = path.at(-2);
+    const top = worker?.relation === "subagent" && !worker.native ? worker.id : coordinatorId;
+    const row = rows.get(top) ?? { total: none(), helperTokens: 0 };
+    rows.set(top, row);
+    const count = (model: string | null, counts: Counts) => {
+      if (counts.inputTokens + counts.outputTokens === 0) return;
+      const name = model === null ? null : modelName(model);
+      const amount = amountOf(turn, name, counts);
+      add(total, amount);
+      addTo(kinds, kind, amount);
+      addTo(models, name, amount);
+      add(row.total, amount);
+    };
+
+    const { inputTokens = 0, outputTokens = 0, models: reportedModels = [] } = usage;
+    const otherTokens =
+      otherUsage === undefined ? 0 : otherUsage.inputTokens + otherUsage.outputTokens;
+    if (turn.threadId !== top) {
+      row.helperTokens += inputTokens + outputTokens + otherTokens;
+    } else if (usage.hasSubagents) {
+      const known = otherUsage?.subagentTokens ?? 0;
+      row.helperTokens += known;
+      if (known < otherTokens) notCounted.unclearHelperTurns += 1;
+    }
+    if (usage.usageByModel !== undefined) {
+      for (const { model, ...counts } of usage.usageByModel) count(model, counts);
+      continue;
+    }
+    count(reportedModels.length > 1 ? null : (reportedModels[0] ?? turn.model), {
+      inputTokens,
+      cachedInputTokens: usage.cachedInputTokens,
+      cacheCreationTokens: usage.cacheCreationTokens ?? 0,
+      outputTokens,
+    });
+    if (otherUsage !== undefined) {
+      count(null, { ...otherUsage, cachedInputTokens: undefined, cacheCreationTokens: 0 });
+    }
+  }
+
+  const bySize = <Entry extends { readonly total: InitiativeUsageAmount }>(entries: Entry[]) =>
+    entries.toSorted((a, b) => totalTokens(b.total) - totalTokens(a.total));
+  const tasksOf = Map.groupBy(tasks, ({ workerThreadId }) => workerThreadId);
+  const threadRows = bySize(
+    [...rows].flatMap(([threadId, row]): InitiativeUsageThread[] => {
+      const thread = threads.get(threadId);
+      return thread === undefined || totalTokens(row.total) === 0
+        ? []
+        : [
+            {
+              threadId,
+              title: thread.title,
+              role: threadId === coordinatorId ? "coordinator" : "worker",
+              deleted: thread.deleted,
+              tasks: (tasksOf.get(threadId) ?? []).map(({ id, title }) => ({ id, title })),
+              ...row,
+            },
+          ];
+    }),
+  );
+  const others = none();
+  for (const row of threadRows.slice(MAX_THREADS)) add(others, row.total);
+
+  return {
+    total,
+    kinds: bySize([...kinds].map(([kind, amount]) => ({ kind, total: amount }))),
+    models: bySize([...models].map(([model, amount]) => ({ model, total: amount }))),
+    threads: threadRows.slice(0, MAX_THREADS),
+    otherThreads: { count: Math.max(0, threadRows.length - MAX_THREADS), total: others },
+    notCounted,
+    pricesFrom: rates.table.size === 0 ? null : rates.fetchedAt,
+  };
+}

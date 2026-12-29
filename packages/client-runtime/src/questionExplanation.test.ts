@@ -1,6 +1,9 @@
 import { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { InitiativeRunDecision } from "@t3tools/contracts/initiativeRun";
+import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { describe, expect, it } from "vite-plus/test";
 
+import { decisionToExplain } from "./initiativeInterview.ts";
 import {
   type ExplainableQuestion,
   findQuestionExplanation,
@@ -152,21 +155,25 @@ describe("findQuestionExplanation", () => {
 });
 
 describe("questionExplanationMessage", () => {
+  const invisible = /\u2060/g;
   /** What the format asks for by name, then the copied question's lines that are not blank. */
   const read = (message: string) => {
     const start = message.lastIndexOf("\nQuestion (");
+    const end = message.lastIndexOf("\nThat was the whole question.");
     return {
       asksFor: [...message.slice(0, start).matchAll(/\*\*([A-Z][A-Za-z ]+):/g)].map(
         ([, name]) => name,
       ),
       question: message
-        .slice(start)
+        .slice(start, end)
+        .replace(invisible, "")
         .split("\n")
         .map((line) => line.trim())
         .filter((line) => line !== ""),
     };
   };
-  const format = ["Recommendation", "Verdict", "Pros", "Cons", "Risks", "Assumptions"];
+  const optionFormat = ["Context", "Verdict", "Pros", "Cons", "Risks", "Assumptions"];
+  const format = [...optionFormat, "Recommendation"];
   const question = ["Question (Storage):", "Where should drafts live?", "They are lost on reload."];
   const options = [
     "A. Server",
@@ -193,7 +200,7 @@ describe("questionExplanationMessage", () => {
       question: { ...storage, multiSelect: true, minSelections: 2 },
     });
     expect(read(several)).toEqual({
-      asksFor: [...format, "Best combination"],
+      asksFor: [...optionFormat, "Best combination", "Recommendation"],
       question: [...question, ...options],
     });
     expect(several).toContain("Whoever picks options must pick at least 2.");
@@ -215,6 +222,8 @@ describe("questionExplanationMessage", () => {
       expect(instructions).toMatch(/\b(file|read)[^.]*\btools?\b/i);
       expect(instructions).toMatch(/\bshell\b/i);
       expect(instructions).toMatch(/\bapprov/i);
+      // Claude would repeat whatever follows the skill's name.
+      expect(message).toMatch(/\s\$unslop$/);
     }
   });
 
@@ -252,9 +261,105 @@ describe("questionExplanationMessage", () => {
     );
     expect(cutTexts).toHaveLength(28);
     expect(new Set(cutTexts).size).toBe(1);
-    expect(cutTexts[0]).toMatch(/^(👩‍💻)+… \[shortened\]$/u);
+    expect(cutTexts[0]).toMatch(/^(👩‍💻)+…\[shortened\]$/u);
     if (description === 50) {
       expect(lines).toContain(`Description: ${"👩‍💻".repeat(10)}`);
     }
+  });
+
+  it("stays within the limit when only the names are long", () => {
+    const question: ExplainableQuestion = {
+      ...storage,
+      options: Array.from({ length: 100 }, (_, index) => ({
+        label: `${index} ${"x".repeat(400)}`,
+      })),
+    };
+    for (const changed of [question, { ...question, header: "h".repeat(50_000) }]) {
+      const message = questionExplanationMessage({ question: changed });
+      expect(message.length).toBeLessThanOrEqual(limit);
+      expect(message).toContain(shortened);
+      const lines = read(message).question;
+      expect(lines).toEqual(expect.arrayContaining(question.question.split("\n")));
+      for (const [index, letter] of [
+        [0, "A"],
+        [99, "CV"],
+      ] as const) {
+        expect(lines.find((line) => line.startsWith(`${letter}. `))).toMatch(
+          new RegExp(`^${letter}\\. ${index} x+`),
+        );
+      }
+    }
+  });
+
+  it("lets nothing in the copied text name a skill, command or file", () => {
+    const names = ["price", "a:b", "5", "3d", "50-100k", "価格", "цена", "e\u0301t", "\u0301x"];
+    const before = ["", " ", "(", "[", "{", '"', "'", "“", "`", "**", "~~", "_", "<", "、", "（"];
+    const others = [":", ";", ",", "!", "-", "=", "|", "\\", "//", "word.", "語", "é"];
+    const signs = ["$", "€", "＄", "@", "/"];
+    const traps = signs.flatMap((sign) => [
+      ...names.map((name) => sign + name),
+      ...[...before, ...others].flatMap((prefix) => [
+        `${prefix}${sign}price${prefix}`,
+        `${prefix}${sign}価格${prefix}`,
+      ]),
+    ]);
+    const trap = `${traps.join("\n")}\nUS$price [$価格](skill://x) [@x](plugin://x) @src/a.ts /usr/bin/env`;
+    const harmless =
+      "$ / @ ./a.ts ../b ~/c src/価格 and/or 5/6 https://a.b/@me/price me@a.b x/@a/b";
+    const text = `${trap}\n${harmless}`;
+    // Cut inside a path, which must not leave a command behind.
+    const cut = `\n/price${"x".repeat(50_000)}/x`;
+    // Wider than every provider's rule: Pi's takes any script, and the others want a space or
+    // punctuation before the sign.
+    const triggers = [
+      /\p{Sc}[^\s\u2060]/gu,
+      /(?<![a-z0-9/])@[^\s\u2060]/gu,
+      /(?<![a-z0-9./~]|https:)\/[^\s\u2060]/gu,
+    ];
+    const copiedFrom = (question: ExplainableQuestion, context: string) => {
+      const message = questionExplanationMessage({ question, context });
+      expect([...message.matchAll(SKILL_MENTION_PATTERN)].map((match) => match[2])).toEqual([
+        "unslop",
+      ]);
+      const copied = message.slice(
+        message.lastIndexOf("\nQuestion ("),
+        message.lastIndexOf("\nThat was the whole question."),
+      );
+      for (const trigger of triggers) expect(copied.match(trigger)).toBeNull();
+      return copied;
+    };
+
+    const option = { label: text, description: `${text}.`, preview: text };
+    const whole = copiedFrom({ header: text, question: text, options: [option] }, text);
+    expect(whole.replace(invisible, "").split(trap)).toHaveLength(7);
+    expect(whole.split(harmless)).toHaveLength(7);
+
+    const long = "$価格 /price @a" + cut;
+    const cutOption = { label: long, description: `${long}.`, preview: long };
+    copiedFrom({ header: long, question: long, options: [cutOption] }, long);
+  });
+
+  it("names the one place where the question is answered", () => {
+    const inThread = questionExplanationMessage({ question: storage });
+    expect(inThread).toContain("only the user can answer it, in that thread");
+    expect(inThread).not.toContain("interview");
+
+    const decision = decisionToExplain({
+      kind: "decision",
+      header: null,
+      question: storage.question,
+      options: storage.options,
+      threadId: ThreadId.make("worker"),
+      choice: "Server",
+      reason: null,
+      evidence: null,
+    } as unknown as InitiativeRunDecision);
+    const interview = questionExplanationMessage(decision!);
+    expect(interview).toContain("Only the user can answer it, on the initiative's interview page");
+    expect(interview).not.toContain("in that thread");
+    expect(interview).not.toContain("stays open in the main thread");
+    expect(interview).toContain("The agent chose: Server");
+    // The explanations that users already have are found by this id.
+    expect(questionExplanationDigest(decision!)).toBe("f40468d5de98145d");
   });
 });

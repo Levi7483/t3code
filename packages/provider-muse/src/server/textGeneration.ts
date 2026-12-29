@@ -410,7 +410,7 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
       ...buildWaitingQuestionsPrompt(input),
       modelSelection: input.modelSelection,
     });
-    return yield* usableWaitingQuestions(generated);
+    return yield* usableWaitingQuestions(generated, input);
   });
   const judgeGoalFit: ProviderTextGeneration["judgeGoalFit"] = Effect.fn(
     "MuseTextGeneration.judgeGoalFit",

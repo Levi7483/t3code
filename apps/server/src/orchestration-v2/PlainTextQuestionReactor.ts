@@ -47,6 +47,7 @@ import { hasThreadStopped } from "./DelegatedWork.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import {
   isOvertaken,
+  joinQuestions,
   lastWrittenAt,
   latestRealRun,
   mayContainQuestion,
@@ -85,7 +86,10 @@ interface Attempts {
   readonly byModel: Map<string, { readonly count: number; readonly lastAt: number }>;
 }
 
-type FoundQuestion = Pick<OrchestrationV2UserInputQuestion, "header" | "question" | "options">;
+type FoundQuestion = Pick<
+  OrchestrationV2UserInputQuestion,
+  "header" | "question" | "context" | "options"
+>;
 
 /** Whether to leave a turn alone for now because looking at it has failed. */
 type IsHeldBack = (runId: RunId, projectId: ProjectId) => boolean;
@@ -322,17 +326,15 @@ const make = Effect.gen(function* () {
         }),
         ({ turnItems }) => ({
           requestId: request.id,
-          texts: turnItems.flatMap((item) =>
-            item.type === "user_input_request"
-              ? item.questions.map(({ question }) => question)
-              : [],
+          questions: turnItems.flatMap((item) =>
+            item.type === "user_input_request" ? item.questions : [],
           ),
         }),
       ),
     );
     return {
       below: relatives.flatMap(({ id, isBelow }) => (isBelow === 1 ? [id] : [])),
-      openQuestions: openQuestions.filter(({ texts }) => texts.length > 0),
+      openQuestions: openQuestions.filter(({ questions }) => questions.length > 0),
     };
   });
 
@@ -392,7 +394,7 @@ const make = Effect.gen(function* () {
       threadId,
       requests.flatMap(({ id, createdAt }) => (Date.parse(createdAt) > lastWritten ? [id] : [])),
     );
-    return shown.flatMap(({ questions }) => questions.map(({ question }) => question));
+    return shown.flatMap(({ questions }) => questions);
   });
 
   /** The unread replies of a thread that has stopped, or null when it isn't to be checked now. */
@@ -566,10 +568,11 @@ const make = Effect.gen(function* () {
         openRequestIds: shown.map(({ requestId }) => requestId),
         closesOpenRequests: change.closesAll === true,
         ...(change.keeps === undefined ? {} : { keptQuestionIds: change.keeps }),
-        questions: questions.map(({ header, question, options }, index) => ({
+        questions: questions.map(({ header, question, context, options }, index) => ({
           id: `question-${index + 1}`,
           header,
           question,
+          ...(context === undefined ? {} : { context }),
           options,
           allowCustomAnswer: true,
         })),
@@ -646,12 +649,9 @@ const make = Effect.gen(function* () {
         .findWaitingQuestions({
           cwd,
           ...current.replies,
-          openQuestions: openQuestions.flatMap(({ texts }) => texts),
+          openQuestions: openQuestions.flatMap(({ questions }) => questions),
           // A dismissed one must not come back either when a later reply repeats it.
-          shownQuestions: [
-            ...shown.flatMap(({ questions }) => questions.map(({ question }) => question)),
-            ...dismissed,
-          ],
+          shownQuestions: [...shown.flatMap(({ questions }) => questions), ...dismissed],
           approvesTasksInApp,
           modelSelection,
           projectId,
@@ -699,15 +699,20 @@ const make = Effect.gen(function* () {
         return false;
       }
       const shown = still.shown.flatMap((request) => request.questions);
-      const waiting = shown.filter((_, index) => !answer.settled.includes(index));
+      const { waiting, added } = joinQuestions({
+        shown,
+        settled: answer.settled,
+        found: questions,
+        openElsewhere: still.openQuestions.flatMap((request) => request.questions),
+      });
       const keepsRequest = waiting.length > 0 && still.shown.length === 1;
-      if (questions.length === 0 && (keepsRequest || shown.length === 0)) {
+      if (added.length === 0 && (keepsRequest || shown.length === 0)) {
         // The same request stays, so the user isn't alerted again and keeps a started answer.
         const keeps = waiting.map(({ id }) => id);
         yield* record(threadId, still, [], waiting.length < shown.length ? { keeps } : {});
         return true;
       }
-      yield* record(threadId, still, [...waiting, ...questions], { closesAll: true });
+      yield* record(threadId, still, [...waiting, ...added], { closesAll: true });
       return true;
     });
     yield* Effect.gen(function* () {

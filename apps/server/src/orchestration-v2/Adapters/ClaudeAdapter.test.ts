@@ -66,8 +66,6 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { formatClaudeResumeCompactionQuestion } from "@t3tools/shared/claudeCompaction";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { mcpAppFromToolItem, toolOutputImages } from "@t3tools/shared/toolOutput";
-import * as Tool from "effect/ai/Tool";
-import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -90,16 +88,7 @@ import { attachmentRelativePath } from "../../attachmentStore.ts";
 import { agentTools } from "../../mcp/resolveAgentTools.ts";
 import { StdioRoutes } from "../../mcp/StdioMcp.ts";
 import { prepareClaudeStdio } from "./ClaudeStdio.ts";
-import { EnvironmentToolkit } from "../../mcp/toolkits/environment/tools.ts";
-import { HtmlToolkit } from "../../mcp/toolkits/html/tools.ts";
-import { MessageToolkit } from "../../mcp/toolkits/message/tools.ts";
-import { OrchestratorToolkit } from "../../mcp/toolkits/orchestrator/tools.ts";
-import { PreviewControlsToolkit } from "../../mcp/toolkits/previewControls/tools.ts";
-import { ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
-import { ThemeToolkit } from "../../mcp/toolkits/theme/tools.ts";
-import { HomeWidgetToolkit } from "../../mcp/toolkits/homeWidgets/tools.ts";
-import { ThreadToolkit } from "../../mcp/toolkits/thread/tools.ts";
-import { WorktreeToolkit } from "../../mcp/toolkits/worktree/tools.ts";
+import { claudeReadOnlyTools } from "../../mcp/ReadOnlyTools.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
 import {
   BUNDLED_CLAUDE_MODEL_CATALOG,
@@ -960,7 +949,7 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     },
   } as const;
 
-  it("pre-approves only read-only t3-code tools in a read-only sandbox and matches toolkit annotations", () => {
+  it("pre-approves only the listed read-only t3-code tools in a read-only sandbox", () => {
     const mcpSession = makeMcpSession(ThreadId.make("thread-claude-mcp-read-only"));
     const overrides = ClaudeAdapter.claudeMcpQueryOverrides({
       mcpSession,
@@ -970,38 +959,14 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     assert.deepEqual(overrides, {
       allowedTools: [
         ...ClaudeAdapter.CLAUDE_READ_ONLY_ALLOWED_TOOLS,
-        ...ClaudeAdapter.CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS,
+        ...claudeReadOnlyTools.map((tool) => `mcp__t3-code__${tool.name}`),
       ],
       mcpServers: T3_MCP_SERVERS,
     });
     assert.isFalse(overrides.allowedTools?.includes(ClaudeAdapter.CLAUDE_T3_MCP_TOOL_WILDCARD));
 
-    const readOnlyToolNames = [
-      ...Object.values(OrchestratorToolkit.tools),
-      ...Object.values(ThreadToolkit.tools),
-      ...Object.values(WorktreeToolkit.tools),
-      ...Object.values(ProjectToolkit.tools),
-      ...Object.values(EnvironmentToolkit.tools),
-      ...Object.values(ThemeToolkit.tools),
-      ...Object.values(HomeWidgetToolkit.tools),
-      ...Object.values(PreviewControlsToolkit.tools),
-      ...Object.values(HtmlToolkit.tools),
-      ...Object.values(MessageToolkit.tools),
-    ]
-      .filter((tool) => Context.get(tool.annotations, Tool.Readonly))
-      .map((tool) => `mcp__t3-code__${tool.name}`)
-      .sort();
     // regression: #32022 Claude Plan mode asks before every non-read-only MCP call
-    assert.include(readOnlyToolNames, "mcp__t3-code__t3_background_wait");
-    assert.deepEqual(
-      [...ClaudeAdapter.CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS].sort(),
-      [
-        ...readOnlyToolNames,
-        "mcp__t3-code__initiative_memory_read",
-        "mcp__t3-code__initiative_task_list",
-        "mcp__t3-code__initiative_task_read",
-      ].sort(),
-    );
+    assert.include(overrides.allowedTools, "mcp__t3-code__t3_background_wait");
   });
 
   it("invalidates live-query reuse when MCP credentials rotate or tracked folders change", () => {
@@ -2477,7 +2442,18 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  it.effect.each([
+  it.effect.each<{
+    readonly runtimeMode: "auto" | "full-access" | "approval-required";
+    readonly interactionMode?: "default";
+    readonly approvalPolicy?: "never" | undefined;
+    readonly toolName: string;
+    readonly toolInput: Record<string, unknown>;
+    readonly ask?: Partial<Parameters<FakeClaudeQueryController["requestToolPermission"]>[0]>;
+    readonly why?: string;
+    readonly kind: string;
+    readonly decision: "accept" | "cancel" | undefined;
+    readonly behavior: string;
+  }>([
     {
       runtimeMode: "auto" as const,
       approvalPolicy: undefined,
@@ -2505,32 +2481,68 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
       decision: undefined,
       behavior: "deny",
     },
-  ])("Plan-mode tool approval: $toolName in $runtimeMode (policy=$approvalPolicy)", (row) =>
+    ...[
+      { why: "the mode", behavior: "allow" },
+      { why: "a rule", ask: { decisionReasonType: "rule" }, behavior: "deny" },
+      {
+        why: "a rule for its server",
+        ask: { matchedAskRule: { source: "userSettings", toolName: "mcp__t3-code" } },
+        behavior: "deny",
+      },
+      {
+        why: "a server of the user",
+        ask: { mcpServer: { name: "t3-code", source: "user" } },
+        behavior: "deny",
+      },
+      { why: "no plan", interactionMode: "default" as const, behavior: "deny" },
+      { why: "another tool", toolName: "mcp__t3-code__t3_submit_output", behavior: "deny" },
+      {
+        why: "another tool, no plan",
+        toolName: "mcp__t3-code__t3_submit_output",
+        interactionMode: "default" as const,
+        behavior: "deny",
+      },
+    ].map((row) => ({
+      runtimeMode: "approval-required" as const,
+      toolName: "mcp__t3-code__initiative_phase",
+      toolInput: { phase: "planning" },
+      kind: "command",
+      decision: row.behavior === "allow" ? undefined : ("cancel" as const),
+      ...row,
+      ask: {
+        decisionReasonType: "mode",
+        mcpServer: { name: "t3-code", source: "dynamic" },
+        ...row.ask,
+      },
+    })),
+  ])("Plan-mode tool approval: $toolName in $runtimeMode ($why, policy=$approvalPolicy)", (row) =>
     Effect.gen(function* () {
+      const interactionMode = row.interactionMode ?? "plan";
       const h = yield* makeClaudeHarness({
         runtimePolicy: {
           runtimeMode: row.runtimeMode,
-          interactionMode: "plan",
+          interactionMode,
           ...(row.approvalPolicy === undefined ? {} : { approvalPolicy: row.approvalPolicy }),
         },
       });
       yield* h.startTurn("Investigate before implementing.");
-      assert.equal(h.claude.latestOptions()?.permissionMode, "plan");
+      assert.equal(h.claude.latestOptions()?.permissionMode, interactionMode);
 
       const perm = yield* h.claude
         .requestToolPermission({
           toolName: row.toolName,
           toolInput: row.toolInput,
           toolUseID: "tool-plan-write",
+          ...row.ask,
         })
         .pipe(Effect.forkScoped);
       const first = yield* Effect.raceFirst(
         h.harness.awaitRequest().pipe(Effect.map((req) => ({ type: "request", req }) as const)),
         Fiber.join(perm).pipe(Effect.map((result) => ({ type: "decision", result }) as const)),
       );
-      if (row.approvalPolicy === "never") {
+      if (row.decision === undefined) {
         assert.equal(first.type, "decision");
-        if (first.type === "decision") assert.equal(first.result?.behavior, "deny");
+        if (first.type === "decision") assert.equal(first.result?.behavior, row.behavior);
         return;
       }
       assert.equal(first.type, "request");
@@ -2538,7 +2550,7 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
       assert.equal(first.req.kind, row.kind);
       yield* h.runtime.respondToRuntimeRequest({
         requestId: first.req.id,
-        decision: row.decision!,
+        decision: row.decision,
       });
       const result = yield* Fiber.join(perm);
       assert.equal(result?.behavior, row.behavior);
@@ -7085,88 +7097,128 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  it.effect.each(["reopened", "new runtime", "no anchor", "fresh", "per-process"] as const)(
-    "a resumed process's first result charges only its own growth (%s)",
-    (scenario) =>
-      Effect.gen(function* () {
-        const h = yield* makeClaudeHarness();
-        const zeroUsage = {
-          input_tokens: 0,
-          output_tokens: 0,
-          cache_creation_input_tokens: 0,
-          cache_read_input_tokens: 0,
-        };
-        const modelUsage = (inputTokens: number, outputTokens: number) => ({
-          inputTokens,
-          outputTokens,
-          cacheReadInputTokens: 0,
-          cacheCreationInputTokens: 0,
-          webSearchRequests: 0,
-          costUSD: 0,
-          contextWindow: 200_000,
-          maxOutputTokens: 32_000,
-        });
-        const main = CLAUDE_TEST_MODEL_SELECTION.model;
-        const helper = "claude-haiku-4-5";
-        const reopen =
-          scenario === "reopened" || scenario === "new runtime" || scenario === "per-process";
-        if (reopen) {
-          yield* h.startTurn("Earlier.");
-          yield* h.claude.emit(
-            F.result({
-              result: "OK",
-              usage: { ...zeroUsage, input_tokens: 1700, output_tokens: 50 },
-              modelUsage: { [main]: modelUsage(1700, 50) },
-            }),
-          );
-          assert.equal((yield* h.awaitTerminal(1)).status, "completed");
-        }
-        const activeHarness =
-          scenario === "new runtime"
-            ? yield* AdapterHarness.open(h.adapter, {
-                threadId: h.threadId,
-                providerSessionId: ProviderSessionId.make("new-runtime-ledger"),
-                modelSelection: CLAUDE_TEST_MODEL_SELECTION,
-                runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
-              })
-            : h.harness;
-        const input = yield* h.buildTurnInput("Continue.", {
-          nativeThreadHasTurns: scenario !== "fresh",
-        });
-        yield* activeHarness.session.startTurn({ ...input, ...(reopen ? { resume: true } : {}) });
-        assert.equal(
-          h.claude.latestOptions()?.resume,
-          scenario === "fresh" ? undefined : NATIVE_SESSION,
-        );
-        const [histIn, histOut] =
-          scenario === "fresh" || scenario === "per-process" ? [0, 0] : [1700, 50];
-        const [ownIn, ownOut] = scenario === "per-process" ? [2000, 60] : [110, 2];
-        yield* h.claude.emitAll([
-          F.init({ claude_code_version: scenario === "per-process" ? "2.1.111" : "2.1.332" }),
+  it.effect.each([
+    "reopened",
+    "new runtime",
+    "no anchor",
+    "fresh",
+    "per-process",
+    "fresh, compacted beside a subagent",
+  ] as const)("a resumed process's first result charges only its own growth (%s)", (scenario) =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      const zeroUsage = {
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_creation_input_tokens: 0,
+        cache_read_input_tokens: 0,
+      };
+      const modelUsage = (inputTokens: number, outputTokens: number) => ({
+        inputTokens,
+        outputTokens,
+        cacheReadInputTokens: 0,
+        cacheCreationInputTokens: 0,
+        webSearchRequests: 0,
+        costUSD: 0,
+        contextWindow: 200_000,
+        maxOutputTokens: 32_000,
+      });
+      const main = CLAUDE_TEST_MODEL_SELECTION.model;
+      const helper = "claude-haiku-4-5";
+      const reopen =
+        scenario === "reopened" || scenario === "new runtime" || scenario === "per-process";
+      if (reopen) {
+        yield* h.startTurn("Earlier.");
+        yield* h.claude.emit(
           F.result({
             result: "OK",
-            usage: { ...zeroUsage, input_tokens: ownIn, output_tokens: ownOut },
-            modelUsage: {
-              [main]: modelUsage(histIn + ownIn, histOut + ownOut),
-              [helper]: modelUsage(90_000, 3000),
-            },
+            usage: { ...zeroUsage, input_tokens: 1700, output_tokens: 50 },
+            modelUsage: { [main]: modelUsage(1700, 50) },
           }),
-        ]);
-        const completed = yield* activeHarness.awaitEventOf(
-          "provider_turn.updated",
-          (e) =>
-            e.providerTurn.status === "completed" &&
-            e.providerTurn.runAttemptId === input.attemptId,
         );
-        assert.include(completed.providerTurn.turnTokenUsage ?? {}, {
-          inputTokens: ownIn,
-          outputTokens: ownOut,
-        });
-        assert.deepEqual(
-          completed.providerTurn.turnTokenUsage?.otherUsage,
-          scenario === "no anchor" ? undefined : { inputTokens: 90_000, outputTokens: 3000 },
-        );
-      }).pipe(Effect.provide(layerAdapterTest)),
+        assert.equal((yield* h.awaitTerminal(1)).status, "completed");
+      }
+      const activeHarness =
+        scenario === "new runtime"
+          ? yield* AdapterHarness.open(h.adapter, {
+              threadId: h.threadId,
+              providerSessionId: ProviderSessionId.make("new-runtime-ledger"),
+              modelSelection: CLAUDE_TEST_MODEL_SELECTION,
+              runtimePolicy: CLAUDE_TEST_RUNTIME_POLICY,
+            })
+          : h.harness;
+      const fresh = scenario.startsWith("fresh");
+      const input = yield* h.buildTurnInput("Continue.", {
+        nativeThreadHasTurns: !fresh,
+      });
+      yield* activeHarness.session.startTurn({ ...input, ...(reopen ? { resume: true } : {}) });
+      assert.equal(h.claude.latestOptions()?.resume, fresh ? undefined : NATIVE_SESSION);
+      const [histIn, histOut] = fresh || scenario === "per-process" ? [0, 0] : [1700, 50];
+      const [ownIn, ownOut] = scenario === "per-process" ? [2000, 60] : [110, 2];
+      const compacted = scenario === "fresh, compacted beside a subagent" ? 500 : 0;
+      yield* h.claude.emitAll([
+        F.init({ claude_code_version: scenario === "per-process" ? "2.1.111" : "2.1.332" }),
+        F.assistantText("OK", { model: main }),
+        ...(compacted === 0
+          ? []
+          : [
+              F.taskStarted({ taskId: "helper", toolUseId: "tool", taskType: "local_agent" }),
+              F.compactBoundary({ trigger: "auto", pre_tokens: 1500, post_tokens: 400 }),
+            ]),
+        F.result({
+          result: "OK",
+          usage: { ...zeroUsage, input_tokens: ownIn, output_tokens: ownOut },
+          modelUsage: {
+            [main]: modelUsage(histIn + ownIn + compacted, histOut + ownOut),
+            [helper]: {
+              ...modelUsage(20_000, 3000),
+              cacheReadInputTokens: 60_000,
+              cacheCreationInputTokens: 10_000,
+            },
+          },
+        }),
+      ]);
+      const completed = yield* activeHarness.awaitEventOf(
+        "provider_turn.updated",
+        (e) =>
+          e.providerTurn.status === "completed" && e.providerTurn.runAttemptId === input.attemptId,
+      );
+      assert.include(completed.providerTurn.turnTokenUsage ?? {}, {
+        inputTokens: ownIn,
+        outputTokens: ownOut,
+      });
+      assert.deepEqual(
+        completed.providerTurn.turnTokenUsage?.otherUsage,
+        scenario === "no anchor"
+          ? undefined
+          : {
+              inputTokens: 90_000 + compacted,
+              outputTokens: 3000,
+              ...(compacted === 0 ? {} : { subagentTokens: 93_000 }),
+            },
+      );
+      assert.deepEqual(
+        completed.providerTurn.turnTokenUsage?.usageByModel,
+        scenario === "no anchor"
+          ? undefined
+          : [
+              {
+                model: main,
+                inputTokens: ownIn + compacted,
+                cachedInputTokens: 0,
+                cacheCreationTokens: 0,
+                outputTokens: ownOut,
+              },
+              {
+                model: helper,
+                inputTokens: 90_000,
+                cachedInputTokens: 60_000,
+                cacheCreationTokens: 10_000,
+                outputTokens: 3000,
+              },
+            ],
+      );
+    }).pipe(Effect.provide(layerAdapterTest)),
   );
 
   it.effect("only changes Claude prompt suggestions when the query can safely resume", () =>

@@ -3721,7 +3721,7 @@ const make = Effect.gen(function* () {
               // delegations deliver through the blocking tool call until `awaitTask`
               // gives up the wait (timeout, cancelled call) and upgrades the wake.
               completionWake: input.mode === "wait" ? "settled_only" : "always",
-              ...(input.role === "review" ? { role: input.role } : {}),
+              ...(input.role === undefined ? {} : { role: input.role }),
             })
             .pipe(
               Effect.mapError((error) =>

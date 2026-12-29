@@ -35,10 +35,12 @@ export function decisionToExplain(decision: InitiativeRunDecision): QuestionToEx
   ].flatMap(([label, value]) => (value ? [`${label}: ${value}`] : []));
   return {
     question: { header: header || "Decision", question, options },
+    // An explanation's id is made from this text, so other wording would lose the existing ones.
     context: [
       "This came up while the initiative ran on its own, without the user. The user now answers it on the initiative's interview page, not in the main thread.",
       ...facts,
     ].join("\n"),
+    answeredIn: "interview",
   };
 }
 

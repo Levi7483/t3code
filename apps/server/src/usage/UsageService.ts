@@ -336,11 +336,22 @@ const decodeCachedSources = Schema.decodeUnknownOption(
   }),
 );
 
+export interface UsageRates {
+  /** Empty when no price list could be loaded. */
+  readonly table: RateTable;
+  readonly overrides: RateTable;
+  readonly fetchedAt: UsagePricing["fetchedAt"];
+}
+
+export const NO_RATES: UsageRates = { table: new Map(), overrides: new Map(), fetchedAt: null };
+
 export class UsageService extends Context.Service<
   UsageService,
   {
     readonly readSummary: (input: UsageSummaryInput) => Effect.Effect<UsageSummary, UsageReadError>;
     readonly refreshRates: Effect.Effect<UsagePricing>;
+    /** What `priceUsageWithCacheSavings` needs, with the user's own prices. */
+    readonly rates: Effect.Effect<UsageRates, UsageReadError>;
   }
 >()("t3/usage/UsageService") {}
 
@@ -739,6 +750,16 @@ export const make = Effect.gen(function* () {
           cause: Cause.squash(cause),
         }),
     ),
+  );
+
+  const currentRates = ensureRates(false).pipe(
+    Effect.andThen(readSettings),
+    Effect.map(({ usagePriceOverrides }) => ({
+      table: rates,
+      overrides: createOverrideRateTable(usagePriceOverrides),
+      fetchedAt: pricing().fetchedAt,
+    })),
+    Effect.withSpan("UsageService.rates"),
   );
 
   // Only enabled instances, and only those the user allowed; the rest are never read.
@@ -2678,7 +2699,7 @@ export const make = Effect.gen(function* () {
     return summary;
   });
 
-  return { readSummary, refreshRates, awaitPersisted } as const;
+  return { readSummary, refreshRates, rates: currentRates, awaitPersisted } as const;
 });
 
 const encodeRevisionPayload = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));

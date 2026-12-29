@@ -2,6 +2,7 @@ import { CommandId, type ProjectId, type ThreadId } from "@t3tools/contracts/bas
 import type { GitCommandError } from "@t3tools/contracts/git";
 import { PROVIDER_DISPLAY_NAMES, type ProviderOptionSelection } from "@t3tools/contracts/model";
 import type {
+  DelegatedTaskRole,
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
@@ -92,6 +93,7 @@ interface InitiativeWorkerStartInput {
   readonly commandId: CommandId;
   readonly title: string;
   readonly brief: string;
+  readonly role?: DelegatedTaskRole;
   /** What is left out comes from the coordinator. */
   readonly target?: {
     readonly providerInstanceId?: ProviderInstanceId;
@@ -593,6 +595,7 @@ const make = Effect.gen(function* () {
             parentNodeId: owner.rootNodeId,
             task: input.brief,
             ...(title === undefined ? {} : { title }),
+            ...(input.role === undefined ? {} : { role: input.role }),
             modelSelection,
             runtimeMode,
             interactionMode,
