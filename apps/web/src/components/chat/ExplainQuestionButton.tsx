@@ -5,6 +5,7 @@ import {
   newQuestionExplanationThreadId,
   questionExplanationDigest,
   questionExplanationMessage,
+  type QuestionToExplain,
 } from "@t3tools/client-runtime/question-explanation";
 import { shellErrorText } from "@t3tools/client-runtime/state/shell";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -38,6 +39,7 @@ interface ExplainQuestionProps {
   readonly threadRef: ScopedThreadRef;
   readonly question: ExplainableQuestion;
   readonly context?: string | undefined;
+  readonly answeredIn?: QuestionToExplain["answeredIn"];
   /** The thread whose panel shows the explanation. Without one, the user goes to `threadRef`. */
   readonly panelRef: ScopedThreadRef | null;
   readonly disabled?: boolean | undefined;
@@ -67,6 +69,7 @@ function ExplainQuestion({
   threadRef,
   question,
   context,
+  answeredIn,
   panelRef,
   disabled = false,
   onExplain,
@@ -137,7 +140,7 @@ function ExplainQuestion({
       targetThreadId,
       forked: unsent !== undefined,
       header: question.header,
-      text: questionExplanationMessage({ question, context }),
+      text: questionExplanationMessage({ question, context, answeredIn }),
       openTab: () => open(targetThreadId, clickedOn, button),
     }).finally(() => {
       // An error has replaced it by now.
