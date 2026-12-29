@@ -105,15 +105,18 @@ const make = Effect.gen(function* () {
     )
   )`;
 
-  /** Since the last message before this was asked, so that a later report can't take it from the user. */
+  /**
+   * How many of the thread's questions T3 Code had answered since somebody else wrote to it before
+   * this was asked. What happens later, a lost answer and a new run lower it for none.
+   */
   const countAnswered = Effect.fnUntraced(function* (
-    runId: InitiativeRunId,
+    initiativeId: ThreadId,
     threadId: ThreadId,
     requestId: RuntimeRequestId,
   ) {
     const [row] = yield* sql<{ readonly count: number }>`
       SELECT COUNT(DISTINCT request_id) AS "count" FROM initiative_run_decisions
-      WHERE run_id = ${runId} AND thread_id = ${threadId} AND question_state = 'answered'
+      WHERE coordinator_thread_id = ${initiativeId} AND thread_id = ${threadId}
         AND EXISTS (
           SELECT 1 FROM orchestration_command_receipts receipt
           WHERE receipt.status = 'accepted' AND receipt.command_id IN (
@@ -130,7 +133,8 @@ const make = Effect.gen(function* () {
             )
             AND message.message_id NOT IN (
               SELECT ${answerMessageId("")} || request_id FROM initiative_run_decisions
-              WHERE run_id = ${runId} AND thread_id = ${threadId} AND request_id IS NOT NULL
+              WHERE coordinator_thread_id = ${initiativeId} AND thread_id = ${threadId}
+                AND request_id IS NOT NULL
             )
         ), '')
     `;
@@ -139,7 +143,7 @@ const make = Effect.gen(function* () {
 
   /** Whether the two turns before this one also ended with a plain text question T3 answered. */
   const repeatsInText = Effect.fnUntraced(function* (
-    runId: InitiativeRunId,
+    initiativeId: ThreadId,
     threadId: ThreadId,
     askedRunId: RunId,
   ) {
@@ -162,57 +166,34 @@ const make = Effect.gen(function* () {
       ) earlier
       WHERE EXISTS (
         SELECT 1 FROM initiative_run_decisions decision
-        WHERE decision.run_id = ${runId} AND decision.asked_run_id = earlier.run_id
+        WHERE decision.coordinator_thread_id = ${initiativeId}
+          AND decision.asked_run_id = earlier.run_id
           AND decision.plain_text = 1 AND decision.question_state = 'answered'
       )
     `;
     return row!.count === 2;
   });
 
-  /** The turns before this one whose open question was joined into the one it holds. */
-  const askedEarlier = Effect.fnUntraced(function* (item: QuestionItem) {
+  /**
+   * The turns whose open questions the check of this one replaced, back to the first. All of them
+   * count, whatever they asked: neither ids nor words tell for sure which question went where.
+   */
+  const askedEarlier = Effect.fnUntraced(function* (askedRunId: RunId) {
     const rows = yield* sql<{ readonly runId: RunId }>`
-      -- Followed question by question: what was open beside it may have come from elsewhere.
-      -- By id, because the words of a question can change.
-      WITH RECURSIVE asking(run_id, question_id) AS (
-        SELECT item.run_id, json_extract(asked.value, '$.id')
-        FROM orchestration_v2_projection_turn_items item,
-          json_each(item.payload_json, '$.questions') asked
-        WHERE item.turn_item_id = ${item.id}
+      WITH RECURSIVE asking(run_id) AS (
+        SELECT ${askedRunId}
         UNION
-        SELECT earlier.run_id, json_extract(was.value, '$.id') FROM asking
+        SELECT prior.run_id FROM asking
         JOIN orchestration_v2_projection_runs run ON run.run_id = asking.run_id
         JOIN orchestration_v2_projection_runs prior
           ON prior.thread_id = run.thread_id AND prior.ordinal < run.ordinal
         JOIN orchestration_v2_projection_runtime_requests request
           ON request.runtime_request_id = ${PLAIN_TEXT_QUESTION_REQUEST_PREFIX} || prior.run_id
-        JOIN orchestration_v2_projection_turn_items earlier
-          ON earlier.run_id = prior.run_id AND earlier.type = 'user_input_request'
-          AND json_extract(earlier.payload_json, '$.requestId') = request.runtime_request_id
-        JOIN json_each(earlier.payload_json, '$.questions') was
         WHERE json_extract(request.payload_json, '$.decision') = ${CLOSED_BY_T3}
           -- Closed by the check of this turn, not by that of a turn between them.
           AND request.resolved_at >= run.completed_at
-          AND (
-            json_extract(was.value, '$.id') = asking.question_id
-            -- One that is gone may be the new one in other words, so the user decides.
-            OR (
-              NOT EXISTS (
-                SELECT 1 FROM json_each(earlier.payload_json, '$.questions') old
-                WHERE json_extract(old.value, '$.id') = asking.question_id
-              )
-              AND json_extract(was.value, '$.id') NOT IN (
-                SELECT json_extract(now.value, '$.id')
-                FROM orchestration_v2_projection_turn_items later,
-                  json_each(later.payload_json, '$.questions') now
-                WHERE later.run_id = asking.run_id AND later.type = 'user_input_request'
-                  AND json_extract(later.payload_json, '$.requestId')
-                    = ${PLAIN_TEXT_QUESTION_REQUEST_PREFIX} || asking.run_id
-              )
-            )
-          )
       )
-      SELECT DISTINCT run_id AS "runId" FROM asking WHERE run_id <> ${item.runId}
+      SELECT run_id AS "runId" FROM asking WHERE run_id <> ${askedRunId}
     `;
     return rows.map(({ runId }) => runId);
   });
@@ -302,7 +283,7 @@ const make = Effect.gen(function* () {
   ) {
     const member = yield* runs.forThread(threadId);
     if (member === null || member.run.state === "finished") return;
-    const { runId } = member.run;
+    const { runId, coordinatorThreadId: initiativeId } = member.run;
     const { request, item } = yield* projections.getRuntimeResponseContext(threadId, requestId);
     if (request?.kind !== "user_input" || item?.type !== "user_input_request") return;
     if (item.runId === null) return;
@@ -328,21 +309,21 @@ const make = Effect.gen(function* () {
     }
     if (saved.length === 0) {
       const isPlainText = isPlainTextQuestionId(requestId);
-      const earlier = isPlainText ? yield* askedEarlier(item) : [];
+      const earlier = isPlainText ? yield* askedEarlier(askedRunId) : [];
       const reason = waitsForUser({
         request,
         questions: item.questions,
         answeredSinceMessage: Math.max(
           ...(yield* Effect.forEach(
             [requestId, ...earlier.map((asked) => plainTextQuestionIds(asked).requestId)],
-            (asked) => countAnswered(runId, threadId, asked),
+            (asked) => countAnswered(initiativeId, threadId, asked),
           )),
         ),
         repeatsInText:
           isPlainText &&
           Option.isSome(
             yield* Effect.findFirst([askedRunId, ...earlier], (asked) =>
-              repeatsInText(runId, threadId, asked),
+              repeatsInText(initiativeId, threadId, asked),
             ),
           ),
       });

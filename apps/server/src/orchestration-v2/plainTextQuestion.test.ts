@@ -12,7 +12,6 @@ import {
   latestRealRun,
   mayContainQuestion,
   repliesToRead,
-  tellApart,
 } from "./plainTextQuestion.ts";
 
 it.each([
@@ -362,53 +361,34 @@ it.each<{ readonly top: string; readonly turn: Turn; readonly expected: number }
   expect(latestRealRun(runs, messages)?.id).toBe(runIds[expected - 1]);
 });
 
-it("questions that read the same are told apart by their context", () => {
-  const questions = [
-    { question: "Delete it?", context: "The backup is old." },
-    { question: "Delete it?", context: "The archive is big." },
-    { question: "Delete it?" },
-    { question: "Ship it?", context: "It is ready." },
-  ];
-  expect(tellApart(questions)).toEqual([
-    { question: "The backup is old. Delete it?" },
-    { question: "The archive is big. Delete it?" },
-    ...questions.slice(2),
-  ]);
-});
-
-it("a check shows each question once, and one that still waits keeps its text and id", () => {
-  const ask = (question: string, context?: string) => ({
-    header: "Cleanup",
-    question,
-    ...(context === undefined ? {} : { context }),
-    options: [],
-  });
-  const backup = { ...ask("Delete it?", "The backup is old."), id: "question-1" };
-  const port = { ...ask("Which port?"), id: "question-3" };
+it("a check shows each question once, and one that is asked again still waits", () => {
+  const backup = { question: "Delete it?", context: "The backup is old." };
+  const port = { question: "Which port?" };
+  const archive = { question: "Delete it?", context: "The archive is big." };
+  const again = { question: "delete  it?", context: "The backup is old. " };
   const join = (
     settled: ReadonlyArray<number>,
-    found: ReadonlyArray<ReturnType<typeof ask>>,
-    shown = [backup, port],
+    found: ReadonlyArray<typeof backup | typeof port>,
   ) =>
     joinQuestions({
-      shown,
+      shown: [backup, port],
       settled,
       found,
-      openElsewhere: [ask("Ship it?", "The docs are done."), ask("Merge it?")],
+      openElsewhere: [
+        { question: "Ship it?", context: "The docs are done." },
+        { question: "Merge it?" },
+      ],
     });
-  const archive = ask("Delete it?", "The archive is big.");
-  const again = ask("delete  it?", "The backup is old. ");
-
-  expect(join([], [again, ask("Which port?")])).toEqual({ waiting: [backup, port], added: [] });
-  expect(join([], [archive]).added).toEqual([{ ...archive, id: "question-4" }]);
-  expect(join([0], [again]).waiting, "settled and asked again").toEqual([backup, port]);
-  expect(join([0, 1], [archive])).toEqual({
-    waiting: [],
-    added: [{ ...archive, id: "question-4" }],
+  expect(join([], [again, port])).toEqual({ waiting: [backup, port], added: [] });
+  expect(join([], [archive])).toEqual({ waiting: [backup, port], added: [archive] });
+  expect(join([0], [again]), "settled and asked again").toEqual({
+    waiting: [backup, port],
+    added: [],
   });
-  const found = [ask("Ship it?", "The docs are done."), ask("Merge it?")];
-  expect(join([], found).added).toMatchObject([{ question: "Merge it?" }]);
-  // Two open requests from before questions were joined.
-  const both = join([], [], [backup, { ...port, id: backup.id }]);
-  expect(both.waiting.map(({ id }) => id)).toEqual(["question-1", "question-2"]);
+  expect(join([0, 1], [archive])).toEqual({ waiting: [], added: [archive] });
+  const elsewhere = [
+    { question: "Ship it?", context: "The docs are done." },
+    { question: "Merge it?" },
+  ];
+  expect(join([], elsewhere).added).toEqual([{ question: "Merge it?" }]);
 });

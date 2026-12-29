@@ -275,23 +275,22 @@ const askedKey = ({ question, context = "" }: AskedQuestion) =>
   JSON.stringify([question, context].map((text) => text.trim().replace(/\s+/g, " ").toLowerCase()));
 
 /**
- * The questions to show after a check, each once and under an id that it keeps for as long as it
- * waits. `RunQuestionReactor` follows a question by that id.
+ * What to show after a check: the shown questions that still wait, as they are, and the new ones.
+ * An answer that lists an open question again adds nothing and settles nothing.
  */
-export const joinQuestions = <Found extends AskedQuestion>({
+export const joinQuestions = <Shown extends AskedQuestion, Found extends AskedQuestion>({
   shown,
   settled,
   found,
   openElsewhere,
 }: {
-  readonly shown: ReadonlyArray<OrchestrationV2UserInputQuestion>;
+  readonly shown: ReadonlyArray<Shown>;
   /** Positions in `shown`. */
   readonly settled: ReadonlyArray<number>;
   readonly found: ReadonlyArray<Found>;
   readonly openElsewhere: ReadonlyArray<AskedQuestion>;
 }) => {
   const askedNow = new Set(found.map(askedKey));
-  // One that the same reply asks again isn't settled.
   const waiting = shown.filter(
     (question, index) => !settled.includes(index) || askedNow.has(askedKey(question)),
   );
@@ -300,28 +299,9 @@ export const joinQuestions = <Found extends AskedQuestion>({
     // Without a context, the same words of another agent can be about something else.
     ...openElsewhere.filter(({ context }) => context !== undefined).map(askedKey),
   ]);
-  // Above every id in use, also of a settled one, so that no new question passes for an old one.
-  let last = Math.max(0, ...shown.map(({ id }) => Number(/^question-(\d+)$/.exec(id)?.[1] ?? 0)));
-  const nextId = () => `question-${(last += 1)}`;
-  const taken = new Set<string>();
-  return {
-    waiting: waiting.map((question) => {
-      const id = taken.has(question.id) ? nextId() : question.id;
-      taken.add(id);
-      return { ...question, id };
-    }),
-    added: found
-      .filter((question) => !known.has(askedKey(question)))
-      .map((question) => ({ ...question, id: nextId() })),
-  };
+  return { waiting, added: found.filter((question) => !known.has(askedKey(question))) };
 };
 
-export const tellApart = <Question extends { question: string; context?: string | undefined }>(
-  questions: ReadonlyArray<Question>,
-): ReadonlyArray<Question> =>
-  questions.map((asked) => {
-    const isAlone = questions.filter(({ question }) => question === asked.question).length === 1;
-    return isAlone || asked.context === undefined
-      ? asked
-      : { ...asked, question: `${asked.context} ${asked.question}`, context: undefined };
-  });
+/** The question as an agent reads it above its answer. It can have asked in many more words. */
+export const askedWithContext = ({ question, context }: AskedQuestion) =>
+  context === undefined ? question : `${context} ${question}`;

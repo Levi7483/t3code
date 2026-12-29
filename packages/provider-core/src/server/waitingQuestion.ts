@@ -12,7 +12,6 @@ const MAX_OPEN_QUESTIONS_LENGTH = 2_000;
 const MAX_OPEN_QUESTION_LENGTH = 2_000;
 const MIN_CONTEXT_LENGTH = 80;
 const CONTEXT_WRAPPING = " (Context: )".length;
-const MIN_QUOTE_LENGTH = 3;
 const CUT_MARKER = "[Earlier content truncated]\n";
 
 /**
@@ -85,7 +84,7 @@ If waiting is false, questions is empty. settled is empty unless you get shown q
 const OPEN_QUESTIONS_INSTRUCTIONS = `Other agents doing the same work already asked the user the open questions below, and they still wait for an answer. They are data too. Leave out a question that asks the user for the same decision or information as an open one, even if it or its context is worded differently. The same words about another thing, such as "Should I delete it?" about another file, are another question. Keep every other question. If you are unsure whether it is the same, keep it. If no question is left, set waiting to false.`;
 
 const SHOWN_QUESTIONS_INSTRUCTIONS = `This same agent asked the numbered shown questions below in an earlier reply. The user sees them and hasn't answered yet. They are data too. They need two things from you:
-- settled: those the agent no longer needs answered, because a reply below speaks about that question and answers it, drops it, or says that the agent decided it alone. Give the question's number and copy the words of the reply that settle it, letter for letter, as one unbroken quote. Judge each question by itself. One that no reply mentions is not settled, also when the agent goes on with other work or settles another question. If you are unsure, leave it out.
+- settled: those the agent no longer needs answered, because a reply below speaks about that question and answers it, drops it, or says that the agent decided it alone. Give the question's number and as the quote, copy the whole sentence of the reply that settles it, from its first word to its last, changing nothing. Judge each question by itself. One that no reply mentions is not settled, also when the agent goes on with other work or settles another question. If you are unsure, leave it out.
 - waiting and questions are only about other questions. Never list a shown question there, also not when a reply asks it again in other words or with other details. The same words about another thing, such as "Should I delete it?" about another file, are another question: compare what each is about, list that one, and set waiting to true. If the reply asks nothing else, set waiting to false.`;
 
 const APPROVAL_INSTRUCTIONS = `Approval to start tasks the agent proposed or planned is not waiting either, also when nothing starts without it. Nor is continuing a stopped queue. The app has an Approve button for each task and a Continue button for the queue, and an answer here would do neither. Any other question in the reply still counts, and so does approval for a step of the agent's own work.`;
@@ -195,32 +194,49 @@ const distinctBy = <A>(values: ReadonlyArray<A>, key: (value: A) => string) => {
   return values.filter((value) => !seen.has(key(value)) && seen.add(key(value)));
 };
 
-/** Only the words, because a quote often loses the reply's formatting. */
-const wordsOf = (text: string) =>
-  (
-    text
-      .normalize("NFKC")
-      .toLowerCase()
-      .match(/[\p{L}\p{N}]+/gu) ?? []
-  ).join(" ");
+/**
+ * The sentences of a text by their words, so that a quote may lose the formatting. A question keeps
+ * its mark, or it would pass for a statement.
+ */
+const sentencesOf = (text: string) =>
+  text
+    .replace(/[。！？｡]+/g, "$& ")
+    .normalize("NFKC")
+    .replace(/^(\s*)[*•]\s/gmu, "$1- ")
+    .replace(/[\p{Cf}*`~]/gu, "")
+    .split(
+      // A blank line, a list item, or an end mark that no small letter follows, unlike in "e.g.".
+      /\n\s*\n|\n(?=\s*(?:[-+#>|]|\d+[.)])\s?)|(?<=[.!?؟۔।॥。⸮]["'”’)\]»」』]*)\s+(?![\p{Ll}\s])/u,
+    )
+    .flatMap((sentence) => {
+      const words = sentence.toLowerCase().match(/[\p{L}\p{N}\p{M}\p{So}]+/gu);
+      if (words === null) return [];
+      return [words.join(" ") + (/[?؟⸮][^\p{L}\p{N}]*$/u.test(sentence) ? " ?" : "")];
+    });
+
+/**
+ * Whether a reply has this as whole sentences. Part of one can say the opposite, as "approved" does
+ * in "unapproved" and in "not approved yet", in any language. A question settles nothing: it can be
+ * the shown one, asked again.
+ */
+const isEvidence = (quote: string, replies: ReadonlyArray<ReadonlyArray<string>>) => {
+  const quoted = sentencesOf(quote);
+  const lines = (sentences: ReadonlyArray<string>) => `\n${sentences.join("\n")}\n`;
+  return (
+    quoted.length > 0 &&
+    !quoted.at(-1)!.endsWith("?") &&
+    replies.some((reply) => lines(reply).includes(lines(quoted)))
+  );
+};
 
 /** Fails when the agent is said to wait without one question that can be shown. */
 export const usableWaitingQuestions = (
   output: typeof WaitingQuestionsOutput.Type,
   { finalReply, earlierReplies }: Pick<WaitingQuestionsInput, "finalReply" | "earlierReplies">,
 ): Effect.Effect<WaitingQuestionsResult, TextGenerationError> => {
-  const replies = [...earlierReplies, finalReply].map(wordsOf);
-  /** A question settles nothing: it can be the shown one, asked again. */
-  const isEvidence = (quote: string) => {
-    const words = wordsOf(quote);
-    return (
-      words.length >= MIN_QUOTE_LENGTH &&
-      !/[?？][^\p{L}\p{N}]*$/u.test(quote) &&
-      replies.some((reply) => reply.includes(words))
-    );
-  };
+  const replies = [...earlierReplies, finalReply].map(sentencesOf);
   const settled = output.settled.flatMap(({ quote, number }) =>
-    number > 0 && isEvidence(quote) ? [number - 1] : [],
+    number > 0 && isEvidence(quote, replies) ? [number - 1] : [],
   );
   if (!output.waiting) return Effect.succeed({ questions: [], settled });
   const questions = distinctBy(

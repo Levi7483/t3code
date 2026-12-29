@@ -3755,7 +3755,7 @@ it.effect(
           yield* answerQuestion(t3, worker.turn, "B: Drop the old one");
           const answered = yield* t3.turnOf(workerThreadId, 2);
           expect(answered.turn.message.text).toBe(
-            "Which one do you want: A, B or C?\nB: Drop the old one",
+            `${FORMAT_QUESTION.context} ${FORMAT_QUESTION.question}\nB: Drop the old one`,
           );
           expect(yield* requestStatuses(t3, workerThreadId)).toEqual([[requestId, "resolved"]]);
           expect(yield* seen).toEqual([{ group: "working", reason: null }, "working", 1]);
@@ -8225,7 +8225,7 @@ it.effect("a worker the queue started can ask in plain text and goes on with the
         yield* answerQuestion(t3, worker.turn, "B: Drop the old one");
         const answered = yield* t3.turnOf(threadId, 2);
         expect(answered.turn.message.text).toBe(
-          "Which one do you want: A, B or C?\nB: Drop the old one",
+          `${FORMAT_QUESTION.context} ${FORMAT_QUESTION.question}\nB: Drop the old one`,
         );
         expect(yield* requestStatuses(t3, threadId)).toEqual([[requestId, "resolved"]]);
       }).pipe(Effect.provide(install.server({ restarted: false })));

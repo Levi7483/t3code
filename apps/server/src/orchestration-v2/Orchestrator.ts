@@ -127,10 +127,10 @@ import {
 } from "./contextBoundary.ts";
 import { isPlaceholderThreadTitle } from "./placeholderThreadTitle.ts";
 import {
+  askedWithContext,
   CLOSED_BY_T3,
   leavesNoReceipt,
   plainTextQuestionIds,
-  tellApart,
 } from "./plainTextQuestion.ts";
 import {
   combinePullRequestWatchWakes,
@@ -14429,7 +14429,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             cause: "Answer each question before sending.",
           });
         }
-        for (const question of tellApart(approvalTurnItem.questions)) {
+        for (const question of approvalTurnItem.questions) {
           const answer = answers?.[question.id];
           if (
             question.multiSelect === true &&
@@ -14437,7 +14437,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             Array.isArray(answer) &&
             answer.length === 0
           ) {
-            replies.push(`${question.question}\nNone selected`);
+            replies.push(`${askedWithContext(question)}\nNone selected`);
             continue;
           }
           const answered = isMessageQuestionAnswer(answer);
@@ -14451,10 +14451,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             });
           }
           if (!answered) {
-            replies.push(question.question);
+            replies.push(askedWithContext(question));
             continue;
           }
-          replies.push(`${question.question}\n${formatQuestionReplyText(question, answer)}`);
+          replies.push(
+            `${askedWithContext(question)}\n${formatQuestionReplyText(question, answer)}`,
+          );
         }
         if (replies.length === 0) {
           return yield* new OrchestratorDispatchError({
@@ -14470,10 +14472,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         approvalTurnItem?.type === "user_input_request" &&
         resolvedNodeStatus === "completed"
       ) {
-        for (const question of tellApart(approvalTurnItem.questions)) {
+        for (const question of approvalTurnItem.questions) {
           const answer = answers?.[question.id];
           if (!isMessageQuestionAnswer(answer)) continue;
-          replies.push(`${question.question}\n${formatQuestionReplyText(question, answer)}`);
+          replies.push(
+            `${askedWithContext(question)}\n${formatQuestionReplyText(question, answer)}`,
+          );
         }
       }
 
@@ -14627,7 +14631,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                     answers,
                     attachmentsByQuestionId: command.attachmentsByQuestionId ?? {},
                     questionTextById: Object.fromEntries(
-                      tellApart(approvalTurnItem.questions).map((question) => [
+                      approvalTurnItem.questions.map((question) => [
                         question.id,
                         question.question,
                       ]),

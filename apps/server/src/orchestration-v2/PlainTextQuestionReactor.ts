@@ -88,7 +88,7 @@ interface Attempts {
 
 type FoundQuestion = Pick<
   OrchestrationV2UserInputQuestion,
-  "id" | "header" | "question" | "context" | "options"
+  "header" | "question" | "context" | "options"
 >;
 
 /** Whether to leave a turn alone for now because looking at it has failed. */
@@ -568,8 +568,8 @@ const make = Effect.gen(function* () {
         openRequestIds: shown.map(({ requestId }) => requestId),
         closesOpenRequests: change.closesAll === true,
         ...(change.keeps === undefined ? {} : { keptQuestionIds: change.keeps }),
-        questions: questions.map(({ id, header, question, context, options }) => ({
-          id,
+        questions: questions.map(({ header, question, context, options }, index) => ({
+          id: `question-${index + 1}`,
           header,
           question,
           ...(context === undefined ? {} : { context }),

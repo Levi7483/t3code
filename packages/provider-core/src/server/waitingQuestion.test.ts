@@ -354,23 +354,33 @@ it("shown questions are numbered, and the settled ones come back by position", a
   expect((await find(NOT_WAITING)).prompt).not.toContain("shown_questions");
 });
 
+const REPLY = `Keep both formats? I **kept** both
+formats. The old file is not
+approved yet. It isn't, e.g.  approved.
+
+* The cleanup is still undone
+- “Done” means tested!`;
 it.each([
-  ["no quote", undefined, []],
-  ["a null quote", null, []],
-  ["an empty quote", " ", []],
-  ["a quote of marks alone", "**.**", []],
-  ["a quote that no reply has", "I dropped the old one.", []],
-  ["the question asked again", "Keep both formats?", []],
-  ["a quote without the reply's formatting", "I kept both formats", [0]],
-  ["a quote from an earlier reply", "“The import is gone.”", [0]],
-])("a shown question with %s as its evidence", async (_, quote, expected) => {
-  const { result } = await find(
-    { ...NOT_WAITING, settled: [{ quote, number: 1 }] },
-    "Keep both formats? I **kept** both\nformats.",
-    ["The import is gone."],
-    [],
-    false,
-    ["Keep both formats?"],
-  );
-  expect(result).toEqual(expected);
+  ["no quote", undefined, REPLY, false],
+  ["a null quote", null, REPLY, false],
+  ["an empty quote", " ", REPLY, false],
+  ["a quote of marks alone", "**.**", REPLY, false],
+  ["a quote that no reply has", "I dropped the old one.", REPLY, false],
+  ["the question asked again", "Keep both formats?", REPLY, false],
+  ["the question without its mark", "Keep both formats", REPLY, false],
+  ["the end of a sentence", "approved yet.", REPLY, false],
+  ["what follows an abbreviation", "Approved.", REPLY, false],
+  ["the end of a word", "done", REPLY, false],
+  ["the end of another word", "approved", "The request is unapproved.", false],
+  ["the end of a Chinese sentence", "批准", "这个请求没有批准。", false],
+  ["the start of a Korean word", "승인", "승인되지 않았습니다.", false],
+  ["a whole sentence without its formatting", "I kept both formats", REPLY, true],
+  ["a list item", "- The cleanup is still undone", REPLY, true],
+  ["two sentences", "你好。我保留了两种格式。", "好的！你好。我保留了两种格式。下一步？", true],
+  ["a sentence of an earlier reply", "“The import is gone.”", REPLY, true],
+])("a shown question with %s as its evidence", async (_, quote, reply, isSettled) => {
+  const settled = [{ quote, number: 1 }];
+  const earlier = ["The import is gone. Next is the search."];
+  const { result } = await find({ ...NOT_WAITING, settled }, reply, earlier, [], false, ["Both?"]);
+  expect(result).toEqual(isSettled ? [0] : []);
 });
