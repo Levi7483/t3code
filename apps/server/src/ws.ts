@@ -187,6 +187,7 @@ import * as InitiativeLinearSuggestionPoster from "./initiatives/InitiativeLinea
 import * as InitiativeLinearSuggestions from "./initiatives/InitiativeLinearSuggestions.ts";
 import * as InitiativePlanService from "./initiatives/InitiativePlanService.ts";
 import * as InitiativeQueueService from "./initiatives/InitiativeQueueService.ts";
+import * as InitiativeUsageService from "./initiatives/InitiativeUsageService.ts";
 import * as InitiativeInterviewService from "./initiatives/InitiativeInterviewService.ts";
 import * as InitiativeRunFeed from "./initiatives/InitiativeRunFeed.ts";
 import * as InitiativeRunService from "./initiatives/InitiativeRunService.ts";
@@ -3504,6 +3505,7 @@ const layerWsRpc = (
         const homeWidgets = yield* HomeWidgets.HomeWidgetService;
         const initiatives = yield* InitiativeService.InitiativeService;
         const initiativeLastSeen = yield* InitiativeLastSeenService.InitiativeLastSeenService;
+        const initiativeUsage = yield* InitiativeUsageService.InitiativeUsageService;
         const initiativeRuns = yield* InitiativeRunFeed.InitiativeRunFeed;
         const runControl = yield* InitiativeRunService.InitiativeRunService;
         const interviews = yield* InitiativeInterviewService.InitiativeInterviewService;
@@ -4151,6 +4153,13 @@ const layerWsRpc = (
           [WS_METHODS.initiativeLastSeenMark]: (input) =>
             Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
               Effect.andThen(initiativeLastSeen.mark(input)),
+            ),
+          [WS_METHODS.initiativeUsageRead]: ({ initiativeId }) =>
+            Effect.annotateCurrentSpan({ "initiative.id": initiativeId }).pipe(
+              Effect.andThen(usage.rates),
+              // Tokens are worth showing without a price.
+              Effect.catchTags({ UsageReadError: () => Effect.succeed(UsageService.NO_RATES) }),
+              Effect.flatMap((rates) => initiativeUsage.read(initiativeId, rates)),
             ),
           [WS_METHODS.initiativeRunHeldPullRequest]: (input) =>
             withPullRequestViewer(input, pullRequests.heldPullRequest(input)),

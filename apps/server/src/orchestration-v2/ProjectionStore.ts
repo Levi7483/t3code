@@ -135,6 +135,7 @@ import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { PLAIN_TEXT_QUESTION_REQUEST_PREFIX } from "@t3tools/shared/plainTextQuestion";
 import { TURN_FOLD_CLASSIFICATION_TEXT_MAX_CHARS } from "@t3tools/shared/turnFoldReplies";
 import { threadHtmlRenderAttachmentIds } from "../attachmentStore.ts";
+import { saveTurnSource } from "../initiatives/initiativeTurnSources.ts";
 import { DELEGATED_TASK_MESSAGE_CONDITION } from "./delegatedTaskMessage.ts";
 import {
   DEFERRED_COMMAND_MESSAGE_CONDITION,
@@ -4236,6 +4237,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 completed_at = excluded.completed_at,
                 payload_json = excluded.payload_json
             `);
+              writes.push(
+                saveTurnSource(sql, {
+                  id: event.payload.id,
+                  threadId: event.threadId,
+                  runAttemptId: providerTurn.runAttemptId,
+                }),
+              );
               break;
             }
             case "runtime-request.updated": {

@@ -254,6 +254,17 @@ export const OrchestrationV2ProviderRef = Schema.Struct({
 });
 export type OrchestrationV2ProviderRef = typeof OrchestrationV2ProviderRef.Type;
 
+/** What a delegated task is for, as the agent that delegated it said. */
+export const DelegatedTaskRole = Schema.Literals([
+  "implementation",
+  "research",
+  "review",
+  "design",
+  "test",
+  "general",
+]);
+export type DelegatedTaskRole = typeof DelegatedTaskRole.Type;
+
 export const OrchestrationV2AppThreadLineage = Schema.Struct({
   parentThreadId: Schema.NullOr(ThreadId),
   relationshipToParent: Schema.NullOr(Schema.Literals(["fork", "subagent"])),
@@ -263,6 +274,8 @@ export const OrchestrationV2AppThreadLineage = Schema.Struct({
   sideChatContextThreadId: Schema.optional(ThreadId),
   /** An agent step of a workflow run, which the thread's `workflowRun` names. */
   workflowStep: Schema.optional(Schema.Boolean),
+  /** On a delegated thread. Absent when not said, and on threads from before it was saved. */
+  role: Schema.optional(DelegatedTaskRole),
 });
 export type OrchestrationV2AppThreadLineage = typeof OrchestrationV2AppThreadLineage.Type;
 
@@ -4173,8 +4186,8 @@ export const OrchestrationV2Command = Schema.Union([
     workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
     // Defaults to settled_only; fire-and-forget wakes require always.
     completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
-    /** Absent for any other work, which an initiative's coordinator can't start itself. */
-    role: Schema.optional(Schema.Literal("review")),
+    /** Only a review is work that an initiative's coordinator can start itself. */
+    role: Schema.optional(DelegatedTaskRole),
     createdAt: Schema.optional(Schema.DateTimeUtc),
   }),
   Schema.Struct({

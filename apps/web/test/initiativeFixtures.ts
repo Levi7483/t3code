@@ -22,6 +22,7 @@ import {
   InitiativeTaskId,
   type InitiativeTaskUpdateInput,
 } from "@t3tools/contracts/initiativeTask";
+import type { InitiativeUsage } from "@t3tools/contracts/initiativeUsage";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2ThreadShell,
@@ -244,6 +245,8 @@ export function serveInitiative(
       save: Effect.Effect<InitiativeLastSeen>,
       index: number,
     ) => Effect.Effect<InitiativeLastSeen, Error>;
+    /** Answers the nth read of its tokens. Left out, the server is too old to add them up. */
+    readonly usage?: (index: number) => Effect.Effect<InitiativeUsage, Error>;
     /** The project is a checkout of the repository that `pullRequest` is in, issues included. */
     readonly knowsRepository?: boolean;
   } = {},
@@ -255,6 +258,7 @@ export function serveInitiative(
       initiatives: true,
       initiativeTasks: options.supportsTasks ?? true,
       initiativeLastSeen: options.lastSeen !== undefined,
+      initiativeUsage: options.usage !== undefined,
       acceptCommands: true,
       ...(options.knowsRepository
         ? { issues: true, withoutProjects: true, extraProjects: [WEBSITE_PROJECT] }
@@ -356,6 +360,12 @@ export function serveInitiative(
       return options.readLastSeen?.(live) ?? live;
     }),
   );
+  let usageReads = 0;
+  stack.use(
+    answerRpc(WS_METHODS.initiativeUsageRead, () =>
+      Effect.suspend(() => options.usage!(usageReads++)),
+    ),
+  );
   const marks: Array<InitiativeMarkSeenInput> = [];
   stack.use(
     answerRpc(WS_METHODS.initiativeLastSeenMark, (input: InitiativeMarkSeenInput) =>
@@ -384,6 +394,7 @@ export function serveInitiative(
     /** Every request to mark the initiative as seen. */
     marks,
     lastSeenReads: () => lastSeenReads,
+    usageReads: () => usageReads,
     /** As when another device marks it. */
     setLastSeen,
     setTasks: (tasks: ReadonlyArray<InitiativeTask>) => void list.update(() => ({ tasks })),

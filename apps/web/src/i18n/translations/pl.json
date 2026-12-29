@@ -7533,6 +7533,85 @@
   "3ea437f214bc0c1d": "Wstecz",
   "b33f35083757b42c": ["Zobacz", " ", { "t": "a", "i": 1, "c": "politykę prywatności" }, "."],
   "f77d000c0710f066": "Włącz",
+  "c37e4ad8c3ff1406": "Planowanie",
+  "fc36e77aa7bc5b64": "Implementacja",
+  "33e13cdce81907d2": "Przegląd kodu",
+  "3ea3f71a1ba46ca4": "Poprawki",
+  "ef1824d8c5d05458": "Testowanie",
+  "2c9d0e21f35123b9": "Badanie",
+  "d5f4ca04963955ae": "Inne",
+  "d1898fd18d217d41": "Koordynacja",
+  "ceb8cbac36463690": "Mieszane",
+  "88f275a11255e7bd": "Własny czat inicjatywy",
+  "c7af7bf1ebad4f41": "Tury z kilkoma rodzajami pracy lub bez podanego rodzaju",
+  "db146a2bd2b87652": [["tokens"], " przez pomocników i czaty boczne"],
+  "03a8b8b61225d442": [["tokens"], " przez pomocników"],
+  "6cbe479a48398706": "Według rodzaju pracy",
+  "e12ad37e5c06bf85": "Według zadania i wątku roboczego",
+  "0f5fbfc3ff7777b4": [["count", "plural", { "one": ["Jeszcze ", ["count"], " wątek roboczy"], "few": ["Jeszcze ", ["count"], " wątki robocze"], "many": ["Jeszcze ", ["count"], " wątków roboczych"], "other": ["Jeszcze ", ["count"], " wątku roboczego"] }]],
+  "6c9aa89730dc32f3": "Według modelu",
+  "1bbdd0e2913dc2e3": [
+    [
+      "runningTurns",
+      "plural",
+      {
+        "one": [["runningTurns"], " tura nadal trwa. Zostanie dodana po zakończeniu."],
+        "few": [["runningTurns"], " tury nadal trwają. Zostaną dodane po zakończeniu."],
+        "many": [["runningTurns"], " tur nadal trwa. Zostaną dodane po zakończeniu."],
+        "other": [["runningTurns"], " tury nadal trwa. Zostaną dodane po zakończeniu."]
+      }
+    ]
+  ],
+  "7e882969c6cd4532": [
+    [
+      "silentTurns",
+      "plural",
+      {
+        "one": [["silentTurns"], " tura zakończyła się bez liczby tokenów od dostawcy."],
+        "few": [["silentTurns"], " tury zakończyły się bez liczby tokenów od dostawcy."],
+        "many": [["silentTurns"], " tur zakończyło się bez liczby tokenów od dostawcy."],
+        "other": [["silentTurns"], " tury zakończyło się bez liczby tokenów od dostawcy."]
+      }
+    ]
+  ],
+  "5dc89cba991728a9": [
+    [
+      "unclearHelperTurns",
+      "plural",
+      {
+        "one": ["W ", ["unclearHelperTurns"], " turze nie cały udział pomocników jest znany. Jest wliczony w sumy, ale pomocnicy mogli zużyć więcej, niż pokazano."],
+        "few": ["W ", ["unclearHelperTurns"], " turach nie cały udział pomocników jest znany. Jest wliczony w sumy, ale pomocnicy mogli zużyć więcej, niż pokazano."],
+        "many": ["W ", ["unclearHelperTurns"], " turach nie cały udział pomocników jest znany. Jest wliczony w sumy, ale pomocnicy mogli zużyć więcej, niż pokazano."],
+        "other": ["W ", ["unclearHelperTurns"], " tury nie cały udział pomocników jest znany. Jest wliczony w sumy, ale pomocnicy mogli zużyć więcej, niż pokazano."]
+      }
+    ]
+  ],
+  "3bef9c8a43f4230c": [
+    [
+      "partialTurns",
+      "plural",
+      {
+        "one": [["partialTurns"], " tura została przerwana, więc może brakować części tokenów."],
+        "few": [["partialTurns"], " tury zostały przerwane, więc może brakować części tokenów."],
+        "many": [["partialTurns"], " tur zostało przerwanych, więc może brakować części tokenów."],
+        "other": [["partialTurns"], " tury zostało przerwanych, więc może brakować części tokenów."]
+      }
+    ]
+  ],
+  "9d6e9685dc42273c": "Nie zużyto jeszcze żadnych tokenów.",
+  "89e4f55f2e81f88a": ["Tokeny: ", { "i": 1, "v": "v" }],
+  "d3358263633cf5eb": ["około ", { "i": 1, "v": "v" }],
+  "e53ae6f8ea87928f": "Cena tych tokenów nie jest znana, więc nie ma szacunku kosztów.",
+  "2bd21f1c059eba28": "Nie udało się wczytać cennika, więc nie ma szacunku kosztów.",
+  "43a2376b727edc1e": "Koszt to szacunek według cen API, a nie rachunek. Subskrypcja jest rozliczana inaczej.",
+  "37afbc6adb53ab9c": ["Nie obejmuje tokenów o nieznanej cenie: ", { "i": 1, "v": "v" }, "."],
+  "1596c06aac3fd334": "Nie podano modelu",
+  "56cfcb0096a938a3": "Nowe wejście",
+  "6e9bcb9fa7170748": "Wejście z cache",
+  "5298b12bd200ae9b": "Wejście bez podziału",
+  "051959d13e652f37": "Wyjście",
+  "0cadd55f11530680": "Szacowany koszt",
+  "1d0f167de6bffdf2": "Razem",
   "867aad9fa51d58df": "Skonfiguruj wszystkie",
   "d45aa3e45e1f98e3": ["Sprawdzanie ", { "i": 1, "v": "v" }, "…"],
   "41c978af6006ea19": "Więcej agentów w rejestrze ACP",
@@ -12578,6 +12657,7 @@
   "057b5e3a90013be0": "Diffy i pull requesty",
   "6cc80e231e32f6d3": "Skróty klawiszowe",
   "c1d65ff684515b18": "Zaplanowane zadania",
+  "7878dd52447a6e19": "Tokeny",
   "26ea1bc60a71e117": "Czekają na Ciebie",
   "6d094f19f872ffda": "Narzędzia",
   "d539069ef50b4453": "Kontrola wersji i zgłoszenia",
@@ -13201,6 +13281,9 @@
   "b4ae29a86f8a6ade": "Tokeny",
   "49c4cd88ca4d260a": "Brak aktywności w tym oknie.",
   "0a492183a4c7bb3d": "Bez ceny",
+  "85a653dee0f330f0": "Czego brakuje w tych liczbach",
+  "27c4f70f545ebedd": "„Wejście bez podziału” to wejście, dla którego dostawca lub starsza wersja T3 Code nie podali, ile pochodziło z cache.",
+  "23649b7a472efb02": "Małe żądania poza czatem nie są mierzone, na przykład nadawanie nazwy wątkowi lub automatyczne sprawdzanie zgód w Codex.",
   "7853bd9e23f25bb6": "Razem",
   "873ae13250e5bc5c": "Wszystkie środowiska",
   "e051bdc6c63a0b4b": "Brak połączonych środowisk.",

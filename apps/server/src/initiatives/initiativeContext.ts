@@ -122,6 +122,7 @@ export function buildWorkerContext(input: InitiativeContextInput): string {
     ...openRunSection("worker", input),
     "- If you work in a worktree, finished work stays on its branch. Never merge into or otherwise change the project's checkout or its current branch unless the user asked for it.",
     PULL_REQUEST_RULE,
+    "- Start every turn, follow-ups included, by calling `initiative_phase` together with your first other tool call.",
     "- Follow the instructions and memory below. Save only lasting facts that later workers need, with `initiative_memory_write`; never the details of your own task.",
     ...DECISION_RULES,
     "",

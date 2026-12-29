@@ -734,6 +734,7 @@ const hiddenWhileFeedbackOff = enabledWhen(McpInvocationContext.hiddenWhileFeedb
 const hiddenWithoutForge = enabledWhen(McpInvocationContext.hiddenWithoutForge);
 const onlyInInitiative = enabledWhen(McpInvocationContext.onlyInInitiative);
 const onlyForCoordinator = enabledWhen(McpInvocationContext.onlyForCoordinator);
+const onlyForWorkers = enabledWhen(McpInvocationContext.onlyForWorkers);
 const EVAL_INITIATIVE = {
   name: "Todo CLI",
   goal: "Make the todo command line app pleasant to use every day.",
@@ -786,6 +787,7 @@ const visibleT3Tools = (options: {
       (options.forge !== false || !hiddenWithoutForge.has(tool.name)) &&
       (options.initiative !== undefined || !onlyInInitiative.has(tool.name)) &&
       (options.initiative?.role === "coordinator" || !onlyForCoordinator.has(tool.name)) &&
+      (options.initiative?.role === "worker" || !onlyForWorkers.has(tool.name)) &&
       !(options.subagent === true && hiddenFromSubagents.has(tool.name)),
   );
 
@@ -2227,6 +2229,8 @@ export const t3Default = (
     }
     case "initiative_memory_write":
       return { characters: valueText(input.text).length };
+    case "initiative_phase":
+      return { saved: true };
     case "initiative_linear_suggest":
       return {
         note: "Saved as a suggestion. Nothing was posted to Linear. Only the user can post it, in the initiative's Linear tab.",
