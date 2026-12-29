@@ -410,7 +410,9 @@ export class RunPullRequestPolicy extends Context.Service<
      * Whether the user turned on auto-merge before a one-way door came up that they haven't
      * approved, so that the host mustn't go on by itself.
      */
-    readonly hasOutdatedAutoMerge: (row: Row) => Effect.Effect<boolean, InitiativeRunError | SqlError.SqlError>;
+    readonly hasOutdatedAutoMerge: (
+      row: Row,
+    ) => Effect.Effect<boolean, InitiativeRunError | SqlError.SqlError>;
     /** Tells the user in the interview that T3 turned it off for that. */
     readonly recordAutoMergeOff: (
       row: Row,

@@ -379,7 +379,7 @@ export function Fact({
 
 function Answer({
   threadRef,
-  decision: listed,
+  decision,
   pullRequests,
   actions,
 }: {
@@ -391,7 +391,7 @@ function Answer({
   const gt = useGT();
   const locale = useLocale();
   const formId = useId();
-  const { isSaving, error, decision } = useDecisionSave(actions.runId, listed, "answer");
+  const { isSaving, error } = useDecisionSave(actions.runId, decision, "answer");
   const { id, answer, answerText, question } = decision;
   const draft = useAnswerDrafts((drafts) => drafts[id]);
   /** What a change that waits for the user's confirmation replaces. */
@@ -410,7 +410,7 @@ function Answer({
   const changed = changedSince(decision, seen);
   // The very same answer replaces nothing. A lost reply can leave the user with that.
   const isSame = answer === "change" && answerText === text;
-  // The user's own answer arrives before the server's reply that it was saved.
+  // The user's own answer can arrive before the server's reply that it was saved.
   const isOutdated = (changed.choice || (changed.answer && !isSame)) && !isSaving;
   const clicks = useLandedClicks([`outdated:${isOutdated}`]);
   const startEditing = () => {
@@ -457,8 +457,10 @@ function Answer({
       submitRef.current,
     );
   };
-  const submit = (replaced: SeenDecision) => {
+  /** Replaces the decision as it is shown now. */
+  const submit = () => {
     if (text === "" || isTooLong || isSaving) return;
+    const replaced = seenDecision(decision);
     if (effect.needsConfirmation) setConfirming(replaced);
     else saveChange(replaced);
   };
@@ -536,7 +538,7 @@ function Answer({
           className="flex flex-col gap-3 rounded-md bg-muted/50 p-3"
           onSubmit={(event) => {
             event.preventDefault();
-            if (!isOutdated) submit(seen);
+            if (!isOutdated) submit();
           }}
         >
           {otherOptions.length === 0 ? (
@@ -601,7 +603,7 @@ function Answer({
                 decision={decision}
                 changed={changed}
                 canUse={text !== "" && !isTooLong}
-                onUse={() => submit(seenDecision(decision))}
+                onUse={submit}
                 onDiscard={() => refocus(changeRef.current, () => setDraft(undefined))}
               />
             </LandedClickGuard>

@@ -7845,7 +7845,7 @@
   "541ad3d6bee48de9": "El servidor no respondió. No se cambió nada. Inténtalo de nuevo.",
   "f79a308db73a5ac7": ["T3 no pudo comprobar esta ", ["term", "select", { "cr": "solicitud de cambios", "mr": "merge request", "other": "pull request" }]],
   "a3affcf03ebbbc7f": ["Esta ", ["term", "select", { "cr": "solicitud de cambios", "mr": "merge request", "other": "pull request" }], " espera una entrevista"],
-  "835b74de56da0711": [["count", "plural", {"one": "Si continúas, apruebas esta puerta sin retorno, una decisión que puede ser difícil de deshacer:", "many": "Si continúas, apruebas estas puertas sin retorno, decisiones que pueden ser difíciles de deshacer:", "other": "Si continúas, apruebas estas puertas sin retorno, decisiones que pueden ser difíciles de deshacer:"}]]
+  "835b74de56da0711": [
     [
       "count",
       "plural",
@@ -12919,6 +12919,7 @@
   "d60b6b409d88cae5": "Fusionado",
   "a847a3b378ffee7d": ["Volver a marcar #", ["number"], " como listo"],
   "c7daaa9c37ea67be": "Aún no se ha leído del host",
+  "395d46859a471d1b": "El servidor no respondió a tiempo, así que no se sabe si esto se guardó. Puedes guardarlo de nuevo.",
   "0812557d180cd6b3": "Hubo un problema en la entrevista",
   "54be3592ceac7c09": [["total", "plural", { "one": ["código eliminado, se muestra ", ["shown"], " de ", ["total"], " línea del diff"], "other": ["código eliminado, se muestran ", ["shown"], " de ", ["total"], " líneas del diff"] }]],
   "e76447cde59a33dc": [["total", "plural", { "one": ["se muestra ", ["shown"], " de ", ["total"], " línea del diff"], "other": ["se muestran ", ["shown"], " de ", ["total"], " líneas del diff"] }]],

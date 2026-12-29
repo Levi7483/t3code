@@ -12379,6 +12379,7 @@
   "d60b6b409d88cae5": "Merged",
   "a847a3b378ffee7d": ["Mark #", ["number"], " ready again"],
   "c7daaa9c37ea67be": "Not read from the host yet",
+  "395d46859a471d1b": "The server didn't answer in time, so it isn't known whether this was saved. You can save it again.",
   "0812557d180cd6b3": "The interview ran into a problem",
   "54be3592ceac7c09": [["total", "plural", { "one": ["removed code, showing ", ["shown"], " of ", ["total"], " diff line"], "other": ["removed code, showing ", ["shown"], " of ", ["total"], " diff lines"] }]],
   "e76447cde59a33dc": [["total", "plural", { "one": ["showing ", ["shown"], " of ", ["total"], " diff line"], "other": ["showing ", ["shown"], " of ", ["total"], " diff lines"] }]],

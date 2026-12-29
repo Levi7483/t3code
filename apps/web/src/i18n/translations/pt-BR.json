@@ -7806,7 +7806,7 @@
   "541ad3d6bee48de9": "O servidor não respondeu. Nada foi alterado. Tente novamente.",
   "f79a308db73a5ac7": ["O T3 não conseguiu verificar ", ["term", "select", { "cr": "esta solicitação de alteração", "mr": "este merge request", "other": "este pull request" }]],
   "a3affcf03ebbbc7f": [["term", "select", { "cr": "Esta solicitação de alteração", "mr": "Este merge request", "other": "Este pull request" }], " aguarda uma entrevista"],
-  "835b74de56da0711": [["count", "plural", {"one": "Se você continuar, aprova esta porta de mão única, uma decisão que pode ser difícil de desfazer:", "many": "Se você continuar, aprova estas portas de mão única, decisões que podem ser difíceis de desfazer:", "other": "Se você continuar, aprova estas portas de mão única, decisões que podem ser difíceis de desfazer:"}]]
+  "835b74de56da0711": [
     [
       "count",
       "plural",
@@ -12881,6 +12881,7 @@
   "d60b6b409d88cae5": "Mesclado",
   "a847a3b378ffee7d": ["Marcar #", ["number"], " como pronto novamente"],
   "c7daaa9c37ea67be": "Ainda não lido do host",
+  "395d46859a471d1b": "O servidor não respondeu a tempo, então não se sabe se isto foi salvo. Você pode salvar de novo.",
   "0812557d180cd6b3": "Ocorreu um problema na entrevista",
   "54be3592ceac7c09": [["total", "plural", { "one": ["código removido, mostrando ", ["shown"], " de ", ["total"], " linha do diff"], "other": ["código removido, mostrando ", ["shown"], " de ", ["total"], " linhas do diff"] }]],
   "e76447cde59a33dc": [["total", "plural", { "one": ["mostrando ", ["shown"], " de ", ["total"], " linha do diff"], "other": ["mostrando ", ["shown"], " de ", ["total"], " linhas do diff"] }]],

@@ -7897,7 +7897,7 @@
   "541ad3d6bee48de9": "Le serveur n’a pas répondu. Rien n’a été modifié. Réessayez.",
   "f79a308db73a5ac7": ["T3 n’a pas pu vérifier cette ", ["term", "select", { "cr": "demande de modification", "mr": "merge request", "other": "pull request" }]],
   "a3affcf03ebbbc7f": ["Cette ", ["term", "select", { "cr": "demande de modification", "mr": "merge request", "other": "pull request" }], " attend un entretien"],
-  "835b74de56da0711": [["count", "plural", {"one": "Si vous continuez, vous approuvez cette porte à sens unique, une décision peut-être difficile à annuler :", "many": "Si vous continuez, vous approuvez ces portes à sens unique, des décisions peut-être difficiles à annuler :", "other": "Si vous continuez, vous approuvez ces portes à sens unique, des décisions peut-être difficiles à annuler :"}]]
+  "835b74de56da0711": [
     [
       "count",
       "plural",
@@ -12982,6 +12982,7 @@
   "d60b6b409d88cae5": "Fusionnée",
   "a847a3b378ffee7d": ["Marquer de nouveau #", ["number"], " comme prête"],
   "c7daaa9c37ea67be": "Pas encore lue depuis l’hôte",
+  "395d46859a471d1b": "Le serveur n’a pas répondu à temps. On ne sait donc pas si cela a été enregistré. Vous pouvez l’enregistrer à nouveau.",
   "0812557d180cd6b3": "L’entretien a rencontré un problème",
   "54be3592ceac7c09": [["total", "plural", { "one": ["code supprimé, ", ["shown"], " ligne de diff affichée sur ", ["total"]], "other": ["code supprimé, ", ["shown"], " lignes de diff affichées sur ", ["total"]] }]],
   "e76447cde59a33dc": [["total", "plural", { "one": [["shown"], " ligne de diff affichée sur ", ["total"]], "other": [["shown"], " lignes de diff affichées sur ", ["total"]] }]],

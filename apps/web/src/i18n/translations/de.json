@@ -8086,7 +8086,7 @@
   "541ad3d6bee48de9": "Der Server hat nicht geantwortet. Es wurde nichts geändert. Versuche es noch einmal.",
   "f79a308db73a5ac7": [["term", "select", { "cr": "T3 konnte diese Änderungsanfrage nicht prüfen", "mr": "T3 konnte diesen Merge Request nicht prüfen", "other": "T3 konnte diesen Pull Request nicht prüfen" }]],
   "a3affcf03ebbbc7f": [["term", "select", { "cr": "Diese Änderungsanfrage wartet auf ein Interview", "mr": "Dieser Merge Request wartet auf ein Interview", "other": "Dieser Pull Request wartet auf ein Interview" }]],
-  "835b74de56da0711": [["count", "plural", {"one": "Wenn du fortfährst, genehmigst du diese Tür ohne Rückweg, also eine Entscheidung, die sich vielleicht kaum rückgängig machen lässt:", "other": "Wenn du fortfährst, genehmigst du diese Türen ohne Rückweg, also Entscheidungen, die sich vielleicht kaum rückgängig machen lassen:"}]]
+  "835b74de56da0711": [
     ["count", "plural", { "one": "Wenn du fortfährst, genehmigst du diese Tür ohne Rückweg, also eine Entscheidung, die sich vielleicht kaum rückgängig machen lässt:", "other": "Wenn du fortfährst, genehmigst du diese Türen ohne Rückweg, also Entscheidungen, die sich vielleicht kaum rückgängig machen lassen:" }]
   ],
   "11bad1ae9e72cc59": ["Der Agent wählte: ", ["choice"]],
@@ -13165,6 +13165,7 @@
   "d60b6b409d88cae5": "Gemergt",
   "a847a3b378ffee7d": ["#", ["number"], " erneut als bereit markieren"],
   "c7daaa9c37ea67be": "Noch nicht vom Host gelesen",
+  "395d46859a471d1b": "Der Server hat nicht rechtzeitig geantwortet. Daher ist nicht bekannt, ob das gespeichert wurde. Du kannst es noch einmal speichern.",
   "0812557d180cd6b3": "Im Interview ist ein Problem aufgetreten",
   "54be3592ceac7c09": [["total", "plural", { "one": ["entfernter Code, ", ["shown"], " von ", ["total"], " Diff-Zeile angezeigt"], "other": ["entfernter Code, ", ["shown"], " von ", ["total"], " Diff-Zeilen angezeigt"] }]],
   "e76447cde59a33dc": [["total", "plural", { "one": [["shown"], " von ", ["total"], " Diff-Zeile angezeigt"], "other": [["shown"], " von ", ["total"], " Diff-Zeilen angezeigt"] }]],

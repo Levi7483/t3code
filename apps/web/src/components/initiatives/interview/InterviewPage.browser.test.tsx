@@ -34,6 +34,8 @@ import {
   type ServeInterviewOptions,
 } from "../../../../test/initiativeRunFixtures";
 import { openApp } from "../../../../test/openApp";
+import { fakeTimers } from "../../../../test/render";
+import { SAVE_LIMIT_MS } from "./decisionSaves";
 
 // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- the socket is the only fake layer, and openApp needs it mocked from the test file
 vi.mock(
@@ -498,6 +500,75 @@ it("ticks that aren't saved yet stay with their own answer", async () => {
   await expect.element(card(question).getByText("The disk is full.")).not.toBeInTheDocument();
 });
 
+it("goes by an answer that was saved before the interview shows it", async () => {
+  const question = "Which work waits for the server?";
+  const answeredAt = "2026-03-18T19:12:28.000Z";
+  await using opened = await openInterview("interview-saved-first", {
+    decisions: [
+      decision(question, [], {
+        answer: "change",
+        answerText: "On our own server",
+        pick: { hold: [], letGo: [], undecided: [11, 12].map(keyOf) },
+      }),
+    ],
+    pullRequests: [heldPullRequest(11), heldPullRequest(12)],
+    reply: (save, index) =>
+      index === 0
+        ? Effect.succeed({ answeredAt })
+        : index < 3
+          ? refusedInterview("failed", "The disk is full.")
+          : save,
+  });
+  const mine = card(question).getByLabelText("What do you want instead?");
+  const refusal = card(question).getByText("The disk is full.");
+  const hold = card(question).getByRole("checkbox", { name: "Hold #12" });
+  await button(question, "Change").click();
+  await mine.fill("At a provider");
+  await button(question, "Save answer").click();
+  await expect.element(card(question).getByText("At a provider")).toBeVisible();
+
+  await button(question, "Change").click();
+  await mine.fill("At home");
+  await button(question, "Save answer").click();
+  await expect.element(refusal).toBeVisible();
+  await expect.element(card(question).getByText(/somewhere else/)).not.toBeInTheDocument();
+  await button(question, "Cancel").click();
+
+  await hold.click();
+  await button(question, "Hold the selected ones").click();
+  await expect.element(refusal).toBeVisible();
+  await expect.element(hold).toBeChecked();
+  opened.server.setDecision(question, { answerText: "At a provider", answeredAt });
+  await button(question, "Hold the selected ones").click();
+  await expect.element(button(question, "Change which ones to hold")).toBeVisible();
+  // The last answer goes along with its own version, never the one before it.
+  expect(opened.server.calls.slice(1).map(({ input }) => input)).toMatchObject([
+    { text: "At home", answeredAt },
+    { text: "At a provider", answeredAt },
+    { text: "At a provider", answeredAt },
+  ]);
+});
+
+it("gives an answer back when the server never replies", async () => {
+  await using opened = await openInterview("interview-no-reply", {
+    decisions: [decision(HOSTING, [])],
+    reply: (save, index) => (index === 0 ? Effect.never : save),
+  });
+  const mine = card(HOSTING).getByLabelText("What do you want instead?");
+  await button(HOSTING, "Change").click();
+  await mine.fill("At home");
+  {
+    using _timers = fakeTimers({ shouldAdvanceTime: true });
+    await button(HOSTING, "Save answer").click();
+    await vi.waitFor(() => expect(opened.server.calls).toHaveLength(1));
+    await vi.advanceTimersByTimeAsync(SAVE_LIMIT_MS);
+  }
+  await expect.element(card(HOSTING).getByText(/isn't known whether/)).toBeVisible();
+  await expect.element(mine).toHaveValue("At home");
+  await button(HOSTING, "Save answer").click();
+  await expect.element(card(HOSTING).getByText("Saved")).toBeVisible();
+});
+
 it("shows the options, and lets a change pick one of them", async () => {
   const question = "Which page comes first?";
   await using opened = await openInterview("interview-options", {
@@ -831,7 +902,11 @@ it("doesn't finish what the user hasn't seen", async () => {
 
 it.each<readonly [string, string, Partial<InitiativeRunDecision>]>([
   ["another change", COLORS, { choice: "Red" }],
-  ["another answer from a second device", FRAMEWORK, { answer: "change", answerText: "Hugo" }],
+  [
+    "another answer from a second device",
+    FRAMEWORK,
+    { answer: "change", answerText: "Hugo", answeredAt: "2026-03-18T19:12:28.000Z" },
+  ],
 ])("doesn't take %s for the answer that was put back", async (name, question, late) => {
   await using opened = await openInterview(`interview-put-back-late-${name.length}`, {
     decisions: [
