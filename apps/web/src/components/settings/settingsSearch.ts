@@ -964,6 +964,12 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("command menu dollar $ slash /")],
   },
   {
+    id: "initiative-approval-banner",
+    title: msg("Approval banner"),
+    to: "/settings/chat",
+    searchTerms: [msg("initiative tasks to approve hide show above message box coordinator")],
+  },
+  {
     id: "composer-rich-text",
     title: msg("Rich text composer"),
     to: "/settings/chat",

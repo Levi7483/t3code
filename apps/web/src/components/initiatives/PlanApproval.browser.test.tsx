@@ -11,12 +11,13 @@ import type { InitiativeTaskError, InitiativeTaskPlan } from "@t3tools/contracts
 import { ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
-import { expect, it, vi } from "vite-plus/test";
+import { expect, it, onTestFinished, vi } from "vite-plus/test";
 import { type Locator, page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
 import { useComposerDraftStore } from "~/composerDraftStore";
+import { __resetClientSettingsPersistenceForTests } from "~/hooks/useSettings";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { initiativeTaskRowsAtom } from "~/state/initiativeTasks";
 import {
@@ -64,11 +65,16 @@ const NOTES = "Write release notes";
 const SIGNED_OUT = "Codex is signed out.";
 
 /** Opens the chat of an initiative of its own, with its panel on Threads or on Tasks. */
-async function openPlan(id: string, tab: "Threads" | "Tasks", options: ServePlanOptions) {
+async function openPlan(
+  id: string,
+  tab: "Threads" | "Tasks",
+  options: ServePlanOptions,
+  beforeRender?: () => void,
+) {
   await using stack = new AsyncDisposableStack();
   const server = stack.use(servePlan(id, options));
   await page.viewport(1400, 900);
-  const app = stack.use(await openApp("/initiatives"));
+  const app = stack.use(await openApp("/initiatives", beforeRender));
   await page.getByRole("main").getByText(server.initiative.name, { exact: true }).click();
   const panel = await vi.waitFor(() => {
     expect(app.router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${id}`);
@@ -530,7 +536,7 @@ it.each(
   const { panel, server, show } = opened;
   await expect.element(waitingFor(panel, 2)).toBeVisible();
   if (card === "hidden") {
-    await page.getByRole("button", { name: "Hide tasks to approve", exact: true }).click();
+    await page.getByRole("button", { name: "Collapse tasks to approve", exact: true }).click();
   }
   await approveOf(panel, NOTES).click();
   await panel.getByRole("button", { name: where, exact: true }).click();
@@ -737,6 +743,7 @@ it("the card ignores clicks for a moment when something below it moves it", asyn
   await movedBy(() => addThread(asking(looseWorker(id, "asking", title), null, 0)));
   // The worker's own approval stays next to the message box.
   const bounds = (target: Locator) => target.element().getBoundingClientRect();
+  // Above the message box and in the panel.
   const workerApproval = page
     .getByRole("main")
     .getByRole("region", { name: new RegExp(title) })
@@ -750,6 +757,71 @@ it("the card ignores clicks for a moment when something below it moves it", asyn
   );
   await approve.click();
   await vi.waitFor(() => expect(opened.server.calls).toEqual([approval(["csv", "csv-1"])]));
+});
+
+it("a hidden approval banner stays hidden after a reload, until the Tasks tab shows it again", async () => {
+  onTestFinished(() => localStorage.clear());
+  const [approver, asker] = ["Export worker", "Search worker"];
+  const csv = plannedTask("csv", CSV, proposed);
+  const options: ServePlanOptions = {
+    tasks: [csv],
+    threads: (root) => [
+      asking(looseWorker(root, "approver", approver), null, 0),
+      asking(looseWorker(root, "asker", asker), "Which search index should I use?", 1),
+    ],
+  };
+  const banner = page.getByText(/tasks? waits? for your approval$/);
+  const hide = page.getByRole("button", { name: "Hide approval banner", exact: true });
+  const workerApproval = page
+    .getByRole("main")
+    .getByRole("region", { name: `Approval from ${approver}`, exact: true });
+  {
+    await using opened = await openPlan("hidden-banner", "Threads", options);
+    await expect.element(banner).toBeVisible();
+    await vi.waitFor(() => expect(takesClicks(hide)).toBe(true));
+    const button = hide.element();
+    if (button instanceof HTMLElement) button.focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(banner).not.toBeInTheDocument();
+    await vi.waitFor(() => expect(workerApproval.elements()).toHaveLength(2));
+    expect(opened.server.calls).toEqual([]);
+  }
+
+  // As after a reload, the settings are read from storage again.
+  await using opened = await openPlan(
+    "hidden-banner",
+    "Threads",
+    options,
+    __resetClientSettingsPersistenceForTests,
+  );
+  const { panel, router, server, show } = opened;
+  await vi.waitFor(() => expect(workerApproval.elements()).toHaveLength(2));
+  await expect.element(panel.getByText(asker).first()).toBeVisible();
+  await expect.element(panel.getByText(approver).first()).toBeVisible();
+  server.setTasks(() => [csv, plannedTask("speed", SPEED, proposed)]);
+  await show("Tasks");
+  await expect.element(waitingFor(panel, 2)).toBeVisible();
+  await expect.element(approveOf(panel, SPEED)).toBeVisible();
+  expect(banner.elements()).toEqual([]);
+
+  const board = {
+    to: "/initiatives/$environmentId/$initiativeId",
+    params: { environmentId: ENVIRONMENT_ID, initiativeId: server.initiative.id },
+  } as const;
+  await router.navigate(board);
+  const needsYou = page.getByRole("region", { name: "Needs you", exact: true });
+  await expect.element(needsYou.getByText(asker).first()).toBeVisible();
+  await needsYou.getByRole("button", { name: /^Review/ }).click();
+  await expect.element(approveOf(needsYou, CSV)).toBeVisible();
+  await expect.element(approveOf(needsYou, SPEED)).toBeVisible();
+  router.history.back();
+  await show("Tasks");
+  await panel.getByRole("button", { name: "Show approval banner", exact: true }).click();
+  await expect.element(banner).toMatchTextContent("2 tasks wait for your approval");
+  await expect
+    .element(panel.getByRole("button", { name: "Show approval banner", exact: true }))
+    .not.toBeInTheDocument();
+  expect(server.calls).toEqual([]);
 });
 
 const PRESSES = [
