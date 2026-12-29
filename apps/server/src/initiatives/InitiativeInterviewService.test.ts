@@ -463,6 +463,9 @@ it.effect("an answer that was under way doesn't replace a newer one", () =>
       yield* send([1], []);
       // Sent again because its reply got lost.
       yield* send([1], []);
+      // The same text from a page that hasn't seen that pick, which it must not take for its own.
+      const same = { ...run.ref, decisionId, answer: "change", text: "The other one" } as const;
+      expect(yield* service.answer({ ...same, answeredAt })).toEqual({ answeredAt });
       expect(yield* refusal(send([], [1]))).toMatchObject({ reason: "changed" });
       expect(yield* runs.decisions(run.runId)).toMatchObject([{ pick: { hold: [prKey(1)] } }]);
     }),
