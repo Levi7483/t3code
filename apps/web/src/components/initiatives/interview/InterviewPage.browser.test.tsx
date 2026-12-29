@@ -379,7 +379,6 @@ it("goes one question at a time to a summary, and an answer leads to the next op
     .click();
   await isAlone(HOSTING);
 
-  // Going on before the answer is saved stays where the user went.
   await button(HOSTING, "Keep").click();
   await expect.element(finish()).toBeEnabled();
   // A small choice needs no answer, so nothing comes after it.
@@ -397,11 +396,16 @@ it("keeps the place, what was typed and a failed answer when the way to show the
   const id = "interview-steps-switch";
   const many = Array.from({ length: 9 }, (_, index) => `Which photo comes at place ${index}?`);
   const last = many[8]!;
-  const release = Deferred.makeUnsafe<void>();
+  const release = [Deferred.makeUnsafe<void>(), Deferred.makeUnsafe<void>()] as const;
   await using opened = await openInterview(id, {
     decisions: many.map((question, index) => explained(question, index)),
-    reply: () =>
-      Effect.andThen(Deferred.await(release), refusedInterview("changed", "The server is busy.")),
+    reply: (save, index) =>
+      index === 0
+        ? Effect.andThen(
+            Deferred.await(release[0]),
+            refusedInterview("changed", "The server is busy."),
+          )
+        : Effect.andThen(Deferred.await(release[1]), save),
   });
   const { router } = opened.app;
   await button(last, "Change").click();
@@ -415,10 +419,20 @@ it("keeps the place, what was typed and a failed answer when the way to show the
   await button(many[7]!, "Keep").click();
   await navigation("Back").click();
   await expect.element(card(many[6]!)).toHaveFocus();
-  Deferred.doneUnsafe(release, Effect.void);
+  Deferred.doneUnsafe(release[0], Effect.void);
   await navigation("Next").click();
   await expect.element(card(many[7]!).getByRole("alert")).toHaveTextContent("The server is busy.");
   await expect.element(card(many[7]!)).toHaveFocus();
+  // An answer that is saved late leaves the user where they went.
+  await button(many[7]!, "Keep").click();
+  await navigation("Back").click();
+  Deferred.doneUnsafe(release[1], Effect.void);
+  await expect.element(page.getByText("1 of 9 decisions answered")).toBeVisible();
+  await navigation("Back").click();
+  await expect.element(card(many[5]!)).toHaveFocus();
+  await navigation("Next").click();
+  await navigation("Next").click();
+  await expect.element(card(many[7]!).getByText("Saved")).toBeVisible();
   await router.navigate({ to: "/initiatives" });
   await router.navigate({ href: interviewPath(id) });
   await expect.element(card(many[7]!)).toBeVisible();
