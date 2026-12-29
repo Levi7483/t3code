@@ -357,25 +357,36 @@ it.effect("a question that only takes options gets the recommended ones, by thei
   ),
 );
 
-it.effect("the interview keeps the context of a question, which its agent may leave out", () =>
-  withRun(({ worker, isLeftOpen, rows }, kit) =>
-    Effect.gen(function* () {
-      const context = "The import waits for this.";
-      yield* isLeftOpen({ plainText: true, questions: [{ ...QUESTION, context }] });
-      yield* kit.runs.record({
-        threadId: worker.id,
-        source: "agent",
-        question: QUESTION.question,
-        choice: "JSON",
-        reason: "Easy to read",
-        confidence: "high",
-        undoable: true,
-      });
-      expect(yield* rows).toEqual([
-        { question: `Which format?\n\n${context}`, choice: "JSON", questionState: "answered" },
-      ]);
-    }),
-  ),
+it.effect.each([
+  { what: "a question", question: "Which format?", context: "The import waits for this." },
+  {
+    what: "a long question",
+    question: `${"Which of these? ".repeat(62)}JSON?`,
+    context: `${"c".repeat(399)}.`,
+  },
+])(
+  "the interview keeps the context of $what, which its agent may leave out",
+  ({ question, context }) =>
+    withRun(({ worker, isLeftOpen, rows }, kit) =>
+      Effect.gen(function* () {
+        yield* isLeftOpen({ plainText: true, questions: [{ ...QUESTION, question, context }] });
+        yield* kit.runs.record({
+          threadId: worker.id,
+          source: "agent",
+          question,
+          choice: "JSON",
+          reason: "Easy to read",
+          confidence: "high",
+          undoable: true,
+        });
+        const saved = yield* rows;
+        expect(saved).toMatchObject([{ choice: "JSON", questionState: "answered" }]);
+        const [shown, background] = saved[0]!.question.split("\n\n");
+        expect(background).toBe(context);
+        expect(question.startsWith(shown!.replace(/…$/, ""))).toBe(true);
+        expect(shown!.length).toBeGreaterThanOrEqual(Math.min(question.length, 590));
+      }),
+    ),
 );
 
 it.effect("two questions in the same words stay apart in their answer and in the interview", () =>

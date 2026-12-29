@@ -270,9 +270,9 @@ export const mayContainQuestion = (text: string) => {
  */
 type AskedQuestion = Pick<OrchestrationV2UserInputQuestion, "question" | "context">;
 
-/** Equal only for the same words about the same thing. */
+/** Equal only for the same words about the same thing. A table "Orders" is not "orders". */
 const askedKey = ({ question, context = "" }: AskedQuestion) =>
-  JSON.stringify([question, context].map((text) => text.trim().replace(/\s+/g, " ").toLowerCase()));
+  JSON.stringify([question, context].map((text) => text.trim().replace(/\s+/g, " ")));
 
 /**
  * What to show after a check: the shown questions that still wait, as they are, and the new ones.

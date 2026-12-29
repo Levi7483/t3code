@@ -194,25 +194,97 @@ const distinctBy = <A>(values: ReadonlyArray<A>, key: (value: A) => string) => {
   return values.filter((value) => !seen.has(key(value)) && seen.add(key(value)));
 };
 
-/**
- * The sentences of a text by their words, so that a quote may lose the formatting. A question keeps
- * its mark, or it would pass for a statement.
- */
+const LINE =
+  /^\s*(?:(?<quote>(?:>\s?)+)|(?<heading>#{1,6}\s+)|(?<item>(?:[-+*•]|\d+[.)])\s+)|(?<row>(?=\|)))?(?<text>.*)$/u;
+
+/** The paragraphs, headings and list items of a reply, without its code blocks. */
+const blocksOf = (reply: string) => {
+  const blocks: Array<string> = [];
+  let last: string | null = null;
+  let fence: string | null = null;
+  for (const line of reply.split(/\r?\n/)) {
+    const marks = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+    if (marks !== undefined && (fence === null || marks.startsWith(fence))) {
+      fence = fence === null ? marks : null;
+      last = null;
+      continue;
+    }
+    if (fence !== null) continue;
+    const { text = "", ...markers } = LINE.exec(line)?.groups ?? {};
+    // A line of dashes ends a heading or a part.
+    if (line.trim() === "" || /^\s*([-=*_])(?:\s*\1){2,}\s*$/.test(line)) {
+      last = null;
+      continue;
+    }
+    const kind = Object.entries(markers).find(([, marker]) => marker !== undefined)?.[0] ?? "text";
+    const goesOn =
+      kind === last
+        ? kind === "text" || kind === "quote"
+        : kind === "text" && (last === "item" || last === "quote") && /^(?:\s|\p{Ll})/u.test(line);
+    if (goesOn) blocks.push(`${blocks.pop()}\n${text}`);
+    else {
+      blocks.push(text);
+      last = kind;
+    }
+  }
+  return blocks;
+};
+
+const SHORT_FORMS =
+  /^(?:al|allg|approx|art|aprox|avg|ca|co|corp|dept|ed|ej|env|esp|est|etc|evtl|ex|excl|fig|inc|incl|inkl|max|min|resp|sog|usw|vol)$/iu;
+
+/** Whether a period after this word may not end the sentence. Rather too often than too rarely. */
+const mayBeShortForm = (word: string, startsSentence: boolean) =>
+  /^\p{L}$|[.\d]/u.test(word) ||
+  /^\p{L}?[bcdfghjklmnpqrstvwxz]+$/u.test(word) ||
+  /^(?:(?!\p{Script=Latin})\p{L}){1,3}$/u.test(word) ||
+  // A title such as "Prof." before a name.
+  (!startsSentence && /^\p{Lu}\p{Ll}{1,4}$/u.test(word)) ||
+  SHORT_FORMS.test(word);
+
+/** The sentences of a text without their formatting. A question keeps its mark. */
 const sentencesOf = (text: string) =>
-  text
-    .replace(/[。！？｡]+/g, "$& ")
-    .normalize("NFKC")
-    .replace(/^(\s*)[*•]\s/gmu, "$1- ")
-    .replace(/[\p{Cf}*`~]/gu, "")
-    .split(
-      // A blank line, a list item, or an end mark that no small letter follows, unlike in "e.g.".
-      /\n\s*\n|\n(?=\s*(?:[-+#>|]|\d+[.)])\s?)|(?<=[.!?؟۔।॥。⸮]["'”’)\]»」』]*)\s+(?![\p{Ll}\s])/u,
-    )
-    .flatMap((sentence) => {
-      const words = sentence.toLowerCase().match(/[\p{L}\p{N}\p{M}\p{So}]+/gu);
-      if (words === null) return [];
-      return [words.join(" ") + (/[?؟⸮][^\p{L}\p{N}]*$/u.test(sentence) ? " ?" : "")];
+  blocksOf(text.normalize("NFC").replace(/\p{Cf}/gu, "")).flatMap((block) => {
+    const plain = block
+      .replaceAll("`", "")
+      .replace(
+        /(?<![\p{L}\p{N}*_])(\*{1,3}|_{1,3})(?=\S)(.{1,300}?)(?<=\S)\1(?![\p{L}\p{N}*_])/gu,
+        "$2",
+      )
+      .replace(/[“”„«»]/g, '"')
+      .replace(/[‘’]/g, "'")
+      .replace(/[。！？｡](?![。！？｡"'」』）)])/g, "$& ");
+    const sentences: Array<string> = [];
+    let start = 0;
+    let read = 0;
+    let isQuoting = false;
+    for (const { 0: end, 1: mark, index } of plain.matchAll(
+      /(?<![.!?؟۔।॥。！？｡⸮])([.!?؟۔।॥。！？｡⸮]+)\s+/gu,
+    )) {
+      const quoteMarks = plain.slice(read, index).match(/["「」『』]/g)?.length ?? 0;
+      isQuoting = isQuoting !== (quoteMarks % 2 === 1);
+      read = index;
+      const word = /[^\s"'([]*$/.exec(plain.slice(Math.max(start, index - 30), index))![0];
+      const startsSentence = plain.slice(start, index).trim() === word;
+      if (
+        isQuoting ||
+        mark!.startsWith("..") ||
+        /^\p{Ll}/u.test(plain.slice(index + end.length, index + end.length + 2)) ||
+        (mark === "." && mayBeShortForm(word, startsSentence))
+      ) {
+        continue;
+      }
+      sentences.push(plain.slice(start, index + end.length));
+      start = index + end.length;
+    }
+    return [...sentences, plain.slice(start)].flatMap((sentence) => {
+      const words = sentence
+        .trim()
+        .replace(/\s+/g, " ")
+        .replace(/(?<![.!。！｡])[.!。！｡]+$/u, "");
+      return /[\p{L}\p{N}]/u.test(words) ? [words] : [];
     });
+  });
 
 /**
  * Whether a reply has this as whole sentences. Part of one can say the opposite, as "approved" does
@@ -220,11 +292,11 @@ const sentencesOf = (text: string) =>
  * the shown one, asked again.
  */
 const isEvidence = (quote: string, replies: ReadonlyArray<ReadonlyArray<string>>) => {
-  const quoted = sentencesOf(quote);
+  const quoted = sentencesOf(quote.replace(/^\s*["“„«](.*)["”“»]\s*$/su, "$1"));
   const lines = (sentences: ReadonlyArray<string>) => `\n${sentences.join("\n")}\n`;
   return (
     quoted.length > 0 &&
-    !quoted.at(-1)!.endsWith("?") &&
+    !/[?？؟⸮]["')\]]*$/u.test(quoted.at(-1)!) &&
     replies.some((reply) => lines(reply).includes(lines(quoted)))
   );
 };

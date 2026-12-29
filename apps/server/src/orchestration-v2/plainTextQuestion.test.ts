@@ -365,7 +365,7 @@ it("a check shows each question once, and one that is asked again still waits", 
   const backup = { question: "Delete it?", context: "The backup is old." };
   const port = { question: "Which port?" };
   const archive = { question: "Delete it?", context: "The archive is big." };
-  const again = { question: "delete  it?", context: "The backup is old. " };
+  const again = { question: "Delete  it?", context: "The backup is old. " };
   const join = (
     settled: ReadonlyArray<number>,
     found: ReadonlyArray<typeof backup | typeof port>,
@@ -380,6 +380,8 @@ it("a check shows each question once, and one that is asked again still waits", 
       ],
     });
   expect(join([], [again, port])).toEqual({ waiting: [backup, port], added: [] });
+  const upper = { question: "Which PORT?" };
+  expect(join([], [upper]).added, "another name").toEqual([upper]);
   expect(join([], [archive])).toEqual({ waiting: [backup, port], added: [archive] });
   expect(join([0], [again]), "settled and asked again").toEqual({
     waiting: [backup, port],

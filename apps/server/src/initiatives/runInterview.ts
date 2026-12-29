@@ -2,6 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
+  INITIATIVE_RUN_QUESTION_MAX_CHARS,
   type InitiativeRunAnswer,
   type InitiativeRunConfidence,
   InitiativeRunDecisionId,
@@ -16,6 +17,7 @@ import {
 } from "@t3tools/contracts/initiativeRun";
 import type { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import type { PullRequestState } from "@t3tools/contracts/pullRequest";
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 
 import type { StoredPick } from "./InitiativeRunStore.ts";
 
@@ -58,6 +60,12 @@ export const decisionId = (runId: InitiativeRunId, from: DecisionSource) => {
   return InitiativeRunDecisionId.make(hashOf([runId, ...source]));
 };
 
+/** As long as a found one can be. */
+const MAX_CONTEXT_LENGTH = 400;
+
+const cutTo = (text: string, limit: number) =>
+  text.length <= limit ? text : `${graphemePrefix(text, limit - 1)}…`;
+
 /** What the user sees of a caught question in the interview, which has no other place for its context. */
 export const questionToSave = ({
   question,
@@ -65,14 +73,27 @@ export const questionToSave = ({
 }: {
   readonly question: string;
   readonly context?: string | undefined;
-}) => (context === undefined ? question : `${question}\n\n${context}`);
+}) => {
+  if (context === undefined) return question;
+  const background = cutTo(context, MAX_CONTEXT_LENGTH);
+  const left = INITIATIVE_RUN_QUESTION_MAX_CHARS - background.length - 2;
+  return `${cutTo(question, left)}\n\n${background}`;
+};
 
 /** An agent repeats a caught question without its context, or with it in front as in its answer. */
 const asksTheSame = (saved: string, question: string) => {
   const [text = "", ...context] = saved.split("\n\n");
-  return [saved, text, `${context.join("\n\n")} ${text}`]
-    .map(normalizedQuestion)
-    .includes(normalizedQuestion(question));
+  const asked = normalizedQuestion(question);
+  const background = context.join("\n\n");
+  return (
+    [saved, text, `${background} ${text}`].map(normalizedQuestion).includes(asked) ||
+    // Saved without its end, to leave room for the context.
+    (background !== "" &&
+      text.endsWith("…") &&
+      ["", `${background} `].some((before) =>
+        asked.startsWith(normalizedQuestion(before + text.slice(0, -1))),
+      ))
+  );
 };
 
 type NamedTasks = ReadonlyArray<InitiativeTaskId> | null;

@@ -354,6 +354,8 @@ it("shown questions are numbered, and the settled ones come back by position", a
   expect((await find(NOT_WAITING)).prompt).not.toContain("shown_questions");
 });
 
+const KEPT = "I kept both formats.";
+const APPROVED = "Smith approved the release.";
 const REPLY = `Keep both formats? I **kept** both
 formats. The old file is not
 approved yet. It isn't, e.g.  approved.
@@ -377,6 +379,24 @@ it.each([
   ["a whole sentence without its formatting", "I kept both formats", REPLY, true],
   ["a list item", "- The cleanup is still undone", REPLY, true],
   ["two sentences", "你好。我保留了两种格式。", "好的！你好。我保留了两种格式。下一步？", true],
+  ["a sentence below a heading", KEPT, `## Decision\n${KEPT}\nNext is the search.`, true],
+  ["a sentence below an underlined heading", KEPT, `Decision\n---\n${KEPT}`, true],
+  ["a sentence above and below a list", KEPT, `- Search\n${KEPT}\n- Import`, true],
+  ["a sentence below a quote", KEPT, `> Keep both?\n${KEPT}`, true],
+  ["a sentence below a code block", KEPT, `\`\`\`\nrm old\n\`\`\`\n${KEPT}`, true],
+  ["a line of a code block", KEPT, `It printed:\n\`\`\`\n${KEPT}\n\`\`\``, false],
+  ["the end of a wrapped list item", "Approved.", "- It is not\n  Approved.", false],
+  ["the end of a wrapped quote", "Approved.", "> It is not\n> Approved.", false],
+  ["what follows a title", APPROVED, `I don't know whether Dr. ${APPROVED}`, false],
+  ["what follows a longer title", APPROVED, `I don't know whether Prof. ${APPROVED}`, false],
+  ["what follows an initial", APPROVED, `I don't know whether J. ${APPROVED}`, false],
+  ["what trails off", APPROVED, `I don't know whether ... ${APPROVED}`, false],
+  ["words somebody else said", APPROVED, `I never said "Go on. ${APPROVED} Ship it."`, false],
+  ["another symbol", "The limit = 5.", "The limit != 5.", false],
+  ["a checked box", "Approved", "- [ ] Approved", false],
+  ["a crossed out sentence", APPROVED, "~~Smith approved the release.~~", false],
+  ["a name in another case", "I dropped orders.", "I dropped Orders.", false],
+  ["a sentence after a short one", KEPT, `Done. ${KEPT} It works.`, true],
   ["a sentence of an earlier reply", "“The import is gone.”", REPLY, true],
 ])("a shown question with %s as its evidence", async (_, quote, reply, isSettled) => {
   const settled = [{ quote, number: 1 }];
