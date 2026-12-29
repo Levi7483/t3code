@@ -25,7 +25,8 @@ import {
   DialogPopup,
   DialogTitle,
 } from "../../ui/dialog";
-import { ChangeEffect, Fact, ReadyAlready, useHasUnsavedAnswer, UserText } from "./DecisionCard";
+import { ChangeEffect, ReadyAlready, useHasUnsavedAnswer } from "./DecisionCard";
+import { Fact, UserText } from "./DecisionOutcome";
 import { PullRequestNames } from "./PullRequestNames";
 import type { InterviewActions } from "./useInterviewActions";
 

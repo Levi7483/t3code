@@ -465,16 +465,20 @@ export const reviewCovers = (
       .toSorted(byText),
   ]);
 
-/** What the user answers. Another value means that the agent has changed it since. */
+/** What the user answers. Another value means that it, or its rework, has changed since. */
 export const decisionVersion = ({
   round,
   kind,
   question,
   choice,
   undoable,
+  changedTo,
+  reworkState,
 }: Pick<ReviewedDecision, "kind" | "question" | "choice" | "undoable"> & {
   readonly round: number;
-}) => hashOf([round, kind, question, choice, undoable]);
+  readonly changedTo: string | null;
+  readonly reworkState: InitiativeRunReworkState | null;
+}) => hashOf([round, kind, question, choice, undoable, changedTo, reworkState]);
 
 /** What the user looks at, so that nothing else is finished. The revision alone misses some of it. */
 export const interviewFingerprint = (

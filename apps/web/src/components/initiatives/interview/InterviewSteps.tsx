@@ -11,7 +11,8 @@ import { textDirection } from "~/textDirection";
 import { QuestionPosition } from "../../chat/QuestionPosition";
 import { Button } from "../../ui/button";
 import { Toggle, ToggleGroup } from "../../ui/toggle-group";
-import { useHasUnsavedAnswer, UserText } from "./DecisionCard";
+import { useHasUnsavedAnswer } from "./DecisionCard";
+import { UserText } from "./DecisionOutcome";
 import type { InterviewStepping } from "./useInterviewStep";
 
 /** Leads to each part of an interview that shows one question at a time. */

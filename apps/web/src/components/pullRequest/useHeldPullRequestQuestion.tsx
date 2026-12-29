@@ -23,6 +23,7 @@ import {
   AlertDialogPopup,
   AlertDialogTitle,
 } from "../ui/alert-dialog";
+import { DecisionOutcome } from "../initiatives/interview/DecisionOutcome";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
 import { type ChangeRequestTermKind, changeRequestTermKind } from "./changeRequestTerm";
@@ -179,12 +180,12 @@ function HeldPullRequestPopup({
                 )}`}
               </p>
               <ul className="list-disc ps-5 text-start">
-                {doors.map(({ id, question, choice }) => (
-                  <li key={id}>
-                    <span className="text-foreground">{question}</span>
-                    {choice === null ? null : (
-                      <span className="block">{gt`The agent chose: ${{ choice }}`}</span>
-                    )}
+                {doors.map((door) => (
+                  <li key={door.id}>
+                    <div className="flex flex-col gap-1.5 pb-2">
+                      <span className="text-foreground">{door.question}</span>
+                      <DecisionOutcome decision={door} />
+                    </div>
                   </li>
                 ))}
               </ul>

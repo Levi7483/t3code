@@ -23,7 +23,8 @@ import { Button } from "../../ui/button";
 import { UpdatesStopped } from "../PanelMessage";
 import { PlanApproval } from "../PlanApproval";
 import { useCanDecidePlan } from "../usePlanActions";
-import { DecisionCard, Fact } from "./DecisionCard";
+import { DecisionCard } from "./DecisionCard";
+import { Fact } from "./DecisionOutcome";
 import type { InterviewActions } from "./useInterviewActions";
 
 /** The changed answers of a finished interview, with the rework that was proposed for each. */

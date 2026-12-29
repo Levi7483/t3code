@@ -415,7 +415,11 @@ it("asks before it merges what waits for an interview", async () => {
     id: InitiativeRunDecisionId.make("door"),
     version: "2",
     question: "Delete the old data?",
-    choice: "Right away",
+    choice: "All files",
+    kind: "decision",
+    undoable: false,
+    changedTo: "Only temporary files",
+    reworkState: "ready",
   };
   state.heldPullRequest.mockResolvedValue({
     _tag: "Success",
@@ -452,7 +456,8 @@ it("asks before it merges what waits for an interview", async () => {
   await expect.element(dialog).toBeVisible();
   for (const text of [
     "you approve this one-way door",
-    "Delete the old data?The agent chose: Right away",
+    // As on its card in the interview.
+    "Delete the old data?The agent choseAll filesYou asked forOnly temporary filesThe rework is done.",
     "“Clean up dates” still has 7 decisions",
     "Release notes",
     "#1",

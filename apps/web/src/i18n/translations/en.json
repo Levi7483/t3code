@@ -7315,7 +7315,6 @@
   "f79a308db73a5ac7": ["T3 couldn't check this ", ["term", "select", { "cr": "change request", "mr": "merge request", "other": "pull request" }]],
   "a3affcf03ebbbc7f": ["This ", ["term", "select", { "cr": "change request", "mr": "merge request", "other": "pull request" }], " waits for an interview"],
   "835b74de56da0711": [["count", "plural", { "one": "If you go on, you approve this one-way door, a decision that may be hard to undo:", "other": "If you go on, you approve these one-way doors, decisions that may be hard to undo:" }]],
-  "11bad1ae9e72cc59": ["The agent chose: ", ["choice"]],
   "e41b68c01eeb607c": ["Every decision of “", ["name"], "” so far is answered, but its interview isn't finished."],
   "4f3aec5393eeae5f": [["count", "plural", { "one": ["“", ["name"], "” still has ", ["count"], " decision for you:"], "other": ["“", ["name"], "” still has ", ["count"], " decisions for you:"] }]],
   "9bfb06fb47f757bb": ["and ", ["count"], " more"],
