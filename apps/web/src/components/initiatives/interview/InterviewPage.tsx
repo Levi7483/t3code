@@ -475,11 +475,18 @@ function FinishBar({
   const previous = at < 0 ? undefined : steps[at - 1];
   const following = at < 0 ? undefined : steps[at + 1];
   const goToOpen = () => {
-    const next = nextUnanswered(interview, stepping.from());
+    const next = nextUnanswered(interview, stepping.lastSeen());
     if (next !== null) stepping.goToDecision(next.id);
   };
-  const isOnlyOpenOne =
-    unanswered.length + unpicked.length === 1 && (unanswered[0] ?? unpicked[0])?.id === step;
+  const openQuestion =
+    unanswered.length + unpicked.length === 0
+      ? null
+      : nextUnanswered(interview, step === "overview" || step === "summary" ? null : step);
+  // It is on screen already, or Next leads there as well.
+  const isNear =
+    step !== null &&
+    openQuestion !== null &&
+    (openQuestion.id === step || openQuestion.id === following);
   return (
     <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-t border-border px-4 py-3 text-sm">
       <p role="status" className="flex-1">
@@ -497,7 +504,7 @@ function FinishBar({
           )}`
         )}
       </p>
-      {unanswered.length + unpicked.length === 0 || isOnlyOpenOne ? null : (
+      {openQuestion === null || isNear ? null : (
         <Button variant={step === null ? "outline" : "ghost"} onClick={goToOpen}>
           {unanswered.length === 0 ? (
             <T>Pick what to hold</T>

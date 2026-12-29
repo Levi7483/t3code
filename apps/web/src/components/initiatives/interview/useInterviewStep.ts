@@ -23,7 +23,12 @@ import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { environmentThreadShells } from "~/state/threads";
 import { useExplanationPlace } from "../../chat/explanationPlace";
 import { explanationSearchFromUrl } from "../useExplanationInAddress";
-import { decisionAround, decisionExplainedBy, focusDecision } from "./DecisionCard";
+import {
+  decisionAround,
+  decisionExplainedBy,
+  focusDecision,
+  scrollToDecision,
+} from "./DecisionCard";
 import { createInterviewDrafts } from "./interviewDrafts";
 
 interface KeptPlace {
@@ -141,7 +146,10 @@ export function useInterviewStep({
     // The summary comes after the last question.
     const step = kept.step === "summary" ? steps.at(-2) : kept.step;
     const decision = steps.includes(kept.step) && decisions.find(({ id }) => id === step);
-    if (decision) focusDecision(decision.id);
+    if (!decision) return;
+    // The focus stays in Settings, where this was turned off.
+    scrollToDecision(decision.id);
+    lastFocused.current = decision.id;
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the DOM to where the user was when the setting was turned off
   useLayoutEffect(() => {
@@ -152,8 +160,8 @@ export function useInterviewStep({
     step: shown,
     steps,
     go,
-    /** The one after which the next unanswered one comes. */
-    from: () =>
+    /** The one the user was at last. */
+    lastSeen: () =>
       shown === null ? lastFocused.current : (decisions.find(({ id }) => id === shown)?.id ?? null),
     goToDecision: (id: InitiativeRunDecisionId) => {
       if (shown === null) focusDecision(id);

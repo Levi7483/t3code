@@ -118,11 +118,13 @@ export const decisionExplainedBy = (
   decisions: ReadonlyArray<InitiativeRunDecision>,
 ) => decisions.find((decision) => isExplainedBy(explanation, initiativeRef, decision))?.id ?? null;
 
+export const scrollToDecision = (id: InitiativeRunDecisionId) =>
+  document.getElementById(cardId(id))?.scrollIntoView({ block: "start" });
+
 /** Leads to the card of a decision, also for a keyboard and a screen reader. */
 export function focusDecision(id: InitiativeRunDecisionId, { scrolls = true } = {}) {
-  const card = document.getElementById(cardId(id));
-  if (scrolls) card?.scrollIntoView({ block: "start" });
-  card?.focus({ preventScroll: true });
+  if (scrolls) scrollToDecision(id);
+  document.getElementById(cardId(id))?.focus({ preventScroll: true });
 }
 
 export function UserText({ children }: { readonly children: string }) {
