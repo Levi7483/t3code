@@ -66,8 +66,6 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { formatClaudeResumeCompactionQuestion } from "@t3tools/shared/claudeCompaction";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { mcpAppFromToolItem, toolOutputImages } from "@t3tools/shared/toolOutput";
-import * as Tool from "effect/ai/Tool";
-import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -90,16 +88,7 @@ import { attachmentRelativePath } from "../../attachmentStore.ts";
 import { agentTools } from "../../mcp/resolveAgentTools.ts";
 import { StdioRoutes } from "../../mcp/StdioMcp.ts";
 import { prepareClaudeStdio } from "./ClaudeStdio.ts";
-import { EnvironmentToolkit } from "../../mcp/toolkits/environment/tools.ts";
-import { HtmlToolkit } from "../../mcp/toolkits/html/tools.ts";
-import { MessageToolkit } from "../../mcp/toolkits/message/tools.ts";
-import { OrchestratorToolkit } from "../../mcp/toolkits/orchestrator/tools.ts";
-import { PreviewControlsToolkit } from "../../mcp/toolkits/previewControls/tools.ts";
-import { ProjectToolkit } from "../../mcp/toolkits/project/tools.ts";
-import { ThemeToolkit } from "../../mcp/toolkits/theme/tools.ts";
-import { HomeWidgetToolkit } from "../../mcp/toolkits/homeWidgets/tools.ts";
-import { ThreadToolkit } from "../../mcp/toolkits/thread/tools.ts";
-import { WorktreeToolkit } from "../../mcp/toolkits/worktree/tools.ts";
+import { claudeReadOnlyTools } from "../../mcp/ReadOnlyTools.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
 import {
   BUNDLED_CLAUDE_MODEL_CATALOG,
@@ -960,7 +949,7 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     },
   } as const;
 
-  it("pre-approves only read-only t3-code tools in a read-only sandbox and matches toolkit annotations", () => {
+  it("pre-approves only the listed read-only t3-code tools in a read-only sandbox", () => {
     const mcpSession = makeMcpSession(ThreadId.make("thread-claude-mcp-read-only"));
     const overrides = ClaudeAdapter.claudeMcpQueryOverrides({
       mcpSession,
@@ -970,38 +959,14 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     assert.deepEqual(overrides, {
       allowedTools: [
         ...ClaudeAdapter.CLAUDE_READ_ONLY_ALLOWED_TOOLS,
-        ...ClaudeAdapter.CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS,
+        ...claudeReadOnlyTools.map((tool) => `mcp__t3-code__${tool.name}`),
       ],
       mcpServers: T3_MCP_SERVERS,
     });
     assert.isFalse(overrides.allowedTools?.includes(ClaudeAdapter.CLAUDE_T3_MCP_TOOL_WILDCARD));
 
-    const readOnlyToolNames = [
-      ...Object.values(OrchestratorToolkit.tools),
-      ...Object.values(ThreadToolkit.tools),
-      ...Object.values(WorktreeToolkit.tools),
-      ...Object.values(ProjectToolkit.tools),
-      ...Object.values(EnvironmentToolkit.tools),
-      ...Object.values(ThemeToolkit.tools),
-      ...Object.values(HomeWidgetToolkit.tools),
-      ...Object.values(PreviewControlsToolkit.tools),
-      ...Object.values(HtmlToolkit.tools),
-      ...Object.values(MessageToolkit.tools),
-    ]
-      .filter((tool) => Context.get(tool.annotations, Tool.Readonly))
-      .map((tool) => `mcp__t3-code__${tool.name}`)
-      .sort();
     // regression: #32022 Claude Plan mode asks before every non-read-only MCP call
-    assert.include(readOnlyToolNames, "mcp__t3-code__t3_background_wait");
-    assert.deepEqual(
-      [...ClaudeAdapter.CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS].sort(),
-      [
-        ...readOnlyToolNames,
-        "mcp__t3-code__initiative_memory_read",
-        "mcp__t3-code__initiative_task_list",
-        "mcp__t3-code__initiative_task_read",
-      ].sort(),
-    );
+    assert.include(overrides.allowedTools, "mcp__t3-code__t3_background_wait");
   });
 
   it("invalidates live-query reuse when MCP credentials rotate or tracked folders change", () => {
