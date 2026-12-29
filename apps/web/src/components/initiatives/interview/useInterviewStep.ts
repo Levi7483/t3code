@@ -128,29 +128,31 @@ export function useInterviewStep({
    * explanation follows a new step. An explanation that a link or the browser's history opened leads
    * to its own step.
    */
-  const settle = useEffectEvent((step: InterviewStep | null) => {
-    const isNewStep = settledStep.current !== step;
-    settledStep.current = step;
-    // Read live: what is open can be a moment behind the address.
-    const { explain } = explanationSearchFromUrl(router.latestLocation.search);
-    const isCurrent = explain !== undefined && explain === openId;
-    if (explain !== undefined && explain === toReveal.current) {
-      if (!isCurrent) return;
-      toReveal.current = null;
-      if (explainedId === null || explainedStep === null) return;
-      if (step === null) focusDecision(explainedId);
-      else show(explainedStep, explainedId);
-    } else if (step === null) {
-      return;
-    } else if (isNewStep) {
-      place?.follow?.(isCurrent && explainedStep === step ? openId : explanationOf(step));
-    } else if (isCurrent && explainedId !== null && explainedStep !== null) {
-      if (explainedStep !== step) show(explainedStep, explainedId);
-    }
-  });
+  const settle = useEffectEvent(
+    (step: InterviewStep | null, openedId: ThreadId | null, openedStep: InterviewStep | null) => {
+      const isNewStep = settledStep.current !== step;
+      settledStep.current = step;
+      // Read live: what is open can be a moment behind the address.
+      const { explain } = explanationSearchFromUrl(router.latestLocation.search);
+      const isCurrent = explain !== undefined && explain === openedId;
+      if (explain !== undefined && explain === toReveal.current) {
+        if (!isCurrent) return;
+        toReveal.current = null;
+        if (explainedId === null || openedStep === null) return;
+        if (step === null) focusDecision(explainedId);
+        else show(openedStep, explainedId);
+      } else if (step === null) {
+        return;
+      } else if (isNewStep) {
+        place?.follow?.(isCurrent && openedStep === step ? openedId : explanationOf(step));
+      } else if (isCurrent && explainedId !== null && openedStep !== null) {
+        if (openedStep !== step) show(openedStep, explainedId);
+      }
+    },
+  );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the explanation is in the browser's address, which its history, a link and the step on screen all change
   useEffect(() => {
-    if (isPreferenceKnown) settle(shown);
+    if (isPreferenceKnown) settle(shown, openId, explainedStep);
   }, [isPreferenceKnown, shown, openId, explainedStep]);
 
   const go = (step: InterviewStep, target?: InterviewStep) => {
