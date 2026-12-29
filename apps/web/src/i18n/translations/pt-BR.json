@@ -7817,7 +7817,6 @@
       }
     ]
   ],
-  "11bad1ae9e72cc59": ["O agente escolheu: ", ["choice"]],
   "e41b68c01eeb607c": ["Todas as decisões de “", ["name"], "” até agora foram respondidas, mas a entrevista não terminou."],
   "4f3aec5393eeae5f": [["count", "plural", { "one": ["“", ["name"], "” ainda tem ", ["count"], " decisão para você:"], "other": ["“", ["name"], "” ainda tem ", ["count"], " decisões para você:"] }]],
   "9bfb06fb47f757bb": ["e mais ", ["count"]],

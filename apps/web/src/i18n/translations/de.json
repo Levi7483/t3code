@@ -8089,7 +8089,6 @@
   "835b74de56da0711": [
     ["count", "plural", { "one": "Wenn du fortfährst, genehmigst du diese Tür ohne Rückweg, also eine Entscheidung, die sich vielleicht kaum rückgängig machen lässt:", "other": "Wenn du fortfährst, genehmigst du diese Türen ohne Rückweg, also Entscheidungen, die sich vielleicht kaum rückgängig machen lassen:" }]
   ],
-  "11bad1ae9e72cc59": ["Der Agent wählte: ", ["choice"]],
   "e41b68c01eeb607c": ["Alle bisherigen Entscheidungen von „", ["name"], "“ sind beantwortet, aber das Interview ist noch nicht abgeschlossen."],
   "4f3aec5393eeae5f": [["count", "plural", { "one": ["„", ["name"], "“ hat noch ", ["count"], " Entscheidung für dich:"], "other": ["„", ["name"], "“ hat noch ", ["count"], " Entscheidungen für dich:"] }]],
   "9bfb06fb47f757bb": ["und ", ["count"], " weitere"],

@@ -6886,7 +6886,6 @@
   "f79a308db73a5ac7": ["T3 无法检查此 ", ["term", "select", { "cr": "change request", "mr": "MR", "other": "PR" }]],
   "a3affcf03ebbbc7f": ["此 ", ["term", "select", { "cr": "change request", "mr": "MR", "other": "PR" }], " 正在等待访谈"],
   "835b74de56da0711": [["count", "plural", { "other": "如果继续，即表示你批准以下单向门，也就是可能难以撤销的决定：" }]],
-  "11bad1ae9e72cc59": ["智能体的选择：", ["choice"]],
   "e41b68c01eeb607c": ["“", ["name"], "”目前的所有决定都已回答，但访谈尚未完成。"],
   "4f3aec5393eeae5f": [["count", "plural", { "other": ["“", ["name"], "”还有 ", ["count"], " 个决定需要你回答："] }]],
   "9bfb06fb47f757bb": ["以及另外 ", ["count"], " 个"],

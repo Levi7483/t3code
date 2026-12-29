@@ -309,8 +309,11 @@ const make = Effect.gen(function* () {
   ) {
     const { runId } = before;
     const name = RunPullRequestPolicy.nameOf(before);
-    const leftOnId = decisionId(runId, { key: RunPullRequestPolicy.autoMergeLeftOnKey(before) });
-    const isLeftOn = (yield* runs.decisions(runId)).some(({ decisionId: id }) => id === leftOnId);
+    const leftOnId = decisionId(runId, { key: RunPullRequestPolicy.autoMergeKey(before) });
+    const isLeftOn = (yield* runs.decisions(runId)).some(
+      ({ decisionId: id, question }) =>
+        id === leftOnId && question === RunPullRequestPolicy.autoMergeLeftOn(before),
+    );
     if (read.seen.headSha != null) hostHeads.set(`${runId} ${name}`, read.seen.headSha);
     const isNew = before.seenAt === null;
     let { seen } = read;
@@ -349,12 +352,12 @@ const make = Effect.gen(function* () {
       saved !== undefined &&
       (yield* policy.hasOutdatedAutoMerge(saved)) &&
       (yield* policy.unlessChanged(before, read.observedAt, Effect.void));
-    if (isOutdated) yield* policy.recordAutoMergeOff(saved);
     if (wasLeftOn || isOutdated) {
-      yield* turnOffAutoMerge(before, refOf(before)).pipe(
+      const isOff = yield* turnOffAutoMerge(before, refOf(before)).pipe(
         Effect.provideService(PullRequestService.PullRequestService, pullRequests),
         Effect.provideService(RunPullRequestPolicy.RunPullRequestPolicy, policy),
       );
+      if (isOutdated && isOff) yield* policy.recordAutoMergeOff(saved);
     }
 
     const save = Effect.gen(function* () {

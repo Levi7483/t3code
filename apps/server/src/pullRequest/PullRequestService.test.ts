@@ -4999,6 +4999,25 @@ it.effect("a click approves only the one-way doors that it was shown with", () =
         yield* kit.decide(worker.id, { question: "Publish it?", ...door, choice: "On npm" });
         const changed = pullRequests.runAction({ ...click, confirmedDecisions: both }, user);
         expect(yield* refusalOf(changed)).toContain('would approve "Publish it?"');
+        const { decisionId } = (yield* runs.decisions(runId))[0]!;
+        for (const rework of [
+          { changedTo: "Only temporary files" },
+          { reworkState: "ready" },
+        ] as const) {
+          const confirmedDecisions = yield* shown;
+          yield* runs.updateDecision(runId, decisionId, rework);
+          const reworked = pullRequests.runAction({ ...click, confirmedDecisions }, user);
+          expect(yield* refusalOf(reworked)).toContain('would approve "Delete the old data?"');
+        }
+        expect((yield* pullRequests.heldPullRequest(click))?.initiatives[0]?.oneWayDoors).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              choice: "Temporal",
+              changedTo: "Only temporary files",
+              reworkState: "ready",
+            }),
+          ]),
+        );
         const confirmed = { ...click, confirmedDecisions: yield* shown };
         const agent = { kind: "thread", threadId: worker.id } as const;
         for (const caller of [agent, { kind: "workflow" }, { kind: "client" }] as const) {

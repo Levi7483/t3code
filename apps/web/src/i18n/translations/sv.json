@@ -7587,7 +7587,6 @@
   "f79a308db73a5ac7": ["T3 kunde inte kontrollera den här ", ["term", "select", { "cr": "ändringsbegäran", "mr": "merge requesten", "other": "pull requesten" }]],
   "a3affcf03ebbbc7f": ["Den här ", ["term", "select", { "cr": "ändringsbegäran", "mr": "merge requesten", "other": "pull requesten" }], " väntar på en intervju"],
   "835b74de56da0711": [["count", "plural", { "one": "Om du fortsätter godkänner du den här enkelriktade dörren, ett beslut som kan vara svårt att ångra:", "other": "Om du fortsätter godkänner du de här enkelriktade dörrarna, beslut som kan vara svåra att ångra:" }]],
-  "11bad1ae9e72cc59": ["Agenten valde: ", ["choice"]],
   "e41b68c01eeb607c": ["Alla beslut i ”", ["name"], "” är besvarade hittills, men intervjun är inte klar."],
   "4f3aec5393eeae5f": [["count", "plural", { "one": ["”", ["name"], "” har fortfarande ", ["count"], " beslut till dig:"], "other": ["”", ["name"], "” har fortfarande ", ["count"], " beslut till dig:"] }]],
   "9bfb06fb47f757bb": ["och ", ["count"], " till"],

@@ -49,6 +49,7 @@ import { Button } from "../../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
 import { Radio, RadioGroup } from "../../ui/radio-group";
 import { Textarea } from "../../ui/textarea";
+import { DecisionOutcome, Fact, UserText } from "./DecisionOutcome";
 import { useDecisionSave } from "./decisionSaves";
 import { HoldPicker, useHasUnsavedPick } from "./HoldPicker";
 import { createInterviewDrafts } from "./interviewDrafts";
@@ -120,14 +121,6 @@ export function focusDecision(id: InitiativeRunDecisionId) {
   card?.focus({ preventScroll: true });
 }
 
-export function UserText({ children }: { readonly children: string }) {
-  return (
-    <p className="whitespace-pre-wrap wrap-anywhere" dir={textDirection(children)}>
-      {children}
-    </p>
-  );
-}
-
 /** One item of the interview. Without `actions` it is only shown. */
 export function DecisionCard({
   threadRef,
@@ -148,7 +141,7 @@ export function DecisionCard({
   const m = useMessages();
   const headingId = useId();
   const placeId = useId();
-  const { kind, question, choice, reason, evidence, confidence } = decision;
+  const { kind, question, reason, evidence, confidence } = decision;
   const isDecision = kind === "decision";
   const isFromReviewer = decision.source === "reviewer";
   const otherOptions = otherOptionsOf(decision);
@@ -211,44 +204,32 @@ export function DecisionCard({
             </div>
           ) : null}
         </div>
-        {choice !== null ? (
-          <Fact label={<T>The agent chose</T>}>
-            <UserText>{choice}</UserText>
-          </Fact>
-        ) : isDecision ? (
-          <p className="text-muted-foreground">
-            <T>The agent didn't record what it chose.</T>
-          </p>
-        ) : null}
-        {otherOptions.length === 0 || (isTyping && actions != null) ? null : (
-          <Fact label={isChoiceLeftOut ? <T>The other options were</T> : <T>The options were</T>}>
-            <ul className="list-disc ps-5">
-              {otherOptions.map(({ label, description }) => (
-                <li key={label} dir={textDirection(label)}>
-                  {label}
-                  {description === "" || description === label ? null : (
-                    <span className="block text-muted-foreground">{description}</span>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </Fact>
-        )}
-        {reason === null ? null : (
-          <Fact label={<T>Why</T>}>
-            <UserText>{reason}</UserText>
-          </Fact>
-        )}
-        {evidence === null || evidence === "" ? null : (
-          <Fact label={<T>Based on</T>}>
-            <UserText>{evidence}</UserText>
-          </Fact>
-        )}
-        {decision.changedTo === null ? null : (
-          <Fact label={<T>You asked for</T>}>
-            <UserText>{decision.changedTo}</UserText>
-          </Fact>
-        )}
+        <DecisionOutcome decision={decision}>
+          {otherOptions.length === 0 || (isTyping && actions != null) ? null : (
+            <Fact label={isChoiceLeftOut ? <T>The other options were</T> : <T>The options were</T>}>
+              <ul className="list-disc ps-5">
+                {otherOptions.map(({ label, description }) => (
+                  <li key={label} dir={textDirection(label)}>
+                    {label}
+                    {description === "" || description === label ? null : (
+                      <span className="block text-muted-foreground">{description}</span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </Fact>
+          )}
+          {reason === null ? null : (
+            <Fact label={<T>Why</T>}>
+              <UserText>{reason}</UserText>
+            </Fact>
+          )}
+          {evidence === null || evidence === "" ? null : (
+            <Fact label={<T>Based on</T>}>
+              <UserText>{evidence}</UserText>
+            </Fact>
+          )}
+        </DecisionOutcome>
         {actions != null ? null : decision.reworkState === "kept" ? (
           <p>
             {isOneWayDoor(decision) ? (
@@ -265,15 +246,6 @@ export function DecisionCard({
           <Fact label={<T>You want</T>}>
             <UserText>{decision.answerText}</UserText>
           </Fact>
-        ) : null}
-        {decision.reworkState === "ready" ? (
-          <p>
-            {isOneWayDoor(decision) ? (
-              <T>The rework is done. Look at it, then approve it or ask for something else.</T>
-            ) : (
-              <T>The rework is done. Look at it, then keep it or ask for something else.</T>
-            )}
-          </p>
         ) : null}
         {touched.length === 0 || showsEffect ? null : (
           <Fact label={<T>Pull requests it may affect</T>}>
@@ -361,21 +333,6 @@ const plainLabel = (label: string) =>
 
 const otherOptionsOf = ({ options, choice }: InitiativeRunDecision) =>
   options.filter(({ label }) => choice === null || plainLabel(label) !== plainLabel(choice));
-
-export function Fact({
-  label,
-  children,
-}: {
-  readonly label: ReactNode;
-  readonly children: ReactNode;
-}) {
-  return (
-    <div className="flex flex-col gap-0.5">
-      <p className="text-xs text-muted-foreground">{label}</p>
-      {children}
-    </div>
-  );
-}
 
 function Answer({
   threadRef,

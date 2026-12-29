@@ -621,8 +621,16 @@ it.effect("auto-merge doesn't outlast a one-way door that the user hasn't seen",
       yield* pass(runId);
       expect(yield* row(runId, 12)).toMatchObject({ userMerged: "auto-merge" });
       yield* kit.decide(worker.id, { question: "Delete the old data?", undoable: false });
+      const { action } = host;
+      host.action = "refuses";
       yield* pass(runId);
-      expect(host.writes).toEqual(["enable-auto-merge #12", "disable-auto-merge #12"]);
+      expect(yield* questions(runId)).toEqual([
+        "T3 couldn't turn off auto-merge for pull request #12",
+      ]);
+      host.action = action;
+      yield* pass(runId);
+      const off = "disable-auto-merge #12";
+      expect(host.writes).toEqual(["enable-auto-merge #12", off, off]);
       expect(yield* row(runId, 12)).toMatchObject({ userMerged: null });
       expect(yield* questions(runId)).toEqual(["T3 turned off auto-merge for pull request #12"]);
     }),

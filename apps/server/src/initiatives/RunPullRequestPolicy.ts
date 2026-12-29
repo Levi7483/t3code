@@ -44,8 +44,10 @@ type Marks = Partial<Pick<Row, "userReadied" | "userMerged" | "seenDraft" | "see
 
 export const nameOf = ({ host, repository, number }: Pick<Row, "host" | "repository" | "number">) =>
   `${host}/${repository}#${number}`;
-/** The key of the problem that a held pull request may still merge itself. */
-export const autoMergeLeftOnKey = (row: Row) => `auto-merge-on:${nameOf(row)}`;
+/** The key of what the interview says about T3 turning off auto-merge. The last outcome replaces it. */
+export const autoMergeKey = (row: Row) => `auto-merge-on:${nameOf(row)}`;
+export const autoMergeLeftOn = ({ number }: Row) =>
+  `T3 couldn't turn off auto-merge for pull request #${number}`;
 
 interface PullRequestName {
   readonly host: string;
@@ -1122,8 +1124,8 @@ const make = Effect.gen(function* () {
       runId: row.runId,
       source: "t3",
       kind: "problem",
-      key: autoMergeLeftOnKey(row),
-      question: `T3 couldn't turn off auto-merge for pull request #${row.number}`,
+      key: autoMergeKey(row),
+      question: autoMergeLeftOn(row),
       reason: "It may merge itself before you have finished the interview.",
       important: false,
       pullRequestKey: keyOf(row),
@@ -1140,7 +1142,7 @@ const make = Effect.gen(function* () {
       runId: row.runId,
       source: "t3",
       kind: "problem",
-      key: `auto-merge-off:${nameOf(row)}`,
+      key: autoMergeKey(row),
       question: `T3 turned off auto-merge for pull request #${row.number}`,
       reason:
         "It rests on a one-way door that came up after you turned it on. Answer that, then turn it on again.",
@@ -1172,8 +1174,12 @@ const make = Effect.gen(function* () {
                   {
                     id: decision.decisionId,
                     version,
+                    kind: decision.kind,
                     question: decision.question,
                     choice: decision.choice,
+                    undoable: decision.undoable,
+                    changedTo: decision.changedTo,
+                    reworkState: decision.reworkState,
                   },
                 ]
               : [],
