@@ -527,7 +527,8 @@ const make = Effect.gen(function* () {
           decision.answerText === text &&
           Equal.equals(pick, decision.pick)
         ) {
-          return { answeredAt: decision.answeredAt };
+          // Not the saved version: the page may not have seen all that this one holds.
+          return { answeredAt: input.answeredAt };
         }
         if (input.answeredAt !== decision.answeredAt) {
           return yield* refuse(
