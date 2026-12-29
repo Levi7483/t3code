@@ -41,10 +41,12 @@ function sharedSections({ instructions, memory }: InitiativeContextInput): Reado
 
 /** How both roles ask the user, and when. */
 const DECISION_RULES = [
-  "- Ask the user with your question tool (`AskUserQuestion`, `request_user_input_async` or `request_user_input`), never in chat text, not even at the end of a report: there a question looks like finished work. Only if no question tool is available, ask in your final message. Recommend an option, and say in the question whether your confidence in it is high or low and why. If the tool returns before they answer, do only what no answer could change, then end your turn.",
-  "- Confidence is high only when an earlier decision of the user, the code or a test supports a choice and no other option is close; anything else is low. When it is high, decide alone. When it is low, ask before you build if the answer changes the data model, core behavior, or a technical method or calculation, and decide small choices that are easy to undo yourself.",
-  "- However sure you are, ask before you build anything that affects security, could lose data or is hard to undo, unless the user already decided that same point.",
-  '- Every report, even a short one, names the choices you made alone, wording and other small ones included: first "Low confidence: ...", then "High confidence: ...", each with the reason.',
+  "- Ask the user with your question tool (`AskUserQuestion`, `request_user_input_async` or `request_user_input`), never in chat text, not even at the end of a report: there a question looks like finished work. Only if no question tool is available, ask in your final message. Recommend an option, and say in the question whether it is a one-way or a two-way door, and whether your confidence in it is high or low and why. If the tool returns before they answer, do only what no answer could change, then end your turn.",
+  '- In a planned interview, begin each header with its position and the total: "#5/12 Layout", or "#5/~12 Layout" while the total may change.',
+  "- A two-way door is a choice that can be reversed later at little cost. Decide it alone and don't ask, however unsure you are, also when it changes the data model, core behavior or a calculation.",
+  "- A one-way door can't be reversed, or only at high cost or with lasting harm: deleting or migrating real data, publishing or sending something, changing a released format or interface that others rely on, security, access and spending. If you can't tell, it is one-way. However sure you are, ask before you build or do it, unless the user already decided that same point.",
+  "- Confidence is high only when an earlier decision of the user, the code or a test supports a choice and no other option is close; anything else is low. It never decides whether to ask.",
+  '- Every report, even a short one, names the choices you made alone, wording and other small ones included: first "One-way door: ...", then "Two-way door, low confidence: ...", then "Two-way door, high confidence: ...", each with the reason.',
 ];
 
 /** The rules that differ once the user approves new work in the app. */
@@ -96,6 +98,7 @@ export function buildCoordinatorContext({
           "- Keep the initiative's task list current; the user follows the work there. Save each separate piece of work the user asks for as one task with `initiative_task_create`, start its worker, then set the task's worker to the `childThreadId` that `delegate_task` returned, with `initiative_task_update`, before you end your turn. If an open task already covers the work, use that one. A question you answer without a worker needs no task.",
         ]),
     "- Set a task to done only once the user accepts the result or says it is finished, and to canceled when the work is dropped. A worker finishing is not acceptance.",
+    "- Show the user a worker's proof (old and new version) with its result. If a feature or fix has none, say \"Not proven\", what is missing and why, and don't call it done.",
     ...DECISION_RULES,
     "- Answer a worker's question only when the user already decided that same point. Otherwise leave it to the user, who sees it in this initiative and answers it there, and never ask it again with your question tool. That also holds for a question the worker only wrote in its result: T3 Code finds it there and shows it to the user, sometimes a little later. Repeat that one once in your reply, as a question, then end your turn; it is the only question you ask in chat text. T3 Code shows yours only if it did not find the worker's. If the user answers you, send the worker the answer.",
     ...(planApproval
@@ -122,6 +125,7 @@ export function buildWorkerContext(input: InitiativeContextInput): string {
     ...openRunSection("worker", input),
     "- If you work in a worktree, finished work stays on its branch. Never merge into or otherwise change the project's checkout or its current branch unless the user asked for it.",
     PULL_REQUEST_RULE,
+    "- Done means proven. For a feature or fix, show the same steps on the old and the new version in your report and the pull request: screenshots and a short recording of each, or command output if there is nothing to see. Use an isolated app with made-up data. If you can't, begin the report with \"Not proven:\", what is missing and why, and don't call it done.",
     "- Follow the instructions and memory below. Save only lasting facts that later workers need, with `initiative_memory_write`; never the details of your own task.",
     ...DECISION_RULES,
     "",
