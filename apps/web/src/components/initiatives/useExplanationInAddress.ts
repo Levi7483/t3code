@@ -62,28 +62,31 @@ export function useExplanationInAddress(
   const latest = useRef(0);
   const isLeaving = useRef(false);
 
-  const show = (explanationId: ThreadId) => {
-    // Read live: a click can come before the last one has been drawn.
-    const { search, state } = router.latestLocation;
-    const { explain: shown } = explanationSearchFromUrl(search);
-    if (shown === explanationId) return;
-    onShow?.();
+  // Read live: a click can come before the last one has been drawn.
+  const shownNow = () => explanationSearchFromUrl(router.latestLocation.search).explain;
+  const putInAddress = (explanationId: ThreadId) => {
+    const isFirst = shownNow() === undefined;
+    const { openedExplanation } = router.latestLocation.state;
     void navigate({
       to: ".",
       search: { explain: explanationId },
-      replace: shown !== undefined,
-      state: { openedExplanation: shown === undefined ? true : state.openedExplanation },
+      replace: !isFirst,
+      state: { openedExplanation: isFirst ? true : openedExplanation },
     });
+  };
+  const show = (explanationId: ThreadId) => {
+    if (shownNow() === explanationId) return;
+    onShow?.();
+    putInAddress(explanationId);
     // What one opens is read next, but an answer the user is typing meanwhile keeps the focus.
     if (document.activeElement?.matches(TYPE_TO_FOCUS_EDITABLE_SELECTOR) !== true) {
       requestWorkspaceFocus({ area: "panel" });
     }
   };
   const close = () => {
-    const { search, state } = router.latestLocation;
     // Going back takes the browser a moment, in which a second click would leave the page.
-    if (isLeaving.current || explanationSearchFromUrl(search).explain === undefined) return;
-    if (state.openedExplanation === undefined) {
+    if (isLeaving.current || shownNow() === undefined) return;
+    if (router.latestLocation.state.openedExplanation === undefined) {
       return void navigate({ to: ".", search: {}, replace: true });
     }
     isLeaving.current = true;
@@ -117,5 +120,12 @@ export function useExplanationInAddress(
       };
     },
     close,
+    follow: (explanationId) => {
+      latest.current += 1;
+      const shown = shownNow();
+      if (isLeaving.current || shown === undefined || shown === explanationId) return;
+      if (explanationId === null) close();
+      else putInAddress(explanationId);
+    },
   };
 }

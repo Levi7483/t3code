@@ -114,11 +114,13 @@ export const decisionExplainedBy = (
   decisions: ReadonlyArray<InitiativeRunDecision>,
 ) => decisions.find((decision) => isExplainedBy(explanation, initiativeRef, decision))?.id ?? null;
 
+export const scrollToDecision = (id: InitiativeRunDecisionId) =>
+  document.getElementById(cardId(id))?.scrollIntoView({ block: "start" });
+
 /** Leads to the card of a decision, also for a keyboard and a screen reader. */
-export function focusDecision(id: InitiativeRunDecisionId) {
-  const card = document.getElementById(cardId(id));
-  card?.scrollIntoView({ block: "start" });
-  card?.focus({ preventScroll: true });
+export function focusDecision(id: InitiativeRunDecisionId, { scrolls = true } = {}) {
+  if (scrolls) scrollToDecision(id);
+  document.getElementById(cardId(id))?.focus({ preventScroll: true });
 }
 
 /** One item of the interview. Without `actions` it is only shown. */
@@ -128,6 +130,7 @@ export function DecisionCard({
   place,
   pullRequests,
   actions,
+  hidden,
   children,
 }: {
   readonly threadRef: ScopedThreadRef;
@@ -136,6 +139,8 @@ export function DecisionCard({
   readonly place?: Place | undefined;
   readonly pullRequests: PullRequests;
   readonly actions?: InterviewActions | null;
+  /** Keeps what goes on in it, such as an answer on its way, without showing it. */
+  readonly hidden?: boolean;
   readonly children?: ReactNode;
 }) {
   const m = useMessages();
@@ -161,7 +166,7 @@ export function DecisionCard({
   // What a change does names them too.
   const showsEffect = actions != null && (isTyping || decision.answer === "change");
   return (
-    <li>
+    <li hidden={hidden}>
       <article
         id={cardId(decision.id)}
         tabIndex={-1}

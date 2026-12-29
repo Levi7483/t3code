@@ -52,7 +52,11 @@ const setSave = (key: string, next: (last: DecisionSave | undefined) => Decision
 const isStillFailed = (now: SeenDecision, replaced: SeenDecision) =>
   !changedSince(now, replaced).answer;
 
-const hasAnswer = (listed: InitiativeRunDecision, { answer, text = "", pick }: SentAnswer) => {
+/** Whether this is what the decision shows as its answer. */
+export const hasAnswer = (
+  listed: InitiativeRunDecision,
+  { answer, text = "", pick }: SentAnswer,
+) => {
   const held = new Set(listed.pick?.hold.map(pullRequestKey));
   return (
     listed.answer === answer &&

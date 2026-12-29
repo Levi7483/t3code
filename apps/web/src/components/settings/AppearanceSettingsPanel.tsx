@@ -364,6 +364,31 @@ export function AppearanceSettingsPanel() {
             </div>
           }
         />
+        <SettingsRow
+          {...searchableSetting("interview-one-at-a-time")}
+          description={gt`After an initiative ran on its own, go through its decisions with Back and Next instead of on one long page.`}
+          resetAction={
+            settings.interviewOneAtATime !== DEFAULT_UNIFIED_SETTINGS.interviewOneAtATime ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset interview questions to default`}
+                onClick={() =>
+                  updateSettings({
+                    interviewOneAtATime: DEFAULT_UNIFIED_SETTINGS.interviewOneAtATime,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={settings.interviewOneAtATime}
+              onCheckedChange={(checked) =>
+                updateSettings({ interviewOneAtATime: Boolean(checked) })
+              }
+              aria-label={gt`Show interview questions one at a time`}
+            />
+          }
+        />
         <ThreadDetailsItemsRow />
         <SidebarRowLayoutRow />
         <SettingsRow

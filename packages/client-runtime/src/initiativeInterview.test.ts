@@ -12,6 +12,9 @@ import {
   changeEffect,
   finishPreview,
   interviewSections,
+  interviewStepAfter,
+  interviewStepOf,
+  interviewSteps,
   nextUnanswered,
   questionPositions,
   pullRequestKey,
@@ -288,6 +291,37 @@ it("goes from one missing answer to the next, and back to the first", () => {
     "first",
     "first",
   ]);
+});
+
+it("goes through the questions one at a time, and from an answer to the next open one", () => {
+  const page = interview(
+    [
+      decision("skipped", {}),
+      decision("answered", { answer: "keep" }),
+      decision("open", {}),
+      decision("last", { answer: "keep" }),
+      decision("small", { important: false }),
+      decision("failed", { kind: "problem" }),
+    ],
+    [],
+    1,
+  );
+  const id = (name: string) => InitiativeRunDecisionId.make(name);
+  const questions = ["skipped", "answered", "open", "last"];
+  expect(interviewSteps(page)).toEqual(["overview", ...questions, "summary"]);
+  expect(questions.map((name) => interviewStepAfter(page, id(name)))).toEqual([
+    "skipped",
+    "open",
+    "open",
+    "summary",
+  ]);
+  expect(["open", "small", "failed"].map((name) => interviewStepOf(page, id(name)))).toEqual([
+    "open",
+    "summary",
+    "overview",
+  ]);
+  const { run, ...rest } = page;
+  expect(interviewSteps({ ...rest, run: { ...run, state: "finished" } })).toEqual([]);
 });
 
 it("can be finished once nothing waits for rework any more", () => {
