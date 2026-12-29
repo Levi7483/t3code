@@ -1440,6 +1440,9 @@ export class ProviderBatchProjectionState extends Context.Reference<
   defaultValue: () => undefined,
 }) {}
 
+/** Where a deleted thread's row keeps that its last turn failed. Its runs are purged. */
+export const LAST_TURN_STATUS_AT_DELETION = "$.lastTurnStatusAtDeletion";
+
 const threadTouch = (sql: SqlClient.SqlClient, threadId: ThreadId, updatedAt: string) => sql`
   UPDATE orchestration_v2_projection_threads
   SET updated_at = ${updatedAt}
@@ -3238,12 +3241,15 @@ export const shellRunSql = (sql: SqlClient.SqlClient) => {
    * The last turn that really ran: `latestExecutedRun` without T3 Code's own idle compactions.
    * Those can sit between a turn and what the user does next, and say nothing about the work.
    */
-  const lastTurnRunId = (threadId: Statement.Fragment) => sql`(
+  const lastTurnRunId = (
+    threadId: Statement.Fragment,
+    neverRan: Statement.Fragment = sql`turn.status = 'cancelled'`,
+  ) => sql`(
     SELECT turn.run_id FROM orchestration_v2_projection_runs turn
     WHERE turn.thread_id = ${threadId}
       AND turn.status <> 'queued'
       AND NOT (
-        turn.status = 'cancelled' AND json_extract(turn.payload_json, '$.startedAt') IS NULL
+        ${neverRan} AND json_extract(turn.payload_json, '$.startedAt') IS NULL
       )
       AND NOT ${isIdleCompactionShellRun("turn")}
     -- latestExecutedRun: the run that ended last (runRanAfter).
@@ -3252,12 +3258,34 @@ export const shellRunSql = (sql: SqlClient.SqlClient) => {
     LIMIT 1
   )`;
 
+  /**
+   * `payload` for the row of thread `t`, with what a deletion fixes: whether the last turn failed.
+   * Only the first deletion reads the runs, before a purge can take any. Later writes keep its answer.
+   */
+  const threadPayloadToSave = (payload: Statement.Fragment, deletedAt: Statement.Fragment) => sql`
+    CASE
+      WHEN ${deletedAt} IS NOT NULL AND CASE
+        WHEN t.deleted_at IS NOT NULL
+          THEN json_extract(t.payload_json, ${LAST_TURN_STATUS_AT_DELETION}) IS NOT NULL
+        ELSE EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_runs
+          WHERE status = 'failed' AND run_id = ${lastTurnRunId(
+            sql.literal("t.thread_id"),
+            // Deleting a thread cancels these.
+            sql`turn.status IN ('cancelled', 'preparing', 'starting', 'running', 'waiting')`,
+          )}
+        )
+      END THEN json_set(${payload}, ${LAST_TURN_STATUS_AT_DELETION}, 'failed')
+      ELSE ${payload}
+    END`;
+
   return {
     trimmedMessageText,
     isIdleCompactionMessage,
     isIdleCompactionShellRun,
     isSilentShellRun,
     lastTurnRunId,
+    threadPayloadToSave,
   };
 };
 
@@ -3678,7 +3706,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 `);
               }
               writes.push(sql`
-              INSERT INTO orchestration_v2_projection_threads (
+              INSERT INTO orchestration_v2_projection_threads AS t (
                 thread_id,
                 project_id,
                 title,
@@ -3721,7 +3749,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 updated_at = excluded.updated_at,
                 archived_at = excluded.archived_at,
                 deleted_at = excluded.deleted_at,
-                payload_json = excluded.payload_json
+                payload_json = ${threadPayloadToSave(
+                  sql.literal("excluded.payload_json"),
+                  sql.literal("excluded.deleted_at"),
+                )}
             `);
               // EventSink applies committed events serially; retries retain the original membership.
               if (event.type === "thread.created" && event.payload.forkedFrom?.type === "run") {
@@ -4131,11 +4162,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   };
                   const updatedThreadPayloadJson = yield* encodeThreadPayload(updatedThread);
                   writes.push(sql`
-                  UPDATE orchestration_v2_projection_threads
+                  UPDATE orchestration_v2_projection_threads AS t
                   SET
                     active_provider_thread_id = ${event.payload.id},
                     updated_at = ${stringField(parseEncodedPayload(updatedThreadPayloadJson), "updatedAt")},
-                    payload_json = ${updatedThreadPayloadJson}
+                    payload_json = ${threadPayloadToSave(
+                      sql`${updatedThreadPayloadJson}`,
+                      sql.literal("t.deleted_at"),
+                    )}
                   WHERE thread_id = ${event.payload.appThreadId}
                 `);
                 }
@@ -13130,6 +13164,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       isIdleCompactionShellRun,
       isSilentShellRun,
       lastTurnRunId,
+      threadPayloadToSave,
     } = shellRunSql(sql);
     const getLastTurn: ProjectionStoreV2Shape["getLastTurn"] = (threadId) =>
       sql
