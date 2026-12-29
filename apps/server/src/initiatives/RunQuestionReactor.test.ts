@@ -357,6 +357,73 @@ it.effect("a question that only takes options gets the recommended ones, by thei
   ),
 );
 
+it.effect.each([
+  { what: "a question", question: "Which format?", context: "The import waits for this." },
+  {
+    what: "a long question",
+    question: `${"Which of these? ".repeat(62)}JSON?`,
+    context: `${"c".repeat(399)}.`,
+  },
+])(
+  "the interview keeps the context of $what, which its agent may leave out",
+  ({ question, context }) =>
+    withRun(({ worker, isLeftOpen, rows }, kit) =>
+      Effect.gen(function* () {
+        yield* isLeftOpen({ plainText: true, questions: [{ ...QUESTION, question, context }] });
+        yield* kit.runs.record({
+          threadId: worker.id,
+          source: "agent",
+          question,
+          choice: "JSON",
+          reason: "Easy to read",
+          confidence: "high",
+          undoable: true,
+        });
+        const saved = yield* rows;
+        expect(saved).toMatchObject([{ choice: "JSON", questionState: "answered" }]);
+        const [shown, background] = saved[0]!.question.split("\n\n");
+        expect(background).toBe(context);
+        expect(question.startsWith(shown!.replace(/…$/, ""))).toBe(true);
+        expect(shown!.length).toBeGreaterThanOrEqual(Math.min(question.length, 590));
+      }),
+    ),
+);
+
+it.effect("two questions in the same words stay apart in their answer and in the interview", () =>
+  withRun(({ worker, runId, ask, reactor, orchestrator, rows }, kit) =>
+    Effect.gen(function* () {
+      const two = [
+        { ...QUESTION, id: "old", context: "Old files." },
+        { ...QUESTION, id: "new", context: "New files." },
+      ];
+      const { requestId } = yield* ask(worker, { plainText: true, questions: two });
+      yield* reactor.sweep;
+      const { messages } = yield* orchestrator.getThreadProjection(worker.id);
+      const { text } = messages.find(({ id }) => id === `async-answer:${requestId}`)!;
+      expect(text).toContain("Old files. Which format?");
+      expect(text).toContain("New files. Which format?");
+
+      const decided = {
+        threadId: worker.id,
+        source: "agent",
+        choice: "JSON",
+        reason: "Easy to read",
+        confidence: "high",
+        undoable: true,
+      } as const;
+      const unclear = kit.runs.record({ ...decided, question: QUESTION.question });
+      expect((yield* Effect.flip(unclear)).message).toContain("Pass the id");
+      yield* kit.runs.record({ ...decided, question: "Old files. Which format?" });
+      yield* kit.runs.record({
+        ...decided,
+        id: decisionId(runId, { requestId, questionId: "new" }),
+        choice: "CSV",
+      });
+      expect((yield* rows).map(({ choice }) => choice)).toEqual(["JSON", "CSV"]);
+    }),
+  ),
+);
+
 it.effect("what T3 Code can't or shouldn't answer waits for the user, unsaved", () =>
   withRun(({ isLeftOpen, rows }, kit) =>
     Effect.gen(function* () {
@@ -378,13 +445,17 @@ it.effect("what T3 Code can't or shouldn't answer waits for the user, unsaved", 
 );
 
 it.effect("the user is asked after ten answers without a word from anybody else", () =>
-  withRun(({ worker, isLeftOpen, say }) =>
+  withRun(({ worker, isLeftOpen, ask, requestOf, reactor, say }) =>
     Effect.gen(function* () {
       const answered = yield* Effect.forEach(Array.from({ length: 10 }), () => isLeftOpen());
       expect(answered).toEqual(answered.map(() => false));
-      expect(yield* isLeftOpen(), "the eleventh").toBe(true);
+      const eleventh = yield* ask(worker);
+      yield* reactor.sweep;
+      expect((yield* requestOf(eleventh)).status, "the eleventh").toBe("pending");
       yield* TestClock.adjust("1 second");
       yield* say(worker.id, "Go on");
+      yield* reactor.sweep;
+      expect((yield* requestOf(eleventh)).status, "still the user's").toBe("pending");
       expect(yield* isLeftOpen(), "after a message").toBe(false);
     }),
   ),
@@ -426,25 +497,37 @@ it.effect("a third plain text question in a row waits for the user, also through
   ),
 );
 
-it.effect("a plain text question doesn't wait for one that was only open beside it", () =>
+const PORT = { ...QUESTION, id: "port", question: "Which port?" };
+const COLOR = { ...QUESTION, id: "color", question: "Which color?" };
+it.effect.each([
+  ["is worded differently", [[QUESTION], [PORT, { ...QUESTION, question: "Which one, A or B?" }]]],
+  ["makes way for a new one under its id", [[QUESTION], [{ ...PORT, id: QUESTION.id }]]],
+  [
+    "gets a new number, and its old one goes to another",
+    [
+      [{ ...PORT, id: "2" }],
+      [
+        { ...PORT, id: "1" },
+        { ...COLOR, id: "2" },
+      ],
+      [{ ...PORT, id: "1" }],
+    ],
+  ],
+  ["is settled beside another", [[QUESTION], [QUESTION, COLOR], [COLOR]]],
+] as const)("what is left for the user stays theirs when a question %s", ([, requests]) =>
   withRun(({ isLeftOpen, ask, requestOf, reactor, orchestrator, initiativeId }) =>
     Effect.gen(function* () {
       const { thread } = yield* orchestrator.getThreadProjection(initiativeId);
       yield* isLeftOpen({ plainText: true }, thread);
       yield* isLeftOpen({ plainText: true }, thread);
-      const port = { ...QUESTION, id: "port", question: "Which port?" };
-      const color = { ...QUESTION, id: "color", question: "Which color?" };
       const open: Array<boolean> = [];
-      for (const questions of [
-        [QUESTION, port],
-        [port, color],
-        [color, QUESTION],
-      ]) {
+      for (const questions of requests) {
         const asked = yield* ask(thread, { plainText: true, questions });
         yield* reactor.sweep;
         open.push((yield* requestOf(asked)).status === "pending");
         yield* TestClock.adjust("1 second");
         if (!open.at(-1)) break;
+        // The next check replaces it.
         yield* orchestrator.dispatch({
           type: "runtime-request.respond",
           commandId: CommandId.make(`joined:${asked.requestId}`),
@@ -453,7 +536,37 @@ it.effect("a plain text question doesn't wait for one that was only open beside 
           decision: "decline",
         });
       }
-      expect(open).toEqual([true, true, false]);
+      expect(open).toEqual(requests.map(() => true));
+    }),
+  ),
+);
+
+it.effect("neither a lost answer nor a new run takes a question from the user", () =>
+  withRun(({ worker, initiativeId, ask, requestOf, reactor, orchestrator, isLeftOpen }, kit) =>
+    Effect.gen(function* () {
+      const answered = yield* Effect.forEach(Array.from({ length: 10 }), () =>
+        Effect.tap(ask(worker, { capability: "live" }), () => reactor.sweep),
+      );
+      const eleventh = yield* ask(worker);
+      const { thread } = yield* orchestrator.getThreadProjection(initiativeId);
+      yield* isLeftOpen({ plainText: true }, thread);
+      yield* isLeftOpen({ plainText: true }, thread);
+      const third = yield* ask(thread, { plainText: true });
+      const statuses = Effect.forEach([eleventh, third], (asked) =>
+        Effect.map(requestOf(asked), ({ status }) => status),
+      );
+      yield* orchestrator.dispatch({
+        type: "runtime-request.delivery.fail",
+        commandId: CommandId.make("fail"),
+        threadId: worker.id,
+        requestId: answered[0]!.requestId,
+      });
+      yield* reactor.sweep;
+      yield* reactor.sweep;
+      expect(yield* statuses, "a lost answer").toEqual(["pending", "pending"]);
+      yield* kit.sql`UPDATE initiative_run_decisions SET run_id = 'run:before'`;
+      yield* reactor.sweep;
+      expect(yield* statuses, "a new run").toEqual(["pending", "pending"]);
     }),
   ),
 );

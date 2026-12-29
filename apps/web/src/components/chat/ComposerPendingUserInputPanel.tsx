@@ -123,6 +123,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   const autoAdvanceTimerRef = useRef<number | null>(null);
   const optionsRef = useRef<HTMLDivElement>(null);
   const questionTextId = useId();
+  const contextId = useId();
   const advance = useStableCallback(onAdvance);
   const [optimisticSingleSelect, setOptimisticSingleSelect] = useState<{
     questionId: string;
@@ -253,6 +254,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
     prompt.questions.flatMap((question) => [
       question.header,
       question.question,
+      question.context ?? "",
       ...question.options.flatMap((option) => [option.label, option.description ?? ""]),
     ]),
   );
@@ -345,11 +347,23 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
                 className={cn("pt-0.5 text-foreground/85", questionTextAlign)}
               />
             </div>
+            {activeQuestion.context ? (
+              <div id={contextId}>
+                <ChatMarkdown
+                  text={activeQuestion.context}
+                  cwd={cwd}
+                  threadRef={threadRef}
+                  lineBreaks
+                  className={cn("mt-1 text-xs text-secondary-label", questionTextAlign)}
+                />
+              </div>
+            ) : null}
             {/* Rows span the header row's width so the radios align with the question text and the shortcut column sits under the dismiss button. */}
             <div
               ref={optionsRef}
               role="group"
               aria-labelledby={questionTextId}
+              aria-describedby={activeQuestion.context ? contextId : undefined}
               className="-ms-2 mt-1.5 sm:-ms-1.5"
             >
               {activeQuestion.options.map((option, index) => {
@@ -430,6 +444,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
               <ExplainQuestionButton
                 threadRef={threadRef}
                 question={activeQuestion}
+                context={activeQuestion.context}
                 panelRef={explanationPanelRef}
                 disabled={isResponding}
                 onExplain={onExplain}
