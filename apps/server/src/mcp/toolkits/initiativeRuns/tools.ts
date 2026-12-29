@@ -40,8 +40,14 @@ const RunRecordTool = Tool.make("initiative_run_record", {
     reason: Schema.optionalKey(Schema.String),
     confidence: Schema.optionalKey(InitiativeRunConfidence),
     evidence: described(Schema.String, "What you checked that supports the confidence."),
-    undoable: described(Schema.Boolean, "Whether it can easily be changed later."),
-    important: described(Schema.Boolean, "false for a small choice you are sure of, listed apart."),
+    undoable: described(
+      Schema.Boolean,
+      "true for a two-way door: reversible later at little cost. false if you can't tell.",
+    ),
+    important: described(
+      Schema.Boolean,
+      "false for a small two-way door you are sure of, listed apart.",
+    ),
     tasks: described(
       Schema.Array(InitiativeTaskId),
       "Coordinator and reviewer only: ids of the tasks it affects. [] for none; left out, it counts for all.",

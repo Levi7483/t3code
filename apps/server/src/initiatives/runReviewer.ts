@@ -46,7 +46,7 @@ const briefOf = (run: StoredRun, { decisions, pullRequests }: Facts) =>
         )
         .join("\n") || "None."
     }`,
-    "Read the diff of each pull request, and compare it with the goal and with the list. Look for important decisions that nobody saved, for choices that the code doesn't follow, and for reasons or evidence that don't hold. Important is what changes behavior, data, security, cost or a method, and what is hard to undo.",
+    "Read the diff of each pull request, and compare it with the goal and with the list. Look for important decisions that nobody saved, for choices that the code doesn't follow, and for reasons or evidence that don't hold. Important is what changes behavior, data, security, cost or a method, and every one-way door: what can't be reversed later, or only at high cost.",
     "Save each finding with initiative_run_record: the decision as a question, what was chosen, your reason and how sure you are, and in tasks the ids of the tasks it affects. Don't save again what the list already has right.",
     "Change nothing: no code, commits, comments or pull requests. Don't ask the user anything. End with one short paragraph on what you checked and what you couldn't.",
   ].join("\n\n");
