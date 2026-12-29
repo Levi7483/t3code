@@ -309,6 +309,8 @@ it("an answer begun before another one was saved elsewhere replaces it only when
   const answeredAt = "2026-03-17T20:00:00.000Z";
   await using opened = await openInterview("interview-outdated", {
     decisions: [decision(FRAMEWORK, [])],
+    reply: (save, index) =>
+      index === 0 ? refusedInterview("wrong-status", "The interview is closed.") : save,
   });
   const { router } = opened.app;
   const mine = page.getByLabelText("What do you want instead?");
@@ -327,10 +329,12 @@ it("an answer begun before another one was saved elsewhere replaces it only when
   await userEvent.keyboard("{Enter}");
   expect(opened.server.calls).toEqual([]);
   await button(FRAMEWORK, "Use mine instead").click();
+  await expect.element(card(FRAMEWORK).getByText("The interview is closed.")).toBeVisible();
+  await expect.element(mine).toHaveValue("Astro after all\n");
+  await button(FRAMEWORK, "Use mine instead").click();
   await expect.element(card(FRAMEWORK).getByText("Saved")).toBeVisible();
-  expect(opened.server.calls).toMatchObject([
-    { input: { answer: "change", answeredAt, text: expect.stringMatching(/^Astro after all/) } },
-  ]);
+  const sent = { input: { answer: "change", answeredAt, text: "Astro after all" } };
+  expect(opened.server.calls).toMatchObject([sent, sent]);
 
   // With no room to save it, nothing older may come back in its place.
   await button(FRAMEWORK, "Change").click();
@@ -374,6 +378,36 @@ it("an explanation that starts late doesn't replace the one asked for after it, 
   await expect.element(card(COLORS)).toHaveAttribute("aria-current", "true");
   await expect.element(answer).toHaveFocus();
   await button(COLORS, "Cancel").click();
+});
+
+it("a reply that comes late leaves what was typed after the answer was sent", async () => {
+  const release = Deferred.makeUnsafe<void>();
+  await using opened = await openInterview("interview-late-reply", {
+    decisions: [decision(HOSTING, [])],
+    reply: (save, index) => (index === 0 ? Effect.tap(save, () => Deferred.await(release)) : save),
+  });
+  const { router } = opened.app;
+  const mine = card(HOSTING).getByLabelText("What do you want instead?");
+  await button(HOSTING, "Change").click();
+  await mine.fill("At home");
+  await button(HOSTING, "Save answer").click();
+  await vi.waitFor(() => expect(opened.server.calls).toHaveLength(1));
+  opened.server.setDecision(HOSTING, { answeredAt: "2026-03-17T20:00:00.000Z" });
+  const { href } = router.state.location;
+  await router.navigate({ to: "/initiatives" });
+  await expect.element(card(HOSTING)).not.toBeInTheDocument();
+  await router.navigate({ href });
+  await mine.fill("At home, with a backup");
+  Deferred.doneUnsafe(release, Effect.void);
+  // The user's own answer is nothing to choose between.
+  await button(HOSTING, "Save answer").click();
+  await expect
+    .element(card(HOSTING).getByText("At home, with a backup", { exact: true }))
+    .toBeVisible();
+  expect(opened.server.calls).toMatchObject([
+    { input: { text: "At home" } },
+    { input: { text: "At home, with a backup", answeredAt: "2026-03-17T20:00:00.000Z" } },
+  ]);
 });
 
 it("shows the options, and lets a change pick one of them", async () => {
