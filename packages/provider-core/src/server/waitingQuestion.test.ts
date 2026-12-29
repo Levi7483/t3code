@@ -356,51 +356,75 @@ it("shown questions are numbered, and the settled ones come back by position", a
 
 const KEPT = "I kept both formats.";
 const APPROVED = "Smith approved the release.";
-const REPLY = `Keep both formats? I **kept** both
-formats. The old file is not
-approved yet. It isn't, e.g.  approved.
-
-* The cleanup is still undone
-- “Done” means tested!`;
 it.each([
-  ["no quote", undefined, REPLY, false],
-  ["a null quote", null, REPLY, false],
-  ["an empty quote", " ", REPLY, false],
-  ["a quote of marks alone", "**.**", REPLY, false],
-  ["a quote that no reply has", "I dropped the old one.", REPLY, false],
-  ["the question asked again", "Keep both formats?", REPLY, false],
-  ["the question without its mark", "Keep both formats", REPLY, false],
-  ["the end of a sentence", "approved yet.", REPLY, false],
-  ["what follows an abbreviation", "Approved.", REPLY, false],
-  ["the end of a word", "done", REPLY, false],
-  ["the end of another word", "approved", "The request is unapproved.", false],
-  ["the end of a Chinese sentence", "请求批准", "还没有请求批准。", false],
-  ["the start of a Korean sentence", "변경 승인", "변경 승인되지 않았습니다.", false],
-  ["a whole sentence without its formatting", "I kept both formats", REPLY, true],
-  ["a list item", "- The cleanup is still undone", REPLY, true],
-  ["two sentences", "你好。我保留了两种格式。", "好的！你好。我保留了两种格式。下一步？", true],
-  ["a sentence below a heading", KEPT, `## Decision\n${KEPT}\nNext is the search.`, true],
-  ["a sentence below an underlined heading", KEPT, `Decision\n---\n${KEPT}`, true],
-  ["a sentence above and below a list", KEPT, `- Search\n${KEPT}\n- Import`, true],
-  ["a sentence below a quote", KEPT, `> Keep both?\n${KEPT}`, true],
-  ["a sentence below a code block", KEPT, `\`\`\`\nrm old\n\`\`\`\n${KEPT}`, true],
-  ["a line of a code block", KEPT, `It printed:\n\`\`\`\n${KEPT}\n\`\`\``, false],
-  ["the end of a wrapped list item", "Approved.", "- It is not\n  Approved.", false],
-  ["the end of a wrapped quote", "Approved.", "> It is not\n> Approved.", false],
-  ["what follows a title", APPROVED, `I don't know whether Dr. ${APPROVED}`, false],
-  ["what follows a longer title", APPROVED, `I don't know whether Prof. ${APPROVED}`, false],
-  ["what follows an initial", APPROVED, `I don't know whether J. ${APPROVED}`, false],
-  ["what trails off", APPROVED, `I don't know whether ... ${APPROVED}`, false],
-  ["words somebody else said", APPROVED, `I never said "Go on. ${APPROVED} Ship it."`, false],
-  ["another symbol", "The limit = 5.", "The limit != 5.", false],
-  ["a checked box", "Approved", "- [ ] Approved", false],
-  ["a crossed out sentence", APPROVED, "~~Smith approved the release.~~", false],
-  ["a name in another case", "I dropped orders.", "I dropped Orders.", false],
-  ["a sentence after a short one", KEPT, `Done. ${KEPT} It works.`, true],
-  ["a sentence of an earlier reply", "“The import is gone.”", REPLY, true],
-])("a shown question with %s as its evidence", async (_, quote, reply, isSettled) => {
+  ["its own paragraph", KEPT, `The docs are done.\n\n${KEPT}\n\nNext is the search.`],
+  ["a wrapped paragraph", KEPT, "I **kept** both\r\nformats."],
+  ["a list item", KEPT, `- Search\n- ${KEPT}\n- Import`],
+  ["a numbered item", `2. ${KEPT}`, `1. Search\n2. ${KEPT}`],
+  ["a wrapped list item", "I kept both formats.", "* I kept\n  both formats."],
+  ["a nested list item", KEPT, `- Import\n  - ${KEPT}`],
+  ["a line below a heading", KEPT, `## Decision\n${KEPT}`],
+  ["a line below an underlined heading", KEPT, `Decision\n---\n${KEPT}`],
+  ["a line below a code block", KEPT, `\`\`\`sh\nrm old\n\`\`\`\n${KEPT}`],
+  ["several blocks", `## Decision\n\n${KEPT}`, `Hello.\n\n## Decision\n${KEPT}\n\nBye.`],
+  ["a paragraph with other quotation marks", "It's 'both'.", "It’s ‘both’."],
+  ["a Chinese paragraph", "我保留了两种格式。", "好的！\n\n我保留了两种格式。"],
+])("a shown question is settled by %s", async (_, quote, reply) => {
   const settled = [{ quote, number: 1 }];
-  const earlier = ["The import is gone. Next is the search."];
-  const { result } = await find({ ...NOT_WAITING, settled }, reply, earlier, [], false, ["Both?"]);
-  expect(result).toEqual(isSettled ? [0] : []);
+  const { result } = await find({ ...NOT_WAITING, settled }, "Next.", [reply], [], false, [
+    "Both?",
+  ]);
+  expect(result).toEqual([0]);
 });
+
+it.each([
+  ["nothing", undefined, KEPT],
+  ["null", null, KEPT],
+  ["blanks", " ", KEPT],
+  ["marks alone", "**.**", KEPT],
+  ["words no reply has", "I dropped the old one.", KEPT],
+  ["a question", "Keep both formats?", "Keep both formats?"],
+  ["a question without its mark", "Keep both formats", "Keep both formats?"],
+  ["the end of a word", "approved", "unapproved"],
+  ["the end of a sentence", "Approved.", "It is not\nApproved."],
+  ["the end of a Chinese sentence", "请求批准。", "还没有请求批准。"],
+  ["a sentence after a title", APPROVED, `I don't know whether Dr. ${APPROVED}`],
+  ["a sentence in double quotation marks", APPROVED, `I never said "Go. ${APPROVED} Ship it."`],
+  ["a sentence in single quotation marks", APPROVED, `I never said ‘Go. ${APPROVED} Ship it.’`],
+  ["a line after a carriage return", APPROVED, `I don't\rknow whether\n${APPROVED}`],
+  ["a line after a line separator", APPROVED, `I don't\u2028know whether\n${APPROVED}`],
+  ["a line after an invisible one", APPROVED, `I don't know whether\n\u00a0\n${APPROVED}`],
+  ["the line below a list item", APPROVED, `- I don't know whether\n${APPROVED}`],
+  ["a number that is no list item", APPROVED, `I can't say before step\n2. ${APPROVED}`],
+  ["a deep line that is no list item", APPROVED, `I don't know whether\n    - ${APPROVED}`],
+  ["a quotation", APPROVED, `> ${APPROVED}`],
+  ["the line below a quotation", APPROVED, `> I don't know whether\n${APPROVED}`],
+  ["a table row", `| ${APPROVED} |`, `| ${APPROVED} |`],
+  ["code", KEPT, `It printed:\n\n\`\`\`\n${KEPT}\n\`\`\``],
+  ["indented code", KEPT, `It printed:\n\n    ${KEPT}`],
+  ["code below inline code", KEPT, `\`\`\`a\`\`\` ran.\n\n\`\`\`\n${KEPT}\n\`\`\``],
+  ["code after code that never closed", KEPT, `- \`\`\`\n  a\n\nThen:\n\n\`\`\`\n${KEPT}\n\`\`\``],
+  ["hidden text", APPROVED, `<!--\n\n${APPROVED}\n\n-->`],
+  ["another symbol", "The limit = 5.", "The limit != 5."],
+  ["an open checkbox", "Approved", "- [ ] Approved"],
+  ["crossed out text", APPROVED, `~~${APPROVED}~~`],
+  ["another case", "I dropped orders.", "I dropped Orders."],
+])("a shown question stays open after %s", async (_, quote, reply) => {
+  const settled = [{ quote, number: 1 }];
+  const { result } = await find({ ...NOT_WAITING, settled }, "Next.", [reply], [], false, [
+    "Both?",
+  ]);
+  expect(result).toEqual([]);
+});
+
+it("the evidence is checked in linear time", async () => {
+  const settled = [{ quote: KEPT, number: 1 }];
+  const answer = { ...NOT_WAITING, settled };
+  // Takes well under a second. Each took a minute or more when a pattern went back over the text.
+  const parts = [" ", "\t", "*a ", " _a", "`", ".", "。", "?)", "- ", "> ", "a\n", "- a\n", "\n"];
+  for (const part of parts) {
+    const reply = `${part.repeat(200_000)}x\ry\n\n${KEPT}`;
+    const { result } = await find(answer, "Next.", [reply], [], false, ["Both?"]);
+    expect(result.length).toBeLessThanOrEqual(1);
+  }
+}, 20_000);

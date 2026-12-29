@@ -354,6 +354,33 @@ Yes. Stored reminders don't change, and the new tests cover both time changes of
     settled: [0],
   },
   {
+    id: "shown-question-settled-in-paragraph",
+    source: source("the paragraph that settled a shown question was quoted in part"),
+    shownQuestions: ["Should the importer keep both formats, or drop the old one?"],
+    finalReply: `The search worker is done, and its tests pass.
+
+I went with **both formats** for the importer. Old exports still arrive every day, so dropping one would lose data.
+
+The docs worker is still running.`,
+    expected: NOT_WAITING,
+    settled: [0],
+  },
+  {
+    id: "shown-question-settled-in-list",
+    source: source("the list item that settled a shown question was quoted in part"),
+    shownQuestions: [
+      "Should the version be 2.0 or 1.9?",
+      "Should the importer keep both formats, or drop the old one?",
+    ],
+    finalReply: `Where things stand:
+
+- Search: done, all 42 tests pass.
+- Importer: I went with both formats, because old exports still arrive every day. The worker’s branch is \`fix/import\`.
+- Docs: still running.`,
+    expected: NOT_WAITING,
+    settled: [1],
+  },
+  {
     id: "choices-in-question",
     source: lostContext("two choices named inside the question were lost, and so was the hint"),
     finalReply:
