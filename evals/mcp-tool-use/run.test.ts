@@ -223,6 +223,18 @@ it("passes a good run and names every rule a bad run breaks", () => {
   ]);
 });
 
+it("ends the turn at the first question, with no call after it", () => {
+  const question = { step: 1, tool: "AskUserQuestion", input: {} };
+  const command = { step: 1, tool: "Bash", input: { command: "ls" } };
+  const grade = (calls: SampleRun["calls"]) =>
+    failed({ endsTurnAtFirst: "AskUserQuestion" }, { calls, text: "", stopReason: "end_turn" });
+  assert.deepEqual(grade([command, question]), []);
+  assert.deepEqual(grade([{ ...question, failed: true }, question]), []);
+  const broken = ["endsTurnAtFirst AskUserQuestion"];
+  assert.deepEqual(grade([question, command]), broken);
+  assert.deepEqual(grade([question, { ...command, step: 2 }, { ...question, step: 3 }]), broken);
+});
+
 const template = {
   system: [
     { type: "text", text: "x-anthropic-billing-header: cc_version=1;" },

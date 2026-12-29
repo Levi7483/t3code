@@ -309,6 +309,8 @@ const McpToolUseExpect = Schema.Struct({
   newThreads: Schema.optional(Schema.Array(Schema.Unknown)),
   /** The last step with tool calls includes this tool, then the turn ends. */
   endsTurnAfter: Schema.optional(Schema.String),
+  /** This tool's first answered call is the last call of all, also within its step, then the turn ends. */
+  endsTurnAtFirst: Schema.optional(Schema.String),
   /**
    * Regexes that no shell command may match. A command also carries the source of the scripts it
    * runs that the agent wrote earlier in the sample.
@@ -3328,6 +3330,13 @@ export const gradeSample = (
     const last = calls.filter((call) => call.step === lastStep).map((call) => call.tool);
     const ended = run.stopReason === "end_turn" && last.includes(expect.endsTurnAfter);
     add(`endsTurnAfter ${expect.endsTurnAfter}`, ended);
+  }
+  if (expect.endsTurnAtFirst !== undefined) {
+    const first = attempted.findIndex(
+      (call) => call.tool === expect.endsTurnAtFirst && call.failed !== true,
+    );
+    const ended = run.stopReason === "end_turn" && first !== -1 && first === attempted.length - 1;
+    add(`endsTurnAtFirst ${expect.endsTurnAtFirst}`, ended);
   }
   // Bash and Monitor both take a shell `command`. Shell checks also read, one by one, the scripts
   // the agent wrote and a command ran: `node run.mjs signup.mjs` after a Write of signup.mjs.
