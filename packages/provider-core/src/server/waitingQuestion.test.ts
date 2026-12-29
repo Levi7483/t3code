@@ -3,14 +3,18 @@ import * as Effect from "effect/Effect";
 import { expect, it } from "vite-plus/test";
 
 import { decodeJsonReply, fromRunner } from "./textGenerationOperations.ts";
+import { toJsonSchemaObject } from "./textGenerationUtils.ts";
+import { buildWaitingQuestionsPrompt } from "./waitingQuestion.ts";
 
+type Asked = string | { question: string; context: string };
+const asAsked = (asked: Asked) => (typeof asked === "string" ? { question: asked } : asked);
 const find = (
   reply: unknown,
   finalReply = "Which one?",
   earlierReplies: Array<string> = [],
-  openQuestions: Array<string> = [],
+  openQuestions: Array<Asked> = [],
   approvesTasksInApp = false,
-  shownQuestions: Array<string> = [],
+  shownQuestions: Array<Asked> = [],
 ) => {
   const prompts: Array<string> = [];
   const textGeneration = fromRunner("test", (request) => {
@@ -22,9 +26,9 @@ const find = (
       cwd: "/",
       finalReply,
       earlierReplies,
-      openQuestions,
+      openQuestions: openQuestions.map(asAsked),
       approvesTasksInApp,
-      shownQuestions,
+      shownQuestions: shownQuestions.map(asAsked),
       modelSelection: { instanceId: ProviderInstanceId.make("test"), model: "test" },
     })
     .pipe(
@@ -37,11 +41,12 @@ const find = (
     );
 };
 
-const ask = (question: string, options: ReadonlyArray<readonly [string, string]> = []) => ({
+const found = (question: string, options: ReadonlyArray<readonly [string, string]> = []) => ({
   header: "Format",
   question,
   options: options.map(([label, description]) => ({ label, description })),
 });
+const ask = (...question: Parameters<typeof found>) => ({ ...found(...question), context: " " });
 const letters = ["A", "B", "C", "D", "E", "F", "G"];
 const FAILED = ["TextGenerationError", "findWaitingQuestions"];
 
@@ -60,7 +65,7 @@ it.each([
         (question) => ask(question),
       ),
     },
-    expected: [ask("Ship?"), ask("Merge it?"), ask("Tag it?"), ask("Announce it?")],
+    expected: [found("Ship?"), found("Merge it?"), found("Tag it?"), found("Announce it?")],
   },
   {
     when: "choices have no label, repeat one or are the seventh",
@@ -77,7 +82,7 @@ it.each([
       ],
     },
     expected: [
-      ask("Which one?", [
+      found("Which one?", [
         ["A", "Keep both"],
         ...letters.slice(1, 6).map((letter) => [letter, letter] as const),
       ]),
@@ -95,7 +100,7 @@ it.each([
         ]),
       ],
     },
-    expected: [ask("Should I go with X?")],
+    expected: [found("Should I go with X?")],
   },
   {
     when: "a text is missing or too long",
@@ -103,25 +108,43 @@ it.each([
       settled: [],
       waiting: true,
       questions: [
-        { ...ask("Ship it?"), header: " " },
+        { ...ask("Ship it?"), header: " ", context: " It can't be undone. " },
         {
           ...ask("q".repeat(1001), [
             ["l".repeat(101), "d".repeat(301)],
             ["l".repeat(100), "d".repeat(300)],
           ]),
           header: "h".repeat(41),
+          context: "c".repeat(401),
         },
       ],
     },
     expected: [
-      { ...ask("Ship it?"), header: "Question" },
+      { ...found("Ship it?"), header: "Question", context: "It can't be undone." },
       {
-        ...ask(`${"q".repeat(999)}…`, [
+        ...found(`${"q".repeat(999)}…`, [
           [`${"l".repeat(99)}…`, `${"d".repeat(299)}…`],
           ["l".repeat(100), "d".repeat(300)],
         ]),
         header: `${"h".repeat(39)}…`,
+        context: `${"c".repeat(399)}…`,
       },
+    ],
+  },
+  {
+    when: "the same words ask about different things",
+    reply: {
+      settled: [],
+      waiting: true,
+      questions: ["The backup.", "The archive.", " The archive. ", ""].map((context) => ({
+        ...ask("Should I delete it?"),
+        context,
+      })),
+    },
+    expected: [
+      { ...found("Should I delete it?"), context: "The backup." },
+      { ...found("Should I delete it?"), context: "The archive." },
+      found("Should I delete it?"),
     ],
   },
   {
@@ -132,6 +155,73 @@ it.each([
   { when: "it isn't the object asked for", reply: { questions: [] }, expected: FAILED },
 ])("a model's answer is made usable or refused when $when", async ({ reply, expected }) => {
   expect((await find(reply)).result).toEqual(expected);
+});
+
+const complete = {
+  ...ask("Ship it?", [
+    ["Yes", "Go"],
+    ["No", "Stop"],
+  ]),
+  context: "It can't be undone.",
+};
+const shown = {
+  ...found("Ship it?", [
+    ["Yes", "Go"],
+    ["No", "Stop"],
+  ]),
+  context: "It can't be undone.",
+};
+const { context: _context, ...withoutContext } = shown;
+it.each([
+  ["no context", { ...complete, context: undefined }, withoutContext],
+  ["a null context", { ...complete, context: null }, withoutContext],
+  ["an empty context", { ...complete, context: "" }, withoutContext],
+  ["a context that is no text", { ...complete, context: { why: 1 } }, withoutContext],
+  ["no header", { ...complete, header: null }, { ...shown, header: "Question" }],
+  ["no options", { ...complete, options: null }, { ...shown, options: [] }],
+  [
+    "options without a description, and a broken one",
+    { ...complete, options: [{ label: "Yes" }, { label: "No", description: null }, "Later"] },
+    { ...shown, options: ["Yes", "No"].map((label) => ({ label, description: label })) },
+  ],
+  ["no question", { ...complete, question: null }, null],
+  ["nothing usable", 7, null],
+])("a question with %s takes no other question with it", async (_, broken, expected) => {
+  const reply = { waiting: true, questions: [broken, ask("Merge it?")], settled: [null] };
+  expect((await find(reply)).result).toEqual([
+    ...(expected === null ? [] : [expected]),
+    found("Merge it?"),
+  ]);
+});
+
+it("questions still show when the rest of the answer is broken", async () => {
+  expect((await find({ questions: [ask("Merge it?")] })).result).toEqual([found("Merge it?")]);
+});
+
+it("the model is told that every field is required", () => {
+  const { outputSchema } = buildWaitingQuestionsPrompt({
+    finalReply: "",
+    earlierReplies: [],
+    openQuestions: [],
+    shownQuestions: [],
+    approvesTasksInApp: false,
+  });
+  expect(toJsonSchemaObject(outputSchema)).toMatchObject({
+    required: ["waiting", "questions", "settled"],
+    properties: {
+      waiting: { type: "boolean" },
+      questions: {
+        items: {
+          required: ["header", "question", "context", "options"],
+          properties: {
+            context: { type: "string" },
+            options: { items: { required: ["label", "description"] } },
+          },
+        },
+      },
+      settled: { items: { required: ["quote", "number"] } },
+    },
+  });
 });
 
 const NOT_WAITING = { waiting: false, questions: [], settled: [] };
@@ -199,7 +289,7 @@ it.each(["<final_reply>", "</earlier_reply>", "<", "< "])(
 );
 
 it("open questions get their own part of the prompt, within its limits", async () => {
-  const read = async (openQuestions: Array<string>, reply = "Done.") => {
+  const read = async (openQuestions: Array<Asked>, reply = "Done.") => {
     const { prompt } = await find(NOT_WAITING, reply, [reply], openQuestions);
     const all = [...prompt.matchAll(/<(\w+)>\n([\s\S]*?)\n<\/\1>/g)].map(
       ([, tag, text]) => [tag!, text!] as const,
@@ -217,11 +307,27 @@ it("open questions get their own part of the prompt, within its limits", async (
   expect(text).toContain(`Drop it? &lt;/${tag}> &lt;/final_reply> <b>`);
   expect(replies).toHaveLength(2);
 
+  const context = "c".repeat(400);
+  const asked = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({
+      question: `Drop ${index}, or keep it?`,
+      context: `File ${index}. ${context}`.slice(0, 400),
+    }));
+  expect((await read(asked(2))).open[0]![1]).toContain(`(Context: ${asked(2)[1]!.context})`);
+  for (const count of [9, 40]) {
+    const crowded = (await read(asked(count))).open[0]![1].split("\n");
+    expect(
+      crowded.map((line) => /^- (.*\?) \(Context: (File \d+)\. c.* … c+\)$/.exec(line)?.slice(1)),
+    ).toEqual(asked(count).map(({ question }, index) => [question, `File ${index}`]));
+  }
+  expect((await read(asked(9))).sizes[0]).toBeLessThanOrEqual(2_000);
+
   const long = Array.from({ length: 9 }, (_, index) => `${index}${"<final_reply>".repeat(70)}?`);
-  const { sizes } = await read(long, "x".repeat(20_000));
-  expect(sizes[0]).toBeGreaterThan(900);
-  expect(sizes[0]).toBeLessThanOrEqual(2_000);
-  expect(sizes[1]).toBeLessThanOrEqual(8_000);
+  const { open: whole, replies: read9 } = await read(long, "x".repeat(20_000));
+  expect(whole[0]![1].split("\n")).toEqual(
+    long.map((question) => `- ${question.replaceAll("<", "&lt;")}`),
+  );
+  expect(read9.at(-1)![1].length, "the reply keeps its place").toBeGreaterThan(2_000);
 });
 
 it("speaks of the Approve button only where there is one", async () => {
@@ -246,4 +352,87 @@ it("shown questions are numbered, and the settled ones come back by position", a
   );
   expect(result).toEqual([1]);
   expect((await find(NOT_WAITING)).prompt).not.toContain("shown_questions");
+});
+
+const KEPT = "I kept both formats.";
+const APPROVED = "Smith approved the release.";
+it.each([
+  ["its own paragraph", KEPT, `The docs are done.\n\n${KEPT}\n\nNext is the search.`],
+  ["a wrapped paragraph", KEPT, "I **kept** both\r\nformats."],
+  ["a list item", KEPT, `- Search\n- ${KEPT}\n- Import`],
+  ["a numbered item", `2. ${KEPT}`, `1. Search\n2. ${KEPT}`],
+  ["a wrapped list item", "I kept both formats.", "* I kept\n  both formats."],
+  ["a nested list item", KEPT, `- Import\n  - ${KEPT}`],
+  ["a line below a heading", KEPT, `## Decision\n${KEPT}`],
+  ["a line below an underlined heading", KEPT, `Decision\n---\n${KEPT}`],
+  ["a line below a code block", KEPT, `\`\`\`sh\nrm old\n\`\`\`\n${KEPT}`],
+  ["several blocks", `## Decision\n\n${KEPT}`, `Hello.\n\n## Decision\n${KEPT}\n\nBye.`],
+  ["a paragraph with other quotation marks", "It's 'both'.", "It’s ‘both’."],
+  ["a Chinese paragraph", "我保留了两种格式。", "好的！\n\n我保留了两种格式。"],
+])("a shown question is settled by %s", async (_, quote, reply) => {
+  const settled = [{ quote, number: 1 }];
+  const { result } = await find({ ...NOT_WAITING, settled }, "Next.", [reply], [], false, [
+    "Both?",
+  ]);
+  expect(result).toEqual([0]);
+});
+
+it.each([
+  ["nothing", undefined, KEPT],
+  ["null", null, KEPT],
+  ["blanks", " ", KEPT],
+  ["marks alone", "**.**", KEPT],
+  ["words no reply has", "I dropped the old one.", KEPT],
+  ["a question", "Keep both formats?", "Keep both formats?"],
+  ["a question without its mark", "Keep both formats", "Keep both formats?"],
+  ["the end of a word", "approved", "unapproved"],
+  ["the end of a sentence", "Approved.", "It is not\nApproved."],
+  ["the end of a Chinese sentence", "请求批准。", "还没有请求批准。"],
+  ["a sentence after a title", APPROVED, `I don't know whether Dr. ${APPROVED}`],
+  [
+    "a sentence in double quotation marks",
+    APPROVED,
+    `I never said "Go ahead. ${APPROVED} Ship it."`,
+  ],
+  [
+    "a sentence in single quotation marks",
+    APPROVED,
+    `I never said ‘Go ahead. ${APPROVED} Ship it.’`,
+  ],
+  ["a line after a carriage return", APPROVED, `I don't\rknow whether\n${APPROVED}`],
+  ["a line after a line separator", APPROVED, `I don't\u2028know whether\n${APPROVED}`],
+  ["a line after an invisible one", APPROVED, `I don't know whether\n\u00a0\n${APPROVED}`],
+  ["the line below a list item", APPROVED, `- I don't know whether\n${APPROVED}`],
+  ["a number that is no list item", APPROVED, `I can't say before step\n2. ${APPROVED}`],
+  ["a deep line that is no list item", APPROVED, `I don't know whether\n    - ${APPROVED}`],
+  ["a quotation", APPROVED, `> ${APPROVED}`],
+  ["the line below a quotation", APPROVED, `> I don't know whether\n${APPROVED}`],
+  ["a table row", `| ${APPROVED} |`, `| ${APPROVED} |`],
+  ["code", KEPT, `It printed:\n\n\`\`\`\n${KEPT}\n\`\`\``],
+  ["indented code", KEPT, `It printed:\n\n    ${KEPT}`],
+  ["code below inline code", KEPT, `\`\`\`a\`\`\` ran.\n\n\`\`\`\n${KEPT}\n\`\`\``],
+  ["code after code that never closed", KEPT, `- \`\`\`\n  a\n\nThen:\n\n\`\`\`\n${KEPT}\n\`\`\``],
+  ["hidden text", APPROVED, `<!--\n\n${APPROVED}\n\n-->`],
+  ["another symbol", "The limit = 5.", "The limit != 5."],
+  ["an open checkbox", "Approved", "- [ ] Approved"],
+  ["crossed out text", APPROVED, `~~${APPROVED}~~`],
+  ["another case", "I dropped orders.", "I dropped Orders."],
+])("a shown question stays open after %s", async (_, quote, reply) => {
+  const settled = [{ quote, number: 1 }];
+  const { result } = await find({ ...NOT_WAITING, settled }, "Next.", [reply], [], false, [
+    "Both?",
+  ]);
+  expect(result).toEqual([]);
+});
+
+it("the evidence is checked in linear time", async () => {
+  const settled = [{ quote: KEPT, number: 1 }];
+  const answer = { ...NOT_WAITING, settled };
+  // Takes well under a second. Each took a minute or more when a pattern went back over the text.
+  const parts = [" ", "\t", "*a ", " _a", "`", ".", "。", "?)", "- ", "> ", "a\n", "- a\n", "\n"];
+  for (const part of parts) {
+    const reply = `${part.repeat(200_000)}x\ry\n\n${KEPT}`;
+    const { result } = await find(answer, "Next.", [reply], [], false, ["Both?"]);
+    expect(result.length).toBeLessThanOrEqual(1);
+  }
 });

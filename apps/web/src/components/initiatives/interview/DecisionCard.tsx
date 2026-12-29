@@ -137,7 +137,11 @@ export function DecisionCard({
         className="flex scroll-mt-4 outline-none focus-visible:border-ring flex-col gap-3 rounded-lg border border-border bg-background p-3 text-sm sm:p-4"
       >
         <div className="flex flex-col gap-1.5">
-          <h3 id={headingId} className="font-medium wrap-anywhere" dir={textDirection(question)}>
+          <h3
+            id={headingId}
+            className="font-medium whitespace-pre-wrap wrap-anywhere"
+            dir={textDirection(question)}
+          >
             {question}
           </h3>
           {isDecision || isFromReviewer ? (

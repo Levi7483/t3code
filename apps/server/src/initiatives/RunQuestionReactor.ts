@@ -30,13 +30,13 @@ import * as Stream from "effect/Stream";
 
 import { DispatchCondition } from "../orchestration-v2/DispatchCondition.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
-import { CLOSED_BY_T3 } from "../orchestration-v2/plainTextQuestion.ts";
+import { CLOSED_BY_T3, plainTextQuestionIds } from "../orchestration-v2/plainTextQuestion.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
 import { readDueEnd } from "./runEnd.ts";
-import { decisionId } from "./runInterview.ts";
+import { decisionId, questionToSave } from "./runInterview.ts";
 import {
   ANSWER_COMMAND_PREFIX,
   answerFor,
@@ -105,10 +105,18 @@ const make = Effect.gen(function* () {
     )
   )`;
 
-  const countAnswered = Effect.fnUntraced(function* (runId: InitiativeRunId, threadId: ThreadId) {
+  /**
+   * How many of the thread's questions T3 Code had answered since somebody else wrote to it before
+   * this was asked. What happens later, a lost answer and a new run lower it for none.
+   */
+  const countAnswered = Effect.fnUntraced(function* (
+    initiativeId: ThreadId,
+    threadId: ThreadId,
+    requestId: RuntimeRequestId,
+  ) {
     const [row] = yield* sql<{ readonly count: number }>`
       SELECT COUNT(DISTINCT request_id) AS "count" FROM initiative_run_decisions
-      WHERE run_id = ${runId} AND thread_id = ${threadId} AND question_state = 'answered'
+      WHERE coordinator_thread_id = ${initiativeId} AND thread_id = ${threadId}
         AND EXISTS (
           SELECT 1 FROM orchestration_command_receipts receipt
           WHERE receipt.status = 'accepted' AND receipt.command_id IN (
@@ -119,9 +127,14 @@ const make = Effect.gen(function* () {
         AND created_at > COALESCE((
           SELECT MAX(message.created_at) FROM orchestration_v2_projection_messages message
           WHERE message.thread_id = ${threadId} AND message.role = 'user'
+            AND message.created_at <= (
+              SELECT created_at FROM orchestration_v2_projection_runtime_requests
+              WHERE runtime_request_id = ${requestId}
+            )
             AND message.message_id NOT IN (
               SELECT ${answerMessageId("")} || request_id FROM initiative_run_decisions
-              WHERE run_id = ${runId} AND thread_id = ${threadId} AND request_id IS NOT NULL
+              WHERE coordinator_thread_id = ${initiativeId} AND thread_id = ${threadId}
+                AND request_id IS NOT NULL
             )
         ), '')
     `;
@@ -130,7 +143,7 @@ const make = Effect.gen(function* () {
 
   /** Whether the two turns before this one also ended with a plain text question T3 answered. */
   const repeatsInText = Effect.fnUntraced(function* (
-    runId: InitiativeRunId,
+    initiativeId: ThreadId,
     threadId: ThreadId,
     askedRunId: RunId,
   ) {
@@ -153,41 +166,34 @@ const make = Effect.gen(function* () {
       ) earlier
       WHERE EXISTS (
         SELECT 1 FROM initiative_run_decisions decision
-        WHERE decision.run_id = ${runId} AND decision.asked_run_id = earlier.run_id
+        WHERE decision.coordinator_thread_id = ${initiativeId}
+          AND decision.asked_run_id = earlier.run_id
           AND decision.plain_text = 1 AND decision.question_state = 'answered'
       )
     `;
     return row!.count === 2;
   });
 
-  /** The turns before this one whose open question was joined into the one it holds. */
-  const askedEarlier = Effect.fnUntraced(function* (item: QuestionItem) {
+  /**
+   * The turns whose open questions the check of this one replaced, back to the first. All of them
+   * count, whatever they asked: neither ids nor words tell for sure which question went where.
+   */
+  const askedEarlier = Effect.fnUntraced(function* (askedRunId: RunId) {
     const rows = yield* sql<{ readonly runId: RunId }>`
-      -- Followed question by question: what was open beside it may have come from elsewhere.
-      WITH RECURSIVE asking(run_id, question) AS (
-        SELECT item.run_id, json_extract(asked.value, '$.question')
-        FROM orchestration_v2_projection_turn_items item,
-          json_each(item.payload_json, '$.questions') asked
-        WHERE item.turn_item_id = ${item.id}
+      WITH RECURSIVE asking(run_id) AS (
+        SELECT ${askedRunId}
         UNION
-        SELECT earlier.run_id, asking.question FROM asking
+        SELECT prior.run_id FROM asking
         JOIN orchestration_v2_projection_runs run ON run.run_id = asking.run_id
         JOIN orchestration_v2_projection_runs prior
           ON prior.thread_id = run.thread_id AND prior.ordinal < run.ordinal
         JOIN orchestration_v2_projection_runtime_requests request
           ON request.runtime_request_id = ${PLAIN_TEXT_QUESTION_REQUEST_PREFIX} || prior.run_id
-        JOIN orchestration_v2_projection_turn_items earlier
-          ON earlier.run_id = prior.run_id AND earlier.type = 'user_input_request'
-          AND json_extract(earlier.payload_json, '$.requestId') = request.runtime_request_id
         WHERE json_extract(request.payload_json, '$.decision') = ${CLOSED_BY_T3}
           -- Closed by the check of this turn, not by that of a turn between them.
           AND request.resolved_at >= run.completed_at
-          AND EXISTS (
-            SELECT 1 FROM json_each(earlier.payload_json, '$.questions') asked
-            WHERE json_extract(asked.value, '$.question') = asking.question
-          )
       )
-      SELECT DISTINCT run_id AS "runId" FROM asking WHERE run_id <> ${item.runId}
+      SELECT run_id AS "runId" FROM asking WHERE run_id <> ${askedRunId}
     `;
     return rows.map(({ runId }) => runId);
   });
@@ -277,7 +283,7 @@ const make = Effect.gen(function* () {
   ) {
     const member = yield* runs.forThread(threadId);
     if (member === null || member.run.state === "finished") return;
-    const { runId } = member.run;
+    const { runId, coordinatorThreadId: initiativeId } = member.run;
     const { request, item } = yield* projections.getRuntimeResponseContext(threadId, requestId);
     if (request?.kind !== "user_input" || item?.type !== "user_input_request") return;
     if (item.runId === null) return;
@@ -302,15 +308,22 @@ const make = Effect.gen(function* () {
       return;
     }
     if (saved.length === 0) {
+      const isPlainText = isPlainTextQuestionId(requestId);
+      const earlier = isPlainText ? yield* askedEarlier(askedRunId) : [];
       const reason = waitsForUser({
         request,
         questions: item.questions,
-        answeredSinceMessage: yield* countAnswered(runId, threadId),
+        answeredSinceMessage: Math.max(
+          ...(yield* Effect.forEach(
+            [requestId, ...earlier.map((asked) => plainTextQuestionIds(asked).requestId)],
+            (asked) => countAnswered(initiativeId, threadId, asked),
+          )),
+        ),
         repeatsInText:
-          isPlainTextQuestionId(requestId) &&
+          isPlainText &&
           Option.isSome(
-            yield* Effect.findFirst([askedRunId, ...(yield* askedEarlier(item))], (asked) =>
-              repeatsInText(runId, threadId, asked),
+            yield* Effect.findFirst([askedRunId, ...earlier], (asked) =>
+              repeatsInText(initiativeId, threadId, asked),
             ),
           ),
       });
@@ -343,7 +356,7 @@ const make = Effect.gen(function* () {
                 request: requestOf(item, question.id),
                 questionState: "saved",
                 header: question.header,
-                question: question.question,
+                question: questionToSave(question),
                 options: question.options.map(({ label, description }) => ({ label, description })),
                 ...(choice === undefined ? {} : { choice, reason: PICKED_REASON }),
               }),

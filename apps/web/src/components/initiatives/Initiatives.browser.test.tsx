@@ -1368,13 +1368,20 @@ it("Explain opens a tab beside the Overview, which then shows the same question 
   const first = askingWorker("explain-first", "Publish the package", [
     { ...zoneQuestion, question: "Which registry?" },
   ]);
-  const second = askingWorker("explain-second", "Fix due-date time zones", [zoneQuestion], 5);
+  const context = "Reminders use it too. Unsure? The agent goes on with UTC.";
+  const second = askingWorker(
+    "explain-second",
+    "Fix due-date time zones",
+    [{ ...zoneQuestion, context }],
+    5,
+  );
   using _environment = installInitiatives([coordinator, first, second]);
   using _server = serveInitiatives([cleanup]);
   const { app, panel } = await openOverview();
   await using _app = app;
   await panel.getByRole("button", { name: `Answer: ${second.title}`, exact: true }).click();
   await expect.element(panel.getByText(zoneQuestion.question)).toBeVisible();
+  await expect.element(panel.getByText(context)).toBeVisible();
   const typed = panel.getByRole("textbox", { name: "Your answer" });
   await userEvent.fill(typed, "UTC");
   await panel.getByRole("button", { name: "Explain", exact: true }).click();

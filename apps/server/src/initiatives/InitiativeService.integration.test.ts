@@ -3547,6 +3547,7 @@ const CHOICES =
 const FORMAT_QUESTION = {
   header: "Old files",
   question: "Which one do you want: A, B or C?",
+  context: "The import waits for this. Unsure? The agent would keep both.",
   options: [
     { label: "A: Keep both formats", description: "Reads old and new files." },
     { label: "B: Drop the old one", description: "B: Drop the old one" },
@@ -3569,8 +3570,8 @@ const lookForQuestions = Effect.fn("lookForQuestions")(function* (answer: FindWa
     findWaitingQuestions: (input) =>
       Effect.suspend(() => {
         asked.push({ finalReply: input.finalReply, earlierReplies: input.earlierReplies });
-        open.push(input.openQuestions);
-        shown.push(input.shownQuestions);
+        open.push(input.openQuestions.map(({ question }) => question));
+        shown.push(input.shownQuestions.map(({ question }) => question));
         approvesTasksInApp.push(input.approvesTasksInApp);
         return Effect.map(answer(input), (found) => ({ settled: [], ...found }));
       }),
@@ -3754,7 +3755,7 @@ it.effect(
           yield* answerQuestion(t3, worker.turn, "B: Drop the old one");
           const answered = yield* t3.turnOf(workerThreadId, 2);
           expect(answered.turn.message.text).toBe(
-            "Which one do you want: A, B or C?\nB: Drop the old one",
+            `${FORMAT_QUESTION.context} ${FORMAT_QUESTION.question}\nB: Drop the old one`,
           );
           expect(yield* requestStatuses(t3, workerThreadId)).toEqual([[requestId, "resolved"]]);
           expect(yield* seen).toEqual([{ group: "working", reason: null }, "working", 1]);
@@ -3859,6 +3860,7 @@ it.effect.each([
   { what: "another agent writes", expected: "stays" },
   { what: "a schedule's turn fails", expected: "stays" },
   { what: "a schedule's turn is stopped", expected: "stays" },
+  { what: "a schedule's turn asks it again", expected: "stays" },
   { what: "a schedule's turn asks something else", expected: "is joined" },
   { what: "a schedule's turn settles one of two", expected: "loses the settled part" },
   { what: "the user writes", expected: "goes" },
@@ -3882,6 +3884,7 @@ it.effect.each([
           "another agent writes": NOTHING_FOUND,
           "a schedule's turn fails": NOTHING_FOUND,
           "a schedule's turn is stopped": NOTHING_FOUND,
+          "a schedule's turn asks it again": FORMAT_FOUND,
           "a schedule's turn asks something else": () => Effect.succeed({ questions: [version] }),
           "a schedule's turn settles one of two": () =>
             Effect.succeed({ questions: [], settled: [0] }),
@@ -4404,7 +4407,7 @@ it.effect("only the coordinator ignores a helper's duplicate before the worker s
         yield* t3.finish(yield* t3.turnOf(worker.turn.threadId, 2), CHOICES);
         yield* t3.resultDelivered(helper.turn.threadId);
         const questions = yield* lookForQuestions((input) =>
-          input.openQuestions.includes(FORMAT_QUESTION.question)
+          input.openQuestions.some(({ question }) => question === FORMAT_QUESTION.question)
             ? NOTHING_FOUND(input)
             : FORMAT_FOUND(input),
         );
@@ -8222,7 +8225,7 @@ it.effect("a worker the queue started can ask in plain text and goes on with the
         yield* answerQuestion(t3, worker.turn, "B: Drop the old one");
         const answered = yield* t3.turnOf(threadId, 2);
         expect(answered.turn.message.text).toBe(
-          "Which one do you want: A, B or C?\nB: Drop the old one",
+          `${FORMAT_QUESTION.context} ${FORMAT_QUESTION.question}\nB: Drop the old one`,
         );
         expect(yield* requestStatuses(t3, threadId)).toEqual([[requestId, "resolved"]]);
       }).pipe(Effect.provide(install.server({ restarted: false })));
@@ -10793,7 +10796,9 @@ it.effect(
           expect(yield* state).toBe("ended");
           yield* review;
 
-          yield* answer(FORMAT_QUESTION.question, { answer: "keep" });
+          yield* answer(`${FORMAT_QUESTION.question}\n\n${FORMAT_QUESTION.context}`, {
+            answer: "keep",
+          });
           const encoding = yield* answer("Which encoding?", { answer: "change", text: "UTF-8" });
           yield* finishInterview;
           expect(host.writes).toEqual(["ready #1"]);
