@@ -7,7 +7,7 @@ import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import type * as InitiativeRunStore from "./InitiativeRunStore.ts";
-import { decisionVersion, openDoorState, pullRequestsOf, touchedBy } from "./runInterview.ts";
+import { decisionVersion, isOpenDoor, pullRequestsOf, touchedBy } from "./runInterview.ts";
 
 const decodeWaitsFor = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Array(InitiativeTaskId)),
@@ -87,10 +87,7 @@ export const answerTime = (last: string | null) =>
     ),
   );
 
-/**
- * The one-way doors that these pull requests may not pass now. Every way to mark one ready or to
- * merge it asks this last, since agents add and change decisions at any time.
- */
+/** The one-way doors that these held pull requests rest on and that the user hasn't answered. */
 export const readOpenDoors = Effect.fn("readOpenDoors")(
   function* (
     sql: SqlClient.SqlClient,
@@ -100,22 +97,12 @@ export const readOpenDoors = Effect.fn("readOpenDoors")(
     const doors = [];
     for (const initiativeId of new Set(pullRequests.map((pr) => pr.coordinatorThreadId))) {
       const run = yield* runs.current(initiativeId);
-      if (run === null || run.state === "finished") continue;
+      if (run === null) continue;
       const ofRun = pullRequests.filter(({ runId }) => runId === run.runId);
-      if (ofRun.length === 0) continue;
       for (const decision of (yield* readInterviewFacts(sql, runs, run)).decisions) {
-        const state = openDoorState(decision, run.round);
-        const touched = touchedBy(decision, ofRun).filter(
-          // Rework of what is already out follows as a new change.
-          ({ readyAt }) => state === "unanswered" || (state === "changed" && readyAt === null),
-        );
-        if (state === null || touched.length === 0) continue;
-        doors.push({
-          state,
-          decision,
-          version: decisionVersion(decision),
-          pullRequests: touched,
-        });
+        if (isOpenDoor(decision, run.round) && touchedBy(decision, ofRun).length > 0) {
+          doors.push({ decision, version: decisionVersion(decision) });
+        }
       }
     }
     return doors;

@@ -40,7 +40,7 @@ import * as InitiativeRunFeed from "./InitiativeRunFeed.ts";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import * as InitiativeRunWatch from "./InitiativeRunWatch.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
-import { answerTime, readInterviewFacts, readOpenDoors } from "./interviewFacts.ts";
+import { answerTime, readInterviewFacts } from "./interviewFacts.ts";
 import {
   decisionVersion,
   finishBlocker,
@@ -54,7 +54,6 @@ import {
   settleAnswer,
 } from "./runInterview.ts";
 import * as RunMessages from "./runMessages.ts";
-import { DOOR_OPEN } from "./RunPullRequestPolicy.ts";
 import { hasLiveWorker } from "./taskPlans.ts";
 
 type StoredRun = InitiativeRunStore.StoredRun;
@@ -724,9 +723,6 @@ const make = Effect.gen(function* () {
             "changed",
             "It got more commits since. Look at them, then try again.",
           );
-        }
-        if (row.readyAt === null && (yield* readOpenDoors(sql, runs, [row])).length > 0) {
-          return yield* refuse("wrong-status", DOOR_OPEN);
         }
         if (row.readyError !== null) yield* runs.updatePullRequest(row, { readyError: null });
       }),

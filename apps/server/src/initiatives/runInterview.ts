@@ -601,20 +601,9 @@ export const needsAnswer = (
   decision.reworkState !== "waiting" &&
   decision.answer === null;
 
-/**
- * How a one-way door stands in the way of the pull requests it touches, or null when it doesn't.
- * The user can still approve one that is `unanswered`. The others they want changed.
- */
-export const openDoorState = (
-  decision: Parameters<typeof needsAnswer>[0],
-  round: number,
-): "unanswered" | "changed" | null => {
-  if (!isOneWayDoor(decision)) return null;
-  if (needsAnswer(decision, round)) return "unanswered";
-  return isReworking(decision) || (decision.round === round && decision.answer === "change")
-    ? "changed"
-    : null;
-};
+/** Whether it is a one-way door that still needs the user's answer. */
+export const isOpenDoor = (decision: Parameters<typeof needsAnswer>[0], round: number) =>
+  isOneWayDoor(decision) && needsAnswer(decision, round);
 
 /** Which of these wait for a decision. */
 export const touchedBy = <PullRequest extends PullRequestKey>(
