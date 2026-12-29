@@ -1,12 +1,22 @@
-import { type RefObject, useLayoutEffect } from "react";
+import { type RefObject, useEffectEvent, useLayoutEffect } from "react";
 
 import { observeResize } from "~/lib/observeResize";
+
+const SCROLLED_AWAY_PX = 40;
 
 /**
  * Keeps the explained card where it is on screen while the page gets narrower or wider, which gives
  * every card another height. Without one on screen, it keeps the topmost card.
  */
-export function useSteadyCards(scrollerRef: RefObject<HTMLElement | null>) {
+export function useSteadyCards(
+  scrollerRef: RefObject<HTMLElement | null>,
+  /**
+   * Gets the cards on screen, from the top, whenever that may have changed. The rest of one that
+   * is nearly scrolled away doesn't count.
+   */
+  onShown: (cards: ReadonlyArray<Element>) => void,
+) {
+  const report = useEffectEvent(onShown);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- where the cards were can only be read from the DOM before its width changes
   useLayoutEffect(() => {
     const scroller = scrollerRef.current;
@@ -17,12 +27,15 @@ export function useSteadyCards(scrollerRef: RefObject<HTMLElement | null>) {
     const note = () => {
       const view = scroller.getBoundingClientRect();
       const cards: Array<(typeof onScreen)[number]> = [];
+      const inView: Array<Element> = [];
       for (const card of scroller.querySelectorAll("article")) {
         const { top, bottom } = card.getBoundingClientRect();
         if (top >= view.bottom) break;
         if (bottom > view.top) cards.push({ card, top: top - view.top });
+        if (bottom > view.top + SCROLLED_AWAY_PX) inView.push(card);
       }
       onScreen = cards;
+      report(inView);
     };
     // Together, so the old places are used before the new ones are noted.
     const stopObserving = observeResize([scroller, content], () => {

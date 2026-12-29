@@ -1,6 +1,7 @@
 import {
   finishPreview,
   interviewSections,
+  type InterviewStep,
   nextUnanswered,
   questionPositions,
 } from "@t3tools/client-runtime/initiative-interview";
@@ -14,7 +15,7 @@ import type {
 import { Link } from "@tanstack/react-router";
 import { part, plural, T, useGT, useMessages } from "gt-react";
 import { MessagesSquareIcon } from "lucide-react";
-import { type ReactNode, useEffect, useEffectEvent, useId, useRef, useState } from "react";
+import { type ReactNode, useId, useRef, useState } from "react";
 
 import { isElectron } from "~/env";
 import { workspaceAreaProps } from "~/lib/workspaceFocus";
@@ -34,24 +35,19 @@ import {
   WorkspaceBreadcrumbSeparator,
 } from "../../WorkspaceBreadcrumb";
 import { WorkspacePageHeader } from "../../WorkspacePageHeader";
-import { useExplanationPlace } from "../../chat/explanationPlace";
+import { LandedClickGuard, useLandedClicks } from "../../chat/LandedClickGuard";
 import { ExplanationBeside } from "../ExplanationBeside";
 import { NotLoaded, UpdatesStopped } from "../PanelMessage";
 import { RUN_END_REASONS } from "../runEndReasons";
 import { useDisconnected } from "../useDisconnected";
 import { type ExplanationSearch, useExplanationInAddress } from "../useExplanationInAddress";
-import {
-  decisionAround,
-  DecisionCard,
-  decisionExplainedBy,
-  Fact,
-  focusDecision,
-  UserText,
-} from "./DecisionCard";
+import { DecisionCard, decisionExplainedBy, Fact, UserText } from "./DecisionCard";
 import { FinishDialog } from "./FinishDialog";
+import { AnswerSummary, InterviewStepNav } from "./InterviewSteps";
 import { ReworkList } from "./ReworkList";
 import { RunPullRequests } from "./RunPullRequests";
 import { type InterviewActions, useInterviewActions } from "./useInterviewActions";
+import { type InterviewStepping, useInterviewStep } from "./useInterviewStep";
 import { useSteadyCards } from "./useSteadyCards";
 
 /** Where the user goes through what the agents decided while an initiative ran on its own. */
@@ -168,20 +164,8 @@ function Interview({
   readonly linkedExplanation: ThreadId | null;
   readonly notice: ReactNode;
 }) {
+  const gt = useGT();
   const contentRef = useRef<HTMLDivElement>(null);
-  const lastFocused = useRef<InitiativeRunDecisionId | null>(null);
-  useSteadyCards(contentRef);
-  const openExplanation = useExplanationPlace()?.open ?? null;
-  const openId = openExplanation?.id ?? null;
-  const toReveal = useRef(linkedExplanation);
-  const revealLinked = useEffectEvent((shownId: ThreadId | null) => {
-    if (openExplanation === null || shownId !== toReveal.current) return;
-    toReveal.current = null;
-    const id = decisionExplainedBy(openExplanation, threadRef, interview.decisions);
-    if (id !== null) focusDecision(id);
-  });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a reload or a link with an explanation in it scrolls the DOM to its decision, once it is found
-  useEffect(() => revealLinked(openId), [openId]);
   const { run, pullRequests, approvedTasks } = interview;
   const actions = useInterviewActions(threadRef, run.id);
   const sections = interviewSections(interview);
@@ -189,6 +173,22 @@ function Interview({
   const isTotalOpen = useIsTotalOpen(threadRef, interview);
   const places = questionPositions(interview, isTotalOpen);
   const answering = canAnswer && actions.canAnswer ? actions : null;
+  const stepping = useInterviewStep({
+    threadRef,
+    interview,
+    contentRef,
+    canAnswer: answering !== null,
+    linkedExplanation,
+  });
+  const { step } = stepping;
+  useSteadyCards(contentRef, stepping.onCardsShown);
+  // Saving an answer brings the next question under the pointer.
+  const clicks = useLandedClicks([step ?? "all"]);
+  /** Whether a part of the page is hidden, which shows only at `at` when it goes step by step. */
+  const isHiddenAt = (at: InterviewStep) => step !== null && step !== at;
+  const isHiddenQuestion = (id: InitiativeRunDecisionId) => places.has(id) && isHiddenAt(id);
+  const hidesAll = (decisions: ReadonlyArray<InitiativeRunDecision>) =>
+    decisions.every(({ id }) => isHiddenQuestion(id));
   const cards = (decisions: ReadonlyArray<InitiativeRunDecision>, by: InterviewActions | null) => (
     <ul className="flex flex-col gap-3">
       {decisions.map((decision) => (
@@ -199,6 +199,8 @@ function Interview({
           place={places.get(decision.id)}
           pullRequests={pullRequests}
           actions={by}
+          hidden={isHiddenQuestion(decision.id)}
+          onAnswered={stepping.afterAnswer}
         />
       ))}
     </ul>
@@ -206,32 +208,54 @@ function Interview({
   const hasPullRequests = pullRequests.some(({ state }) => state !== "before");
   return (
     <>
+      {step === null ? null : <InterviewStepNav interview={interview} stepping={stepping} />}
       <div
         ref={contentRef}
         tabIndex={-1}
-        onFocus={({ target }) => {
-          lastFocused.current = decisionAround(target, interview.decisions);
-        }}
+        // Has the focus itself on these two.
+        {...(step === "overview"
+          ? { role: "region", "aria-label": gt`Overview of the interview` }
+          : step === "summary"
+            ? { role: "region", "aria-label": gt`Summary of the interview` }
+            : {})}
+        onFocus={({ target }) => stepping.onFocus(target)}
         className="scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto overscroll-y-contain outline-none"
       >
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-8 p-4 sm:p-6">
-          <div className="flex flex-col gap-3 text-sm">
+        <LandedClickGuard
+          guarded={clicks.moved}
+          className="mx-auto flex w-full max-w-3xl flex-col gap-8 p-4 sm:p-6"
+        >
+          <div className="flex flex-col gap-3 text-sm empty:hidden">
             {notice}
-            <Fact label={<T>Goal</T>}>
-              <UserText>{run.goal}</UserText>
-            </Fact>
-            <Standing threadRef={threadRef} interview={interview} actions={actions} />
+            {isHiddenAt("overview") && isHiddenAt("summary") ? null : (
+              <>
+                <Fact label={<T>Goal</T>}>
+                  <UserText>{run.goal}</UserText>
+                </Fact>
+                <Standing threadRef={threadRef} interview={interview} actions={actions} />
+              </>
+            )}
           </div>
+          {step === "summary" ? (
+            <Section title={<T>Your answers</T>}>
+              <AnswerSummary interview={interview} places={places} stepping={stepping} />
+            </Section>
+          ) : null}
           {sections.problems.length === 0 ? null : (
-            <Section title={<T>Problems</T>}>{cards(sections.problems, null)}</Section>
+            <Section title={<T>Problems</T>} hidden={isHiddenAt("overview")}>
+              {cards(sections.problems, null)}
+            </Section>
           )}
           {sections.fundamental.length === 0 ? null : (
-            <Section title={<T>Questions that stopped the run</T>}>
+            <Section
+              title={<T>Questions that stopped the run</T>}
+              hidden={hidesAll(sections.fundamental)}
+            >
               {cards(sections.fundamental, answering)}
             </Section>
           )}
           {sections.waiting.length === 0 ? null : (
-            <Section title={<T>Answers that wait for rework</T>}>
+            <Section title={<T>Answers that wait for rework</T>} hidden={isHiddenAt("overview")}>
               <ReworkList
                 threadRef={threadRef}
                 interview={interview}
@@ -241,7 +265,7 @@ function Interview({
             </Section>
           )}
           {approvedTasks.length === 0 ? null : (
-            <Section title={<T>Tasks T3 approved for you</T>}>
+            <Section title={<T>Tasks T3 approved for you</T>} hidden={isHiddenAt("overview")}>
               <ul className="divide-y divide-border/60 rounded-lg border border-border text-sm">
                 {approvedTasks.map(({ taskId, title, reason }) => (
                   <li key={taskId} className="flex flex-col gap-0.5 px-3 py-2">
@@ -255,35 +279,41 @@ function Interview({
             </Section>
           )}
           {sections.important.length === 0 ? null : (
-            <Section title={<T>Decisions</T>}>{cards(sections.important, answering)}</Section>
+            <Section title={<T>Decisions</T>} hidden={hidesAll(sections.important)}>
+              {cards(sections.important, answering)}
+            </Section>
           )}
           {sections.small.length === 0 ? null : (
-            <Section title={<T>Small choices, not counted because they need no answer</T>}>
+            <Section
+              title={<T>Small choices, not counted because they need no answer</T>}
+              hidden={isHiddenAt("summary")}
+            >
               {cards(sections.small, answering)}
             </Section>
           )}
           {sections.leftForYou.length === 0 ? null : (
-            <Section title={<T>Left for you</T>}>{cards(sections.leftForYou, null)}</Section>
+            <Section title={<T>Left for you</T>} hidden={isHiddenAt("summary")}>
+              {cards(sections.leftForYou, null)}
+            </Section>
           )}
           {hasPullRequests ? (
-            <Section title={<T>Pull requests of this run</T>}>
+            <Section title={<T>Pull requests of this run</T>} hidden={isHiddenAt("summary")}>
               <RunPullRequests interview={interview} actions={actions} />
             </Section>
           ) : null}
           {sections.settled.length === 0 ? null : (
-            <Section title={<T>Already settled</T>}>{cards(sections.settled, null)}</Section>
+            <Section title={<T>Already settled</T>} hidden={isHiddenAt("summary")}>
+              {cards(sections.settled, null)}
+            </Section>
           )}
-        </div>
+        </LandedClickGuard>
       </div>
       {answering === null || onlyWaits ? null : (
         <FinishBar
           interview={interview}
           isTotalOpen={isTotalOpen}
           actions={answering}
-          onNext={() => {
-            const next = nextUnanswered(interview, lastFocused.current);
-            if (next !== null) focusDecision(next.id);
-          }}
+          stepping={stepping}
           onFinished={() => contentRef.current?.focus({ preventScroll: true })}
         />
       )}
@@ -297,10 +327,18 @@ function useIsTotalOpen(threadRef: ScopedThreadRef, { run }: InitiativeInterview
   return working > 0 || run.review?.state === "running";
 }
 
-function Section({ title, children }: { readonly title: ReactNode; readonly children: ReactNode }) {
+function Section({
+  title,
+  hidden = false,
+  children,
+}: {
+  readonly title: ReactNode;
+  readonly hidden?: boolean;
+  readonly children: ReactNode;
+}) {
   const headingId = useId();
   return (
-    <section aria-labelledby={headingId} className="flex flex-col gap-3">
+    <section hidden={hidden} aria-labelledby={headingId} className="flex flex-col gap-3">
       <h2 id={headingId} className="text-sm font-semibold">
         {title}
       </h2>
@@ -420,18 +458,28 @@ function FinishBar({
   interview,
   isTotalOpen,
   actions,
-  onNext,
+  stepping,
   onFinished,
 }: {
   readonly interview: InitiativeInterview;
   readonly isTotalOpen: boolean;
   readonly actions: InterviewActions;
-  readonly onNext: () => void;
+  readonly stepping: InterviewStepping;
   readonly onFinished: () => void;
 }) {
   const gt = useGT();
   const [isOpen, setIsOpen] = useState(false);
   const { required, unanswered, unpicked } = finishPreview(interview);
+  const { step, steps, go } = stepping;
+  const at = step === null ? -1 : steps.indexOf(step);
+  const previous = at < 0 ? undefined : steps[at - 1];
+  const following = at < 0 ? undefined : steps[at + 1];
+  const goToOpen = () => {
+    const next = nextUnanswered(interview, stepping.from());
+    if (next !== null) stepping.goToDecision(next.id);
+  };
+  const isOnlyOpenOne =
+    unanswered.length + unpicked.length === 1 && (unanswered[0] ?? unpicked[0])?.id === step;
   return (
     <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-t border-border px-4 py-3 text-sm">
       <p role="status" className="flex-1">
@@ -449,17 +497,34 @@ function FinishBar({
           )}`
         )}
       </p>
-      {unanswered.length + unpicked.length === 0 ? null : (
-        <Button variant="outline" onClick={onNext}>
-          {unanswered.length > 0 ? <T>Next without an answer</T> : <T>Pick what to hold</T>}
+      {unanswered.length + unpicked.length === 0 || isOnlyOpenOne ? null : (
+        <Button variant={step === null ? "outline" : "ghost"} onClick={goToOpen}>
+          {unanswered.length === 0 ? (
+            <T>Pick what to hold</T>
+          ) : step === null ? (
+            <T>Next without an answer</T>
+          ) : (
+            <T>Skip to unanswered</T>
+          )}
         </Button>
       )}
-      <Button
-        disabled={unanswered.length + unpicked.length > 0 || !actions.canFinish}
-        onClick={() => setIsOpen(true)}
-      >
-        <T context="verb, ends the interview">Finish…</T>
-      </Button>
+      {previous === undefined ? null : (
+        <Button variant="outline" onClick={() => go(previous)}>
+          <T context="verb, to the previous question">Back</T>
+        </Button>
+      )}
+      {following === undefined ? (
+        <Button
+          disabled={unanswered.length + unpicked.length > 0 || !actions.canFinish}
+          onClick={() => setIsOpen(true)}
+        >
+          <T context="verb, ends the interview">Finish…</T>
+        </Button>
+      ) : (
+        <Button variant="outline" onClick={() => go(following)}>
+          <T context="verb, to the next question">Next</T>
+        </Button>
+      )}
       <FinishDialog
         interview={interview}
         actions={actions}

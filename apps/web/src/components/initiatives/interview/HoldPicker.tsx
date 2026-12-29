@@ -56,6 +56,7 @@ export function HoldPicker({
   pullRequests,
   actions,
   onSaved,
+  onCancel,
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly decision: InitiativeRunDecision;
@@ -63,6 +64,7 @@ export function HoldPicker({
   readonly actions: InterviewActions;
   /** The form is gone after this, and the focus with it. */
   readonly onSaved: () => void;
+  readonly onCancel: () => void;
 }) {
   const { environmentId, threadId } = threadRef;
   // Keeps the tasks up to date, whose titles say more than a number.
@@ -184,7 +186,7 @@ export function HoldPicker({
             disabled={isSaving}
             onClick={() => {
               setDraft(undefined);
-              onSaved();
+              onCancel();
             }}
           >
             <T>Cancel</T>

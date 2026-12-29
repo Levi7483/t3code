@@ -225,14 +225,51 @@ export function finishPreview(interview: InitiativeInterview) {
   };
 }
 
+function numberedQuestions(interview: InitiativeInterview): Decisions {
+  const { canAnswer, toAnswer } = finishPreview(interview);
+  return canAnswer ? toAnswer.filter(isRequired) : [];
+}
+
 /** The place of each question that needs an answer, in the order of the page. No answer moves one. */
 export function questionPositions(
   interview: InitiativeInterview,
   isAbout: boolean,
 ): ReadonlyMap<InitiativeRunDecision["id"], QuestionPosition> {
-  const { canAnswer, toAnswer, required: total } = finishPreview(interview);
-  const numbered = canAnswer ? toAnswer.filter(isRequired) : [];
-  return new Map(numbered.map(({ id }, index) => [id, { position: index + 1, total, isAbout }]));
+  const questions = numberedQuestions(interview);
+  const total = questions.length;
+  return new Map(questions.map(({ id }, index) => [id, { position: index + 1, total, isAbout }]));
+}
+
+/** What the interview shows at once when it goes one question at a time: a question, or the rest. */
+export type InterviewStep = "overview" | "summary" | InitiativeRunDecision["id"];
+
+/** All steps in order, or none when there is no question to go through. */
+export function interviewSteps(interview: InitiativeInterview): ReadonlyArray<InterviewStep> {
+  const questions = numberedQuestions(interview);
+  return questions.length === 0 ? [] : ["overview", ...questions.map(({ id }) => id), "summary"];
+}
+
+/** The step that shows a decision. */
+export function interviewStepOf(
+  interview: InitiativeInterview,
+  id: InitiativeRunDecision["id"],
+): InterviewStep {
+  if (interviewSteps(interview).includes(id)) return id;
+  const { problems, waiting } = interviewSections(interview);
+  return [...problems, ...waiting].some((decision) => decision.id === id) ? "overview" : "summary";
+}
+
+/** Where saving an answer leads: the next question that still needs the user, or the summary. */
+export function interviewStepAfter(
+  interview: InitiativeInterview,
+  answered: InitiativeRunDecision["id"],
+): InterviewStep {
+  const { unanswered, unpicked } = finishPreview(interview);
+  const questions = numberedQuestions(interview);
+  const next = questions
+    .slice(questions.findIndex(({ id }) => id === answered) + 1)
+    .find((question) => unanswered.includes(question) || unpicked.includes(question));
+  return next?.id ?? "summary";
 }
 
 /** The first after `last` in the order of the page that needs the user, or else from the top. */

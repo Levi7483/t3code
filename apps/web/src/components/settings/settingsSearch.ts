@@ -502,6 +502,12 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("right side panel diff changes browser resize size every all threads")],
   },
   {
+    id: "interview-one-at-a-time",
+    title: msg("Show interview questions one at a time"),
+    to: "/settings/appearance",
+    searchTerms: [msg("initiative autonomous run decisions single step by step next back page")],
+  },
+  {
     id: "project-grouping",
     title: msg("Project grouping"),
     to: "/settings/general",

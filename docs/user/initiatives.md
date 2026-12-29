@@ -108,6 +108,8 @@ Each decision that needs your answer shows its number and the total. **One-way d
 
 Not sure about a decision? Select **Explain**: the explanation opens beside the interview, where you can ask more while you answer. Drag its left edge to resize it. In a narrow window it covers part of the interview until you close it.
 
+To see one question at a time instead of one long page, turn on **Show interview questions one at a time** under **Settings → Appearance**. Saving an answer then takes you to the next question without one, and you can skip a question and return to it. **Overview** has the goal and any problems. **Summary** has your answers, the small choices, what is left for you and the pull requests, and is where you finish. An open explanation follows you: it closes when the next question has none. You can switch at any time without losing answers or your place.
+
 You can stop halfway and come back; saved answers stay. If a decision was answered somewhere else while you were writing your own answer, you choose which one to keep.
 
 ### What T3 Code can't stop

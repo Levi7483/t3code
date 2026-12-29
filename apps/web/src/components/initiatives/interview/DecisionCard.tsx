@@ -56,6 +56,12 @@ import type { InterviewActions } from "./useInterviewActions";
 
 type PullRequests = ReadonlyArray<InitiativeRunPullRequest>;
 
+/**
+ * Called once an answer is saved and nothing more is asked about it, unless the user went on
+ * somewhere else meanwhile.
+ */
+type OnAnswered = (id: InitiativeRunDecisionId) => void;
+
 /** Stands for the user's own words among the options. */
 const OWN_WORDS = "";
 
@@ -113,9 +119,9 @@ export const decisionExplainedBy = (
 ) => decisions.find((decision) => isExplainedBy(explanation, initiativeRef, decision))?.id ?? null;
 
 /** Leads to the card of a decision, also for a keyboard and a screen reader. */
-export function focusDecision(id: InitiativeRunDecisionId) {
+export function focusDecision(id: InitiativeRunDecisionId, { scrolls = true } = {}) {
   const card = document.getElementById(cardId(id));
-  card?.scrollIntoView({ block: "start" });
+  if (scrolls) card?.scrollIntoView({ block: "start" });
   card?.focus({ preventScroll: true });
 }
 
@@ -134,6 +140,8 @@ export function DecisionCard({
   place,
   pullRequests,
   actions,
+  hidden,
+  onAnswered,
   children,
 }: {
   readonly threadRef: ScopedThreadRef;
@@ -142,6 +150,9 @@ export function DecisionCard({
   readonly place?: Place | undefined;
   readonly pullRequests: PullRequests;
   readonly actions?: InterviewActions | null;
+  /** Keeps what goes on in it, such as an answer on its way, without showing it. */
+  readonly hidden?: boolean;
+  readonly onAnswered?: OnAnswered | undefined;
   readonly children?: ReactNode;
 }) {
   const m = useMessages();
@@ -167,7 +178,7 @@ export function DecisionCard({
   // What a change does names them too.
   const showsEffect = actions != null && (isTyping || decision.answer === "change");
   return (
-    <li>
+    <li hidden={hidden}>
       <article
         id={cardId(decision.id)}
         tabIndex={-1}
@@ -291,6 +302,7 @@ export function DecisionCard({
             decision={decision}
             pullRequests={pullRequests}
             actions={actions}
+            onAnswered={onAnswered}
           />
         )}
         <div className="flex flex-wrap items-center gap-2">
@@ -381,11 +393,13 @@ function Answer({
   decision,
   pullRequests,
   actions,
+  onAnswered,
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly decision: InitiativeRunDecision;
   readonly pullRequests: PullRequests;
   readonly actions: InterviewActions;
+  readonly onAnswered: OnAnswered | undefined;
 }) {
   const gt = useGT();
   const locale = useLocale();
@@ -434,29 +448,33 @@ function Answer({
     const now = document.activeElement;
     const isKept = rootRef.current?.contains(now) === true && now?.matches(":disabled") === false;
     if (isHere && !isKept) button?.focus({ preventScroll: true });
+    return isHere;
   };
   const save = async (
     request: ReturnType<InterviewActions["answer"]>,
     button: HTMLButtonElement | null,
-    /** Has the focus after a refusal. */
-    retryButton = button,
+    {
+      /** Has the focus after a refusal. */
+      retryButton = button,
+      isAnswered = false,
+    } = {},
   ) => {
     setIsSaving(true);
     setError(null);
     const failure = await request;
-    refocus(failure === null ? button : retryButton, () => {
+    const hadFocus = refocus(failure === null ? button : retryButton, () => {
       setIsSaving(false);
       setError(failure);
       if (failure === null) setDraft(undefined);
     });
+    if (failure === null && isAnswered && hadFocus) onAnswered?.(id);
   };
   const saveChange = (replaced: SeenDecision) => {
     setConfirming(null);
-    void save(
-      actions.answer({ ...decision, ...replaced }, "change", text),
-      changeRef.current,
-      submitRef.current,
-    );
+    void save(actions.answer({ ...decision, ...replaced }, "change", text), changeRef.current, {
+      retryButton: submitRef.current,
+      isAnswered: !effect.needsPick,
+    });
   };
   const submit = (replaced: SeenDecision) => {
     if (text === "" || isTooLong || isSaving) return;
@@ -491,7 +509,9 @@ function Answer({
             disabled={isSaving}
             onClick={() => {
               if (answer === "keep") setDraft(undefined);
-              else void save(actions.answer(decision, "keep"), keepRef.current);
+              else {
+                void save(actions.answer(decision, "keep"), keepRef.current, { isAnswered: true });
+              }
             }}
           >
             {isOneWayDoor(decision) ? (
@@ -637,7 +657,11 @@ function Answer({
             decision={decision}
             pullRequests={pullRequests}
             actions={actions}
-            onSaved={() => focusDecision(id)}
+            onSaved={() => {
+              focusDecision(id);
+              onAnswered?.(id);
+            }}
+            onCancel={() => focusDecision(id)}
           />
         </>
       ) : null}

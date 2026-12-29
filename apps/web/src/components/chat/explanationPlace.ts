@@ -14,6 +14,11 @@ export interface ExplanationPlace {
    */
   readonly ask: () => (explanationId: ThreadId) => void;
   readonly close: () => void;
+  /**
+   * Only on a page. Call when it goes to another question, with the explanation that one has. An open one gives
+   * way to it, or closes. The focus stays, and an explanation asked for before no longer opens.
+   */
+  readonly follow?: (explanationId: ThreadId | null) => void;
 }
 
 export const ExplanationPlaceContext = createContext<ExplanationPlace | null>(null);
