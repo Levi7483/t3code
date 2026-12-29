@@ -218,6 +218,7 @@ it.effect("each turn counts once, under the kind its agent named, its worker and
       const helperIs = Effect.fn("helperIs")(function* (
         status: "running" | "completed",
         runId: RunId,
+        serviceTier?: string,
       ) {
         const now = yield* DateTime.now;
         yield* kit.record({
@@ -238,6 +239,14 @@ it.effect("each turn counts once, under the kind its agent named, its worker and
             prompt: "Help",
             title: "Help",
             model: null,
+            ...(serviceTier === undefined
+              ? {}
+              : {
+                  modelSelection: {
+                    ...builder.modelSelection,
+                    options: [{ id: "serviceTier", value: serviceTier }],
+                  },
+                }),
             status,
             result: null,
             startedAt: now,
@@ -285,8 +294,12 @@ it.effect("each turn counts once, under the kind its agent named, its worker and
       expect(yield* says(builder, "implementation")).toEqual({ saved: true });
       expect(yield* says(builder, "implementation")).toEqual({ saved: true });
       yield* kit.turn(builder, first, { turnTokenUsage: own(200, 150, 2) });
+      // The helper has a speed of its own, which Codex may report once its turn runs.
+      const helperTurn = ProviderTurnId.make("turn-native");
       yield* helperIs("running", first);
-      yield* kit.turn(native, null, { turnTokenUsage: own(20, 0, 3) });
+      yield* kit.turn(native, null, { id: helperTurn, status: "running", completedAt: null });
+      yield* helperIs("running", first, "default");
+      yield* kit.turn(native, null, { id: helperTurn, turnTokenUsage: own(20, 0, 3) });
       yield* kit.createRun(builder, "completed", { id: first });
       // The only turn of a helper is certain without what T3 Code saves now.
       expect(yield* readOlder).toEqual(yield* kit.read(initiativeId));
@@ -295,7 +308,7 @@ it.effect("each turn counts once, under the kind its agent named, its worker and
       // earlier turn runs, the call may be the helper's, so it is refused.
       const second = yield* kit.run(builder, 2);
       expect(yield* says(builder, "research")).toMatchObject({ code: "invalid_request" });
-      yield* helperIs("completed", first);
+      yield* helperIs("completed", first, "default");
       yield* kit.turn(builder, second, { turnTokenUsage: own(300, 200, 4) });
       yield* kit.createRun(builder, "completed", { id: second, ordinal: 2 });
       const third = yield* kit.run(builder, 3);
@@ -305,6 +318,9 @@ it.effect("each turn counts once, under the kind its agent named, its worker and
       yield* helperIs("running", third);
       yield* kit.turn(native, null, { turnTokenUsage: own(10, 0, 1) });
       yield* helperIs("completed", third);
+      // Steering can restart a run with another selection. Its earlier attempt keeps its price.
+      yield* kit.createRun(slow, "running", { id: third, ordinal: 3 });
+      yield* kit.turn(builder, third, { turnTokenUsage: own(30, 0, 1) });
 
       yield* kit.turn(reviewer, yield* kit.run(reviewer), { turnTokenUsage: own(500, 0, 6) });
       yield* kit.turn(sideChat, yield* kit.run(sideChat), { turnTokenUsage: own(600, 0, 7) });
@@ -313,8 +329,8 @@ it.effect("each turn counts once, under the kind its agent named, its worker and
       const usage = yield* kit.read(initiativeId);
       expect(Object.fromEntries(usage.kinds.map(({ kind, total }) => [kind, total]))).toEqual({
         coordination: amount(40, 60, 1),
-        implementation: amount(70, 150, 5, 2_700),
-        mixed: amount(510, 200, 10, 12_600),
+        implementation: amount(70, 150, 5, 2_200),
+        mixed: { ...amount(540, 200, 11, 12_600), unpricedTokens: 11 },
         review: amount(500, 0, 6),
         other: amount(600, 0, 7),
       });
@@ -322,7 +338,7 @@ it.effect("each turn counts once, under the kind its agent named, its worker and
         {
           threadId: builder.id,
           role: "worker",
-          total: amount(1_080, 350, 21, 20_900),
+          total: { ...amount(1_110, 350, 22, 20_400), unpricedTokens: 11 },
           helperTokens: 540,
         },
         {
@@ -337,14 +353,24 @@ it.effect("each turn counts once, under the kind its agent named, its worker and
       expect(sum(usage.threads)).toEqual(usage.total);
 
       // Both turns of the helper could be from either run, so neither gets its kind or its speed.
+      // The restarted run says only what its last attempt had selected.
       const older = yield* readOlder;
       expect(older.total).toEqual({
-        ...amount(1_720, 410, 29, usage.total.costUsd - 1_400),
-        unpricedTokens: 34,
+        ...amount(1_750, 410, 30, usage.total.costUsd - 500 - 9_000),
+        unpricedTokens: 34 + 405,
       });
       expect(older.kinds).toContainEqual({
         kind: "implementation",
         total: amount(50, 150, 2, 1_700),
+      });
+
+      // A damaged record costs its turn the price, and stops nothing.
+      yield* kit.sql`
+        UPDATE orchestration_v2_projection_runs SET payload_json = '{' WHERE thread_id = ${reviewer.id}
+      `;
+      expect((yield* readOlder).kinds).toContainEqual({
+        kind: "review",
+        total: { ...amount(500, 0, 6, 0), unpricedTokens: 506 },
       });
 
       // Cleaning up a worker changes nothing about the past.

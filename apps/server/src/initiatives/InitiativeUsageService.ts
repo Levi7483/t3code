@@ -48,6 +48,7 @@ interface ThreadRow {
 interface TurnRow {
   readonly threadId: string;
   readonly runId: string | null;
+  readonly helper: number;
   readonly status: string;
   readonly usage: string | null;
   readonly model: string | null;
@@ -74,9 +75,13 @@ const toThread = (row: ThreadRow): UsageThread => ({
   deleted: row.deleted === 1,
 });
 
-/** Any other tier costs the standard price. */
-const speedOf = (selection: ModelSelection): UsageSpeed => {
+/**
+ * Any other tier costs the standard price. A provider's own helper can run at another tier than its
+ * run, so without a report of its own its speed is unknown.
+ */
+const speedOf = (selection: ModelSelection, helper: boolean): UsageSpeed | null => {
   const tier = selectedServiceTier(selection);
+  if (helper && tier === undefined) return null;
   return tier === "fast" || tier === "ultrafast" ? tier : "standard";
 };
 
@@ -87,7 +92,11 @@ const toTurn = (row: TurnRow): UsageTurn => {
     ended: !RUNNING.has(row.status),
     usage: Option.getOrNull(decodeUsage(row.usage)),
     model: row.model,
-    speed: Option.getOrNull(Option.map(decodeSelection(row.selection), speedOf)),
+    speed: Option.getOrNull(
+      Option.map(decodeSelection(row.selection), (selection) =>
+        speedOf(selection, row.helper === 1),
+      ),
+    ),
     lastPromptTokens: row.lastPromptTokens,
     cacheTtlMs: row.cacheTtlMs,
     reportsHelpers: row.driver === "claudeAgent",
@@ -126,6 +135,7 @@ const make = Effect.gen(function* () {
             turns: sql<TurnRow>`
               SELECT turn.thread_id AS "threadId", turn.status,
                 source.run_id AS "runId", source.model_selection AS "selection",
+                turn.run_attempt_id IS NULL AS "helper",
                 json_extract(turn.payload_json, '$.turnTokenUsage') AS "usage",
                 json_extract(turn.payload_json, '$.model') AS "model",
                 json_extract(turn.payload_json, '$.nativeTurnRef.driver') AS "driver",

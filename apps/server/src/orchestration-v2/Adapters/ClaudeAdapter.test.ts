@@ -2478,7 +2478,18 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
-  it.effect.each([
+  it.effect.each<{
+    readonly runtimeMode: "auto" | "full-access" | "approval-required";
+    readonly interactionMode?: "default";
+    readonly approvalPolicy?: "never" | undefined;
+    readonly toolName: string;
+    readonly toolInput: Record<string, unknown>;
+    readonly ask?: Partial<Parameters<FakeClaudeQueryController["requestToolPermission"]>[0]>;
+    readonly why?: string;
+    readonly kind: string;
+    readonly decision: "accept" | "cancel" | undefined;
+    readonly behavior: string;
+  }>([
     {
       runtimeMode: "auto" as const,
       approvalPolicy: undefined,
@@ -2506,31 +2517,59 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
       decision: undefined,
       behavior: "deny",
     },
-    {
+    ...[
+      { why: "the mode", behavior: "allow" },
+      { why: "a rule", ask: { decisionReasonType: "rule" }, behavior: "deny" },
+      {
+        why: "a rule for its server",
+        ask: { matchedAskRule: { source: "userSettings", toolName: "mcp__t3-code" } },
+        behavior: "deny",
+      },
+      {
+        why: "a server of the user",
+        ask: { mcpServer: { name: "t3-code", source: "user" } },
+        behavior: "deny",
+      },
+      { why: "no plan", interactionMode: "default" as const, behavior: "deny" },
+      { why: "another tool", toolName: "mcp__t3-code__t3_submit_output", behavior: "deny" },
+      {
+        why: "another tool, no plan",
+        toolName: "mcp__t3-code__t3_submit_output",
+        interactionMode: "default" as const,
+        behavior: "deny",
+      },
+    ].map((row) => ({
       runtimeMode: "approval-required" as const,
       toolName: "mcp__t3-code__initiative_phase",
       toolInput: { phase: "planning" },
       kind: "command",
-      decision: undefined,
-      behavior: "allow",
-    },
-  ])("Plan-mode tool approval: $toolName in $runtimeMode (policy=$approvalPolicy)", (row) =>
+      decision: row.behavior === "allow" ? undefined : ("cancel" as const),
+      ...row,
+      ask: {
+        decisionReasonType: "mode",
+        mcpServer: { name: "t3-code", source: "dynamic" },
+        ...row.ask,
+      },
+    })),
+  ])("Plan-mode tool approval: $toolName in $runtimeMode ($why, policy=$approvalPolicy)", (row) =>
     Effect.gen(function* () {
+      const interactionMode = row.interactionMode ?? "plan";
       const h = yield* makeClaudeHarness({
         runtimePolicy: {
           runtimeMode: row.runtimeMode,
-          interactionMode: "plan",
+          interactionMode,
           ...(row.approvalPolicy === undefined ? {} : { approvalPolicy: row.approvalPolicy }),
         },
       });
       yield* h.startTurn("Investigate before implementing.");
-      assert.equal(h.claude.latestOptions()?.permissionMode, "plan");
+      assert.equal(h.claude.latestOptions()?.permissionMode, interactionMode);
 
       const perm = yield* h.claude
         .requestToolPermission({
           toolName: row.toolName,
           toolInput: row.toolInput,
           toolUseID: "tool-plan-write",
+          ...row.ask,
         })
         .pipe(Effect.forkScoped);
       const first = yield* Effect.raceFirst(

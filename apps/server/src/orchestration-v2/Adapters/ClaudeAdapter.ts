@@ -1,4 +1,4 @@
-import { readOnlyThreadTools } from "../../mcp/ReadOnlyTools.ts";
+import { LABEL_TOOL, readOnlyThreadTools } from "../../mcp/ReadOnlyTools.ts";
 import * as Layer from "effect/Layer";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import {
@@ -15647,10 +15647,18 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             } satisfies PermissionResult;
           }
 
-          // Claude's Plan mode asks for a listed tool that isn't marked read-only.
+          const activePermissionMode =
+            (yield* Ref.get(queryContext))?.permissionMode ?? context.queryPolicy.permissionMode;
+          // Plan mode asks for a listed tool that isn't read-only, here the one that saves a label.
+          // A user's ask rule gives another reason than the mode, and a server of the user another
+          // source. The SDK doesn't declare the reason's type: without it, the user is asked.
           if (
+            toolName === `mcp__${CLAUDE_T3_MCP_SERVER}__${LABEL_TOOL}` &&
+            activePermissionMode === "plan" &&
+            callbackOptions.mcpServer?.name === CLAUDE_T3_MCP_SERVER &&
+            callbackOptions.mcpServer.source === "dynamic" &&
             callbackOptions.matchedAskRule === undefined &&
-            CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS.includes(toolName)
+            Reflect.get(callbackOptions, "decisionReasonType") === "mode"
           ) {
             return {
               behavior: "allow",
@@ -15679,8 +15687,6 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             } satisfies PermissionResult;
           }
 
-          const activePermissionMode =
-            (yield* Ref.get(queryContext))?.permissionMode ?? context.queryPolicy.permissionMode;
           const safetyReason = NodeUtil.stripVTControlCharacters(
             callbackOptions.decisionReason ?? "",
           ).trim();

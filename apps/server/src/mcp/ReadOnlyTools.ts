@@ -86,8 +86,8 @@ export const codexReadOnlyTools = [
 ] as const;
 
 /** Saves only a label for the initiative's token view. Asking for it would stop every turn. */
-export const savesOnlyLabel = (tool: Tool.Any) =>
-  tool.name === InitiativeToolkit.tools.initiative_phase.name;
+export const LABEL_TOOL = InitiativeToolkit.tools.initiative_phase.name;
+export const savesOnlyLabel = (tool: Tool.Any) => tool.name === LABEL_TOOL;
 
 const readOnlyNames = (tools: ReadonlyArray<Tool.Any>) =>
   tools
