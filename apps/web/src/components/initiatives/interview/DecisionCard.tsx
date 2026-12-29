@@ -45,6 +45,7 @@ import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { Radio, RadioGroup } from "../../ui/radio-group";
 import { Textarea } from "../../ui/textarea";
+import { useDecisionSave } from "./decisionSaves";
 import { HoldPicker, useHasUnsavedPick } from "./HoldPicker";
 import { createInterviewDrafts } from "./interviewDrafts";
 import { PullRequestNames } from "./PullRequestNames";
@@ -58,8 +59,6 @@ const OWN_WORDS = "";
 interface AnswerDraft {
   /** The decision as it was when this was begun: what was saved elsewhere since stays. */
   readonly seen: SeenDecision;
-  /** What was last sent of it, which is no other answer once it is saved. */
-  readonly sent?: string;
   /** The label of an option, `OWN_WORDS`, or null before the first pick. */
   readonly picked: string | null;
   /** Kept while an option is picked, so that a stray click loses none of it. */
@@ -327,7 +326,7 @@ export function Fact({
 
 function Answer({
   threadRef,
-  decision,
+  decision: listed,
   pullRequests,
   actions,
 }: {
@@ -339,12 +338,11 @@ function Answer({
   const gt = useGT();
   const locale = useLocale();
   const formId = useId();
+  const { isSaving, error, decision } = useDecisionSave(actions.runId, listed, "answer");
   const { id, answer, answerText, question } = decision;
   const draft = useAnswerDrafts((drafts) => drafts[id]);
-  const [isSaving, setIsSaving] = useState(false);
   /** What a change that waits for the user's confirmation replaces. */
   const [confirming, setConfirming] = useState<SeenDecision | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const effect = changeEffect(decision, pullRequests);
   // Nothing was chosen that could be kept.
   const canKeep = !isOpenQuestion(decision);
@@ -357,9 +355,10 @@ function Answer({
   const isTooLong = text.length > INITIATIVE_RUN_TEXT_MAX_CHARS;
   const seen = draft?.seen ?? seenDecision(decision);
   const changed = changedSince(decision, seen);
-  const isOwn = answer === "change" && answerText !== null && answerText === draft?.sent;
+  // The very same answer replaces nothing. A lost reply can leave the user with that.
+  const isSame = answer === "change" && answerText === text;
   // The user's own answer arrives before the server's reply that it was saved.
-  const isOutdated = (changed.choice || (changed.answer && !isOwn)) && !isSaving;
+  const isOutdated = (changed.choice || (changed.answer && !isSame)) && !isSaving;
   const clicks = useLandedClicks([`outdated:${isOutdated}`]);
   const startEditing = () => {
     if (answerText === null) setDraft({ seen, picked: null, text: "" });
@@ -391,20 +390,14 @@ function Answer({
     /** Has the focus after a refusal. */
     retryButton = button,
   ) => {
-    // The user can leave, come back and write on before the reply.
     const sentDraft = useAnswerDrafts.getState()[id];
-    setIsSaving(true);
-    setError(null);
     const failure = await request;
     refocus(failure === null ? button : retryButton, () => {
-      setIsSaving(false);
-      setError(failure);
       if (failure === null && useAnswerDrafts.getState()[id] === sentDraft) setDraft(undefined);
     });
   };
   const saveChange = (replaced: SeenDecision) => {
     setConfirming(null);
-    if (draft !== undefined) setDraft({ ...draft, sent: text });
     void save(
       actions.answer({ ...decision, ...replaced }, "change", text),
       changeRef.current,
@@ -425,9 +418,7 @@ function Answer({
       aria-invalid={isTooLong}
       readOnly={isSaving}
       value={draft?.text ?? ""}
-      onChange={(event) =>
-        setDraft({ ...draft, seen, picked: OWN_WORDS, text: event.target.value })
-      }
+      onChange={(event) => setDraft({ seen, picked: OWN_WORDS, text: event.target.value })}
     />
   );
   return (
@@ -488,7 +479,7 @@ function Answer({
           className="flex flex-col gap-3 rounded-md bg-muted/50 p-3"
           onSubmit={(event) => {
             event.preventDefault();
-            if (!isOutdated) submit(isOwn ? { ...seen, answeredAt: decision.answeredAt } : seen);
+            if (!isOutdated) submit(seen);
           }}
         >
           {otherOptions.length === 0 ? (
