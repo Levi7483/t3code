@@ -564,6 +564,7 @@ import {
   InitiativeHeldPullRequestResult,
   InitiativeInterview,
   InitiativeRunAnswerInput,
+  InitiativeRunAnswerResult,
   InitiativeRunCloseInput,
   InitiativeRunControlInput,
   InitiativeRunError,
@@ -2946,7 +2947,7 @@ const WsInitiativeRunSubscribeInterviewRpc = Rpc.make(WS_METHODS.initiativeRunSu
 
 const WsInitiativeRunAnswerRpc = Rpc.make(WS_METHODS.initiativeRunAnswer, {
   payload: InitiativeRunAnswerInput,
-  success: Schema.Struct({}),
+  success: InitiativeRunAnswerResult,
   error: Schema.Union([InitiativeRunError, EnvironmentAuthorizationError]),
 });
 

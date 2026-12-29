@@ -3,6 +3,7 @@ import {
   interviewSections,
   nextUnanswered,
 } from "@t3tools/client-runtime/initiative-interview";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   InitiativeInterview,
@@ -12,7 +13,7 @@ import type {
 import { Link } from "@tanstack/react-router";
 import { part, plural, T, useGT, useMessages } from "gt-react";
 import { MessagesSquareIcon } from "lucide-react";
-import { type ReactNode, useId, useRef, useState } from "react";
+import { type ReactNode, useEffect, useEffectEvent, useId, useRef, useState } from "react";
 
 import { isElectron } from "~/env";
 import { workspaceAreaProps } from "~/lib/workspaceFocus";
@@ -32,23 +33,47 @@ import {
   WorkspaceBreadcrumbSeparator,
 } from "../../WorkspaceBreadcrumb";
 import { WorkspacePageHeader } from "../../WorkspacePageHeader";
+import { useExplanationPlace } from "../../chat/explanationPlace";
+import { ExplanationBeside } from "../ExplanationBeside";
 import { NotLoaded, UpdatesStopped } from "../PanelMessage";
 import { RUN_END_REASONS } from "../runEndReasons";
 import { useDisconnected } from "../useDisconnected";
-import { decisionAround, DecisionCard, Fact, focusDecision, UserText } from "./DecisionCard";
+import { type ExplanationSearch, useExplanationInAddress } from "../useExplanationInAddress";
+import {
+  decisionAround,
+  DecisionCard,
+  decisionExplainedBy,
+  Fact,
+  focusDecision,
+  UserText,
+} from "./DecisionCard";
+import { useNewestInterview } from "./decisionSaves";
 import { FinishDialog } from "./FinishDialog";
 import { ReworkList } from "./ReworkList";
 import { RunPullRequests } from "./RunPullRequests";
 import { type InterviewActions, useInterviewActions } from "./useInterviewActions";
+import { useSteadyCards } from "./useSteadyCards";
 
 /** Where the user goes through what the agents decided while an initiative ran on its own. */
-export function InterviewPage({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
+export function InterviewPage({
+  threadRef,
+  search,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly search: ExplanationSearch;
+}) {
   const gt = useGT();
   const { environmentId, threadId } = threadRef;
   const supported = useInitiativeRunsSupported(environmentId);
   const name = useInitiative(threadRef)?.name ?? null;
   const query = useInitiativeInterview(threadRef);
   const disconnected = useDisconnected(environmentId);
+  const explanation = useExplanationInAddress(threadRef, search, {
+    isHere: (found) =>
+      query.data === null
+        ? null
+        : decisionExplainedBy(found, threadRef, query.data.decisions) !== null,
+  });
   const isAbsent = supported === false || (query.isSuccess && query.data === null);
   return (
     <SidebarInset
@@ -87,13 +112,16 @@ export function InterviewPage({ threadRef }: { readonly threadRef: ScopedThreadR
           </WorkspaceBreadcrumb>
         </WorkspacePageHeader>
         {query.data !== null ? (
-          <Interview
-            // Another run starts with its own answers.
-            key={query.data.run.id}
-            threadRef={threadRef}
-            interview={query.data}
-            notice={<UpdatesStopped query={query} />}
-          />
+          <ExplanationBeside place={explanation}>
+            <Interview
+              // Another run starts with its own answers.
+              key={query.data.run.id}
+              threadRef={threadRef}
+              interview={query.data}
+              linkedExplanation={search.explain ?? null}
+              notice={<UpdatesStopped query={query} />}
+            />
+          </ExplanationBeside>
         ) : isAbsent ? (
           <div className="flex min-h-0 flex-1 items-center p-6">
             <PageEmptyState
@@ -130,15 +158,31 @@ export function InterviewPage({ threadRef }: { readonly threadRef: ScopedThreadR
 
 function Interview({
   threadRef,
-  interview,
+  interview: listed,
+  linkedExplanation,
   notice,
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly interview: InitiativeInterview;
+  /** The one in the address. Read only when this mounts. */
+  readonly linkedExplanation: ThreadId | null;
   readonly notice: ReactNode;
 }) {
+  const interview = useNewestInterview(listed);
   const contentRef = useRef<HTMLDivElement>(null);
   const lastFocused = useRef<InitiativeRunDecisionId | null>(null);
+  useSteadyCards(contentRef);
+  const openExplanation = useExplanationPlace()?.open ?? null;
+  const openId = openExplanation?.id ?? null;
+  const toReveal = useRef(linkedExplanation);
+  const revealLinked = useEffectEvent((shownId: ThreadId | null) => {
+    if (openExplanation === null || shownId !== toReveal.current) return;
+    toReveal.current = null;
+    const id = decisionExplainedBy(openExplanation, threadRef, interview.decisions);
+    if (id !== null) focusDecision(id);
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a reload or a link with an explanation in it scrolls the DOM to its decision, once it is found
+  useEffect(() => revealLinked(openId), [openId]);
   const { run, pullRequests, approvedTasks } = interview;
   const actions = useInterviewActions(threadRef, run.id);
   const sections = interviewSections(interview);
@@ -232,6 +276,7 @@ function Interview({
       {answering === null || onlyWaits ? null : (
         <FinishBar
           interview={interview}
+          isBehind={interview !== listed}
           actions={answering}
           onNext={() => {
             const next = nextUnanswered(interview, lastFocused.current);
@@ -365,11 +410,14 @@ function Standing({
 
 function FinishBar({
   interview,
+  isBehind,
   actions,
   onNext,
   onFinished,
 }: {
   readonly interview: InitiativeInterview;
+  /** The server's list, which finishing goes by, doesn't have the last answer yet. */
+  readonly isBehind: boolean;
   readonly actions: InterviewActions;
   readonly onNext: () => void;
   readonly onFinished: () => void;
@@ -398,7 +446,7 @@ function FinishBar({
         </Button>
       )}
       <Button
-        disabled={unanswered.length + unpicked.length > 0 || !actions.canFinish}
+        disabled={unanswered.length + unpicked.length > 0 || isBehind || !actions.canFinish}
         onClick={() => setIsOpen(true)}
       >
         <T context="verb, ends the interview">Finish…</T>

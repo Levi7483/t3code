@@ -254,7 +254,10 @@ it.effect(
         yield* run.end;
         const change = { ...run.ref, decisionId, answer: "change", text: "The other one" } as const;
         const pickOf = Effect.map(run.interview, ({ decisions }) => decisions[0]!.pick);
-        yield* service.answer(change);
+        const saved = yield* service.answer(change);
+        expect(saved).toEqual({
+          answeredAt: (yield* runs.decisions(run.ref.runId))[0]!.answeredAt,
+        });
         expect(yield* refusal(run.finish)).toEqual({
           reason: "wrong-status",
           message: "Say which pull requests 1 changed answer holds back.",
@@ -460,6 +463,9 @@ it.effect("an answer that was under way doesn't replace a newer one", () =>
       yield* send([1], []);
       // Sent again because its reply got lost.
       yield* send([1], []);
+      // The same text from a page that hasn't seen that pick, which it must not take for its own.
+      const same = { ...run.ref, decisionId, answer: "change", text: "The other one" } as const;
+      expect(yield* service.answer({ ...same, answeredAt })).toEqual({ answeredAt });
       expect(yield* refusal(send([], [1]))).toMatchObject({ reason: "changed" });
       expect(yield* runs.decisions(run.runId)).toMatchObject([{ pick: { hold: [prKey(1)] } }]);
     }),

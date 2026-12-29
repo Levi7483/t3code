@@ -13,8 +13,7 @@ import type {
   InitiativeRunPullRequest,
 } from "@t3tools/contracts/initiativeRun";
 import { T, useGT } from "gt-react";
-import { useId, useRef, useState } from "react";
-import { create } from "zustand";
+import { useId, useRef } from "react";
 
 import { initiativeTasksAtom } from "~/state/initiativeTasks";
 import { useEnvironmentQuery } from "~/state/query";
@@ -22,17 +21,18 @@ import { serverEnvironment } from "~/state/server";
 import { textDirection } from "~/textDirection";
 import { Button } from "../../ui/button";
 import { Checkbox } from "../../ui/checkbox";
+import { useDecisionSave } from "./decisionSaves";
+import { createInterviewDrafts } from "./interviewDrafts";
 import { PullRequestNames } from "./PullRequestNames";
 import type { InterviewActions } from "./useInterviewActions";
 
 interface PickDraft {
   /** The decision's when this was started: it must not replace what was saved elsewhere since. */
   readonly answeredAt: string | null;
-  readonly keys: ReadonlySet<string>;
+  readonly keys: ReadonlyArray<string>;
 }
 
-/** The keys the user ticked and hasn't saved, by decision, so that leaving the page loses none. */
-const usePickDrafts = create<Readonly<Record<string, PickDraft | undefined>>>(() => ({}));
+const usePickDrafts = createInterviewDrafts<PickDraft>("picks");
 
 const draftOf = (
   drafts: ReturnType<typeof usePickDrafts.getState>,
@@ -74,45 +74,45 @@ export function HoldPicker({
   const gt = useGT();
   const headingId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
+  const { isSaving, error } = useDecisionSave(actions.runId, decision, "pick");
   const draft = usePickDrafts((drafts) => draftOf(drafts, decision));
-  const [isSaving, setIsSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const { id, pick, answerText, answeredAt } = decision;
   if (!canPick(decision) || pick === null || answerText === null) return null;
 
   const setDraft = (next: ReadonlySet<string> | undefined) =>
-    usePickDrafts.setState({ [id]: next && { answeredAt, keys: next } });
+    usePickDrafts.setState({ [id]: next && { answeredAt, keys: [...next] } });
   const saved = new Set(pick.hold.map(pullRequestKey));
   const isOpen = isPickOpen(decision);
   if (!isOpen && draft === undefined) {
     return (
       <div>
-        <Button size="xs" variant="outline" onClick={() => setDraft(saved)}>
+        <Button size="xs" variant="outline" disabled={isSaving} onClick={() => setDraft(saved)}>
           <T>Change which ones to hold</T>
         </Button>
       </div>
     );
   }
 
-  const ticked = draft ?? saved;
-  const held = withStacked(ticked, pullRequests);
   const offered = pickable(decision, pullRequests);
+  // One that was merged or closed since is no longer offered, and takes only its own tick along.
+  const ticked =
+    draft === undefined
+      ? saved
+      : new Set(offered.map(pullRequestKey).filter((key) => draft.includes(key)));
+  const held = withStacked(ticked, pullRequests);
   const isHeld = (pr: InitiativeRunPullRequest) => held.has(pullRequestKey(pr));
   const holdsAny = offered.some(isHeld);
   const save = async () => {
     const keysOf = (prs: ReadonlyArray<InitiativeRunPullRequest>) =>
       prs.map(({ host, repository, number }) => ({ host, repository, number }));
-    setIsSaving(true);
-    setError(null);
+    const sentDraft = usePickDrafts.getState()[id];
     const failure = await actions.answer(decision, "change", answerText, {
       hold: keysOf(offered.filter(isHeld)),
       letGo: keysOf(offered.filter((pr) => !isHeld(pr))),
     });
-    setIsSaving(false);
-    setError(failure);
     if (failure !== null) return;
     const focused = document.activeElement;
-    setDraft(undefined);
+    if (usePickDrafts.getState()[id] === sentDraft) setDraft(undefined);
     if (focused === document.body || rootRef.current?.contains(focused) === true) onSaved();
   };
   return (

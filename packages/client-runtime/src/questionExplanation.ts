@@ -1,5 +1,6 @@
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { graphemeCutIndex } from "@t3tools/shared/String";
 
 import type { EnvironmentThreadShell } from "./state/models.ts";
@@ -66,7 +67,8 @@ export function questionExplanationDigest({ question, context }: QuestionToExpla
   });
 }
 
-const explanationIdPrefix = (digest: string) => `side-chat:explain:${digest}:`;
+const EXPLANATION_ID_PREFIX = "side-chat:explain:";
+const explanationIdPrefix = (digest: string) => `${EXPLANATION_ID_PREFIX}${digest}:`;
 
 /**
  * The id names the question, so every client finds its explanation among the thread's side chats.
@@ -74,6 +76,38 @@ const explanationIdPrefix = (digest: string) => `side-chat:explain:${digest}:`;
  */
 export const newQuestionExplanationThreadId = (digest: string, random: string): ThreadId =>
   ThreadId.make(`${explanationIdPrefix(digest)}${random}`);
+
+export const isQuestionExplanation = (threadId: string): threadId is ThreadId =>
+  threadId.startsWith(EXPLANATION_ID_PREFIX);
+
+/**
+ * An explanation, with the thread whose question it explains. Its id names the question only, and
+ * another thread can have asked the very same.
+ */
+export interface QuestionExplanation {
+  readonly id: ThreadId;
+  readonly askingRef: ScopedThreadRef;
+}
+
+/** Whether it explains exactly this, as asked in `threadRef`. */
+export const isExplanationOf = (
+  { id, askingRef }: QuestionExplanation,
+  threadRef: ScopedThreadRef,
+  explained: QuestionToExplain,
+): boolean =>
+  askingRef.threadId === threadRef.threadId &&
+  askingRef.environmentId === threadRef.environmentId &&
+  id.startsWith(explanationIdPrefix(questionExplanationDigest(explained)));
+
+/** The same for a request, whose questions each carry their own context. */
+export const isExplanationOfAny = (
+  explanation: QuestionExplanation,
+  threadRef: ScopedThreadRef,
+  questions: ReadonlyArray<ExplainableQuestion & { readonly context?: string | undefined }>,
+): boolean =>
+  questions.some((question) =>
+    isExplanationOf(explanation, threadRef, { question, context: question.context }),
+  );
 
 /** The newest explanation that got its message, and those that did not, newest first. */
 export function findQuestionExplanation(

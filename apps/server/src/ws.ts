@@ -4170,7 +4170,6 @@ const layerWsRpc = (
           [WS_METHODS.initiativeRunAnswer]: (input) =>
             Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
               Effect.andThen(interviews.answer(input)),
-              Effect.as({}),
             ),
           [WS_METHODS.initiativeRunFinish]: (input) =>
             Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(

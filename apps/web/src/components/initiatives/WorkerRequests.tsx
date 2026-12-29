@@ -1,11 +1,17 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  type ExplainableQuestion,
+  isExplanationOfAny,
+  type QuestionExplanation,
+} from "@t3tools/client-runtime/question-explanation";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { threadErrorText } from "@t3tools/client-runtime/state/threads";
-import type {
-  PendingThreadRequests,
-  ThreadPendingApproval,
+import {
+  type PendingThreadRequests,
+  type ThreadPendingApproval,
+  userInputDraftKey,
 } from "@t3tools/client-runtime/state/thread-requests";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -13,11 +19,21 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as DateTime from "effect/DateTime";
 import * as Atom from "effect/reactivity/Atom";
 import { T, useGT, useMessages, Var } from "gt-react";
-import { type KeyboardEvent, useEffect, useEffectEvent, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useShallow } from "zustand/react/shallow";
 
 import { useComposerDraftStore } from "~/composerDraftStore";
-import { questionAttachmentDraftId } from "~/questionAttachments";
+import {
+  questionAttachmentDraftId,
+  usePendingUserInputQuestionPosition,
+} from "~/questionAttachments";
 import { showPanelOnPage } from "~/rightPanelStore";
 import { derivePendingUserInputs } from "~/session-logic";
 import { useProject, useThreadError } from "~/state/entities";
@@ -29,6 +45,7 @@ import { ChildApproval } from "../chat/ChildThreadApprovals";
 import { ComposerBanner } from "../chat/ComposerBanner";
 import { ComposerPendingUserInputPanel } from "../chat/ComposerPendingUserInputPanel";
 import { ComposerPrimaryActions } from "../chat/ComposerPrimaryActions";
+import { useExplanationPlace } from "../chat/explanationPlace";
 import { LandedClickGuard } from "../chat/LandedClickGuard";
 import { finishResponse, requestResponseKey, useRequestResponses } from "../chat/requestResponses";
 import {
@@ -63,6 +80,15 @@ export type RequestCard = {
   | { readonly approval: ThreadPendingApproval }
   | { readonly approval: null; readonly requests: PendingThreadRequests }
 );
+
+/** Whether the explanation is about a question in this request. */
+export const isExplainedRequest = (explanation: QuestionExplanation, card: RequestCard) => {
+  if (card.approval !== null) return false;
+  const { environmentId, id } = card.thread;
+  // The one that the card shows.
+  const questions = derivePendingUserInputs(card.requests.userInputs)[0]?.questions ?? [];
+  return isExplanationOfAny(explanation, scopeThreadRef(environmentId, id), questions);
+};
 
 interface AskingRequests {
   readonly cards: ReadonlyArray<RequestCard>;
@@ -138,6 +164,7 @@ export function WorkerRequests({
   asking: { cards, others },
   isNew,
   advanced,
+  isFocusDefault = true,
   ...context
 }: RequestContext & {
   readonly worker: Pick<EnvironmentThreadShell, "id" | "title">;
@@ -146,6 +173,8 @@ export function WorkerRequests({
   readonly isNew: (key: string) => boolean;
   /** A request was just answered here, so the next question scrolls into view. */
   readonly advanced: boolean;
+  /** Whether they get the focus when what they are in opens. */
+  readonly isFocusDefault?: boolean;
 }) {
   const gt = useGT();
   return (
@@ -153,7 +182,7 @@ export function WorkerRequests({
       role="group"
       aria-label={gt`Requests from ${{ title: worker.title }}`}
       tabIndex={-1}
-      data-workspace-focus-default
+      data-workspace-focus-default={isFocusDefault ? "" : undefined}
       className="flex flex-col gap-2 px-2 pt-1 pb-2 wrap-anywhere outline-none [--inline-button-text-align:start] [--inline-button-white-space:normal]"
     >
       {cards.map((card) => {
@@ -336,6 +365,35 @@ function WorkerQuestion({
   );
   const response = useRequestResponses((responses) => responses[responseKey]);
   const question = activePendingProgress?.activeQuestion;
+  const formRef = useRef<HTMLFormElement>(null);
+  const openExplanation = useExplanationPlace()?.open ?? null;
+  const isExplained = (asked: ExplainableQuestion) =>
+    openExplanation !== null && isExplanationOfAny(openExplanation, threadRef, [asked]);
+  const isExplainedBeside = isAlone && question != null && isExplained(question);
+  // From then on the user goes through the questions as usual.
+  const opensAtExplained =
+    activePendingUserInput?.questions.some(isExplained) === true
+      ? `${openExplanation?.id}:${activePendingUserInput.requestId}`
+      : null;
+  const goToExplained = useEffectEvent(() => {
+    if (activePendingUserInput === null || (question != null && isExplained(question))) return;
+    const { requestId, questions } = activePendingUserInput;
+    const questionIndex = questions.findIndex(isExplained);
+    usePendingUserInputQuestionPosition.setState({
+      [userInputDraftKey(environmentId, threadId, requestId)]: {
+        questionIndex,
+        questionId: questions[questionIndex]?.id,
+      },
+    });
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the store that all forms of this request share which question an opened explanation is about
+  useLayoutEffect(() => {
+    if (opensAtExplained !== null) goToExplained();
+  }, [opensAtExplained]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- an explanation leaves the board less width, which can scroll its question out of the DOM's view
+  useLayoutEffect(() => {
+    if (isExplainedBeside) scrollToWorker(formRef.current);
+  }, [isExplainedBeside]);
   if (!activePendingUserInput || !activePendingProgress || !question) return null;
   const gone = activePendingUserInput.responseCapability === "not_resumable";
   const openThread = <OpenThreadLink thread={thread} onOpenThread={onOpenThread} />;
@@ -356,6 +414,7 @@ function WorkerQuestion({
   };
   return (
     <form
+      ref={formRef}
       onSubmit={(event) => {
         event.preventDefault();
         advance();

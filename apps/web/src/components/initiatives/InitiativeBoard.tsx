@@ -48,6 +48,7 @@ import { useStableCallback } from "~/hooks/useStableCallback";
 import { cn } from "~/lib/utils";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useProject } from "~/state/entities";
+import type { FoundExplanation } from "~/state/questionExplanations";
 import { initiativeNeedsYouAtom } from "~/state/initiativeBoard";
 import { useInitiativeRunStatus } from "~/state/initiativeRuns";
 import { initiativeQueueAtom, useInitiativePlanSupported } from "~/state/initiativeTasks";
@@ -129,6 +130,7 @@ export function InitiativeBoard({
   query,
   canChange,
   tasks,
+  explanation,
   onHold,
 }: {
   readonly threadRef: ScopedThreadRef;
@@ -139,6 +141,8 @@ export function InitiativeBoard({
   readonly query: EnvironmentQueryView<unknown>;
   readonly canChange: boolean;
   readonly tasks: BoardTasks;
+  /** The one open beside the board. */
+  readonly explanation: FoundExplanation | null;
   /** Says what the drag under way keeps where it was, and that nothing is once it ends. */
   readonly onHold: (held: HeldTasks | undefined) => void;
 }) {
@@ -363,8 +367,8 @@ export function InitiativeBoard({
     summaryMoves,
     queue?.stopped?.at,
   ]);
-  // The open task takes some or all of the columns' width.
-  const layoutAbove = `${isOpen}:${aboveTask}`;
+  // The open task takes some or all of the columns' width, and an explanation some.
+  const layoutAbove = `${isOpen}:${explanation !== null}:${aboveTask}`;
   const takesDrops = drag?.byPointer === true;
   const boardPlan = hasPlan
     ? { tasks: orderedTasks, approving, approvable: plan.approvable, refused: plan.refused }
@@ -510,6 +514,7 @@ export function InitiativeBoard({
                   takesDrops={takesDrops}
                   layoutAbove={layoutAbove}
                   returnedTo={tasks.returnedTo}
+                  explanation={explanation}
                   approvable={plan.approvable}
                   onOpen={openTask}
                   onDecide={decide}

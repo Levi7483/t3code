@@ -11,6 +11,7 @@ import type {
   ThreadPullRequestLink,
 } from "@t3tools/contracts/threadPullRequest";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { isQuestionExplanation } from "@t3tools/client-runtime/question-explanation";
 import { lazy, Suspense, useState } from "react";
 import { LinkedThreadPane } from "./LinkedThreadPane";
 import SideThreadPane from "./SideThreadPane";
@@ -49,6 +50,7 @@ const DiffPanel = lazyPanel(() => import("../DiffPanel"));
 const DevicePanel = lazyPanel(async () => ({
   default: (await import("../device/DevicePanel")).DevicePanel,
 }));
+const ExplainedQuestion = lazyPanel(() => import("../initiatives/ExplainedQuestion"));
 const FilePreviewPanel = lazyPanel(() => import("../files/FilePreviewPanel"));
 const PullRequestDetailPanel = lazy(() => trackRequiredChunkLoad(loadPullRequestDetailPanel));
 
@@ -415,17 +417,29 @@ function SelectedSurface(props: RightPanelSurfaceContentProps) {
     case "thread":
       // Not lazy: revealing a suspended tiptap editor tears down its view and crashes the composer.
       return (
-        <SideThreadPane
-          key={surface.id}
-          parentRef={threadRef}
-          surface={surface}
-          parentPanel={props.sideChatParentPanel}
-          onClose={() => onCloseSurface(surface)}
-          onBackToSubagents={props.onBackToSubagents}
-          onOpenInMainView={
-            props.onOpenInMainView ? () => props.onOpenInMainView?.(surface) : undefined
-          }
-        />
+        <>
+          {isQuestionExplanation(surface.threadId) ? (
+            <Suspense fallback={null}>
+              <ExplainedQuestion
+                key={surface.id}
+                panelRef={threadRef}
+                explanationId={surface.threadId}
+                onClose={() => onCloseSurface(surface)}
+              />
+            </Suspense>
+          ) : null}
+          <SideThreadPane
+            key={surface.id}
+            parentRef={threadRef}
+            surface={surface}
+            parentPanel={props.sideChatParentPanel}
+            onClose={() => onCloseSurface(surface)}
+            onBackToSubagents={props.onBackToSubagents}
+            onOpenInMainView={
+              props.onOpenInMainView ? () => props.onOpenInMainView?.(surface) : undefined
+            }
+          />
+        </>
       );
     case "linked-thread":
       return (

@@ -60,6 +60,7 @@ import { useComposerDraftStore } from "~/composerDraftStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { RESIZABLE_WIDTH_PROPERTY } from "~/hooks/useResizableWidth";
 import { useAttachmentUploadStore } from "~/lib/attachmentUploadQueue";
+import { startWorkspaceFocus } from "~/lib/workspaceFocus";
 import { questionAttachmentDraftId } from "~/questionAttachments";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { environmentPresentations } from "~/state/presentation";
@@ -1379,6 +1380,8 @@ it("Explain opens a tab beside the Overview, which then shows the same question 
   using _server = serveInitiatives([cleanup]);
   const { app, panel } = await openOverview();
   await using _app = app;
+  using stack = new DisposableStack();
+  stack.defer(startWorkspaceFocus(app.router));
   await panel.getByRole("button", { name: `Answer: ${second.title}`, exact: true }).click();
   await expect.element(panel.getByText(zoneQuestion.question)).toBeVisible();
   await expect.element(panel.getByText(context)).toBeVisible();
@@ -1399,6 +1402,10 @@ it("Explain opens a tab beside the Overview, which then shows the same question 
     sideChatOf: second.id,
     shell: { projectId: TODO_CLI, status: "running" },
   });
+  // The question is above it, with what was typed.
+  const above = page.getByRole("group", { name: `Requests from ${second.title}` });
+  await expect.element(above.getByText(zoneQuestion.question)).toBeVisible();
+  await expect.element(above.getByRole("textbox", { name: "Your answer" })).toHaveValue("UTC");
 
   await page.getByRole("button", { name: "Overview", exact: true }).click();
   await expect.element(pane).not.toBeInTheDocument();
@@ -1444,10 +1451,20 @@ it("Explain opens a tab beside the Overview, which then shows the same question 
   await panel.getByRole("button", { name: `Answer: ${second.title}`, exact: true }).click();
   await expect.element(typed).toHaveValue("UTC");
   await reread();
+  await expect.element(above).toBeVisible();
   addThread(runningWorker(second));
+  await expect.element(above).not.toBeInTheDocument();
+  await expect.element(pane).toBeVisible();
   await overview();
   await expect.element(panel.getByText("Which registry?")).toBeVisible();
   await expect.element(panel).not.toMatchTextContent(/no longer needs your answer/);
+
+  // The user asks back at once: the focus goes to the explanation, not to the question above it.
+  await panel.getByRole("button", { name: "Explain", exact: true }).click();
+  await expect
+    .element(page.getByRole("group", { name: `Requests from ${first.title}` }))
+    .toMatchTextContent(/Which registry\?.*Close explanation/);
+  await expect.element(pane.getByTestId("composer-editor")).toHaveFocus();
 });
 
 it("comes back to the question opened after the explained one was answered", async () => {

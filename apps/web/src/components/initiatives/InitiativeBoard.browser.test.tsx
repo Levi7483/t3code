@@ -469,7 +469,7 @@ const heldFork = (release: Deferred.Deferred<void>) =>
       : usual(),
   );
 
-it("Explain on the board leads to the worker's chat with the explanation beside it, and Back returns", async () => {
+it("Explain on the board opens beside it, with the question still there to answer, and Back closes it", async () => {
   const fixture = fakeInitiative("explaining");
   const dates = asking(fixture.worker("dates", "Date worker"), "Which time zone?", 0);
   const release = Deferred.makeUnsafe<void>();
@@ -482,14 +482,147 @@ it("Explain on the board leads to the worker's chat with the explanation beside 
   await showsTitles("Needs you", [dates.title, late.title]);
   await goesTo(opened.app, boardPath(fixture.initiative.id));
   Deferred.doneUnsafe(release, Effect.void);
-  await goesTo(opened.app, threadPath(dates.id));
-  await expect.element(page.getByTestId("side-thread-pane")).toBeVisible();
-  await expect.element(main().getByRole("group", { name: "Which time zone?" })).toBeInTheDocument();
-  expect(sentAnswers()).toEqual([]);
+  const pane = page.getByTestId("side-thread-pane");
+  await expect.element(pane).toBeVisible();
+  await expect.element(openRequests()).toMatchTextContent(/Which time zone\?/);
+  await goesTo(opened.app, boardPath(fixture.initiative.id));
+  await openRequests().getByRole("textbox", { name: "Your answer" }).fill("UTC");
 
   opened.app.router.history.back();
+  await expect.element(pane).not.toBeInTheDocument();
   await goesTo(opened.app, boardPath(fixture.initiative.id));
-  await expect.element(openRequests()).toMatchTextContent(/Which time zone\?/);
+  opened.app.router.history.forward();
+  await expect.element(pane).toBeVisible();
+  expect(sentAnswers()).toEqual([]);
+  await openRequests()
+    .getByRole("button", { name: /^Submit/ })
+    .click();
+  await eventually(() =>
+    expect(sentAnswers()).toMatchObject([{ threadId: dates.id, answers: { answer: "UTC" } }]),
+  );
+  await expect.element(pane).toBeVisible();
+});
+
+it("only the question that an explanation is about can be answered beside it", async () => {
+  const fixture = fakeInitiative("explaining-alike");
+  const first = asking(fixture.worker("first", "Date worker"), "Which time zone?", 0);
+  const second = asking(fixture.worker("second", "Docs worker"), "Which time zone?", 5);
+  await using opened = await openBoard(fixture, { threads: [first, second] });
+  const answer = (title: string) =>
+    card("Needs you", title).getByRole("button", { name: /^Answer: / });
+  const inForm = (name: string) => openRequests().getByRole("button", { name, exact: true });
+  const formOf = (title: string) =>
+    expect.element(openRequests()).toHaveAccessibleName(`Requests from ${title}`);
+  const pane = page.getByTestId("side-thread-pane");
+  await answer(second.title).click();
+  await formOf(second.title);
+  await inForm("Explain").click();
+  await expect.element(pane).toBeVisible();
+  const send = dispatchedCommands().find((command) => command.type === "message.dispatch");
+  if (send?.type !== "message.dispatch") throw new Error("The explanation was not sent");
+  addThread({ ...threadWithHistory(send.threadId, 1), title: "Zones", sideChatOf: second.id });
+
+  // From its link the longest wait is not what opens.
+  const { href } = opened.app.router.state.location;
+  await opened.app.router.navigate({ to: "/initiatives" });
+  await expect.element(pane).not.toBeInTheDocument();
+  await opened.app.router.navigate({ href });
+  await expect.element(pane).toBeVisible();
+  await formOf(second.title);
+  await expect.element(inForm("Close explanation")).toBeVisible();
+
+  // Another question at the same card stays out of the way, but in reach.
+  const helper = asking(
+    { ...fixture.worker("helper", "Docs helper"), workerOf: second.id },
+    "Which language?",
+    6,
+  );
+  addThread(helper);
+  const others = card("Needs you", second.title).getByRole("button", { name: /^Close the expl/ });
+  await expect.element(others).toBeVisible();
+  await expect.element(openRequests()).not.toMatchTextContent(/Which language/);
+  await others.click();
+  await expect.element(pane).not.toBeInTheDocument();
+  await expect.element(openRequests()).toMatchTextContent(/Which time zone.*Which language/);
+  addThread(running(helper));
+  await opened.app.router.navigate({ href });
+  await expect.element(pane).toBeVisible();
+
+  // The other one asks the same, and is not explained.
+  await answer(first.title).click();
+  await expect.element(pane).not.toBeInTheDocument();
+  await formOf(first.title);
+  await expect.element(inForm("Explain")).toBeVisible();
+
+  // Once it is answered, no other form takes its place there.
+  await opened.app.router.navigate({ href });
+  await expect.element(pane).toBeVisible();
+  await formOf(second.title);
+  await openRequests().getByRole("textbox", { name: "Your answer" }).fill("UTC");
+  await openRequests()
+    .getByRole("button", { name: /^Submit/ })
+    .click();
+  await eventually(() => expect(sentAnswers()).toMatchObject([{ threadId: second.id }]));
+  addThread(running(second));
+  await showsTitles("Needs you", [first.title]);
+  await expect.element(openRequests()).not.toBeInTheDocument();
+  await expect.element(pane).toBeVisible();
+});
+
+it("a link to an explanation opens its question among several, which can still be gone through", async () => {
+  const fixture = fakeInitiative("explaining-several");
+  const question = (id: string, text: string) => ({
+    id,
+    header: "Question",
+    question: text,
+    options: [],
+  });
+  const dates = asking(
+    fixture.worker("dates", "Date worker"),
+    [question("zone", "Which time zone?"), question("form", "Which date format?")],
+    0,
+  );
+  await using opened = await openBoard(fixture, { threads: [dates] });
+  const form = openRequests();
+  const pane = page.getByTestId("side-thread-pane");
+  await form.getByRole("textbox", { name: "Your answer" }).fill("UTC");
+  await form.getByRole("button", { name: "Next", exact: true }).click();
+  await expect.element(form).toMatchTextContent(/Which date format/);
+  await form.getByRole("button", { name: "Explain", exact: true }).click();
+  await expect.element(pane).toBeVisible();
+  const { href } = opened.app.router.state.location;
+  // The user goes back and forth beside it, and leaves at the other question.
+  await form.getByRole("button", { name: /^Previous/ }).click();
+  await expect.element(form).toMatchTextContent(/Which time zone/);
+  await opened.app.router.navigate({ to: "/initiatives" });
+  await expect.element(pane).not.toBeInTheDocument();
+
+  await opened.app.router.navigate({ href });
+  await expect.element(pane).toBeVisible();
+  await expect.element(form).toMatchTextContent(/Which date format/);
+  await form.getByRole("button", { name: /^Previous/ }).click();
+  await expect.element(form).toMatchTextContent(/Which time zone/);
+  await form.getByRole("button", { name: "Next", exact: true }).click();
+  await expect.element(form).toMatchTextContent(/Which date format/);
+});
+
+it("an explanation that starts late doesn't take the place of a task opened meanwhile", async () => {
+  const fixture = fakeInitiative("explaining-beside-task");
+  const dates = asking(fixture.worker("dates", "Date worker"), "Which time zone?", 0);
+  const release = Deferred.makeUnsafe<void>();
+  await using opened = await openBoard(fixture, {
+    tasks: [savedTask("csv", CSV)],
+    threads: [dates],
+  });
+  using _held = heldFork(release);
+  const explain = openRequests().getByRole("button", { name: "Explain", exact: true });
+  await explain.click();
+  await card("To do", CSV).getByRole("button", { name: CSV, exact: true }).click();
+  await expect.element(page.getByRole("region", { name: "Task", exact: true })).toBeVisible();
+  Deferred.doneUnsafe(release, Effect.void);
+  await expect.element(explain).toBeEnabled();
+  expect(opened.app.router.state.location.search).toMatchObject({ task: "csv" });
+  await expect.element(page.getByTestId("side-thread-pane")).not.toBeInTheDocument();
 });
 
 it("an explanation that starts late leaves the user at the question they opened meanwhile", async () => {
