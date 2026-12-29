@@ -389,8 +389,16 @@ it.each([
   ["the end of a sentence", "Approved.", "It is not\nApproved."],
   ["the end of a Chinese sentence", "请求批准。", "还没有请求批准。"],
   ["a sentence after a title", APPROVED, `I don't know whether Dr. ${APPROVED}`],
-  ["a sentence in double quotation marks", APPROVED, `I never said "Go. ${APPROVED} Ship it."`],
-  ["a sentence in single quotation marks", APPROVED, `I never said ‘Go. ${APPROVED} Ship it.’`],
+  [
+    "a sentence in double quotation marks",
+    APPROVED,
+    `I never said "Go ahead. ${APPROVED} Ship it."`,
+  ],
+  [
+    "a sentence in single quotation marks",
+    APPROVED,
+    `I never said ‘Go ahead. ${APPROVED} Ship it.’`,
+  ],
   ["a line after a carriage return", APPROVED, `I don't\rknow whether\n${APPROVED}`],
   ["a line after a line separator", APPROVED, `I don't\u2028know whether\n${APPROVED}`],
   ["a line after an invisible one", APPROVED, `I don't know whether\n\u00a0\n${APPROVED}`],
@@ -427,4 +435,4 @@ it("the evidence is checked in linear time", async () => {
     const { result } = await find(answer, "Next.", [reply], [], false, ["Both?"]);
     expect(result.length).toBeLessThanOrEqual(1);
   }
-}, 20_000);
+});
