@@ -190,7 +190,8 @@ function ExcludedSkillsInput(props: {
   onSave: (patch: ServerSettingsPatch) => void;
 }) {
   const gt = useGT();
-  const [draft, setDraft] = useState(props.value ?? "");
+  const [draft, setDraft] = useState<string | null>(null);
+  const names = draft === null ? null : parsePromptSuggestionSkills(draft);
   return (
     <View className="gap-2 px-4 py-3">
       <Text className="text-sm text-foreground-muted">
@@ -198,7 +199,7 @@ function ExcludedSkillsInput(props: {
       </Text>
       <AppTextInput
         accessibilityLabel={gt`Hide suggestions after these skills`}
-        value={draft}
+        value={draft ?? props.value ?? ""}
         placeholder={props.value === null ? gt`Mixed` : ""}
         onChangeText={setDraft}
         editable={!props.disabled}
@@ -206,13 +207,11 @@ function ExcludedSkillsInput(props: {
         autoCorrect={false}
         className="min-h-10 rounded-xl px-3 py-2 text-base text-foreground"
       />
-      {draft !== props.value ? (
+      {names !== null && names.join(", ") !== props.value ? (
         <Button
           label={gt`Save`}
           disabled={props.disabled}
-          onPress={() =>
-            props.onSave({ promptSuggestionExcludedSkills: parsePromptSuggestionSkills(draft) })
-          }
+          onPress={() => props.onSave({ promptSuggestionExcludedSkills: names })}
         />
       ) : null}
     </View>

@@ -450,7 +450,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
       ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
     >;
     readonly beforeOpen?: (input: {
-      readonly promptSuggestions?: Effect.Effect<boolean>;
+      readonly promptSuggestions?: (threadId: ThreadId) => Effect.Effect<boolean>;
       readonly providerSessionId: ProviderSessionId;
       readonly initialProviderItemIdentityVersion?: 2;
     }) => Effect.Effect<void>;
@@ -703,7 +703,7 @@ function layerTest(input: {
     ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
   >;
   readonly beforeOpen?: (input: {
-    readonly promptSuggestions?: Effect.Effect<boolean>;
+    readonly promptSuggestions?: (threadId: ThreadId) => Effect.Effect<boolean>;
     readonly providerSessionId: ProviderSessionId;
     readonly initialProviderItemIdentityVersion?: 2;
   }) => Effect.Effect<void>;
@@ -2483,8 +2483,9 @@ it.effect("keeps predictions off after a teaching turn until the matching skill 
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);
     const settings = ServerSettings.layerTest();
-    const gate = yield* Ref.make(Effect.succeed(false));
-    const enabled = Effect.flatten(Ref.get(gate));
+    const gate = yield* Ref.make<(threadId: ThreadId) => Effect.Effect<boolean>>(() =>
+      Effect.succeed(false),
+    );
     yield* Effect.gen(function* () {
       const sink = yield* EventSink.EventSinkV2;
       const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -2492,6 +2493,7 @@ it.effect("keeps predictions off after a teaching turn until the matching skill 
       const config = yield* ServerSettings.ServerSettingsService;
       const now = yield* DateTime.now;
       const threadId = ThreadId.make("lesson");
+      const enabled = Ref.get(gate).pipe(Effect.flatMap((check) => check(threadId)));
       yield* sink.write({
         events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
       });

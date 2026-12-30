@@ -779,7 +779,7 @@ const openCodexHarness = Effect.fn("CodexAdapter.test.openCodexHarness")(functio
     readonly refreshUsage?: CodexAdapter.CodexAdapterOptions["refreshUsage"];
     readonly models?: CodexAdapter.CodexAdapterOptions["models"];
     readonly sampleUsage?: CodexAdapter.CodexAdapterOptions["sampleUsage"];
-    readonly promptSuggestions?: Effect.Effect<boolean>;
+    readonly promptSuggestions?: (threadId: ThreadId) => Effect.Effect<boolean>;
     readonly backgroundCompaction?: Effect.Effect<boolean>;
     readonly attachmentsDir?: string;
     readonly runtimePolicy?: Partial<ProviderAdapter.ProviderAdapterRuntimePolicy>;
@@ -840,7 +840,7 @@ const openCodexHarness = Effect.fn("CodexAdapter.test.openCodexHarness")(functio
     providerSessionId: ProviderSessionId.make(`provider-session-${scenario}`),
     modelSelection: CODEX_TEST_MODEL_SELECTION,
     runtimePolicy: { ...CODEX_TEST_RUNTIME_POLICY, ...options.runtimePolicy },
-    promptSuggestions: options.promptSuggestions ?? Effect.succeed(false),
+    promptSuggestions: options.promptSuggestions ?? (() => Effect.succeed(false)),
     backgroundCompaction: options.backgroundCompaction ?? Effect.succeed(false),
   });
   const thread =
@@ -1687,7 +1687,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       const release = yield* Deferred.make<void>();
       const { harness, thread } = yield* openCodexHarness({
         scenario: `steer-delivery-${scenario.end}-${scenario.recorded}`,
-        promptSuggestions: Effect.succeed(true),
+        promptSuggestions: () => Effect.succeed(true),
         client: {
           onTurnStart: ({ threadId, turnId, controller }) =>
             Deferred.await(release).pipe(
@@ -2350,13 +2350,54 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect.each([true, false])(
+    "checks the current thread when sharing a Codex session, teaching first: %s",
+    (teachingFirst) =>
+      Effect.gen(function* () {
+        const checks = yield* Queue.unbounded<ThreadId>();
+        const scenario = "shared-suggestions";
+        const siblingId = ThreadId.make("sibling");
+        const teachingId = teachingFirst ? ThreadId.make(`thread-${scenario}`) : siblingId;
+        const { harness, thread, controller } = yield* openCodexHarness({
+          scenario,
+          promptSuggestions: (id) => Queue.offer(checks, id).pipe(Effect.as(id !== teachingId)),
+          client: {
+            onRequest: (method, params, _ctrl, fallback) =>
+              method === "thread/sample"
+                ? Effect.succeed({
+                    sourceTurnId: (params as { readonly expectedTurnId: string }).expectedTurnId,
+                    responseId: "resp-shared",
+                    text: "Continue",
+                    inputTokens: 100,
+                    cachedInputTokens: 50,
+                    outputTokens: 1,
+                  })
+                : fallback(),
+          },
+        });
+        const other = yield* harness.ensureThread({ threadId: siblingId });
+        for (const current of [thread, other]) {
+          yield* current.turn(current.threadId === teachingId ? "$unpack" : "Write tests");
+          assert.equal(yield* Queue.take(checks), current.threadId);
+          if (current.threadId !== teachingId) {
+            const suggestion = yield* harness.awaitEventOf("prompt_suggestion.updated");
+            assert.equal(suggestion.threadId, current.threadId);
+          }
+        }
+        assert.lengthOf(
+          controller.requests().filter((request) => request.method === "thread/sample"),
+          1,
+        );
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("samples a next-prompt suggestion only when enabled for the turn", () =>
     Effect.gen(function* () {
       const enabled = yield* Ref.make(true);
       const { harness, thread, controller, serverConfig, nativeThreadId } = yield* openCodexHarness(
         {
           scenario: "prompt-suggestion",
-          promptSuggestions: Ref.get(enabled),
+          promptSuggestions: () => Ref.get(enabled),
           client: {
             onRequest: (method, params, _ctrl, fallback) =>
               method === "thread/sample"
@@ -2414,7 +2455,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
     Effect.gen(function* () {
       const { harness, thread } = yield* openCodexHarness({
         scenario: "suggestion-usage-failure",
-        promptSuggestions: Effect.succeed(true),
+        promptSuggestions: () => Effect.succeed(true),
         sampleUsage: {
           record: () =>
             Effect.fail(
@@ -2446,7 +2487,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       };
       const { thread } = yield* openCodexHarness({
         scenario: "empty-suggestion",
-        promptSuggestions: Effect.succeed(true),
+        promptSuggestions: () => Effect.succeed(true),
         sampleUsage: {
           record: (sample) => Deferred.succeed(recorded, sample.response).pipe(Effect.asVoid),
         },

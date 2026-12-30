@@ -4101,7 +4101,7 @@ export const layerWithOptions = (
                     runtimePolicy: input.runtimePolicy,
                     initialTurnAllowsPromptSuggestions:
                       input.initialTurnAllowsPromptSuggestions === true,
-                    promptSuggestions: promptSuggestionsEnabled(input.threadId),
+                    promptSuggestions: promptSuggestionsEnabled,
                     backgroundCompaction: backgroundCompactionEnabled,
                     ...(input.resumeFromSession === undefined
                       ? {}
