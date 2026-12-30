@@ -30,7 +30,20 @@ vi.mock("react-native", () => ({
   ),
   View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
 }));
-vi.mock("expo-file-system", () => ({ File: class {}, Paths: {} }));
+vi.mock("expo-file-system", () => {
+  let contents = "{}";
+  return {
+    Paths: { document: "documents" },
+    File: class {
+      textSync() {
+        return contents;
+      }
+      writeSync(value: string) {
+        contents = value;
+      }
+    },
+  };
+});
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn() }));
 vi.mock("../../components/ProviderIcon", () => ({ ProviderIcon: () => null }));
@@ -47,6 +60,7 @@ vi.mock("../../components/ui/Button", () => ({
 vi.mock("../../state/threads", () => ({ threadEnvironment: { updateMetadata: {} } }));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => vi.fn() }));
 
+import { composerDismissals } from "../../state/composerDismissals";
 import { UsageLimitRecoveryCard } from "./UsageLimitRecoveryCard";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -99,6 +113,7 @@ describe("UsageLimitRecoveryCard", () => {
       ),
     ).toEqual([...actions, "Hide"]);
     act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Hide"]')!.click());
+    act(() => composerDismissals.reload());
     expect(container.textContent).not.toContain("ChatGPT usage limit reached");
     act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Show"]')!.click());
     expect(container.textContent).toContain("ChatGPT usage limit reached");
