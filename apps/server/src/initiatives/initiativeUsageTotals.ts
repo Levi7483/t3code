@@ -307,7 +307,7 @@ export function initiativeUsageTotals({
 
   for (const [amount, entries] of timings) amount.time = initiativeTime(entries);
   const size = (amount: InitiativeUsageAmount) =>
-    amount.time ? amount.time.activeMs + amount.time.waitingMs : totalTokens(amount);
+    amount.time ? amount.time.agentMs : totalTokens(amount);
   const bySize = <Entry extends { readonly total: InitiativeUsageAmount }>(entries: Entry[]) =>
     entries.toSorted((a, b) => size(b.total) - size(a.total));
   const tasksOf = Map.groupBy(tasks, ({ workerThreadId }) => workerThreadId);

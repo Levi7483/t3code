@@ -24,6 +24,8 @@ export const InitiativeWorkKind = Schema.Literals([
 export type InitiativeWorkKind = typeof InitiativeWorkKind.Type;
 
 export const InitiativeTime = Schema.Struct({
+  /** Includes measured turns whose active and waiting portions cannot be separated. */
+  agentMs: NonNegativeInt,
   activeMs: NonNegativeInt,
   waitingMs: NonNegativeInt,
   /** Union of measured intervals. Concurrent agents count once. */

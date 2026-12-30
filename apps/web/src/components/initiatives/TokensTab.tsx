@@ -135,7 +135,7 @@ function TimeView({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
       <div className="flex flex-col gap-1">
         <div className="flex items-start gap-2">
           <p className="min-w-0 flex-1 text-base font-medium tabular-nums">
-            <T>Combined agent time</T> {formatDuration(time.activeMs + time.waitingMs, m)}
+            <T>Combined agent time</T> {time.agentMs === 0 ? "0" : formatDuration(time.agentMs, m)}
           </p>
           <Button size="xs" variant="outline" disabled={query.isPending} onClick={query.refresh}>
             <RefreshIcon refreshing={query.isPending} />
@@ -367,12 +367,21 @@ function UsageTable({
   const titleId = useId();
   const m = useMessages();
   const count = (tokens: number) => (tokens === 0 ? "0" : formatTokens(tokens, locale));
+  const duration = (ms: number) => (ms === 0 ? "0" : formatDuration(ms, m));
   const cells = (total: InitiativeUsageAmount) =>
     total.time ? (
       <>
-        <td>{formatDuration(total.time.activeMs, m)}</td>
-        <td>{formatDuration(total.time.waitingMs, m)}</td>
-        <td>{formatDuration(total.time.elapsedMs, m)}</td>
+        {total.time.agentMs > 0 && total.time.activeMs + total.time.waitingMs === 0 ? (
+          <td colSpan={2}>
+            <T>Unknown</T>
+          </td>
+        ) : (
+          <>
+            <td>{duration(total.time.activeMs)}</td>
+            <td>{duration(total.time.waitingMs)}</td>
+          </>
+        )}
+        <td>{duration(total.time.elapsedMs)}</td>
         {unknown ? <td>{total.time.unknownTurns}</td> : null}
       </>
     ) : (

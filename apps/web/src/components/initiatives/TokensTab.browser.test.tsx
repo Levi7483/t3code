@@ -97,7 +97,7 @@ it("shows tokens by kind, worker and model, reads them again on request, and say
   };
   const measured = {
     ...building,
-    time: { activeMs: 19000, waitingMs: 5000, elapsedMs: 18000, unknownTurns: 2 },
+    time: { agentMs: 24000, activeMs: 19000, waitingMs: 5000, elapsedMs: 18000, unknownTurns: 2 },
   };
   const timing = {
     ...usage,

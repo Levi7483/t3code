@@ -485,7 +485,13 @@ it.effect("counts overlapping waits once and omits restart gaps and incomplete t
         completedAt: at(12),
       });
       yield* kit.turn(thread, run.id, { startedAt: at(2), completedAt: at(12) });
-      for (const [index, kind] of ["live", "live", "message"].entries()) {
+      for (const [index, kind] of [
+        "live",
+        "live",
+        "message",
+        "dynamic_tool_call",
+        "auth_refresh",
+      ].entries()) {
         yield* kit.record({
           type: "runtime-request.updated",
           threadId: thread.id,
@@ -495,10 +501,10 @@ it.effect("counts overlapping waits once and omits restart gaps and incomplete t
             nodeId: NodeId.make("node-turn-1"),
             providerTurnId: ProviderTurnId.make("turn-1"),
             nativeRequestRef: null,
-            kind: "user_input",
+            kind: index === 3 ? "dynamic_tool_call" : index === 4 ? "auth_refresh" : "user_input",
             status: "resolved",
             responseCapability:
-              kind === "live"
+              kind !== "message"
                 ? { type: "live", providerSessionId: ProviderSessionId.make("session") }
                 : { type: "message" },
             createdAt: at(5 + index),
@@ -516,6 +522,7 @@ it.effect("counts overlapping waits once and omits restart gaps and incomplete t
       yield* kit.turn(worker, null, { status: "running", startedAt: at(34), completedAt: null });
       const usage = yield* kit.read(initiativeId, true);
       expect(usage.total.time).toEqual({
+        agentMs: 24000,
         activeMs: 19000,
         waitingMs: 5000,
         elapsedMs: 18000,
@@ -533,6 +540,36 @@ it.effect("counts overlapping waits once and omits restart gaps and incomplete t
         waitingMs: 0,
         elapsedMs: 12000,
         unknownTurns: 1,
+      });
+
+      yield* kit.turn(thread, null, {
+        runAttemptId: RunAttemptId.make("attempt-turn-1"),
+        startedAt: at(12),
+        completedAt: at(13),
+      });
+      expect((yield* kit.read(initiativeId, true)).total.time).toMatchObject({
+        agentMs: 25000,
+        waitingMs: 5000,
+        activeMs: 20000,
+      });
+      yield* kit.sql`UPDATE orchestration_v2_projection_runtime_requests SET payload_json = '{' WHERE runtime_request_id = 'question-0'`;
+      yield* kit.sql`UPDATE orchestration_v2_projection_runs SET payload_json = '{' WHERE run_id = ${run.id}`;
+      const damaged = yield* kit.read(initiativeId, true);
+      expect(damaged.total.time).toMatchObject({
+        agentMs: 23000,
+        waitingMs: 0,
+        activeMs: 13000,
+        elapsedMs: 16000,
+        unknownTurns: 3,
+      });
+      yield* kit.saveThread("thread.deleted", { ...worker, deletedAt: yield* DateTime.now });
+      const deleted = yield* kit.read(initiativeId, true);
+      expect(deleted.threads.find((row) => row.threadId === worker.id)?.total.time).toMatchObject({
+        agentMs: 12000,
+        activeMs: 0,
+        waitingMs: 0,
+        elapsedMs: 12000,
+        unknownTurns: 3,
       });
     }),
   ),

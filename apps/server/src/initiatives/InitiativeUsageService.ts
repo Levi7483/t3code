@@ -48,6 +48,7 @@ interface ThreadRow {
 }
 
 interface WaitRow {
+  readonly capability: string | null;
   readonly turnId: string;
   readonly start: string;
   readonly end: string | null;
@@ -58,6 +59,7 @@ interface TurnRow {
   readonly started: string | null;
   readonly completed: string | null;
   readonly attempt: number | null;
+  readonly queueRun: string | null;
   readonly requested: string | null;
   readonly dispatched: string | null;
   readonly threadId: string;
@@ -150,10 +152,12 @@ const make = Effect.gen(function* () {
             `,
             waits: time
               ? sql<WaitRow>`
-              SELECT provider_turn_id AS "turnId", created_at AS "start", resolved_at AS "end"
+              SELECT provider_turn_id AS "turnId", created_at AS "start", resolved_at AS "end",
+                CASE WHEN json_valid(payload_json)
+                  THEN json_extract(payload_json, '$.responseCapability.type') END AS capability
               FROM orchestration_v2_projection_runtime_requests
               WHERE thread_id IN (${family}) AND provider_turn_id IS NOT NULL
-                AND json_extract(payload_json, '$.responseCapability.type') = 'live'
+                AND kind NOT IN ('dynamic_tool_call', 'auth_refresh')
             `
               : Effect.succeed([]),
             turns: sql<TurnRow>`
@@ -161,8 +165,8 @@ const make = Effect.gen(function* () {
                 turn.provider_turn_id AS "turnId", turn.started_at AS "started", turn.completed_at AS "completed",
                 ${
                   time
-                    ? sql`attempt.attempt_ordinal AS "attempt", run.requested_at AS "requested",
-                  json_extract(run.payload_json, '$.startedAt') AS "dispatched",`
+                    ? sql`attempt.attempt_ordinal AS "attempt", attempt.run_id AS "queueRun", run.requested_at AS "requested",
+                  CASE WHEN json_valid(run.payload_json) THEN json_extract(run.payload_json, '$.startedAt') END AS "dispatched",`
                     : sql``
                 }
                 source.run_id AS "runId", source.model_selection AS "selection",
@@ -183,7 +187,7 @@ const make = Effect.gen(function* () {
                   : sql``
               }
               WHERE turn.thread_id IN (${family})
-              ${time ? sql`` : sql`AND turn.started_at IS NOT NULL`}
+              ${time ? sql`ORDER BY turn.started_at, turn.provider_turn_id` : sql`AND turn.started_at IS NOT NULL`}
             `,
             marks: sql<{ readonly runId: string; readonly kind: string }>`
               SELECT run_id AS "runId", kind FROM initiative_work_marks
@@ -223,6 +227,8 @@ const make = Effect.gen(function* () {
         else saved.add(phase);
       }
       const waits = Map.groupBy(rows.waits, (wait) => wait.turnId);
+      const queuedRuns = new Set<string>();
+      const deleted = new Set(rows.threads.filter((row) => row.deleted).map((row) => row.id));
       return initiativeUsageTotals({
         time,
         coordinatorId: initiativeId,
@@ -232,10 +238,19 @@ const make = Effect.gen(function* () {
           if (!time) return turn;
           const start = Date.parse(row.started ?? "");
           const requested = Date.parse(row.requested ?? "");
+          const requests = waits.get(row.turnId) ?? [];
+          const splitUnknown =
+            deleted.has(row.threadId) ||
+            requests.some(
+              (request) => request.capability !== "live" && request.capability !== "message",
+            );
+          // Multiple provider turns can share the first attempt of a run.
           const noQueue =
+            (row.queueRun !== null && queuedRuns.has(row.queueRun)) ||
             row.helper === 1 ||
             (row.attempt !== null && row.attempt > 1) ||
             (row.requested !== null && row.requested === row.dispatched);
+          if (row.queueRun !== null && row.attempt === 1) queuedRuns.add(row.queueRun);
           return {
             ...turn,
             timing: {
@@ -249,10 +264,14 @@ const make = Effect.gen(function* () {
                 : requested >= boot
                   ? { start: requested, end: Date.parse(row.dispatched ?? "") }
                   : null,
-              waits: (waits.get(row.turnId) ?? []).map((wait) => ({
-                start: Date.parse(wait.start),
-                end: Date.parse(wait.end ?? ""),
-              })),
+              waits: splitUnknown
+                ? null
+                : requests
+                    .filter((request) => request.capability === "live")
+                    .map((wait) => ({
+                      start: Date.parse(wait.start),
+                      end: Date.parse(wait.end ?? ""),
+                    })),
             },
           };
         }),
