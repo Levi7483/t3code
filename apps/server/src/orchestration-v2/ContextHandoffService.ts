@@ -374,7 +374,7 @@ export function makeSideChatContext(input: {
     const summary = typeof item === "string" ? item : summarizeDeltaItem(item);
     if (summary === null) continue;
     const line = defuseCopiedText(summary);
-    const addNote = !showNote && line.includes(DEFUSE_MARK);
+    const addNote: boolean = !showNote && line.includes(DEFUSE_MARK);
     const cost = line.length + 1 + (addNote ? note.length + 1 : 0);
     if (cost > remaining) {
       omitted = true;
