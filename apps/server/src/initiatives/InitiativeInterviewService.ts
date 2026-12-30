@@ -45,6 +45,7 @@ import {
   decisionVersion,
   finishBlocker,
   interviewFingerprint,
+  keepAllChoices,
   isBlocking,
   isReviewed,
   lowestFirst,
@@ -71,6 +72,7 @@ export class InitiativeInterviewService extends Context.Service<
     readonly answer: (
       input: InitiativeRunAnswerInput,
     ) => Effect.Effect<InitiativeRunAnswerResult, InitiativeRunError>;
+    readonly keepAll: (input: InitiativeRunFinishInput) => Effect.Effect<void, InitiativeRunError>;
     /** Settles every answer and releases what none of them holds back, or changes nothing. */
     readonly finish: (input: InitiativeRunFinishInput) => Effect.Effect<void, InitiativeRunError>;
     /** Gives up a changed answer whose rework hasn't started. */
@@ -548,6 +550,39 @@ const make = Effect.gen(function* () {
     );
   }, Effect.mapError(saveFailed));
 
+  const keepAll: InitiativeInterviewService["Service"]["keepAll"] = Effect.fn(
+    "InitiativeInterviewService.keepAll",
+  )(function* (input) {
+    const { runId, fingerprint } = input;
+    yield* runs.transact(
+      runId,
+      Effect.gen(function* () {
+        const run = yield* readRun(input);
+        const { decisions } = yield* readInterviewFacts(sql, runs, run);
+        if (interviewFingerprint(run.revision, decisions) !== fingerprint) {
+          return yield* refuse("changed", "The interview changed. Review it before trying again.");
+        }
+        const choices = keepAllChoices(run, decisions);
+        if (choices.length === 0) {
+          return yield* refuse(
+            "wrong-status",
+            "There are no unanswered reversible choices to keep.",
+          );
+        }
+        for (const { decisionId, answeredAt } of choices) {
+          const saved = yield* runs.updateDecision(runId, decisionId, {
+            answer: "keep",
+            answerText: null,
+            answeredAt: yield* answerTime(answeredAt),
+          });
+          if (saved === null) {
+            return yield* refuse("not-found", "This decision is no longer in the interview.");
+          }
+        }
+      }),
+    );
+  }, Effect.mapError(saveFailed));
+
   const finish: InitiativeInterviewService["Service"]["finish"] = Effect.fn(
     "InitiativeInterviewService.finish",
   )(function* ({ fingerprint, ...input }) {
@@ -798,6 +833,7 @@ const make = Effect.gen(function* () {
     start,
     subscribe,
     answer,
+    keepAll,
     finish,
     keepAfterAll,
     retryReady,

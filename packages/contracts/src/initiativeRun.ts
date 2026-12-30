@@ -252,7 +252,9 @@ export type InitiativeRunStatus = typeof InitiativeRunStatus.Type;
 
 export const InitiativeInterview = Schema.Struct({
   run: InitiativeRun,
-  /** Names what is shown here. Finish with it, so that nothing unseen is finished. */
+  /** Older servers do not support Keep all. */
+  keepAllCount: Schema.optionalKey(Schema.Int),
+  /** Names the interview the user saw when they chose Keep all or Finish. */
   fingerprint: Schema.String,
   /** The coordinator hasn't been told yet what the user changed. */
   answersUnsent: Schema.optionalKey(Schema.Boolean),

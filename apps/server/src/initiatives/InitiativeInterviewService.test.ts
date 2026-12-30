@@ -249,9 +249,9 @@ it.effect("Keep all saves all 82 answers once or none, without finishing", () =>
 it.effect("Keep all refuses stale answers and preserves holds, unknowns and rework", () =>
   withInterview(({ start, service, setDecision }) =>
     Effect.gen(function* () {
-      const run = yield* start({ design: { number: 1 } });
+      const run = yield* start({ design: { number: 1 }, research: {} });
       const eligible = yield* run.decide("design", "Theme?", { important: false });
-      const changed = yield* run.decide(null, "Layout?");
+      const changed = yield* run.decide("research", "Layout?");
       const kept = yield* run.decide("design", "Font?");
       yield* run.decide("design", "Publish?", { undoable: false });
       for (const [question, fields] of [
@@ -271,6 +271,7 @@ it.effect("Keep all refuses stale answers and preserves holds, unknowns and rewo
         yield* refusal(service.keepAll({ ...run.ref, fingerprint: stale.fingerprint })),
       ).toMatchObject({ reason: "changed" });
       const fresh = yield* run.interview;
+      expect(fresh.decisions.find((d) => d.id === changed)?.pick?.undecided).toEqual([prKey(1)]);
       expect(fresh.keepAllCount).toBe(1);
       yield* service.keepAll({ ...run.ref, fingerprint: fresh.fingerprint });
       const saved = yield* run.interview;
