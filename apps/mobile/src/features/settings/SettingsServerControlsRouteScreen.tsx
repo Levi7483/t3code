@@ -18,7 +18,8 @@ import {
 } from "@t3tools/contracts/settings";
 import { readEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
-import { AppText as Text } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
+import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { serverEnvironment } from "../../state/server";
 import { useRef, useState } from "react";
@@ -55,6 +56,8 @@ import { AutoSettleSettingsRows } from "./ThreadSettingsSections";
 import {
   T3_TOOLS_TITLE,
   alwaysAllowedCount,
+  parsePromptSuggestionSkills,
+  promptSuggestionSkillsValue,
   projectToolApprovals,
   revokeToolApprovalWrites,
   supportsSharedSettingsSync,
@@ -181,6 +184,41 @@ function planServerSettingsWrites(
   ];
 }
 
+function ExcludedSkillsInput(props: {
+  value: string | null;
+  disabled: boolean;
+  onSave: (patch: ServerSettingsPatch) => void;
+}) {
+  const gt = useGT();
+  const [draft, setDraft] = useState(props.value ?? "");
+  return (
+    <View className="gap-2 px-4 py-3">
+      <Text className="text-sm text-foreground-muted">
+        {gt`Enter skill names separated by commas. Using one hides suggestions for the rest of the thread. Clear the list to allow suggestions again.`}
+      </Text>
+      <AppTextInput
+        accessibilityLabel={gt`Hide suggestions after these skills`}
+        value={draft}
+        placeholder={props.value === null ? gt`Mixed` : ""}
+        onChangeText={setDraft}
+        editable={!props.disabled}
+        autoCapitalize="none"
+        autoCorrect={false}
+        className="min-h-10 rounded-xl px-3 py-2 text-base text-foreground"
+      />
+      {draft !== props.value ? (
+        <Button
+          label={gt`Save`}
+          disabled={props.disabled}
+          onPress={() =>
+            props.onSave({ promptSuggestionExcludedSkills: parsePromptSuggestionSkills(draft) })
+          }
+        />
+      ) : null}
+    </View>
+  );
+}
+
 export function SettingsThreadsRouteScreen() {
   return <ServerSettingsDetail page="threads" />;
 }
@@ -228,6 +266,10 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
   const displayTargets = pendingWrites > 0 && pendingTargets !== null ? pendingTargets : targets;
   const hasConnectedSelection = targets.length > 0;
   const reference = displayTargets[0] ?? null;
+  const skillNames = promptSuggestionSkillsValue(displayTargets);
+  const supportsSkillSettings = targets.every(
+    (target) => target.environment.serverConfig.promptSuggestionSkillSettings === true,
+  );
   const uniform = <K extends keyof ServerSettings>(key: K) =>
     uniformMobileSetting(displayTargets, key);
   // `uniform` folds a real null into "mixed"; nullable keys need the distinction.
@@ -429,6 +471,19 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                     />
                   </SettingsSection>
                 )}
+                {!projectSelected && supportsSkillSettings ? (
+                  <SettingsSection
+                    title={gt`Hide suggestions after these skills`}
+                    footer={managed("promptSuggestionExcludedSkills")}
+                  >
+                    <ExcludedSkillsInput
+                      key={JSON.stringify([targetsKey, skillNames])}
+                      value={skillNames}
+                      disabled={disabledFor("promptSuggestionExcludedSkills")}
+                      onSave={write}
+                    />
+                  </SettingsSection>
+                ) : null}
                 <SettingsSection title={gt`Preview browser`}>
                   <SettingsSwitchRow
                     icon="globe"

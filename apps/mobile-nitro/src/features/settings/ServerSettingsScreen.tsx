@@ -2,6 +2,8 @@ import { useEnvironmentSymbol } from "../../state/environmentSymbol.ts";
 import {
   T3_TOOLS_TITLE,
   alwaysAllowedCount,
+  parsePromptSuggestionSkills,
+  promptSuggestionSkillsValue,
   projectToolApprovals,
   revokeToolApprovalWrites,
   supportsSharedSettingsSync,
@@ -566,6 +568,10 @@ export function ServerSettingsScreen() {
     );
   }
 
+  const skillNames = promptSuggestionSkillsValue(displayTargets);
+  const supportsSkillSettings = targets.every(
+    (target) => target.environment.serverConfig.promptSuggestionSkillSettings === true,
+  );
   const uniform = <K extends keyof ServerSettings>(key: K) =>
     uniformMobileSetting(displayTargets, key);
   const isMixed = (key: keyof ServerSettings) =>
@@ -732,6 +738,32 @@ export function ServerSettingsScreen() {
                 )}
               </GroupedSection>
             )}
+            {!projectSelected && supportsSkillSettings ? (
+              <GroupedSection>
+                <GroupedRow
+                  title={m(msg("Hide suggestions after these skills"))}
+                  subtitle={
+                    managed("promptSuggestionExcludedSkills") ?? skillNames ?? m(msg("Mixed"))
+                  }
+                  subtitleLines={0}
+                  disabled={disabledFor("promptSuggestionExcludedSkills")}
+                  onPress={async () => {
+                    const next = await prompt({
+                      title: m(msg("Hide suggestions after these skills")),
+                      message: m(
+                        msg(
+                          "Enter skill names separated by commas. Using one hides suggestions for the rest of the thread. Clear the list to allow suggestions again.",
+                        ),
+                      ),
+                      initialValue: skillNames ?? "",
+                      confirmText: m(msg("Save")),
+                    });
+                    if (next !== undefined)
+                      write({ promptSuggestionExcludedSkills: parsePromptSuggestionSkills(next) });
+                  }}
+                />
+              </GroupedSection>
+            ) : null}
             <GroupedSection title={m(msg("Preview browser"))}>
               {toggle(
                 "enableAgentBrowserAccess",

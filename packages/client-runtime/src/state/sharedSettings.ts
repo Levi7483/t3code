@@ -4,6 +4,29 @@ import { msg } from "gt-i18n";
 import type { ProjectGroup } from "./projectGrouping.ts";
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 
+export function parsePromptSuggestionSkills(value: string) {
+  return Array.from(
+    new Set(
+      value
+        .split(",")
+        .map((name) =>
+          name
+            .trim()
+            .replace(/^[\p{Sc}/]/u, "")
+            .trim(),
+        )
+        .filter(Boolean),
+    ),
+  );
+}
+
+export function promptSuggestionSkillsValue(
+  targets: readonly { readonly settings: ServerSettings }[],
+) {
+  const values = targets.map(({ settings }) => settings.promptSuggestionExcludedSkills.join(", "));
+  return values.every((value) => value === values[0]) ? (values[0] ?? "") : null;
+}
+
 interface SettingsEnvironmentState {
   readonly connection: { readonly phase: EnvironmentConnectionPhase };
   readonly serverConfig: object | null;

@@ -922,6 +922,10 @@ export interface ProjectionStoreV2Shape {
     threadId: ThreadId,
     options: ProjectionTimelinePageOptions,
   ) => Effect.Effect<ProjectionTimelinePage, ProjectionStoreV2Error>;
+  readonly getSkillMentionCandidates: (
+    threadId: ThreadId,
+    names: readonly string[],
+  ) => Effect.Effect<readonly { readonly text: string }[], ProjectionStoreV2Error>;
   readonly getMessageCount: (threadId: ThreadId) => Effect.Effect<number, ProjectionStoreV2Error>;
   /** Bytes of tool output a transcript export is sure to hold, or 0 when it can fit in `limit`. */
   readonly getTranscriptByteFloor: (
@@ -10253,6 +10257,28 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         Effect.mapError(controlReadError(threadId)),
       );
 
+    // Only completed inputs have been dispatched, including steers accepted by the provider.
+    // The item's text can be omitted when the message already stores it.
+    const getSkillMentionCandidates: ProjectionStoreV2Shape["getSkillMentionCandidates"] = (
+      threadId,
+      names,
+    ) =>
+      sql<{ text: string }>`
+        SELECT json_extract(message.payload_json, '$.text') AS text
+        FROM orchestration_v2_projection_turn_items AS item
+        JOIN orchestration_v2_projection_messages AS message
+          ON message.message_id = json_extract(item.payload_json, '$.messageId')
+          AND message.thread_id = item.thread_id
+        WHERE item.thread_id = ${threadId} AND item.type = 'user_message' AND item.status = 'completed'
+          AND json_extract(item.payload_json, '$.createdBy') = 'user'
+          AND json_extract(item.payload_json, '$.creationSource') IN ('web', 'mobile')
+          AND json_extract(item.payload_json, '$.scheduledTaskId') IS NULL
+          AND EXISTS (
+            SELECT 1 FROM json_each(${encodeIdList(names)})
+            WHERE instr(json_extract(message.payload_json, '$.text'), value) > 0
+          )
+      `.pipe(Effect.mapError(controlReadError(threadId)));
+
     const getMessageCount: ProjectionStoreV2Shape["getMessageCount"] = (threadId) =>
       sql<{
         count: number;
@@ -15265,6 +15291,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getRunProviderRecords: readOnReader(getRunProviderRecords),
       getRunCardRecords: readOnReader(getRunCardRecords),
       isNodeStored: readOnReader(isNodeStored),
+      getSkillMentionCandidates: readOnReader(getSkillMentionCandidates),
       getMessageCount: readOnReader(getMessageCount),
       getTranscriptByteFloor: readOnReader(getTranscriptByteFloor),
       getSubagentCount: readOnReader(getSubagentCount),

@@ -2483,7 +2483,8 @@ it.effect("keeps predictions off after a teaching turn until the matching skill 
   Effect.gen(function* () {
     const state = yield* Ref.make(emptyState);
     const settings = ServerSettings.layerTest();
-    const enabled = yield* Ref.make(Effect.succeed(false));
+    const gate = yield* Ref.make(Effect.succeed(false));
+    const enabled = Effect.flatten(Ref.get(gate));
     yield* Effect.gen(function* () {
       const sink = yield* EventSink.EventSinkV2;
       const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -2557,23 +2558,45 @@ it.effect("keeps predictions off after a teaching turn until the matching skill 
       });
       const session = yield* open;
       yield* send(1, "Explain unpack and $unpack-more");
-      assert.isTrue(yield* yield* Ref.get(enabled));
+      assert.isTrue(yield* enabled);
       yield* send(2, "Use $socratic-tutor.", "pending");
-      assert.isTrue(yield* yield* Ref.get(enabled));
+      assert.isTrue(yield* enabled);
       yield* send(2, "Use $socratic-tutor.");
-      assert.isFalse(yield* yield* Ref.get(enabled));
+      assert.isFalse(yield* enabled);
       yield* manager.close(session);
       yield* send(3, "What next?");
       const resumed = yield* open;
-      assert.isFalse(yield* yield* Ref.get(enabled));
+      assert.isFalse(yield* enabled);
       yield* config.updateSettings({ promptSuggestionExcludedSkills: ["unpack"] });
-      assert.isTrue(yield* yield* Ref.get(enabled));
+      assert.isTrue(yield* enabled);
       yield* send(4, "/unpack help");
-      assert.isFalse(yield* yield* Ref.get(enabled));
+      assert.isFalse(yield* enabled);
       yield* config.updateSettings({ promptSuggestionExcludedSkills: [] });
-      assert.isTrue(yield* yield* Ref.get(enabled));
-      yield* config.updateSettings({ promptSuggestionsEnabled: false });
-      assert.isFalse(yield* yield* Ref.get(enabled));
+      assert.isTrue(yield* enabled);
+      const suggestions = manager.subscribePromptSuggestion(threadId);
+      const runId = idAllocator.derive.run({ threadId, ordinal: 4 });
+      const events = (yield* Ref.get(state)).eventQueues.get(String(resumed))!;
+      yield* Queue.offer(events, {
+        type: "prompt_suggestion.updated",
+        driver: CODEX_DRIVER,
+        threadId,
+        runId,
+        text: "The answer",
+      });
+      assert.deepEqual(
+        yield* suggestions.pipe(
+          Stream.filter((value) => value !== null),
+          Stream.runHead,
+        ),
+        Option.some({ runId, text: "The answer" }),
+      );
+      yield* config.updateSettings({ promptSuggestionExcludedSkills: ["unpack"] });
+      assert.deepEqual(yield* Stream.runHead(suggestions), Option.some(null));
+      yield* config.updateSettings({
+        promptSuggestionsEnabled: false,
+        promptSuggestionExcludedSkills: [],
+      });
+      assert.isFalse(yield* enabled);
       yield* manager.close(resumed);
     }).pipe(
       Effect.provide(
@@ -2582,7 +2605,7 @@ it.effect("keeps predictions off after a teaching turn until the matching skill 
           layerTest({
             state,
             serverSettingsLayer: settings,
-            beforeOpen: (input) => Ref.set(enabled, input.promptSuggestions!),
+            beforeOpen: (input) => Ref.set(gate, input.promptSuggestions!),
           }),
         ),
       ),
