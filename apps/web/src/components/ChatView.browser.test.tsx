@@ -176,7 +176,11 @@ it("a new draft does not load its reserved thread before the server lists it", a
 
 it("a saved draft keeps a dismissed branch change hidden until the checkout changes", async () => {
   const thread = threadWithHistory("branch-notice", 1);
-  using _environment = installFakeEnvironment([thread]);
+  // A distinct workspace keeps this checkout separate from cached VCS subscriptions.
+  using _environment = installFakeEnvironment([thread], {
+    withoutProjects: true,
+    extraProjects: [{ id: PROJECT_ID, title: "branch-notice" }],
+  });
   const status = liveValue({
     _tag: "snapshot",
     local: {
@@ -191,8 +195,11 @@ it("a saved draft keeps a dismissed branch change hidden until the checkout chan
   });
   using _status = answerRpc(WS_METHODS.subscribeVcsStatus, status.subscribe);
   const ref = scopeThreadRef(ENVIRONMENT_ID, thread.id);
-  useComposerDraftStore.getState().setPrompt(ref, "Add a column");
   await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  const editor = page.getByTestId("composer-editor");
+  await userEvent.click(editor);
+  await insertText("Add a column");
+  await expect.element(editor).toHaveTextContent("Add a column");
   const restore = page.getByRole("button", { name: "Restore branch" });
   await expect.element(restore).toBeVisible();
   await page.getByRole("button", { name: "Dismiss branch change notice" }).click();
