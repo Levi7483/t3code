@@ -93,9 +93,10 @@ it("Keep all waits for drafts, retries a refusal and leaves Finish to the user",
   await button(FRAMEWORK, "Cancel").click();
   await keepAll.click();
   await expect.element(page.getByText(refused)).toBeVisible();
-  await expect.element(page.getByText("0 of 2 decisions answered")).toBeVisible();
+  await expect.element(button(FRAMEWORK, "Keep")).toHaveAttribute("aria-pressed", "false");
+  await expect.element(button(COLORS, "Keep")).toHaveAttribute("aria-pressed", "false");
   await keepAll.click();
-  await expect.element(page.getByText("2 of 2 decisions answered")).toBeVisible();
+  await expect.element(button(FRAMEWORK, "Keep")).toHaveAttribute("aria-pressed", "true");
   await expect.element(keepAll).not.toBeInTheDocument();
   await expect.element(button(COLORS, "Keep")).toHaveAttribute("aria-pressed", "true");
   await expect.element(button(COLORS, "Change")).toBeEnabled();

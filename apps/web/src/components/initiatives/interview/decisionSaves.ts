@@ -175,6 +175,10 @@ export function useNewestInterview(listed: InitiativeInterview): InitiativeInter
     : { ...listed, decisions };
 }
 
+export function useHasPendingSave({ run, decisions }: InitiativeInterview) {
+  return useSaves((saves) => decisions.some((decision) => saves[keyOf(run.id, decision)]?.isOut));
+}
+
 /** Whether a save of the decision is out, and why the last one from this form failed. */
 export function useDecisionSave(
   runId: InitiativeRunId,
