@@ -1,3 +1,6 @@
+import { visibleApprovals, workerCard } from "@t3tools/client-runtime/composer-dismissals";
+import { composerDismissals } from "../../state/composerDismissals";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { useAtomValue } from "@effect/atom-react";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -7,16 +10,22 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { T, useGT, Var } from "gt-react-native";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { useEnvironmentScope } from "../../state/session";
-import { ScrollView, View } from "react-native";
+import { Pressable, ScrollView, View } from "react-native";
 import Animated, { useAnimatedStyle, type DerivedValue } from "react-native-reanimated";
 import { AppText } from "../../components/ui/AppText";
 import { childThreadApprovalsAtom, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { PendingApprovalCard } from "./PendingApprovalCard";
 
-function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
+function ChildApproval({
+  entry,
+  onDismiss,
+}: {
+  entry: ChildThreadApproval;
+  onDismiss: () => void;
+}) {
   const gt = useGT();
   const canRespond = useEnvironmentScope(entry.thread.environmentId, AuthOrchestrationOperateScope);
   const respond = useAtomCommand(threadEnvironment.respondToApproval, { reportFailure: false });
@@ -24,11 +33,27 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
   const [error, setError] = useState<string | null>(null);
   return (
     <View className="mx-3.5 my-2 gap-2">
-      <AppText className="font-t3-bold text-sm text-foreground">
-        <T>
-          Approval from <Var>{entry.title}</Var>
-        </T>
-      </AppText>
+      <View className="flex-row items-center gap-2">
+        <AppText className="flex-1 font-t3-bold text-sm text-foreground">
+          <T>
+            Approval from <Var>{entry.title}</Var>
+          </T>
+        </AppText>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt`Dismiss`}
+          disabled={responding}
+          onPress={onDismiss}
+          className="p-2 active:opacity-60"
+        >
+          <SymbolView
+            name="xmark"
+            size={14}
+            tintColorClassName="accent-icon-muted"
+            type="monochrome"
+          />
+        </Pressable>
+      </View>
       <PendingApprovalCard
         environmentId={entry.thread.environmentId}
         canOperateThread={canRespond}
@@ -72,7 +97,12 @@ export function ChildThreadApprovals({
   threadRef: ScopedThreadRef | null;
   maxHeight: DerivedValue<number>;
 }) {
-  const approvals = useAtomValue(childThreadApprovalsAtom(threadRef));
+  const saved = useSyncExternalStore(composerDismissals.subscribe, composerDismissals.getSnapshot);
+  const approvals = visibleApprovals(
+    useAtomValue(childThreadApprovalsAtom(threadRef)),
+    threadRef,
+    saved,
+  );
   const heightStyle = useAnimatedStyle(() => ({ maxHeight: Math.min(320, maxHeight.value / 2) }));
   if (approvals.length === 0) return null;
   return (
@@ -80,11 +110,8 @@ export function ChildThreadApprovals({
       <ScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled style={{ flexShrink: 1 }}>
         {approvals.map((entry) => (
           <ChildApproval
-            key={JSON.stringify([
-              entry.thread.environmentId,
-              entry.thread.threadId,
-              entry.approval.requestId,
-            ])}
+            key={workerCard(threadRef, entry).key}
+            onDismiss={() => composerDismissals.set([workerCard(threadRef, entry)], true)}
             entry={entry}
           />
         ))}

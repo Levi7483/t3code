@@ -9,17 +9,29 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-type ButtonProps = { label: string; disabled?: boolean; onPress: () => void };
+type ButtonProps = {
+  label: string;
+  accessibilityLabel?: string;
+  disabled?: boolean;
+  onPress: () => void;
+};
 
 vi.mock("react-native", () => ({
   Linking: { openURL: vi.fn() },
-  Pressable: ({ children, disabled, onPress }: ButtonProps & { children: ReactNode }) => (
-    <button type="button" disabled={disabled} onClick={onPress}>
+  Pressable: ({
+    children,
+    disabled,
+    onPress,
+    accessibilityLabel,
+  }: ButtonProps & { children: ReactNode }) => (
+    <button type="button" aria-label={accessibilityLabel} disabled={disabled} onClick={onPress}>
       {children}
     </button>
   ),
   View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
 }));
+vi.mock("expo-file-system", () => ({ File: class {}, Paths: {} }));
+vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn() }));
 vi.mock("../../components/ProviderIcon", () => ({ ProviderIcon: () => null }));
 vi.mock("../../components/ui/AppText", () => ({
@@ -81,8 +93,14 @@ describe("UsageLimitRecoveryCard", () => {
     );
     expect(container.textContent).toContain("ChatGPT usage limit reached");
     expect(container.textContent).not.toContain("did not report a reset time");
-    expect([...container.querySelectorAll("button")].map((button) => button.textContent)).toEqual(
-      actions,
-    );
+    expect(
+      [...container.querySelectorAll("button")].map(
+        (button) => button.textContent || button.getAttribute("aria-label"),
+      ),
+    ).toEqual([...actions, "Hide"]);
+    act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Hide"]')!.click());
+    expect(container.textContent).not.toContain("ChatGPT usage limit reached");
+    act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Show"]')!.click());
+    expect(container.textContent).toContain("ChatGPT usage limit reached");
   });
 });

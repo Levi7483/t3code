@@ -759,6 +759,37 @@ it("the card ignores clicks for a moment when something below it moves it", asyn
   await vi.waitFor(() => expect(opened.server.calls).toEqual([approval(["csv", "csv-1"])]));
 });
 
+it("dismissing a stacked approval leaves the request pending and only hides that version", async () => {
+  onTestFinished(() => localStorage.clear());
+  const options: ServePlanOptions = {
+    tasks: [plannedTask("csv", CSV, proposed)],
+    threads: (root) => [asking(looseWorker(root, "approver", "Export worker"), null, 0)],
+  };
+  const banner = page.getByText(/tasks? waits? for your approval$/);
+  const worker = page.getByRole("region", { name: "Approval from Export worker", exact: true });
+  const dismiss = { name: "Dismiss", exact: true };
+  {
+    await using opened = await openPlan("dismiss-stacked", "Threads", options);
+    await vi.waitFor(() => expect(worker.elements()).toHaveLength(2));
+    await worker.getByRole("button", dismiss).click();
+    await vi.waitFor(() => expect(worker.elements()).toHaveLength(1));
+    await expect.element(banner).toBeVisible();
+    await page.getByRole("button", { name: "Collapse tasks to approve" }).click();
+    await page.elementLocator(banner.element().parentElement!).getByRole("button", dismiss).click();
+    await expect.element(banner).not.toBeInTheDocument();
+    expect(opened.server.calls).toEqual([]);
+  }
+  await using opened = await openPlan("dismiss-stacked", "Threads", options);
+  await expect.element(opened.panel.getByText("Export worker").first()).toBeVisible();
+  await expect.element(banner).not.toBeInTheDocument();
+  expect(worker.elements()).toHaveLength(1);
+  await opened.show("Tasks");
+  await expect.element(approveOf(opened.panel, CSV)).toBeVisible();
+  opened.server.change("csv", { fingerprint: "csv-2" });
+  await expect.element(banner).toBeVisible();
+  expect(opened.server.calls).toEqual([]);
+});
+
 it("a hidden approval banner stays hidden after a reload, until the Tasks tab shows it again", async () => {
   onTestFinished(() => localStorage.clear());
   const [approver, asker] = ["Export worker", "Search worker"];

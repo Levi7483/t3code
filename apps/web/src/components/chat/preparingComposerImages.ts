@@ -161,7 +161,9 @@ export type HeldComposerSendResult =
   | { readonly status: "cancelled" };
 
 const heldSends = new Map<string, (result: HeldComposerSendResult) => void>();
-const useHeldSendStore = create<{ readonly targetKeys: Readonly<Record<string, true>> }>(() => ({
+const useHeldSendStore = create<{
+  readonly targetKeys: Readonly<Record<string, number | undefined>>;
+}>(() => ({
   targetKeys: {},
 }));
 let preparedImagesJoiningDraft = false;
@@ -177,7 +179,11 @@ export function invalidatePendingSubmit(targetKey: string) {
 
 /** Whether a send from the target's draft is waiting on its images to finish preparing. */
 export function useComposerSendHeld(targetKey: string): boolean {
-  return useHeldSendStore((state) => state.targetKeys[targetKey] === true);
+  return useHeldComposerSendId(targetKey) !== undefined;
+}
+
+export function useHeldComposerSendId(targetKey: string) {
+  return useHeldSendStore((state) => state.targetKeys[targetKey]);
 }
 
 export function cancelHeldComposerSend(targetKey: string): void {
@@ -285,7 +291,7 @@ export function holdComposerSend(
       draft = next;
     });
     useHeldSendStore.setState((state) => ({
-      targetKeys: { ...state.targetKeys, [targetKey]: true },
+      targetKeys: { ...state.targetKeys, [targetKey]: Date.now() },
     }));
   });
 }

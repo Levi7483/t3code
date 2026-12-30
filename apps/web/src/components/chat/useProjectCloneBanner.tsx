@@ -1,3 +1,4 @@
+import { cloneVersion } from "@t3tools/client-runtime/composer-dismissals";
 import { T, msg, useGT, useMessages } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
@@ -79,6 +80,7 @@ export function useProjectCloneBanner(activeProjectRef: ScopedProjectRef | null)
     if (activeProjectClone.phase === "running") {
       return {
         id: `project-clone:${projectId}`,
+        dismissalVersion: cloneVersion(activeProjectClone),
         variant: "info",
         icon: <DownloadIcon />,
         title: gt`Cloning ${{ name }}`,
@@ -101,6 +103,7 @@ export function useProjectCloneBanner(activeProjectRef: ScopedProjectRef | null)
     const cancelled = activeProjectClone.phase === "cancelled";
     return {
       id: `project-clone:${projectId}`,
+      dismissalVersion: cloneVersion(activeProjectClone),
       variant: cancelled ? "warning" : "error",
       icon: <DownloadIcon />,
       title: cancelled ? gt`Cancelled cloning ${{ name }}` : gt`Failed to clone ${{ name }}`,

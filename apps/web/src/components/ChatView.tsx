@@ -116,7 +116,7 @@ import {
   cancelHeldComposerSend,
   countPreparingComposerImages,
   invalidatePendingSubmit,
-  useComposerSendHeld,
+  useHeldComposerSendId,
 } from "./chat/preparingComposerImages";
 import { useUsageLimitsPanel } from "./chat/useUsageLimitsPanel";
 import { useWorktreeSetup } from "./chat/useWorktreeSetup";
@@ -3143,7 +3143,7 @@ export default function ChatView(props: ChatViewProps) {
     activePendingApproval === null && pendingUserInputs.length === 0 && !queuedRunEdit.isEditing;
   const freshSessionCommandAvailable = freshSessionAvailable && canRunThreadCommand;
   const composerDraftTargetKey = composerTargetKey(composerDraftTarget);
-  const composerSendHeld = useComposerSendHeld(composerDraftTargetKey);
+  const heldSendId = useHeldComposerSendId(composerDraftTargetKey);
   const cancelHeldSendStable = useStableCallback(() => {
     cancelHeldComposerSend(composerDraftTargetKey);
     focusComposerStable();
@@ -3270,14 +3270,15 @@ export default function ChatView(props: ChatViewProps) {
       freshSessionPending && activePendingApproval === null
         ? [freshSessionBannerItem(() => disarmFreshSession(routeThreadKey), messages)]
         : [];
-    const heldSendItems = composerSendHeld
-      ? [
-          heldComposerSendBannerItem(
-            { draftTarget: composerDraftTarget, onCancel: cancelHeldSendStable },
-            messages,
-          ),
-        ]
-      : [];
+    const heldSendItems =
+      heldSendId !== undefined
+        ? [
+            heldComposerSendBannerItem(
+              { draftTarget: composerDraftTarget, onCancel: cancelHeldSendStable, heldSendId },
+              messages,
+            ),
+          ]
+        : [];
     if (!localCheckoutBranchMismatch || !showBranchMismatchBanner || !activeBranchMismatchKey) {
       return [
         ...feedbackBannerItems,
@@ -4498,7 +4499,7 @@ export default function ChatView(props: ChatViewProps) {
                   >
                     {initiative && activeThreadRef ? (
                       <>
-                        <RunCard threadRef={activeThreadRef} className="mb-2" />
+                        <RunCard threadRef={activeThreadRef} className="mb-2" aboveComposer />
                         <PlanApprovalCard threadRef={activeThreadRef} initiative={initiative} />
                       </>
                     ) : null}
@@ -4794,7 +4795,11 @@ export default function ChatView(props: ChatViewProps) {
                         // Out of flow, like the headline, so a notice never moves the centered composer.
                         // Short windows keep the notice in flow so it can use the space above.
                         <div className="absolute inset-x-0 top-full flex flex-col gap-1 pt-4 [@media(max-height:34rem)]:static">
-                          <ComposerBannerStack items={composerBannerItems} detached />
+                          <ComposerBannerStack
+                            items={composerBannerItems}
+                            scope={composerDraftTargetKey}
+                            detached
+                          />
                         </div>
                       ) : null}
                     </div>

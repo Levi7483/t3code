@@ -1,3 +1,5 @@
+import { handoffCard } from "@t3tools/client-runtime/composer-dismissals";
+import { ComposerNotice } from "./ComposerNotice";
 import { useAtomValue } from "@effect/atom-react";
 import { StackActions, useIsFocused, useNavigation } from "@react-navigation/native";
 import {
@@ -5,7 +7,10 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { environmentTurnedOff } from "@t3tools/client-runtime/state/connections";
-import { threadAwaitsAdoption } from "@t3tools/client-runtime/state/peerLinks";
+import {
+  threadAwaitsAdoption,
+  threadHandoffClosesComposer,
+} from "@t3tools/client-runtime/state/peerLinks";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { useGT } from "gt-react-native";
 import { useEffect, useEffectEvent, useState } from "react";
@@ -50,7 +55,7 @@ function AdoptMovedThread(props: {
       failure instanceof Error ? failure.message : gt`Try again.`,
     );
   };
-  return (
+  const content = (
     <View className="mx-3 mb-2 gap-2 rounded-xl border border-border-subtle bg-screen p-3">
       <Text className="text-sm font-t3-bold text-foreground">
         {gt`This thread was moved here over a limited link`}
@@ -67,6 +72,11 @@ function AdoptMovedThread(props: {
         />
       ) : null}
     </View>
+  );
+  return (
+    <ComposerNotice card={handoffCard(props.thread)} busy={adopting}>
+      {content}
+    </ComposerNotice>
   );
 }
 
@@ -182,7 +192,7 @@ export function ThreadHandoffCard({ thread }: { readonly thread: EnvironmentThre
           ? handoff.lastError
           : null;
 
-  return (
+  const content = (
     <View className="mx-3 mb-2 gap-2 rounded-xl border border-border-subtle bg-screen p-3">
       <Text
         className={cn(
@@ -238,5 +248,12 @@ export function ThreadHandoffCard({ thread }: { readonly thread: EnvironmentThre
         </View>
       ) : null}
     </View>
+  );
+  return threadHandoffClosesComposer(handoff) ? (
+    content
+  ) : (
+    <ComposerNotice card={handoffCard(thread)} busy={cancelling}>
+      {content}
+    </ComposerNotice>
   );
 }

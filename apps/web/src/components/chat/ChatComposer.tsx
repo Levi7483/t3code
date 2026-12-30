@@ -5100,7 +5100,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       )}
       <ComposerBanner.Dock>
         <ComposerBanner.Column>
-          <ComposerBannerStack items={shelfItems} />
+          <ComposerBannerStack items={shelfItems} scope={composerDraftTargetKey} />
           <ReadAloudBar />
           {showComposerTopDrawer ? (
             <ComposerBanner.Attachment>

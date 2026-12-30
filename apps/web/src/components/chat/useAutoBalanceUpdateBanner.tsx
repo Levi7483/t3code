@@ -108,6 +108,13 @@ export function useAutoBalanceUpdateBanner(
         )}`;
   return {
     id: `auto-balance-server-updates-${dismissedNotices.size}`,
+    dismissalVersion: JSON.stringify(
+      machines.map(({ environmentId, targetVersion, state }) => [
+        environmentId,
+        targetVersion,
+        state.status,
+      ]),
+    ),
     variant: failed ? "error" : "default",
     group: "environment",
     icon: <ComposerServerUpdateIcon status={status} />,

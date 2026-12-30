@@ -1,3 +1,5 @@
+import { cloneCard } from "@t3tools/client-runtime/composer-dismissals";
+import { ComposerNotice } from "./ComposerNotice";
 import { T, useGT, useMessages, Var } from "gt-react-native";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { DraftEnvironmentControl } from "./DraftEnvironmentControl";
@@ -1014,26 +1016,30 @@ export function NewTaskDraftScreen(props: {
     <View className="pb-1">
       {projectClone && projectClone.phase !== "done" && selectedProject ? (
         <View className="px-1 pb-2">
-          <ProjectCloneBanner
-            clone={projectClone}
-            onCancel={() =>
-              void runCloneAction(gt`Failed to cancel clone`, () =>
-                cancelProjectClone({
-                  environmentId: selectedProject.environmentId,
-                  input: { projectId: selectedProject.id },
-                }),
-              )
-            }
-            onRetry={() =>
-              void runCloneAction(gt`Failed to retry clone`, () =>
-                retryProjectClone({
-                  environmentId: selectedProject.environmentId,
-                  input: { projectId: selectedProject.id },
-                }),
-              )
-            }
-            onRemove={() => void removeClonedProject()}
-          />
+          <ComposerNotice
+            card={cloneCard(flow.draftKey, selectedProject.environmentId, projectClone)}
+          >
+            <ProjectCloneBanner
+              clone={projectClone}
+              onCancel={() =>
+                void runCloneAction(gt`Failed to cancel clone`, () =>
+                  cancelProjectClone({
+                    environmentId: selectedProject.environmentId,
+                    input: { projectId: selectedProject.id },
+                  }),
+                )
+              }
+              onRetry={() =>
+                void runCloneAction(gt`Failed to retry clone`, () =>
+                  retryProjectClone({
+                    environmentId: selectedProject.environmentId,
+                    input: { projectId: selectedProject.id },
+                  }),
+                )
+              }
+              onRemove={() => void removeClonedProject()}
+            />
+          </ComposerNotice>
         </View>
       ) : null}
       {viewportHeight < SHORT_DRAFT_VIEWPORT_HEIGHT ? contextControls : null}

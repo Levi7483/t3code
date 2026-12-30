@@ -116,9 +116,20 @@ function usageLimitRecoveryBannerItem(
             ? resolve(msg`Reset ${{ time: formattedTime }}`)
             : resolve(msg`Resets ${{ time: formattedTime }}`)
         : resolve(msg("Reset time unavailable; retry manually"));
+  const dismissalVersion = JSON.stringify([
+    errorCode,
+    resetAt,
+    displayAt,
+    resetPassed,
+    displayPassed,
+    canSchedule,
+    resumes,
+    props.snoozedUntil,
+  ]);
   if (!chatGptLimit) {
     return {
       id: `usage-limit-recovery:${runId}`,
+      dismissalVersion,
       variant: "warning",
       group: "environment",
       icon: <GaugeIcon />,
@@ -130,6 +141,7 @@ function usageLimitRecoveryBannerItem(
   // OpenAI's partner guidelines specify this ChatGPT notice and its actions.
   return {
     id: `usage-limit-recovery:${runId}`,
+    dismissalVersion,
     variant: "warning",
     group: "environment",
     icon: <OpenAI aria-hidden="true" />,

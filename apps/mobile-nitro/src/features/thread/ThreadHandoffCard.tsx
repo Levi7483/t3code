@@ -1,6 +1,11 @@
+import { handoffCard } from "@t3tools/client-runtime/composer-dismissals";
+import { ComposerNotice } from "./ComposerNotice.tsx";
 import { useAtomValue } from "@effect/atom-react";
 import { environmentTurnedOff } from "@t3tools/client-runtime/state/connections";
-import { threadAwaitsAdoption } from "@t3tools/client-runtime/state/peerLinks";
+import {
+  threadAwaitsAdoption,
+  threadHandoffClosesComposer,
+} from "@t3tools/client-runtime/state/peerLinks";
 import {
   isAtomCommandInterrupted,
   runAtomCommand,
@@ -57,7 +62,7 @@ function AdoptMovedThread(props: {
     );
   };
 
-  return (
+  const content = (
     <View
       layout={{ gap: 8, padding: 12, borderWidth: 1 }}
       style={{ background: theme.screen, borderColor: theme.borderSubtle, cornerRadius: 12 }}
@@ -79,6 +84,11 @@ function AdoptMovedThread(props: {
         />
       ) : null}
     </View>
+  );
+  return (
+    <ComposerNotice card={handoffCard(props.thread)} busy={adopting}>
+      {content}
+    </ComposerNotice>
   );
 }
 
@@ -210,7 +220,7 @@ function ThreadHandoffCardContent(props: { readonly thread: EnvironmentThreadShe
           ? handoff.lastError
           : null;
 
-  return (
+  const content = (
     <View
       layout={{ gap: 8, padding: 12, borderWidth: 1 }}
       style={{ background: theme.screen, borderColor: theme.borderSubtle, cornerRadius: 12 }}
@@ -276,5 +286,12 @@ function ThreadHandoffCardContent(props: { readonly thread: EnvironmentThreadShe
         </View>
       ) : null}
     </View>
+  );
+  return threadHandoffClosesComposer(handoff) ? (
+    content
+  ) : (
+    <ComposerNotice card={handoffCard(thread)} busy={cancelling}>
+      {content}
+    </ComposerNotice>
   );
 }

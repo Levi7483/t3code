@@ -344,6 +344,16 @@ it.each(["new", "existing"] as const)(
     await expect.element(waitingButton).toBeDisabled();
     await expect.element(waitingButton).toHaveAttribute("aria-busy", "true");
 
+    const notice = page.getByText("Sending once image is ready");
+    const card = page.elementLocator(notice.element().closest("[data-slot=composer-banner]")!);
+    await card.getByRole("button", { name: "Dismiss", exact: true }).click();
+    await expect.element(notice).not.toBeInTheDocument();
+    await expect.element(waitingButton).toBeDisabled();
+    await page.getByRole("button", { name: "Show notice details", exact: true }).click();
+    await expect.element(notice).toBeVisible();
+    await userEvent.click(editor);
+    await userEvent.keyboard("{End}");
+
     // Typing disarms the queued send and keeps the edit.
     await userEvent.keyboard(" now");
     await expect.element(page.getByText("Sending once image is ready")).not.toBeInTheDocument();

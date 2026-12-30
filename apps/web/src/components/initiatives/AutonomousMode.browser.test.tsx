@@ -2,7 +2,7 @@ import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import type { InitiativeRunStartInput } from "@t3tools/contracts/initiativeRun";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
-import { expect, it, vi } from "vite-plus/test";
+import { expect, it, onTestFinished, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
@@ -60,6 +60,19 @@ const startsOf = (server: ReturnType<typeof serveInterview>) =>
   server.calls.flatMap(({ method, input }) =>
     method === WS_METHODS.initiativeRunStart ? [input as InitiativeRunStartInput] : [],
   );
+
+it("dismissing the interview in chat keeps the panel available and shows a changed run", async () => {
+  onTestFinished(() => localStorage.clear());
+  await using run = await openRun("dismiss-run", {});
+  const cards = page.getByRole("region", { name: "Autonomous run" });
+  await vi.waitFor(() => expect(cards.elements()).toHaveLength(2));
+  await cards.getByRole("button", { name: "Dismiss", exact: true }).click();
+  await vi.waitFor(() => expect(cards.elements()).toHaveLength(1));
+  await expect.element(cards.getByRole("link", { name: "Open interview" })).toBeVisible();
+  expect(run.server.calls).toEqual([]);
+  run.server.setRun({ revision: 2 });
+  await vi.waitFor(() => expect(cards.elements()).toHaveLength(2));
+});
 
 it("starts with the goal and the ticked tasks, and leaves the others to the user", async () => {
   await using run = await openRun("run-start", { neverRan: true, plan: { tasks: TASKS } });

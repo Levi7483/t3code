@@ -1,3 +1,5 @@
+import { cloneCard } from "@t3tools/client-runtime/composer-dismissals";
+import { ComposerNotice } from "../thread/ComposerNotice.tsx";
 import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
 import { useAtomValue } from "@effect/atom-react";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -630,7 +632,9 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
             paddingBottom: 8,
           }}
         >
-          <ProjectCloneBanner clone={clone} project={project} />
+          <ComposerNotice card={cloneCard(draftKey, project.environmentId, clone)}>
+            <ProjectCloneBanner clone={clone} project={project} />
+          </ComposerNotice>
         </View>
       ) : null}
       {threadRef === null || project === null ? null : (

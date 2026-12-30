@@ -12,6 +12,8 @@ import { observeResize } from "~/lib/observeResize";
 import { initiativeTasksAtom, useInitiativePlanSupported } from "~/state/initiativeTasks";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
+import { ComposerBanner } from "../chat/ComposerBanner";
+import { composerDismissals, useComposerDismissals } from "../chat/composerDismissals";
 import { LandedClickGuard, useLandedClicks } from "../chat/LandedClickGuard";
 import { Button } from "../ui/button";
 import { UpdatesStopped } from "./PanelMessage";
@@ -63,7 +65,7 @@ function LiveCard({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
   );
   const list = useAtomValue(initiativeTasksAtom(key));
   const tasks = list ?? [];
-  const shown = useClientSettings((settings) => settings.showInitiativeApprovalBanner);
+  const enabled = useClientSettings((settings) => settings.showInitiativeApprovalBanner);
   const collapsed = useCollapsedProposals((byThread) => byThread[key]);
   const canChange = useCanDecidePlan(threadRef);
   const cardRef = useRef<HTMLDivElement>(null);
@@ -74,6 +76,19 @@ function LiveCard({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
   );
   const waiting = tasks.filter(awaitsApproval);
   const proposals = waiting.map(({ id, plan }) => JSON.stringify([id, plan?.fingerprint]));
+  const card = {
+    key: JSON.stringify(["plan", key]),
+    version: JSON.stringify([proposals.toSorted(), query.error !== null]),
+  };
+  const saved = useComposerDismissals();
+  const shown = enabled && saved.get(card.key) !== card.version;
+  const dismiss = (
+    <ComposerBanner.Dismiss
+      type="button"
+      aria-label={gt`Dismiss`}
+      onClick={() => composerDismissals.set([card], true)}
+    />
+  );
   const open = proposals.some((proposal) => collapsed?.includes(proposal) !== true);
   const count = waiting.length;
   useForgetDecided(threadRef, shown && open);
@@ -83,8 +98,9 @@ function LiveCard({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
     <div ref={cardRef} tabIndex={-1} className="outline-none" {...focus}>
       {!shown ? null : count === 0 ? (
         list === null && query.error !== null ? (
-          <div className="mb-2 rounded-lg border border-border bg-background px-3 py-2">
+          <div className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-2">
             <UpdatesStopped query={query} />
+            {dismiss}
           </div>
         ) : null
       ) : (
@@ -125,6 +141,7 @@ function LiveCard({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
             >
               <T context="verb, hides the approval banner">Hide</T>
             </Button>
+            {dismiss}
           </div>
           {query.error === null ? null : (
             <div className="border-t border-border/60 px-3 py-2">
