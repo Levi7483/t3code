@@ -1499,49 +1499,56 @@ it.effect("only a Stop or an archive of the coordinator holds what was approved 
   ),
 );
 
-it.effect("a deleted success still separates failures after an interrupted purge", () =>
-  withQueue((t3) =>
-    Effect.gen(function* () {
-      const website = yield* t3.create();
-      const server = yield* t3.serve;
-      yield* t3.plan(website, ["A", "B", "C", "D"]);
-      yield* pass;
-      expect(t3.started()).toEqual(["A", "B", "C"]);
-      yield* server.crash;
-      yield* t3.end("A", "failed");
-      yield* TestClock.adjust("1 second");
-      const at = DateTime.formatIso(yield* DateTime.now);
-      yield* t3.end("B", "completed");
-      yield* TestClock.adjust("1 second");
-      yield* t3.end("C", "failed");
-      const id = initiativeWorkerThreadId(t3.starts[1]!.commandId);
-      yield* t3.changeWorker("B", "thread.deleted", { deletedAt: yield* DateTime.now });
-      const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2.pipe(
-        Effect.provide(ProjectionMaintenance.layer),
-        Effect.provideService(SqlClient.SqlClient, t3.sql),
-      );
-      yield* t3.sql`CREATE TEMP TRIGGER interrupt_purge BEFORE UPDATE OF title
+it.effect.each([false, true])(
+  "a deleted success still separates failures after cleanup (offline=%s)",
+  (offline) =>
+    withQueue((t3) =>
+      Effect.gen(function* () {
+        const website = yield* t3.create();
+        const server = yield* t3.serve;
+        yield* t3.plan(website, ["A", "B", "C", "D"]);
+        yield* pass;
+        expect(t3.started()).toEqual(["A", "B", "C"]);
+        yield* server.crash;
+        yield* t3.end("A", "failed");
+        yield* TestClock.adjust("1 second");
+        const at = DateTime.formatIso(yield* DateTime.now);
+        yield* t3.end("B", "completed");
+        yield* TestClock.adjust("1 second");
+        yield* t3.end("C", "failed");
+        const id = initiativeWorkerThreadId(t3.starts[1]!.commandId);
+        yield* t3.changeWorker("B", "thread.deleted", { deletedAt: yield* DateTime.now });
+        const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2.pipe(
+          Effect.provide(ProjectionMaintenance.layer),
+          Effect.provideService(SqlClient.SqlClient, t3.sql),
+        );
+        if (offline) {
+          yield* maintenance.pruneEventStore(Effect.void, { offline });
+        } else {
+          // Interrupt the batched purge after it removes the runs, before it marks the thread purged.
+          yield* t3.sql`CREATE TEMP TRIGGER interrupt_purge BEFORE UPDATE OF title
         ON orchestration_v2_projection_threads BEGIN SELECT RAISE(ABORT, 'stop purge'); END`;
-      yield* maintenance.purgeDeletedThread(id).pipe(Effect.flip);
-      yield* t3.sql`DROP TRIGGER interrupt_purge`;
-      expect(
-        yield* t3.sql`SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id = ${id}`,
-      ).toEqual([]);
-      const next = yield* t3.serve;
-      yield* pass;
-      const saved =
-        yield* t3.sql`SELECT first_turn, first_turn_at FROM initiative_worker_starts WHERE worker_thread_id = ${id}`;
-      expect({
-        saved,
-        stopped: (yield* next.shows(website)).queue!.stopped,
-        starts: t3.started(),
-      }).toEqual({
-        saved: [{ first_turn: "succeeded", first_turn_at: at }],
-        stopped: null,
-        starts: ["A", "B", "C", "D"],
-      });
-    }),
-  ),
+          yield* maintenance.purgeDeletedThread(id).pipe(Effect.flip);
+          yield* t3.sql`DROP TRIGGER interrupt_purge`;
+        }
+        expect(
+          yield* t3.sql`SELECT run_id FROM orchestration_v2_projection_runs WHERE thread_id = ${id}`,
+        ).toEqual([]);
+        const next = yield* t3.serve;
+        yield* pass;
+        const saved =
+          yield* t3.sql`SELECT first_turn, first_turn_at FROM initiative_worker_starts WHERE worker_thread_id = ${id}`;
+        expect({
+          saved,
+          stopped: (yield* next.shows(website)).queue!.stopped,
+          starts: t3.started(),
+        }).toEqual({
+          saved: [{ first_turn: "succeeded", first_turn_at: at }],
+          stopped: null,
+          starts: ["A", "B", "C", "D"],
+        });
+      }),
+    ),
 );
 
 it.effect("two workers that fail in a row stop the queue until it is continued", () =>

@@ -722,9 +722,13 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       const now = DateTime.formatIso(yield* DateTime.now);
       return yield* sql.withTransaction(
         Effect.gen(function* () {
+          // Offline doctor opens older databases without running migrations.
+          const [workerStarts] = yield* sql`
+            SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'initiative_worker_starts'
+          `;
           let purged = 0;
           for (const { thread_id: threadId } of threads) {
-            yield* saveDeletedFirstTurn(sql, threadId, now);
+            if (workerStarts) yield* saveDeletedFirstTurn(sql, threadId, now);
             const tombstone = sql`(
               SELECT json_remove(json_set(payload_json, '$.title', ${DELETED_THREAD_TITLE}), '$.guestShare')
               FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}
