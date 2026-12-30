@@ -69,7 +69,7 @@ import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
-import { makeRun } from "../../testkit/PersistenceFixtures.ts";
+import { makeMessage, makeRun, makeTurnItem } from "../../testkit/PersistenceFixtures.ts";
 import { layerRealGit } from "../../testkit/ProviderTurnStartFixtures.ts";
 import * as RuntimeLayer from "./runtimeLayer.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
@@ -450,6 +450,7 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
       ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
     >;
     readonly beforeOpen?: (input: {
+      readonly promptSuggestions?: Effect.Effect<boolean>;
       readonly providerSessionId: ProviderSessionId;
       readonly initialProviderItemIdentityVersion?: 2;
     }) => Effect.Effect<void>;
@@ -702,6 +703,7 @@ function layerTest(input: {
     ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
   >;
   readonly beforeOpen?: (input: {
+    readonly promptSuggestions?: Effect.Effect<boolean>;
     readonly providerSessionId: ProviderSessionId;
     readonly initialProviderItemIdentityVersion?: 2;
   }) => Effect.Effect<void>;
@@ -2475,6 +2477,117 @@ it.effect(
         ),
       );
     }),
+);
+
+it.effect("keeps predictions off after a teaching turn until the matching skill is removed", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const settings = ServerSettings.layerTest();
+    const enabled = yield* Ref.make(Effect.succeed(false));
+    yield* Effect.gen(function* () {
+      const sink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const config = yield* ServerSettings.ServerSettingsService;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("lesson");
+      yield* sink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+      });
+      const open = Effect.gen(function* () {
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+        return providerSessionId;
+      });
+      const send = Effect.fnUntraced(function* (
+        ordinal: number,
+        text: string,
+        status: "pending" | "completed" = "completed",
+      ) {
+        const runId = idAllocator.derive.run({ threadId, ordinal });
+        const run = makeRun(threadId, runId, now, { ordinal });
+        yield* sink.write({
+          events: [
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "run.created",
+              threadId,
+              runId,
+              driver: CODEX_DRIVER,
+              occurredAt: now,
+              payload: run,
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "message.updated",
+              threadId,
+              runId,
+              occurredAt: now,
+              payload: makeMessage(threadId, run.userMessageId, now, { role: "user", text, runId }),
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "turn-item.updated",
+              threadId,
+              runId,
+              occurredAt: now,
+              payload: makeTurnItem(
+                threadId,
+                idAllocator.derive.userTurnItem({ messageId: run.userMessageId }),
+                now,
+                {
+                  type: "user_message",
+                  runId,
+                  ordinal,
+                  status,
+                  messageId: run.userMessageId,
+                  createdBy: "user",
+                  creationSource: "mobile",
+                  inputIntent: ordinal === 2 ? "steer" : "turn_start",
+                  text,
+                  attachments: [],
+                },
+              ),
+            },
+          ],
+        });
+      });
+      const session = yield* open;
+      yield* send(1, "Explain unpack and $unpack-more");
+      assert.isTrue(yield* yield* Ref.get(enabled));
+      yield* send(2, "Use $socratic-tutor.", "pending");
+      assert.isTrue(yield* yield* Ref.get(enabled));
+      yield* send(2, "Use $socratic-tutor.");
+      assert.isFalse(yield* yield* Ref.get(enabled));
+      yield* manager.close(session);
+      yield* send(3, "What next?");
+      const resumed = yield* open;
+      assert.isFalse(yield* yield* Ref.get(enabled));
+      yield* config.updateSettings({ promptSuggestionExcludedSkills: ["unpack"] });
+      assert.isTrue(yield* yield* Ref.get(enabled));
+      yield* send(4, "/unpack help");
+      assert.isFalse(yield* yield* Ref.get(enabled));
+      yield* config.updateSettings({ promptSuggestionExcludedSkills: [] });
+      assert.isTrue(yield* yield* Ref.get(enabled));
+      yield* config.updateSettings({ promptSuggestionsEnabled: false });
+      assert.isFalse(yield* yield* Ref.get(enabled));
+      yield* manager.close(resumed);
+    }).pipe(
+      Effect.provide(
+        Layer.merge(
+          settings,
+          layerTest({
+            state,
+            serverSettingsLayer: settings,
+            beforeOpen: (input) => Ref.set(enabled, input.promptSuggestions!),
+          }),
+        ),
+      ),
+    );
+  }),
 );
 
 it.effect(
