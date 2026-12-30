@@ -78,6 +78,33 @@ const confirmation = () => page.getByRole("alertdialog");
 const methods = (server: ReturnType<typeof serveInterview>) =>
   server.calls.map(({ method }) => method);
 
+it("Keep all waits for drafts, retries a refusal and leaves Finish to the user", async () => {
+  const refused = "The interview changed. Review it before trying again.";
+  await using opened = await openInterview("interview-keep-all", {
+    decisions: [decision(FRAMEWORK, []), decision(COLORS, [])],
+    keepAllCount: 2,
+    reply: (save, index) => (index === 0 ? refusedInterview("changed", refused) : save),
+  });
+  const keepAll = page.getByRole("button", { name: "Keep all", exact: true });
+  await expect.element(keepAll).toBeEnabled();
+  await button(FRAMEWORK, "Change").click();
+  await page.getByLabelText("What do you want instead?").fill("Astro");
+  await expect.element(keepAll).toBeDisabled();
+  await button(FRAMEWORK, "Cancel").click();
+  await keepAll.click();
+  await expect.element(page.getByText(refused)).toBeVisible();
+  await expect.element(page.getByText("0 of 2 decisions answered")).toBeVisible();
+  await keepAll.click();
+  await expect.element(page.getByText("2 of 2 decisions answered")).toBeVisible();
+  await expect.element(keepAll).not.toBeInTheDocument();
+  await expect.element(button(COLORS, "Keep")).toHaveAttribute("aria-pressed", "true");
+  await expect.element(button(COLORS, "Change")).toBeEnabled();
+  await finish().click();
+  await expect.element(dialog()).toBeVisible();
+  const sent = { method: WS_METHODS.initiativeRunKeepAll, input: { fingerprint: "seen-1" } };
+  expect(opened.server.calls).toMatchObject([sent, sent]);
+});
+
 it("puts what matters most first, and small choices apart", async () => {
   await using _ = await openInterview("interview-order", {
     decisions: [
