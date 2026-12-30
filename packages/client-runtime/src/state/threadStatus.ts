@@ -1,3 +1,4 @@
+import * as DateTime from "effect/DateTime";
 import { msg } from "gt-i18n";
 import { resolveThreadConnectionStatus, type EnvironmentThreadShell } from "./models.ts";
 import { hasUnseenRunFailure } from "./threadSettled.ts";
@@ -6,7 +7,7 @@ export function testQueueStatus(queue: EnvironmentThreadShell["testQueue"]) {
   if (!queue) return null;
   return {
     label: msg`Tests queued · ${{ ahead: queue.ahead }} ahead`,
-    startedAt: new Date(queue.since).toISOString(),
+    startedAt: DateTime.formatIso(DateTime.makeUnsafe(queue.since)),
   };
 }
 

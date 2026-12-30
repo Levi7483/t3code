@@ -3620,17 +3620,17 @@ export const layerWithOptions = (
         return { persist, cancel };
       };
 
-      const startEventPump = (
+      const startEventPump = Effect.fn("ProviderSessionManager.startEventPump")(function* (
         entry: LiveSessionEntry,
         sessionClosed: Deferred.Deferred<void>,
         initialPersisted: OrchestrationV2ProviderSession,
-      ) => {
+      ) {
         let stoppedByProvider = false;
         let lastSessionStatus = entry.runtime.providerSession.status;
         const retryStalls = makeRetryStallWatch(entry);
         const testQueue = makeTestQueueTracker();
         const sessionUpdates = makeSessionUpdatePersister(entry, initialPersisted);
-        return entry.runtime.events.pipe(
+        return yield* entry.runtime.events.pipe(
           // Several adapters never end their event stream, and a parked pump retains the whole session.
           Stream.interruptWhen(Deferred.await(sessionClosed)),
           Stream.runForEach((nativeEvent) => {
@@ -3847,7 +3847,7 @@ export const layerWithOptions = (
           ),
           Effect.forkIn(layerScope),
         );
-      };
+      });
 
       // A reconfigured instance stops its processes; a cached session on it would fail every turn.
       const releaseWhenRetired = Effect.fn("ProviderSessionManager.releaseWhenRetired")(function* (
