@@ -15,8 +15,6 @@ import type { ComposerHandleRef } from "../../composerHandleContext";
 import {
   isThreadWokeUnseen,
   branchMismatchKey,
-  isBranchMismatchDismissedForSession,
-  shouldShowBranchMismatchBanner,
   chatActionErrorMessage,
   makeThreadErrorSetter,
 } from "../ChatView.logic";
@@ -346,27 +344,21 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
   const isRestoringThreadBranch =
     activeThreadKey !== null && restoringBranchThreadKeys.has(activeThreadKey);
   const [revealedBranchMismatchKey, setRevealedBranchMismatchKey] = useState<string | null>(null);
-  const [, setBranchMismatchDismissTick] = useState(0);
   const activeBranchMismatchKey = branchMismatchKey(
     activeThread?.id ?? null,
     localCheckoutBranchMismatch,
   );
   const needsDraftContentForMismatch =
-    localCheckoutBranchMismatch !== null &&
-    !isBranchMismatchDismissedForSession(activeBranchMismatchKey) &&
-    revealedBranchMismatchKey !== activeBranchMismatchKey;
+    localCheckoutBranchMismatch !== null && revealedBranchMismatchKey !== activeBranchMismatchKey;
   const composerHasDraftContent = useComposerDraftStore((store) =>
     needsDraftContentForMismatch
       ? composerDraftHasUserContent(store.getComposerDraft(composerDraftTarget))
       : false,
   );
-  const showBranchMismatchBanner = shouldShowBranchMismatchBanner({
-    hasMismatch: localCheckoutBranchMismatch !== null,
-    isDismissed: isBranchMismatchDismissedForSession(activeBranchMismatchKey),
-    composerHasContent: composerHasDraftContent,
-    wasShownForCurrentMismatch:
-      revealedBranchMismatchKey !== null && revealedBranchMismatchKey === activeBranchMismatchKey,
-  });
+  // Composer autofocus makes focus unreliable as draft intent.
+  const showBranchMismatchBanner =
+    activeBranchMismatchKey !== null &&
+    (composerHasDraftContent || revealedBranchMismatchKey === activeBranchMismatchKey);
   const nextRevealedBranchMismatchKey = showBranchMismatchBanner
     ? activeBranchMismatchKey
     : revealedBranchMismatchKey !== activeBranchMismatchKey
@@ -861,7 +853,6 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     onOpenRelatedThread,
     onOpenRelatedThreadStable,
     sendStandaloneCommand,
-    setBranchMismatchDismissTick,
     showBranchMismatchBanner,
     threadStatusLine,
   };

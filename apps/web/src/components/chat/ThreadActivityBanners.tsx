@@ -405,7 +405,6 @@ export function branchMismatchBannerItem(
     readonly restoreDisabled: boolean;
     readonly restoring: boolean;
     readonly onRestore: () => void;
-    readonly onDismiss: () => void;
   },
   resolve: MessageResolver = mSource,
 ): ComposerBannerStackItem {
@@ -428,7 +427,8 @@ export function branchMismatchBannerItem(
     />
   );
   return {
-    id: `branch-mismatch:${input.mismatchKey}`,
+    id: "branch-mismatch",
+    dismissalVersion: input.mismatchKey,
     variant: "info",
     icon: <GitBranchIcon />,
     title: (
@@ -445,6 +445,5 @@ export function branchMismatchBannerItem(
       </Button>
     ),
     dismissLabel: resolve(msg("Dismiss branch change notice")),
-    onDismiss: input.onDismiss,
   };
 }

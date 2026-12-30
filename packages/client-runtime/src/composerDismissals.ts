@@ -1,6 +1,7 @@
 import type { ProjectCloneSnapshot } from "@t3tools/contracts/projectClone";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { EnvironmentThreadShell } from "./state/shell.ts";
+import type { RuntimeSubagent } from "./state/subagentRuntime.ts";
 import type { ChildThreadApproval } from "./state/threadRequests.ts";
 
 export interface ComposerCard {
@@ -85,6 +86,13 @@ export function visibleApprovals(
     const { key, version } = workerCard(thread, entry);
     return saved.get(key) !== version;
   });
+}
+
+export function workflowCard(thread: ScopedThreadRef, workflow: RuntimeSubagent): ComposerCard {
+  return {
+    key: JSON.stringify(["workflow", thread.environmentId, thread.threadId, workflow.id]),
+    version: JSON.stringify([workflow.firstSeenAt, workflow.updatedAt, workflow.status]),
+  };
 }
 
 export function handoffCard(thread: EnvironmentThreadShell): ComposerCard {

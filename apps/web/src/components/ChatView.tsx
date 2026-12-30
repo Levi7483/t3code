@@ -459,7 +459,6 @@ import {
   buildLocalDraftThread,
   deriveCommittedServerUserMessageIds,
   deriveTimelineWorking,
-  dismissBranchMismatchForSession,
   shouldRenderPreviewMiniPlayer,
   deriveLockedProvider,
   resolveFileAttachmentUrl,
@@ -2957,7 +2956,6 @@ export default function ChatView(props: ChatViewProps) {
     isRestoringThreadBranch,
     onOpenRelatedThreadStable,
     sendStandaloneCommand,
-    setBranchMismatchDismissTick,
     showBranchMismatchBanner,
     threadStatusLine,
     shortcuts: threadLifecycleShortcuts,
@@ -3311,10 +3309,6 @@ export default function ChatView(props: ChatViewProps) {
           restoreDisabled: !canWriteSourceControl || isRestoringThreadBranch,
           restoring: isRestoringThreadBranch,
           onRestore: handleRestoreThreadBranchStable,
-          onDismiss: () => {
-            dismissBranchMismatchForSession(activeBranchMismatchKey);
-            setBranchMismatchDismissTick((tick) => tick + 1);
-          },
         },
         messages,
       ),
