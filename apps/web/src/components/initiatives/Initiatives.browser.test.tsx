@@ -1295,6 +1295,9 @@ it("answers a worker's questions in the panel, then opens the next request", asy
     answers: { zone: "UTC", formats: ["ISO", "EU"] },
   });
 
+  // The answer can arrive before the thread update that removes the request.
+  await expect.element(panel.getByText("Which formats should it read?")).not.toBeInTheDocument();
+
   const running = RunId.make("dates-run");
   addThread(
     worker("dates", dates.title, {

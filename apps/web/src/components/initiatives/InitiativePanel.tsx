@@ -114,7 +114,7 @@ import { useMovesBy } from "./useMovesBy";
 import { usePanelFocus } from "./usePanelFocus";
 import { INITIATIVE_FAILURE_TITLES, useInitiativeActions } from "./useInitiativeActions";
 import { type AskingThread, ignoreHeldEnter, useOpenRequest } from "./useOpenRequest";
-import { type useAskingRequests, WorkerRequests } from "./WorkerRequests";
+import { canToggleRequest, type useAskingRequests, WorkerRequests } from "./WorkerRequests";
 
 const TABS = [
   "threads",
@@ -610,7 +610,7 @@ function WorkerRow({
         </button>
         {saving ? (
           <Spinner size="sm" />
-        ) : workerAsksHere(worker) ? (
+        ) : workerAsksHere(worker) && canToggleRequest(asking) ? (
           <Button
             size="xs"
             variant={isOpen ? "ghost-muted" : "outline"}

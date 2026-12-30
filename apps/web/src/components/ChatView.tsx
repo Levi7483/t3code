@@ -78,6 +78,7 @@ import {
   hasActiveFamilySubagents,
 } from "./chat/threadSubagentsPanel.logic";
 import { subagentRequest } from "@t3tools/client-runtime/state/threads";
+import { requestResponseKey, useSentRequestKeys, visibleRequests } from "./chat/requestResponses";
 import { usePendingThreadRequests } from "./chat/usePendingThreadRequests";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { resolveWorktreeRepositorySelection } from "@t3tools/client-runtime/state/thread-repositories";
@@ -732,9 +733,17 @@ export default function ChatView(props: ChatViewProps) {
           runtime: serverRunState.runtime,
           ...fallbackRowCounts,
         });
-  const serverPendingRequests = useThreadStructureValue(
-    routeThreadDetailRef,
-    selectPendingRequests,
+  const rawRequests = useThreadStructureValue(routeThreadDetailRef, selectPendingRequests);
+  const sentQuestions = useSentRequestKeys(
+    rawRequests?.userInputs.map(({ requestId }) =>
+      requestResponseKey(environmentId, threadId, requestId),
+    ) ?? [],
+  );
+  const serverPendingRequests = visibleRequests(
+    rawRequests,
+    environmentId,
+    threadId,
+    sentQuestions,
   );
   const promptRef = useRef("");
   const localComposerRef = useRef<ChatComposerHandle | null>(null);
@@ -4341,7 +4350,8 @@ export default function ChatView(props: ChatViewProps) {
                       ? "approval"
                       : activePendingUserInput !== null ||
                           // A secret request has no runtime request; the shell carries it.
-                          activeThreadShell?.hasPendingUserInput === true
+                          (activeThreadShell?.hasPendingUserInput === true &&
+                            sentQuestions.length === 0)
                         ? "input"
                         : null
                   }

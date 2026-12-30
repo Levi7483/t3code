@@ -47,7 +47,13 @@ import { ComposerPendingUserInputPanel } from "../chat/ComposerPendingUserInputP
 import { ComposerPrimaryActions } from "../chat/ComposerPrimaryActions";
 import { useExplanationPlace } from "../chat/explanationPlace";
 import { LandedClickGuard } from "../chat/LandedClickGuard";
-import { finishResponse, requestResponseKey, useRequestResponses } from "../chat/requestResponses";
+import {
+  finishResponse,
+  requestResponseKey,
+  useRequestResponses,
+  useSentRequestKeys,
+  visibleRequests,
+} from "../chat/requestResponses";
 import {
   usePendingThreadRequests,
   usePendingUserInputDraft,
@@ -96,42 +102,27 @@ interface AskingRequests {
   readonly others: ReadonlyArray<EnvironmentThreadShell>;
 }
 
-const NOTHING_ASKED: AskingRequests = { cards: [], others: [] };
-const nothingAskedAtom = Atom.make(NOTHING_ASKED);
+export const canToggleRequest = (requests: AskingRequests | null) =>
+  requests === null || requests.cards.length > 0 || requests.others.length > 0;
+
+const nothingAskedAtom = Atom.make([]);
 
 const askingRequestsAtom = (
   threadsOf: (get: Atom.AtomContext, key: string) => ReadonlyArray<EnvironmentThreadShell>,
 ) =>
   Atom.family((key: string) =>
-    Atom.make((get): AskingRequests => {
-      const threads = threadsOf(get, key).toSorted(
-        (left, right) => askedAtMs(left) - askedAtMs(right),
-      );
-      const cards: Array<RequestCard> = [];
-      const others: Array<EnvironmentThreadShell> = [];
-      for (const thread of threads) {
-        const threadRef = scopeThreadRef(thread.environmentId, thread.id);
-        const requests = get(environmentThreadDetails.pendingRequestsAtom(threadRef));
-        const keyOf = (requestId: RuntimeRequestId) =>
-          requestResponseKey(thread.environmentId, thread.id, requestId);
-        const approvals = requests?.approvals ?? [];
-        const question = derivePendingUserInputs(requests?.userInputs ?? [])[0];
-        if (requests === null || (approvals.length === 0 && question === undefined)) {
-          others.push(thread);
-          continue;
-        }
-        for (const approval of approvals) {
-          const { requestId, createdAt } = approval;
-          cards.push({ key: keyOf(requestId), thread, createdAt, approval });
-        }
-        if (question !== undefined) {
-          const { requestId, createdAt } = question;
-          cards.push({ key: keyOf(requestId), thread, createdAt, approval: null, requests });
-        }
-      }
-      cards.sort((left, right) => left.createdAt.localeCompare(right.createdAt));
-      return { cards, others };
-    }),
+    Atom.make((get) =>
+      threadsOf(get, key)
+        .toSorted((left, right) => askedAtMs(left) - askedAtMs(right))
+        .map((thread) => ({
+          thread,
+          pending: get(
+            environmentThreadDetails.pendingRequestsAtom(
+              scopeThreadRef(thread.environmentId, thread.id),
+            ),
+          ),
+        })),
+    ),
   );
 
 const requestsAtoms = {
@@ -153,9 +144,39 @@ export function useAskingRequests(
   thread: ScopedThreadRef | null,
   of: keyof typeof requestsAtoms = "family",
 ): AskingRequests {
-  const { cards, others } = useAtomValue(
+  const threads = useAtomValue(
     thread === null ? nothingAskedAtom : requestsAtoms[of](threadKey(thread)),
   );
+  const sent = useSentRequestKeys(
+    threads.flatMap(
+      ({ thread, pending }) =>
+        pending?.userInputs.map(({ requestId }) =>
+          requestResponseKey(thread.environmentId, thread.id, requestId),
+        ) ?? [],
+    ),
+  );
+  const cards: Array<RequestCard> = [];
+  const others: Array<EnvironmentThreadShell> = [];
+  for (const { thread, pending } of threads) {
+    const requests = visibleRequests(pending, thread.environmentId, thread.id, sent);
+    const keyOf = (requestId: RuntimeRequestId) =>
+      requestResponseKey(thread.environmentId, thread.id, requestId);
+    const approvals = requests?.approvals ?? [];
+    const question = derivePendingUserInputs(requests?.userInputs ?? [])[0];
+    if (requests === null || (approvals.length === 0 && question === undefined)) {
+      if (!pending?.userInputs.length) others.push(thread);
+      continue;
+    }
+    for (const approval of approvals) {
+      const { requestId, createdAt } = approval;
+      cards.push({ key: keyOf(requestId), thread, createdAt, approval });
+    }
+    if (question !== undefined) {
+      const { requestId, createdAt } = question;
+      cards.push({ key: keyOf(requestId), thread, createdAt, approval: null, requests });
+    }
+  }
+  cards.sort((left, right) => left.createdAt.localeCompare(right.createdAt));
   return { cards: useArrivalOrder(cards, ({ key }) => key), others };
 }
 
