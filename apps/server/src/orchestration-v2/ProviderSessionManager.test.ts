@@ -3204,6 +3204,14 @@ it.effect("only an explicitly queued command can make the whole run wait for tes
     const end = tracker.observe({ ...start, turnItem: { ...item, status: "cancelled" } }, false);
     assert.isUndefined(deriveTestQueue(runId, [end.turnItem]));
     assert.isUndefined(read("T3_TEST_QUEUE 1\n"));
+
+    const snapshot = (output: string) =>
+      tracker.observe({ ...start, turnItem: { ...item, output } }, true).turnItem;
+    const reported = snapshot("T3_TEST_QUEUE 2");
+    assert.equal(deriveTestQueue(runId, [reported])?.ahead, 2);
+    const updated = snapshot("T3_TEST_QUEUE 2\nT3_TEST_QUEUE 1");
+    assert.equal(deriveTestQueue(runId, [updated])?.ahead, 1);
+    assert.isUndefined(deriveTestQueue(runId, [snapshot("T3_TEST_RUNNING")]));
   }),
 );
 
