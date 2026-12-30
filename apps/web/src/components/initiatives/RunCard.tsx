@@ -99,8 +99,8 @@ function ShownCard({
         className,
       )}
     >
-      <div className="flex flex-wrap items-center gap-2">
-        <p className="min-w-0 flex-1 basis-40 font-medium">
+      <div className={cn("flex flex-wrap items-center gap-2", onDismiss && "justify-end")}>
+        <p className={cn("min-w-0 flex-1 font-medium", onDismiss ? "basis-24" : "basis-40")}>
           {isReady ? (
             <T>Interview ready</T>
           ) : run.state === "closed" ? (
