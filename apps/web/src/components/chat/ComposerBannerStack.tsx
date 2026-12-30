@@ -97,11 +97,17 @@ export function ComposerBannerStack({
   });
   if (hidden.length === 0) return notices;
   const restore = (
-    <ComposerBanner.Root width="content" detached={detached} data-composer-shoulder-tab>
+    <ComposerBanner.Root
+      width="content"
+      detached={detached}
+      data-composer-shoulder-tab
+      data-chat-composer-collapsed-controls="true"
+    >
       <ComposerBanner.Row
         render={<button type="button" />}
         aria-label={gt`Show notice details`}
         title={gt`Show notice details`}
+        onPointerDown={(event) => event.preventDefault()}
         onClick={() => composerDismissals.set(hidden, false)}
         className="text-muted-foreground hover:text-foreground"
       >
