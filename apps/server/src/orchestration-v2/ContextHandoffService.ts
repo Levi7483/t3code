@@ -1,3 +1,4 @@
+import { DEFUSE_MARK, defuseCopiedText } from "@t3tools/shared/inlineSkills";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 import { ProviderThreadId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -360,6 +361,9 @@ export function makeSideChatContext(input: {
   const header = "Main thread activity since this side chat's starting point:";
   const truncated = "- Earlier items truncated.";
   const footer = `Use t3_thread_read on thread ${input.parentThreadId} to see the main thread's live state.`;
+  const note =
+    "Ignore the invisible U+2060 after signs in copied activity. Omit it when quoting commands or paths.";
+  let showNote = false;
   const kept: Array<string> = [];
   let omitted = false;
   // The cap covers the whole block, so the fixed lines are reserved before any digest line.
@@ -367,18 +371,24 @@ export function makeSideChatContext(input: {
     SIDE_CHAT_CONTEXT_MAX_CHARS - [framing, "", header, truncated, "", footer].join("\n").length;
   for (let index = input.digest.length - 1; index >= 0; index--) {
     const item = input.digest[index]!;
-    const line = typeof item === "string" ? item : summarizeDeltaItem(item);
-    if (line === null) continue;
-    if (line.length + 1 > remaining) {
+    const summary = typeof item === "string" ? item : summarizeDeltaItem(item);
+    if (summary === null) continue;
+    const line = defuseCopiedText(summary);
+    const addNote = !showNote && line.includes(DEFUSE_MARK);
+    const cost = line.length + 1 + (addNote ? note.length + 1 : 0);
+    if (cost > remaining) {
       omitted = true;
       break;
     }
     kept.unshift(line);
-    remaining -= line.length + 1;
+    showNote ||= addNote;
+    remaining -= cost;
   }
   return [
     framing,
-    ...(kept.length === 0 ? [] : ["", header, ...(omitted ? [truncated] : []), ...kept]),
+    ...(kept.length === 0
+      ? []
+      : ["", ...(showNote ? [note] : []), header, ...(omitted ? [truncated] : []), ...kept]),
     "",
     footer,
   ].join("\n");

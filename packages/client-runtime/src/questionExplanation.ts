@@ -1,6 +1,7 @@
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { DEFUSE_MARK, defuseCopiedText as defuse } from "@t3tools/shared/inlineSkills";
 import { graphemeCutIndex } from "@t3tools/shared/String";
 
 import type { EnvironmentThreadShell } from "./state/models.ts";
@@ -29,25 +30,6 @@ export interface QuestionToExplain {
 const MESSAGE_MAX_CHARS = 40_000;
 // No space after "…": a name cut there would end like a whole one, and Cursor would run it.
 const SHORTENED = "…[shortened]";
-
-/** A word joiner: invisible, and part of no skill, command or file name. */
-const DEFUSE_MARK = "\u2060";
-// What may keep its sign, because no provider finds a name there. In ASCII only: a web address, an
-// email address, `a/@b`, a slash inside a path, or the first one of `./a` or `~/a`.
-const HARMLESS = [
-  String.raw`https?:\/\/[\w.~:\/?#%&=+@-]+`,
-  String.raw`(?<=[a-zA-Z0-9])@(?=[\w-]+\.\w)`,
-  String.raw`(?<=[a-zA-Z0-9]\/)@`,
-  String.raw`(?<=[a-zA-Z0-9])\/`,
-  String.raw`(?<![^\s\/"'\x60([])(?:\.{1,2}|~)\/`,
-].join("|");
-// Every other sign before anything but a space counts as the start of a name. That is wider than
-// each provider's own rule: Pi takes a name in any script, and Codex finds one inside a word.
-const SIGNS = new RegExp(`(${HARMLESS})|[\\p{Sc}@/](?=\\S)`, "gu");
-
-/** Copied text is read and never acted on, so nothing in it may name a skill, command or file. */
-const defuse = (text: string) =>
-  text.replace(SIGNS, (sign, harmless?: string) => harmless ?? sign + DEFUSE_MARK);
 
 /** The same for a question asked again word for word, and different once anything in it changes. */
 export function questionExplanationDigest({ question, context }: QuestionToExplain): string {
