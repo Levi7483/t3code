@@ -91,7 +91,8 @@ export function visibleApprovals(
 export function workflowCard(thread: ScopedThreadRef, workflow: RuntimeSubagent): ComposerCard {
   return {
     key: JSON.stringify(["workflow", thread.environmentId, thread.threadId, workflow.id]),
-    version: JSON.stringify([workflow.firstSeenAt, workflow.updatedAt, workflow.status]),
+    // firstSeenAt falls back to updatedAt, which advances with every progress report.
+    version: JSON.stringify([workflow.startedAt, workflow.status]),
   };
 }
 

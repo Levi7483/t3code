@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2Subagent,
   OrchestrationV2SubagentWorkflow,
@@ -15,6 +15,7 @@ import {
   resolveWorkflowOpening,
   workflowMemberModelSelection,
 } from "./subagentRuntime.ts";
+import { workflowCard } from "../composerDismissals.ts";
 import { resolveSubagentMetadata } from "./subagentDisplay.ts";
 import { formatSubagentEffort } from "./threadExecution.ts";
 
@@ -50,6 +51,22 @@ const member = (
 
 const groupsOf = (subagents: ReadonlyArray<ProjectedSubagent>) =>
   deriveWorkflowGroups(projectedSubagentsToRuntime(subagents));
+
+it("keeps workflow dismissals through progress until the run or status changes", () => {
+  const thread = { environmentId: EnvironmentId.make("local"), threadId: ThreadId.make("parent") };
+  const card = (overrides: Partial<ProjectedSubagent>) =>
+    workflowCard(
+      thread,
+      groupsOf([subagent({ workflow: { phases: [], agents: [] }, ...overrides })])[0]!.workflow,
+    );
+  const later = at("2026-08-01T10:01:00.000Z");
+  for (const startedAt of [subagent().startedAt, null]) {
+    const initial = card({ startedAt });
+    expect(card({ startedAt, updatedAt: later, progress: "Parsing" })).toEqual(initial);
+    expect(card({ startedAt, status: "waiting" })).not.toEqual(initial);
+    expect(card({ startedAt: later, updatedAt: later })).not.toEqual(initial);
+  }
+});
 
 describe("projectedSubagentsToRuntime workflow expansion", () => {
   it("uses a settled member's wall-clock completion separately from its execution duration", () => {
