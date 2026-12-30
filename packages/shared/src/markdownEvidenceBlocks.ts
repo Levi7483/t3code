@@ -52,11 +52,9 @@ const skippedChunkHasHtml = (text: string, budget: { remaining: number }): boole
 
 /**
  * Extracts a bounded tail of an oversized uninterrupted list chunk starting at a column-0
- * top-level list item boundary so complete trailing items remain parseable in linear time.
+ * non-empty top-level list item boundary so complete trailing items remain parseable in linear time.
  */
 const oversizedListTail = (text: string, minTailChars: number): string | null => {
-  let fence: { readonly char: string; readonly length: number; readonly indent: number } | null =
-    null;
   let afterBlank = true;
   let orderedDelimiter: string | null = null;
   let preferredCut: number | null = null;
@@ -76,41 +74,22 @@ const oversizedListTail = (text: string, minTailChars: number): string | null =>
         ? lineEnd + (text.charCodeAt(lineEnd) === 13 && text.charCodeAt(lineEnd + 1) === 10 ? 2 : 1)
         : text.length;
 
-    if (fence !== null) {
-      if (!/^[ \t]*$/.test(line)) {
-        let spaces = 0;
-        while (spaces < line.length && line.charCodeAt(spaces) === 32) spaces += 1;
-        // A dedent below an indented fence can close an enclosing list item and reopen a fence later.
-        if (fence.indent > 0 && spaces < fence.indent) return null;
-        const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1];
-        if (close !== undefined && close[0] === fence.char && close.length >= fence.length) {
-          fence = null;
-        }
-      }
-      offset = nextOffset;
-      continue;
-    }
-
     if (/^[ \t]*$/.test(line)) {
       afterBlank = true;
       offset = nextOffset;
       continue;
     }
 
-    const fenceOpen = /^( {0,3})(`{3,}|~{3,})(.*)$/.exec(line);
+    // Stop cutting at any code fence opener so a fenced block can never hide a column-0 bullet.
+    const fenceOpen = /^ {0,3}(`{3,}|~{3,})/.exec(line);
     if (fenceOpen !== null) {
-      const [, leading = "", marks = "", rest = ""] = fenceOpen;
-      if (!(marks.startsWith("`") && rest.includes("`"))) {
-        fence = { char: marks[0]!, length: marks.length, indent: leading.length };
-        orderedDelimiter = null;
-        afterBlank = false;
-        offset = nextOffset;
-        continue;
-      }
+      const marks = fenceOpen[1]!;
+      const rest = line.slice(fenceOpen[0].length);
+      if (!(marks.startsWith("`") && rest.includes("`"))) break;
     }
 
-    const isUnordered = /^[-+*](?:[ \t]|$)/.test(line) && !THEMATIC_BREAK.test(line);
-    const ordered = /^(\d{1,9})([.)])(?:[ \t]|$)/.exec(line);
+    const isUnordered = /^[-+*][ \t]+\S/.test(line) && !THEMATIC_BREAK.test(line);
+    const ordered = /^(\d{1,9})([.)])[ \t]+\S/.exec(line);
     const isOrdered: boolean =
       ordered !== null && (ordered[1] === "1" || afterBlank || ordered[2] === orderedDelimiter);
 
@@ -276,21 +255,22 @@ export function markdownEvidenceBlocks(
   markdown: string,
   options?: { readonly maxTailChars?: number },
 ): ReadonlyArray<string | null> {
+  const source = markdown.startsWith("\uFEFF") ? markdown.slice(1) : markdown;
   const blocks: Array<string | null> = [];
-  if (markdown.length <= CHUNK_TARGET_CHARS) {
+  if (source.length <= CHUNK_TARGET_CHARS) {
     try {
-      appendTreeBlocks(parser.parse(markdown), blocks);
+      appendTreeBlocks(parser.parse(source), blocks);
     } catch {
       blocks.push(null);
     }
     return blocks;
   }
 
-  const { chunks } = splitMarkdown(markdown, CHUNK_TARGET_CHARS, { math: false });
+  const { chunks } = splitMarkdown(source, CHUNK_TARGET_CHARS, { math: false });
   const tailChars = options?.maxTailChars;
   const tailStart =
-    tailChars !== undefined && markdown.length > MAX_PARSE_CHUNK_CHARS
-      ? markdown.length - tailChars
+    tailChars !== undefined && source.length > MAX_PARSE_CHUNK_CHARS
+      ? source.length - tailChars
       : 0;
   const htmlBudget = { remaining: MAX_PARSE_CHUNK_CHARS };
   let offset = 0;

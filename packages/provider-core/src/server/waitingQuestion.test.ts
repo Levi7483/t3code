@@ -490,6 +490,26 @@ it.each([
     "Approved.",
     `  ~~~\nexample\n~~~\n\n<del>\n\n${"foo\n\n".repeat(5_000)}Approved.\n\n</del>`,
   ],
+  [
+    "text inside a long code fence with U+2028 in its info string",
+    "Approved.",
+    `~~~js\u2028example\n${"x".repeat(18_000)}\n- Approved.\n~~~`,
+  ],
+  [
+    "text inside a long code fence after a leading BOM",
+    "Approved.",
+    `\uFEFF~~~\n${"foo\n\n".repeat(5_000)}Approved.\n~~~`,
+  ],
+  [
+    "an empty ordered marker after a long paragraph",
+    "Approved.",
+    `Unsure ${"x".repeat(18_000)}\n1.\n2. Approved.`,
+  ],
+  [
+    "an empty unordered marker after a long paragraph",
+    "Approved.",
+    `Unsure ${"x".repeat(18_000)}\n+\n  Approved.`,
+  ],
 ])("a shown question stays open after %s", async (_, quote, reply) => {
   const settled = [{ quote, number: 1 }];
   const { result } = await find({ ...NOT_WAITING, settled }, "Next.", [reply], [], false, [
