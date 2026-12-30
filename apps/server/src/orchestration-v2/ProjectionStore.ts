@@ -112,6 +112,7 @@ import {
 } from "@t3tools/shared/orchestrationV2Timeline";
 import {
   deriveBlockedOnThreadWait,
+  deriveTestQueue,
   derivePendingBackgroundWork,
   deriveRunningSubagentCount,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -2731,6 +2732,10 @@ export function threadShellFromProjection(
       latestRun != null && isBackgroundWakeRunForShell(latestRun, projection),
     latestRunQuiet: latestRun != null && isQuietRunForShell(latestRun, projection),
     activeRunId: activeRun?.id ?? null,
+    testQueue: deriveTestQueue(
+      pendingRuntimeRequest === null && activeRun?.status === "running" ? activeRun.id : null,
+      projection.turnItems,
+    ),
     blockedOnThreadWait: deriveBlockedOnThreadWait({ activeRun, turnItems: projection.turnItems }),
     // Every run, silent and held ones too, as ThreadHandoff.start checks them.
     ...(projection.runs.some((run) =>
@@ -2955,6 +2960,7 @@ type ShellThreadState = {
   readonly latestRunBackgroundWake: boolean;
   readonly latestRunQuiet: boolean;
   readonly activeRunId: RunId | null;
+  readonly testQueue: OrchestrationV2ThreadShell["testQueue"];
   readonly blockedOnThreadWait: boolean;
   readonly handoffBlocked: boolean;
   readonly activityRunStatus: ShellActivityRunStatus | null;
@@ -3049,6 +3055,7 @@ function shellFromState(input: {
     latestRunBackgroundWake: input.state.latestRunBackgroundWake,
     latestRunQuiet: input.state.latestRunQuiet,
     activeRunId: input.state.activeRunId,
+    testQueue: input.state.testQueue,
     blockedOnThreadWait: input.state.blockedOnThreadWait,
     ...(input.state.handoffBlocked ? { handoffBlocked: true as const } : {}),
     activityRunStatus: input.state.activityRunStatus,
@@ -14300,6 +14307,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           latestRunBackgroundWake,
           latestRunQuiet,
           activeRunId: row.active_run_id === null ? null : RunId.make(row.active_run_id),
+          testQueue: deriveTestQueue(
+            pendingRuntimeRequest === null &&
+              row.active_run_id !== null &&
+              row.active_run_status === "running"
+              ? RunId.make(row.active_run_id)
+              : null,
+            pendingTurnItems,
+          ),
           blockedOnThreadWait: deriveBlockedOnThreadWait({
             activeRun:
               row.active_run_id === null || row.active_run_status !== "running"

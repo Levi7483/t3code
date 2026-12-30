@@ -30,6 +30,12 @@ In the sidebar, the target icon marks coordinator chats, so you can tell them fr
 
 A worker counts as settled once all its pull requests are merged, or when you select **Settle**. **Reopen** undoes either one. A pull request that T3 Code added only because it is in the same stack counts only if the worker has none of its own.
 
+### Test queues
+
+When a worker's only active command is waiting for tests, you can see how long it has waited and how many jobs are ahead. The label disappears when the tests start or the command ends.
+
+To report a wait, a test runner must print `T3_TEST_QUEUE 2` as its first line, replacing 2 with the number of jobs ahead. Print a new line whenever the count changes. Zero means next in line. Print `T3_TEST_RUNNING` when execution starts. Flush each line immediately and keep other output quiet until then. This works with providers that stream command output to T3 Code.
+
 ## Approve work
 
 The coordinator proposes tasks, and nothing starts until you approve them, except in [autonomous mode](#autonomous-mode). They wait under **Waiting for your approval** above the coordinator's message box, in the **Tasks** tab and under **Needs you** on the [board](#board). Each one shows its description, the model, what it waits for, the files it is expected to change and any other task that is expected to change the same ones.

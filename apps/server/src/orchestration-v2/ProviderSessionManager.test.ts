@@ -7,6 +7,8 @@ import {
   EnvironmentId,
   EventId,
   ProjectId,
+  RunId,
+  TurnItemId,
   ThreadId,
   type ProviderSessionId,
 } from "@t3tools/contracts/baseSchemas";
@@ -69,7 +71,9 @@ import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
-import { makeRun } from "../../testkit/PersistenceFixtures.ts";
+import { makeRun, makeTurnItem } from "../../testkit/PersistenceFixtures.ts";
+import { deriveTestQueue } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { makeTestQueueTracker } from "./testQueueSignal.ts";
 import { layerRealGit } from "../../testkit/ProviderTurnStartFixtures.ts";
 import * as RuntimeLayer from "./runtimeLayer.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
@@ -3160,6 +3164,47 @@ it.effect(
         Effect.scoped,
       );
     }),
+);
+
+it.effect("only an explicitly queued command can make the whole run wait for tests", () =>
+  Effect.gen(function* () {
+    const tracker = makeTestQueueTracker();
+    const threadId = ThreadId.make("thread");
+    const itemId = TurnItemId.make("tests");
+    const runId = RunId.make("run");
+    const item = makeTurnItem(threadId, itemId, yield* DateTime.now, {
+      type: "command_execution",
+      input: "check",
+      status: "running",
+      runId,
+    });
+    const start = { type: "turn_item.updated", driver: CODEX_DRIVER, turnItem: item } as const;
+    const read = (chunk: string, now = 100) =>
+      tracker.read(
+        { type: "command_output.delta", driver: CODEX_DRIVER, threadId, itemId, chunk },
+        now,
+      )?.turnItem;
+    tracker.observe(start, true);
+    assert.isUndefined(read("T3_TEST_"));
+    const queued = read("QUEUE 2\r\n");
+    assert.isDefined(queued);
+    assert.deepEqual(deriveTestQueue(runId, [queued]), { ahead: 2, since: 100 });
+    assert.isUndefined(deriveTestQueue(runId, [queued, { ...item, id: TurnItemId.make("other") }]));
+    assert.isUndefined(deriveTestQueue(null, [queued]));
+    assert.isUndefined(read("T3_TEST_QUEUE 2\n"));
+    const next = read("T3_TEST_QUEUE 0\n", 500);
+    assert.isDefined(next);
+    assert.deepEqual(deriveTestQueue(runId, [next]), { ahead: 0, since: 100 });
+    const running = read("T3_TEST_RUNNING\n");
+    assert.isDefined(running);
+    assert.isUndefined(deriveTestQueue(runId, [running]));
+    assert.isUndefined(read("T3_TEST_QUEUE 3\n"));
+    tracker.observe(start, true);
+    read("T3_TEST_QUEUE 1\n");
+    const end = tracker.observe({ ...start, turnItem: { ...item, status: "cancelled" } }, false);
+    assert.isUndefined(deriveTestQueue(runId, [end.turnItem]));
+    assert.isUndefined(read("T3_TEST_QUEUE 1\n"));
+  }),
 );
 
 it.effect("ProviderSessionManagerV2 refreshes a pinned idle session on command_output.delta", () =>

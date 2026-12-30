@@ -44,6 +44,25 @@ export function turnItemUpdateCanEndBackgroundWork(
   return BACKGROUND_TURN_ITEM_TYPES.has(item.type) && !isOrchestrationV2WorkActive(item.status);
 }
 
+export function deriveTestQueue(
+  runId: RunId | null,
+  turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
+) {
+  if (runId === null) return;
+  let queue: OrchestrationV2ThreadShell["testQueue"];
+  for (const item of turnItems) {
+    if (
+      item.runId !== runId ||
+      !EXECUTION_TURN_ITEM_TYPES.has(item.type) ||
+      !isOrchestrationV2WorkActive(item.status)
+    )
+      continue;
+    if (item.type !== "command_execution" || !item.testQueue || queue) return;
+    queue = item.testQueue;
+  }
+  return queue;
+}
+
 export function deriveBlockedOnThreadWait(input: {
   readonly activeRun: Pick<OrchestrationV2Run, "id" | "status"> | null;
   readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
