@@ -395,7 +395,7 @@ function Standing({
             disabled={isBusy || !actions.canAnswer}
             onClick={() => void reopen()}
           >
-            <T>Reopen interview</T>
+            <T>Reopen to answer</T>
           </Button>
         </>
       ) : run.state === "finished" ? (

@@ -1436,6 +1436,20 @@ it("shows that new commits came instead of what an earlier click ran into", asyn
   await expect.element(page.getByText("Could not save this.")).not.toBeInTheDocument();
 });
 
+it("lets you read a closed interview before choosing to answer", async () => {
+  await using opened = await openInterview(
+    "interview-view-closed",
+    { run: { state: "closed" }, decisions: [decision(FRAMEWORK, [])] },
+    "",
+  );
+  await page.getByRole("link", { name: "View decisions" }).click();
+  await expect.element(card(FRAMEWORK)).toBeVisible();
+  expect(methods(opened.server)).toEqual([]);
+  await page.getByRole("button", { name: "Reopen to answer" }).click();
+  await expect.element(finish()).toBeVisible();
+  expect(methods(opened.server)).toEqual([WS_METHODS.initiativeRunReopen]);
+});
+
 it("can be closed from the board and reopened", async () => {
   await using opened = await openInterview(
     "interview-close",
@@ -1453,7 +1467,11 @@ it("can be closed from the board and reopened", async () => {
   await confirmation().getByRole("button", { name: "Close interview" }).click();
   await expect.element(run.getByText("Interview closed")).toBeVisible();
   await expect.element(page.getByRole("button", { name: "1 needs you" })).not.toBeInTheDocument();
-  await run.getByRole("button", { name: "Reopen interview" }).click();
+  await expect.element(run.getByRole("link", { name: "View decisions" })).toBeVisible();
+  await expect
+    .element(run.getByText("1 pull request stays a draft until you finish the interview."))
+    .toBeVisible();
+  await run.getByRole("button", { name: "Reopen to answer" }).click();
   await expect.element(run.getByText("Interview ready")).toBeVisible();
   // Its rework ended without anything new to decide.
   opened.server.setRun({ state: "rework" });

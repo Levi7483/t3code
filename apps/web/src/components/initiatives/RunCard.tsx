@@ -2,7 +2,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { InitiativeRunStatus } from "@t3tools/contracts/initiativeRun";
 import { Link } from "@tanstack/react-router";
 import { part, plural, T, useGT } from "gt-react";
-import { MoreHorizontalIcon } from "lucide-react";
+import { EyeIcon, MoreHorizontalIcon } from "lucide-react";
 import { useState } from "react";
 
 import { cn } from "~/lib/utils";
@@ -86,22 +86,29 @@ function ShownCard({
           )}
         </p>
         {run.state === "closed" ? (
+          <>
+            <Button size="xs" variant="link" render={interviewLink(threadRef)}>
+              <EyeIcon />
+              <T>View decisions</T>
+            </Button>
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={isBusy || !actions.canAnswer}
+              onClick={() => void change(actions.reopen())}
+            >
+              <T>Reopen to answer</T>
+            </Button>
+          </>
+        ) : (
           <Button
             size="xs"
-            variant="outline"
-            disabled={isBusy || !actions.canAnswer}
-            onClick={() => void change(actions.reopen())}
+            variant={isReady ? "default" : "outline"}
+            render={interviewLink(threadRef)}
           >
-            <T>Reopen interview</T>
+            <T>Open interview</T>
           </Button>
-        ) : null}
-        <Button
-          size="xs"
-          variant={isReady ? "default" : "outline"}
-          render={interviewLink(threadRef)}
-        >
-          <T>Open interview</T>
-        </Button>
+        )}
         {isOpen ? (
           <Menu>
             <MenuTrigger
@@ -125,8 +132,8 @@ function ShownCard({
           {gt`${plural(
             { count: heldPullRequests },
             {
-              one: part`${{ count: heldPullRequests }} pull request stays a draft until then.`,
-              other: part`${{ count: heldPullRequests }} pull requests stay drafts until then.`,
+              one: part`${{ count: heldPullRequests }} pull request stays a draft until you finish the interview.`,
+              other: part`${{ count: heldPullRequests }} pull requests stay drafts until you finish the interview.`,
             },
           )}`}
         </p>
