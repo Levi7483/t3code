@@ -168,7 +168,16 @@ const make = Effect.gen(function* () {
         SELECT 1 FROM initiative_run_decisions decision
         WHERE decision.coordinator_thread_id = ${initiativeId}
           AND decision.asked_run_id = earlier.run_id
-          AND decision.plain_text = 1 AND decision.question_state = 'answered'
+          AND decision.plain_text = 1
+          AND (
+            decision.question_state = 'answered'
+            -- After a restart the next question can arrive before settle marks the answer.
+            OR (decision.question_state = 'saved' AND EXISTS (
+              SELECT 1 FROM orchestration_command_receipts receipt
+              WHERE receipt.command_id = ${ANSWER_COMMAND_PREFIX} || decision.request_id || ':message'
+                AND receipt.status = 'accepted'
+            ))
+          )
       )
     `;
     return row!.count === 2;
