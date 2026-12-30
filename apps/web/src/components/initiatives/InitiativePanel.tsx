@@ -442,6 +442,7 @@ function WorkerGroups({
               threadRef={threadRef}
               worker={worker}
               group={group}
+              answered={request.answeredThreads.has(worker.shell.id)}
               asking={request.openId === worker.shell.id ? request.requests : null}
               asked={worker.shell.id === request.asked?.id}
               isNew={request.isNew}
@@ -481,6 +482,7 @@ function WorkerRow({
   worker,
   group,
   asking,
+  answered,
   asked,
   isNew,
   advanced,
@@ -491,6 +493,7 @@ function WorkerRow({
   readonly worker: Worker;
   readonly group: InitiativeGroup;
   /** What it asks, while its requests are open. */
+  readonly answered: boolean;
   readonly asking: ReturnType<typeof useAskingRequests> | null;
   /** The user came to answer this one, so it scrolls into view with its request. */
   readonly asked: boolean;
@@ -610,7 +613,7 @@ function WorkerRow({
         </button>
         {saving ? (
           <Spinner size="sm" />
-        ) : workerAsksHere(worker) ? (
+        ) : workerAsksHere(worker) && !answered ? (
           <Button
             size="xs"
             variant={isOpen ? "ghost-muted" : "outline"}

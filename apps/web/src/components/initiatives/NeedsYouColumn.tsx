@@ -265,7 +265,7 @@ export function NeedsYouColumn({
             <NeedsYouCard
               key={key}
               threadRef={threadRef}
-              entry={entry}
+              entry={request.answeredThreads.has(threadId) ? { ...entry, canAnswer: false } : entry}
               threadId={threadId}
               reason={reason}
               title={titleOf(entry)}

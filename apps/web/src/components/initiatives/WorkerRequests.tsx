@@ -39,6 +39,7 @@ import { derivePendingUserInputs } from "~/session-logic";
 import { useProject, useThreadError } from "~/state/entities";
 import { useEnvironmentScope } from "~/state/session";
 import { coordinatorAskingAtom, threadAsks } from "~/state/initiativeBoard";
+import { initiativeWorkerGroupsAtom } from "~/state/initiativeTasks";
 import { environmentThreadDetails, environmentThreadShells } from "~/state/threads";
 import type { ChatComposerHandle } from "../chat/ChatComposer";
 import { ChildApproval } from "../chat/ChildThreadApprovals";
@@ -47,7 +48,12 @@ import { ComposerPendingUserInputPanel } from "../chat/ComposerPendingUserInputP
 import { ComposerPrimaryActions } from "../chat/ComposerPrimaryActions";
 import { useExplanationPlace } from "../chat/explanationPlace";
 import { LandedClickGuard } from "../chat/LandedClickGuard";
-import { finishResponse, requestResponseKey, useRequestResponses } from "../chat/requestResponses";
+import {
+  finishResponse,
+  requestResponseKey,
+  useRequestResponses,
+  visibleRequests,
+} from "../chat/requestResponses";
 import {
   usePendingThreadRequests,
   usePendingUserInputDraft,
@@ -96,6 +102,17 @@ interface AskingRequests {
   readonly others: ReadonlyArray<EnvironmentThreadShell>;
 }
 
+const sentAtom = Atom.family((key: string) =>
+  Atom.make((get) => {
+    get.addFinalizer(
+      useRequestResponses.subscribe((state, previous) => {
+        if (state[key] !== previous[key]) get.setSelf(state[key]?.status === "sent");
+      }),
+    );
+    return useRequestResponses.getState()[key]?.status === "sent";
+  }),
+);
+
 const NOTHING_ASKED: AskingRequests = { cards: [], others: [] };
 const nothingAskedAtom = Atom.make(NOTHING_ASKED);
 
@@ -111,13 +128,16 @@ const askingRequestsAtom = (
       const others: Array<EnvironmentThreadShell> = [];
       for (const thread of threads) {
         const threadRef = scopeThreadRef(thread.environmentId, thread.id);
-        const requests = get(environmentThreadDetails.pendingRequestsAtom(threadRef));
+        const pending = get(environmentThreadDetails.pendingRequestsAtom(threadRef));
         const keyOf = (requestId: RuntimeRequestId) =>
           requestResponseKey(thread.environmentId, thread.id, requestId);
+        const requests = visibleRequests(pending, thread.environmentId, thread.id, (key) =>
+          get(sentAtom(key)),
+        );
         const approvals = requests?.approvals ?? [];
         const question = derivePendingUserInputs(requests?.userInputs ?? [])[0];
         if (requests === null || (approvals.length === 0 && question === undefined)) {
-          others.push(thread);
+          if (!pending?.userInputs.length) others.push(thread);
           continue;
         }
         for (const approval of approvals) {
@@ -147,6 +167,37 @@ const requestsAtoms = {
   /** Of a coordinator, without those of its workers. */
   own: askingRequestsAtom((get, key) => get(coordinatorAskingAtom(key))),
 };
+
+// A shell may still advertise a question after the answer arrives. Only load details for
+// those rows, since another question or approval can still be waiting behind that one.
+export const answeredThreadsAtom = Atom.family((key: string) =>
+  Atom.make((get) => {
+    const { environmentId, threadId } = parseThreadKey(key);
+    const answered = new Set<ThreadId>();
+    const sent = (
+      env: EnvironmentId,
+      id: ThreadId,
+      request: EnvironmentThreadShell["source"]["pendingRuntimeRequest"],
+    ) => request?.kind === "user_input" && get(sentAtom(requestResponseKey(env, id, request.id)));
+    const sentBelow = (thread: EnvironmentThreadShell) =>
+      sent(thread.environmentId, thread.id, thread.source.pendingRuntimeRequest);
+    const empty = ({ cards, others }: AskingRequests) => cards.length === 0 && others.length === 0;
+    for (const { workers } of get(initiativeWorkerGroupsAtom(key))) {
+      for (const { shell, askingBelow } of workers) {
+        if (
+          !sent(environmentId, shell.id, shell.pendingRuntimeRequest) &&
+          !askingBelow.some(sentBelow)
+        )
+          continue;
+        if (empty(get(requestsAtoms.family(threadKey(scopeThreadRef(environmentId, shell.id))))))
+          answered.add(shell.id);
+      }
+    }
+    if (get(coordinatorAskingAtom(key)).some(sentBelow) && empty(get(requestsAtoms.own(key))))
+      answered.add(threadId);
+    return answered;
+  }),
+);
 
 /** All a thread and the threads below it wait on you for, in one list. Only those are loaded. */
 export function useAskingRequests(
