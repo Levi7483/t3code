@@ -130,6 +130,7 @@ describe("RPC authorization scopes", () => {
       WS_METHODS.initiativePlanContinue,
       WS_METHODS.initiativeLastSeenMark,
       WS_METHODS.initiativeRunAnswer,
+      WS_METHODS.initiativeRunKeepAll,
       WS_METHODS.initiativeRunClose,
       WS_METHODS.initiativeRunReopen,
       WS_METHODS.initiativeRunStart,
