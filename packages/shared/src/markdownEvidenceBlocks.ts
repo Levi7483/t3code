@@ -12,6 +12,7 @@ const MAX_PARSE_CHUNK_CHARS = 16_384;
 const QUESTION_END = /[?？؟⸮]["')\]*_）」』»]*$/;
 const PROSE_CHAR = /[\p{L}\p{N}]/u;
 const RAW_HTML = /<!--|<!\[CDATA\[|<\?|<!\[?[A-Za-z]|<\/?[A-Za-z][A-Za-z0-9-]*(?:[\s/>]|$)/;
+const THEMATIC_BREAK = /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
 
 const parser = unified()
   .use(remarkParse)
@@ -27,55 +28,7 @@ const normalizePlainText = (text: string) =>
     .replace(/[\s\u0085]+/g, " ")
     .trim();
 
-/** Linear backtick-span stripper so `<tag>` inside inline code does not trigger raw-HTML stops. */
-const withoutInlineCode = (line: string) => {
-  if (!line.includes("`")) return line;
-  const runs = Array.from(line.matchAll(/`+/g), ({ 0: { length }, index }) => ({ index, length }));
-  const lastOfLength = new Map(runs.map(({ length }, position) => [length, position]));
-  let prose = "";
-  let end = 0;
-  for (let opening = 0; opening < runs.length; opening += 1) {
-    const { index, length } = runs[opening]!;
-    let slashes = 0;
-    while (line[index - slashes - 1] === "\\") slashes += 1;
-    const escaped = slashes % 2;
-    const openLength = length - escaped;
-    if (openLength === 0 || (lastOfLength.get(openLength) ?? -1) <= opening) continue;
-    let closing = opening + 1;
-    while (closing < runs.length && runs[closing]!.length !== openLength) closing += 1;
-    if (closing >= runs.length) continue;
-    prose += `${line.slice(end, index + escaped)} `;
-    end = runs[closing]!.index + openLength;
-    opening = closing;
-  }
-  return prose + line.slice(end);
-};
-
-const hasRawHtmlOutsideFences = (text: string) => {
-  if (!text.includes("<")) return false;
-  let fence: string | null = null;
-  for (const line of text.split(/\r\n|\r|\n/)) {
-    if (fence !== null) {
-      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1];
-      if (close !== undefined && close[0] === fence[0] && close.length >= fence.length) {
-        fence = null;
-      }
-      continue;
-    }
-    const open = /^(`{3,}|~{3,})(.*)$/.exec(line);
-    if (open !== null) {
-      const [, marks = "", rest = ""] = open;
-      if (!(marks.startsWith("`") && rest.includes("`"))) {
-        fence = marks;
-        continue;
-      }
-    }
-    if (line.includes("<") && RAW_HTML.test(withoutInlineCode(line))) return true;
-  }
-  return false;
-};
-
-const containsHtmlNode = (node: RootContent | PhrasingContent): boolean => {
+const containsHtmlNode = (node: Root | RootContent | PhrasingContent): boolean => {
   if (node.type === "html") return true;
   if ("children" in node) {
     for (const child of node.children) {
@@ -83,6 +36,101 @@ const containsHtmlNode = (node: RootContent | PhrasingContent): boolean => {
     }
   }
   return false;
+};
+
+/** Checks a skipped prefix chunk for real HTML using the GFM parser, failing closed past budget. */
+const skippedChunkHasHtml = (text: string, budget: { remaining: number }): boolean => {
+  if (!text.includes("<") || !RAW_HTML.test(text)) return false;
+  if (text.length > MAX_PARSE_CHUNK_CHARS || text.length > budget.remaining) return true;
+  budget.remaining -= text.length;
+  try {
+    return containsHtmlNode(parser.parse(text));
+  } catch {
+    return true;
+  }
+};
+
+/**
+ * Extracts a bounded tail of an oversized uninterrupted list chunk starting at a column-0
+ * top-level list item boundary so complete trailing items remain parseable in linear time.
+ */
+const oversizedListTail = (text: string, minTailChars: number): string | null => {
+  let fence: { readonly char: string; readonly length: number; readonly indent: number } | null =
+    null;
+  let afterBlank = true;
+  let orderedDelimiter: string | null = null;
+  let preferredCut: number | null = null;
+  let fallbackCut: number | null = null;
+  let offset = 0;
+
+  while (offset < text.length) {
+    let lineEnd = offset;
+    while (lineEnd < text.length) {
+      const code = text.charCodeAt(lineEnd);
+      if (code === 10 || code === 13) break;
+      lineEnd += 1;
+    }
+    const line = text.slice(offset, lineEnd);
+    const nextOffset =
+      lineEnd < text.length
+        ? lineEnd + (text.charCodeAt(lineEnd) === 13 && text.charCodeAt(lineEnd + 1) === 10 ? 2 : 1)
+        : text.length;
+
+    if (fence !== null) {
+      if (!/^[ \t]*$/.test(line)) {
+        let spaces = 0;
+        while (spaces < line.length && line.charCodeAt(spaces) === 32) spaces += 1;
+        // A dedent below an indented fence can close an enclosing list item and reopen a fence later.
+        if (fence.indent > 0 && spaces < fence.indent) return null;
+        const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1];
+        if (close !== undefined && close[0] === fence.char && close.length >= fence.length) {
+          fence = null;
+        }
+      }
+      offset = nextOffset;
+      continue;
+    }
+
+    if (/^[ \t]*$/.test(line)) {
+      afterBlank = true;
+      offset = nextOffset;
+      continue;
+    }
+
+    const fenceOpen = /^( {0,3})(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fenceOpen !== null) {
+      const [, leading = "", marks = "", rest = ""] = fenceOpen;
+      if (!(marks.startsWith("`") && rest.includes("`"))) {
+        fence = { char: marks[0]!, length: marks.length, indent: leading.length };
+        orderedDelimiter = null;
+        afterBlank = false;
+        offset = nextOffset;
+        continue;
+      }
+    }
+
+    const isUnordered = /^[-+*](?:[ \t]|$)/.test(line) && !THEMATIC_BREAK.test(line);
+    const ordered = /^(\d{1,9})([.)])(?:[ \t]|$)/.exec(line);
+    const isOrdered: boolean =
+      ordered !== null && (ordered[1] === "1" || afterBlank || ordered[2] === orderedDelimiter);
+
+    if (isUnordered || isOrdered) {
+      orderedDelimiter = isOrdered ? ordered![2]! : null;
+      const tailLen = text.length - offset;
+      if (tailLen <= MAX_PARSE_CHUNK_CHARS) {
+        if (tailLen >= minTailChars) preferredCut = offset;
+        else fallbackCut ??= offset;
+      }
+    } else if (!/^[ \t]/.test(line)) {
+      orderedDelimiter = null;
+    }
+
+    afterBlank = false;
+    offset = nextOffset;
+  }
+
+  const cut = preferredCut ?? fallbackCut;
+  return cut === null ? null : text.slice(cut);
 };
 
 type PhrasingOutcome =
@@ -112,9 +160,6 @@ const extractPhrasing = (children: ReadonlyArray<PhrasingContent>): PhrasingOutc
     }
     if (node.type === "break") {
       text += " ";
-      continue;
-    }
-    if (node.type === "image" || node.type === "imageReference") {
       continue;
     }
     if (
@@ -242,10 +287,12 @@ export function markdownEvidenceBlocks(
   }
 
   const { chunks } = splitMarkdown(markdown, CHUNK_TARGET_CHARS, { math: false });
+  const tailChars = options?.maxTailChars;
   const tailStart =
-    options?.maxTailChars !== undefined && markdown.length > MAX_PARSE_CHUNK_CHARS
-      ? markdown.length - options.maxTailChars
+    tailChars !== undefined && markdown.length > MAX_PARSE_CHUNK_CHARS
+      ? markdown.length - tailChars
       : 0;
+  const htmlBudget = { remaining: MAX_PARSE_CHUNK_CHARS };
   let offset = 0;
   let skippedPrefix = false;
 
@@ -255,7 +302,7 @@ export function markdownEvidenceBlocks(
     offset = end + (index + 1 < chunks.length ? 1 : 0);
 
     if (end <= tailStart) {
-      if (hasRawHtmlOutsideFences(chunk.text)) return [null];
+      if (skippedChunkHasHtml(chunk.text, htmlBudget)) return [null];
       skippedPrefix = true;
       continue;
     }
@@ -263,14 +310,17 @@ export function markdownEvidenceBlocks(
       blocks.push(null);
       skippedPrefix = false;
     }
+    let textToParse = chunk.text;
     if (chunk.text.length > MAX_PARSE_CHUNK_CHARS) {
       blocks.push(null);
-      if (hasRawHtmlOutsideFences(chunk.text)) return blocks;
-      continue;
+      if (chunk.text.includes("<") && RAW_HTML.test(chunk.text)) return blocks;
+      const tail = oversizedListTail(chunk.text, tailChars ?? CHUNK_TARGET_CHARS);
+      if (tail === null) continue;
+      textToParse = tail;
     }
     let tree: Root;
     try {
-      tree = parser.parse(chunk.text);
+      tree = parser.parse(textToParse);
     } catch {
       blocks.push(null);
       continue;

@@ -371,6 +371,11 @@ it.each([
     "I updated ~/a and ~/b in `config.ts`.",
   ],
   ["a paragraph with a Unicode line separator", KEPT, "I kept\u2028both formats."],
+  [
+    "the last item of a long uninterrupted list",
+    "Approved.",
+    `${"- a\n".repeat(5_000)}- Approved.`,
+  ],
   ["a line below a heading", KEPT, `## Decision\n${KEPT}`],
   ["a line below an underlined heading", KEPT, `Decision\n---\n${KEPT}`],
   ["a line below a code block", KEPT, `\`\`\`sh\nrm old\n\`\`\`\n${KEPT}`],
@@ -434,6 +439,12 @@ it.each([
   ],
   ["a list item with indented code", KEPT, `- ${KEPT}\n\n      console.log(1)`],
   ["a list item with a nested quote", KEPT, `- ${KEPT}\n\n  > Wait?`],
+  ["a list item with a trailing image question", "Approved.", "- Approved.\n  ![Or cancel?](img)"],
+  [
+    "a list item with a trailing image reference",
+    "Approved.",
+    "- Approved.\n  ![Or cancel?][cancel]\n\n[cancel]: img",
+  ],
   ["a deep line that is no list item", APPROVED, `I don't know whether\n    - ${APPROVED}`],
   ["a quotation", APPROVED, `> ${APPROVED}`],
   ["the line below a quotation", APPROVED, `> I don't know whether\n${APPROVED}`],
@@ -473,6 +484,11 @@ it.each([
     "text after raw HTML in a long reply prefix",
     APPROVED,
     `<del>\n\n${"a\n\n".repeat(6_000)}${APPROVED}\n\n</del>`,
+  ],
+  [
+    "text after an indented code fence and raw HTML in a long prefix",
+    "Approved.",
+    `  ~~~\nexample\n~~~\n\n<del>\n\n${"foo\n\n".repeat(5_000)}Approved.\n\n</del>`,
   ],
 ])("a shown question stays open after %s", async (_, quote, reply) => {
   const settled = [{ quote, number: 1 }];
