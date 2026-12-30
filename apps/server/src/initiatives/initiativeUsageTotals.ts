@@ -58,6 +58,8 @@ export interface UsageTotalsInput {
   readonly coordinatorId: ThreadId;
   readonly threads: ReadonlyArray<UsageThread>;
   readonly turns: ReadonlyArray<UsageTurn>;
+  /** Absent for clients that cannot decode the separate unattributed kind. */
+  readonly roles: ReadonlyMap<RunId, DelegatedTaskRole> | undefined;
   readonly marks: ReadonlyMap<RunId, ReadonlySet<InitiativeWorkKind>>;
   readonly tasks: ReadonlyArray<UsageTask>;
   readonly rates: {
@@ -105,8 +107,8 @@ const ROLE_KINDS: Record<DelegatedTaskRole, InitiativeWorkKind> = {
   research: "research",
   test: "testing",
   design: "other",
-  implementation: "mixed",
-  general: "mixed",
+  implementation: "unattributed",
+  general: "unattributed",
 };
 
 const EFFORT_SUFFIX = /-(?:minimal|low|medium|high|xhigh|max)$/u;
@@ -126,6 +128,7 @@ export function initiativeUsageTotals({
   threads: allThreads,
   turns,
   marks,
+  roles,
   tasks,
   rates,
 }: UsageTotalsInput): InitiativeUsage {
@@ -146,10 +149,24 @@ export function initiativeUsageTotals({
 
   const kindOfPath = (path: ReadonlyArray<UsageThread>): InitiativeWorkKind => {
     const thread = path.find(({ native }) => !native);
-    if (thread === undefined) return "mixed";
+    if (thread === undefined) return "unattributed";
     if (thread.id === coordinatorId) return "coordination";
     if (thread.relation === "side-chat") return "other";
-    return thread.role === null ? "mixed" : ROLE_KINDS[thread.role];
+    return thread.role === null ? "unattributed" : ROLE_KINDS[thread.role];
+  };
+
+  const kindOfTurn = (turn: UsageTurn, path: ReadonlyArray<UsageThread>): InitiativeWorkKind => {
+    if (turn.runId !== null) {
+      const marked = marks.get(turn.runId);
+      if (marked && marked.size > 1) return "mixed";
+      const [phase] = marked ?? [];
+      if (phase !== undefined) return phase;
+      const assignment = roles?.get(turn.runId);
+      if (assignment === "implementation") return "implementation";
+      if (assignment !== undefined) return ROLE_KINDS[assignment];
+    }
+    const kind = kindOfPath(path);
+    return kind === "unattributed" && !roles ? "mixed" : kind;
   };
 
   // Some agents report the model with its effort level, as in `gemini-4-neon-high`.
@@ -228,9 +245,7 @@ export function initiativeUsageTotals({
     }
     if (path === null) continue;
     const { usage } = turn;
-    const marked = turn.runId === null ? undefined : marks.get(turn.runId);
-    const [mark] = marked ?? [];
-    const kind = mark === undefined ? kindOfPath(path) : marked!.size > 1 ? "mixed" : mark;
+    const kind = kindOfTurn(turn, path);
     // The coordinator's own row, or that of the worker it started directly.
     const worker = path.at(-2);
     const top = worker?.relation === "subagent" && !worker.native ? worker.id : coordinatorId;
@@ -334,6 +349,7 @@ export function initiativeUsageTotals({
   else for (const row of remainder) add(others, row.total);
 
   return {
+    ...(roles ? { splitUnattributed: true } : {}),
     supportsTime: true,
     total,
     kinds: bySize([...kinds].map(([kind, amount]) => ({ kind, total: amount }))),

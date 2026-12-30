@@ -53,10 +53,11 @@ it("shows tokens by kind, worker and model, reads them again on request, and say
       unsplitInputTokens: 90_000,
       unpricedTokens: 91_000,
     }),
+    splitUnattributed: true,
     kinds: [
       { kind: "implementation", total: building },
       { kind: "coordination", total: chat },
-      { kind: "mixed", total: old },
+      { kind: "unattributed", total: old },
     ],
     models: [
       { model: "claude-opus-5-6", total: amount(210_000, 3_400_000, 42_000, 4.75) },
@@ -150,7 +151,13 @@ it("shows tokens by kind, worker and model, reads them again on request, and say
       .elements()
       .map(({ textContent }) => textContent);
   expect(cells("By kind of work", /^Implementation/)).toEqual(["200K", "3M", "0", "40K", "$4.25"]);
-  expect(cells("By kind of work", /^Mixed/)).toEqual(["0", "0", "90K", "1K", "Unpriced"]);
+  expect(cells("By kind of work", /^Unattributed.*No phase/)).toEqual([
+    "0",
+    "0",
+    "90K",
+    "1K",
+    "Unpriced",
+  ]);
   expect(cells("By task and worker", /Landing page.*50K by its helpers/)).toHaveLength(5);
   expect(cells("By task and worker", /^The initiative's own chat/)).toHaveLength(5);
   expect(cells("By task and worker", /^Deleted worker/)).toHaveLength(5);

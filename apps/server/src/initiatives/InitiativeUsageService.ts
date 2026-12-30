@@ -32,6 +32,7 @@ export class InitiativeUsageService extends Context.Service<
       initiativeId: ThreadId,
       rates: UsageRates,
       time?: boolean,
+      splitUnattributed?: boolean,
     ) => Effect.Effect<InitiativeUsage, InitiativeError>;
   }
 >()("t3/initiatives/InitiativeUsageService") {}
@@ -125,7 +126,7 @@ const make = Effect.gen(function* () {
   const boot = yield* Clock.currentTimeMillis;
 
   const read: InitiativeUsageService["Service"]["read"] = Effect.fn("InitiativeUsageService.read")(
-    function* (initiativeId, rates, time = false) {
+    function* (initiativeId, rates, time = false, splitUnattributed = false) {
       // Written as the root thread index has it. A side chat has its source's root.
       const family = sql`
         SELECT thread_id FROM orchestration_v2_projection_threads
@@ -189,6 +190,28 @@ const make = Effect.gen(function* () {
               WHERE turn.thread_id IN (${family})
               ${time ? sql`ORDER BY turn.started_at, turn.provider_turn_id` : sql`AND turn.started_at IS NOT NULL`}
             `,
+            assignments: splitUnattributed
+              ? sql<{
+                  readonly runId: string;
+                  readonly role: string | null;
+                  readonly header: string | null;
+                }>`
+                SELECT r.run_id AS "runId", json_extract(t.payload_json, '$.lineage.role') AS role,
+                  CASE WHEN json_valid(m.payload_json) THEN
+                    CASE WHEN json_extract(m.payload_json, '$.creationSource') = 'mcp'
+                      AND json_extract(m.payload_json, '$.senderThreadId') =
+                        json_extract(t.payload_json, '$.lineage.parentThreadId')
+                    THEN substr(json_extract(m.payload_json, '$.text'), 1, 60) END
+                  END AS header
+                FROM orchestration_v2_projection_threads t
+                JOIN orchestration_v2_projection_runs r ON r.thread_id = t.thread_id AND r.ordinal = 1
+                LEFT JOIN orchestration_v2_projection_messages m ON m.message_id =
+                  CASE WHEN json_valid(r.payload_json) THEN json_extract(r.payload_json, '$.userMessageId') END
+                  AND m.run_id = r.run_id AND m.thread_id = t.thread_id AND m.role = 'user'
+                WHERE t.thread_id IN (${family})
+                  AND json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+              `
+              : Effect.succeed([]),
             marks: sql<{ readonly runId: string; readonly kind: string }>`
               SELECT run_id AS "runId", kind FROM initiative_work_marks
               WHERE coordinator_thread_id = ${initiativeId}
@@ -225,6 +248,13 @@ const make = Effect.gen(function* () {
         const saved = marks.get(id);
         if (saved === undefined) marks.set(id, new Set([phase]));
         else saved.add(phase);
+      }
+      // Before lineage stored roles, taskPrompt put the assignment on the first message only.
+      const roles = new Map<RunId, DelegatedTaskRole>();
+      for (const { runId, role, header } of rows.assignments) {
+        const assigned =
+          role ?? /^Act as the (\w+) sub-agent for this task\.\n\n/u.exec(header ?? "")?.[1];
+        if (isRole(assigned)) roles.set(RunId.make(runId), assigned);
       }
       const waits = Map.groupBy(rows.waits, (wait) => wait.turnId);
       const queuedRuns = new Set<string>();
@@ -276,6 +306,7 @@ const make = Effect.gen(function* () {
           };
         }),
         marks,
+        roles: splitUnattributed ? roles : undefined,
         tasks: rows.tasks.map(({ id, title, worker }): UsageTask => ({
           id: InitiativeTaskId.make(id),
           title,

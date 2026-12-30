@@ -137,7 +137,9 @@ Tasks you add in the **Scheduled tasks** tab send their prompt to the coordinato
 
 The **Tokens** tab in the **Overview** panel adds up what the coordinator, its workers and their helpers used: by kind of work, by task and worker, and by model. New input, cached input and output are counted apart. Select **Refresh** to include turns that ended since you opened the tab. The cost is an estimate at API prices, not a bill.
 
-Agents say what kind of work each turn does, such as planning, review or testing. A turn with several kinds, or whose agent didn't say, counts as **Mixed**, so older work is mostly there. The coordinator's chat is always **Coordination**, and what you ask in side chats is **Other**.
+Agents can label a turn as planning, implementation, review, testing, fixing, research or other work. **Mixed** means the agent recorded several phases for the same run. T3 Code keeps the run together because providers don't report a separate count for each phase. A helper follows the run it worked on when T3 Code can identify it.
+
+When a phase is missing, T3 Code uses a specific assignment, including reviews outside the task board. It can recover older assignments from the role T3 Code sent with the first message. That message describes only the first run. A builder's later turns could involve planning, coding or fixes. Without a specific phase or assignment, they count as **Unattributed**. Older servers group those turns under **Mixed**. The coordinator's chat counts as **Coordination** and side chats count as **Other**.
 
 The numbers cover only what providers report to T3 Code. The tab lists what is missing, such as turns that ended without a count. A deleted worker stays in the total. Work of an agent's built-in subagents, and older work, can be without a cost when T3 Code doesn't know at which speed it ran.
 
