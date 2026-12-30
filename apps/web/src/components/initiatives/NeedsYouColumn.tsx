@@ -41,12 +41,7 @@ import type { InitiativeTaskDecision } from "./useInitiativeTaskChanges";
 import type { usePlanActions, PlanVersion } from "./usePlanActions";
 import { usePlanHeights } from "./usePlanHeights";
 import { type AskingThread, ignoreHeldEnter, useOpenRequest } from "./useOpenRequest";
-import {
-  canToggleRequest,
-  isExplainedRequest,
-  useAskingRequests,
-  WorkerRequests,
-} from "./WorkerRequests";
+import { isExplainedRequest, useAskingRequests, WorkerRequests } from "./WorkerRequests";
 
 /** Why a thread waits. What no thread asks has a card of its own. */
 type ThreadReason = Exclude<NeedsYouReason, "not-started" | "plan" | "interview">;
@@ -270,7 +265,7 @@ export function NeedsYouColumn({
             <NeedsYouCard
               key={key}
               threadRef={threadRef}
-              entry={entry}
+              entry={request.answeredThreads.has(threadId) ? { ...entry, canAnswer: false } : entry}
               threadId={threadId}
               reason={reason}
               title={titleOf(entry)}
@@ -394,7 +389,7 @@ const NeedsYouCard = memo(function NeedsYouCard({
       {row === null ? null : (
         <BoardCardDetails threadRef={threadRef} row={row} workerName={workerName} />
       )}
-      {canChange && canAnswer && canToggleRequest(asked) ? (
+      {canChange && canAnswer ? (
         <div>
           <Button
             size="xs"

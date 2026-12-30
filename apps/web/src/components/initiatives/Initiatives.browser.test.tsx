@@ -1297,6 +1297,10 @@ it("answers a worker's questions in the panel, then opens the next request", asy
 
   // The answer can arrive before the thread update that removes the request.
   await expect.element(panel.getByText("Which formats should it read?")).not.toBeInTheDocument();
+  await expect.element(panel.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
+  await expect
+    .element(panel.getByRole("button", { name: `Answer: ${dates.title}` }))
+    .not.toBeInTheDocument();
 
   const running = RunId.make("dates-run");
   addThread(
@@ -1322,6 +1326,27 @@ it("answers a worker's questions in the panel, then opens the next request", asy
     expect(responses()[2]).toMatchObject({ threadId: release.id, decision: "accept" }),
   );
   expect(app.router.state.location.pathname).toBe(threadPath(cleanup.id));
+});
+
+it("keeps an accepted question closed in chat until a new connection confirms it is pending", async () => {
+  const dates = askingWorker("dates", "Fix due-date time zones", [zoneQuestion]);
+  using _environment = installInitiatives([coordinator, dates]);
+  using _server = serveInitiatives([cleanup]);
+  const { app, panel } = await openOverview();
+  await using _app = app;
+  await panel.getByRole("button", { name: /^Local/ }).click();
+  const question = page.getByText(zoneQuestion.question);
+  await expect.element(question).not.toBeInTheDocument();
+  app.router.history.push(threadPath(dates.id));
+  await expect.element(page.getByText(/Answer 0 for dates/)).toBeVisible();
+  await expect.element(question).not.toBeInTheDocument();
+  expect(responses()).toHaveLength(1);
+
+  await dropConnection().reconnect();
+  await expect.element(question).toBeVisible();
+  await page.getByRole("button", { name: /^Server/ }).click();
+  await expect.element(question).not.toBeInTheDocument();
+  await vi.waitFor(() => expect(responses()).toHaveLength(2));
 });
 
 it("a new request neither replaces, moves nor takes focus from the question being answered", async () => {

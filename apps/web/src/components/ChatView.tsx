@@ -739,11 +739,8 @@ export default function ChatView(props: ChatViewProps) {
       requestResponseKey(environmentId, threadId, requestId),
     ) ?? [],
   );
-  const serverPendingRequests = visibleRequests(
-    rawRequests,
-    environmentId,
-    threadId,
-    sentQuestions,
+  const serverPendingRequests = visibleRequests(rawRequests, environmentId, threadId, (key) =>
+    sentQuestions.includes(key),
   );
   const promptRef = useRef("");
   const localComposerRef = useRef<ChatComposerHandle | null>(null);

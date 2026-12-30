@@ -30,11 +30,11 @@ export function visibleRequests(
   requests: PendingThreadRequests | null,
   environmentId: string,
   threadId: string,
-  sent: readonly string[],
+  sent: (key: string) => boolean,
 ) {
-  if (!requests || sent.length === 0 || requests.userInputs.length === 0) return requests;
+  if (!requests || requests.userInputs.length === 0) return requests;
   const userInputs = requests.userInputs.filter(
-    ({ requestId }) => !sent.includes(requestResponseKey(environmentId, threadId, requestId)),
+    ({ requestId }) => !sent(requestResponseKey(environmentId, threadId, requestId)),
   );
   return userInputs.length === requests.userInputs.length ? requests : { ...requests, userInputs };
 }
@@ -60,10 +60,16 @@ export function finishResponse(key: string, response: RequestResponse | null): v
   }, true);
 }
 
-onThreadRequestsResolved(({ environmentId, threadId, pendingRequestIds }) =>
-  useRequestResponses.setState(
-    (responses) =>
-      pruneResolvedUserInputDrafts(responses, environmentId, threadId, pendingRequestIds),
-    true,
-  ),
+onThreadRequestsResolved(({ environmentId, threadId, pendingRequestIds, reconfirmedQuestions }) =>
+  useRequestResponses.setState((responses) => {
+    const retained =
+      reconfirmedQuestions === undefined
+        ? pendingRequestIds
+        : pendingRequestIds.filter(
+            (id) =>
+              !reconfirmedQuestions.includes(id) ||
+              responses[requestResponseKey(environmentId, threadId, id)]?.status !== "sent",
+          );
+    return pruneResolvedUserInputDrafts(responses, environmentId, threadId, retained);
+  }, true),
 );

@@ -244,6 +244,7 @@ interface ThreadResumeSnapshot {
 }
 
 export interface ThreadResumeCache {
+  lastSynchronizedSession?: WeakRef<object>;
   snapshot: ThreadResumeSnapshot | undefined;
   owner: object | undefined;
 }
@@ -459,9 +460,12 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   // Save only completed data/cursor updates. A canceled scope must not cache
   // a cursor whose event has not reached the data yet.
   const announceRequests = makeThreadRequestsResolvedAnnouncer(environmentId, threadId);
+  let attemptSession: WeakRef<object> | undefined;
+  let lastSynchronizedSession = resumeCache?.lastSynchronizedSession;
   const resumedFromMemory = retained !== undefined;
   const remember = Effect.fnUntraced(function* (
     items?: ReadonlyArray<OrchestrationV2ThreadStreamItem>,
+    synchronized = false,
   ) {
     const current = yield* SubscriptionRef.get(state);
     const sequence = yield* SubscriptionRef.get(lastSequence);
@@ -470,8 +474,26 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     // drafts for, and a superseded scope can lag its successor.
     const owns = resumeCache === undefined || resumeCache.owner === owner;
     if (owns && current.status === "deleted") announceRequests([]);
-    else if (owns && current.status === "live" && Option.isSome(current.data))
-      announceRequests(current.data.value.runtimeRequests);
+    else if (owns && current.status === "live" && Option.isSome(current.data)) {
+      const requests = current.data.value.runtimeRequests;
+      // A warm reopen on the same connection can still replay a question we just answered.
+      // Only a replacement session can contradict that answer.
+      if (attemptSession && synchronized) {
+        const replaced =
+          lastSynchronizedSession !== undefined &&
+          lastSynchronizedSession.deref() !== attemptSession.deref();
+        lastSynchronizedSession = attemptSession;
+        if (resumeCache) resumeCache.lastSynchronizedSession = attemptSession;
+        announceRequests(
+          requests,
+          replaced
+            ? requests.flatMap((request) =>
+                request.kind === "user_input" && request.status === "pending" ? [request.id] : [],
+              )
+            : undefined,
+        );
+      } else announceRequests(requests);
+    }
     const projection = Option.getOrNull(current.data);
     committed = {
       state: current,
@@ -1220,7 +1242,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           attempt = undefined;
           yield* Ref.set(awaitingCompletion, true);
         }
-        yield* remember(items);
+        yield* remember(items, completes);
       }),
     );
   });
@@ -1901,6 +1923,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
               ...(acceptTextDeltas ? { acceptTextDeltas: true as const } : {}),
               acceptCompactItemBodies: true as const,
             };
+            attemptSession = new WeakRef(session);
             attempt = input;
             return input;
           }),

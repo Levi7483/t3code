@@ -39,6 +39,7 @@ import { derivePendingUserInputs } from "~/session-logic";
 import { useProject, useThreadError } from "~/state/entities";
 import { useEnvironmentScope } from "~/state/session";
 import { coordinatorAskingAtom, threadAsks } from "~/state/initiativeBoard";
+import { initiativeWorkerGroupsAtom } from "~/state/initiativeTasks";
 import { environmentThreadDetails, environmentThreadShells } from "~/state/threads";
 import type { ChatComposerHandle } from "../chat/ChatComposer";
 import { ChildApproval } from "../chat/ChildThreadApprovals";
@@ -51,7 +52,6 @@ import {
   finishResponse,
   requestResponseKey,
   useRequestResponses,
-  useSentRequestKeys,
   visibleRequests,
 } from "../chat/requestResponses";
 import {
@@ -102,27 +102,56 @@ interface AskingRequests {
   readonly others: ReadonlyArray<EnvironmentThreadShell>;
 }
 
-export const canToggleRequest = (requests: AskingRequests | null) =>
-  requests === null || requests.cards.length > 0 || requests.others.length > 0;
+const sentAtom = Atom.family((key: string) =>
+  Atom.make((get) => {
+    get.addFinalizer(
+      useRequestResponses.subscribe((state, previous) => {
+        if (state[key] !== previous[key]) get.setSelf(state[key]?.status === "sent");
+      }),
+    );
+    return useRequestResponses.getState()[key]?.status === "sent";
+  }),
+);
 
-const nothingAskedAtom = Atom.make([]);
+const NOTHING_ASKED: AskingRequests = { cards: [], others: [] };
+const nothingAskedAtom = Atom.make(NOTHING_ASKED);
 
 const askingRequestsAtom = (
   threadsOf: (get: Atom.AtomContext, key: string) => ReadonlyArray<EnvironmentThreadShell>,
 ) =>
   Atom.family((key: string) =>
-    Atom.make((get) =>
-      threadsOf(get, key)
-        .toSorted((left, right) => askedAtMs(left) - askedAtMs(right))
-        .map((thread) => ({
-          thread,
-          pending: get(
-            environmentThreadDetails.pendingRequestsAtom(
-              scopeThreadRef(thread.environmentId, thread.id),
-            ),
-          ),
-        })),
-    ),
+    Atom.make((get): AskingRequests => {
+      const threads = threadsOf(get, key).toSorted(
+        (left, right) => askedAtMs(left) - askedAtMs(right),
+      );
+      const cards: Array<RequestCard> = [];
+      const others: Array<EnvironmentThreadShell> = [];
+      for (const thread of threads) {
+        const threadRef = scopeThreadRef(thread.environmentId, thread.id);
+        const pending = get(environmentThreadDetails.pendingRequestsAtom(threadRef));
+        const keyOf = (requestId: RuntimeRequestId) =>
+          requestResponseKey(thread.environmentId, thread.id, requestId);
+        const requests = visibleRequests(pending, thread.environmentId, thread.id, (key) =>
+          get(sentAtom(key)),
+        );
+        const approvals = requests?.approvals ?? [];
+        const question = derivePendingUserInputs(requests?.userInputs ?? [])[0];
+        if (requests === null || (approvals.length === 0 && question === undefined)) {
+          if (!pending?.userInputs.length) others.push(thread);
+          continue;
+        }
+        for (const approval of approvals) {
+          const { requestId, createdAt } = approval;
+          cards.push({ key: keyOf(requestId), thread, createdAt, approval });
+        }
+        if (question !== undefined) {
+          const { requestId, createdAt } = question;
+          cards.push({ key: keyOf(requestId), thread, createdAt, approval: null, requests });
+        }
+      }
+      cards.sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+      return { cards, others };
+    }),
   );
 
 const requestsAtoms = {
@@ -139,44 +168,45 @@ const requestsAtoms = {
   own: askingRequestsAtom((get, key) => get(coordinatorAskingAtom(key))),
 };
 
+// A shell may still advertise a question after the answer arrives. Only load details for
+// those rows, since another question or approval can still be waiting behind that one.
+export const answeredThreadsAtom = Atom.family((key: string) =>
+  Atom.make((get) => {
+    const { environmentId, threadId } = parseThreadKey(key);
+    const answered = new Set<ThreadId>();
+    const sent = (
+      env: EnvironmentId,
+      id: ThreadId,
+      request: EnvironmentThreadShell["source"]["pendingRuntimeRequest"],
+    ) => request?.kind === "user_input" && get(sentAtom(requestResponseKey(env, id, request.id)));
+    const sentBelow = (thread: EnvironmentThreadShell) =>
+      sent(thread.environmentId, thread.id, thread.source.pendingRuntimeRequest);
+    const empty = ({ cards, others }: AskingRequests) => cards.length === 0 && others.length === 0;
+    for (const { workers } of get(initiativeWorkerGroupsAtom(key))) {
+      for (const { shell, askingBelow } of workers) {
+        if (
+          !sent(environmentId, shell.id, shell.pendingRuntimeRequest) &&
+          !askingBelow.some(sentBelow)
+        )
+          continue;
+        if (empty(get(requestsAtoms.family(threadKey(scopeThreadRef(environmentId, shell.id))))))
+          answered.add(shell.id);
+      }
+    }
+    if (get(coordinatorAskingAtom(key)).some(sentBelow) && empty(get(requestsAtoms.own(key))))
+      answered.add(threadId);
+    return answered;
+  }),
+);
+
 /** All a thread and the threads below it wait on you for, in one list. Only those are loaded. */
 export function useAskingRequests(
   thread: ScopedThreadRef | null,
   of: keyof typeof requestsAtoms = "family",
 ): AskingRequests {
-  const threads = useAtomValue(
+  const { cards, others } = useAtomValue(
     thread === null ? nothingAskedAtom : requestsAtoms[of](threadKey(thread)),
   );
-  const sent = useSentRequestKeys(
-    threads.flatMap(
-      ({ thread, pending }) =>
-        pending?.userInputs.map(({ requestId }) =>
-          requestResponseKey(thread.environmentId, thread.id, requestId),
-        ) ?? [],
-    ),
-  );
-  const cards: Array<RequestCard> = [];
-  const others: Array<EnvironmentThreadShell> = [];
-  for (const { thread, pending } of threads) {
-    const requests = visibleRequests(pending, thread.environmentId, thread.id, sent);
-    const keyOf = (requestId: RuntimeRequestId) =>
-      requestResponseKey(thread.environmentId, thread.id, requestId);
-    const approvals = requests?.approvals ?? [];
-    const question = derivePendingUserInputs(requests?.userInputs ?? [])[0];
-    if (requests === null || (approvals.length === 0 && question === undefined)) {
-      if (!pending?.userInputs.length) others.push(thread);
-      continue;
-    }
-    for (const approval of approvals) {
-      const { requestId, createdAt } = approval;
-      cards.push({ key: keyOf(requestId), thread, createdAt, approval });
-    }
-    if (question !== undefined) {
-      const { requestId, createdAt } = question;
-      cards.push({ key: keyOf(requestId), thread, createdAt, approval: null, requests });
-    }
-  }
-  cards.sort((left, right) => left.createdAt.localeCompare(right.createdAt));
   return { cards: useArrivalOrder(cards, ({ key }) => key), others };
 }
 

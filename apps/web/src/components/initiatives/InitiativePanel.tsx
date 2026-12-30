@@ -114,7 +114,7 @@ import { useMovesBy } from "./useMovesBy";
 import { usePanelFocus } from "./usePanelFocus";
 import { INITIATIVE_FAILURE_TITLES, useInitiativeActions } from "./useInitiativeActions";
 import { type AskingThread, ignoreHeldEnter, useOpenRequest } from "./useOpenRequest";
-import { canToggleRequest, type useAskingRequests, WorkerRequests } from "./WorkerRequests";
+import { type useAskingRequests, WorkerRequests } from "./WorkerRequests";
 
 const TABS = [
   "threads",
@@ -442,6 +442,7 @@ function WorkerGroups({
               threadRef={threadRef}
               worker={worker}
               group={group}
+              answered={request.answeredThreads.has(worker.shell.id)}
               asking={request.openId === worker.shell.id ? request.requests : null}
               asked={worker.shell.id === request.asked?.id}
               isNew={request.isNew}
@@ -481,6 +482,7 @@ function WorkerRow({
   worker,
   group,
   asking,
+  answered,
   asked,
   isNew,
   advanced,
@@ -491,6 +493,7 @@ function WorkerRow({
   readonly worker: Worker;
   readonly group: InitiativeGroup;
   /** What it asks, while its requests are open. */
+  readonly answered: boolean;
   readonly asking: ReturnType<typeof useAskingRequests> | null;
   /** The user came to answer this one, so it scrolls into view with its request. */
   readonly asked: boolean;
@@ -610,7 +613,7 @@ function WorkerRow({
         </button>
         {saving ? (
           <Spinner size="sm" />
-        ) : workerAsksHere(worker) && canToggleRequest(asking) ? (
+        ) : workerAsksHere(worker) && !answered ? (
           <Button
             size="xs"
             variant={isOpen ? "ghost-muted" : "outline"}

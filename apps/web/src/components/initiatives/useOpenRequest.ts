@@ -1,3 +1,5 @@
+import { useAtomValue } from "@effect/atom-react";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -6,7 +8,7 @@ import { useShallow } from "zustand/react/shallow";
 
 import { useLandedClicks } from "../chat/LandedClickGuard";
 import { useRequestResponses } from "../chat/requestResponses";
-import { useAskingRequests } from "./WorkerRequests";
+import { answeredThreadsAtom, useAskingRequests } from "./WorkerRequests";
 
 /** A thread whose request can be answered here. */
 export interface AskingThread {
@@ -67,7 +69,12 @@ export function useOpenRequest({
   const [leftId, setLeftId] = useState<ThreadId | null>(null);
   if (leftId !== null && only?.explanationId !== leftId) setLeftId(null);
   const pinned = only === null || only.explanationId === leftId ? null : only;
-  const mayOpen = pinned === null ? asking : asking.filter(({ id }) => id === pinned.askerId);
+  const answeredThreads = useAtomValue(
+    answeredThreadsAtom(threadKey(scopeThreadRef(environmentId, threadId))),
+  );
+  const mayOpen = asking.filter(
+    ({ id }) => !answeredThreads.has(id) && (pinned === null || id === pinned.askerId),
+  );
   const next = (advanced: boolean) =>
     mayOpen[0] === undefined ? null : openThreadOf(mayOpen[0], advanced);
   // Until the user opens or closes a request here.
@@ -101,6 +108,9 @@ export function useOpenRequest({
 
   if (open === null) {
     if (!closedByUser && mayOpen.length > 0) setOpen(next(false));
+  } else if (answeredThreads.has(open.id)) {
+    setResolvedElsewhere(null);
+    setOpen(next(true));
   } else if (!asking.some(({ id }) => id === open.id)) {
     const elsewhere =
       open.shown.some(({ key, isQuestion }) => isQuestion && !open.answered.includes(key)) ||
@@ -145,6 +155,7 @@ export function useOpenRequest({
   };
 
   return {
+    answeredThreads,
     openId: open?.id ?? null,
     asked,
     requests,
