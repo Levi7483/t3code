@@ -33,12 +33,14 @@ import type { InterviewActions } from "./useInterviewActions";
 /** Shows every changed answer once more, and what finishing does, before it is done. */
 export function FinishDialog({
   interview,
+  blocker,
   actions,
   open,
   onClose,
   onFinished,
 }: {
   readonly interview: InitiativeInterview;
+  readonly blocker: string | null;
   readonly actions: InterviewActions;
   readonly open: boolean;
   readonly onClose: () => void;
@@ -54,7 +56,12 @@ export function FinishDialog({
       <DialogPopup>
         {/* Starts anew each time, with what the user sees then. */}
         {open ? (
-          <FinishForm interview={interview} actions={actions} onFinished={onFinished} />
+          <FinishForm
+            interview={interview}
+            blocker={blocker}
+            actions={actions}
+            onFinished={onFinished}
+          />
         ) : null}
       </DialogPopup>
     </Dialog>
@@ -85,10 +92,12 @@ const isPutBack = ({ decisions }: InitiativeInterview, { id, answer }: PutBack) 
 
 function FinishForm({
   interview,
+  blocker,
   actions,
   onFinished,
 }: {
   readonly interview: InitiativeInterview;
+  readonly blocker: string | null;
   readonly actions: InterviewActions;
   readonly onFinished: () => void;
 }) {
@@ -97,11 +106,9 @@ function FinishForm({
   const seen = seenInterview.fingerprint;
   const [putsBack, setPutsBack] = useState<PutBack | null>(null);
   const [isBusy, setIsBusy] = useState(false);
-  const [failure, setFailure] = useState<{
-    interview: InitiativeInterview;
-    message: string;
-  } | null>(null);
-  const error = failure?.interview === interview ? failure.message : null;
+  const [error, setError] = useState<string | null>(null);
+  // A refusal can arrive before the feed names the same blocker. Let the feed clear it.
+  if (error !== null && error === blocker) setError(null);
   // The user's own change is on screen, so finishing with it hides nothing.
   if (putsBack !== null && seen !== fingerprint) {
     if (
@@ -120,11 +127,11 @@ function FinishForm({
 
   const run = async (request: Promise<string | null>) => {
     setIsBusy(true);
-    setFailure(null);
-    const message = await request;
+    setError(null);
+    const failure = await request;
     setIsBusy(false);
-    if (message !== null) setFailure({ interview, message });
-    return message === null;
+    setError(failure === blocker ? null : failure);
+    return failure === null;
   };
   const putBack = async (decision: InitiativeRunDecision) => {
     const answer = isOpenQuestion(decision) ? null : "keep";
@@ -212,15 +219,15 @@ function FinishForm({
             <T>Something was added. Go back and look at it, then finish.</T>
           </p>
         ) : null}
-        {!isStale && interview.finishBlocker != null ? (
+        {!isStale && blocker !== null ? (
           <p
             className="max-h-24 overflow-y-auto text-warning-foreground wrap-anywhere"
             role="status"
           >
-            {interview.finishBlocker}
+            {blocker}
           </p>
         ) : null}
-        {error === null || error === interview.finishBlocker || isStale ? null : (
+        {error === null || isStale ? null : (
           <p className="text-destructive" role="alert">
             {error}
           </p>
