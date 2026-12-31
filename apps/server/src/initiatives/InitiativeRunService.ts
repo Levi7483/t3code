@@ -267,6 +267,16 @@ const make = Effect.gen(function* () {
     return { defaultBranch, startCommit };
   });
 
+  /** Keeps the open tasks as they are now, so that agents can't say what the goal covers. */
+  const saveBoard = Effect.fnUntraced(function* (runId: InitiativeRunId, initiativeId: ThreadId) {
+    yield* sql`DELETE FROM initiative_run_board_tasks WHERE run_id = ${runId}`;
+    yield* sql`
+      INSERT INTO initiative_run_board_tasks (run_id, task_id, title, description)
+      SELECT ${runId}, task_id, title, description FROM initiative_tasks
+      WHERE coordinator_thread_id = ${initiativeId} AND resolution IS NULL
+    `;
+  });
+
   const start: InitiativeRunService["Service"]["start"] = Effect.fn("InitiativeRunService.start")(
     function* (input) {
       if (!isOn) return yield* refuse("wrong-status", "Autonomous mode isn't available here.");
@@ -366,6 +376,8 @@ const make = Effect.gen(function* () {
             });
             if (!isMoved) return yield* changed;
           }
+          // Under the same goal, what agents added since the start still needs the user.
+          if (isNew || last?.goal !== goal) yield* saveBoard(runId, initiativeId);
           yield* sql`
             UPDATE initiatives SET goal_check = ${goalCheck.enabled ? 1 : 0},
               goal_check_model_json = ${model}
@@ -435,7 +447,7 @@ const make = Effect.gen(function* () {
   /** Asks the second model. Its answer is saved, so a restart after it doesn't ask again. */
   const askSecondModel = Effect.fnUntraced(
     function* (check: InitiativePlanService.GoalCheck) {
-      const { initiativeId, id, context, goal, title, description, modelSelection } = check;
+      const { initiativeId, id, context, modelSelection, goal, title, description, board } = check;
       const answer = yield* readCoordinator(initiativeId).pipe(
         Effect.flatMap(({ projectId }) =>
           Effect.flatMap(projects.getShell(projectId), (project) =>
@@ -444,6 +456,7 @@ const make = Effect.gen(function* () {
               goal,
               title,
               description,
+              board,
               modelSelection,
               projectId,
             }),

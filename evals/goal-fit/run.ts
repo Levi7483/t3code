@@ -68,6 +68,7 @@ const command = Command.make(
             goal: test.goal,
             title: test.title,
             description: test.description,
+            board: test.board ?? null,
             modelSelection: { instanceId: ProviderInstanceId.make(driver), model },
           })
           .pipe(

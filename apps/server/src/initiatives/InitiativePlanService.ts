@@ -23,6 +23,7 @@ import {
   type InitiativeTaskPlan,
 } from "@t3tools/contracts/initiativeTask";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { GoalFitBoard } from "@t3tools/provider-core/server/textGeneration";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -113,6 +114,7 @@ export interface GoalCheck {
   readonly goal: string;
   readonly title: string;
   readonly description: string;
+  readonly board: GoalFitBoard | null;
   readonly modelSelection: ModelSelection;
 }
 
@@ -648,6 +650,35 @@ const make = Effect.gen(function* () {
     return heldByRework(decisions, yield* tasks.facts(run.coordinatorThreadId), run.round);
   });
 
+  /** What T3 itself knows of a task's place on the board when the run got its goal. */
+  const readBoard = Effect.fnUntraced(function* (
+    run: InitiativeRunStore.StoredRun,
+    id: InitiativeTaskId,
+  ) {
+    const [row] = yield* sql<{
+      readonly createdAt: string;
+      readonly title: string | null;
+      readonly description: string | null;
+      readonly isUnchanged: number | null;
+    }>`
+      SELECT t.created_at AS "createdAt", b.title, b.description,
+        b.title = t.title AND b.description = t.description AS "isUnchanged"
+      FROM initiative_tasks t
+      LEFT JOIN initiative_run_board_tasks b ON b.run_id = ${run.runId} AND b.task_id = t.task_id
+      WHERE t.coordinator_thread_id = ${run.coordinatorThreadId} AND t.task_id = ${id}
+    `;
+    if (row === undefined) return null;
+    const { createdAt, title, description, isUnchanged } = row;
+    let board: GoalFitBoard | null = null;
+    if (title !== null && description !== null) {
+      board =
+        isUnchanged === 1 ? { state: "unchanged" } : { state: "changed", title, description };
+    } else if (createdAt >= run.startedAt) {
+      board = { state: "added-later" };
+    }
+    return board;
+  });
+
   const approveForRun: InitiativePlanService["Service"]["approveForRun"] = Effect.fn(
     "InitiativePlanService.approveForRun",
   )(function* ({ initiativeId, runId, isChecking }) {
@@ -715,8 +746,9 @@ const make = Effect.gen(function* () {
             yield* approveTask;
             continue;
           }
+          const board = yield* readBoard(run, row.id);
           const context =
-            modelSelection === null ? "" : checkContext(row.goalFingerprint, modelSelection);
+            modelSelection === null ? "" : checkContext(row.goalFingerprint, modelSelection, board);
           const known = row.context === context ? row : { state: null, tries: 0, retryAt: null };
           if (known.state === "agreed") yield* approveTask;
           if (known.state !== null) continue;
@@ -750,6 +782,7 @@ const make = Effect.gen(function* () {
             goal: run.goal,
             title,
             description,
+            board,
             modelSelection,
           });
         }
@@ -792,7 +825,11 @@ const make = Effect.gen(function* () {
         if (plan === undefined || plan.fingerprint === null || held.has(row.id)) continue;
         if (plan.approval !== "proposed" && plan.approval !== "changed") continue;
         if (row.goalFingerprint !== goalFingerprint(plan.fingerprint, run.goal)) continue;
-        const context = checkContext(row.goalFingerprint, yield* decodeModelSelection(row.model));
+        const context = checkContext(
+          row.goalFingerprint,
+          yield* decodeModelSelection(row.model),
+          yield* readBoard(run, row.id),
+        );
         if (isChecking(context) || row.context !== context) return true;
         if (row.state === null && row.tries < MAX_CHECK_TRIES) return true;
       }
