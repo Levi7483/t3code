@@ -1120,7 +1120,14 @@ const decodeMergeWorkflows = decodeJsonResult(
   Schema.Struct({
     total_count: Schema.Int,
     workflow_runs: Schema.Array(
-      Schema.Struct({ status: Schema.String, conclusion: Schema.NullOr(Schema.String) }),
+      Schema.Struct({
+        workflow_id: Schema.Int,
+        run_number: Schema.Int,
+        event: Schema.String,
+        head_sha: Schema.String,
+        status: Schema.String,
+        conclusion: Schema.NullOr(Schema.String),
+      }),
     ),
   }),
 );
@@ -2653,10 +2660,10 @@ export const make = Effect.gen(function* () {
       let stack: InstructedMergeRead["stack"] = null;
       if (pr.stack) {
         const { number, entries, size, baseRefName } = pr.stack;
+        if (!complete(entries)) return yield* bad();
         const rows = entries.nodes?.toSorted((a, b) => a!.position - b!.position);
         const index = rows?.findIndex((e) => e?.pullRequest?.number === pr.number) ?? -1;
         if (
-          !complete(entries) ||
           !rows ||
           size !== rows.length ||
           baseRefName !== repository.defaultBranchRef.name ||
@@ -2678,14 +2685,31 @@ export const make = Effect.gen(function* () {
           path: `repos/${input.repository}/actions/runs?head_sha=${pr.headRefOid}&per_page=100`,
           decode: decodeMergeWorkflows,
         });
-        if (runs.workflow_runs.length !== runs.total_count) checks = "unknown";
-        else if (
-          runs.workflow_runs.some(
-            (run) => run.status !== "completed" || run.conclusion === "action_required",
-          )
+        if (
+          runs.workflow_runs.length !== runs.total_count ||
+          runs.workflow_runs.some((r) => r.head_sha !== pr.headRefOid)
         )
-          checks = "pending";
-        else if (runs.total_count > 0 && checks === "none") checks = "unknown";
+          checks = "unknown";
+        else {
+          const latest = runs.workflow_runs.filter(
+            (run) =>
+              !runs.workflow_runs.some(
+                (other) =>
+                  other.workflow_id === run.workflow_id &&
+                  other.event === run.event &&
+                  other.run_number > run.run_number,
+              ),
+          );
+          if (
+            latest.some((run) => run.status !== "completed" || run.conclusion === "action_required")
+          )
+            checks = "pending";
+          else if (
+            latest.some((run) => !["success", "neutral", "skipped"].includes(run.conclusion ?? ""))
+          )
+            checks = "failing";
+          else if (runs.total_count > 0 && checks === "none") checks = "unknown";
+        }
       }
       return {
         number: pr.number,

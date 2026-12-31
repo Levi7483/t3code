@@ -69,8 +69,16 @@ type InitiativesLayer = Layer.Layer<
 >;
 
 /** The real policy, on a server without a run unless it is given one. */
-export const layerRunPullRequestPolicy = (initiatives: InitiativesLayer = layerNoInitiatives) =>
+export const layerRunPullRequestPolicy = (
+  initiatives: InitiativesLayer = layerNoInitiatives,
+  origin?: (cwd: string) => string | null,
+) =>
   RunPullRequestPolicy.layer.pipe(
+    Layer.merge(
+      Layer.succeed(RepositoryOrigin.RepositoryOrigin, {
+        keyOf: (cwd) => Effect.succeed(origin?.(cwd) ?? null),
+      }),
+    ),
     Layer.provide(
       Layer.mergeAll(
         initiatives,
@@ -277,9 +285,6 @@ export function makePullRequestServiceHarness(
     const layerProjectStore = ProjectStore.layer.pipe(Layer.provide(layerDatabase));
 
     const layerDeps = Layer.mergeAll(
-      Layer.succeed(RepositoryOrigin.RepositoryOrigin, {
-        keyOf: (cwd) => Effect.succeed(input.origin?.(cwd) ?? null),
-      }),
       layerDatabase,
       layerProjectStore,
       layerProjectEnrichment,
@@ -299,7 +304,7 @@ export function makePullRequestServiceHarness(
     ).pipe(Layer.provideMerge(NodeCrypto.layer));
 
     const layerAll = PullRequestService.layer.pipe(
-      Layer.provideMerge(layerRunPullRequestPolicy(layerInitiatives)),
+      Layer.provideMerge(layerRunPullRequestPolicy(layerInitiatives, input.origin)),
       Layer.provideMerge(layerDeps),
     );
     const context = yield* Layer.build(layerAll).pipe(Effect.orDie);

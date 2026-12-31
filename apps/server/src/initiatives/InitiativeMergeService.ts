@@ -98,6 +98,9 @@ const encode = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeNumbers = Schema.decodeEffect(Schema.fromJsonString(Schema.Array(Schema.Int)));
 const coordinator = "Return this request to the active initiative coordinator.";
 const source = "I couldn't verify this as a message you sent here.";
+const acknowledgment = (text: string) => /^(?:thanks|thank you|ok|okay)[.!]?$/i.test(text.trim());
+const eligibleRun = (status: string | null | undefined) =>
+  !!status && ["running", "waiting", "completed", "interrupted", "failed"].includes(status);
 const history = Effect.fn("InitiativeMergeService.history")(function* (
   sql: SqlClient.SqlClient,
   thread: ThreadId,
@@ -137,8 +140,8 @@ const history = Effect.fn("InitiativeMergeService.history")(function* (
     messages.some((e) => e.m.id === id && e.m.text !== sent.m.text)
   )
     return yield* Effect.fail("This message was edited after you sent it. Send it again.");
-  const status = messages.filter((e) => e.m.id === id).at(-1)?.status;
-  if (!status || !["running", "waiting", "completed", "interrupted", "failed"].includes(status))
+  const current = messages.findLast((e) => e.m.id === id)!;
+  if (!eligibleRun(current.status))
     return yield* Effect.fail("That message is queued, cancelled, rolled back or unavailable.");
   const age = (yield* Clock.currentTimeMillis) - time;
   if (age < 0 || age > 86400000)
@@ -187,11 +190,14 @@ const history = Effect.fn("InitiativeMergeService.history")(function* (
   return {
     time,
     instruction: sent.m.text,
-    previous: prior?.m.text ?? "",
+    previous: automatic ? "" : (prior?.m.text ?? ""),
+    sequence: messages.at(-1)!.sequence,
+    runId: current.m.runId,
+    original: sent.sequence,
     context,
     automatic,
     later: later.map((e) => e.m.text),
-    checked: later.at(-1)?.sequence ?? sent.sequence,
+    checked: later.findLast((e) => !acknowledgment(e.m.text))?.sequence ?? sent.sequence,
   };
 });
 
@@ -211,7 +217,7 @@ function decideMerge(
     return "This pull request wasn't verifiably open before the instruction.";
   let judge = !scope;
   for (const text of h.later) {
-    if (/^(?:thanks|thank you|ok|okay)[.!]?$/i.test(text.trim())) continue;
+    if (acknowledgment(text)) continue;
     const next = clearMergeScope(text);
     if (
       next ||
@@ -220,12 +226,13 @@ function decideMerge(
       const ids = numbers(text);
       if (!ids.length || ids.includes(pr.number))
         return "This instruction was withdrawn or replaced.";
-      if (next || /^(?:don['’]?t|do not) merge #\d+[.!]?$/i.test(text.trim())) continue;
+      if ((next && scope !== "all") || /^(?:don['’]?t|do not) merge #\d+[.!]?$/i.test(text.trim()))
+        continue;
     }
     judge = true;
   }
   if (!scope && !answer) {
-    const text = h.instruction.trim();
+    const text = h.instruction.trim().replace(/[.!]$/, "");
     if (
       !/\b(?:merge|land)\b/i.test(text) ||
       /[?`"“”>[\]]|\b(?:when|after|unless|once|provided|what|would|without|ignore|skip|bypass|later|tomorrow|if I|add a task|proof|says?|said)\b/i.test(
@@ -247,13 +254,19 @@ function decideMerge(
         "merge https://github.com/" + pr.repository.toLowerCase() + "/pull/" + pr.number
     )
       return unsure;
-    if (
-      !ids.length &&
-      !/\ball\b/i.test(text) &&
-      !/:\/\//.test(text) &&
-      !numbers([h.previous, ...h.context].join(" ")).includes(pr.number)
-    )
-      return unsure;
+    if (!ids.length && !/\ball\b/i.test(text) && !/:\/\//.test(text)) {
+      const context = [h.previous, ...h.context].join(" ");
+      const bare = /^merge ([1-9]\d*(?:, [1-9]\d*)*(?:,? and [1-9]\d*)?)$/i.exec(text);
+      if (bare && !bare[1]!.match(/\d+/g)?.map(Number).includes(pr.number)) return unsure;
+      const named = /\b(?:prs?|pull requests?) ([1-9]\d*(?:, [1-9]\d*)*(?:,? and [1-9]\d*)?)/i.exec(
+        context,
+      );
+      if (
+        !numbers(context).includes(pr.number) &&
+        !(bare && named?.[1]?.match(/\d+/g)?.map(Number).includes(pr.number))
+      )
+        return unsure;
+    }
     if (/\bif\b/i.test(text) && (!/\bif ci passed[.!]?$/i.test(text) || read.checks !== "passing"))
       return unsure;
   }
@@ -416,7 +429,7 @@ export const make = Effect.fn("InitiativeMergeService.make")(function* (
       a.defaultBranch === b.target &&
       (a.baseBranch === b.base || a.baseBranch === b.target);
     for (const item of input) {
-      const { number, expectedBaseBranch, expectedHeadSha } = item;
+      const { number, expectedHeadSha } = item;
       if (
         item.host !== host ||
         item.repository.toLowerCase() !== repository ||
@@ -439,6 +452,10 @@ export const make = Effect.fn("InitiativeMergeService.make")(function* (
         continue;
       }
       targets.set(number, item);
+    }
+    for (const [number, item] of targets) {
+      if (results.has(item)) continue;
+      const { expectedBaseBranch, expectedHeadSha } = item;
       const prior = old.get(number);
       if (unsettled.has(number)) {
         results.set(item, unknown);
@@ -595,7 +612,7 @@ export const make = Effect.fn("InitiativeMergeService.make")(function* (
           : {}),
       };
       const caller = { kind: "thread" as const, threadId: thread };
-      const check = yield* prs.checkAction(action, caller).pipe(Effect.result);
+      const check = yield* prs.checkAction(action, caller, "origin").pipe(Effect.result);
       if (Result.isFailure(check))
         return refused(
           check.failure._tag === "PullRequestOperationError"
@@ -629,9 +646,18 @@ export const make = Effect.fn("InitiativeMergeService.make")(function* (
           if (current.reason || !Equal.equals(current.parents, policy(item).parents)) return false;
           return yield* sql.withTransaction(
             Effect.gen(function* () {
-              const fresh = yield* history(sql, thread, message, created);
-              if (fresh.checked !== h.checked || fresh.instruction !== h.instruction) return false;
               const when = yield* Clock.currentTimeMillis;
+              if (when < h.time || when - h.time > 86400000 || !h.runId) return false;
+              // Messages are immutable events. A new user event can edit or withdraw this grant.
+              const [current] = yield* sql<{
+                status: string;
+              }>`SELECT status FROM orchestration_v2_projection_runs
+                WHERE thread_id=${thread} AND run_id=${h.runId}
+                AND EXISTS (SELECT 1 FROM orchestration_events WHERE sequence=${h.original})
+                AND NOT EXISTS (SELECT 1 FROM orchestration_events WHERE aggregate_kind='thread'
+                  AND stream_id=${thread} AND event_type='message.updated' AND sequence>${h.sequence}
+                  AND application_event_version=2 AND json_extract(payload_json,'$.role')='user')`;
+              if (!eligibleRun(current?.status)) return false;
               const claim =
                 yield* sql`UPDATE OR IGNORE initiative_merge_instructions SET state='claimed',updated=${when} WHERE thread=${thread} AND message=${message} AND number=${number} AND state='bound' AND checked=${h.checked} AND head=${row.head} RETURNING number`;
               return claim.length === 1;
@@ -670,6 +696,8 @@ export const make = Effect.fn("InitiativeMergeService.make")(function* (
           yield* invalidate(number, stale);
           return refused(stale);
         }
+        if (Result.isFailure(sent) && sent.failure._tag === "PullRequestOperationError")
+          return refused(sent.failure.detail);
         return refused(
           latest?.blocker ??
             "Couldn't verify the instruction and pull request before sending. Check both again.",
