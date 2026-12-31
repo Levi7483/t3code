@@ -140,6 +140,48 @@ it.each<[string, Task, OrchestrationV2ThreadShell | null, ReturnType<typeof init
     shell(stopped),
     "done",
   ],
+  [
+    "stopped, shell confirms saved open PR merged",
+    interruptedTask("open"),
+    shell(stopped, "merged"),
+    "done",
+  ],
+  [
+    "stopped, shell confirms saved unknown PR merged",
+    interruptedTask(null),
+    shell(stopped, "merged"),
+    "done",
+  ],
+  [
+    "stopped, separate unknown PR",
+    interruptedTask("merged", null),
+    shell(stopped, "merged"),
+    "needs-you",
+  ],
+  [
+    "stopped, separate open PR",
+    interruptedTask("merged", "open"),
+    shell(stopped, "merged"),
+    "needs-you",
+  ],
+  [
+    "stopped, unrelated dismissed link",
+    interruptedTask("merged"),
+    shell({ ...stopped, pullRequests: [{ ...link("open", 1), source: "stack-dismissed" }] }),
+    "done",
+  ],
+  [
+    "stopped, dismissed own link",
+    interruptedTask("merged"),
+    shell({ ...stopped, pullRequests: [{ ...link("merged", 0), source: "stack-dismissed" }] }),
+    "needs-you",
+  ],
+  [
+    "stopped, unrelated open stack link",
+    interruptedTask("merged"),
+    shell({ ...stopped, pullRequests: [inStack("open", 1)] }),
+    "done",
+  ],
   ["stopped, another PR open", interruptedTask("merged", "open"), shell(stopped), "needs-you"],
   ["stopped, another PR unknown", interruptedTask("merged", null), shell(stopped), "needs-you"],
   [
@@ -227,6 +269,11 @@ it("takes in a request below the worker and pull request states the server does 
   expect(stage(task(), branch, null)).toBe("in-review");
   const interrupted = shell({ ...stopped, branchPullRequest: { ...pullRequest(0), projectId } });
   expect(stage(interruptedTask(null), interrupted, "merged")).toBe("done");
+  const files = shell({
+    ...stopped,
+    branchPullRequest: { ...pullRequest(0), projectId, url: pullRequest(0).url + "/files" },
+  });
+  expect(stage(interruptedTask("open"), files, "merged")).toBe("done");
   expect(stage(interruptedTask("merged"), interrupted, null)).toBe("in-review");
   expect(initiativeTaskStage(interruptedTask("merged"), shell(stopped), "approval")).toBe(
     "needs-you",

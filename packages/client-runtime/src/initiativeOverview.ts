@@ -19,6 +19,7 @@ import { resolveThreadActivityTimestamp } from "./state/threadSort.ts";
 import { resolveThreadListStatus } from "./state/threadStatus.ts";
 import {
   legacyThreadPullRequestKey,
+  threadPullRequestKeyOf,
   threadPullRequestKeysEqual,
   visibleThreadPullRequests,
 } from "./threadPullRequests.ts";
@@ -133,17 +134,24 @@ export function initiativeWorkerPlacement(
     const state = branchPullRequestState(branch) ?? "open";
     all.push({ number: branch.number, state, stacked: false });
   }
-  const pullRequests = ownPullRequests(all);
+  // A thread link supersedes the task snapshot for the same PR, including a dismissed link.
+  let saved: InitiativeTaskWorker["pullRequests"] = [];
+  if (shell.status === "interrupted" && taskWorker?.pullRequests.length) {
+    const known = new Set(thread.pullRequests.map(threadPullRequestKeyOf));
+    if (branchKey) known.add(threadPullRequestKeyOf(branchKey));
+    saved = taskWorker.pullRequests.filter(
+      (pr) => !pr.stacked && !known.has(threadPullRequestKeyOf(legacyThreadPullRequestKey(pr))),
+    );
+  }
+  const pullRequests = saved.length > 0 ? all.filter((pr) => !pr.stacked) : ownPullRequests(all);
   const open = pullRequests.find(({ state }) => state === "open");
   if (open !== undefined) return { group: "ready", reason: { pullRequest: open.number } };
   const allMerged = pullRequests.every((pr) => pr.state === "merged");
   if (shell.status === "interrupted") {
-    // Task updates and thread links arrive separately. An interrupted worker needs a merge of its own.
-    const saved = taskWorker?.pullRequests.filter((pr) => !pr.stacked) ?? [];
     const merged =
-      (all.some((pr) => !pr.stacked) || (thread.pullRequests.length === 0 && saved.length > 0)) &&
+      (saved.length > 0 || all.some((pr) => !pr.stacked)) &&
       allMerged &&
-      saved.every((pr) => pr.state === "merged" || (pr.state === null && pr.url === branch?.url));
+      saved.every((pr) => pr.state === "merged");
     const inactive =
       !isLiveSubagentShell(shell) &&
       shell.activeRunId === null &&
