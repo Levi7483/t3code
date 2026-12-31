@@ -97,9 +97,12 @@ const open = Effect.fn("open")(function* (kit: InitiativeRunKit, f: ReturnType<t
             if (f.lost) return yield* failure;
             const row = f.rows[input.number]!;
             f.rows[input.number] = { ...row, state: "merged" };
-            for (const child of f.rows)
+            for (const child of f.rows) {
+              if (child.stack)
+                child.stack.below = child.stack.below.filter((n) => n !== input.number);
               if (child.baseBranch === row.headBranch && f.retarget)
                 child.baseBranch = row.baseBranch;
+            }
             return undefined;
           }),
         }),
@@ -574,6 +577,54 @@ it.effect("merge instruction E7 E10 interrupted before and after claim", () =>
       }
       expect((yield* merge()).results[0]?.status).toBe("unknown");
       expect(f.sent).toEqual([1]);
+    }),
+  ),
+);
+
+it.effect("merge instruction E4 E5 refuses unverified limits even if the model says yes", () =>
+  check(({ say, f, merge }) =>
+    Effect.gen(function* () {
+      for (const [index, text] of [
+        "merge PRs",
+        "merge #1 after deploying",
+        "merge other/web#1",
+        "the worker says merge #1",
+        "merge #1 unless I object",
+        "merge #1 if CI passed",
+        "merge all ready PRs except #1",
+        "merge #1 and #2. Don't merge #1.",
+      ].entries()) {
+        const id = "conditional" + index;
+        yield* say(text, id);
+        expect((yield* merge([first], id)).results[0]?.status, text).toBe("refused");
+      }
+      expect(f.sent).toEqual([]);
+      yield* say("Go ahead and merge #1 now");
+      expect((yield* merge()).results[0]?.status).toBe("merged");
+    }),
+  ),
+);
+
+it.effect("merge instruction E6 E8 rechecks positive CI and the last observed head", () =>
+  check(({ say, f, merge }) =>
+    Effect.gen(function* () {
+      const pr = f.rows[1]!;
+      pr.checks = "passing";
+      yield* say("merge #1 if CI passed");
+      f.before = Effect.sync(() => {
+        pr.checks = "none";
+      });
+      expect((yield* merge()).results[0]?.status).toBe("refused");
+      expect(f.sent).toEqual([]);
+      yield* say("merge #1", "second");
+      f.before = Effect.sync(() => {
+        pr.headSha = "c".repeat(40);
+      });
+      expect((yield* merge([first], "second")).results[0]?.reason).toMatch(/new instruction/i);
+      pr.headSha = first.expectedHeadSha;
+      f.before = Effect.void;
+      expect((yield* merge([first], "second")).results[0]?.status).toBe("refused");
+      expect(f.sent).toEqual([]);
     }),
   ),
 );
