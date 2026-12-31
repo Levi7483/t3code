@@ -1,9 +1,10 @@
 import { EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
+  isLiveSubagentShell,
   isProviderNativeSubagentThread,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
-import { ownPullRequests } from "@t3tools/contracts/initiativeTask";
+import { type InitiativeTaskWorker, ownPullRequests } from "@t3tools/contracts/initiativeTask";
 import type { PullRequestState } from "@t3tools/contracts/pullRequest";
 import type { ThreadLinkedPullRequest } from "@t3tools/contracts/threadPullRequest";
 import { isOnlyInStack } from "@t3tools/shared/threadPullRequests";
@@ -18,6 +19,7 @@ import { resolveThreadActivityTimestamp } from "./state/threadSort.ts";
 import { resolveThreadListStatus } from "./state/threadStatus.ts";
 import {
   legacyThreadPullRequestKey,
+  threadPullRequestKeyOf,
   threadPullRequestKeysEqual,
   visibleThreadPullRequests,
 } from "./threadPullRequests.ts";
@@ -86,6 +88,7 @@ export function initiativeWorkerPlacement(
   /** What a thread below the worker waits on you for. */
   pendingSubagentRequest: PendingSubagentRequest | null = null,
   branchPullRequestState = UNKNOWN_STATE,
+  taskWorker?: InitiativeTaskWorker,
 ): {
   readonly group: InitiativeGroup;
   readonly reason: InitiativeWorkerReason;
@@ -131,13 +134,43 @@ export function initiativeWorkerPlacement(
     const state = branchPullRequestState(branch) ?? "open";
     all.push({ number: branch.number, state, stacked: false });
   }
-  const pullRequests = ownPullRequests(all);
+  // A thread link supersedes the task snapshot for the same PR, including a dismissed link.
+  let saved: InitiativeTaskWorker["pullRequests"] = [];
+  if (shell.status === "interrupted" && taskWorker?.pullRequests.length) {
+    const known = new Set(thread.pullRequests.map(threadPullRequestKeyOf));
+    if (branchKey) known.add(threadPullRequestKeyOf(branchKey));
+    saved = taskWorker.pullRequests.filter(
+      (pr) => !pr.stacked && !known.has(threadPullRequestKeyOf(legacyThreadPullRequestKey(pr))),
+    );
+  }
+  const pullRequests = saved.length > 0 ? all.filter((pr) => !pr.stacked) : ownPullRequests(all);
   const open = pullRequests.find(({ state }) => state === "open");
   if (open !== undefined) return { group: "ready", reason: { pullRequest: open.number } };
-  const allMerged =
-    pullRequests.length > 0 && pullRequests.every(({ state }) => state === "merged");
+  const allMerged = pullRequests.every((pr) => pr.state === "merged");
+  if (shell.status === "interrupted") {
+    const merged =
+      (saved.length > 0 || all.some((pr) => !pr.stacked)) &&
+      allMerged &&
+      saved.every((pr) => pr.state === "merged");
+    const inactive =
+      !isLiveSubagentShell(shell) &&
+      shell.activeRunId === null &&
+      thread.runningSubagentCount === 0 &&
+      !shell.hasActionableProposedPlan &&
+      !shell.handoffBlocked;
+    return {
+      group:
+        merged && inactive && shell.settledOverride !== "active" && !taskWorker?.lastTurnFailed
+          ? "resolved"
+          : "idle",
+      reason: null,
+    };
+  }
   return {
-    group: shell.settledOverride !== "active" && allMerged ? "resolved" : "idle",
+    group:
+      shell.settledOverride !== "active" && pullRequests.length > 0 && allMerged
+        ? "resolved"
+        : "idle",
     reason: null,
   };
 }

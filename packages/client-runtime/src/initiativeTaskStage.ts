@@ -64,7 +64,8 @@ export function initiativeTaskStage(
   }
   if (workerShell === null) return null;
   switch (
-    initiativeWorkerPlacement(workerShell, pendingSubagentRequest, readPullRequestState).group
+    initiativeWorkerPlacement(workerShell, pendingSubagentRequest, readPullRequestState, worker)
+      .group
   ) {
     case "waiting":
       return "needs-you";
