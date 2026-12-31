@@ -384,7 +384,11 @@ const make = Effect.gen(function* () {
               runId,
               from: ["ended", "rework", "closed"],
               to: "running",
-              values: { goal, endsAt, supervised: input.supervised },
+              values: {
+                goal,
+                endsAt,
+                ...(input.supervised === undefined ? {} : { supervised: input.supervised }),
+              },
             });
             if (!isMoved) return yield* changed;
           }
