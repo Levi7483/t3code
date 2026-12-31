@@ -1,4 +1,5 @@
 import type * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
@@ -203,9 +204,10 @@ it("shows each task once in its column, in the saved order, and moves it without
   });
   const working = [CSV, "Export worker", "WEB-12"];
   const reviewed = [
-    ["Compare chart libraries", "No PR", "Research worker"],
+    [SPEED, "PR #12", "Search worker"],
     ["Sort the help text", "Archived", "Help worker", "PR #31"],
   ];
+  const stopped = (count: string) => main().getByRole("region", { name: count, exact: true });
   const finished = [
     [CONFIG, "Config worker", "Done because its worker is settled."],
     [
@@ -219,9 +221,13 @@ it("shows each task once in its column, in the saved order, and moves it without
   await showsCards("To do", [[NOTES], ["Color the output", "Deleted worker"]]);
   await showsCards("Working", [working]);
   await showsTitles("Needs you", ["Publish the package"]);
-  await showsCards("In review", [[SPEED, "PR #12", "Search worker"], ...reviewed]);
+  await showsCards("In review", reviewed);
+  await expect
+    .element(stopped("1 stopped task without a review under way"))
+    .toMatchTextContent(/Compare chart libraries\s*No open pull request$/);
   const closed = [NODE, "Closed in Linear", "WEB-10"];
-  await showsCards("Done", [closed, ...finished]);
+  // The day the issue was closed is not known.
+  await showsCards("Done", [finished[0]!, closed, finished[1]!]);
   // The Canceled group has its own count.
   await expect.element(header("Done")).toMatchTextContent(/^Done\s*\(?3\)?$/);
   const canceled = column("Done").getByRole("button", { name: /^Canceled/ });
@@ -233,18 +239,19 @@ it("shows each task once in its column, in the saved order, and moves it without
   await expect.element(column("Done").getByText("Canceled in Linear")).toBeVisible();
 
   addThread(csv);
-  await showsCards("In review", [
-    [SPEED, "PR #12", "Search worker"],
-    [CSV, "Export worker", "No PR", "WEB-12"],
-    ...reviewed,
-  ]);
   await showsCards("Working", []);
+  await showsCards("In review", reviewed);
+  await stopped("2 stopped tasks without a review under way")
+    .getByRole("button", { name: CSV, exact: true })
+    .click();
+  await expect.element(taskRegion()).toBeVisible();
+  await taskButton("Back to tasks").click();
   opened.server.setTasks([
     { ...tasks[0]!, ...marked("done") },
     savedTask("docs", "Write the docs"),
     ...tasks.slice(2),
   ]);
-  await showsCards("Done", [[NOTES], closed, ...finished]);
+  await showsCards("Done", [[NOTES], finished[0]!, closed, finished[1]!]);
   await showsCards("To do", [["Write the docs"], ["Color the output", "Deleted worker"]]);
 
   await act(NODE, "Reopen");
@@ -768,7 +775,13 @@ it("a change to one worker redraws no other card", async () => {
     tasks: [
       watched(savedTask("csv", CSV, workedBy(changing.id))),
       watched(savedTask("speed", SPEED, workedBy(waiting.id))),
-      watched(savedTask("config", CONFIG, workedBy(finished.id))),
+      watched(
+        savedTask(
+          "config",
+          CONFIG,
+          workedBy(finished.id, { pullRequests: [pullRequest(9, "open")] }),
+        ),
+      ),
     ],
     threads: [changing, waiting, finished, worker("alone", "Docs worker")],
   });
@@ -1537,21 +1550,42 @@ it("an open task can only be read while archived or without permission", async (
   await offers([]);
 });
 
-it("a column of a long list shows 50 cards and then more", async () => {
+it("a column of a long list shows 50 cards and then more, and Done its latest five", async () => {
   const names = Array.from({ length: 500 }, (_, index) => `Task ${index + 1}`);
-  await using _opened = await openBoard(fakeInitiative("large"), {
-    // Every fifth task is done.
-    tasks: names.map((name, index) =>
-      savedTask(`task-${index}`, name, index % 5 === 0 ? marked("done") : {}),
-    ),
+  const doneAt = (minute: number) => ({
+    resolution: {
+      outcome: "done" as const,
+      at: DateTime.formatIso(DateTime.makeUnsafe(Date.UTC(2026, 2, 17, 0, minute))),
+    },
   });
+  // Every fifth task is done, each after the one before it.
+  const tasks = names.map((name, index) =>
+    savedTask(`task-${index}`, name, index % 5 === 0 ? doneAt(index) : {}),
+  );
+  await using opened = await openBoard(fakeInitiative("large"), { tasks });
   const todo = names.filter((_, index) => index % 5 !== 0);
   await showsTitles("To do", todo.slice(0, 50));
   await expect.element(header("To do")).toMatchTextContent(/^To do\s*\(?400\)?$/);
-  await showsTitles("Done", names.filter((_, index) => index % 5 === 0).slice(0, 50));
+  const latest = names.filter((_, index) => index % 5 === 0).toReversed();
+  await showsTitles("Done", latest.slice(0, 5));
+  await expect.element(header("Done")).toMatchTextContent(/^Done\s*\(?100\)?$/);
   await column("To do").getByRole("button", { name: "Show 50 more" }).click();
   await showsTitles("To do", todo.slice(0, 100));
-  expect(titles("Done")).toHaveLength(50);
+  expect(titles("Done")).toHaveLength(5);
+
+  const older = column("Done").getByRole("list", { name: "Older completions" });
+  await button("Show 95 older completions").click();
+  await expect.element(older.getByText(latest[5]!, { exact: true })).toBeVisible();
+  // One more finishes: it comes first, and the fifth joins the older ones.
+  opened.server.setTasks(
+    tasks.map((task) => (task.title === "Task 2" ? { ...task, ...doneAt(900) } : task)),
+  );
+  await showsTitles("Done", ["Task 2", ...latest.slice(0, 4)]);
+  await expect.element(header("Done")).toMatchTextContent(/^Done\s*\(?101\)?$/);
+  await expect.element(older.getByText(latest[4]!, { exact: true })).toBeVisible();
+  await button("Hide older completions").click();
+  await expect.element(older).not.toBeInTheDocument();
+  await expect.element(button("Show 96 older completions")).toBeVisible();
 });
 
 it("a card shown past the limit is moved from its menu only and is no place to drop one, until the list reaches it", async () => {

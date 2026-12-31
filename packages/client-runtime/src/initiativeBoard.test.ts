@@ -4,6 +4,7 @@ import {
   InitiativeTaskId,
   type InitiativeTaskPlan,
 } from "@t3tools/contracts/initiativeTask";
+import { IssueTrackerKind } from "@t3tools/contracts/issue";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
@@ -63,6 +64,12 @@ const row = (
   canAnswer: false,
   failedSetup: null,
   workerTitle: null,
+  review: stage === "in-review" ? "awaiting" : null,
+  completedAt: fields.resolution?.at ?? null,
+});
+const approved = (checksState: "passing" | "failing" | "pending" | null) => ({
+  reviewDecision: "approved" as const,
+  checksState,
 });
 const ids = (rows: ReadonlyArray<InitiativeTaskRow>) => rows.map(({ task }) => task.id).join(" ");
 
@@ -104,13 +111,14 @@ describe("initiativeBoard", () => {
     queued = [],
     approving = [],
   }: Partial<Record<"todo" | "queued" | "approving", ReadonlyArray<string>>> = {}) => {
-    const { columns, canceled, unknown, checking } = initiativeBoard(rows, {
+    const { columns, canceled, idle, unknown, checking } = initiativeBoard(rows, {
       held: { todo: todo.map(taskId), queued: queued.map(taskId) },
       approving: approving.map(taskId),
     });
     return {
       ...Object.fromEntries(Object.entries(columns).map(([column, shown]) => [column, ids(shown)])),
       canceled: ids(canceled),
+      idle: ids(idle),
       unknown: ids(unknown),
       checking,
     };
@@ -123,6 +131,7 @@ describe("initiativeBoard", () => {
     "in-review": "review-1",
     done: "done-1 done-2",
     canceled: "canceled-1",
+    idle: "",
     unknown: "unknown-1",
     checking: 2,
   };
@@ -250,7 +259,7 @@ describe("initiativeNeedsYou", () => {
       "worker question answer",
       { shell: asks(13, "user_input"), task: resolved("done") },
     ],
-    ["canceled-failed", 4, "worker failed", { shell: failed, task: resolved("canceled") }],
+    ["canceled-failed", 4, null, { shell: failed, task: resolved("canceled") }],
     ["alone-asks", 10, "worker approval answer", { shell: asks(10, "command"), task: null }],
     ["alone-limited", 7, "worker limited", { shell: limited, task: null }],
     ["alone-stopped", 0, null, { shell: stopped, task: null }],
@@ -463,6 +472,218 @@ describe("initiativeNeedsYou", () => {
     });
     expect(entries.map(({ key }) => key)).toEqual(["task:early", "coordinator", "task:late"]);
     expect(workersWithoutTask).toBe(2);
+  });
+});
+
+describe("a board that changes while it is open", () => {
+  type Shell = Partial<OrchestrationV2ThreadShell>;
+  type Link = NonNullable<OrchestrationV2ThreadShell["pullRequests"]>[number];
+  type Snapshot = Partial<NonNullable<Link["snapshot"]>>;
+  const link = (number: number, snapshot: Snapshot | null = { state: "open" }): Link => ({
+    host: "github.com",
+    repository: "acme/website",
+    number,
+    url: `https://github.com/acme/website/pull/${number}`,
+    source: "agent",
+    linkedAt: iso(0),
+    stack: null,
+    snapshot: snapshot && {
+      state: "open",
+      title: "Change",
+      headBranch: `change-${number}`,
+      baseBranch: "main",
+      isDraft: false,
+      updatedAt: null,
+      syncedAt: iso(0),
+      ...snapshot,
+    },
+  });
+  /** A worker whose run ended at `minute`. */
+  const thread = (id: string, minute: number, overrides: Shell = {}) => ({
+    ...v2ThreadShell,
+    id: ThreadId.make(id),
+    title: `Thread ${id}`,
+    latestRunId: RunId.make(`run-${id}`),
+    status: "completed" as const,
+    createdAt: time(minute - 1),
+    latestRunCompletedAt: time(minute),
+    updatedAt: time(minute),
+    ...overrides,
+  });
+  const show = (
+    shells: ReadonlyArray<OrchestrationV2ThreadShell>,
+    tasks: ReadonlyArray<InitiativeTask> = [],
+    previous: ReadonlyArray<InitiativeTaskRow> = [],
+  ) => {
+    const workers = groupInitiativeWorkers(shells);
+    const rows = keepBoardRows(
+      previous,
+      initiativeTaskRows({
+        tasks,
+        workers: new Map(
+          workers.flatMap((group) => group.workers.map((worker) => [worker.shell.id, worker])),
+        ),
+        workersPending: false,
+        readPullRequestState: () => null,
+      }),
+    );
+    const { columns, idle } = initiativeBoard(rows);
+    const { entries } = initiativeNeedsYou({
+      rows,
+      workers,
+      coordinator: { id: ThreadId.make("coordinator"), title: "Coordinator" },
+      coordinatorAsking: [],
+      interviewSince: null,
+    });
+    return { rows, columns, idle, needsYou: entries.map(({ key }) => key) };
+  };
+
+  it.each<[string, ReadonlyArray<Link>, InitiativeTaskRow["review"]]>([
+    ["open, never reviewed", [link(1)], "awaiting"],
+    ["approved, checks running", [link(1, approved("pending"))], "awaiting"],
+    ["approved, checks failing", [link(1, approved("failing"))], "awaiting"],
+    ["approved, checks not reported", [link(1, { reviewDecision: "approved" })], "awaiting"],
+    ["passing, not approved", [link(1, { checksState: "passing" })], "awaiting"],
+    ["one ready, one not", [link(1, approved("passing")), link(2)], "awaiting"],
+    ["approved and passing", [link(1, approved("passing"))], "ready"],
+    ["approved, without checks", [link(1, approved(null))], "ready"],
+    ["never read", [link(1, null)], "unknown"],
+    ["closed", [link(1, { state: "closed" })], "none"],
+    ["no pull request", [], "none"],
+  ])("only a pull request awaiting review or checks is in review: %s", (_name, links, review) => {
+    const { rows, columns, idle } = show(
+      [thread("w", 1, { pullRequests: links })],
+      [task("a", workedBy("w"))],
+    );
+    expect(rows[0]?.review).toBe(review);
+    expect([ids(columns["in-review"]), ids(idle)]).toEqual(
+      review === "awaiting" ? ["a", ""] : ["", "a"],
+    );
+  });
+
+  it("lists done tasks by when they were finished, and those without a time last", () => {
+    const done = (id: string, minute: number) =>
+      task(id, { resolution: { outcome: "done", at: iso(minute) }, updatedAt: iso(500 - minute) });
+    const settled = { settledOverride: "settled" as const, settledAt: time(40) };
+    const { columns } = show(
+      [
+        thread("settled", 1, settled),
+        thread("merged", 1, {
+          pullRequests: [link(1, { state: "merged", mergedAt: iso(30) })],
+        }),
+        // Settling it after the merge does not finish it again.
+        thread("both", 1, {
+          ...settled,
+          pullRequests: [link(2, { state: "merged", mergedAt: iso(20) })],
+        }),
+      ],
+      [
+        task("gone-1", workedBy("x", { gone: "archived", resolved: true })),
+        done("at-10", 10),
+        task("both-20", workedBy("both")),
+        task("merged-30", workedBy("merged")),
+        task("gone-2", workedBy("y", { gone: "archived", resolved: true })),
+        done("at-50", 50),
+        task("settled-40", workedBy("settled")),
+      ],
+    );
+    expect(ids(columns.done)).toBe("at-50 settled-40 merged-30 both-20 at-10 gone-1 gone-2");
+  });
+
+  it("counts unstarted tasks for the same issue once, and leaves similar titles apart", () => {
+    const issue = (key: string, externalId?: string, title = "") => ({
+      issue: {
+        tracker: IssueTrackerKind.make("linear"),
+        key,
+        url: `https://linear.app/acme/issue/${key}${title}`,
+        ...(externalId === undefined ? {} : { externalId }),
+      },
+    });
+    const rows = [
+      row("first", "todo", issue("WEB-1")),
+      row("renamed", "todo", issue("web-1", undefined, "/new-title")),
+      row("other", "todo", { ...issue("WEB-2", "two"), title: "Task first" }),
+      row("moved", "todo", issue("APP-9", "two")),
+      row("plain", "todo", { title: "Add a page" }),
+      row("alike", "todo", { title: "Add a page" }),
+      row("in-queue", "todo", issue("WEB-3")),
+      row("queued", "queued", issue("WEB-3")),
+      row("started", "working", issue("WEB-4")),
+      row("split", "todo", issue("WEB-4")),
+    ];
+    const { columns } = initiativeBoard(rows);
+    expect(ids(columns.todo)).toBe("first other plain alike split");
+    expect(ids(columns.queued)).toBe("queued");
+    // Holding the first card for a drag must not bring out its copy.
+    const held = { todo: columns.todo.map(({ task }) => task.id), queued: [] };
+    expect(ids(initiativeBoard(rows, { held }).columns.todo)).toBe(ids(columns.todo));
+  });
+
+  const review = { lineage: { ...v2ThreadShell.lineage, role: "review" as const } };
+  const failedReview = thread("old", 10, {
+    ...review,
+    status: "failed",
+    pullRequests: [link(1)],
+  });
+  const next = (minute: number, overrides: Shell = {}) =>
+    thread("new", minute, { ...review, pullRequests: [link(1)], ...overrides });
+  it.each<[string, OrchestrationV2ThreadShell, Shell | null, boolean]>([
+    ["completed", next(20), null, true],
+    ["is still running", next(20, { status: "running" }), null, false],
+    ["failed too", next(20, { status: "failed" }), null, false],
+    ["was started before the failure", next(20, { createdAt: time(5) }), null, false],
+    ["reviewed another pull request", next(20, { pullRequests: [link(2)] }), null, false],
+    ["has another role", next(20, { lineage: v2ThreadShell.lineage }), null, false],
+    [
+      "completed while the first asks something",
+      next(20),
+      {
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("request"),
+          kind: "user_input",
+          createdAt: time(9),
+        },
+      },
+      false,
+    ],
+    ["covers one of two pull requests", next(20), { pullRequests: [link(1), link(2)] }, false],
+    ["completed, for a review of nothing known", next(20), { pullRequests: [] }, false],
+  ])("a failed review whose replacement %s", (_name, replacement, changed, isHidden) => {
+    const old = { ...failedReview, ...changed };
+    expect(show([old]).needsYou).toEqual(["worker:old"]);
+    expect(show([old, replacement]).needsYou.includes("worker:old")).toBe(!isHidden);
+  });
+
+  it("shows the same after each update as a board opened then, and keeps other blockers", () => {
+    const tasks = [task("a", workedBy("a")), task("b", workedBy("b"))];
+    const asks = (id: string): Shell => ({
+      status: "waiting",
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make(id),
+        kind: "user_input",
+        createdAt: time(1),
+      },
+    });
+    const blocked = thread("b", 1, asks("b"));
+    const states: ReadonlyArray<readonly [OrchestrationV2ThreadShell, string]> = [
+      [thread("a", 1, asks("a")), "needs-you"],
+      [thread("a", 2, { status: "running" }), "working"],
+      [thread("a", 3), "idle"],
+      [thread("a", 4, { pullRequests: [link(1)] }), "in-review"],
+      [thread("a", 5, { pullRequests: [link(1, approved("passing"))] }), "idle"],
+      [thread("a", 6, { pullRequests: [link(1, { state: "merged", mergedAt: iso(6) })] }), "done"],
+    ];
+    let previous: ReadonlyArray<InitiativeTaskRow> = [];
+    for (const [shell, place] of states) {
+      const live = show([shell, blocked], tasks, previous);
+      expect(live).toEqual(show([shell, blocked], tasks));
+      expect(live.needsYou).toEqual(place === "needs-you" ? ["task:a", "task:b"] : ["task:b"]);
+      const places = Object.entries({ ...live.columns, idle: live.idle });
+      expect(places.flatMap(([name, shown]) => (ids(shown).includes("a") ? [name] : []))).toEqual([
+        place,
+      ]);
+      previous = live.rows;
+    }
   });
 });
 

@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { boardColumnOf } from "@t3tools/client-runtime/initiative-board";
 import {
   type InitiativeChange,
   initiativeChangesSince,
@@ -116,11 +117,8 @@ export function useBoardSummary(
   /** What the server saved for this window, as the live record can have stopped. */
   const [marked, setMarked] = useState<InitiativeLastSeen | null>(null);
 
-  // By stage: a drag can hold a task in a column it has left.
-  const now = rows.map(({ task: { id }, stage }) => ({
-    id,
-    column: stage === "loading" || stage === "unknown" ? null : stage,
-  }));
+  // Not from the columns: a drag can hold a task in one it has left.
+  const now = rows.map((row) => ({ id: row.task.id, column: boardColumnOf(row) }));
   /** Undefined until it was read, null for never. */
   const live = query.data?.lastSeen;
   const lastSeen = marked !== null && (!live || isLater(marked, live)) ? marked : live;

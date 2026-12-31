@@ -35,6 +35,25 @@ export const InitiativeTaskIssue = Schema.Struct({
 });
 export type InitiativeTaskIssue = typeof InitiativeTaskIssue.Type;
 
+/** Without the title that Linear puts after `/<workspace>/issue/<KEY>`, which can change. */
+export const initiativeIssueAddress = ({ tracker, url }: InitiativeTaskIssue): string => {
+  const { host, pathname } = new URL(url);
+  const address = `${host}${pathname.replace(/\/+$/, "")}`.toLowerCase();
+  return tracker === "linear"
+    ? address.replace(/^([^/]+\/[^/]+\/issue\/[^/]+)\/.*$/, "$1")
+    : address;
+};
+
+/** An initiative has at most one task for an issue, so two that name the same one are copies. */
+export const isSameInitiativeIssue = (
+  left: InitiativeTaskIssue,
+  right: InitiativeTaskIssue,
+): boolean =>
+  left.tracker === right.tracker &&
+  ((left.externalId !== undefined && left.externalId === right.externalId) ||
+    (left.key.toLowerCase() === right.key.toLowerCase() &&
+      initiativeIssueAddress(left) === initiativeIssueAddress(right)));
+
 export const InitiativeTaskPullRequest = Schema.Struct({
   ...ThreadLinkedPullRequest.fields,
   /** Null while unknown, which counts as open. */
