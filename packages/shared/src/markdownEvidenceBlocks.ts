@@ -10,6 +10,7 @@ import { splitMarkdown } from "./markdownChunks.ts";
 const CHUNK_TARGET_CHARS = 4_096;
 const MAX_PARSE_CHUNK_CHARS = 16_384;
 const QUESTION_MARK = /[？؟⸮]|\?(?=[^ -~\s]|[)\]}"'”’»）」』*_~|>.,!:;]*(?:\s|$))/u;
+const URL_QUERY_MARK = /(?<=^|[\s([{"'「『（])[^\s?]+\?(?=[\p{L}\p{N}_.~%&+-]+=)/gu;
 const PROSE_CHAR = /[\p{L}\p{N}]/u;
 const RAW_HTML = /<!--|<!\[CDATA\[|<\?|<!\[?[A-Za-z]|<\/?[A-Za-z][A-Za-z0-9-]*(?:[\s/>]|$)/;
 const THEMATIC_BREAK = /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
@@ -186,12 +187,19 @@ type BlockOutcome =
   | { readonly kind: "reject" }
   | { readonly kind: "html" };
 
+const withoutUrlQueryMarks = (prose: string) =>
+  prose.includes("?") && prose.includes("=")
+    ? prose.replace(URL_QUERY_MARK, (match) =>
+        match.includes("/") ? `${match.slice(0, -1)}x` : match,
+      )
+    : prose;
+
 const extractTextBlock = (node: Paragraph | Heading): BlockOutcome => {
   const phrased = extractPhrasing(node.children);
   if (phrased.kind !== "ok") return phrased;
   if (!phrased.hasProse) return { kind: "reject" };
   const plain = normalizePlainText(phrased.text);
-  const prose = normalizePlainText(phrased.prose);
+  const prose = withoutUrlQueryMarks(normalizePlainText(phrased.prose));
   if (
     plain === "" ||
     QUESTION_MARK.test(prose) ||

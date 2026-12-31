@@ -376,6 +376,16 @@ it.each([
     "I kept https://example.com/search?q=1&sort=asc and `x?.y`.",
   ],
   [
+    "a paragraph with a relative URL Unicode query string",
+    "I kept /search?名前=abc.",
+    "I kept /search?名前=abc.",
+  ],
+  [
+    "a paragraph with a relative URL ASCII query string",
+    "I kept /search?q=abc.",
+    "I kept /search?q=abc.",
+  ],
+  [
     "a paragraph with a question mark inside inline code",
     "I kept `a ? b : c` in both formats.",
     "I kept `a ? b : c` in both formats.",
