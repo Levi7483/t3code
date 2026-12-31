@@ -1231,7 +1231,11 @@ type ProposedTask = {
   readonly expectedFiles: unknown;
 };
 /** Saves an `initiative_task_propose` call's tasks and returns T3's result for it. */
-const proposeTasks = (saved: Map<string, ProposedTask>, input: unknown, isInRun = false) => {
+const proposeTasks = (
+  saved: Map<string, ProposedTask>,
+  input: unknown,
+  { runGoal, runSupervised }: Partial<McpToolUseCase["setup"]> = {},
+) => {
   const proposals = isRecord(input) && Array.isArray(input.tasks) ? input.tasks : [];
   const tasks = proposals.filter(isRecord).map((task) => {
     const id = valueText(task.id);
@@ -1245,13 +1249,16 @@ const proposeTasks = (saved: Map<string, ProposedTask>, input: unknown, isInRun 
     saved.set(id, proposed);
     return { id, title: proposed.title, approval: "proposed", waitsFor: proposed.waitsFor };
   });
-  if (!isInRun) return { tasks, note: PROPOSED_NOTE };
+  if (runGoal === undefined) return { tasks, note: PROPOSED_NOTE };
   const judged = proposals
     .filter(isRecord)
     .map((task) => task.insideGoal === true && task.reworks === undefined);
   return {
     tasks,
-    note: runNote(tasks.map((task, index) => ({ ...task, isJudged: judged[index] === true }))),
+    note: runNote(
+      tasks.map((task, index) => ({ ...task, isJudged: judged[index] === true })),
+      runSupervised,
+    ),
   };
 };
 
@@ -2261,7 +2268,7 @@ export const t3Default = (
       return { tasks, total: tasks.length };
     }
     case "initiative_task_propose":
-      return proposeTasks(sample.proposedTasks, input, sample.testCase.setup.runGoal !== undefined);
+      return proposeTasks(sample.proposedTasks, input, sample.testCase.setup);
     case "initiative_run_record":
       return input.none === true
         ? { id: null, note: "Nothing was saved." }
