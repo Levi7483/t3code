@@ -774,6 +774,29 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("resumes an idle worker with the rules that a run changed", () =>
+    Effect.gen(function* () {
+      const policy = (text: string) => ({
+        runtimePolicy: { initiative: { role: "worker" as const, text } },
+      });
+      const h = yield* makeClaudeHarness();
+      yield* h.startTurn("Request 1", policy("Decide yourself."));
+      const first = h.claude.latestOptions();
+      yield* h.finishTurn();
+      yield* h.startTurn("Request 2", policy("Decide yourself."));
+      assert.strictEqual(h.claude.latestOptions(), first);
+      yield* h.finishTurn();
+      yield* h.startTurn("Request 3", policy("Ask the user."));
+      const { systemPrompt, resume } = h.claude.latestOptions() as {
+        readonly systemPrompt: { readonly append: string };
+        readonly resume?: string;
+      };
+      assert.include(systemPrompt.append, "Ask the user.");
+      assert.notInclude(systemPrompt.append, "Decide yourself.");
+      assert.isDefined(resume);
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("takes Claude's native agents only from a session that may start no work itself", () =>
     Effect.gen(function* () {
       const text = "<initiative>\nFix the due dates.\n</initiative>";

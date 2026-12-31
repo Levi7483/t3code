@@ -30,6 +30,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
+import { hasOpenRequest } from "./openRequests.ts";
 import { type AwaitedPullRequest, type AwaitedTask, baseOf, type StackBase } from "./stackBase.ts";
 
 const REMOTE = "origin";

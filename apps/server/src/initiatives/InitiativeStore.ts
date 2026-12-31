@@ -26,6 +26,7 @@ import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import { buildCoordinatorContext, buildWorkerContext } from "./initiativeContext.ts";
+import { hasOtherRunMode } from "./initiativeRunRules.ts";
 import { InitiativePlanApproval } from "./InitiativePlanApproval.ts";
 
 export type InitiativeHalt = "paused" | "archived";
@@ -50,7 +51,12 @@ export class InitiativeStore extends Context.Service<
     readonly membershipOf: (
       threadId: ThreadId,
     ) => Effect.Effect<InitiativeMembership | null, InitiativeError>;
-    /** What a session of this thread is told. A worker keeps the text of its first call. */
+    /** Whether a supervised run is on, in which only the user answers this thread's questions. */
+    readonly isSupervised: (threadId: ThreadId) => Effect.Effect<boolean, InitiativeError>;
+    /**
+     * What a session of this thread is told. A worker keeps the text of its first call, unless a
+     * run has since changed who answers its questions.
+     */
     readonly contextFor: (threadId: ThreadId) => Effect.Effect<
       {
         readonly role: "coordinator" | "worker";
@@ -242,6 +248,14 @@ const make = Effect.gen(function* () {
       }),
     );
 
+  const isSupervised: InitiativeStore["Service"]["isSupervised"] = Effect.fn(
+    "InitiativeStore.isSupervised",
+  )(function* (threadId) {
+    const membership = yield* membershipOf(threadId);
+    if (membership === null) return false;
+    return (yield* readRunMode(membership.initiativeId))?.supervised === true;
+  });
+
   const contextFor: InitiativeStore["Service"]["contextFor"] = Effect.fn(
     "InitiativeStore.contextFor",
   )(function* (threadId) {
@@ -260,11 +274,19 @@ const make = Effect.gen(function* () {
       SELECT context FROM initiative_workers WHERE thread_id = ${threadId}
     `.pipe(Effect.mapError(readFailed));
     const [existing] = yield* saved;
-    if (existing !== undefined) return { role, text: existing.context };
-    yield* sql`
-      INSERT OR IGNORE INTO initiative_workers (thread_id, coordinator_thread_id, context, created_at)
-      VALUES (${threadId}, ${initiativeId}, ${buildWorkerContext({ ...(yield* input), run })}, ${yield* now})
-    `.pipe(Effect.mapError(saveFailed));
+    const isStale =
+      existing !== undefined && run !== null && hasOtherRunMode(existing.context, run);
+    if (existing !== undefined && !isStale) return { role, text: existing.context };
+    const text = buildWorkerContext({ ...(yield* input), run });
+    yield* (
+      isStale
+        ? sql`UPDATE initiative_workers SET context = ${text} WHERE thread_id = ${threadId}`
+        : sql`
+            INSERT OR IGNORE INTO initiative_workers
+              (thread_id, coordinator_thread_id, context, created_at)
+            VALUES (${threadId}, ${initiativeId}, ${text}, ${yield* now})
+          `
+    ).pipe(Effect.mapError(saveFailed));
     const [stored] = yield* saved;
     return stored === undefined ? yield* notFound() : { role, text: stored.context };
   });
@@ -481,6 +503,7 @@ const make = Effect.gen(function* () {
   return InitiativeStore.of({
     planApproval,
     membershipOf,
+    isSupervised,
     contextFor,
     list,
     details,

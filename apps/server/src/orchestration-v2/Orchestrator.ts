@@ -528,6 +528,19 @@ export class OrchestratorNeedsApprovalError extends Schema.TaggedError<Orchestra
   }
 }
 
+/**
+ * An agent's answer, or a message in place of one, while a supervised run is on. Not recorded as a
+ * rejection.
+ */
+export class OrchestratorOnlyUserAnswersError extends Schema.TaggedError<OrchestratorOnlyUserAnswersError>()(
+  "OrchestratorOnlyUserAnswersError",
+  { commandId: CommandId, threadId: ThreadId },
+) {
+  override get message(): string {
+    return `Nothing was sent: thread ${this.threadId} waits for the user's answer, and in supervised autonomous mode only the user answers. The question is still open. Go on with what doesn't depend on it.`;
+  }
+}
+
 /** Its `DispatchCondition` no longer held. Not recorded as a rejection. */
 export class OrchestratorDispatchConditionError extends Schema.TaggedError<OrchestratorDispatchConditionError>()(
   "OrchestratorDispatchConditionError",
@@ -595,6 +608,7 @@ export const OrchestratorV2Error = Schema.Union([
   OrchestratorSteerBlockedByQuestionError,
   OrchestratorInitiativeHaltedError,
   OrchestratorNeedsApprovalError,
+  OrchestratorOnlyUserAnswersError,
   OrchestratorDispatchConditionError,
   OrchestratorCoordinatorChangedError,
 ]);
@@ -20441,6 +20455,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     } satisfies OrchestratorV2DispatchResult;
   });
 
+  const isWorkerWaitingForUser = Effect.fnUntraced(
+    function* (threadId: ThreadId) {
+      if (!(yield* initiatives.isSupervised(threadId))) return false;
+      if ((yield* initiatives.membershipOf(threadId))?.role !== "worker") return false;
+      const { runtimeRequests } = yield* projectionStore.getThreadRecords(
+        threadId,
+        ["runtimeRequests"],
+        { runtimeRequestStatuses: ["pending"] },
+      );
+      return runtimeRequests.some(({ kind }) => kind === "user_input");
+    },
+    (effect, threadId) =>
+      Effect.mapError(effect, (cause) => new OrchestratorProjectionError({ threadId, cause })),
+  );
+
   /**
    * `cascadeIds` are the live threads a command cascades to, read under their locks: side chats and
    * subagents for a delete, side chats for an archive or unarchive.
@@ -20513,6 +20542,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (!mayMessage) {
         return yield* new OrchestratorNeedsApprovalError({ commandId, threadId, isRework: true });
       }
+      // A worker takes any later turn as the answer to a question it only wrote in its reply.
+      const isFromThread =
+        command.type === "thread.merge_back" ||
+        command.senderThreadId !== undefined ||
+        command.linkedSender !== undefined;
+      if (isFromThread && (yield* isWorkerWaitingForUser(threadId))) {
+        return yield* new OrchestratorOnlyUserAnswersError({ commandId, threadId });
+      }
     }
 
     if (
@@ -20525,6 +20562,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.modelSelection !== undefined
     ) {
       yield* refuseCoordinatorProvider(command, command.modelSelection.instanceId);
+    }
+
+    // Without a thread it comes from the user's own client, such as the command line.
+    if (
+      command.type === "runtime-request.respond" &&
+      command.createdBy === "agent" &&
+      command.answeredBy !== undefined
+    ) {
+      const { commandId, threadId } = command;
+      const isSupervised = yield* initiatives
+        .isSupervised(threadId)
+        .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+      if (isSupervised) return yield* new OrchestratorOnlyUserAnswersError({ commandId, threadId });
     }
 
     const condition = yield* DispatchCondition;

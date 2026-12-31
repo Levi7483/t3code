@@ -95,15 +95,23 @@ const workerRunRules = ({ supervised }: RunMode) =>
     ? [...SUPERVISED_RULES, ...SUPERVISED_WORKER_RULES]
     : [...SHARED_RULES, ...WORKER_RULES];
 
+const runHeading = (supervised: boolean) =>
+  `## Autonomous run\n${
+    supervised
+      ? "The user has switched on supervised autonomous mode: work goes on toward the goal by itself, and the user stays available and answers the questions."
+      : "The user has switched on autonomous mode and left. They go through the decisions afterwards."
+  }`;
+
+/** Whether a text written during a run says the opposite about who answers the questions. */
+export const hasOtherRunMode = (text: string, { supervised }: Pick<RunMode, "supervised">) =>
+  text.includes(runHeading(!supervised)) && !text.includes(runHeading(supervised));
+
 /** The section that an agent's initiative text has while an autonomous run is on. */
 export const runSection = (
   role: "coordinator" | "worker",
   mode: RunMode,
 ): ReadonlyArray<string> => [
-  "## Autonomous run",
-  mode.supervised
-    ? "The user has switched on supervised autonomous mode: work goes on toward the goal by itself, and the user stays available and answers the questions."
-    : "The user has switched on autonomous mode and left. They go through the decisions afterwards.",
+  runHeading(mode.supervised),
   `The run's goal: ${mode.goal}`,
   ...(role === "coordinator" && !mode.supervised
     ? [

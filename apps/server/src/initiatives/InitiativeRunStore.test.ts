@@ -71,6 +71,57 @@ const reach = Effect.fn("reach")(function* (
   }
 });
 
+it.effect("workers that go on follow who answers questions now, also after a restart", () =>
+  Effect.gen(function* () {
+    const databaseLayer = yield* fileDatabase;
+    const setSupervised = ({ runs }: InitiativeRunKit, id: InitiativeRunId, supervised: boolean) =>
+      runs.move({
+        runId: id,
+        from: ["first-questions", "running"],
+        to: "running",
+        values: { supervised },
+      });
+    const textsOf = ({ store }: InitiativeRunKit, workers: ReadonlyArray<ThreadId>) =>
+      Effect.forEach(workers, (threadId) =>
+        Effect.map(store.contextFor(threadId), (context) => context!.text),
+      );
+    const { initiativeId, id, workers } = yield* withRuns(
+      (kit) =>
+        Effect.gen(function* () {
+          const { initiativeId, runId: id } = yield* kit.openRun("team");
+          const parent = yield* kit.worker("parent", initiativeId);
+          const nested = yield* kit.worker("nested", parent.id);
+          const workers = [parent.id, nested.id];
+          const unattended = yield* textsOf(kit, workers);
+          for (const text of unattended) expect(text).toContain("Never wait for the user");
+          yield* kit.store.setInstructions(initiativeId, "Another instruction");
+          expect(yield* textsOf(kit, workers)).toEqual(unattended);
+          yield* setSupervised(kit, id, true);
+          return { initiativeId, id, workers };
+        }),
+      { databaseLayer },
+    );
+    yield* withRuns(
+      (kit) =>
+        Effect.gen(function* () {
+          const supervised = yield* textsOf(kit, workers);
+          for (const text of supervised) {
+            expect(text).toContain("never answers for them");
+            expect(text).not.toContain("Never wait for the user");
+          }
+          yield* kit.store.setInstructions(initiativeId, "A third instruction");
+          expect(yield* textsOf(kit, workers)).toEqual(supervised);
+          yield* setSupervised(kit, id, false);
+          for (const text of yield* textsOf(kit, workers)) {
+            expect(text).toContain("Never wait for the user");
+            expect(text).not.toContain("never answers for them");
+          }
+        }),
+      { databaseLayer },
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect("an initiative has one open run at a time, and opening it again changes nothing", () =>
   withRuns((kit) =>
     Effect.gen(function* () {

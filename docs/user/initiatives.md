@@ -97,14 +97,14 @@ The server has to keep running, so leave the computer on. An agent whose [permis
 
 ### Answer the questions yourself
 
-Turn on **Ask me when a question comes up** before you select **Turn on**. T3 Code then never answers for you, no matter how long a question waits.
+Turn on **Ask me when a question comes up** before you select **Turn on**. T3 Code then never answers for you, no matter how long a question waits, and neither can the coordinator or another agent.
 
 - Work starts at once, without a separate time for first questions. Questions appear where they do outside autonomous mode, under **Needs you** on the board and in the initiative's chat.
 - Only the work that needs your answer waits. Other tasks that belong to the goal go on and start by themselves, and the waiting work goes on when you answer.
 - The run stays on while a question, a permission request or a proposed task waits for you. It still ends at the end time, when workers keep failing, or when you turn it off.
 - Agents still make choices that are easy to undo by themselves. You go through those at the end, and the pull requests stay drafts until then.
 
-To change this during a run, turn autonomous mode off, then on again with the other choice. If you turn the setting off, agents also decide the questions that are still open. Workers that already run keep the instructions they started with, so one from before may still decide by itself.
+To change this during a run, turn autonomous mode off, then on again with the other choice. If you turn the setting off, agents also decide the questions that are still open. A worker that is in the middle of a turn follows the new choice from its next turn.
 
 ### While you are away
 

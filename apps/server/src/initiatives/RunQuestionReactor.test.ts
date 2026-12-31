@@ -336,6 +336,66 @@ it.effect("a supervised run never answers, and what it left open is answered onc
   ),
 );
 
+it.effect("in a supervised run no agent answers a worker, with or without the question tool", () =>
+  withRun(({ worker, initiativeId, runId, ask, requestOf, respond, say, orchestrator }, kit) =>
+    Effect.gen(function* () {
+      yield* kit.runs.move({
+        runId,
+        from: ["running"],
+        to: "running",
+        values: { supervised: true },
+      });
+      const helper = yield* kit.worker("helper", worker.id);
+      const refused = { _tag: "OrchestratorOnlyUserAnswersError" };
+      const fromAgent = (threadId: ThreadId, senderThreadId: ThreadId, name: string) => {
+        const id = MessageId.make(`from-agent:${name}`);
+        return orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(id),
+          threadId,
+          messageId: id,
+          text: "Use CSV.",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId,
+        });
+      };
+      for (const [asking, parent] of [
+        [worker, initiativeId],
+        [helper, worker.id],
+      ] as const) {
+        const asked = yield* ask(asking);
+        for (const answeredBy of [parent, asking.id]) {
+          expect(yield* Effect.flip(respond(asked, answeredBy))).toMatchObject(refused);
+        }
+        expect(
+          yield* Effect.flip(fromAgent(asking.id, parent, `tool:${asking.id}`)),
+        ).toMatchObject(refused);
+        expect((yield* requestOf(asked)).status).toBe("pending");
+        yield* respond(asked);
+        expect((yield* requestOf(asked)).status).toBe("resolved");
+      }
+
+      const written = yield* ask(worker, { plainText: true });
+      expect(yield* Effect.flip(fromAgent(worker.id, initiativeId, "text"))).toMatchObject(refused);
+      expect((yield* requestOf(written)).status).toBe("pending");
+      yield* say(worker.id, "The user writes instead");
+
+      yield* kit.runs.move({
+        runId,
+        from: ["running"],
+        to: "running",
+        values: { supervised: false },
+      });
+      const unattended = yield* ask(helper);
+      yield* respond(unattended, worker.id);
+      expect((yield* requestOf(unattended)).status).toBe("resolved");
+    }),
+  ),
+);
+
 it.effect("a request reported before its questions is answered once they are there", () =>
   withRun(({ worker, ask, requestOf, reactor }) =>
     Effect.gen(function* () {

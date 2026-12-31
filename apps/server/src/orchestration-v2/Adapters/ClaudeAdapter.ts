@@ -281,7 +281,10 @@ import {
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
   t3CodeOrchestrationInstructions,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeInstructions,
+  changedWorkerRules,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import {
   extractStreamedToolField,
   mcpToolPresentation,
@@ -3946,6 +3949,17 @@ const unseenClaudeAppContext = (
   return appContext.filter((entry) => seen?.get(entry.key) !== digests.get(entry.key));
 };
 
+const withChangedWorkerRules = (message: SDKUserMessage, rules: string): SDKUserMessage => {
+  const content = message.message.content;
+  const blocks = typeof content === "string" ? [{ type: "text" as const, text: content }] : content;
+  return typeof content === "string" && SLASH_COMMAND_PATTERN.test(content)
+    ? message
+    : {
+        ...message,
+        message: { ...message.message, content: [{ type: "text", text: rules }, ...blocks] },
+      };
+};
+
 // MCP app notes are app-written, so they go as quoted user input like Codex's untrusted context.
 // A slash command runs only when it opens a plain-text prompt; its note waits for the next turn.
 // Returns `message` itself when it adds nothing.
@@ -4532,6 +4546,8 @@ export function claudeEffectiveQueryPolicyKey(
     readonly sdkSettings?: ClaudeSdkSettings;
     /** Identifies the workspace variables: a process keeps the ones it started with. */
     readonly environmentKey?: string;
+    /** A worker's rules, which only change when a run changes who answers its questions. */
+    readonly workerRules?: string | undefined;
   },
   // Folders are fixed when a query starts, so a changed list needs a new one.
   workspace?: ProviderAdapter.ProviderAdapterRuntimePolicy["workspace"],
@@ -4539,6 +4555,7 @@ export function claudeEffectiveQueryPolicyKey(
   return JSON.stringify({
     workspace,
     environment: mcpOverrides.environmentKey ?? "[]",
+    workerRules: mcpOverrides.workerRules,
     runtimePolicy: claudeRuntimeQueryPolicyKey({
       ...queryPolicy,
       ...(mcpOverrides.allowedTools === undefined
@@ -16317,7 +16334,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           );
           const openedQueryPolicyKey = claudeEffectiveQueryPolicyKey(
             queryPolicy,
-            { ...mcpOverrides, environmentKey },
+            {
+              ...mcpOverrides,
+              environmentKey,
+              workerRules:
+                turnInput.runtimePolicy.initiative?.role === "worker"
+                  ? turnInput.runtimePolicy.initiative.text
+                  : undefined,
+            },
             turnInput.runtimePolicy.workspace,
           );
           const backgroundWorkPolicyKey = claudeEffectiveQueryPolicyKey(queryPolicy, {
@@ -16352,8 +16376,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             }
             return existing;
           }
-          // A changed folder list or a renewed token alone must not end background work, including a
-          // finished task whose notification has not arrived yet; a later process picks them up.
+          // A changed folder list, a worker's new rules or a renewed token alone must not end
+          // background work, including a finished task whose notification has not arrived yet; a
+          // later process picks them up.
           const queryPolicyKey =
             existing !== null &&
             existing.nativeThreadId === nativeThreadId &&
@@ -17120,6 +17145,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             );
             const appContext = turnInput.appContext ?? [];
             const delivered = deliveredAppContext.get(nativeThreadId);
+            const live = yield* Ref.get(queryContext);
+            // Background work keeps the process, and with it the rules it started with.
+            const newRules =
+              live !== null &&
+              live.nativeThreadId === nativeThreadId &&
+              !hasClaudeQueryEnded(live)
+                ? changedWorkerRules(live.runtimePolicy, turnInput.runtimePolicy)
+                : undefined;
             let appContextSent = false;
             const userMessage =
               promptUuid === null
@@ -17159,7 +17192,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                           pdfReservation,
                         );
                         appContextSent = withContext !== message;
-                        return withContext;
+                        return newRules === undefined
+                          ? withContext
+                          : withChangedWorkerRules(withContext, newRules);
                       }),
                       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
                       Effect.provideService(Path.Path, path),

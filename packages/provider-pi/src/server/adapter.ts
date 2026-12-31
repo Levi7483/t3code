@@ -79,6 +79,7 @@ import {
   makeProviderFailure,
   makeProviderRetryTurnItem,
 } from "@t3tools/provider-core/server/failure";
+import { changedWorkerRules } from "@t3tools/provider-core/server/runtimeInstructions";
 import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
 import {
   findReportedPiModel,
@@ -4375,6 +4376,12 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
               !continuation && compactCommand === null
                 ? yield* resolvePromptPayload(turnInput.message.text, turnInput.message.attachments)
                 : null;
+            // Pi reads its rules when it starts. In front of a command, they would keep it from running.
+            const newRules = changedWorkerRules(input.runtimePolicy, turnInput.runtimePolicy);
+            const promptMessage =
+              payload === null || newRules === undefined || payload.message.trimStart().startsWith("/")
+                ? payload?.message
+                : `${newRules}\n\n${payload.message}`;
             const startedAt = yield* DateTime.now;
             const syntheticNativeTurnId = `${state.providerThread.id}:attempt:${turnInput.attemptId}`;
             const providerTurn: OrchestrationV2ProviderTurn = {
@@ -4471,7 +4478,7 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                     kind: "turn_start",
                     record: {
                       type: "prompt",
-                      message: payload.message,
+                      message: promptMessage,
                       streamingBehavior: "steer",
                       ...(payload.images.length === 0 ? {} : { images: payload.images }),
                     },
