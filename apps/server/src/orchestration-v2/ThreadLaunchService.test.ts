@@ -713,7 +713,7 @@ it.effect("an agent's workers wait in line for disk space, and the user's thread
 it.effect(
   "a linked environment's worker waits for disk space before its checkout and its setup",
   () =>
-    withGitRepo("launch-disk-linked-", ({ repo }) =>
+    withGitRepo("launch-disk-linked-", ({ repo, git }) =>
       Effect.gen(function* () {
         let freeGiB = 5;
         let nextReads: Array<number> = [];
@@ -784,7 +784,13 @@ it.effect(
             }),
           );
           yield* Deferred.await(userSetup);
-          // So does one without a script, whose agent may install. A helper that shares it doesn't.
+          // So does one without a script, whose agent may install, also when no branch is checked out.
+          // A helper that shares the worktree doesn't.
+          yield* git.execute({
+            operation: "ThreadLaunchService.test.detach",
+            cwd: thread.worktreePath!,
+            args: ["checkout", "--detach"],
+          });
           const inWorktree = {
             type: "existing_worktree",
             worktreePath: thread.worktreePath!,

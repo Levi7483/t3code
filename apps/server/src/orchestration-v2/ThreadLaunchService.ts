@@ -172,6 +172,9 @@ type PreparationInput = Pick<
   readonly askedByAgent?: { readonly threadId: ThreadId | undefined };
 };
 
+/** `delegated` is whether another agent drives the thread. */
+type SetupInput = PreparationInput & { readonly delegated: boolean };
+
 export interface ThreadLaunchPreparationInput {
   readonly commandId: CommandId;
   readonly threadId: ThreadId;
@@ -736,7 +739,7 @@ const make = Effect.gen(function* () {
   });
 
   const prepareInBackground = Effect.fn("ThreadLaunchService.prepareInBackground")(function* (
-    input: PreparationInput,
+    input: SetupInput,
     threadId: ThreadId,
     runId: RunId | null,
     releaseWorkspace: Effect.Effect<void>,
@@ -789,15 +792,8 @@ const make = Effect.gen(function* () {
     }
     const projectCommandsNow = projectCommandsFor(input, threadId);
     yield* Effect.gen(function* () {
-      const delegated =
-        input.workspaceStrategy.type !== "root" &&
-        isDelegatedAppThread(
-          (yield* threads
-            .getThreadRecords(threadId, [])
-            .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)))).thread,
-        );
       // The user's own threads never wait for disk space.
-      const waitsForSpace = tracked && delegated;
+      const waitsForSpace = tracked && input.delegated;
       let inCheckout = false;
       if (!waitsForSpace) {
         if (tracked) yield* setupSpace.count(threadId);
@@ -1150,7 +1146,13 @@ const make = Effect.gen(function* () {
           (worktreePath === null
             ? null
             : yield* git.currentBranch(worktreePath).pipe(Effect.orElseSucceed(() => null)));
-        inCheckout = worktreePath !== null && recordedBranch !== null;
+        // A detached checkout has no branch, and a plain folder has no commit.
+        inCheckout =
+          worktreePath !== null &&
+          (recordedBranch !== null ||
+            (yield* git
+              .hasCommit({ cwd: worktreePath, refName: "HEAD" })
+              .pipe(Effect.orElseSucceed(() => false))));
         yield* threads
           .dispatch({
             type: "thread.metadata.update",
@@ -1331,13 +1333,6 @@ const make = Effect.gen(function* () {
                 },
               })
               .pipe(Effect.mapError(mapError(input, "run-setup-script", threadId)));
-      // Nothing here sees the end of a script in a worktree that existed. Without one the agent may
-      // install the dependencies, but not a helper that shares its parent's worktree.
-      if (!tracked) {
-        yield* setup.status === "started" || (inCheckout && !delegated)
-          ? setupSpace.releaseAfterInstall(threadId)
-          : setupSpace.release(threadId);
-      }
 
       let awaitAsyncSetup = Effect.void;
       if (setup.status === "started") {
@@ -1415,11 +1410,12 @@ const make = Effect.gen(function* () {
       }).pipe(Effect.uninterruptible);
       yield* setupTracker.stageStatus(threadId, "agent", "done");
       yield* awaitAsyncSetup;
-      if (tracked) {
-        yield* setup.status === "started"
-          ? setupSpace.release(threadId)
-          : setupSpace.releaseAfterInstall(threadId);
-      }
+      // Only a new worktree's script is followed to its end. Without a script the agent may install
+      // the dependencies, but not a helper that shares its parent's worktree.
+      const mayInstall = tracked
+        ? setup.status !== "started"
+        : setup.status === "started" || (inCheckout && !input.delegated);
+      yield* mayInstall ? setupSpace.releaseAfterInstall(threadId) : setupSpace.release(threadId);
       yield* setupTracker.finish(threadId, "done");
     }).pipe(
       Effect.scoped,
@@ -1623,7 +1619,7 @@ const make = Effect.gen(function* () {
     });
 
   const schedulePreparation = Effect.fn("ThreadLaunchService.schedulePreparation")(function* (
-    input: PreparationInput,
+    input: SetupInput,
     threadId: ThreadId,
     runId: RunId | null,
     reservation: CommandId = input.commandId,
@@ -2005,6 +2001,7 @@ const make = Effect.gen(function* () {
               commandId,
               ...askedBy,
               workspaceStrategy: preparationStrategy,
+              delegated: isDelegatedAppThread(committedThread),
               ...(committedThread.linkOrigin === undefined
                 ? {}
                 : { linkOrigin: committedThread.linkOrigin }),
@@ -2119,6 +2116,7 @@ const make = Effect.gen(function* () {
         commandId: input.commandId,
         projectId: thread.projectId,
         workspaceStrategy: reuse?.strategy ?? workspacePreparation,
+        delegated: isDelegatedAppThread(thread),
         ...(thread.linkOrigin === undefined ? {} : { linkOrigin: thread.linkOrigin }),
         ...askedByAgent(thread, message),
         ...(reuse === null ? {} : { reusedWorktree: reuse.reusedWorktree }),
