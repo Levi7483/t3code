@@ -13,13 +13,21 @@ import { sideChatHasStarted } from "./unconfirmedSideChatFork.ts";
 export function explanationRuntimeMode(input: {
   readonly driver: string;
   readonly defaultMode: RuntimeMode;
+  readonly defaultRuntimeModeClamped?: boolean | undefined;
   readonly supported?: ReadonlyArray<RuntimeMode> | undefined;
   readonly ceiling?: RuntimeMode | undefined;
   readonly retryMode?: RuntimeMode | undefined;
   readonly limits: ReadonlyArray<ProviderRuntimeModeLimit>;
 }): RuntimeMode | null {
   const { defaultMode, supported, ceiling, retryMode, limits } = input;
-  const preferred = defaultMode === "full-access" ? "auto" : defaultMode;
+  // A ceiling can turn Auto or Full access into Auto-accept edits. Only an explicit
+  // edit default should approve changes without the provider's review.
+  const preferred =
+    defaultMode === "full-access"
+      ? "auto"
+      : defaultMode === "auto-accept-edits" && input.defaultRuntimeModeClamped
+        ? "approval-required"
+        : defaultMode;
   const mode =
     retryMode !== undefined && isRuntimeModeAbove(preferred, retryMode) ? retryMode : preferred;
   const allowed = (candidate: RuntimeMode) =>

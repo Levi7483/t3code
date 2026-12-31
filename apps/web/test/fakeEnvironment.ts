@@ -81,6 +81,7 @@ const descriptor = {
     repositoryIdentity: true,
     sideChats: true,
     workerSideChats: true,
+    guardedSideChatMode: true,
     freshContext: true,
     worktreeLaunchWithoutBaseRef: true,
     fileAttachments: { maxUploadBytes: 10_000_000 },
@@ -565,7 +566,8 @@ const handlers: Record<string, (input: never) => unknown> = {
         if (vcsStatusSubscriber === queue) vcsStatusSubscriber = null;
       };
     }),
-  [WS_METHODS.serverGetProviderRuntimeModeLimits]: () => Effect.succeed({ limits: [] }),
+  [WS_METHODS.serverGetProviderRuntimeModeLimits]: () =>
+    Effect.succeed({ limits: [], defaultRuntimeModeClamped: false }),
   [ORCHESTRATION_V2_WS_METHODS.getThreadProjection]: ({ threadId }: { threadId: ThreadId }) => {
     const thread = threads.find((candidate) => candidate.id === threadId);
     return thread ? Effect.succeed(projectionOf(thread)) : Effect.never;
@@ -813,6 +815,7 @@ export function installFakeEnvironment(
     readonly issues?: boolean;
     /** False for a server that has side chats, but not of workers. */
     readonly workerSideChats?: boolean;
+    readonly guardedSideChatMode?: boolean;
   },
 ): Disposable {
   const capabilities: Readonly<Record<string, boolean>> = {
@@ -826,6 +829,7 @@ export function installFakeEnvironment(
     ...(options?.initiativeRuns ? { initiativeRuns: true } : {}),
     ...(options?.issues ? { issues: true } : {}),
     ...(options?.workerSideChats === false ? { workerSideChats: false } : {}),
+    ...(options?.guardedSideChatMode === false ? { guardedSideChatMode: false } : {}),
   };
   threads = fixtures;
   baseServerConfig = {

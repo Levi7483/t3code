@@ -1564,6 +1564,45 @@ it.each(["thread.runtime-mode.set", "message.dispatch"] as const)(
   },
 );
 
+it.each([true, false])(
+  "an Explain retry preserves an unsent chat when the guard refuses or is unavailable (guard %s)",
+  async (guardedSideChatMode) => {
+    const thread = asking(threadWithHistory("explain-retry", 1), draftQuestions.slice(0, 1), 0);
+    using _environment = installFakeEnvironment([thread], {
+      acceptCommands: true,
+      guardedSideChatMode,
+      holdCommand: ({ type }) => type === "thread.runtime-mode.set",
+    });
+    await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+    {
+      using _cut = answerRpc(
+        ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+        (command: OrchestrationV2Command, accept) =>
+          command.type === "thread.runtime-mode.set" ? Effect.interrupt : accept(),
+      );
+      await explainButton().click();
+      await expect.element(page.getByRole("alert")).toMatchTextContent(/connection dropped/i);
+    }
+    const { targetThreadId } = explanationForks()[0]!;
+    await explainButton().click();
+    if (guardedSideChatMode) {
+      await vi.waitFor(() =>
+        expect(sentTo(targetThreadId)).toMatchObject([
+          { type: "thread.runtime-mode.set", expectedUnusedSideChatMode: "full-access" },
+        ]),
+      );
+      await rejectPendingCommand("That chat changed.");
+      await expect.element(page.getByRole("alert")).toMatchTextContent("That chat changed.");
+    } else {
+      await expect.element(page.getByRole("alert")).toMatchTextContent(/could not set/i);
+    }
+    expect(sentTo(targetThreadId).map(({ type }) => type)).toEqual(
+      guardedSideChatMode ? ["thread.runtime-mode.set"] : [],
+    );
+    expect(explanationForks()).toHaveLength(1);
+  },
+);
+
 it("Explain in plan mode leaves plan mode before it sends, and sends nothing when it cannot", async () => {
   await page.viewport(1400, 900);
   const thread = asking(

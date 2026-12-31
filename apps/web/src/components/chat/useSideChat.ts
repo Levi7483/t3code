@@ -324,6 +324,7 @@ export function useSideChat(input: {
         threadId: targetThreadId,
         sourceThreadId,
         retry: forked,
+        projectId: sideChat.projectId,
         instanceId: sideChat.providerInstanceId,
         cwd,
       },
@@ -340,14 +341,18 @@ export function useSideChat(input: {
     const provider = config?.providers.find(
       ({ instanceId }) => instanceId === sideChat.providerInstanceId,
     );
-    if (!start.value || !config || !provider?.enabled) {
+    const guarded =
+      config?.environment.capabilities.guardedSideChatMode === true &&
+      start.value?.defaultRuntimeModeClamped !== undefined;
+    if (!start.value || !config || !provider?.enabled || (forked && !guarded)) {
       input.onError(permissionError);
       return false;
     }
     const { settings } = resolveProjectSettings(config.settings, sideChat.projectId, project);
     const runtimeMode = explanationRuntimeMode({
       driver: provider.driver,
-      defaultMode: settings.defaultRuntimeMode,
+      defaultMode: guarded ? settings.defaultRuntimeMode : "approval-required",
+      defaultRuntimeModeClamped: start.value.defaultRuntimeModeClamped,
       supported: provider.supportedRuntimeModes,
       ceiling: config.managedPolicy?.limits?.maxRuntimeMode,
       limits: start.value.limits,
@@ -360,9 +365,21 @@ export function useSideChat(input: {
     if (runtimeMode !== start.value.retryMode) {
       const mode = await setThreadRuntimeMode({
         environmentId,
-        input: { threadId: targetThreadId, runtimeMode, createdAt: new Date().toISOString() },
+        input: {
+          threadId: targetThreadId,
+          runtimeMode,
+          createdAt: new Date().toISOString(),
+          ...(guarded
+            ? { expectedUnusedSideChatMode: start.value.retryMode ?? sideChat.runtimeMode }
+            : {}),
+        },
       });
-      if (mode._tag === "Failure") return refuse(mode, permissionError);
+      if (mode._tag === "Failure") {
+        if (!forked) return refuse(mode, permissionError);
+        // A second device can have changed an unsent chat while we checked the folder.
+        report(mode, permissionError);
+        return false;
+      }
     }
     // The fork copies plan mode, which would turn the explanation into a plan. The send below does
     // not change the mode of a thread that exists.

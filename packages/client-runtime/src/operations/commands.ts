@@ -164,6 +164,7 @@ export interface UpdateThreadMetadataInput extends ThreadCommandInput {
 }
 
 export interface SetThreadRuntimeModeInput extends ThreadCommandInput {
+  readonly expectedUnusedSideChatMode?: RuntimeMode;
   readonly runtimeMode: RuntimeMode;
 }
 
@@ -466,6 +467,7 @@ export const readExplanationStart = Effect.fn("EnvironmentCommands.readExplanati
     readonly threadId: ThreadId;
     readonly sourceThreadId: ThreadId;
     readonly retry: boolean;
+    readonly projectId: ProjectId;
     readonly instanceId: ModelSelection["instanceId"];
     readonly cwd: string;
   }) {
@@ -486,11 +488,15 @@ export const readExplanationStart = Effect.fn("EnvironmentCommands.readExplanati
       if (thread.providerInstanceId !== input.instanceId) return null;
       retryMode = thread.runtimeMode;
     }
-    const { limits } = yield* request(WS_METHODS.serverGetProviderRuntimeModeLimits, {
-      instanceId: input.instanceId,
-      cwd: input.cwd,
-    }).pipe(Effect.timeout(5_000));
-    return { started: false, retryMode, limits } as const;
+    const { limits, defaultRuntimeModeClamped } = yield* request(
+      WS_METHODS.serverGetProviderRuntimeModeLimits,
+      {
+        explanationProjectId: input.projectId,
+        instanceId: input.instanceId,
+        cwd: input.cwd,
+      },
+    ).pipe(Effect.timeout(5_000));
+    return { started: false, retryMode, limits, defaultRuntimeModeClamped } as const;
   },
 );
 
@@ -877,6 +883,9 @@ export const setThreadRuntimeMode = Effect.fn("EnvironmentCommands.setThreadRunt
   function* (input: SetThreadRuntimeModeInput) {
     return yield* dispatch({
       type: "thread.runtime-mode.set",
+      ...(input.expectedUnusedSideChatMode === undefined
+        ? {}
+        : { expectedUnusedSideChatMode: input.expectedUnusedSideChatMode }),
       commandId: yield* allocateCommandId(input),
       threadId: input.threadId,
       runtimeMode: input.runtimeMode,
