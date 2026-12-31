@@ -29,12 +29,14 @@ function HeldComposerSendStatus({ draftTarget }: { readonly draftTarget: Compose
 export function heldComposerSendBannerItem(
   input: {
     readonly draftTarget: ComposerThreadTarget;
+    readonly heldSendId: number;
     readonly onCancel: () => void;
   },
   resolve: MessageResolver = mSource,
 ): ComposerBannerStackItem {
   return {
     id: HELD_COMPOSER_SEND_BANNER_ID,
+    dismissalVersion: String(input.heldSendId),
     variant: "info",
     icon: <Spinner size="xs" aria-hidden="true" />,
     title: <HeldComposerSendStatus draftTarget={input.draftTarget} />,

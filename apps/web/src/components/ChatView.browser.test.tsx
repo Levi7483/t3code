@@ -35,6 +35,7 @@ import { cdp, page, userEvent } from "vite-plus/test/browser";
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
 // takes 6-11s; importing it here keeps that out of the test's timeout.
 import "~/components/ChatView";
+import { composerDismissals } from "~/components/chat/composerDismissals";
 import { deriveTimelineWorking } from "~/components/ChatView.logic";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { environmentThreadDetails } from "~/state/threads";
@@ -68,6 +69,7 @@ import {
   dispatchedCommands,
   dropConnection,
   installFakeEnvironment,
+  liveValue,
   pushThreadEvent,
   rejectPendingCommand,
   threadWithHistory,
@@ -170,6 +172,44 @@ it("a new draft does not load its reserved thread before the server lists it", a
     .filter((url) => url.includes(`/api/orchestration/threads/${threadId}/`));
   // A 404 here marks the thread deleted, and the view never loads it once the send creates it.
   expect(threadRequests).toEqual([]);
+});
+
+it("a saved draft keeps a dismissed branch change hidden until the checkout changes", async () => {
+  const thread = threadWithHistory("branch-notice", 1);
+  // A distinct workspace keeps this checkout separate from cached VCS subscriptions.
+  using _environment = installFakeEnvironment([thread], {
+    withoutProjects: true,
+    extraProjects: [{ id: PROJECT_ID, title: "branch-notice" }],
+  });
+  const status = liveValue({
+    _tag: "snapshot",
+    local: {
+      isRepo: true,
+      hasPrimaryRemote: false,
+      isDefaultRef: false,
+      refName: "export-csv",
+      hasWorkingTreeChanges: false,
+      workingTree: { files: [], insertions: 0, deletions: 0 },
+    },
+    remote: null,
+  });
+  using _status = answerRpc(WS_METHODS.subscribeVcsStatus, status.subscribe);
+  const ref = scopeThreadRef(ENVIRONMENT_ID, thread.id);
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  const editor = page.getByTestId("composer-editor");
+  await userEvent.click(editor);
+  await insertText("Add a column");
+  await expect.element(editor).toHaveTextContent("Add a column");
+  const restore = page.getByRole("button", { name: "Restore branch" });
+  await expect.element(restore).toBeVisible();
+  await page.getByRole("button", { name: "Dismiss branch change notice" }).click();
+  await expect.element(restore).not.toBeInTheDocument();
+  composerDismissals.reload();
+  await expect.element(page.getByRole("button", { name: "Show notice details" })).toBeVisible();
+  await expect.element(restore).not.toBeInTheDocument();
+  status.update((current) => ({ ...current, local: { ...current.local, refName: "reports" } }));
+  await expect.element(restore).toBeVisible();
+  expect(readComposerDraftPrompt(ref)).toBe("Add a column");
 });
 
 it("a first New worktree send reaches launch while Git status is pending", async () => {
@@ -343,6 +383,16 @@ it.each(["new", "existing"] as const)(
     const waitingButton = page.getByRole("button", { name: "Sending when ready", exact: true });
     await expect.element(waitingButton).toBeDisabled();
     await expect.element(waitingButton).toHaveAttribute("aria-busy", "true");
+
+    const notice = page.getByText("Sending once image is ready");
+    const card = page.elementLocator(notice.element().closest("[data-slot=composer-banner]")!);
+    await card.getByRole("button", { name: "Dismiss", exact: true }).click();
+    await expect.element(notice).not.toBeInTheDocument();
+    await expect.element(waitingButton).toBeDisabled();
+    await page.getByRole("button", { name: "Show notice details", exact: true }).click();
+    await expect.element(notice).toBeVisible();
+    await userEvent.click(editor);
+    await userEvent.keyboard("{End}");
 
     // Typing disarms the queued send and keeps the edit.
     await userEvent.keyboard(" now");

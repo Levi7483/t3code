@@ -1,3 +1,4 @@
+import { ComposerNotice } from "./ComposerNotice";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import {
   clampManagedRuntimeMode,
@@ -38,7 +39,7 @@ export function ManagedRuntimeModeNotice(props: {
     choices.map((choice) => choice.mode),
   );
   const targetLabel = choices.find((choice) => choice.mode === target)?.label;
-  return (
+  const content = (
     <View className="gap-2 px-4 pb-3">
       <AppText textRole="footnote" className="text-foreground-muted">
         {gt`${{ denial }} Switch this thread's mode to continue.`}
@@ -50,5 +51,15 @@ export function ManagedRuntimeModeNotice(props: {
         />
       )}
     </View>
+  );
+  return (
+    <ComposerNotice
+      card={{
+        key: JSON.stringify(["mode", props.threadKey]),
+        version: JSON.stringify([runtimeMode, target]),
+      }}
+    >
+      {content}
+    </ComposerNotice>
   );
 }

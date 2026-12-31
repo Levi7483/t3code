@@ -224,33 +224,39 @@ export function useThreadHandoffBannerItem(
         icon: <TriangleAlertIcon />,
         title: gt`Could not move to ${{ machine }}`,
         description: handoff.lastError,
-        ...(canMove
-          ? {
-              actions: (
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  onClick={() =>
-                    openThreadHandoffDialog(scopeThreadRef(shell.environmentId, shell.id))
-                  }
-                >
-                  {gt`Try again`}
-                </Button>
-              ),
-            }
-          : {}),
-        dismissLabel: gt`Dismiss`,
-        onDismiss: () => {
-          // Hidden here at once; clearing it on the environment closes it on every client.
-          appAtomRegistry.set(
-            dismissedThreadHandoffsAtom,
-            new Set([...dismissed, handoff.handoffId]),
-          );
-          void cancel({
-            environmentId: shell.environmentId,
-            input: { threadId: shell.id, handoffId: handoff.handoffId },
-          });
-        },
+        dismissLabel: gt`Hide`,
+        actions: (
+          <>
+            {canMove ? (
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() =>
+                  openThreadHandoffDialog(scopeThreadRef(shell.environmentId, shell.id))
+                }
+              >
+                {gt`Try again`}
+              </Button>
+            ) : null}
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => {
+                // Clearing it on the environment closes it on every client.
+                appAtomRegistry.set(
+                  dismissedThreadHandoffsAtom,
+                  new Set([...dismissed, handoff.handoffId]),
+                );
+                void cancel({
+                  environmentId: shell.environmentId,
+                  input: { threadId: shell.id, handoffId: handoff.handoffId },
+                });
+              }}
+            >
+              {gt`Dismiss`}
+            </Button>
+          </>
+        ),
       };
   }
 }

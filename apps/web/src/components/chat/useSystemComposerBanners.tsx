@@ -213,6 +213,12 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
     if (showUnavailableBanner) {
       items.push({
         id: `environment-unavailable:${activeEnvironmentUnavailableState.environmentId}`,
+        dismissalVersion: JSON.stringify([
+          unavailableConnection.phase,
+          awaitingApproval,
+          signInMissing,
+          unavailableConnection.error,
+        ]),
         variant: unavailableConnection.phase === "error" ? "error" : "warning",
         group: "environment",
         icon: <WifiOffIcon />,
@@ -264,6 +270,10 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
       const updateFailed = serverUpdateState.status === "failed";
       items.push({
         id: `server-version:${serverUpdateEnvironmentId}`,
+        dismissalVersion: JSON.stringify([
+          serverUpdateState.status,
+          serverUpdateState.targetVersion,
+        ]),
         variant: updateFailed ? "error" : "default",
         group: "environment",
         icon: <ComposerServerUpdateIcon status={serverUpdateState.status} />,

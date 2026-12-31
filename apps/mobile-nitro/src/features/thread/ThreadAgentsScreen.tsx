@@ -1,4 +1,5 @@
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
+import { workflowCard } from "@t3tools/client-runtime/composer-dismissals";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
@@ -59,6 +60,7 @@ import {
   type TreeRowProps,
   type TreeRowStop,
 } from "../../ui/TreeRow.tsx";
+import { ComposerNotice } from "./ComposerNotice.tsx";
 import { QueuedPill } from "./QueueSheet.tsx";
 import {
   buildSubagentProviderLookup,
@@ -730,29 +732,30 @@ export function ThreadInlineWorkflowCards(props: { readonly threadRef: ScopedThr
   return (
     <View layout={{ paddingLeft: 12, paddingRight: 12 }}>
       {workflowEntries.map(({ subagent, group }) => (
-        <ThreadWorkflowGroup
-          key={subagent.id}
-          environmentId={props.threadRef.environmentId}
-          subagent={subagent}
-          group={group}
-          onOpen={(childThreadId: ThreadId, title: string) => {
-            if (openInspectorPreview !== null) {
-              openInspectorPreview({
-                type: "thread",
+        <ComposerNotice key={subagent.id} card={workflowCard(props.threadRef, group.workflow)}>
+          <ThreadWorkflowGroup
+            environmentId={props.threadRef.environmentId}
+            subagent={subagent}
+            group={group}
+            onOpen={(childThreadId: ThreadId, title: string) => {
+              if (openInspectorPreview !== null) {
+                openInspectorPreview({
+                  type: "thread",
+                  environmentId: props.threadRef.environmentId,
+                  threadId: childThreadId,
+                  title,
+                });
+                return;
+              }
+              navigation.push("Thread", {
                 environmentId: props.threadRef.environmentId,
                 threadId: childThreadId,
                 title,
+                subtitle: "",
               });
-              return;
-            }
-            navigation.push("Thread", {
-              environmentId: props.threadRef.environmentId,
-              threadId: childThreadId,
-              title,
-              subtitle: "",
-            });
-          }}
-        />
+            }}
+          />
+        </ComposerNotice>
       ))}
     </View>
   );

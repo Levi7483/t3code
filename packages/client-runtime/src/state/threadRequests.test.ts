@@ -1,3 +1,4 @@
+import { createComposerDismissals, visibleApprovals, workerCard } from "../composerDismissals.ts";
 import { presentThreadShell } from "./models.ts";
 import { threadKey } from "./entities.ts";
 import {
@@ -527,6 +528,24 @@ it("loads only child approvals and retains their destination across environments
     [local, remote].map((environmentId) => ({ environmentId, threadId: childId })),
   );
   expect(pending.map((entry) => entry.title)).toEqual(["local", "remote"]);
+  let storage: string | null = null;
+  const open = () =>
+    createComposerDismissals(
+      () => storage,
+      (raw) => {
+        storage = raw;
+      },
+    );
+  const worker = pending[0]!;
+  open().set([workerCard(parent, worker)], true);
+  const reloaded = open().getSnapshot();
+  expect(visibleApprovals(pending, parent, reloaded)).toEqual([pending[1]]);
+  expect(visibleApprovals(pending, { ...parent, environmentId: remote }, reloaded)).toEqual(
+    pending,
+  );
+  const next = { ...worker, approval: { ...worker.approval, createdAt: "2026-10-20T00:00:00Z" } };
+  expect(visibleApprovals([next], parent, reloaded)).toEqual([next]);
+  expect(registry.get(approvalsAtom(parent))).toEqual(pending);
   registry.set(details(threadKey({ environmentId: remote, threadId: childId })), {
     approvals: [],
     userInputs: [],

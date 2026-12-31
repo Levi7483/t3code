@@ -49,6 +49,7 @@ export function extensionStatusBannerItem(
   if (statuses.length === 0) return null;
   return {
     id: "pi-extension-status",
+    dismissalVersion: JSON.stringify(statuses.map((status) => status.text)),
     variant: "default",
     icon: <span>▸</span>,
     title: <output>{`Pi · ${statuses.map((status) => status.text).join(" · ")}`}</output>,
@@ -404,7 +405,6 @@ export function branchMismatchBannerItem(
     readonly restoreDisabled: boolean;
     readonly restoring: boolean;
     readonly onRestore: () => void;
-    readonly onDismiss: () => void;
   },
   resolve: MessageResolver = mSource,
 ): ComposerBannerStackItem {
@@ -427,7 +427,8 @@ export function branchMismatchBannerItem(
     />
   );
   return {
-    id: `branch-mismatch:${input.mismatchKey}`,
+    id: "branch-mismatch",
+    dismissalVersion: input.mismatchKey,
     variant: "info",
     icon: <GitBranchIcon />,
     title: (
@@ -444,6 +445,5 @@ export function branchMismatchBannerItem(
       </Button>
     ),
     dismissLabel: resolve(msg("Dismiss branch change notice")),
-    onDismiss: input.onDismiss,
   };
 }

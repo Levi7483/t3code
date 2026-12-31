@@ -1,10 +1,13 @@
+import type { ComposerCard } from "@t3tools/client-runtime/composer-dismissals";
+import * as Hash from "effect/Hash";
 import { useGT } from "gt-react";
-import { InfoIcon } from "lucide-react";
+import { EyeIcon, InfoIcon } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { ComposerBanner, type ComposerBannerVariant } from "./ComposerBanner";
+import { composerDismissals, useComposerDismissals } from "./composerDismissals";
 import { observeResize } from "~/lib/observeResize";
 
 /**
@@ -22,6 +25,8 @@ export interface ComposerBannerStackItem {
   readonly description?: ReactNode;
   readonly children?: ReactNode;
   readonly actions?: ReactNode;
+  /** Stable state for notices whose text contains live progress or React nodes. */
+  readonly dismissalVersion?: string;
   readonly dismissLabel?: string;
   readonly onDismiss?: () => void;
 }
@@ -38,26 +43,87 @@ const FADE_IN =
  */
 export function ComposerBannerStack({
   items,
+  scope,
   detached = false,
 }: {
   readonly items: ReadonlyArray<ComposerBannerStackItem>;
+  readonly scope?: string;
   readonly detached?: boolean;
 }) {
+  const gt = useGT();
+  const saved = useComposerDismissals();
+  const hidden: ComposerCard[] = [];
   const ordered = GROUPS.flatMap((group) =>
     items.filter((item) => (item.group ?? "attention") === group),
   );
-  if (detached) {
-    return ordered.map((item) => (
+  const notices = ordered.map((item) => {
+    let visible = item;
+    if (scope !== undefined && !item.onDismiss && item.id !== "reply-to") {
+      // Only a fingerprint belongs in storage, never an error message or extension output.
+      const version =
+        item.dismissalVersion ??
+        JSON.stringify([
+          item.variant,
+          typeof item.title === "string" ? item.title : null,
+          typeof item.description === "string" ? item.description : null,
+        ]);
+      const card = {
+        key: JSON.stringify(["notice", scope, item.id]),
+        version: String(Hash.string(version)),
+      };
+      if (saved.get(card.key) === card.version) {
+        hidden.push(card);
+        return null;
+      }
+      visible = {
+        ...item,
+        dismissLabel: item.dismissLabel ?? gt`Dismiss`,
+        onDismiss: () => composerDismissals.set([card], true),
+      };
+    }
+    return detached ? (
       <div key={item.id} data-composer-banner-stack="true" className={FADE_IN}>
-        <NoticeCard item={item} detached />
+        <NoticeCard item={visible} detached />
       </div>
-    ));
-  }
-  return ordered.map((item) => (
-    <ComposerBanner.Attachment key={item.id} data-composer-banner-stack="true" className={FADE_IN}>
-      <NoticeCard item={item} />
-    </ComposerBanner.Attachment>
-  ));
+    ) : (
+      <ComposerBanner.Attachment
+        key={item.id}
+        data-composer-banner-stack="true"
+        className={FADE_IN}
+      >
+        <NoticeCard item={visible} />
+      </ComposerBanner.Attachment>
+    );
+  });
+  if (hidden.length === 0) return notices;
+  const restore = (
+    <ComposerBanner.Root
+      width="content"
+      detached={detached}
+      data-composer-shoulder-tab
+      data-chat-composer-collapsed-controls="true"
+    >
+      <ComposerBanner.Row
+        render={<button type="button" />}
+        aria-label={gt`Show notice details`}
+        title={gt`Show notice details`}
+        onPointerDown={(event) => event.preventDefault()}
+        onClick={() => composerDismissals.set(hidden, false)}
+        className="text-muted-foreground hover:text-foreground"
+      >
+        <ComposerBanner.Icon>
+          <EyeIcon />
+        </ComposerBanner.Icon>
+        <ComposerBanner.Count>{hidden.length}</ComposerBanner.Count>
+      </ComposerBanner.Row>
+    </ComposerBanner.Root>
+  );
+  return (
+    <>
+      {detached ? restore : <ComposerBanner.Attachment>{restore}</ComposerBanner.Attachment>}
+      {notices}
+    </>
+  );
 }
 
 const SUBPIXEL_ROUNDING = 0.001;

@@ -1,3 +1,5 @@
+import { limitCard } from "@t3tools/client-runtime/composer-dismissals";
+import { ComposerNotice } from "./ComposerNotice.tsx";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
@@ -186,7 +188,7 @@ function UsageLimitRecoveryCardContent(props: {
               ),
             );
 
-  return (
+  const content = (
     <View
       layout={{ flexDirection: "row", gap: 8, padding: 12, borderWidth: 1 }}
       style={{
@@ -257,6 +259,14 @@ function UsageLimitRecoveryCardContent(props: {
         ) : null}
       </View>
     </View>
+  );
+  return (
+    <ComposerNotice
+      card={limitCard(thread, resetAt, resetPassed, displayPassed)}
+      busy={pending || actionPending}
+    >
+      {content}
+    </ComposerNotice>
   );
 }
 

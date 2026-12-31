@@ -1,3 +1,5 @@
+import { limitCard } from "@t3tools/client-runtime/composer-dismissals";
+import { ComposerNotice } from "./ComposerNotice";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -159,7 +161,7 @@ export function UsageLimitRecoveryCard({
             .finally(() => setActionPending(false));
         },
       };
-  return (
+  const content = (
     <View
       accessibilityRole={chatGptLimit ? "alert" : undefined}
       className="mx-3 mb-2 flex-row gap-2 rounded-xl border border-warning-foreground/25 bg-screen p-3"
@@ -239,6 +241,14 @@ export function UsageLimitRecoveryCard({
         ) : null}
       </View>
     </View>
+  );
+  return (
+    <ComposerNotice
+      card={limitCard(thread, resetAt, resetPassed, displayPassed)}
+      busy={pending || actionPending}
+    >
+      {content}
+    </ComposerNotice>
   );
 }
 

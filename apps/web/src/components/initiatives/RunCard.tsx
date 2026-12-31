@@ -18,6 +18,8 @@ import {
 } from "../ui/alert-dialog";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
+import { ComposerBanner } from "../chat/ComposerBanner";
+import { composerDismissals, useComposerDismissals } from "../chat/composerDismissals";
 import { LandedClickGuard } from "../chat/LandedClickGuard";
 import { BOARD_CARD_CLASS } from "./BoardColumn";
 import { useInterviewActions } from "./interview/useInterviewActions";
@@ -28,17 +30,39 @@ type Run = NonNullable<InitiativeRunStatus["run"]>;
 export function RunCard({
   threadRef,
   className,
+  aboveComposer = false,
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly className?: string;
+  readonly aboveComposer?: boolean;
 }) {
   const status = useInitiativeRunStatus(threadRef);
+  const saved = useComposerDismissals();
   if (status === null || status.run === null) return null;
   const { run, notReadied } = status;
   const isShown =
     run.state === "ended" || run.state === "rework" || run.state === "closed" || notReadied > 0;
+  const card = {
+    key: JSON.stringify(["run", threadRef.environmentId, threadRef.threadId]),
+    version: JSON.stringify([
+      run.id,
+      run.revision,
+      run.state,
+      status.interviewReady,
+      status.unanswered,
+      status.heldPullRequests,
+      notReadied,
+    ]),
+  };
+  if (aboveComposer && saved.get(card.key) === card.version) return null;
   return isShown ? (
-    <ShownCard threadRef={threadRef} run={run} status={status} className={className} />
+    <ShownCard
+      threadRef={threadRef}
+      run={run}
+      status={status}
+      className={className}
+      onDismiss={aboveComposer ? () => composerDismissals.set([card], true) : undefined}
+    />
   ) : null;
 }
 
@@ -46,11 +70,13 @@ function ShownCard({
   threadRef,
   run,
   status,
+  onDismiss,
   className,
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly run: Run;
   readonly status: InitiativeRunStatus;
+  readonly onDismiss: (() => void) | undefined;
   readonly className: string | undefined;
 }) {
   const gt = useGT();
@@ -73,8 +99,8 @@ function ShownCard({
         className,
       )}
     >
-      <div className="flex flex-wrap items-center gap-2">
-        <p className="min-w-0 flex-1 basis-40 font-medium">
+      <div className={cn("flex flex-wrap items-center gap-2", onDismiss && "justify-end")}>
+        <p className={cn("min-w-0 flex-1 font-medium", onDismiss ? "basis-24" : "basis-40")}>
           {isReady ? (
             <T>Interview ready</T>
           ) : run.state === "closed" ? (
@@ -124,6 +150,14 @@ function ShownCard({
               </MenuItem>
             </MenuPopup>
           </Menu>
+        ) : null}
+        {onDismiss ? (
+          <ComposerBanner.Dismiss
+            type="button"
+            aria-label={gt`Dismiss`}
+            disabled={isBusy}
+            onClick={onDismiss}
+          />
         ) : null}
       </div>
       {isReady ? <Unanswered count={unanswered} /> : null}

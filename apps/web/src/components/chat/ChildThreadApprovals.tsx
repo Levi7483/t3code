@@ -1,3 +1,4 @@
+import { visibleApprovals, workerCard } from "@t3tools/client-runtime/composer-dismissals";
 import { useAtomValue } from "@effect/atom-react";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -17,6 +18,8 @@ import { childThreadApprovalsAtom, threadEnvironment } from "../../state/threads
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ApprovalText } from "./ApprovalText";
 import { InlineButton } from "../ui/button";
+import { ComposerBanner } from "./ComposerBanner";
+import { composerDismissals, useComposerDismissals } from "./composerDismissals";
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
 import { LandedClickGuard, useLandedClicks } from "./LandedClickGuard";
 import { PushHooksApprovalDetails } from "./PushHooksApprovalDetails";
@@ -33,9 +36,11 @@ const approvalKey = ({ thread, approval }: ChildThreadApproval) =>
 
 export function ChildApproval({
   entry,
+  onDismiss,
   onOpenThread,
 }: {
   entry: ChildThreadApproval;
+  onDismiss?: () => void;
   onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
 }) {
   const canRespond = useEnvironmentScope(entry.thread.environmentId, AuthOrchestrationOperateScope);
@@ -55,11 +60,21 @@ export function ChildApproval({
       aria-label={gt`Approval from ${{ title: entry.title }}`}
       className="rounded-lg border border-border bg-background p-3 text-xs"
     >
-      <p className="mb-2 font-medium wrap-anywhere [--inline-button-text-align:start] [--inline-button-white-space:normal]">
-        <T>
-          Approval needed from <Var>{childLink}</Var>
-        </T>
-      </p>
+      <div className="mb-2 flex items-start justify-between gap-2">
+        <p className="min-w-0 font-medium wrap-anywhere [--inline-button-text-align:start] [--inline-button-white-space:normal]">
+          <T>
+            Approval needed from <Var>{childLink}</Var>
+          </T>
+        </p>
+        {onDismiss ? (
+          <ComposerBanner.Dismiss
+            type="button"
+            aria-label={gt`Dismiss`}
+            disabled={isAnswered(response)}
+            onClick={onDismiss}
+          />
+        ) : null}
+      </div>
       {approval.pushHooks ? (
         <>
           <p className="mb-1">{messages(PUSH_HOOKS_APPROVAL_QUESTION)}</p>
@@ -126,7 +141,11 @@ export function ChildThreadApprovals({
   threadRef: ScopedThreadRef | null;
   onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
 }) {
-  const approvals = useAtomValue(childThreadApprovalsAtom(threadRef));
+  const approvals = visibleApprovals(
+    useAtomValue(childThreadApprovalsAtom(threadRef)),
+    threadRef,
+    useComposerDismissals(),
+  );
   const { moved, isNew } = useLandedClicks(approvals.map(approvalKey));
   if (approvals.length === 0) return null;
   return (
@@ -136,7 +155,11 @@ export function ChildThreadApprovals({
           const key = approvalKey(entry);
           return (
             <LandedClickGuard key={key} guarded={isNew(key)}>
-              <ChildApproval entry={entry} onOpenThread={onOpenThread} />
+              <ChildApproval
+                entry={entry}
+                onOpenThread={onOpenThread}
+                onDismiss={() => composerDismissals.set([workerCard(threadRef, entry)], true)}
+              />
             </LandedClickGuard>
           );
         })}
