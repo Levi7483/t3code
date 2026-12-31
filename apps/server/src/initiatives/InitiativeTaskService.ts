@@ -38,7 +38,6 @@ import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
-import type * as Statement from "effect/sql/Statement";
 import * as Stream from "effect/Stream";
 
 import * as EventSink from "../orchestration-v2/EventSink.ts";
@@ -49,6 +48,7 @@ import {
   threadPullRequestsOf,
   visibleThreadPullRequests,
 } from "../sourceControl/threadPullRequests.ts";
+import { stopEnded } from "./firstTurn.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
 import { saveDueStops, trackStops } from "./queueStop.ts";
 import type { StackHead } from "./stackBase.ts";
@@ -451,25 +451,6 @@ export const endUnstarted = (
   })}, proposed_at = COALESCE(proposed_at, ${now}), ${endDecision(sql)}
   WHERE coordinator_thread_id = ${initiativeId} AND start_command_id IS NULL
     AND ${"until" in target ? sql`approved_at <= ${target.until}` : sql`task_id = ${target.taskId} AND approved_by_run IS NOT NULL`}
-`;
-
-/**
- * What the stops after a run found left to end. The stop can be recorded on another run. A later
- * one finds less to end, so 'waiting' wins, which max() picks over 'leftover'.
- */
-export const stopEnded = (
-  sql: SqlClient.SqlClient,
-  threadId: Statement.Fragment,
-  runId: Statement.Fragment,
-) => sql`
-  (
-    SELECT max(json_extract(stop_request.payload_json, '$.afterTurn.ended'))
-    FROM orchestration_v2_projection_turn_items stop_request
-      INDEXED BY orchestration_v2_projection_turn_items_stop_request_idx
-    WHERE stop_request.thread_id = ${threadId}
-      AND stop_request.type = 'run_interrupt_request' AND stop_request.status <> 'cancelled'
-      AND json_extract(stop_request.payload_json, '$.afterTurn.runId') = ${runId}
-  )
 `;
 
 /** Its last turn was cut short, or it has not run one. */

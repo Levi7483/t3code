@@ -8,11 +8,7 @@ import {
   type InitiativeTaskPullRequest,
 } from "@t3tools/contracts/initiativeTask";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import {
-  ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2Run,
-} from "@t3tools/contracts/orchestrationV2";
+import { type OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import type { PullRequestState } from "@t3tools/contracts/pullRequest";
 import { isProviderAvailable } from "@t3tools/contracts/server";
 import {
@@ -47,6 +43,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import type { ReadPullRequest } from "./InitiativeStackBase.ts";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
+import { firstTurnRun } from "./firstTurn.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
 import * as InitiativeWorkerStart from "./InitiativeWorkerStart.ts";
 import { makeQueueBases } from "./queueBases.ts";
@@ -322,67 +319,26 @@ const make = Effect.gen(function* () {
   const readFirstTurn = Effect.fnUntraced(function* (settings: ServerSettingsData, row: OpenStart) {
     const threadId = ThreadId.make(row.id);
     const now = yield* nowIso;
-    const { lastTurnRunId } = ProjectionStore.shellRunSql(sql);
-    const runs = yield* sql<{
-      readonly id: OrchestrationV2Run["id"];
-      readonly status: OrchestrationV2Run["status"];
-      readonly endedAt: string | null;
-      readonly isLast: number | null;
-      readonly wasDone: number;
-      readonly wasResumed: number;
-      readonly setupFailedAt: string | null;
-    }>`
-      SELECT r.run_id AS "id", r.status AS "status", r.completed_at AS "endedAt",
-        r.run_id = ${lastTurnRunId(sql`${threadId}`)} AS "isLast",
-        -- Stopped after it had finished, before its files were saved.
-        r.status = 'interrupted' AND ${InitiativeTaskService.stopEnded(
-          sql,
-          sql.literal("r.thread_id"),
-          sql.literal("r.run_id"),
-        )} IS NOT NULL AS "wasDone",
-        r.status = 'failed' AND EXISTS (
-          SELECT 1 FROM orchestration_v2_projection_runs next
-          WHERE next.thread_id = r.thread_id AND r.run_id IN (
-            json_extract(next.payload_json, '$.usageLimitContinuationOfRunId'),
-            json_extract(next.payload_json, '$.restartContinuationOfRunId')
-          )
-        ) AS "wasResumed",
-        -- Retrying a setup reuses its run and leaves only this of the failure.
-        (
-          SELECT MIN(json_extract(item.payload_json, '$.completedAt'))
-          FROM orchestration_v2_projection_turn_items item
-          WHERE item.run_id = r.run_id AND item.type = 'error' AND item.status = 'cancelled'
-            AND json_extract(item.payload_json, '$.failure.code')
-              = ${ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE}
-        ) AS "setupFailedAt"
-      FROM orchestration_v2_projection_runs r
-      WHERE r.thread_id = ${threadId} AND r.status <> 'rolled_back' ORDER BY r.ordinal
-    `;
+    const run = yield* firstTurnRun(sql, threadId);
     const gone = { outcome: "ended", at: now } as const;
-    for (const run of runs) {
-      const isRetriedSetup = run.setupFailedAt !== null;
-      if (!isRetriedSetup && (run.status === "completed" || run.wasDone === 1)) {
-        return { outcome: "succeeded", at: run.endedAt ?? now } as const;
-      }
-      if (!isRetriedSetup && (run.status !== "failed" || run.wasResumed === 1)) continue;
-      if (row.isGone === 1) return gone;
-      if (
-        row.limitedRunId === run.id &&
-        row.limitResumes !== 1 &&
-        (yield* projections.hasRunInterruptRequest(threadId, run.id))
-      ) {
-        return gone;
-      }
-      if (!isRetriedSetup && run.isLast === 1) {
-        if (yield* willResumeAfterLimit(projections, threadId, settings)) return null;
-        const last = yield* projections.getThreadRecords(threadId, ["runs"], { runIds: [run.id] });
-        for (const failed of last.runs) {
-          if (yield* orchestrator.restartContinuationOwed(failed)) return null;
-        }
-      }
-      return { outcome: "failed", at: run.setupFailedAt ?? run.endedAt ?? now } as const;
+    if (run === null) return row.isGone === 1 ? gone : null;
+    if (run.succeeded) return { outcome: "succeeded", at: run.endedAt ?? now } as const;
+    if (row.isGone === 1) return gone;
+    if (
+      row.limitedRunId === run.id &&
+      row.limitResumes !== 1 &&
+      (yield* projections.hasRunInterruptRequest(threadId, run.id))
+    ) {
+      return gone;
     }
-    return row.isGone === 1 ? gone : null;
+    if (run.setupFailedAt === null && run.isLast === 1) {
+      if (yield* willResumeAfterLimit(projections, threadId, settings)) return null;
+      const last = yield* projections.getThreadRecords(threadId, ["runs"], { runIds: [run.id] });
+      for (const failed of last.runs) {
+        if (yield* orchestrator.restartContinuationOwed(failed)) return null;
+      }
+    }
+    return { outcome: "failed", at: run.setupFailedAt ?? run.endedAt ?? now } as const;
   });
 
   const saveFirstTurns = Effect.fnUntraced(function* (initiativeId: ThreadId) {
@@ -415,7 +371,7 @@ const make = Effect.gen(function* () {
       yield* sql`
         UPDATE initiative_worker_starts
         SET first_turn = ${firstTurn.outcome}, first_turn_at = ${firstTurn.at}
-        WHERE worker_thread_id = ${row.id}
+        WHERE worker_thread_id = ${row.id} AND first_turn IS NULL
       `;
     }
   });
