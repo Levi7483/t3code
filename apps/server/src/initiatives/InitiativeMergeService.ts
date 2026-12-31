@@ -52,7 +52,8 @@ type Row = {
   updated: number;
 };
 const stale = "The head or target changed. Send a new instruction.";
-const unsure = "I couldn't verify the instruction. Name the pull request numbers in a new message.";
+const unsure =
+  "I couldn't verify the instruction. Name the pull request numbers in a new message, like #12.";
 const unknown: Outcome = {
   status: "unknown",
   reason: "The merge outcome is unknown. Check the host before taking further action.",
@@ -258,13 +259,12 @@ function decideMerge(
       const context = [h.previous, ...h.context].join(" ");
       const bare = /^merge ([1-9]\d*(?:, [1-9]\d*)*(?:,? and [1-9]\d*)?)$/i.exec(text);
       if (bare && !bare[1]!.match(/\d+/g)?.map(Number).includes(pr.number)) return unsure;
-      const named = /\b(?:prs?|pull requests?) ([1-9]\d*(?:, [1-9]\d*)*(?:,? and [1-9]\d*)?)/i.exec(
-        context,
-      );
-      if (
-        !numbers(context).includes(pr.number) &&
-        !(bare && named?.[1]?.match(/\d+/g)?.map(Number).includes(pr.number))
-      )
+      const named = [
+        ...context.matchAll(
+          /\b(?:prs?|pull requests?) ([1-9]\d*(?:, [1-9]\d*)*(?:,? and [1-9]\d*)?)/gi,
+        ),
+      ].flatMap((m) => m[1]!.match(/\d+/g)!.map(Number));
+      if (!numbers(context).includes(pr.number) && !(bare && named.includes(pr.number)))
         return unsure;
     }
     if (/\bif\b/i.test(text) && (!/\bif ci passed[.!]?$/i.test(text) || read.checks !== "passing"))
@@ -516,6 +516,30 @@ export const make = Effect.fn("InitiativeMergeService.make")(function* (
           );
       }
     }
+    // The user's words must cover every open pull request between this one and the default branch.
+    const coveredParent = (pr: Read, seen: readonly number[] = []): number | null => {
+      const parents = [...accepted.values()].filter((p) => p.headBranch === pr.baseBranch);
+      const [parent] = parents;
+      if (
+        !parent ||
+        parents.length !== 1 ||
+        parent.state !== "open" ||
+        seen.includes(parent.number) ||
+        decisions.get(parent.number) ||
+        results.has(targets.get(parent.number)!)
+      )
+        return null;
+      return parent.baseBranch === parent.defaultBranch ||
+        coveredParent(parent, [...seen, parent.number])
+        ? parent.number
+        : null;
+    };
+    const parentOf = new Map(
+      [...accepted].map(([number, pr]) => [
+        number,
+        pr.baseBranch === pr.defaultBranch ? null : coveredParent(pr),
+      ]),
+    );
     const policy = yield* blockers(thread);
     const bound = new Map<number, Row>();
     for (const [number, pr] of accepted) {
@@ -529,11 +553,9 @@ export const make = Effect.fn("InitiativeMergeService.make")(function* (
         ...(pr.stack?.below ?? []),
       ]);
       if (pr.baseBranch !== pr.defaultBranch) {
-        const parents = [...accepted.values()].filter(
-          (parent) => parent.headBranch === pr.baseBranch,
-        );
-        if (parents.length !== 1 && !prior) reason = stale;
-        else if (parents[0]) deps.add(parents[0].number);
+        const parent = parentOf.get(number);
+        if (parent) deps.add(parent);
+        else if (!prior) reason ??= stale;
       }
       const row: Row = {
         thread,
@@ -621,6 +643,7 @@ export const make = Effect.fn("InitiativeMergeService.make")(function* (
         );
       let claimed = false;
       let refusal: "changed" | "declined" | undefined;
+      let stopped = false;
       const beforeSend = Effect.fn("InitiativeMergeService.beforeSend")(
         function* (last: Read) {
           if (!same(last, row) || last.baseBranch !== row.target) {
@@ -670,6 +693,11 @@ export const make = Effect.fn("InitiativeMergeService.make")(function* (
           }),
         ),
         Effect.orElseSucceed(() => false),
+        Effect.tap((won) =>
+          Effect.sync(() => {
+            stopped = !won;
+          }),
+        ),
       );
       const sent = yield* prs
         .runAction(action, caller, {
@@ -696,11 +724,11 @@ export const make = Effect.fn("InitiativeMergeService.make")(function* (
           yield* invalidate(number, stale);
           return refused(stale);
         }
-        if (Result.isFailure(sent) && sent.failure._tag === "PullRequestOperationError")
+        if (latest?.blocker) return refused(latest.blocker);
+        if (!stopped && Result.isFailure(sent) && sent.failure._tag === "PullRequestOperationError")
           return refused(sent.failure.detail);
         return refused(
-          latest?.blocker ??
-            "Couldn't verify the instruction and pull request before sending. Check both again.",
+          "Couldn't verify the instruction and pull request before sending. Check both again.",
         );
       }
       if (Result.isFailure(sent)) return unknown;

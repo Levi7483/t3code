@@ -2364,18 +2364,17 @@ layer("GitHubPullRequestApi.layer", (it) => {
       expect((yield* cli.readForInstructedMerge(pullRequestInput)).checks).toBe("pending");
     }),
   );
-  it.effect.each([
-    { total_count: 1, workflow_runs: [] },
-    {},
-  ])("merge instruction E8 refuses incomplete or pending Actions evidence %j", (runs) =>
-    Effect.gen(function* () {
-      route(["InstructedMerge", strictState()], ["actions/runs?", runs]);
-      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
-      const result = yield* cli
-        .readForInstructedMerge(pullRequestInput)
-        .pipe(Effect.orElseSucceed(() => null));
-      expect(result?.checks ?? "unknown").toMatch(/^(pending|unknown|failing)$/);
-    }),
+  it.effect.each([{ total_count: 1, workflow_runs: [] }, {}])(
+    "merge instruction E8 refuses incomplete or pending Actions evidence %j",
+    (runs) =>
+      Effect.gen(function* () {
+        route(["InstructedMerge", strictState()], ["actions/runs?", runs]);
+        const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+        const result = yield* cli
+          .readForInstructedMerge(pullRequestInput)
+          .pipe(Effect.orElseSucceed(() => null));
+        expect(result?.checks ?? "unknown").toMatch(/^(pending|unknown|failing)$/);
+      }),
   );
   it.effect.each([
     "clean",
