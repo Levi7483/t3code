@@ -1,13 +1,17 @@
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Semaphore from "effect/Semaphore";
 
 import * as Config from "../config.ts";
 import { HostSystemProbes, severeDiskFreeBytes } from "../resourceTelemetry/HostResources.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
 
 const GiB = 1024 ** 3;
 /**
@@ -67,20 +71,36 @@ interface Volume {
 }
 
 const makeReadVolume = Effect.gen(function* () {
+  const path = yield* Path.Path;
   const { worktreesDir } = yield* Config.ServerConfig;
+  const settings = yield* ServerSettings.ServerSettingsService;
   const probes = yield* HostSystemProbes;
+  const home = yield* HostProcess.HomeDirectory;
+
+  // The worktree location is created with its first worktree.
+  const statExisting = (directory: string): ReturnType<typeof probes.statfs> =>
+    probes.statfs(directory).catch((error: NodeJS.ErrnoException) => {
+      const parent = path.dirname(directory);
+      if (error.code !== "ENOENT" || parent === directory) throw error;
+      return statExisting(parent);
+    });
+
   let probe: Promise<Volume | null> | null = null;
-  // One call at a time: a hung network mount would otherwise use up Node's file threads.
-  return Effect.suspend(() => {
-    probe ??= probes
-      .statfs(worktreesDir)
+  return Effect.gen(function* () {
+    const { worktreesDirectory } = yield* settings.getSettings.pipe(
+      Effect.orElseSucceed(() => ({ worktreesDirectory: "" })),
+    );
+    const directory = resolveWorktreesDirectory(worktreesDirectory, worktreesDir, path, home);
+    if (directory === null) return null;
+    // One call at a time: a hung network mount would otherwise use up Node's file threads.
+    probe ??= statExisting(directory)
       .then(({ blocks, bsize, bavail }) => ({ free: bavail * bsize, total: blocks * bsize }))
       .catch(() => null)
       .finally(() => {
         probe = null;
       });
     const current = probe;
-    return Effect.promise(() => current);
+    return yield* Effect.promise(() => current);
   }).pipe(Effect.timeoutOrElse({ duration: "1 second", orElse: () => Effect.succeed(null) }));
 });
 
