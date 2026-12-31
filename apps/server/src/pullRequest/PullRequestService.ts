@@ -104,6 +104,8 @@ import * as SourceControlProviderRegistry from "../sourceControl/SourceControlPr
 import type { SourceControlProviderContext } from "@t3tools/source-control-core/server/SourceControlProvider";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import {
+  type DirectMerge,
+  type InstructedMergeRead,
   type ProviderArtifacts,
   type ProviderChangeRequest,
   type ProviderChangeRequestDetail,
@@ -337,9 +339,13 @@ export class PullRequestService extends Context.Service<
     readonly changeBreakdown: (
       input: PullRequestRef,
     ) => Effect.Effect<PullRequestChangeBreakdown, PullRequestError>;
+    readonly readForInstructedMerge: (
+      input: PullRequestRef,
+    ) => Effect.Effect<InstructedMergeRead, PullRequestError>;
     readonly runAction: (
       input: PullRequestActionInput,
       caller: PullRequestCaller,
+      directOnly?: DirectMerge,
     ) => Effect.Effect<PullRequestSummary | undefined, PullRequestError>;
     /** Tails of the failing checks' logs, or only the named check's. */
     readonly checkLogs: (
@@ -834,6 +840,11 @@ function withRateLimitBackoff(
     ...(api.getFileRevisions === undefined
       ? {}
       : { getFileRevisions: wrap("getFileRevisions", api.getFileRevisions) }),
+    ...(api.readForInstructedMerge
+      ? {
+          readForInstructedMerge: interactive("readForInstructedMerge", api.readForInstructedMerge),
+        }
+      : {}),
     runAction: interactive("runAction", api.runAction),
     ...(api.getCheckLogs === undefined
       ? {}
@@ -2859,12 +2870,45 @@ const make = Effect.gen(function* () {
     readonly repository: string;
     readonly summary: PullRequestSummary | undefined;
   };
+  const supportsDirect = (project: SupportedProject, input: PullRequestRef) =>
+    input.host === "github.com" &&
+    project.host === input.host &&
+    project.project.id === input.projectId &&
+    project.repository.toLowerCase() === input.repository.toLowerCase() &&
+    project.api.readForInstructedMerge;
+  const unsupported = new PullRequestOperationError({
+    operation: "runAction",
+    detail: "This host cannot pin a direct merge. Review the pull request in the app.",
+  });
+  const readForInstructedMerge = Effect.fn("PullRequestService.readForInstructedMerge")(function* (
+    input: PullRequestRef,
+  ) {
+    const project = yield* requireProject(input);
+    const read = supportsDirect(project, input);
+    if (!read) return yield* unsupported;
+    return yield* read({
+      cwd: project.project.workspaceRoot,
+      repository: project.repository,
+      host: project.host,
+      number: input.number,
+    }).pipe(Effect.mapError(toPullRequestError("detail")));
+  });
+
   const runAction = (
     input: PullRequestActionInput,
     caller: PullRequestCaller,
+    directOnly?: DirectMerge,
   ): Effect.Effect<ActionOutcome, PullRequestError> =>
     requireProject(input).pipe(
       Effect.flatMap((project): Effect.Effect<ActionOutcome, PullRequestError> => {
+        if (
+          directOnly &&
+          (!supportsDirect(project, input) ||
+            input.action !== "merge" ||
+            caller.kind !== "thread" ||
+            !input.expectedHeadSha)
+        )
+          return Effect.fail(unsupported);
         if (input.action === "delete-branch" && project.api.capabilities.deleteBranch !== true) {
           return Effect.fail(
             new PullRequestOperationError({
@@ -3001,6 +3045,7 @@ const make = Effect.gen(function* () {
                       host: project.host,
                       number: input.number,
                       action: input.action,
+                      ...(directOnly ? { directOnly } : {}),
                       ...(removeAgentCreditsOnMerge ? { removeAgentCreditsOnMerge: true } : {}),
                       ...(input.stackNumber === undefined
                         ? {}
@@ -5319,11 +5364,11 @@ const make = Effect.gen(function* () {
 
   const runActionAndInvalidate: PullRequestService["Service"]["runAction"] = Effect.fn(
     "PullRequestService.runActionAndInvalidate",
-  )(function* (input, caller) {
+  )(function* (input, caller, directOnly) {
     const { project, ref } = yield* resolveCanonicalRef(input);
     yield* invalidateRefCache(ref);
     // A refusal (e.g. a merge conflict) means readers hold stale state, so refresh them too.
-    const { repository, summary } = yield* runAction(input, caller).pipe(
+    const { repository, summary } = yield* runAction(input, caller, directOnly).pipe(
       Effect.ensuring(invalidateRefCache(ref)),
       Effect.tapError(() =>
         invalidateRefAndEmit(ref, "mutation", {
@@ -5571,6 +5616,7 @@ const make = Effect.gen(function* () {
     changeBreakdown: credentialCached((input) =>
       Cache.get(changeBreakdownCache, refCacheKey(input)),
     ),
+    readForInstructedMerge,
     runAction: runActionAndInvalidate,
     heldPullRequest,
     checkAction,

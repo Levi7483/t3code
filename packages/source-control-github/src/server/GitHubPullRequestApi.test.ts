@@ -2350,10 +2350,11 @@ layer("GitHubPullRequestApi.layer", (it) => {
             onRefusal: (reason) => {
               refusal = reason;
             },
-            beforeSend: Effect.sync(() => {
-              claims++;
-              return mode !== "claim lost";
-            }),
+            beforeSend: () =>
+              Effect.sync(() => {
+                claims++;
+                return mode !== "claim lost";
+              }),
           },
         })
         .pipe(Effect.exit);

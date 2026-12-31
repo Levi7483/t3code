@@ -11,13 +11,11 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 
 import { fileDatabase } from "../../testkit/InitiativeLinearHarness.ts";
 import { type InitiativeRunKit, withRuns } from "../../testkit/InitiativeRunHarness.ts";
-import * as PullRequestService from "../pullRequest/PullRequestService.ts";
-import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import * as service from "./InitiativeMergeService.ts";
 
 const named = (number: number, expectedBaseBranch = "main") => ({
   host: "github.com",
@@ -61,62 +59,54 @@ const host = () => ({
 });
 const open = Effect.fn("open")(function* (kit: InitiativeRunKit, f: ReturnType<typeof host>) {
   kit.outside.origins.set("/w/web", "github.com/acme/web");
-  const service = yield* Effect.promise(() => import("./InitiativeMergeService.ts"));
-  const merge = yield* service.InitiativeMergeService.pipe(
-    Effect.provide(service.layer),
-    Effect.provide(
-      Layer.mergeAll(
-        Layer.mock(PullRequestService.PullRequestService)({
-          readForInstructedMerge: ({ number }) =>
-            Effect.suspend(() => {
-              f.reads.push(number);
-              return f.unavailable ? Effect.fail(failure) : Effect.succeed({ ...f.rows[number]! });
-            }),
-          checkAction: () =>
-            f.held
-              ? Effect.fail(
-                  new PullRequestOperationError({
-                    operation: "runAction",
-                    detail: "Held by an autonomous run.",
-                  }),
-                )
-              : Effect.void,
-          runAction: Effect.fn("fake.merge")(function* (input, who, guard) {
-            expect(who).toEqual(caller);
-            expect(input.action).toBe("merge");
-            expect(input.expectedHeadSha).toBe(f.rows[input.number]!.headSha);
-            expect(guard?.expectedBaseBranch).toBe("main");
-            if (input.stackNumber !== undefined)
-              expect(input.expectedStackHeads).toEqual([
-                { number: input.number, headSha: input.expectedHeadSha },
-              ]);
-            yield* f.before;
-            if (!guard || !(yield* guard.beforeSend)) return yield* failure;
-            f.sent.push(input.number);
-            yield* f.after;
-            if (f.lost) return yield* failure;
-            const row = f.rows[input.number]!;
-            f.rows[input.number] = { ...row, state: "merged" };
-            for (const child of f.rows) {
-              if (child.stack)
-                child.stack.below = child.stack.below.filter((n) => n !== input.number);
-              if (child.baseBranch === row.headBranch && f.retarget)
-                child.baseBranch = row.baseBranch;
-            }
-            return undefined;
-          }),
+  const merge = yield* service.make(
+    {
+      readForInstructedMerge: ({ number }) =>
+        Effect.suspend(() => {
+          f.reads.push(number);
+          return f.unavailable ? Effect.fail(failure) : Effect.succeed({ ...f.rows[number]! });
         }),
-        Layer.mock(TextGeneration.TextGeneration)({
-          judgeMergeInstruction: (input) =>
-            Effect.sync(() => {
-              f.judgments.push(input.instruction);
-              return {
-                decisions: input.pullRequests.map(({ number }) => ({ number, verdict: f.answer })),
-              };
-            }),
+      checkAction: () =>
+        f.held
+          ? Effect.fail(
+              new PullRequestOperationError({
+                operation: "runAction",
+                detail: "Held by an autonomous run.",
+              }),
+            )
+          : Effect.void,
+      runAction: Effect.fn("fake.merge")(function* (input, who, guard) {
+        expect(who).toEqual(caller);
+        expect(input.action).toBe("merge");
+        expect(input.expectedHeadSha).toBe(f.rows[input.number]!.headSha);
+        expect(guard?.expectedBaseBranch).toBe("main");
+        if (input.stackNumber !== undefined)
+          expect(input.expectedStackHeads).toEqual([
+            { number: input.number, headSha: input.expectedHeadSha },
+          ]);
+        yield* f.before;
+        if (!guard || !(yield* guard.beforeSend(f.rows[input.number]!))) return yield* failure;
+        f.sent.push(input.number);
+        yield* f.after;
+        if (f.lost) return yield* failure;
+        const row = f.rows[input.number]!;
+        f.rows[input.number] = { ...row, state: "merged" };
+        for (const child of f.rows) {
+          if (child.stack) child.stack.below = child.stack.below.filter((n) => n !== input.number);
+          if (child.baseBranch === row.headBranch && f.retarget) child.baseBranch = row.baseBranch;
+        }
+        return undefined;
+      }),
+    },
+    {
+      judgeMergeInstruction: (input) =>
+        Effect.sync(() => {
+          f.judgments.push(input.instruction);
+          return {
+            decisions: input.pullRequests.map(({ number }) => ({ number, verdict: f.answer })),
+          };
         }),
-      ),
-    ),
+    },
   );
   return (pullRequests = [first], messageId = "m", who: typeof caller = caller) =>
     merge.merge(who, { messageId, pullRequests });
@@ -328,7 +318,7 @@ it.effect(
         ]);
         expect(f.sent).toEqual([1, 2]);
         yield* say("Merge all PRs that are ready in the correct order in my fork", "all");
-        f.rows[3]!.createdAt = new Date(epoch).toISOString();
+        f.rows[3]!.createdAt = DateTime.formatIso(DateTime.makeUnsafe(epoch));
         expect((yield* merge([named(3)], "all")).results[0]?.status).toBe("refused");
         expect(f.judgments).toEqual([]);
       }),
@@ -490,10 +480,8 @@ it.effect(
 it.effect(
   "merge instruction E1 E4 whole clear forms and only those forms skip interpretation",
   () =>
-    Effect.gen(function* () {
-      const { clearMergeScope } = yield* Effect.promise(
-        () => import("./InitiativeMergeService.ts"),
-      );
+    Effect.sync(() => {
+      const { clearMergeScope } = service;
       for (const [text, scope] of [
         ["merge #1", [1]],
         ["merge #58 and #59", [58, 59]],

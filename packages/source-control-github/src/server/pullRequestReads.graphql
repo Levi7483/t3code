@@ -1117,3 +1117,55 @@ query PullRequestSourceBranch($repositoryId: ID!, $ref: String!) {
     }
   }
 }
+
+# A partial page or a field error here must stop the merge.
+query InstructedMerge($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    nameWithOwner
+    defaultBranchRef { name }
+    pullRequest(number: $number) {
+      ...PullRequestActionFields
+      number
+      url
+      state
+      isDraft
+      createdAt
+      headRefName
+      mergeable
+      autoMergeRequest { mergeMethod }
+      reviewDecision
+      latestOpinionatedReviews(first: 100) {
+        totalCount
+        nodes { state }
+        pageInfo { hasNextPage }
+      }
+      reviewThreads(first: 100) {
+        totalCount
+        nodes { isResolved }
+        pageInfo { hasNextPage }
+      }
+      statusCheckRollup {
+        state
+        contexts(first: 100) {
+          totalCount
+          nodes {
+            __typename
+            ... on StatusContext { state }
+            ... on CheckRun { status conclusion isRequired(pullRequestNumber: $number) }
+          }
+          pageInfo { hasNextPage }
+        }
+      }
+      stack {
+        number
+        size
+        baseRefName
+        entries(first: 100) {
+          totalCount
+          nodes { position pullRequest { number state } }
+          pageInfo { hasNextPage }
+        }
+      }
+    }
+  }
+}

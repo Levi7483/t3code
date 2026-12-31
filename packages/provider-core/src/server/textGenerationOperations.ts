@@ -8,6 +8,7 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { formatGeneratedBranchName, sanitizeFeatureBranchName } from "@t3tools/shared/git";
 import { extractJsonObject } from "@t3tools/shared/schemaJson";
 
+import { buildMergeInstructionPrompt } from "./mergeInstruction.ts";
 import { buildGoalFitPrompt, usableGoalFit } from "./goalFit.ts";
 import type { ProviderTextGeneration } from "./textGeneration.ts";
 import {
@@ -97,7 +98,10 @@ export const decodeJsonReply = <S extends Schema.Top>(
   text: string,
 ) => {
   const decodeOutput = Schema.decodeEffect(Schema.fromJsonString(request.outputSchema));
-  return decodeOutput(extractJsonObject(text)).pipe(
+  return decodeOutput(
+    request.operation === "judgeMergeInstruction" ? text : extractJsonObject(text),
+    request.operation === "judgeMergeInstruction" ? { onExcessProperty: "error" } : undefined,
+  ).pipe(
     Effect.mapError(
       (cause) =>
         new TextGenerationError({
@@ -281,5 +285,27 @@ export function fromRunner(
     generateTranscriptionPostProcessing,
     findWaitingQuestions,
     judgeGoalFit,
+    judgeMergeInstruction: Effect.fn(`${name}.judgeMergeInstruction`)(function* (input) {
+      const operation = "judgeMergeInstruction";
+      const task = buildMergeInstructionPrompt(input);
+      if (task.prompt.length > 32000)
+        return yield* new TextGenerationError({
+          operation,
+          detail: "The conversation is too long to check in full.",
+        });
+      const result = yield* run({
+        operation,
+        cwd: input.cwd,
+        modelSelection: input.modelSelection,
+        ...task,
+      });
+      const expected = new Set(input.pullRequests.map((pr) => pr.number));
+      if (result.decisions.some((d) => !expected.delete(d.number)) || expected.size)
+        return yield* new TextGenerationError({
+          operation,
+          detail: "The merge check did not return exactly one decision for each pull request.",
+        });
+      return result;
+    }),
   } satisfies ProviderTextGeneration;
 }

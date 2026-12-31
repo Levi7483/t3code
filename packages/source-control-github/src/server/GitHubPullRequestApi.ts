@@ -176,6 +176,9 @@ import {
   type ProviderRemarkCursor,
   type ProviderChangeRequestSummary,
   type ProviderCheckLog,
+  type DirectMerge,
+  type InstructedMergeRead,
+  type ProviderRepositoryRef,
   type ProviderArtifacts,
   type ProviderArtifactsInput,
   type ProviderCheckReference,
@@ -970,7 +973,11 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly repository: string;
       readonly checks: ReadonlyArray<ProviderCheckReference>;
     }) => Effect.Effect<ReadonlyArray<ProviderCheckRerun>, GitHubPullRequestApiError>;
+    readonly readForInstructedMerge: (
+      input: ProviderRepositoryRef & { number: number },
+    ) => Effect.Effect<InstructedMergeRead, GitHubPullRequestApiError>;
     readonly runPullRequestAction: (input: {
+      readonly directOnly?: DirectMerge;
       readonly cwd: string;
       readonly repository: string;
       readonly host: string;
@@ -1109,6 +1116,15 @@ interface LocatedCheckJob {
 const ARTIFACT_BODY_CHARS = 32_000;
 const ARTIFACT_HTML_BYTES = 2 * 1024 * 1024;
 const ARTIFACT_PAGE_BYTES = 64 * 1024 * 1024;
+const decodeMergeWorkflows = decodeJsonResult(
+  Schema.Struct({
+    total_count: Schema.Int,
+    workflow_runs: Schema.Array(
+      Schema.Struct({ status: Schema.String, conclusion: Schema.NullOr(Schema.String) }),
+    ),
+  }),
+);
+
 const decodeArtifacts = decodeJsonResult(
   Schema.Array(
     Schema.Struct({
@@ -2563,7 +2579,135 @@ export const make = Effect.gen(function* () {
   }).pipe(RequestResolver.batchN(FILES_VIEWED_PER_REQUEST));
   const lists = yield* GitHubPullRequestLists.make;
 
+  const readForInstructedMerge: GitHubPullRequestApi["Service"]["readForInstructedMerge"] =
+    Effect.fn("GitHubPullRequestApi.readForInstructedMerge")(function* (input) {
+      const target = { ...input, operation: "readForInstructedMerge" };
+      const bad = () =>
+        readError(input.cwd, target.operation, new Error("Incomplete or changed pull request."));
+      if (input.host !== "github.com") return yield* bad();
+      const { repository } = yield* client
+        .InstructedMerge({ ...parseRepositorySelector(input.repository), number: input.number })
+        .pipe(graphql(target));
+      const pr = repository?.pullRequest;
+      if (
+        !repository?.defaultBranchRef ||
+        !pr ||
+        pr.number !== input.number ||
+        repository.nameWithOwner.toLowerCase() !== input.repository.toLowerCase() ||
+        pr.url.toLowerCase() !==
+          `https://github.com/${input.repository.toLowerCase()}/pull/${input.number}` ||
+        !/^[a-f0-9]{40}$/.test(pr.headRefOid)
+      )
+        return yield* bad();
+      const complete = (
+        page: {
+          nodes: readonly unknown[] | null;
+          totalCount: number;
+          pageInfo: { hasNextPage: boolean };
+        } | null,
+      ) =>
+        page?.nodes != null &&
+        !page.pageInfo.hasNextPage &&
+        page.totalCount === page.nodes.length &&
+        !page.nodes.includes(null);
+      const rollup = pr.statusCheckRollup;
+      let checks: InstructedMergeRead["checks"] =
+        rollup === null
+          ? "none"
+          : !complete(rollup.contexts) || !rollup.contexts.nodes?.length
+            ? "unknown"
+            : rollup.state === "PENDING" || rollup.state === "EXPECTED"
+              ? "pending"
+              : rollup.state === "SUCCESS" &&
+                  rollup.contexts.nodes.every((c) =>
+                    c?.__typename === "StatusContext"
+                      ? c.state === "SUCCESS"
+                      : c?.__typename === "CheckRun" &&
+                        c.status === "COMPLETED" &&
+                        (c.conclusion === "SUCCESS" ||
+                          (c.isRequired === false &&
+                            (c.conclusion === "NEUTRAL" || c.conclusion === "SKIPPED"))),
+                  )
+                ? "passing"
+                : "failing";
+      const blocker = pr.isDraft
+        ? "This pull request is a draft."
+        : pr.isMergeQueueEnabled || pr.isInMergeQueue
+          ? "The branch uses a merge queue."
+          : pr.autoMergeRequest
+            ? "Auto-merge is already enabled."
+            : !complete(pr.latestOpinionatedReviews) || !complete(pr.reviewThreads)
+              ? "Review evidence is incomplete."
+              : pr.reviewDecision === "CHANGES_REQUESTED" ||
+                  pr.latestOpinionatedReviews?.nodes?.some((r) => r?.state === "CHANGES_REQUESTED")
+                ? "A reviewer requested changes."
+                : pr.reviewDecision !== null && pr.reviewDecision !== "APPROVED"
+                  ? "Required approval is missing."
+                  : pr.reviewThreads.nodes?.some((t) => !t?.isResolved)
+                    ? "There is an unresolved review thread."
+                    : pr.mergeable !== "MERGEABLE"
+                      ? "Conflicts or unknown mergeability."
+                      : pr.mergeStateStatus !== "CLEAN"
+                        ? "GitHub blocked this merge (" + pr.mergeStateStatus + ")."
+                        : null;
+      let stack: InstructedMergeRead["stack"] = null;
+      if (pr.stack) {
+        const { number, entries, size, baseRefName } = pr.stack;
+        const rows = entries.nodes?.toSorted((a, b) => a!.position - b!.position);
+        const index = rows?.findIndex((e) => e?.pullRequest?.number === pr.number) ?? -1;
+        if (
+          !complete(entries) ||
+          !rows ||
+          size !== rows.length ||
+          baseRefName !== repository.defaultBranchRef.name ||
+          index < 0 ||
+          rows.some((e, i) => !e?.pullRequest || e.position !== i + 1)
+        )
+          return yield* bad();
+        stack = {
+          number,
+          below: rows
+            .slice(0, index)
+            .flatMap((e) => (e!.pullRequest!.state === "MERGED" ? [] : [e!.pullRequest!.number])),
+        };
+      }
+      // A newly queued workflow can precede the first check on this head.
+      if (pr.state === "OPEN" && !blocker && (checks === "none" || checks === "passing")) {
+        const runs = yield* restRead({
+          ...target,
+          path: `repos/${input.repository}/actions/runs?head_sha=${pr.headRefOid}&per_page=100`,
+          decode: decodeMergeWorkflows,
+        });
+        if (runs.workflow_runs.length !== runs.total_count) checks = "unknown";
+        else if (
+          runs.workflow_runs.some(
+            (run) => run.status !== "completed" || run.conclusion === "action_required",
+          )
+        )
+          checks = "pending";
+        else if (runs.total_count > 0 && checks === "none") checks = "unknown";
+      }
+      return {
+        number: pr.number,
+        headSha: pr.headRefOid,
+        headBranch: pr.headRefName,
+        baseBranch: pr.baseRefName,
+        repository: repository.nameWithOwner,
+        defaultBranch: repository.defaultBranchRef.name,
+        createdAt: pr.createdAt,
+        state:
+          pr.state === "OPEN"
+            ? ("open" as const)
+            : pr.state === "MERGED"
+              ? ("merged" as const)
+              : ("closed" as const),
+        checks,
+        blocker,
+        stack,
+      };
+    });
   return GitHubPullRequestApi.of({
+    readForInstructedMerge,
     withVerifiedCredential,
     revalidateChecks,
     getRoutingIdentity,
@@ -3492,6 +3636,34 @@ export const make = Effect.gen(function* () {
     }),
 
     runPullRequestAction: Effect.fn("GitHubPullRequestApi.runPullRequestAction")(function (input) {
+      const direct = input.directOnly;
+      const guard = Effect.gen(function* () {
+        if (!direct) return;
+        const current = yield* readForInstructedMerge(input);
+        if (
+          current.headSha !== input.expectedHeadSha ||
+          current.defaultBranch !== direct.expectedBaseBranch ||
+          current.baseBranch !== direct.expectedBaseBranch
+        )
+          direct.onRefusal("changed");
+        if (
+          input.action !== "merge" ||
+          current.state !== "open" ||
+          current.blocker ||
+          current.headSha !== input.expectedHeadSha ||
+          current.defaultBranch !== direct.expectedBaseBranch ||
+          current.baseBranch !== current.defaultBranch ||
+          current.stack?.number !== input.stackNumber ||
+          current.stack?.below.length ||
+          (current.checks !== "none" && current.checks !== "passing") ||
+          !(yield* direct.beforeSend(current))
+        )
+          return yield* readError(
+            input.cwd,
+            "runPullRequestAction",
+            new Error("The merge is no longer authorized."),
+          );
+      });
       if (input.action === "delete-branch") {
         return Effect.gen(function* () {
           if (input.stackNumber !== undefined) {
@@ -3590,6 +3762,7 @@ export const make = Effect.gen(function* () {
             ...input,
             action,
             stackNumber,
+            ...(direct ? { guard } : {}),
             resolveMergeMethod: (branch) =>
               readBranchMergeCapabilities({ ...target, allowReserve: true }, branch).pipe(
                 Effect.flatMap((capabilities) =>
@@ -3605,7 +3778,12 @@ export const make = Effect.gen(function* () {
             Effect.provideService(FileSystem.FileSystem, fileSystem),
           );
         if (input.action !== "enable-auto-merge")
-          return stackAction(input.action).pipe(Effect.asVoid);
+          return stackAction(input.action).pipe(
+            Effect.tapErrorTag("GitHubStackMergeRejectedError", () =>
+              Effect.sync(() => direct?.onRefusal("declined")),
+            ),
+            Effect.asVoid,
+          );
         const expectedHeadOid = input.expectedStackHeads?.find(
           (layer) => layer.number === input.number,
         )?.headSha;
@@ -3826,6 +4004,26 @@ export const make = Effect.gen(function* () {
             );
         }
         const ready = IMMEDIATELY_MERGEABLE.has(state.mergeStateStatus);
+        if (
+          direct &&
+          (state.headRefOid !== input.expectedHeadSha ||
+            state.baseRefName !== direct.expectedBaseBranch)
+        )
+          direct.onRefusal("changed");
+        if (
+          direct &&
+          (legacy ||
+            state.isMergeQueueEnabled ||
+            state.isInMergeQueue ||
+            state.headRefOid !== input.expectedHeadSha ||
+            state.baseRefName !== direct.expectedBaseBranch ||
+            state.mergeStateStatus !== "CLEAN")
+        )
+          return yield* readError(
+            input.cwd,
+            target.operation,
+            new Error("Direct merge unavailable."),
+          );
         if (state.isMergeQueueEnabled && (ready || !repository.autoMergeAllowed)) {
           return yield* client
             .EnqueuePullRequest({
@@ -3890,6 +4088,7 @@ export const make = Effect.gen(function* () {
             : { expectedHeadOid: input.expectedHeadSha ?? expectedHead }),
           ...(body === undefined ? {} : { commitBody: body }),
         };
+        if (direct) yield* guard;
         return yield* actionSummary(
           auto
             ? (legacy
@@ -3900,7 +4099,7 @@ export const make = Effect.gen(function* () {
                 ? client.MergePullRequestLegacy({ input: merge })
                 : client.MergePullRequest({ input: merge })
               ).pipe(Effect.map((result) => result.mergePullRequest?.pullRequest)),
-        ).pipe(graphql(target));
+        ).pipe(graphql(target), Effect.provideService(GitHubRequestPolicy.SingleAttempt, !!direct));
       });
     }),
 

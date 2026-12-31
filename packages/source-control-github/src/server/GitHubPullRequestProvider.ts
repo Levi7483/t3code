@@ -835,6 +835,8 @@ export const make = Effect.gen(function* () {
         })
         .pipe(Effect.mapError(fail("setLabels"))),
 
+    readForInstructedMerge: (input) =>
+      cli.readForInstructedMerge(input).pipe(Effect.mapError(fail("readForInstructedMerge"))),
     runAction: (input) =>
       cli
         .runPullRequestAction({
@@ -843,6 +845,7 @@ export const make = Effect.gen(function* () {
           host: input.host,
           number: input.number,
           action: input.action,
+          ...(input.directOnly ? { directOnly: input.directOnly } : {}),
           ...(input.removeAgentCreditsOnMerge === true ? { removeAgentCreditsOnMerge: true } : {}),
           ...(input.stackNumber === undefined ? {} : { stackNumber: input.stackNumber }),
           ...(input.expectedStackHeads === undefined
@@ -982,6 +985,7 @@ export const make = Effect.gen(function* () {
     searchRepositoryAuthors: inRepository(provider.searchRepositoryAuthors),
     searchRepositoryReferences: inRepository(provider.searchRepositoryReferences),
     setLabels: inRepository(provider.setLabels),
+    readForInstructedMerge: inRepository(provider.readForInstructedMerge),
     runAction: inRepository(provider.runAction),
     getCheckLogs: inRepository(provider.getCheckLogs),
     rerunChecks: inRepository(provider.rerunChecks),

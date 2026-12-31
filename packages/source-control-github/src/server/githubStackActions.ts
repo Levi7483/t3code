@@ -12,6 +12,7 @@ import * as RequestResolver from "effect/RequestResolver";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
+import * as GitHubRequestPolicy from "./GitHubRequestPolicy.ts";
 import * as GitHubRest from "./GitHubRest.ts";
 import * as GitHubGraphQlClient from "./gitHubGraphQlClient.ts";
 import { decodePullRequestStacksJson, toCanWrite } from "./gitHubPullRequestJson.ts";
@@ -118,6 +119,7 @@ export const runGitHubStackAction = Effect.fn("runGitHubStackAction")(function* 
   stackNumber: number;
   expectedStackHeads?: ReadonlyArray<PullRequestStackHead>;
   action: PullRequestAction;
+  guard?: Effect.Effect<void, E>;
   resolveMergeMethod: (
     branch: string,
   ) => Effect.Effect<Exclude<PullRequestMergeMethod, "fast-forward">, E>;
@@ -245,17 +247,20 @@ export const runGitHubStackAction = Effect.fn("runGitHubStackAction")(function* 
     decodeMergeResponse(raw).pipe(
       Effect.mapError((cause) => new GitHubStackResponseInvalidError({ ...identity, cause })),
     );
-  const request = yield* api.rest({
-    host: input.host,
-    operation: "runGitHubStackAction",
-    method: "PUT",
-    path: `${endpoint}/pulls/${input.number}/merge-async`,
-    body: {
-      merge_method: mergeMethod,
-      merge_action: "default",
-      sha: target.headSha,
-    },
-  });
+  if (input.guard) yield* input.guard;
+  const request = yield* api
+    .rest({
+      host: input.host,
+      operation: "runGitHubStackAction",
+      method: "PUT",
+      path: `${endpoint}/pulls/${input.number}/merge-async`,
+      body: {
+        merge_method: mergeMethod,
+        merge_action: "default",
+        sha: target.headSha,
+      },
+    })
+    .pipe(Effect.provideService(GitHubRequestPolicy.SingleAttempt, input.guard !== undefined));
   let result = yield* decode(request.body);
   const deadline = (yield* Clock.currentTimeMillis) + 5 * 60_000;
   for (
