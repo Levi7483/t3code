@@ -264,10 +264,13 @@ function whileCpusBusy(
   return level !== "none" && busy("elevated") ? "elevated" : "none";
 }
 
+/** Below this much free space, disk pressure is severe. */
+export const severeDiskFreeBytes = (total: number) => Math.min(5 * GiB, total * 0.05);
+
 function diskLevel(previous: HostPressureLevel, free: number, total: number): HostPressureLevel {
   const below = (level: HostPressureLevel, limit: number) =>
     free < (RANK[previous] >= RANK[level] ? limit * 1.25 : limit);
-  if (below("severe", Math.min(5 * GiB, total * 0.05))) return "severe";
+  if (below("severe", severeDiskFreeBytes(total))) return "severe";
   return below("elevated", Math.min(20 * GiB, total * 0.15)) ? "elevated" : "none";
 }
 

@@ -66,6 +66,7 @@ import type * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { parseGitCloneProgressLine } from "../project/gitCloneProgress.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
+import * as SetupDiskSpace from "../project/SetupDiskSpace.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -371,6 +372,7 @@ const make = Effect.gen(function* () {
   const git = yield* GitWorkflow.GitWorkflowService;
   const checkpointStore = yield* CheckpointStore.CheckpointStore;
   const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
+  const setupSpace = yield* SetupDiskSpace.SetupDiskSpace;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const textGeneration = yield* TextGeneration.TextGeneration;
@@ -712,6 +714,32 @@ const make = Effect.gen(function* () {
     return false;
   });
 
+  /** Agents' workers wait until their checkout and install fit on the disk. The user's own threads don't. */
+  const takeSetupSpace = Effect.fn("ThreadLaunchService.takeSetupSpace")(function* (
+    input: PreparationInput,
+    threadId: ThreadId,
+  ) {
+    const { thread } = yield* threads
+      .getThreadRecords(threadId, [])
+      .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)));
+    if (thread.lineage.relationshipToParent !== "subagent") {
+      return yield* setupSpace.count(threadId);
+    }
+    const stage = input.workspaceStrategy.type === "worktree" ? "fetch" : "setup-script";
+    let waited = false;
+    yield* setupSpace.acquire(threadId, (message) => {
+      waited = true;
+      return setupTracker.stageStatus(threadId, stage, "running", message);
+    });
+    if (waited) {
+      yield* setupTracker.stage(threadId, stage, {
+        status: "pending",
+        startedAt: null,
+        detail: null,
+      });
+    }
+  });
+
   const prepareInBackground = Effect.fn("ThreadLaunchService.prepareInBackground")(function* (
     input: PreparationInput,
     threadId: ThreadId,
@@ -766,6 +794,7 @@ const make = Effect.gen(function* () {
     }
     const projectCommandsNow = projectCommandsFor(input, threadId);
     yield* Effect.gen(function* () {
+      if (tracked) yield* takeSetupSpace(input, threadId);
       const initialMessage = input.initialMessage;
       const generateBranchNameFor = Effect.fn("ThreadLaunchService.generateBranchNameFor")(
         function* (cwd: string, message: ThreadLaunchInitialMessage) {
@@ -1367,12 +1396,18 @@ const make = Effect.gen(function* () {
       }).pipe(Effect.uninterruptible);
       yield* setupTracker.stageStatus(threadId, "agent", "done");
       yield* awaitAsyncSetup;
+      if (tracked) {
+        yield* setup.status === "started"
+          ? setupSpace.release(threadId)
+          : setupSpace.releaseAfterInstall(threadId);
+      }
       yield* setupTracker.finish(threadId, "done");
     }).pipe(
       Effect.scoped,
       Effect.onError((cause) =>
         Effect.gen(function* () {
           const cancelled = Cause.hasInterruptsOnly(cause);
+          yield* setupSpace.release(threadId);
           // Stop any in-flight branch name generation or rename before settling or retrying.
           yield* stopBranchName;
           if (branchRename !== null) yield* Fiber.interrupt(branchRename);
