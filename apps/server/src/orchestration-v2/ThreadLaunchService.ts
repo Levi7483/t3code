@@ -718,7 +718,7 @@ const make = Effect.gen(function* () {
   /** Holds an agent's worker back until the next step of its setup fits on the disk. */
   const awaitSetupSpace = Effect.fn("ThreadLaunchService.awaitSetupSpace")(function* (
     threadId: ThreadId,
-    step: "checkout" | "install",
+    step: SetupDiskSpace.SetupStep,
   ) {
     const stage = step === "checkout" ? "fetch" : "setup-script";
     let waited = false;

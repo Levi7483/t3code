@@ -42,27 +42,47 @@ it.effect("measures the drive of the chosen worktree location, also before the f
   ),
 );
 
-it.effect("workers whose space was used by something else give way to each other", () =>
+it.effect("setups go ahead in order, each only when those before it fit too", () =>
   Effect.gen(function* () {
     const [first, second] = [ThreadId.make("first"), ThreadId.make("second")];
     let freeGiB = 13;
     const space = yield* SetupDiskSpace.make(
       Effect.sync(() => ({ free: freeGiB * GiB, total: 1_000 * GiB })),
     );
+    const waits = Effect.fnUntraced(function* (threadId: ThreadId, step: SetupDiskSpace.SetupStep) {
+      const message = yield* Deferred.make<string>();
+      const fiber = yield* space
+        .acquire(threadId, step, (text) => Deferred.succeed(message, text))
+        .pipe(Effect.forkChild);
+      return { message: yield* Deferred.await(message), fiber };
+    });
+    const goesAhead = (threadId: ThreadId, step: SetupDiskSpace.SetupStep) =>
+      space.acquire(threadId, step, (text) => Effect.die(text));
+
+    // Something else used the space for one of the two. The second one gives way.
     yield* space.reserveFor(
       () => Effect.void,
       () => [first, second],
     );
     freeGiB = 9;
-    const waits = yield* Deferred.make<string>();
-    const waiting = yield* space
-      .acquire(first, "checkout", (message) => Deferred.succeed(waits, message))
-      .pipe(Effect.forkChild);
-    expect(yield* Deferred.await(waits)).toContain("9 GiB free, 13 GiB needed, counting 1 other");
-    // Only one fits, and the other one's wait doesn't hold it up.
-    yield* space.acquire(second, "checkout", () => Effect.die("The second one waited."));
-    yield* space.release(second);
+    yield* goesAhead(first, "checkout");
+    const checkout = yield* waits(second, "checkout");
+    expect(checkout.message).toContain("9 GiB free, 13 GiB needed, counting 1 other");
+    freeGiB = 13;
     yield* TestClock.adjust("1 minute");
-    yield* Fiber.join(waiting);
+    yield* Fiber.join(checkout.fiber);
+
+    // Both wait again before their install, and the first one still goes first.
+    freeGiB = 7;
+    const firstInstall = yield* waits(first, "install");
+    const secondInstall = yield* waits(second, "install");
+    expect(secondInstall.message).toContain("7 GiB free, 13 GiB needed, counting 1 other");
+    freeGiB = 8;
+    yield* TestClock.adjust("1 minute");
+    yield* Fiber.join(firstInstall.fiber);
+    expect(secondInstall.fiber.pollUnsafe()).toBeUndefined();
+    yield* space.release(first);
+    yield* TestClock.adjust("1 minute");
+    yield* Fiber.join(secondInstall.fiber);
   }),
 );
