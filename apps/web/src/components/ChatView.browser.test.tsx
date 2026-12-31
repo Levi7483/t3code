@@ -1484,12 +1484,48 @@ it("a managed cap on Auto does not opt an explanation into file edits", async ()
   ]);
 });
 
-it("an Explain that fails says why, starts again, and leaves the question to be answered", async () => {
+it("Explain keeps a fresh chat when another device switches it to Supervised before setup", async () => {
+  const thread = asking(threadWithHistory("explain-conflict", 1), draftQuestions.slice(0, 1), 0);
+  using _environment = installFakeEnvironment([thread], {
+    acceptCommands: true,
+    holdCommand: ({ type }) => type === "thread.runtime-mode.set",
+  });
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await explainButton().click();
+  await vi.waitFor(() =>
+    expect(changes()).toContainEqual(
+      expect.objectContaining({
+        type: "thread.runtime-mode.set",
+        runtimeMode: "auto",
+        expectedUnusedSideChatMode: "full-access",
+      }),
+    ),
+  );
+  const { targetThreadId } = explanationForks()[0]!;
+  addThread({
+    ...threadWithHistory(targetThreadId, 0),
+    sideChatOf: thread.id,
+    shell: { runtimeMode: "approval-required", latestUserMessageAt: null },
+  });
+  await rejectPendingCommand("That chat changed.");
+  await expect.element(page.getByRole("alert")).toMatchTextContent("That chat changed.");
+  expect(sentTo(targetThreadId).map(({ type }) => type)).toEqual(["thread.runtime-mode.set"]);
+  await explainButton().click();
+  await expect.element(page.getByTestId("side-thread-pane")).toBeVisible();
+  expect(explanationForks()).toHaveLength(1);
+  expect(sentTo(targetThreadId).map(({ type }) => type)).toEqual([
+    "thread.runtime-mode.set",
+    "message.dispatch",
+  ]);
+});
+
+it("on older servers a failed Explain says why and starts again without answering the question", async () => {
   await page.viewport(1400, 900);
   const thread = asking(threadWithHistory("explain-refused", 1), draftQuestions.slice(0, 1), 0);
   let held = "";
   using _environment = installFakeEnvironment([thread], {
     acceptCommands: true,
+    guardedSideChatMode: false,
     holdCommand: ({ type }) => type === held,
   });
   await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
