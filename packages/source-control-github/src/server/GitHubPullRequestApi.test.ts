@@ -2345,9 +2345,27 @@ layer("GitHubPullRequestApi.layer", (it) => {
     }),
   );
   it.effect.each([
+    { status: "queued", conclusion: null },
+    { status: "completed", conclusion: "action_required" },
+  ])("merge instruction E8 waits for an Actions run that is %j", (state) =>
+    Effect.gen(function* () {
+      const run = {
+        workflow_id: 1,
+        event: "pull_request",
+        head_sha: "a".repeat(40),
+        run_number: 1,
+        ...state,
+      };
+      route(
+        ["InstructedMerge", strictState()],
+        ["actions/runs?", { total_count: 1, workflow_runs: [run] }],
+      );
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      expect((yield* cli.readForInstructedMerge(pullRequestInput)).checks).toBe("pending");
+    }),
+  );
+  it.effect.each([
     { total_count: 1, workflow_runs: [] },
-    { total_count: 1, workflow_runs: [{ status: "queued", conclusion: null }] },
-    { total_count: 1, workflow_runs: [{ status: "completed", conclusion: "action_required" }] },
     {},
   ])("merge instruction E8 refuses incomplete or pending Actions evidence %j", (runs) =>
     Effect.gen(function* () {

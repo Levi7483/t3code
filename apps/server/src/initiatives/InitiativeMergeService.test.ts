@@ -640,6 +640,39 @@ it.effect(
     ),
 );
 
+it.effect("merge instruction E8 names a blocker or withdrawal that appears before sending", () =>
+  check(({ say, f, merge }) =>
+    Effect.gen(function* () {
+      yield* say("merge #1 and #2");
+      f.before = Effect.sync(() => {
+        f.rows[1]!.blocker = "A reviewer requested changes.";
+      });
+      expect((yield* merge()).results[0]?.reason).toBe("A reviewer requested changes.");
+      f.before = say("wait", "stop").pipe(Effect.orDie, Effect.asVoid);
+      expect((yield* merge([named(2)])).results[0]?.reason).toMatch(/verify the instruction/i);
+      expect(f.sent).toEqual([]);
+    }),
+  ),
+);
+
+it.effect.each(["uncovered", "merged", "other target"])(
+  "merge instruction E5 E6 refuses a pull request on top of one that is %s",
+  (mode) =>
+    check(({ say, f, merge }) =>
+      Effect.gen(function* () {
+        yield* say(mode === "uncovered" ? "merge #2" : "merge #1 and #2");
+        if (mode === "merged") f.rows[1]!.state = "merged";
+        if (mode === "other target") f.rows[1]!.baseBranch = "staging";
+        f.rows[2]!.baseBranch = "feat/1";
+        yield* merge([named(1, f.rows[1]!.baseBranch), named(2, "feat/1")]);
+        f.rows[1] = { ...ready(1), state: "merged" };
+        f.rows[2]!.baseBranch = "main";
+        expect((yield* merge([named(2)])).results[0]?.status).toBe("refused");
+        expect(f.sent).toEqual([]);
+      }),
+    ),
+);
+
 it.effect("merge instruction F6 checks whether naming one PR narrowed an earlier all request", () =>
   check(({ say, f, merge }) =>
     Effect.gen(function* () {
@@ -678,7 +711,7 @@ it.effect.each([
 ])("merge instruction F8 checks %s with a model", (text) =>
   check(({ say, f, merge }) =>
     Effect.gen(function* () {
-      yield* say("PR 1 and 2", "prior");
+      yield* say("PR 10 is closed. PR 1 is ready. PR 2 is ready.", "prior");
       yield* say(text);
       const items = text === "Merge 1 and 2" ? [first, named(2)] : [first];
       yield* merge(items);
