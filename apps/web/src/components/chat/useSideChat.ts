@@ -375,7 +375,7 @@ export function useSideChat(input: {
         },
       });
       if (mode._tag === "Failure") {
-        if (!forked) return refuse(mode, permissionError);
+        if (!guarded) return refuse(mode, permissionError);
         // A second device can have changed an unsent chat while we checked the folder.
         report(mode, permissionError);
         return false;
