@@ -64,6 +64,11 @@ const gone = (kind: "archived" | "deleted", states: ReadonlyArray<State>, resolv
   });
 /** Its last turn was cut short, or it has not run one. */
 const unfinished = { unfinished: true } as const;
+const interruptedTask = (...states: ReadonlyArray<State>) =>
+  task({
+    ...unfinished,
+    pullRequests: states.map((state, index) => ({ ...pullRequest(index), projectId, state })),
+  });
 const archived = (...states: ReadonlyArray<State>) => gone("archived", states);
 const deleted = (...states: ReadonlyArray<State>) => gone("deleted", states);
 
@@ -129,6 +134,38 @@ it.each<[string, Task, OrchestrationV2ThreadShell | null, ReturnType<typeof init
   ["all merged, then reopened", task(), shell(reopened, "merged"), "in-review"],
   ["one open", task(), shell({}, "merged", "open"), "in-review"],
   ["one unknown", task(), shell({}, "merged", null), "in-review"],
+  [
+    "stopped, merges known only to the task",
+    interruptedTask("merged", "merged"),
+    shell(stopped),
+    "done",
+  ],
+  ["stopped, another PR open", interruptedTask("merged", "open"), shell(stopped), "needs-you"],
+  ["stopped, another PR unknown", interruptedTask("merged", null), shell(stopped), "needs-you"],
+  [
+    "stopped, only the stack merged",
+    task(unfinished),
+    shell({ ...stopped, pullRequests: [inStack("merged", 1)] }),
+    "needs-you",
+  ],
+  [
+    "stopped, question after merge",
+    interruptedTask("merged"),
+    shell({ ...asks("user_input"), ...stopped }),
+    "needs-you",
+  ],
+  [
+    "stopped, child still running",
+    interruptedTask("merged"),
+    shell({ ...stopped, runningSubagentCount: 1 }),
+    "needs-you",
+  ],
+  [
+    "stopped, then reopened",
+    interruptedTask("merged"),
+    shell({ ...stopped, ...reopened }),
+    "needs-you",
+  ],
   ["stopped, one open", task(unfinished), shell(stopped, "open"), "in-review"],
   ["stopped", task(unfinished), shell(stopped), "needs-you"],
   ["stopped, one closed", task(unfinished), shell(stopped, "closed"), "needs-you"],
@@ -188,6 +225,12 @@ it("takes in a request below the worker and pull request states the server does 
     initiativeTaskStage(given, workerShell, null, () => state);
   expect(stage(task(), branch, "merged")).toBe("done");
   expect(stage(task(), branch, null)).toBe("in-review");
+  const interrupted = shell({ ...stopped, branchPullRequest: { ...pullRequest(0), projectId } });
+  expect(stage(interruptedTask(null), interrupted, "merged")).toBe("done");
+  expect(stage(interruptedTask("merged"), interrupted, null)).toBe("in-review");
+  expect(initiativeTaskStage(interruptedTask("merged"), shell(stopped), "approval")).toBe(
+    "needs-you",
+  );
   // Nothing refreshes the saved states of an archived or deleted worker's pull requests.
   expect(stage(archived("merged", "open", null), null, "merged")).toBe("done");
   expect(stage(deleted("open"), null, "closed")).toBe("todo");

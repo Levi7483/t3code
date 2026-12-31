@@ -1,9 +1,10 @@
 import { EnvironmentId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
+  isLiveSubagentShell,
   isProviderNativeSubagentThread,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
-import { ownPullRequests } from "@t3tools/contracts/initiativeTask";
+import { type InitiativeTaskWorker, ownPullRequests } from "@t3tools/contracts/initiativeTask";
 import type { PullRequestState } from "@t3tools/contracts/pullRequest";
 import type { ThreadLinkedPullRequest } from "@t3tools/contracts/threadPullRequest";
 import { isOnlyInStack } from "@t3tools/shared/threadPullRequests";
@@ -86,6 +87,7 @@ export function initiativeWorkerPlacement(
   /** What a thread below the worker waits on you for. */
   pendingSubagentRequest: PendingSubagentRequest | null = null,
   branchPullRequestState = UNKNOWN_STATE,
+  taskWorker?: InitiativeTaskWorker,
 ): {
   readonly group: InitiativeGroup;
   readonly reason: InitiativeWorkerReason;
@@ -134,10 +136,33 @@ export function initiativeWorkerPlacement(
   const pullRequests = ownPullRequests(all);
   const open = pullRequests.find(({ state }) => state === "open");
   if (open !== undefined) return { group: "ready", reason: { pullRequest: open.number } };
-  const allMerged =
-    pullRequests.length > 0 && pullRequests.every(({ state }) => state === "merged");
+  const allMerged = pullRequests.every((pr) => pr.state === "merged");
+  if (shell.status === "interrupted") {
+    // Task updates and thread links arrive separately. An interrupted worker needs a merge of its own.
+    const saved = taskWorker?.pullRequests.filter((pr) => !pr.stacked) ?? [];
+    const merged =
+      (all.some((pr) => !pr.stacked) || (thread.pullRequests.length === 0 && saved.length > 0)) &&
+      allMerged &&
+      saved.every((pr) => pr.state === "merged" || (pr.state === null && pr.url === branch?.url));
+    const inactive =
+      !isLiveSubagentShell(shell) &&
+      shell.activeRunId === null &&
+      thread.runningSubagentCount === 0 &&
+      !shell.hasActionableProposedPlan &&
+      !shell.handoffBlocked;
+    return {
+      group:
+        merged && inactive && shell.settledOverride !== "active" && !taskWorker?.lastTurnFailed
+          ? "resolved"
+          : "idle",
+      reason: null,
+    };
+  }
   return {
-    group: shell.settledOverride !== "active" && allMerged ? "resolved" : "idle",
+    group:
+      shell.settledOverride !== "active" && pullRequests.length > 0 && allMerged
+        ? "resolved"
+        : "idle",
     reason: null,
   };
 }
