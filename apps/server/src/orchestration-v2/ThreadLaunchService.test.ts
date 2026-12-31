@@ -730,12 +730,18 @@ it.effect(
           const launches = yield* ThreadLaunch.ThreadLaunchService;
           const threads = yield* ThreadManagement.ThreadManagementService;
           const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
-          const linked = (name: string) =>
+          const linked = (
+            name: string,
+            workspace: ThreadLaunch.ThreadLaunchInput["workspaceStrategy"] = {
+              type: "worktree",
+              baseRef: "main",
+            },
+          ) =>
             launches.launch({
               ...launchInput({
                 command: `command:disk:${name}`,
                 message: name,
-                workspace: { type: "worktree", baseRef: "main" },
+                workspace,
               }),
               linkOrigin: {
                 sessionId: "mcp-session:linked",
@@ -778,8 +784,23 @@ it.effect(
             }),
           );
           yield* Deferred.await(userSetup);
+          // So does one without a script, whose agent may install. A helper that shares it doesn't.
+          const inWorktree = {
+            type: "existing_worktree",
+            worktreePath: thread.worktreePath!,
+          } as const;
+          const unprepared = yield* launches.launch(
+            launchInput({
+              command: "command:disk:unprepared",
+              message: "Mine too",
+              workspace: inWorktree,
+            }),
+          );
+          yield* preparationSettled(unprepared.threadId);
+          const sharing = yield* linked("sharing", inWorktree);
+          yield* preparationSettled(sharing.threadId);
           const second = yield* linked("second");
-          assert.include(yield* waitReason(tracker, second.threadId, "fetch"), "counting 2 others");
+          assert.include(yield* waitReason(tracker, second.threadId, "fetch"), "counting 3 others");
         }).pipe(Effect.provide(fixture.layer));
       }),
     ),

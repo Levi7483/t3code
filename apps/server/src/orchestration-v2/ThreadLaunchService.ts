@@ -789,14 +789,16 @@ const make = Effect.gen(function* () {
     }
     const projectCommandsNow = projectCommandsFor(input, threadId);
     yield* Effect.gen(function* () {
-      // The user's own threads never wait for disk space.
-      const waitsForSpace =
-        tracked &&
+      const delegated =
+        input.workspaceStrategy.type !== "root" &&
         isDelegatedAppThread(
           (yield* threads
             .getThreadRecords(threadId, [])
             .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)))).thread,
         );
+      // The user's own threads never wait for disk space.
+      const waitsForSpace = tracked && delegated;
+      let inCheckout = false;
       if (!waitsForSpace) {
         if (tracked) yield* setupSpace.count(threadId);
       } else if (reused === undefined) {
@@ -1148,6 +1150,7 @@ const make = Effect.gen(function* () {
           (worktreePath === null
             ? null
             : yield* git.currentBranch(worktreePath).pipe(Effect.orElseSucceed(() => null)));
+        inCheckout = worktreePath !== null && recordedBranch !== null;
         yield* threads
           .dispatch({
             type: "thread.metadata.update",
@@ -1328,9 +1331,10 @@ const make = Effect.gen(function* () {
                 },
               })
               .pipe(Effect.mapError(mapError(input, "run-setup-script", threadId)));
-      // Nothing here sees the end of a script in a worktree that existed.
+      // Nothing here sees the end of a script in a worktree that existed. Without one the agent may
+      // install the dependencies, but not a helper that shares its parent's worktree.
       if (!tracked) {
-        yield* setup.status === "started"
+        yield* setup.status === "started" || (inCheckout && !delegated)
           ? setupSpace.releaseAfterInstall(threadId)
           : setupSpace.release(threadId);
       }
