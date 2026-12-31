@@ -763,7 +763,10 @@ export const make = Effect.fn("InitiativeMergeService.make")(function* (
           const parent = targets.get(d);
           const outcome = parent && results.get(parent);
           if (outcome?.status === "merged") continue;
-          if (!unsettled.has(d) && (!parent || outcome?.status === "already-used")) {
+          if (
+            !unsettled.has(d) &&
+            (!parent || outcome?.status === "already-used" || accepted.get(d)?.state === "merged")
+          ) {
             const state = yield* read(d).pipe(Effect.orElseSucceed(() => null));
             if (
               state?.state === "merged" &&

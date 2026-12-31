@@ -743,6 +743,31 @@ it.effect("merge instruction E2 E5 keeps waiting for an open pull request two la
   ),
 );
 
+it.effect.each(["reviewed head", "other head", "other target"])(
+  "merge instruction E2 repeats a whole batch after the user merged its lowest layer: %s",
+  (mode) =>
+    check(({ say, f, merge }) =>
+      Effect.gen(function* () {
+        yield* say("merge all ready PRs");
+        f.rows[1]!.checks = "pending";
+        f.rows[2]!.baseBranch = "feat/1";
+        const batch = [named(2, "feat/1"), first];
+        yield* merge(batch);
+        f.rows[1] = {
+          ...ready(1),
+          state: "merged",
+          ...(mode === "other head" ? { headSha: "b".repeat(40) } : {}),
+          ...(mode === "other target" ? { baseBranch: "staging" } : {}),
+        };
+        f.rows[2]!.baseBranch = "main";
+        expect((yield* merge(batch)).results[0]?.status).toBe(
+          mode === "reviewed head" ? "merged" : "skipped",
+        );
+        expect(f.sent).toEqual(mode === "reviewed head" ? [2] : []);
+      }),
+    ),
+);
+
 it.effect("merge instruction E5 refuses a fork's branch as the pull request below", () =>
   check(({ say, f, merge }) =>
     Effect.gen(function* () {
