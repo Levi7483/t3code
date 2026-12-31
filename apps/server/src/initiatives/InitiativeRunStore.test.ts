@@ -184,6 +184,7 @@ it.effect("an initiative has one open run at a time, and opening it again change
         endDetail: null,
         defaultBranch: "main",
         startCommit: "abc",
+        supervised: false,
         checkedCommit: null,
         checkedLocalCommit: null,
         checkedOutCommit: null,

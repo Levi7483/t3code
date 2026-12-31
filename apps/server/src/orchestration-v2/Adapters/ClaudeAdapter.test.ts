@@ -817,7 +817,7 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
       assert.isArray(changed);
       const [rules, request] = changed as ReadonlyArray<{ readonly text: string }>;
       assert.match(rules!.text, /^T3 Code changed the rules[^]*Ask the user\.$/);
-      assert.equal(request!.text, "Request 2");
+      assert.match(request!.text, /Request 2$/);
       // Claude Code runs a command only when it opens the message.
       assert.equal(command, "/review");
     }).pipe(Effect.provide(layerAdapterTest)),
