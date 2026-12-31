@@ -545,28 +545,30 @@ it.effect("a supervised run starts work at once, and stays on while a question i
   ),
 );
 
-it.effect("a supervised run stays on for a proposed task, unless the user kept it at the start", () =>
-  withRunService((kit) =>
-    Effect.gen(function* () {
-      const server = yield* kit.serve;
-      const run = yield* kit.create(server);
-      yield* run.propose([proposal("Kept")]);
-      yield* run.start({ supervised: true, leave: [taskId("Kept")] });
-      yield* TICK;
-      yield* run.propose([proposal("Outside")]);
-      yield* kit.endTurn(run.initiativeId);
-      yield* TestClock.adjust("2 minutes");
-      expect(yield* run.told()).toEqual([ON, IDLE]);
-      yield* kit.endTurn(run.initiativeId);
-      yield* TestClock.adjust("20 minutes");
-      expect(yield* run.told()).toEqual([ON, IDLE]);
-      expect(yield* run.state).toBe("running");
+it.effect(
+  "a supervised run stays on for a proposed task, unless the user kept it at the start",
+  () =>
+    withRunService((kit) =>
+      Effect.gen(function* () {
+        const server = yield* kit.serve;
+        const run = yield* kit.create(server);
+        yield* run.propose([proposal("Kept")]);
+        yield* run.start({ supervised: true, leave: [taskId("Kept")] });
+        yield* TICK;
+        yield* run.propose([proposal("Outside")]);
+        yield* kit.endTurn(run.initiativeId);
+        yield* TestClock.adjust("2 minutes");
+        expect(yield* run.told()).toEqual([ON, IDLE]);
+        yield* kit.endTurn(run.initiativeId);
+        yield* TestClock.adjust("20 minutes");
+        expect(yield* run.told()).toEqual([ON, IDLE]);
+        expect(yield* run.state).toBe("running");
 
-      yield* run.update("Outside", { resolution: "canceled" });
-      yield* TestClock.adjust("2 minutes");
-      expect(yield* run.ended).toMatchObject({ reason: "nothing-left" });
-    }),
-  ),
+        yield* run.update("Outside", { resolution: "canceled" });
+        yield* TestClock.adjust("2 minutes");
+        expect(yield* run.ended).toMatchObject({ reason: "nothing-left" });
+      }),
+    ),
 );
 
 it.effect("a coordinator that the user stopped is left alone until they write to it", () =>

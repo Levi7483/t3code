@@ -7,10 +7,7 @@ import {
   createScopeStopper,
   exitSignalFromCause,
 } from "@t3tools/shared/AgentScope";
-import {
-  getModelSelectionStringOptionValue,
-  SLASH_COMMAND_PATTERN,
-} from "@t3tools/shared/model";
+import { getModelSelectionStringOptionValue, SLASH_COMMAND_PATTERN } from "@t3tools/shared/model";
 import { commandDescription } from "@t3tools/shared/toolActivity";
 import { readToolOutputImage } from "@t3tools/shared/toolOutput";
 import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";

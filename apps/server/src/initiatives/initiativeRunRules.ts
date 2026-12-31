@@ -41,7 +41,7 @@ const PLAN_RULES = [
   "- Don't set a task to done during the run: its pull request isn't merged yet.",
 ];
 const GOAL_REACHED_RULE =
-  "- When every task that the goal needs is built, reviewed and proven, and has its draft pull request if it changed code in a Git repository, call `initiative_run_report` with goal-reached. If proof is missing, ask the worker for it first. If it can't be made, you may still report, but name that task in your reply as \"Not proven\", with what is missing and why.";
+  '- When every task that the goal needs is built, reviewed and proven, and has its draft pull request if it changed code in a Git repository, call `initiative_run_report` with goal-reached. If proof is missing, ask the worker for it first. If it can\'t be made, you may still report, but name that task in your reply as "Not proven", with what is missing and why.';
 const UNTIL_ENDED_RULE =
   "- This holds until T3 says that the run has ended, also when the user writes to you.";
 

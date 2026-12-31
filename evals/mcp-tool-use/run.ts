@@ -4136,7 +4136,9 @@ const main = Effect.gen(function* () {
   const baseKey = ({ setup }: McpToolUseCase) =>
     `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.forge !== false}:${setup.world?.agentFeedback ?? defaultAgentFeedback}:${setup.initiative ?? ""}:${setup.memory ?? ""}:${setup.runSupervised === true}:${setup.runGoal ?? ""}`;
   const base = yield* buildFor("top", true, true, true);
-  const bases = new Map<string, Base>([[`top:true:true:true:${defaultAgentFeedback}:::false:`, base]]);
+  const bases = new Map<string, Base>([
+    [`top:true:true:true:${defaultAgentFeedback}:::false:`, base],
+  ]);
   for (const testCase of selected) {
     const key = baseKey(testCase);
     if (bases.has(key)) continue;

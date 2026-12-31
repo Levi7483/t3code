@@ -189,7 +189,9 @@ export const runNote = (
       : [
           `T3 approves these itself, unless a second model finds them outside the goal, and starts each one when its turn comes: ${list(judged)}.`,
         ]),
-    ...(waiting.length === 0 ? [] : [
+    ...(waiting.length === 0
+      ? []
+      : [
           isSupervised
             ? `These wait for the user's approval in the app: ${list(waiting)}.`
             : `These wait until the user is back: ${list(waiting)}.`,

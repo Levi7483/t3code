@@ -370,9 +370,9 @@ it.effect("in a supervised run no agent answers a worker, with or without the qu
         for (const answeredBy of [parent, asking.id]) {
           expect(yield* Effect.flip(respond(asked, answeredBy))).toMatchObject(refused);
         }
-        expect(
-          yield* Effect.flip(fromAgent(asking.id, parent, `tool:${asking.id}`)),
-        ).toMatchObject(refused);
+        expect(yield* Effect.flip(fromAgent(asking.id, parent, `tool:${asking.id}`))).toMatchObject(
+          refused,
+        );
         expect((yield* requestOf(asked)).status).toBe("pending");
         yield* respond(asked);
         expect((yield* requestOf(asked)).status).toBe("resolved");

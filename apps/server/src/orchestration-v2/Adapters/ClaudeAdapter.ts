@@ -17148,9 +17148,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             const live = yield* Ref.get(queryContext);
             // Background work keeps the process, and with it the rules it started with.
             const newRules =
-              live !== null &&
-              live.nativeThreadId === nativeThreadId &&
-              !hasClaudeQueryEnded(live)
+              live !== null && live.nativeThreadId === nativeThreadId && !hasClaudeQueryEnded(live)
                 ? changedWorkerRules(live.runtimePolicy, turnInput.runtimePolicy)
                 : undefined;
             let appContextSent = false;
