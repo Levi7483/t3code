@@ -1,3 +1,6 @@
+import { useAtomValue } from "@effect/atom-react";
+import { environmentThreadShells } from "~/state/threads";
+import { TestQueueLabel } from "../sidebar/SidebarThreadRow";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type {
   InitiativeTaskRow,
@@ -91,6 +94,14 @@ function Detail({ children }: { readonly children: ReactNode }) {
   );
 }
 
+function WorkerTestQueue({ threadRef }: { threadRef: ScopedThreadRef }) {
+  const queue = useAtomValue(
+    environmentThreadShells.threadShellAtom(threadRef),
+    (shell) => shell?.testQueue,
+  );
+  return queue ? <TestQueueLabel environmentId={threadRef.environmentId} queue={queue} /> : null;
+}
+
 /** A task's worker, its pull requests and what it decided. Nothing for a task without a worker. */
 export function TaskWorker({
   threadRef,
@@ -135,6 +146,9 @@ export function TaskWorker({
           </span>
         </InlineButton>
       )}
+      {worker.gone === null ? (
+        <WorkerTestQueue threadRef={scopeThreadRef(threadRef.environmentId, worker.threadId)} />
+      ) : null}
       {worker.gone === "archived" ? (
         <Detail>
           <T context="a thread that was archived">Archived</T>

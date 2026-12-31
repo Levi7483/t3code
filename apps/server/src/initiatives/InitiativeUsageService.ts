@@ -7,6 +7,7 @@ import { DelegatedTaskRole } from "@t3tools/contracts/orchestrationV2";
 import { TurnTokenUsage } from "@t3tools/contracts/providerRuntime";
 import type { UsageSpeed } from "@t3tools/provider-core/server/usage";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -30,6 +31,8 @@ export class InitiativeUsageService extends Context.Service<
     readonly read: (
       initiativeId: ThreadId,
       rates: UsageRates,
+      time?: boolean,
+      splitUnattributed?: boolean,
     ) => Effect.Effect<InitiativeUsage, InitiativeError>;
   }
 >()("t3/initiatives/InitiativeUsageService") {}
@@ -45,7 +48,21 @@ interface ThreadRow {
   readonly deleted: number;
 }
 
+interface WaitRow {
+  readonly capability: string | null;
+  readonly turnId: string;
+  readonly start: string;
+  readonly end: string | null;
+}
+
 interface TurnRow {
+  readonly turnId: string;
+  readonly started: string | null;
+  readonly completed: string | null;
+  readonly attempt: number | null;
+  readonly queueRun: string | null;
+  readonly requested: string | null;
+  readonly dispatched: string | null;
   readonly threadId: string;
   readonly runId: string | null;
   readonly helper: number;
@@ -105,9 +122,11 @@ const toTurn = (row: TurnRow): UsageTurn => {
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  // Queued runs survive a restart. Earlier queue intervals can include server downtime.
+  const boot = yield* Clock.currentTimeMillis;
 
   const read: InitiativeUsageService["Service"]["read"] = Effect.fn("InitiativeUsageService.read")(
-    function* (initiativeId, rates) {
+    function* (initiativeId, rates, time = false, splitUnattributed = false) {
       // Written as the root thread index has it. A side chat has its source's root.
       const family = sql`
         SELECT thread_id FROM orchestration_v2_projection_threads
@@ -132,8 +151,25 @@ const make = Effect.gen(function* () {
                 title, deleted_at IS NOT NULL AS "deleted"
               FROM orchestration_v2_projection_threads WHERE thread_id IN (${family})
             `,
+            waits: time
+              ? sql<WaitRow>`
+              SELECT provider_turn_id AS "turnId", created_at AS "start", resolved_at AS "end",
+                CASE WHEN json_valid(payload_json)
+                  THEN json_extract(payload_json, '$.responseCapability.type') END AS capability
+              FROM orchestration_v2_projection_runtime_requests
+              WHERE thread_id IN (${family}) AND provider_turn_id IS NOT NULL
+                AND kind NOT IN ('dynamic_tool_call', 'auth_refresh')
+            `
+              : Effect.succeed([]),
             turns: sql<TurnRow>`
               SELECT turn.thread_id AS "threadId", turn.status,
+                turn.provider_turn_id AS "turnId", turn.started_at AS "started", turn.completed_at AS "completed",
+                ${
+                  time
+                    ? sql`attempt.attempt_ordinal AS "attempt", attempt.run_id AS "queueRun", run.requested_at AS "requested",
+                  CASE WHEN json_valid(run.payload_json) THEN json_extract(run.payload_json, '$.startedAt') END AS "dispatched",`
+                    : sql``
+                }
                 source.run_id AS "runId", source.model_selection AS "selection",
                 turn.run_attempt_id IS NULL AS "helper",
                 json_extract(turn.payload_json, '$.turnTokenUsage') AS "usage",
@@ -143,8 +179,39 @@ const make = Effect.gen(function* () {
                 json_extract(turn.payload_json, '$.tokenUsage.promptCacheTtlMs') AS "cacheTtlMs"
               FROM orchestration_v2_projection_provider_turns AS turn
               LEFT JOIN initiative_turn_sources AS source USING (provider_turn_id)
-              WHERE turn.thread_id IN (${family}) AND turn.started_at IS NOT NULL
+              ${
+                time
+                  ? sql`
+                LEFT JOIN orchestration_v2_projection_run_attempts attempt ON attempt.attempt_id = turn.run_attempt_id
+                LEFT JOIN orchestration_v2_projection_runs run ON run.run_id = attempt.run_id
+              `
+                  : sql``
+              }
+              WHERE turn.thread_id IN (${family})
+              ${time ? sql`ORDER BY turn.started_at, turn.provider_turn_id` : sql`AND turn.started_at IS NOT NULL`}
             `,
+            assignments: splitUnattributed
+              ? sql<{
+                  readonly runId: string;
+                  readonly role: string | null;
+                  readonly header: string | null;
+                }>`
+                SELECT r.run_id AS "runId", json_extract(t.payload_json, '$.lineage.role') AS role,
+                  CASE WHEN json_valid(m.payload_json) THEN
+                    CASE WHEN json_extract(m.payload_json, '$.creationSource') = 'mcp'
+                      AND json_extract(m.payload_json, '$.senderThreadId') =
+                        json_extract(t.payload_json, '$.lineage.parentThreadId')
+                    THEN substr(json_extract(m.payload_json, '$.text'), 1, 60) END
+                  END AS header
+                FROM orchestration_v2_projection_threads t
+                JOIN orchestration_v2_projection_runs r ON r.thread_id = t.thread_id AND r.ordinal = 1
+                LEFT JOIN orchestration_v2_projection_messages m ON m.message_id =
+                  CASE WHEN json_valid(r.payload_json) THEN json_extract(r.payload_json, '$.userMessageId') END
+                  AND m.run_id = r.run_id AND m.thread_id = t.thread_id AND m.role = 'user'
+                WHERE t.thread_id IN (${family})
+                  AND json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+              `
+              : Effect.succeed([]),
             marks: sql<{ readonly runId: string; readonly kind: string }>`
               SELECT run_id AS "runId", kind FROM initiative_work_marks
               WHERE coordinator_thread_id = ${initiativeId}
@@ -182,11 +249,64 @@ const make = Effect.gen(function* () {
         if (saved === undefined) marks.set(id, new Set([phase]));
         else saved.add(phase);
       }
+      // Before lineage stored roles, taskPrompt put the assignment on the first message only.
+      const roles = new Map<RunId, DelegatedTaskRole>();
+      for (const { runId, role, header } of rows.assignments) {
+        const assigned =
+          role ?? /^Act as the (\w+) sub-agent for this task\.\n\n/u.exec(header ?? "")?.[1];
+        if (isRole(assigned)) roles.set(RunId.make(runId), assigned);
+      }
+      const waits = Map.groupBy(rows.waits, (wait) => wait.turnId);
+      const queuedRuns = new Set<string>();
+      const deleted = new Set(rows.threads.filter((row) => row.deleted).map((row) => row.id));
       return initiativeUsageTotals({
+        time,
         coordinatorId: initiativeId,
         threads: rows.threads.map(toThread),
-        turns: rows.turns.map(toTurn),
+        turns: rows.turns.map((row) => {
+          const turn = toTurn(row);
+          if (!time) return turn;
+          const start = Date.parse(row.started ?? "");
+          const requested = Date.parse(row.requested ?? "");
+          const requests = waits.get(row.turnId) ?? [];
+          const splitUnknown =
+            deleted.has(row.threadId) ||
+            requests.some(
+              (request) => request.capability !== "live" && request.capability !== "message",
+            );
+          // Multiple provider turns can share the first attempt of a run.
+          const noQueue =
+            (row.queueRun !== null && queuedRuns.has(row.queueRun)) ||
+            row.helper === 1 ||
+            (row.attempt !== null && row.attempt > 1) ||
+            (row.requested !== null && row.requested === row.dispatched);
+          if (row.queueRun !== null && row.attempt === 1) queuedRuns.add(row.queueRun);
+          return {
+            ...turn,
+            timing: {
+              // Recovery can close a cancelled turn at the next server start.
+              turn:
+                row.status === "completed" && row.completed !== null
+                  ? { start, end: Date.parse(row.completed) }
+                  : null,
+              queue: noQueue
+                ? { start, end: start }
+                : requested >= boot
+                  ? { start: requested, end: Date.parse(row.dispatched ?? "") }
+                  : null,
+              waits: splitUnknown
+                ? null
+                : requests
+                    .filter((request) => request.capability === "live")
+                    .map((wait) => ({
+                      start: Date.parse(wait.start),
+                      end: Date.parse(wait.end ?? ""),
+                    })),
+            },
+          };
+        }),
         marks,
+        roles: splitUnattributed ? roles : undefined,
         tasks: rows.tasks.map(({ id, title, worker }): UsageTask => ({
           id: InitiativeTaskId.make(id),
           title,

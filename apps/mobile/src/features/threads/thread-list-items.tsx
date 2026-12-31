@@ -47,7 +47,10 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { canMarkThreadUnread } from "@t3tools/client-runtime/state/thread-selection";
 import { canSnooze, type SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
-import { shouldRecedeThreadListRow } from "@t3tools/client-runtime/state/thread-status";
+import {
+  shouldRecedeThreadListRow,
+  testQueueStatus,
+} from "@t3tools/client-runtime/state/thread-status";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import type { MenuAction } from "@react-native-menu/menu";
 import { StackActions, useNavigation } from "@react-navigation/native";
@@ -1604,11 +1607,13 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     ids.has(thread.environmentId),
   );
   const syncing = !props.preview && liveSyncing;
-  const statusEntry = threadRowStatusLabel(status, {
+  const wait = status === "working" ? testQueueStatus(thread.testQueue) : null;
+  const baseEntry = threadRowStatusLabel(status, {
     goalActive: thread.goal?.status === "active",
     // A completion read from rows that are still checking in can be old news.
     unread: isUnread && !syncing,
   });
+  const statusEntry = wait && baseEntry ? { ...baseEntry, label: wait.label } : baseEntry;
   const statusLabel = statusEntry && {
     ...statusEntry,
     label: statusEntry.label === null ? null : m(statusEntry.label),
@@ -2410,8 +2415,9 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       value={{
         kind: "run",
         label: statusEntry,
-        timerStartedAt:
-          status === "preparing" || status === "working"
+        timerStartedAt: wait
+          ? wait.startedAt
+          : status === "preparing" || status === "working"
             ? resolveThreadWorkingStartedAt(thread)
             : status === "waiting"
               ? (thread.latestRun?.completedAt ?? null)

@@ -1,3 +1,4 @@
+import { commandProgramName } from "./commandLabel.ts";
 import type { AssetImageDimensions, AssetResource } from "@t3tools/contracts/assets";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -351,6 +352,13 @@ export function liveActivityToolStatus(status: string | undefined, presentTense:
 export function workEntryCommandDescription(entry: WorkLogPresentationEntry, resolve: M) {
   const item = entry.structuredPayload;
   if (item?.type !== "command_execution") return undefined;
+  if (item.testQueue && isOrchestrationV2WorkActive(item.status)) {
+    const queued = resolve(
+      msg({ context: "workflow run status: it waits for a free place" })`Queued`,
+    );
+    const name = item.description?.trim() || commandProgramName(item.input);
+    return name ? `${queued} · ${name}` : queued;
+  }
   const label = item.description?.trim();
   if (!label) return undefined;
   const status = entry.toolLifecycleStatus;

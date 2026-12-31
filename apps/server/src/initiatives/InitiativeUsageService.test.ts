@@ -2,10 +2,12 @@ import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { expect, it } from "@effect/vitest";
 import {
   NodeId,
+  ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
   RunAttemptId,
   RunId,
+  RuntimeRequestId,
   type ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { InitiativeUsageAmount } from "@t3tools/contracts/initiativeUsage";
@@ -161,7 +163,7 @@ const makeUsageKit = Effect.fn("makeUsageKit")(function* (kit: InitiativeRunKit)
         }),
         ({ id }) => id,
       ),
-    read: (id: ThreadId) => usage.read(id, RATES),
+    read: (id: ThreadId, time = false, split = true) => usage.read(id, RATES, time, split),
   };
 });
 
@@ -304,7 +306,7 @@ it.effect("each turn counts once, under the kind its agent named, its worker and
       // The only turn of a helper is certain without what T3 Code saves now.
       expect(yield* readOlder).toEqual(yield* kit.read(initiativeId));
 
-      // The next turn says it again, or it is mixed. Two kinds are mixed too. While a helper of an
+      // The next turn says it again, or it is unattributed. Two kinds are mixed too. While a helper of an
       // earlier turn runs, the call may be the helper's, so it is refused.
       const second = yield* kit.run(builder, 2);
       expect(yield* says(builder, "research")).toMatchObject({ code: "invalid_request" });
@@ -330,9 +332,14 @@ it.effect("each turn counts once, under the kind its agent named, its worker and
       expect(Object.fromEntries(usage.kinds.map(({ kind, total }) => [kind, total]))).toEqual({
         coordination: amount(40, 60, 1),
         implementation: amount(70, 150, 5, 2_200),
-        mixed: { ...amount(540, 200, 11, 12_600), unpricedTokens: 11 },
+        unattributed: amount(100, 200, 4, 3_200),
+        mixed: { ...amount(440, 0, 7, 9_400), unpricedTokens: 11 },
         review: amount(500, 0, 6),
         other: amount(600, 0, 7),
+      });
+      expect((yield* kit.read(initiativeId, false, false)).kinds).toContainEqual({
+        kind: "mixed",
+        total: { ...amount(540, 200, 11, 12_600), unpricedTokens: 11 },
       });
       expect(usage.threads).toMatchObject([
         {
@@ -466,6 +473,140 @@ it.effect("what a provider leaves out is said, and never guessed or priced", () 
       expect(sum(usage.models)).toEqual(usage.total);
       expect(usage.threads).toMatchObject([{ helperTokens: 32 }]);
       expect(usage.notCounted).toMatchObject({ unclearHelperTurns: 2 });
+    }),
+  ),
+);
+
+it.effect("counts overlapping waits once and omits restart gaps and incomplete turns", () =>
+  withUsage((kit) =>
+    Effect.gen(function* () {
+      const { initiativeId, thread } = yield* kit.createInitiative("timing");
+      const worker = yield* kit.worker("worker", initiativeId);
+      const base = DateTime.toEpochMillis(yield* DateTime.now);
+      const at = (seconds: number) => DateTime.makeUnsafe(base + seconds * 1000);
+      const run = yield* kit.createRun(thread, "completed", {
+        requestedAt: at(0),
+        startedAt: at(2),
+        completedAt: at(12),
+      });
+      yield* kit.turn(thread, run.id, { startedAt: at(2), completedAt: at(12) });
+      for (const [index, kind] of [
+        "live",
+        "live",
+        "message",
+        "dynamic_tool_call",
+        "auth_refresh",
+      ].entries()) {
+        yield* kit.record({
+          type: "runtime-request.updated",
+          threadId: thread.id,
+          runId: run.id,
+          payload: {
+            id: RuntimeRequestId.make("question-" + index),
+            nodeId: NodeId.make("node-turn-1"),
+            providerTurnId: ProviderTurnId.make("turn-1"),
+            nativeRequestRef: null,
+            kind: index === 3 ? "dynamic_tool_call" : index === 4 ? "auth_refresh" : "user_input",
+            status: "resolved",
+            responseCapability:
+              kind !== "message"
+                ? { type: "live", providerSessionId: ProviderSessionId.make("session") }
+                : { type: "message" },
+            createdAt: at(5 + index),
+            resolvedAt: at(7 + index),
+          },
+        });
+      }
+      yield* kit.turn(worker, null, { startedAt: at(6), completedAt: at(14) });
+      yield* kit.turn(thread, null, {
+        status: "cancelled",
+        startedAt: at(14),
+        completedAt: at(30),
+      });
+      yield* kit.turn(worker, null, { startedAt: at(30), completedAt: at(34) });
+      yield* kit.turn(worker, null, { status: "running", startedAt: at(34), completedAt: null });
+      const usage = yield* kit.read(initiativeId, true);
+      expect(usage.total.time).toEqual({
+        agentMs: 24000,
+        activeMs: 19000,
+        waitingMs: 5000,
+        elapsedMs: 18000,
+        unknownTurns: 2,
+      });
+      expect(usage.models).toEqual([{ model: "gpt-test", total: usage.total }]);
+      expect(usage.kinds.find((row) => row.kind === "coordination")?.total.time).toMatchObject({
+        activeMs: 7000,
+        waitingMs: 5000,
+        elapsedMs: 12000,
+        unknownTurns: 1,
+      });
+      expect(usage.threads.find((row) => row.threadId === worker.id)?.total.time).toMatchObject({
+        activeMs: 12000,
+        waitingMs: 0,
+        elapsedMs: 12000,
+        unknownTurns: 1,
+      });
+
+      yield* kit.turn(thread, null, {
+        runAttemptId: RunAttemptId.make("attempt-turn-1"),
+        startedAt: at(12),
+        completedAt: at(13),
+      });
+      expect((yield* kit.read(initiativeId, true)).total.time).toMatchObject({
+        agentMs: 25000,
+        waitingMs: 5000,
+        activeMs: 20000,
+      });
+      yield* kit.sql`UPDATE orchestration_v2_projection_runtime_requests SET payload_json = '{' WHERE runtime_request_id = 'question-0'`;
+      yield* kit.sql`UPDATE orchestration_v2_projection_runs SET payload_json = '{' WHERE run_id = ${run.id}`;
+      const damaged = yield* kit.read(initiativeId, true);
+      expect(damaged.total.time).toMatchObject({
+        agentMs: 23000,
+        waitingMs: 0,
+        activeMs: 13000,
+        elapsedMs: 16000,
+        unknownTurns: 3,
+      });
+      yield* kit.saveThread("thread.deleted", { ...worker, deletedAt: yield* DateTime.now });
+      const deleted = yield* kit.read(initiativeId, true);
+      expect(deleted.threads.find((row) => row.threadId === worker.id)?.total.time).toMatchObject({
+        agentMs: 12000,
+        activeMs: 0,
+        waitingMs: 0,
+        elapsedMs: 12000,
+        unknownTurns: 3,
+      });
+    }),
+  ),
+);
+
+it.effect("an older review assignment identifies only its own run, even outside the plan", () =>
+  withUsage((kit) =>
+    Effect.gen(function* () {
+      const { initiativeId } = yield* kit.createInitiative("release");
+      const worker = yield* kit.worker("check", initiativeId);
+      const run = yield* kit.run(worker);
+      const message = JSON.stringify({
+        creationSource: "mcp",
+        senderThreadId: initiativeId,
+        text: "Act as the review sub-agent for this task.\n\nCheck this.",
+      });
+      yield* kit.sql`
+        INSERT INTO orchestration_v2_projection_messages
+          (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+        VALUES (${`message:${worker.id}`}, ${worker.id}, ${run}, 'user', 0, '', '', ${message})
+      `;
+      yield* kit.turn(worker, run, { turnTokenUsage: own(200, 100, 2) });
+      yield* kit.turn(worker, yield* kit.run(worker, 2), { turnTokenUsage: own(10, 0, 1) });
+      const result = yield* kit.read(initiativeId);
+      expect(result.kinds).toEqual([
+        { kind: "review", total: amount(100, 100, 2) },
+        { kind: "unattributed", total: amount(10, 0, 1) },
+      ]);
+      expect(sum(result.kinds)).toEqual(result.total);
+      expect((yield* kit.read(initiativeId, true)).total).toEqual(
+        (yield* kit.read(initiativeId, true, false)).total,
+      );
     }),
   ),
 );

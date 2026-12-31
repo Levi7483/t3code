@@ -9,6 +9,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
 
+import { saveDeletedFirstTurn } from "../initiatives/firstTurn.ts";
 import {
   EVENT_LOG_PRUNE_MARK,
   EVENT_LOG_PRUNED_THROUGH,
@@ -598,6 +599,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
         }
       });
       for (const { thread_id: threadId } of threads) {
+        yield* saveDeletedFirstTurn(sql, threadId, now);
         // A re-import restores a deleted thread in one transaction, and each statement here
         // commits on its own, so each checks again that the thread is still deleted.
         const stillDeleted = sql`EXISTS (
@@ -720,8 +722,13 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       const now = DateTime.formatIso(yield* DateTime.now);
       return yield* sql.withTransaction(
         Effect.gen(function* () {
+          // Offline doctor opens older databases without running migrations.
+          const [workerStarts] = yield* sql`
+            SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'initiative_worker_starts'
+          `;
           let purged = 0;
           for (const { thread_id: threadId } of threads) {
+            if (workerStarts) yield* saveDeletedFirstTurn(sql, threadId, now);
             const tombstone = sql`(
               SELECT json_remove(json_set(payload_json, '$.title', ${DELETED_THREAD_TITLE}), '$.guestShare')
               FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}

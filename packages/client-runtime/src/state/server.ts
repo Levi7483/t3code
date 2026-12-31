@@ -2251,6 +2251,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:initiative-run:answer",
       tag: WS_METHODS.initiativeRunAnswer,
     }),
+    keepAllInitiativeInterview: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiative-run:keep-all",
+      tag: WS_METHODS.initiativeRunKeepAll,
+    }),
     finishInitiativeInterview: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:initiative-run:finish",
       tag: WS_METHODS.initiativeRunFinish,

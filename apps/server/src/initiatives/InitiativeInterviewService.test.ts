@@ -214,6 +214,78 @@ const withInterview = <A, E, R>(
 
 const prKey = (number: number) => ({ host: "github.com", repository: "acme/web", number });
 
+it.effect("Keep all saves all 82 answers once or none, without finishing", () =>
+  withInterview(({ start, service, writes, sql, revision }) =>
+    Effect.gen(function* () {
+      const run = yield* start({ design: { number: 1 } });
+      for (let i = 0; i < 82; i++) yield* run.decide("design", `Color ${i}?`);
+      yield* run.end;
+      const { fingerprint } = yield* run.interview;
+      const before = yield* revision(run.runId);
+      const keep = service.keepAll({ ...run.ref, fingerprint });
+      yield* sql`CREATE TRIGGER fail_last BEFORE UPDATE OF answer ON initiative_run_decisions
+        WHEN (SELECT count(*) FROM initiative_run_decisions WHERE answer = 'keep') = 81
+        BEGIN SELECT RAISE(ABORT, 'last write failed'); END`;
+      expect(yield* refusal(keep)).toMatchObject({ reason: "failed" });
+      expect(yield* revision(run.runId)).toBe(before);
+      expect((yield* run.interview).decisions.every((d) => d.answer === null)).toBe(true);
+      yield* sql`DROP TRIGGER fail_last`;
+      writes();
+      yield* keep;
+      expect(yield* refusal(keep)).toMatchObject({ reason: "changed" });
+      expect(yield* revision(run.runId)).toBe(before! + 1);
+      const saved = yield* run.interview;
+      expect(saved.keepAllCount).toBe(0);
+      expect(saved.decisions.filter((d) => d.answer === "keep")).toHaveLength(82);
+      expect(saved.run.state).toBe("ended");
+      expect(writes()).toEqual([]);
+      const decisionId = saved.decisions[0]!.id;
+      yield* service.answer({ ...run.ref, decisionId, answer: "change", text: "Blue" });
+      expect((yield* run.interview).decisions[0]!.answerText).toBe("Blue");
+    }),
+  ),
+);
+
+it.effect("Keep all refuses stale answers and preserves holds, unknowns and rework", () =>
+  withInterview(({ start, service, setDecision }) =>
+    Effect.gen(function* () {
+      const run = yield* start({ design: { number: 1 }, research: {} });
+      const eligible = yield* run.decide("design", "Theme?", { important: false });
+      const changed = yield* run.decide("research", "Layout?");
+      const kept = yield* run.decide("design", "Font?");
+      yield* run.decide("design", "Publish?", { undoable: false });
+      for (const [question, fields] of [
+        ["Unknown?", { undoable: null }],
+        ["Missing?", { choice: "  " }],
+        ["Reworked?", { rework_state: "ready" }],
+        ["Earlier?", { round: "0" }],
+        ["Left?", { kind: "left-for-you" }],
+      ] as const) {
+        yield* setDecision(yield* run.decide("design", question), fields);
+      }
+      yield* run.end;
+      yield* service.answer({ ...run.ref, decisionId: kept, answer: "keep" });
+      const stale = yield* run.interview;
+      yield* service.answer({ ...run.ref, decisionId: changed, answer: "change", text: "Grid" });
+      expect(
+        yield* refusal(service.keepAll({ ...run.ref, fingerprint: stale.fingerprint })),
+      ).toMatchObject({ reason: "changed" });
+      const fresh = yield* run.interview;
+      expect(fresh.decisions.find((d) => d.id === changed)?.pick?.undecided).toEqual([prKey(1)]);
+      expect(fresh.keepAllCount).toBe(1);
+      yield* service.keepAll({ ...run.ref, fingerprint: fresh.fingerprint });
+      const saved = yield* run.interview;
+      expect(saved.decisions.find((d) => d.id === eligible)?.answer).toBe("keep");
+      const others = (decisions: typeof saved.decisions) =>
+        decisions.filter((d) => d.id !== eligible);
+      expect(others(saved.decisions)).toEqual(others(fresh.decisions));
+      expect(
+        yield* refusal(service.keepAll({ ...run.ref, fingerprint: saved.fingerprint })),
+      ).toMatchObject({ reason: "wrong-status" });
+    }),
+  ),
+);
+
 it.effect("a changed research answer holds what waited for it, and what is stacked on that", () =>
   withInterview(({ start, service, writes, coordinator }) =>
     Effect.gen(function* () {

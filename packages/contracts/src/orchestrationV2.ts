@@ -2090,6 +2090,8 @@ export type OrchestrationV2ModelSwitch = typeof OrchestrationV2ModelSwitch.Type;
 const AssistantMessagePhase = Schema.Literals(["commentary", "partial_answer", "final_answer"]);
 
 const OrchestrationV2TurnItemBaseFields = {
+  /** A concurrent tool changed whether a queued command is the run's only work. */
+  affectsTestQueue: Schema.optionalKey(Schema.Literal(true)),
   /** Wire-only cursor for collapsed work; persisted items keep their complete history. */
   deferredWork: Schema.optionalKey(
     Schema.Struct({
@@ -2253,6 +2255,11 @@ const OrchestrationV2FeedbackRequestFields = {
   feedbackStatus: AgentFeedbackRequestStatus,
 } as const;
 
+const TestQueue = Schema.Struct({
+  ahead: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  since: Schema.Int,
+});
+
 // Cached previews need the same omission markers as live items to fetch the full body.
 function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromString>(timestamp: T) {
   const base = {
@@ -2348,6 +2355,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
     Schema.Struct({
       ...base,
       type: Schema.Literal("command_execution"),
+      testQueue: Schema.optional(Schema.NullOr(TestQueue)),
       input: Schema.String,
       /** The provider returned a preview. Null when the saved path is unavailable. */
       savedOutputPath: Schema.optional(Schema.NullOr(Schema.String)),
@@ -2849,6 +2857,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   activityRunStatus: Schema.optional(
     Schema.NullOr(Schema.Literals(["preparing", "starting", "running", "waiting"])),
   ),
+  testQueue: Schema.optional(TestQueue),
   blockedOnThreadWait: Schema.optional(Schema.Boolean),
   /** Set only while some run blocks a user-started move, a queued one held after Stop included. */
   handoffBlocked: Schema.optional(Schema.Literal(true)),
@@ -2950,6 +2959,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   activeRunId: Schema.optionalKey(OrchestrationV2ThreadShell.fields.activeRunId),
   activityRunStartedAt: OrchestrationV2ThreadShell.fields.activityRunStartedAt,
   activityRunStatus: OrchestrationV2ThreadShell.fields.activityRunStatus,
+  testQueue: OrchestrationV2ThreadShell.fields.testQueue,
   blockedOnThreadWait: OrchestrationV2ThreadShell.fields.blockedOnThreadWait,
   handoffBlocked: OrchestrationV2ThreadShell.fields.handoffBlocked,
   status: Schema.optionalKey(OrchestrationV2ThreadShell.fields.status),

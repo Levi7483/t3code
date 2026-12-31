@@ -30,6 +30,12 @@ In the sidebar, the target icon marks coordinator chats, so you can tell them fr
 
 A worker counts as settled once all its pull requests are merged, or when you select **Settle**. **Reopen** undoes either one. A pull request that T3 Code added only because it is in the same stack counts only if the worker has none of its own.
 
+### Test queues
+
+When a worker's only active command is waiting for tests, you can see how long it has waited and how many jobs are ahead. The label disappears when the tests start or the command ends.
+
+To report a wait, a test runner must print `T3_TEST_QUEUE 2` as its first line, replacing 2 with the number of jobs ahead. Print a new line whenever the count changes. Zero means next in line. Print `T3_TEST_RUNNING` when execution starts. Flush each line immediately and keep other output quiet until then. This works with providers that stream command output to T3 Code.
+
 ## Approve work
 
 The coordinator proposes tasks, and nothing starts until you approve them, except in [autonomous mode](#autonomous-mode). They wait under **Waiting for your approval** above the coordinator's message box, in the **Tasks** tab and under **Needs you** on the [board](#board). Each one shows its description, the model, what it waits for, the files it is expected to change and any other task that is expected to change the same ones.
@@ -102,6 +108,8 @@ The run ends when the goal is reached, when there is nothing more to do, at the 
 
 When the run has ended, select **Open interview**. An agent that built nothing first checks the pull requests for decisions nobody wrote down. For each important decision, keep what the agent chose or say what you want instead, then select **Finish interview**.
 
+Select **Keep all** to keep every unanswered two-way choice, including small ones. Your existing answers stay as they are. One-way doors and rework still need individual review. You can edit any answer before you confirm **Finish**. Keep all leaves pull requests in draft.
+
 Each decision that needs your answer shows its number and the total. **One-way door** marks one that is hard to undo later, so keeping it is your approval. Those come first. **Two-way door** marks one you can still change later at little cost. If an agent didn't say which it is, it counts as a one-way door. A one-way door always needs your answer, also when the agent called it a small choice. If you mark a pull request ready or merge it yourself before that, T3 Code lists the one-way doors it rests on, and going on approves them. A one-way door that comes up after you finished the interview doesn't hold back a pull request that was already marked ready.
 
 - Pull requests that no changed answer affects are marked ready. T3 Code doesn't merge them.
@@ -137,7 +145,9 @@ Tasks you add in the **Scheduled tasks** tab send their prompt to the coordinato
 
 The **Tokens** tab in the **Overview** panel adds up what the coordinator, its workers and their helpers used: by kind of work, by task and worker, and by model. New input, cached input and output are counted apart. Select **Refresh** to include turns that ended since you opened the tab. The cost is an estimate at API prices, not a bill.
 
-Agents say what kind of work each turn does, such as planning, review or testing. A turn with several kinds, or whose agent didn't say, counts as **Mixed**, so older work is mostly there. The coordinator's chat is always **Coordination**, and what you ask in side chats is **Other**.
+Agents can label a turn as planning, implementation, review, testing, fixing, research or other work. **Mixed** means the agent recorded several phases for the same run. T3 Code keeps the run together because providers don't report a separate count for each phase. A helper follows the run it worked on when T3 Code can identify it.
+
+When a phase is missing, T3 Code uses a specific assignment, including reviews outside the task board. It can recover older assignments from the role T3 Code sent with the first message. That message describes only the first run. A builder's later turns could involve planning, coding or fixes. Without a specific phase or assignment, they count as **Unattributed**. Older servers group those turns under **Mixed**. The coordinator's chat counts as **Coordination** and side chats count as **Other**.
 
 The numbers cover only what providers report to T3 Code. The tab lists what is missing, such as turns that ended without a count. A deleted worker stays in the total. Work of an agent's built-in subagents, and older work, can be without a cost when T3 Code doesn't know at which speed it ran.
 

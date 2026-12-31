@@ -78,6 +78,34 @@ const confirmation = () => page.getByRole("alertdialog");
 const methods = (server: ReturnType<typeof serveInterview>) =>
   server.calls.map(({ method }) => method);
 
+it("Keep all waits for drafts, retries a refusal and leaves Finish to the user", async () => {
+  const refused = "The interview changed. Review it before trying again.";
+  await using opened = await openInterview("interview-keep-all", {
+    decisions: [decision(FRAMEWORK, []), decision(COLORS, [])],
+    keepAllCount: 2,
+    reply: (save, index) => (index === 0 ? refusedInterview("changed", refused) : save),
+  });
+  const keepAll = page.getByRole("button", { name: "Keep all", exact: true });
+  await expect.element(keepAll).toBeEnabled();
+  await button(FRAMEWORK, "Change").click();
+  await page.getByLabelText("What do you want instead?").fill("Astro");
+  await expect.element(keepAll).toBeDisabled();
+  await button(FRAMEWORK, "Cancel").click();
+  await keepAll.click();
+  await expect.element(page.getByText(refused)).toBeVisible();
+  await expect.element(button(FRAMEWORK, "Keep")).toHaveAttribute("aria-pressed", "false");
+  await expect.element(button(COLORS, "Keep")).toHaveAttribute("aria-pressed", "false");
+  await keepAll.click();
+  await expect.element(button(FRAMEWORK, "Keep")).toHaveAttribute("aria-pressed", "true");
+  await expect.element(keepAll).not.toBeInTheDocument();
+  await expect.element(button(COLORS, "Keep")).toHaveAttribute("aria-pressed", "true");
+  await expect.element(button(COLORS, "Change")).toBeEnabled();
+  await finish().click();
+  await expect.element(dialog()).toBeVisible();
+  const sent = { method: WS_METHODS.initiativeRunKeepAll, input: { fingerprint: "seen-1" } };
+  expect(opened.server.calls).toMatchObject([sent, sent]);
+});
+
 it("puts what matters most first, and small choices apart", async () => {
   await using _ = await openInterview("interview-order", {
     decisions: [
@@ -1436,6 +1464,20 @@ it("shows that new commits came instead of what an earlier click ran into", asyn
   await expect.element(page.getByText("Could not save this.")).not.toBeInTheDocument();
 });
 
+it("lets you read a closed interview before choosing to answer", async () => {
+  await using opened = await openInterview(
+    "interview-view-closed",
+    { run: { state: "closed" }, decisions: [decision(FRAMEWORK, [])] },
+    "",
+  );
+  await page.getByRole("link", { name: "View decisions" }).click();
+  await expect.element(card(FRAMEWORK)).toBeVisible();
+  expect(methods(opened.server)).toEqual([]);
+  await page.getByRole("button", { name: "Reopen to answer" }).click();
+  await expect.element(finish()).toBeVisible();
+  expect(methods(opened.server)).toEqual([WS_METHODS.initiativeRunReopen]);
+});
+
 it("can be closed from the board and reopened", async () => {
   await using opened = await openInterview(
     "interview-close",
@@ -1453,7 +1495,11 @@ it("can be closed from the board and reopened", async () => {
   await confirmation().getByRole("button", { name: "Close interview" }).click();
   await expect.element(run.getByText("Interview closed")).toBeVisible();
   await expect.element(page.getByRole("button", { name: "1 needs you" })).not.toBeInTheDocument();
-  await run.getByRole("button", { name: "Reopen interview" }).click();
+  await expect.element(run.getByRole("link", { name: "View decisions" })).toBeVisible();
+  await expect
+    .element(run.getByText("1 pull request stays a draft until you finish the interview."))
+    .toBeVisible();
+  await run.getByRole("button", { name: "Reopen to answer" }).click();
   await expect.element(run.getByText("Interview ready")).toBeVisible();
   // Its rework ended without anything new to decide.
   opened.server.setRun({ state: "rework" });

@@ -99,6 +99,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.initiativesDelete]: AuthOrchestrationOperateScope,
   [WS_METHODS.initiativeLastSeenMark]: AuthOrchestrationOperateScope,
   [WS_METHODS.initiativeRunAnswer]: AuthOrchestrationOperateScope,
+  [WS_METHODS.initiativeRunKeepAll]: AuthOrchestrationOperateScope,
   [WS_METHODS.initiativeRunClose]: AuthOrchestrationOperateScope,
   [WS_METHODS.initiativeRunReopen]: AuthOrchestrationOperateScope,
   [WS_METHODS.initiativeRunStart]: AuthOrchestrationOperateScope,

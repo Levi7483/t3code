@@ -25,6 +25,7 @@ export function useInterviewActions(threadRef: ScopedThreadRef, runId: Initiativ
   const { environmentId, threadId: initiativeId } = threadRef;
   const options = { reportFailure: false };
   const answer = useAtomCommand(serverEnvironment.answerInitiativeRun, options);
+  const keepAll = useAtomCommand(serverEnvironment.keepAllInitiativeInterview, options);
   const finish = useAtomCommand(serverEnvironment.finishInitiativeInterview, options);
   const keepAfterAll = useAtomCommand(serverEnvironment.keepInitiativeAnswer, options);
   const retryReady = useAtomCommand(serverEnvironment.retryInitiativePullRequest, options);
@@ -32,6 +33,9 @@ export function useInterviewActions(threadRef: ScopedThreadRef, runId: Initiativ
   const reopen = useAtomCommand(serverEnvironment.reopenInitiativeInterview, options);
   const canAnswer = useAtomValue(
     serverEnvironment.answerInitiativeRun.permissionAtom(environmentId),
+  );
+  const canKeepAll = useAtomValue(
+    serverEnvironment.keepAllInitiativeInterview.permissionAtom(environmentId),
   );
   const canFinish = useAtomValue(
     serverEnvironment.finishInitiativeInterview.permissionAtom(environmentId),
@@ -62,6 +66,7 @@ export function useInterviewActions(threadRef: ScopedThreadRef, runId: Initiativ
   const run = { initiativeId, runId };
   return {
     canAnswer,
+    canKeepAll,
     canFinish,
     runId,
     /** Replaces the decision as given, and is refused when it has another version by then. */
@@ -91,6 +96,8 @@ export function useInterviewActions(threadRef: ScopedThreadRef, runId: Initiativ
         const result = await request;
         return result._tag === "Failure" ? { error: error ?? "" } : result.value;
       }),
+    keepAll: (fingerprint: string) =>
+      outcomeOf(keepAll({ environmentId, input: { ...run, fingerprint } })),
     finish: (fingerprint: string) =>
       outcomeOf(finish({ environmentId, input: { ...run, fingerprint } })),
     keepAfterAll: ({ id: decisionId, round }: InitiativeRunDecision) =>

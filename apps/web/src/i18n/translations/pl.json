@@ -1,4 +1,5 @@
 {
+  "6e08eddc0871ea70": ["Testy w kolejce · przed nimi ", ["ahead"]],
   "aba00bc39c08e837": ["Już dodano w: ", ["environments"]],
   "6b938dd7b55e7e27": ["Niedostępne w: ", ["environments"]],
   "a412efdadf33bfca": "Ten model obsługuje dźwięk. W ustawieniach głosu możesz włączyć oryginalne audio.",
@@ -7544,9 +7545,21 @@
   "2c9d0e21f35123b9": "Badanie",
   "d5f4ca04963955ae": "Inne",
   "d1898fd18d217d41": "Koordynacja",
+  "29f58b1010eb245a": "Nieprzypisane",
   "ceb8cbac36463690": "Mieszane",
   "88f275a11255e7bd": "Własny czat inicjatywy",
+  "7f47a864afa09840": "Zapisano kilka etapów tego samego uruchomienia",
+  "f1c906d124082255": "Nie zapisano etapu ani konkretnego zadania",
   "c7af7bf1ebad4f41": "Tury z kilkoma rodzajami pracy lub bez podanego rodzaju",
+  "a309d533bcc3f0ae": "Miara",
+  "52a7cac1883e3905": "Czas niedostępny",
+  "316060069d8643b2": "Łączny czas agentów",
+  "f2d56b9db9aa0287": "Czas pracy obejmuje narzędzia. Oczekiwanie obejmuje zarejestrowane kolejki oraz pytania i zgody wstrzymujące pracę. Czas rzeczywisty liczy nakładające się okresy tylko raz.",
+  "69e3fd7c50d33f9f": "Pomijamy nieznany czas. Liczby oznaczają tury z brakującymi danymi, w tym tury niezakończone i kolejki sprzed ostatniego restartu serwera.",
+  "2543655df54b5176": "Praca",
+  "ee2e4562ff3c6874": "Oczekiwanie",
+  "9dc30e0b241d564f": "Upłynęło",
+  "6f1b661d2c2cb538": "Nieznane",
   "db146a2bd2b87652": [["tokens"], " przez pomocników i czaty boczne"],
   "03a8b8b61225d442": [["tokens"], " przez pomocników"],
   "6cbe479a48398706": "Według rodzaju pracy",
@@ -13795,6 +13808,8 @@
   "d99fbc5fe2826b54": "Pull requesty są jeszcze sprawdzane. Zakończysz, gdy sprawdzanie się skończy.",
   "4febcbbf6c007446": "Koordynator nie wie jeszcze o twoich zmianach. Dowie się, gdy tylko będzie to możliwe.",
   "6cf86f2bedb38fe0": "Nic nie wymaga twojej odpowiedzi.",
+  "b4d0150e0ea249b9": "Zachowaj wszystkie odwracalne decyzje bez odpowiedzi",
+  "17175787f8a68324": "Zachowaj wszystkie",
   "816da5516f5612ed": "Następna bez odpowiedzi",
   "b10920c60a6f7286": "Przejdź do pytania bez odpowiedzi",
   "bf2baa2f77d0fd69": "Wstecz",
@@ -14547,19 +14562,19 @@
   "a402fad2410caecc": "Kolejka się zatrzymała",
   "1a369549e94e07d4": "Autonomiczny przebieg",
   "cafccd910c58ea37": "Działania wywiadu",
-  "50ffbb377d746a1d": [["count", "plural", { "few": [["count"], " decyzje wymagają twojej odpowiedzi."], "many": [["count"], " decyzji wymaga twojej odpowiedzi."], "one": [["count"], " decyzja wymaga twojej odpowiedzi."], "other": [["count"], " decyzji wymaga twojej odpowiedzi."] }]],
-  "577ee68857ffb8d3": [
+  "055c38f33e792c3f": [
     [
       "count",
       "plural",
       {
-        "few": [["count"], " pull requesty pozostają do tego czasu wersjami roboczymi."],
-        "many": [["count"], " pull requestów pozostaje do tego czasu wersjami roboczymi."],
-        "one": [["count"], " pull request pozostaje do tego czasu wersją roboczą."],
-        "other": [["count"], " pull requestu pozostaje do tego czasu wersją roboczą."]
+        "few": [["count"], " pull requesty pozostają do zakończenia wywiadu wersjami roboczymi."],
+        "many": [["count"], " pull requestów pozostaje do zakończenia wywiadu wersjami roboczymi."],
+        "one": [["count"], " pull request pozostaje do zakończenia wywiadu wersją roboczą."],
+        "other": [["count"], " pull requestu pozostaje do zakończenia wywiadu wersją roboczą."]
       }
     ]
   ],
+  "50ffbb377d746a1d": [["count", "plural", { "few": [["count"], " decyzje wymagają twojej odpowiedzi."], "many": [["count"], " decyzji wymaga twojej odpowiedzi."], "one": [["count"], " decyzja wymaga twojej odpowiedzi."], "other": [["count"], " decyzji wymaga twojej odpowiedzi."] }]],
   "46453a5f7084359b": [
     [
       "count",
@@ -14576,7 +14591,8 @@
   "c396ebec23556f22": "Wywiad zamknięty",
   "5cbc266e0c37d722": "Zmienione odpowiedzi czekają na poprawki",
   "32cf1cc8993a5265": "Wywiad zakończony",
-  "4a308b52c67a755b": "Otwórz wywiad ponownie",
+  "757f41e7a17055e0": "Zobacz decyzje",
+  "d8fed714590626d8": "Otwórz ponownie, aby odpowiedzieć",
   "afe6f6e5e4de1027": "Otwórz wywiad",
   "c128473ccb920d29": "Zamknij bez wywiadu",
   "9d5544ba811bcb91": "Zamknąć bez wywiadu?",

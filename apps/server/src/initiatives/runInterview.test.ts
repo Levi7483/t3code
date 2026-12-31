@@ -662,6 +662,9 @@ it.each<
 it("tells apart what a user saw, also when only a decision's pull requests changed", () => {
   const decision = (numbers: ReadonlyArray<number>, undecided: ReadonlyArray<number> = []) => ({
     decisionId: InitiativeRunDecisionId.make("a"),
+    taskIds: [],
+    reworkTaskIds: [],
+    answer: null,
     pullRequests: numbers.map(key),
     pick: undecided.length === 0 ? null : { undecided: undecided.map(key) },
   });
@@ -669,5 +672,8 @@ it("tells apart what a user saw, also when only a decision's pull requests chang
   expect(interviewFingerprint(4, [decision([1])])).toBe(seen);
   expect(interviewFingerprint(4, [decision([1, 2])])).not.toBe(seen);
   expect(interviewFingerprint(4, [decision([1], [2])])).not.toBe(seen);
+  expect(
+    interviewFingerprint(4, [{ ...decision([1]), taskIds: [InitiativeTaskId.make("new")] }]),
+  ).not.toBe(seen);
   expect(interviewFingerprint(5, [decision([1])])).not.toBe(seen);
 });

@@ -1,3 +1,4 @@
+import { testQueueStatus } from "@t3tools/client-runtime/state/thread-status";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
@@ -849,12 +850,32 @@ export function resolveSidebarThreadStatus(
   return { status, topStatus, isWoke, isUnread };
 }
 
+export function TestQueueLabel({
+  queue,
+  environmentId,
+}: {
+  queue: SidebarThreadSummary["testQueue"];
+  environmentId: EnvironmentId;
+}) {
+  const m = useMessages();
+  const wait = testQueueStatus(queue);
+  return wait ? (
+    <span className="inline-flex items-center gap-1 text-xs text-info-foreground">
+      {m(wait.label)}
+      <WorkingDuration environmentId={environmentId} startedAt={wait.startedAt} />
+    </span>
+  ) : null;
+}
+
 export function ThreadTopStatusLabel(props: {
   topStatus: NonNullable<ReturnType<typeof resolveSidebarThreadStatus>["topStatus"]>;
   status: ThreadListStatus;
-  thread: Pick<SidebarThreadSummary, "environmentId" | "latestRun" | "runtime">;
+  thread: Pick<SidebarThreadSummary, "environmentId" | "latestRun" | "runtime" | "testQueue">;
 }) {
   const { topStatus, status, thread } = props;
+  if (status === "working" && thread.testQueue) {
+    return <TestQueueLabel environmentId={thread.environmentId} queue={thread.testQueue} />;
+  }
   const durationStart =
     status === "preparing" || status === "working"
       ? resolveWorkingStartedAt(thread)
@@ -2064,6 +2085,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       <AlarmClockIcon aria-hidden className="size-3" />
                       <SnoozeWakeLabel snoozedUntil={props.snoozedUntil} />
                     </span>
+                  ) : inFolder && status === "working" && thread.testQueue ? (
+                    <TestQueueLabel environmentId={thread.environmentId} queue={thread.testQueue} />
                   ) : (inFolder || isWokeStatus) && topStatus ? (
                     // Folder rows have no status line, so the status takes the time slot.
                     // Outline rows keep the room for the title and show the icon alone.

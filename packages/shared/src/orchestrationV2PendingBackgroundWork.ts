@@ -44,6 +44,29 @@ export function turnItemUpdateCanEndBackgroundWork(
   return BACKGROUND_TURN_ITEM_TYPES.has(item.type) && !isOrchestrationV2WorkActive(item.status);
 }
 
+export function isExecutionTurnItem(item: Pick<OrchestrationV2TurnItem, "type">) {
+  return EXECUTION_TURN_ITEM_TYPES.has(item.type);
+}
+
+export function deriveTestQueue(
+  runId: RunId | null,
+  turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
+) {
+  if (runId === null) return;
+  let queue: OrchestrationV2ThreadShell["testQueue"];
+  for (const item of turnItems) {
+    if (
+      item.runId !== runId ||
+      !isExecutionTurnItem(item) ||
+      !isOrchestrationV2WorkActive(item.status)
+    )
+      continue;
+    if (item.type !== "command_execution" || !item.testQueue || queue) return;
+    queue = item.testQueue;
+  }
+  return queue;
+}
+
 export function deriveBlockedOnThreadWait(input: {
   readonly activeRun: Pick<OrchestrationV2Run, "id" | "status"> | null;
   readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
@@ -53,7 +76,7 @@ export function deriveBlockedOnThreadWait(input: {
   for (const item of input.turnItems) {
     if (
       item.runId !== input.activeRun.id ||
-      !EXECUTION_TURN_ITEM_TYPES.has(item.type) ||
+      !isExecutionTurnItem(item) ||
       (item.status !== "running" && item.status !== "waiting") ||
       // App-owned rows track the child, including the child a blocking delegate is waiting for.
       (item.type === "subagent" && item.origin === "app_owned")

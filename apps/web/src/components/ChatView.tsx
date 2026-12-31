@@ -1,3 +1,4 @@
+import { TestQueueLabel } from "./sidebar/SidebarThreadRow";
 import {
   composerRequiresModifier,
   composerShortcutEmpty,
@@ -4263,6 +4264,14 @@ export default function ChatView(props: ChatViewProps) {
           </header>
         )}
 
+        {activeThreadShell?.testQueue ? (
+          <div className="px-4 py-1 text-center">
+            <TestQueueLabel
+              environmentId={activeThread.environmentId}
+              queue={activeThreadShell.testQueue}
+            />
+          </div>
+        ) : null}
         <div className="relative flex min-h-0 min-w-0 flex-1">
           <ThreadFindCanvas
             findOptions={{

@@ -1,5 +1,6 @@
 import { TextGenerationError } from "@t3tools/contracts/git";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
+import { markdownEvidenceBlocks } from "@t3tools/shared/markdownEvidenceBlocks";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaGetter from "effect/SchemaGetter";
@@ -194,99 +195,14 @@ const distinctBy = <A>(values: ReadonlyArray<A>, key: (value: A) => string) => {
   return values.filter((value) => !seen.has(key(value)) && seen.add(key(value)));
 };
 
-const indentOf = (line: string) => {
-  let column = 0;
-  for (const char of line) {
-    if (char !== " " && char !== "\t") break;
-    column += char === " " ? 1 : 4 - (column % 4);
-  }
-  return column;
-};
-
-const isRule = (text: string, isBelowText: boolean) => {
-  const marks = text.replace(/[ \t]+/g, "");
-  return /^(?:-{3,}|\*{3,}|_{3,})$/.test(marks) || (isBelowText && /^={3,}$/.test(marks));
-};
-
-/**
- * A reply's paragraphs, headings and list items, as Markdown reads them. What can't settle a
- * question is null: a question, a quotation, a table row and code. Where Markdown gets hard to read,
- * the rest of the reply is left out.
- */
-const blocksOf = (reply: string) => {
-  const blocks: Array<string | null> = [];
-  let last: "text" | "item" | "other" | null = null;
-  let itemIndent = 0;
-  let fence: { readonly marks: string; readonly indent: number } | null = null;
-  const add = (kind: typeof last, text: string | null) => {
-    blocks.push(text);
-    last = kind;
-  };
-  for (const line of reply.replace(/\r\n|[\r\v\f\u0085\u2028\u2029]/g, "\n").split("\n")) {
-    const text = line.replace(/^[ \t]+/, "");
-    const indent = indentOf(line);
-    if (fence !== null) {
-      if (text === "") continue;
-      if (indent < fence.indent) return blocks;
-      const marks: string = /^(?:`+|~+)/.exec(text)?.[0] ?? "";
-      const closes = marks.startsWith(fence.marks) && /^[ \t]*$/.test(text.slice(marks.length));
-      if (closes && indent < fence.indent + 4) fence = null;
-      continue;
-    }
-    if (text === "") {
-      last = null;
-      continue;
-    }
-    // Too deep to start anything: more of the block above, or code.
-    if (indent >= (last === "item" ? itemIndent : 0) + 4) {
-      if (last === null) blocks.push(null);
-      else if (blocks.at(-1) !== null) blocks.push(`${blocks.pop()}\n${text}`);
-      continue;
-    }
-    if (/^<[a-z!?/]/i.test(text) || text.includes("<!--")) return blocks;
-    if (isRule(text, last === "text")) {
-      last = null;
-      continue;
-    }
-    const [marker = ""] = /^(?:[-+*]|\d{1,9}[.)])[ \t]+/.exec(text) ?? [];
-    // Only a first item can follow a paragraph without a blank line.
-    const isItem = marker !== "" && !(last === "text" && /^(?!1[.)])\d/.test(marker));
-    const body = isItem ? text.slice(marker.length) : text;
-    const marks = /^(?:`{3,}|~{3,})/.exec(body)?.[0];
-    if (marks !== undefined && !(marks.startsWith("`") && body.slice(marks.length).includes("`"))) {
-      fence = { marks, indent: indent + text.length - body.length };
-      add(null, null);
-    } else if (/^[>|]/.test(body)) add("other", null);
-    else if (isItem) {
-      itemIndent = indent + marker.length;
-      add("item", marker.length > 5 ? null : body);
-    } else if (/^#{1,6}(?:[ \t]|$)/.test(text)) add(null, text.replace(/^#+/, ""));
-    else if (last === null) add("text", text);
-    else if (blocks.at(-1) !== null) blocks.push(`${blocks.pop()}\n${text}`);
-  }
-  return blocks;
-};
-
-/** Without what models change when they copy: bold, code marks, curly quotes and line breaks. */
-const plainBlocksOf = (text: string) =>
-  blocksOf(text).map((block) => {
-    const plain = (block ?? "")
-      .replace(/\*\*|`/g, "")
-      .replace(/[“”]/g, '"')
-      .replace(/[‘’]/g, "'")
-      .replace(/\s+/g, " ")
-      .trim();
-    return plain === "" || /[?？؟⸮]["')\]*_]*$/.test(plain) ? null : plain;
-  });
-
 /**
  * Whether a reply has this as whole blocks. Any part of one can mean something else there, as in
  * "I never said 'Approved. Ship it.'", so an answer in the middle of a paragraph settles nothing.
  */
-const isEvidence = (quote: string, replies: ReadonlyArray<ReturnType<typeof plainBlocksOf>>) => {
+const isEvidence = (quote: string, replies: ReadonlyArray<ReadonlyArray<string | null>>) => {
   // The model saw no more than this.
   if (quote.length > MAX_REPLIES_LENGTH) return false;
-  const quoted = plainBlocksOf(quote);
+  const quoted = markdownEvidenceBlocks(quote);
   return (
     quoted.length > 0 &&
     !quoted.includes(null) &&
@@ -301,10 +217,14 @@ export const usableWaitingQuestions = (
   output: typeof WaitingQuestionsOutput.Type,
   { finalReply, earlierReplies }: Pick<WaitingQuestionsInput, "finalReply" | "earlierReplies">,
 ): Effect.Effect<WaitingQuestionsResult, TextGenerationError> => {
-  const replies = [...earlierReplies, finalReply].map(plainBlocksOf);
-  const settled = output.settled.flatMap(({ quote, number }) =>
-    number > 0 && isEvidence(quote, replies) ? [number - 1] : [],
-  );
+  let replies: ReadonlyArray<ReadonlyArray<string | null>> | undefined;
+  const settled = output.settled.flatMap(({ quote, number }) => {
+    if (number <= 0 || quote.length > MAX_REPLIES_LENGTH) return [];
+    replies ??= [...earlierReplies, finalReply].map((reply) =>
+      markdownEvidenceBlocks(reply, { maxTailChars: MAX_REPLIES_LENGTH }),
+    );
+    return isEvidence(quote, replies) ? [number - 1] : [];
+  });
   if (!output.waiting) return Effect.succeed({ questions: [], settled });
   const questions = distinctBy(
     output.questions
