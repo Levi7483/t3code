@@ -314,7 +314,7 @@ it.effect("a supervised run never answers, and what it left open is answered onc
       yield* supervise(true);
       const statusOf = (asked: Effect.Success<ReturnType<typeof ask>>) =>
         Effect.map(requestOf(asked), ({ status }) => status);
-      for (const questions of [[QUESTION], [OPTIONS_ONLY]]) {
+      for (const questions of [[QUESTION], [{ ...QUESTION, allowCustomAnswer: false }]]) {
         const asked = yield* ask(worker, { questions });
         yield* reactor.handle(asked.event);
         yield* TestClock.adjust("2 days");
