@@ -1,0 +1,579 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { expect, it } from "@effect/vitest";
+import { MessageId, RunId, ScheduledTaskId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2ConversationMessage,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
+import { PullRequestOperationError } from "@t3tools/contracts/pullRequest";
+import type { InstructedMergeRead } from "@t3tools/source-control-core/server/PullRequestProvider";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
+import * as TestClock from "effect/testing/TestClock";
+
+import { fileDatabase } from "../../testkit/InitiativeLinearHarness.ts";
+import { type InitiativeRunKit, withRuns } from "../../testkit/InitiativeRunHarness.ts";
+import * as PullRequestService from "../pullRequest/PullRequestService.ts";
+import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+
+const named = (number: number, expectedBaseBranch = "main") => ({
+  host: "github.com",
+  repository: "acme/web",
+  number,
+  expectedHeadSha: String(number).repeat(40),
+  expectedBaseBranch,
+});
+const first = named(1);
+const caller = { kind: "thread", threadId: ThreadId.make("team") } as const;
+const epoch = Date.parse("2030-01-02T00:00:00Z");
+const ready = (number: number): InstructedMergeRead => ({
+  number,
+  repository: "acme/web",
+  defaultBranch: "main",
+  baseBranch: "main",
+  headBranch: "feat/" + number,
+  headSha: named(number).expectedHeadSha,
+  createdAt: "2030-01-01T00:00:00Z",
+  state: "open",
+  checks: "none",
+  blocker: null,
+  stack: null,
+});
+const failure = new PullRequestOperationError({
+  operation: "runAction",
+  detail: "Host unavailable.",
+});
+const host = () => ({
+  rows: [ready(0), ready(1), ready(2), ready(3)],
+  sent: [] as number[],
+  reads: [] as number[],
+  judgments: [] as string[],
+  answer: "yes" as "yes" | "no" | "unsure",
+  unavailable: false,
+  lost: false,
+  retarget: true,
+  held: false,
+  before: Effect.void as Effect.Effect<void>,
+  after: Effect.void as Effect.Effect<void>,
+});
+const open = Effect.fn("open")(function* (kit: InitiativeRunKit, f: ReturnType<typeof host>) {
+  kit.outside.origins.set("/w/web", "github.com/acme/web");
+  const service = yield* Effect.promise(() => import("./InitiativeMergeService.ts"));
+  const merge = yield* service.InitiativeMergeService.pipe(
+    Effect.provide(service.layer),
+    Effect.provide(
+      Layer.mergeAll(
+        Layer.mock(PullRequestService.PullRequestService)({
+          readForInstructedMerge: ({ number }) =>
+            Effect.suspend(() => {
+              f.reads.push(number);
+              return f.unavailable ? Effect.fail(failure) : Effect.succeed({ ...f.rows[number]! });
+            }),
+          checkAction: () =>
+            f.held
+              ? Effect.fail(
+                  new PullRequestOperationError({
+                    operation: "runAction",
+                    detail: "Held by an autonomous run.",
+                  }),
+                )
+              : Effect.void,
+          runAction: Effect.fn("fake.merge")(function* (input, who, guard) {
+            expect(who).toEqual(caller);
+            expect(input.action).toBe("merge");
+            expect(input.expectedHeadSha).toBe(f.rows[input.number]!.headSha);
+            expect(guard?.expectedBaseBranch).toBe("main");
+            if (input.stackNumber !== undefined)
+              expect(input.expectedStackHeads).toEqual([
+                { number: input.number, headSha: input.expectedHeadSha },
+              ]);
+            yield* f.before;
+            if (!guard || !(yield* guard.beforeSend)) return yield* failure;
+            f.sent.push(input.number);
+            yield* f.after;
+            if (f.lost) return yield* failure;
+            const row = f.rows[input.number]!;
+            f.rows[input.number] = { ...row, state: "merged" };
+            for (const child of f.rows)
+              if (child.baseBranch === row.headBranch && f.retarget)
+                child.baseBranch = row.baseBranch;
+            return undefined;
+          }),
+        }),
+        Layer.mock(TextGeneration.TextGeneration)({
+          judgeMergeInstruction: (input) =>
+            Effect.sync(() => {
+              f.judgments.push(input.instruction);
+              return {
+                decisions: input.pullRequests.map(({ number }) => ({ number, verdict: f.answer })),
+              };
+            }),
+        }),
+      ),
+    ),
+  );
+  return (pullRequests = [first], messageId = "m", who: typeof caller = caller) =>
+    merge.merge(who, { messageId, pullRequests });
+});
+const setup = Effect.fn("setup")(function* (kit: InitiativeRunKit) {
+  yield* kit.createProject("web", "github.com/acme/web");
+  const { thread } = yield* kit.createInitiative("team");
+  const run = yield* kit.createRun(thread, "running", { userMessageId: MessageId.make("m") });
+  const status = (status: OrchestrationV2Run["status"]) =>
+    kit.record({
+      type: "run.updated",
+      threadId: thread.id,
+      runId: run.id,
+      payload: { ...run, status },
+    });
+  const say = Effect.fn("say")(function* (
+    text: string,
+    id = "m",
+    change: Partial<OrchestrationV2ConversationMessage> = {},
+  ) {
+    const now = yield* DateTime.now;
+    const payload: OrchestrationV2ConversationMessage = {
+      threadId: thread.id,
+      runId: run.id,
+      nodeId: null,
+      role: "user",
+      id: MessageId.make(id),
+      text,
+      attachments: [],
+      createdBy: "user",
+      creationSource: "web",
+      streaming: false,
+      createdAt: now,
+      updatedAt: now,
+      ...change,
+    };
+    yield* kit.record({
+      type: "message.updated",
+      threadId: thread.id,
+      runId: payload.runId!,
+      payload,
+    });
+  });
+  const replyTo = Effect.fn("replyTo")(function* (automatic = false) {
+    const previous = yield* kit.createRun(thread, "completed", {
+      ordinal: 2,
+      id: RunId.make("previous"),
+      userMessageId: MessageId.make("prior"),
+    });
+    yield* say("Which are ready?", "prior", {
+      runId: previous.id,
+      ...(automatic ? ({ createdBy: "agent", creationSource: "server" } as const) : {}),
+    });
+    yield* say("#1 is ready.", "reply", {
+      role: "assistant",
+      createdBy: "agent",
+      creationSource: "provider",
+      runId: previous.id,
+    });
+    yield* kit.record({
+      type: "run.updated",
+      threadId: thread.id,
+      runId: previous.id,
+      payload: previous,
+    });
+  });
+  return { say, status, replyTo };
+});
+const fixture = Effect.fn("fixture")(function* (kit: InitiativeRunKit) {
+  const messages = yield* setup(kit);
+  const f = host();
+  return { ...messages, f, sql: kit.sql, merge: yield* open(kit, f) };
+});
+type Fixture = Effect.Success<ReturnType<typeof fixture>>;
+const check = <A, E, R>(body: (kit: Fixture) => Effect.Effect<A, E, R>) =>
+  TestClock.setTime(epoch).pipe(
+    Effect.andThen(withRuns((kit) => fixture(kit).pipe(Effect.flatMap(body)))),
+  );
+
+it.effect(
+  "merge instruction E1 E7 E10 pins a clear request once without a model even under contention",
+  () =>
+    check(({ say, f, merge }) =>
+      Effect.gen(function* () {
+        yield* say("Please merge PR #1.", "m", { creationSource: "mobile" });
+        const start = yield* Deferred.make<void>();
+        const go = yield* Deferred.make<void>();
+        f.after = Deferred.succeed(start, undefined).pipe(Effect.andThen(Deferred.await(go)));
+        const one = yield* merge().pipe(Effect.forkChild);
+        yield* Deferred.await(start);
+        const two = yield* merge().pipe(Effect.forkChild);
+        yield* Deferred.succeed(go, undefined);
+        expect(yield* Fiber.join(one)).toMatchObject({
+          messageId: "m",
+          results: [
+            { status: "merged", checks: "none", reason: expect.stringContaining("No checks") },
+          ],
+        });
+        expect((yield* Fiber.join(two)).results[0]?.status).toBe("already-used");
+        expect(f.sent).toEqual([1]);
+        expect(f.judgments).toEqual([]);
+      }),
+    ),
+);
+
+it.effect.each(["retarget", "unchanged", "blocked", "native"])(
+  "merge instruction E2 C5 orders a %s chain and keeps independent work",
+  (mode) =>
+    check(({ say, f, merge }) =>
+      Effect.gen(function* () {
+        yield* say("Merge all ready PRs in dependency order");
+        const native = mode === "native";
+        f.rows[2]!.baseBranch = native ? "main" : "feat/1";
+        if (native) {
+          f.rows[1]!.stack = { number: 7, below: [] };
+          f.rows[2]!.stack = { number: 7, below: [1] };
+        }
+        f.retarget = mode !== "unchanged";
+        if (mode === "blocked") f.rows[1]!.checks = "failing";
+        const batch = yield* merge([named(2, f.rows[2]!.baseBranch), first, named(3)]);
+        if (mode === "blocked" || mode === "unchanged") {
+          expect(batch.results[0]).toMatchObject({
+            status: "skipped",
+            reason: expect.stringMatching(mode === "blocked" ? /#1/ : /target|base/i),
+          });
+          expect(f.sent).toEqual(mode === "blocked" ? [3] : [1, 3]);
+          if (mode === "unchanged") {
+            f.rows[2]!.baseBranch = "main";
+            expect((yield* merge([named(2)])).results[0]?.status).toBe("merged");
+          }
+        } else {
+          expect(f.sent.toSorted()).toEqual([1, 2, 3]);
+          expect(f.sent.indexOf(1)).toBeLessThan(f.sent.indexOf(2));
+        }
+      }),
+    ),
+);
+
+it.effect(
+  "merge instruction E3 E4 E9 refuses indirect sources, workers, questions, quotations, bypasses and future instructions even with a yes",
+  () =>
+    check(({ say, f, merge }) =>
+      Effect.gen(function* () {
+        const sources: Partial<OrchestrationV2ConversationMessage>[] = [
+          { createdBy: "agent" },
+          { creationSource: "mcp" },
+          { creationSource: "server" },
+          { creationSource: "provider" },
+          { senderThreadId: ThreadId.make("other") },
+          { workflowScript: true },
+          { scheduledTaskId: ScheduledTaskId.make("schedule") },
+        ];
+        for (const [index, change] of sources.entries()) {
+          const id = "async-answer:" + index;
+          yield* say("merge #1", id, change);
+          expect((yield* merge([first], id)).results[0]).toMatchObject({
+            status: "refused",
+            reason: expect.stringMatching(/user|you sent/i),
+          });
+        }
+        for (const [index, text] of [
+          "so its good to merge?",
+          "add a task so you can merge when I tell you to",
+          "Finish the interview",
+          '"merge #1"',
+          "> merge #1",
+          "`merge #1`",
+          'The worker says "merge #1"',
+          "[merge #1](https://github.com/other/app/pull/5)",
+          "Merge #1 when I tell you to",
+          "Merge #1 without the required review",
+          "Merge #1 into staging",
+          "Don't merge #1",
+        ].entries()) {
+          const id = "case" + index;
+          yield* say(text, id);
+          expect((yield* merge([first], id)).results[0]?.status, text).toBe("refused");
+        }
+        yield* say("merge #1");
+        expect(
+          (yield* merge([first], "m", { kind: "thread", threadId: ThreadId.make("worker") }))
+            .results[0]?.reason,
+        ).toMatch(/coordinator/i);
+        expect(f.sent).toEqual([]);
+      }),
+    ),
+);
+
+it.effect(
+  "merge instruction E5 D18 checks identity and the whole second before an all-ready request",
+  () =>
+    check(({ say, f, merge }) =>
+      Effect.gen(function* () {
+        yield* say("MERGE PRS #1, #2 AND #2!");
+        const batch = yield* merge([
+          { ...first, repository: "other/web" },
+          first,
+          named(2),
+          named(3),
+          { ...first, host: "example.org" },
+          first,
+        ]);
+        expect(batch.results.map((r) => r.status)).toEqual([
+          "refused",
+          "merged",
+          "merged",
+          "refused",
+          "refused",
+        ]);
+        expect(f.sent).toEqual([1, 2]);
+        yield* say("Merge all PRs that are ready in the correct order in my fork", "all");
+        f.rows[3]!.createdAt = new Date(epoch).toISOString();
+        expect((yield* merge([named(3)], "all")).results[0]?.status).toBe("refused");
+        expect(f.judgments).toEqual([]);
+      }),
+    ),
+);
+
+it.effect.each(["head", "target", "wrong requested head"])(
+  "merge instruction E6 permanently stales a changed %s",
+  (mode) =>
+    check(({ f, say, merge }) =>
+      Effect.gen(function* () {
+        yield* say("merge #1");
+        f.rows[1]!.checks = "pending";
+        yield* merge([
+          mode === "wrong requested head" ? { ...first, expectedHeadSha: "b".repeat(40) } : first,
+        ]);
+        f.rows[1] = ready(1);
+        if (mode === "head") f.rows[1]!.headSha = "b".repeat(40);
+        if (mode === "target") f.rows[1]!.baseBranch = "staging";
+        expect((yield* merge()).results[0]?.reason).toMatch(/new instruction/i);
+        f.rows[1] = ready(1);
+        expect((yield* merge()).results[0]?.status).toBe("refused");
+        expect(f.sent).toEqual([]);
+      }),
+    ),
+);
+
+it.effect(
+  "merge instruction E7 E8 checks expiry, holds, missing checks and withdrawals during the last read",
+  () =>
+    check(({ f, say, merge }) =>
+      Effect.gen(function* () {
+        yield* say("merge #1 and #2");
+        f.held = true;
+        expect((yield* merge()).results[0]?.reason).toMatch(/held/i);
+        f.held = false;
+        for (const state of ["pending", "failing", "unknown"] as const) {
+          f.rows[1]!.checks = state;
+          expect((yield* merge()).results[0]).toMatchObject({ status: "refused", checks: state });
+        }
+        f.rows[1]!.checks = "passing";
+        yield* TestClock.setTime(epoch + 86400000);
+        f.before = say("wait", "stop").pipe(Effect.orDie, Effect.asVoid);
+        expect((yield* merge()).results[0]?.status).toBe("refused");
+        f.before = Effect.void;
+        yield* TestClock.setTime(epoch + 86400001);
+        expect((yield* merge([named(2)])).results[0]?.reason).toMatch(/expired|24 hours/i);
+        expect(f.sent).toEqual([]);
+      }),
+    ),
+);
+
+it.effect.each(["edit", "cancel", "redispatch", "feedback"])(
+  "merge instruction C2 C3 C4 preserves withdrawal after %s",
+  (mode) =>
+    check(({ say, f, merge, sql }) =>
+      Effect.gen(function* () {
+        yield* say("merge #1 and #2");
+        const id = mode === "feedback" ? "approval-feedback:live" : "later";
+        yield* say("Don't merge #2", id, mode === "feedback" ? { creationSource: "server" } : {});
+        if (mode === "edit") yield* say("ok", id);
+        if (mode === "redispatch") {
+          yield* TestClock.setTime(epoch + 1000);
+          yield* say("merge #1 and #2");
+        }
+        if (mode === "cancel")
+          yield* sql`DELETE FROM orchestration_v2_projection_messages WHERE message_id='later'`;
+        expect((yield* merge([first, named(2)])).results).toMatchObject([
+          { status: "merged" },
+          { status: "refused", reason: expect.stringMatching(/withdraw/i) },
+        ]);
+        expect(f.sent).toEqual([1]);
+      }),
+    ),
+);
+
+it.effect.each(["queued", "cancelled", "rolled_back", "edited"] as const)(
+  "merge instruction C1 C10 refuses %s",
+  (mode) =>
+    check(({ say, status, f, merge }) =>
+      Effect.gen(function* () {
+        if (mode === "edited") yield* say("status?");
+        yield* say("merge #1");
+        if (mode !== "edited") yield* status(mode);
+        expect((yield* merge()).results[0]).toMatchObject({
+          status: "refused",
+          reason: expect.stringMatching(
+            mode === "edited" ? /edited/i : /queued|cancelled|rolled back/i,
+          ),
+        });
+        expect(f.sent).toEqual([]);
+      }),
+    ),
+);
+
+it.effect.each(["yes", "unsure", "no", "automatic", "answer"])(
+  "merge instruction C8 C9 second check %s never expands on retry",
+  (mode) =>
+    check(({ say, replyTo, f, merge }) =>
+      Effect.gen(function* () {
+        yield* replyTo(mode === "automatic");
+        const id = mode === "answer" ? "async-answer:one" : "m";
+        const text = mode === "answer" ? "merge #1" : "merge them";
+        yield* say(text, id);
+        f.answer = mode === "unsure" || mode === "no" ? mode : "yes";
+        const result = (yield* merge([first], id)).results[0]!;
+        if (mode === "automatic") expect(result.reason).toMatch(/name|numbers/i);
+        else expect(f.judgments).toEqual([text]);
+        expect(result.status).toBe(mode === "yes" || mode === "answer" ? "merged" : "refused");
+        f.answer = "yes";
+        expect((yield* merge([named(2)], id)).results[0]?.status).toBe("refused");
+        expect(f.sent).toEqual(mode === "yes" || mode === "answer" ? [1] : []);
+      }),
+    ),
+);
+
+it.effect(
+  "merge instruction E10 C7 a failed read can retry but a lost write is reconciled before a new request across restarts",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(epoch);
+      const databaseLayer = yield* fileDatabase;
+      const f = host();
+      yield* withRuns(
+        (kit) =>
+          Effect.gen(function* () {
+            const { say } = yield* setup(kit);
+            yield* say("merge #1 and #2");
+            const merge = yield* open(kit, f);
+            f.unavailable = true;
+            expect((yield* merge()).results[0]?.status).toBe("refused");
+            f.unavailable = false;
+            f.lost = true;
+            expect((yield* merge()).results[0]?.status).toBe("unknown");
+            yield* say("merge #1 and #2", "new");
+          }),
+        { databaseLayer },
+      );
+      yield* withRuns(
+        (kit) =>
+          Effect.gen(function* () {
+            const merge = yield* open(kit, f);
+            f.lost = false;
+            f.reads = [];
+            expect((yield* merge([named(2), first], "new")).results.map((r) => r.status)).toEqual([
+              "merged",
+              "unknown",
+            ]);
+            expect(f.reads[0]).toBe(1);
+            f.rows[1]!.state = "merged";
+            expect((yield* merge()).results[0]?.status).toBe("already-used");
+            expect(f.sent).toEqual([1, 2]);
+          }),
+        { databaseLayer },
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "merge instruction E1 E4 whole clear forms and only those forms skip interpretation",
+  () =>
+    Effect.gen(function* () {
+      const { clearMergeScope } = yield* Effect.promise(
+        () => import("./InitiativeMergeService.ts"),
+      );
+      for (const [text, scope] of [
+        ["merge #1", [1]],
+        ["merge #58 and #59", [58, 59]],
+        ["Please merge PR #1.", [1]],
+        ["MERGE PRS #1, #2 AND #3!", [1, 2, 3]],
+        ["Merge #1, #2, and #3", [1, 2, 3]],
+        ["\tMerge pull requests #4 and #5 in dependency order ", [4, 5]],
+        ["merge all ready PRs", "all"],
+        ["merge all PRs that are ready in the correct order", "all"],
+        ["Please merge all ready pull requests in my fork.", "all"],
+      ] as const)
+        expect(clearMergeScope(text)).toEqual(scope);
+      for (const text of [
+        "merge #1\n",
+        "merge #1?",
+        "merge #1,#2",
+        "merge #01",
+        "merge #0",
+        "merge #9007199254740992",
+        "merge #1 except #2",
+        "merge\u00a0#1",
+        "merge #1..",
+        "merge them",
+      ])
+        expect(clearMergeScope(text), text).toBeNull();
+    }),
+);
+
+it.effect("merge instruction E2 refuses cycles, missing parents and conflicting duplicates", () =>
+  check(({ say, f, merge }) =>
+    Effect.gen(function* () {
+      yield* say("merge all ready PRs");
+      f.rows[1]!.baseBranch = "feat/2";
+      f.rows[2]!.baseBranch = "feat/1";
+      expect(
+        (yield* merge([
+          named(1, "feat/2"),
+          named(2, "feat/1"),
+          named(3),
+          { ...named(3), expectedHeadSha: "f".repeat(40) },
+        ])).results.every((r) => r.status === "refused" || r.status === "skipped"),
+      ).toBe(true);
+      yield* say("merge #2", "new");
+      expect((yield* merge([named(2, "feat/1")], "new")).results[0]?.status).toBe("refused");
+      expect(f.sent).toEqual([]);
+    }),
+  ),
+);
+
+it.effect(
+  "merge instruction E7 C7 a lost write stays fenced for an hour and consumes the old message",
+  () =>
+    check(({ say, f, merge }) =>
+      Effect.gen(function* () {
+        yield* say("merge #1");
+        f.lost = true;
+        expect((yield* merge()).results[0]?.status).toBe("unknown");
+        f.lost = false;
+        yield* TestClock.setTime(epoch + 3599999);
+        yield* say("merge #1", "new");
+        expect((yield* merge([first], "new")).results[0]?.status).toBe("unknown");
+        yield* TestClock.setTime(epoch + 3600001);
+        expect((yield* merge()).results[0]?.status).toBe("already-used");
+        expect((yield* merge([first], "new")).results[0]?.status).toBe("merged");
+        expect(f.sent).toEqual([1, 1]);
+      }),
+    ),
+);
+
+it.effect("merge instruction E7 E10 interrupted before and after claim", () =>
+  check(({ say, f, merge }) =>
+    Effect.gen(function* () {
+      yield* say("merge #1");
+      for (const where of ["before", "after"] as const) {
+        const start = yield* Deferred.make<void>();
+        f[where] = Deferred.succeed(start, undefined).pipe(Effect.andThen(Effect.never));
+        const pending = yield* merge().pipe(Effect.forkChild);
+        yield* Deferred.await(start);
+        yield* Fiber.interrupt(pending);
+        f[where] = Effect.void;
+      }
+      expect((yield* merge()).results[0]?.status).toBe("unknown");
+      expect(f.sent).toEqual([1]);
+    }),
+  ),
+);

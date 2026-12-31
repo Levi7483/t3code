@@ -229,6 +229,29 @@ it.effect.each(PREFLIGHT_PRIMARY_STATES)("text generation preflight: %s", (prima
     const isUsable = primaryState === "ready" || primaryState === "pending";
     expect(Exit.isSuccess(judged)).toBe(isUsable);
     expect(calls.splice(0)).toEqual(isUsable ? [selection] : []);
+    const permission = yield* service
+      .judgeMergeInstruction({
+        cwd: "/tmp",
+        instruction: "merge them",
+        previous: "",
+        context: ["#1"],
+        automatic: false,
+        later: [],
+        pullRequests: [
+          {
+            host: "github.com",
+            repository: "acme/web",
+            number: 1,
+            expectedHeadSha: "a".repeat(40),
+            expectedBaseBranch: "main",
+          },
+        ],
+        modelSelection: selection,
+        projectId,
+      })
+      .pipe(Effect.exit);
+    expect(Exit.isFailure(permission)).toBe(true);
+    expect(calls.splice(0)).toEqual(isUsable ? [selection] : []);
     const generated = yield* service
       .generateThreadTitle({
         cwd: "/tmp",

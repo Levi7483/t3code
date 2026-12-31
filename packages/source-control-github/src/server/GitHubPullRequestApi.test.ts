@@ -2179,6 +2179,171 @@ layer("GitHubPullRequestApi.layer", (it) => {
       },
     },
   });
+  const page = (nodes: unknown[]) => ({
+    nodes,
+    totalCount: nodes.length,
+    pageInfo: { hasNextPage: false },
+  });
+  const strictState = (changes: Record<string, unknown> = {}) => {
+    const {
+      data: { repository },
+    } = coreResponse({
+      id: "PR_7",
+      headRefOid: "a".repeat(40),
+      headRepositoryOwner: { login: "acme" },
+      isMergeQueueEnabled: false,
+      mergeStateStatus: "CLEAN",
+      latestOpinionatedReviews: page([]),
+      reviewThreads: page([]),
+      statusCheckRollup: null,
+      ...changes,
+    });
+    return {
+      data: {
+        repository: {
+          ...repository,
+          nameWithOwner: "acme/web",
+          defaultBranchRef: { name: "main" },
+        },
+      },
+    };
+  };
+  it.effect.each([
+    [{ isDraft: true }, /draft/i],
+    [{ reviewDecision: "REVIEW_REQUIRED" }, /approval/i],
+    [{ reviewDecision: "CHANGES_REQUESTED" }, /changes/i],
+    [
+      {
+        reviewDecision: "APPROVED",
+        latestOpinionatedReviews: page([{ state: "CHANGES_REQUESTED" }]),
+      },
+      /changes/i,
+    ],
+    [{ reviewThreads: page([{ isResolved: false }]) }, /thread/i],
+    [{ reviewThreads: { ...page([]), totalCount: 1 } }, /incomplete|verify/i],
+    [{ isMergeQueueEnabled: true }, /queue/i],
+    [{ mergeable: "CONFLICTING" }, /conflict/i],
+    [{ autoMergeRequest: { mergeMethod: "MERGE" } }, /auto/i],
+    [{ mergeStateStatus: "BLOCKED" }, /blocked/i],
+  ] as const)("merge instruction E8 refuses %j", (changes, reason) =>
+    Effect.gen(function* () {
+      route(["InstructedMerge", strictState(changes)]);
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      expect((yield* cli.readForInstructedMerge(pullRequestInput)).blocker).toMatch(reason);
+    }),
+  );
+  it.effect.each([
+    ["none", null],
+    ["unknown", { state: "SUCCESS", contexts: { ...page([]), totalCount: 1 } }],
+    [
+      "passing",
+      { state: "SUCCESS", contexts: page([{ __typename: "StatusContext", state: "SUCCESS" }]) },
+    ],
+    [
+      "pending",
+      { state: "PENDING", contexts: page([{ __typename: "StatusContext", state: "PENDING" }]) },
+    ],
+    [
+      "failing",
+      { state: "FAILURE", contexts: page([{ __typename: "StatusContext", state: "FAILURE" }]) },
+    ],
+    [
+      "failing",
+      {
+        state: "SUCCESS",
+        contexts: page([
+          { __typename: "CheckRun", status: "COMPLETED", conclusion: "SKIPPED", isRequired: true },
+        ]),
+      },
+    ],
+  ] as const)("merge instruction E8 distinguishes %s checks", (expected, statusCheckRollup) =>
+    Effect.gen(function* () {
+      route(["InstructedMerge", strictState({ statusCheckRollup })]);
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      expect((yield* cli.readForInstructedMerge(pullRequestInput)).checks).toBe(expected);
+    }),
+  );
+  it.effect.each(["clean", "queue", "late queue", "claim lost", "base", "head", "native"] as const)(
+    "merge instruction C6 guards a single pinned send: %s",
+    (mode) =>
+      Effect.gen(function* () {
+        const head = "a".repeat(40);
+        const native = mode === "native";
+        route(
+          [
+            "query PullRequestActionState",
+            actionState({
+              headRefOid: head,
+              isMergeQueueEnabled: mode === "queue",
+              mergeStateStatus: "CLEAN",
+              baseRef: noBranchRules,
+            }),
+          ],
+          [
+            "InstructedMerge",
+            strictState({
+              isMergeQueueEnabled: mode === "late queue" || mode === "queue",
+              headRefOid: mode === "head" ? "b".repeat(40) : head,
+              baseRefName: mode === "base" ? "other" : "main",
+              stack: native
+                ? {
+                    number: 3,
+                    size: 1,
+                    baseRefName: "main",
+                    entries: page([{ position: 1, pullRequest: { number: 7, state: "OPEN" } }]),
+                  }
+                : null,
+            }),
+          ],
+          [
+            "stacks?pull_request=7",
+            [
+              {
+                number: 3,
+                url: "https://api.github.com/repos/acme/web/stacks/3",
+                base: { ref: "main" },
+                pull_requests: [
+                  { number: 7, head: { ref: "feature", sha: head }, state: "open", draft: false },
+                ],
+              },
+            ],
+          ],
+          ["PullRequestBaseMergeRules", branchMergeRules(branchRules([pullRequestRule("SQUASH")]))],
+          ["merge-async", { status: "merged", details: {} }],
+        );
+        let claims = 0;
+        const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+        yield* cli
+          .runPullRequestAction({
+            ...pullRequestInput,
+            action: "merge",
+            mergeMethod: "squash",
+            expectedHeadSha: head,
+            ...(native
+              ? { stackNumber: 3, expectedStackHeads: [{ number: 7, headSha: head }] }
+              : {}),
+            directOnly: {
+              expectedBaseBranch: "main",
+              beforeSend: Effect.sync(() => {
+                claims++;
+                return mode !== "claim lost";
+              }),
+            },
+          })
+          .pipe(Effect.exit);
+        expect(variablesOf("enqueuePullRequest(")).toEqual([]);
+        expect(variablesOf("enablePullRequestAutoMerge(")).toEqual([]);
+        expect(variablesOf("mergePullRequest(")).toEqual(
+          mode === "clean"
+            ? [{ input: { pullRequestId: "PR_7", mergeMethod: "SQUASH", expectedHeadOid: head } }]
+            : [],
+        );
+        expect(restCallsTo("merge-async").map((c) => c.body)).toEqual(
+          native ? [{ merge_method: "squash", merge_action: "default", sha: head }] : [],
+        );
+        expect(claims).toBe(mode === "clean" || native || mode === "claim lost" ? 1 : 0);
+      }),
+  );
   const mergeMessage = (body: string, isMergeQueueEnabled = false) => ({
     data: {
       repository: {
