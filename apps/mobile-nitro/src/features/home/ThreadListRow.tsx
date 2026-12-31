@@ -48,7 +48,10 @@ import {
 } from "@t3tools/client-runtime/state/thread-provider-instance";
 import type { EnvironmentThreadSearchMatch } from "@t3tools/client-runtime/state/thread-search";
 import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
-import { shouldRecedeThreadListRow } from "@t3tools/client-runtime/state/thread-status";
+import {
+  shouldRecedeThreadListRow,
+  testQueueStatus,
+} from "@t3tools/client-runtime/state/thread-status";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import {
   isDefaultSidebarRowLayout,
@@ -567,7 +570,7 @@ function preloadRowIcons(theme: Theme, tone: ThreadRowTone) {
 }
 
 type StatusThread = Parameters<typeof resolveThreadListRowStatus>[0] &
-  Pick<EnvironmentThreadShell, "goal" | "runtime" | "titleRegeneration">;
+  Pick<EnvironmentThreadShell, "goal" | "runtime" | "titleRegeneration" | "testQueue">;
 
 /** What a card shows of its thread's state; the list row and the Thread rows preview share it. */
 function threadCardStatus(
@@ -578,6 +581,7 @@ function threadCardStatus(
   const status = resolveThreadListRowStatus(thread);
   const isUnread = status === "ready" && threadHasUnseenCompletion(thread);
   const showsWoke = status === "ready" && wokeAt !== null;
+  const wait = status === "working" ? testQueueStatus(thread.testQueue) : null;
   const busy = status === "preparing" || status === "working" || status === "waiting";
   const recede = shouldRecedeThreadListRow({
     status,
@@ -589,17 +593,20 @@ function threadCardStatus(
   return {
     status,
     showsWoke,
-    entry:
-      status === "working" && thread.goal?.status === "active"
+    entry: wait
+      ? { ...STATUS_BY_STATUS.working!, label: wait.label }
+      : status === "working" && thread.goal?.status === "active"
         ? GOAL_STATUS
         : // A completion read from rows that are still checking in can be old news.
           (STATUS_BY_STATUS[status] ?? (isUnread && !syncing ? DONE_STATUS : undefined)),
     /** When the timer after the label started, or null for no timer. */
-    timerStartedAt: !busy
-      ? null
-      : status === "waiting"
-        ? (thread.latestRun?.completedAt ?? null)
-        : resolveThreadWorkingStartedAt(thread),
+    timerStartedAt: wait
+      ? wait.startedAt
+      : !busy
+        ? null
+        : status === "waiting"
+          ? (thread.latestRun?.completedAt ?? null)
+          : resolveThreadWorkingStartedAt(thread),
     showsTimer: busy,
     recede,
     muteTitle:

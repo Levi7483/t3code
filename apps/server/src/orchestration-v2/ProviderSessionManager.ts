@@ -89,6 +89,7 @@ import {
   latestStartedRun,
   mergeRestartCancelledBackgroundWork,
 } from "./RestartBackgroundNote.ts";
+import { makeTestQueueTracker } from "./testQueueSignal.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
@@ -3619,16 +3620,17 @@ export const layerWithOptions = (
         return { persist, cancel };
       };
 
-      const startEventPump = (
+      const startEventPump = Effect.fn("ProviderSessionManager.startEventPump")(function* (
         entry: LiveSessionEntry,
         sessionClosed: Deferred.Deferred<void>,
         initialPersisted: OrchestrationV2ProviderSession,
-      ) => {
+      ) {
         let stoppedByProvider = false;
         let lastSessionStatus = entry.runtime.providerSession.status;
         const retryStalls = makeRetryStallWatch(entry);
+        const testQueue = makeTestQueueTracker();
         const sessionUpdates = makeSessionUpdatePersister(entry, initialPersisted);
-        return entry.runtime.events.pipe(
+        return yield* entry.runtime.events.pipe(
           // Several adapters never end their event stream, and a parked pump retains the whole session.
           Stream.interruptWhen(Deferred.await(sessionClosed)),
           Stream.runForEach((nativeEvent) => {
@@ -3637,6 +3639,14 @@ export const layerWithOptions = (
             if (nativeEvent.type === "command_output.delta") {
               return refreshPinnedIdle(entry).pipe(
                 Effect.andThen(commandOutput.append(nativeEvent)),
+                Effect.andThen(
+                  testQueue.tracks(nativeEvent.itemId)
+                    ? Effect.gen(function* () {
+                        const update = testQueue.read(nativeEvent, yield* Clock.currentTimeMillis);
+                        if (update) yield* publishToSubscribers(entry.eventSubscribers, update);
+                      })
+                    : Effect.void,
+                ),
               );
             }
             // A query process can exit under a live session, after the run's last event.
@@ -3675,7 +3685,14 @@ export const layerWithOptions = (
                 return next;
               });
             }
-            const tracked = retryStalls.track(nativeEvent);
+            const tracked = retryStalls.track(
+              nativeEvent.type === "turn_item.updated"
+                ? testQueue.observe(
+                    nativeEvent,
+                    isOrchestrationV2WorkActive(nativeEvent.turnItem.status),
+                  )
+                : nativeEvent,
+            );
             const event = tracked.event;
             const armRetryStall = retryStalls.update(tracked);
             const releaseLiveOutput =
@@ -3830,7 +3847,7 @@ export const layerWithOptions = (
           ),
           Effect.forkIn(layerScope),
         );
-      };
+      });
 
       // A reconfigured instance stops its processes; a cached session on it would fail every turn.
       const releaseWhenRetired = Effect.fn("ProviderSessionManager.releaseWhenRetired")(function* (

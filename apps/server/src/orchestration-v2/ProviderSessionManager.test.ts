@@ -7,6 +7,8 @@ import {
   EnvironmentId,
   EventId,
   ProjectId,
+  RunId,
+  TurnItemId,
   ThreadId,
   type ProviderSessionId,
 } from "@t3tools/contracts/baseSchemas";
@@ -69,7 +71,12 @@ import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
-import { makeRun } from "../../testkit/PersistenceFixtures.ts";
+import { makeRun, makeTurnItem } from "../../testkit/PersistenceFixtures.ts";
+import { deriveTestQueue } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import type { ApplicationStoredEvent } from "@t3tools/contracts/applicationEvent";
+import { makeShellChangeLog, shellReplayFromChanges } from "./ShellChangeLog.ts";
+import { shouldPublishShellApplicationEvent } from "./ShellStream.ts";
+import { makeTestQueueTracker } from "./testQueueSignal.ts";
 import { layerRealGit } from "../../testkit/ProviderTurnStartFixtures.ts";
 import * as RuntimeLayer from "./runtimeLayer.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
@@ -3161,6 +3168,110 @@ it.effect(
       );
     }),
 );
+
+function queueFixture() {
+  const tracker = makeTestQueueTracker();
+  const threadId = ThreadId.make("worker");
+  const runId = RunId.make("run");
+  const item = makeTurnItem(threadId, TurnItemId.make("tests"), DateTime.makeUnsafe(100), {
+    type: "command_execution",
+    input: "check",
+    status: "running",
+    runId,
+  });
+  const start = { type: "turn_item.updated", driver: CODEX_DRIVER, turnItem: item } as const;
+  const snapshot = (output: string, now = 100) =>
+    tracker.observe(
+      { ...start, turnItem: { ...item, output, updatedAt: DateTime.makeUnsafe(now) } },
+      true,
+    ).turnItem;
+  return { tracker, threadId, runId, item, start, snapshot };
+}
+
+it("only an explicitly queued command can make the whole run wait for tests", () => {
+  const { tracker, threadId, runId, item, start } = queueFixture();
+  const itemId = item.id;
+  const read = (chunk: string, now = 100) =>
+    tracker.read(
+      { type: "command_output.delta", driver: CODEX_DRIVER, threadId, itemId, chunk },
+      now,
+    )?.turnItem;
+  tracker.observe(start, true);
+  assert.isUndefined(read("T3_TEST_"));
+  const queued = read("QUEUE 2\r\n");
+  assert.isDefined(queued);
+  assert.deepEqual(deriveTestQueue(runId, [queued]), { ahead: 2, since: 100 });
+  assert.isUndefined(deriveTestQueue(runId, [queued, { ...item, id: TurnItemId.make("other") }]));
+  assert.isUndefined(deriveTestQueue(null, [queued]));
+  assert.isUndefined(read("T3_TEST_QUEUE 2\n"));
+  const next = read("T3_TEST_QUEUE 0\n", 500);
+  assert.isDefined(next);
+  assert.deepEqual(deriveTestQueue(runId, [next]), { ahead: 0, since: 100 });
+  const running = read("T3_TEST_RUNNING\n");
+  assert.isDefined(running);
+  assert.isUndefined(deriveTestQueue(runId, [running]));
+  assert.isUndefined(read("T3_TEST_QUEUE 3\n"));
+  tracker.observe(start, true);
+  assert.isUndefined(read("T3_TEST_QUEUE 3\n"));
+  tracker.observe(start, false);
+  tracker.observe(start, true);
+  read("T3_TEST_QUEUE 1\n");
+  const end = tracker.observe({ ...start, turnItem: { ...item, status: "cancelled" } }, false);
+  assert.isUndefined(deriveTestQueue(runId, [end.turnItem]));
+  assert.isUndefined(read("T3_TEST_QUEUE 1\n"));
+});
+
+it("queue snapshots preserve the original wait through partial trailing lines", () => {
+  const { snapshot, runId } = queueFixture();
+  const wait = (output: string, now: number) => deriveTestQueue(runId, [snapshot(output, now)]);
+  assert.deepEqual(wait("T3_TEST_QUEUE 2", 100), { ahead: 2, since: 100 });
+  assert.deepEqual(wait("T3_TEST_QUEUE 2\nT3_TEST_", 200), { ahead: 2, since: 100 });
+  assert.deepEqual(wait("T3_TEST_QUEUE 2\nT3_TEST_QUEUE 1", 300), { ahead: 1, since: 100 });
+  assert.isUndefined(wait("T3_TEST_RUNNING", 400));
+  assert.isUndefined(wait("T3_TEST_QUEUE 3", 500));
+});
+
+it("queue signal cannot opt in after ordinary output until settlement", () => {
+  const { snapshot, runId, tracker, start } = queueFixture();
+  snapshot("ordinary output");
+  assert.isUndefined(deriveTestQueue(runId, [snapshot("T3_TEST_QUEUE 2")]));
+  tracker.observe(start, false);
+  assert.equal(deriveTestQueue(runId, [snapshot("T3_TEST_QUEUE 2")])?.ahead, 2);
+});
+
+it("publishes sole queue changes live and on resume when a worker starts and ends another command", () => {
+  const { snapshot, runId, tracker, start, threadId, item } = queueFixture();
+  const log = makeShellChangeLog();
+  const workers = new Set<string>([threadId]);
+  const queued = snapshot("T3_TEST_QUEUE 2");
+  const other = (status: "running" | "completed") =>
+    tracker.observe(
+      { ...start, turnItem: { ...item, id: TurnItemId.make("other"), status } },
+      status === "running",
+    ).turnItem;
+  const publish = (sequence: number, payload: typeof queued) => {
+    const event = {
+      sequence,
+      commandId: null,
+      event: { threadId, type: "turn-item.updated", payload },
+    } as ApplicationStoredEvent;
+    log.record([event]);
+    return [
+      shouldPublishShellApplicationEvent(event, workers),
+      shellReplayFromChanges(log.changesAfter(sequence - 1)!.changes, sequence - 1, workers).length,
+    ];
+  };
+  assert.deepEqual(publish(1, queued), [true, 1]);
+  const running = other("running");
+  assert.isUndefined(deriveTestQueue(runId, [queued, running]));
+  assert.deepEqual(publish(2, running), [true, 1]);
+  assert.deepEqual(publish(3, other("running")), [false, 0]);
+  const finished = other("completed");
+  assert.deepEqual(deriveTestQueue(runId, [queued, finished]), { ahead: 2, since: 100 });
+  assert.deepEqual(publish(4, finished), [true, 1]);
+  assert.deepEqual(publish(5, snapshot("T3_TEST_RUNNING")), [true, 1]);
+  assert.deepEqual(publish(6, other("running")), [false, 0]);
+});
 
 it.effect("ProviderSessionManagerV2 refreshes a pinned idle session on command_output.delta", () =>
   Effect.gen(function* () {
