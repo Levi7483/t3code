@@ -262,7 +262,9 @@ function Interview({
                 threadRef={threadRef}
                 interview={interview}
                 waiting={sections.waiting}
-                actions={run.state !== "closed" && actions.canAnswer ? actions : null}
+                actions={
+                  run.state !== "closed" && !isFinishing(run) && actions.canAnswer ? actions : null
+                }
               />
             </Section>
           )}

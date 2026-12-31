@@ -141,6 +141,7 @@ it.effect("an initiative has one open run at a time, and opening it again change
         reviewState: null,
         reviewTries: 0,
         reviewCovers: null,
+        finish: null,
         createdAt: at(0),
         updatedAt: at(0),
       });

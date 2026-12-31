@@ -1024,6 +1024,59 @@ it.effect("nothing changes an accepted finish until it is settled, and closing d
   ),
 );
 
+it.effect("Keep after all is refused while an accepted finish is checked", () =>
+  withInterview((kit) =>
+    Effect.gen(function* () {
+      const { host, service, writes } = kit;
+      const run = yield* kit.start({ a: { number: 1 } });
+      const decisionId = yield* run.decide("a", "Dates?");
+      yield* run.end;
+      yield* service.answer({ ...run.ref, decisionId, answer: "change", text: "Luxon" });
+      yield* run.finish;
+      yield* run.decide("a", "Late?");
+      const late = (yield* run.interview).decisions.find(({ question }) => question === "Late?")!;
+      yield* service.answer({ ...run.ref, decisionId: late.id, answer: "keep" });
+      const { fingerprint } = yield* run.interview;
+      const answered = yield* Deferred.make<void>();
+      host.onRead = Deferred.await(answered);
+      writes();
+      yield* service.finish({ ...run.ref, fingerprint });
+      const keep = service.keepAfterAll({ ...run.ref, decisionId, round: 1 });
+      expect(yield* refusal(keep)).toMatchObject({
+        reason: "wrong-status",
+        message: expect.stringContaining("checking"),
+      });
+      yield* Deferred.succeed(answered, undefined);
+      yield* run.settle;
+      expect((yield* run.decisions)["Dates?"]).toMatchObject({ reworkState: "waiting" });
+      expect(writes()).toEqual([]);
+    }),
+  ),
+);
+
+it.effect("a finish that was dropped doesn't spoil the next one", () =>
+  withInterview((kit) =>
+    Effect.gen(function* () {
+      const { host, service, writes } = kit;
+      const run = yield* kit.start({ a: { number: 1 } });
+      yield* run.end;
+      const { fingerprint } = yield* run.interview;
+      const answered = yield* Deferred.make<void>();
+      host.onRead = Deferred.await(answered);
+      writes();
+      yield* service.finish({ ...run.ref, fingerprint });
+      yield* service.close(run.ref);
+      yield* service.reopen(run.ref);
+      const reopened = (yield* (yield* follow(service.subscribe(run.initiativeId))).next)!;
+      yield* service.finish({ ...run.ref, fingerprint: reopened.fingerprint });
+      yield* Deferred.succeed(answered, undefined);
+      yield* run.settle;
+      expect(yield* run.state).toBe("finished");
+      expect(writes()).toEqual(["ready #1"]);
+    }),
+  ),
+);
+
 it.effect("a restart settles a finish that was accepted, once", () =>
   withInterview(({ start, serve, runs, writes }) =>
     Effect.gen(function* () {

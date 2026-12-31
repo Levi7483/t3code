@@ -479,6 +479,50 @@ const make = Effect.gen(function* () {
     return facts;
   });
 
+  /** Settles every answer and releases what none of them holds back, or refuses. */
+  const settleAnswers = Effect.fnUntraced(function* (
+    run: StoredRun,
+    fingerprint: string,
+    unfinishedWorkers: ReadonlyArray<string>,
+  ) {
+    const { runId } = run;
+    const facts = yield* readSettleable(run, fingerprint, unfinishedWorkers);
+    const { decisions, pullRequests: rows } = facts;
+    const settled = yield* Effect.forEach(decisions, (decision) => {
+      const settled = settleAnswer(decision, run.round, rows);
+      const values =
+        settled?.reworkState === "waiting" || decision.reworkState === "waiting"
+          ? { ...settled, pick: decision.pickToSave }
+          : settled;
+      return values === null
+        ? Effect.succeed(decision)
+        : Effect.as(runs.updateDecision(runId, decision.decisionId, values), {
+            ...decision,
+            ...values,
+            pick: decision.pick,
+          });
+    });
+    const round = run.round + 1;
+    // Of an answer that waits for longer, the proposed rework still counts.
+    const waiting = decisions.flatMap(({ decisionId, reworkState }) =>
+      reworkState === "waiting" ? [decisionId] : [],
+    );
+    if (waiting.length > 0) {
+      yield* tasks.transact(sql`
+        UPDATE initiative_task_plans SET rework_round = ${round}
+        WHERE coordinator_thread_id = ${run.coordinatorThreadId}
+          AND rework_round = ${run.round} AND ${sql.in("rework_decision_id", waiting)}
+      `);
+    }
+    const covered = yield* release(run, facts, releaseOf(rows, settled, round));
+    yield* runs.move({
+      runId,
+      from: [run.state],
+      to: (yield* isOver(run, round)) ? "finished" : "rework",
+      values: { round, ...covered, finish: null },
+    });
+  });
+
   /** Settles an accepted finish, unless a look at the host shows that something is new. */
   const settleFinish = Effect.fn("InitiativeInterviewService.settleFinish")(
     function* (runId: InitiativeRunId) {
@@ -495,48 +539,13 @@ const make = Effect.gen(function* () {
       if (before === null) return;
       const settle = Effect.gen(function* () {
         const { titles } = yield* readWork(before.run);
-        yield* runs.transact(
-          runId,
+        yield* sql.withTransaction(
           Effect.gen(function* () {
             const now = yield* readFinishing;
-            // One that was dropped and accepted anew needs a look of its own.
+            // One that was dropped and accepted anew needs a look of its own. This one then leaves
+            // the revision alone, as a change of it would make the new finish outdated.
             if (now?.fingerprint !== before.fingerprint) return;
-            const { run, fingerprint } = now;
-            const facts = yield* readSettleable(run, fingerprint, titles);
-            const { decisions, pullRequests: rows } = facts;
-            const settled = yield* Effect.forEach(decisions, (decision) => {
-              const settled = settleAnswer(decision, run.round, rows);
-              const values =
-                settled?.reworkState === "waiting" || decision.reworkState === "waiting"
-                  ? { ...settled, pick: decision.pickToSave }
-                  : settled;
-              return values === null
-                ? Effect.succeed(decision)
-                : Effect.as(runs.updateDecision(runId, decision.decisionId, values), {
-                    ...decision,
-                    ...values,
-                    pick: decision.pick,
-                  });
-            });
-            const round = run.round + 1;
-            // Of an answer that waits for longer, the proposed rework still counts.
-            const waiting = decisions.flatMap(({ decisionId, reworkState }) =>
-              reworkState === "waiting" ? [decisionId] : [],
-            );
-            if (waiting.length > 0) {
-              yield* tasks.transact(sql`
-                UPDATE initiative_task_plans SET rework_round = ${round}
-                WHERE coordinator_thread_id = ${run.coordinatorThreadId}
-                  AND rework_round = ${run.round} AND ${sql.in("rework_decision_id", waiting)}
-              `);
-            }
-            const covered = yield* release(run, facts, releaseOf(rows, settled, round));
-            yield* runs.move({
-              runId,
-              from: [run.state],
-              to: (yield* isOver(run, round)) ? "finished" : "rework",
-              values: { round, ...covered, finish: null },
-            });
+            yield* runs.transact(runId, settleAnswers(now.run, now.fingerprint, titles));
           }),
         );
       });
@@ -712,7 +721,7 @@ const make = Effect.gen(function* () {
           // By an earlier click of the same button.
           if (run.state === "finished" || isFinishing(run)) return;
           const { titles } = isWaiting(run) ? yield* readUnfinished(run) : { titles: [] };
-          yield* readSettleable(run, fingerprint, titles);
+          yield* readSettleable(run, fingerprint, [...new Set(titles)]);
           yield* runs.move({
             runId: run.runId,
             from: [run.state],
@@ -733,9 +742,10 @@ const make = Effect.gen(function* () {
     "InitiativeInterviewService.keepAfterAll",
   )(function* ({ decisionId, round, ...input }) {
     const { runId } = input;
-    const { workerIds, titles } = yield* Effect.flatMap(readRun(input), readWork).pipe(
-      Effect.mapError(checkFailed),
-    );
+    const before = yield* Effect.mapError(readRun(input), checkFailed);
+    // The look below waits for that of the finish, which would be settled by then.
+    if (isFinishing(before)) return yield* refuse("wrong-status", STILL_CHECKING);
+    const { workerIds, titles } = yield* readWork(before);
     const isKept = yield* runs
       .transact(
         runId,
