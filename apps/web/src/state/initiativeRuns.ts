@@ -23,6 +23,18 @@ const initiativeRunsSupportedAtom = Atom.family((environmentId: EnvironmentId) =
 export const useInitiativeRunsSupported = (environmentId: EnvironmentId): boolean | null =>
   useAtomValue(initiativeRunsSupportedAtom(environmentId));
 
+const supervisedRunsSupportedAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make(
+    (get) =>
+      get(environmentPresentations.serverConfigsAtom).get(environmentId)?.environment.capabilities
+        .initiativeSupervisedRuns === true,
+  ),
+);
+
+/** Whether a run here can leave its questions to the user. An older server would answer them. */
+export const useSupervisedRunsSupported = (environmentId: EnvironmentId) =>
+  useAtomValue(supervisedRunsSupportedAtom(environmentId));
+
 const interviewAtom = ({ environmentId, threadId }: ScopedThreadRef) =>
   serverEnvironment.initiativeInterviewLive({ environmentId, input: { initiativeId: threadId } });
 
@@ -76,7 +88,10 @@ async function readRun(registry: AtomRegistry.AtomRegistry, threadRef: ScopedThr
 export const decidesOnItsOwn = async (
   registry: AtomRegistry.AtomRegistry,
   threadRef: ScopedThreadRef,
-) => (await readRun(registry, threadRef))?.state === "running";
+) => {
+  const run = await readRun(registry, threadRef);
+  return run?.state === "running" && run.supervised !== true;
+};
 
 /** How the initiative's run ended by itself after `sinceMs`, or null. */
 export async function readRunEnd(

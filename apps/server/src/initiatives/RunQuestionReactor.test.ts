@@ -306,6 +306,36 @@ it.effect(
     ),
 );
 
+it.effect("a supervised run never answers, and what it left open is answered once it isn't", () =>
+  withRun(({ worker, runId, ask, requestOf, reactor, rows, respond }, kit) =>
+    Effect.gen(function* () {
+      const supervise = (supervised: boolean) =>
+        kit.runs.move({ runId, from: ["running"], to: "running", values: { supervised } });
+      yield* supervise(true);
+      const statusOf = (asked: Effect.Success<ReturnType<typeof ask>>) =>
+        Effect.map(requestOf(asked), ({ status }) => status);
+      for (const questions of [[QUESTION], [OPTIONS_ONLY]]) {
+        const asked = yield* ask(worker, { questions });
+        yield* reactor.handle(asked.event);
+        yield* TestClock.adjust("2 days");
+        yield* reactor.sweep;
+        expect(yield* statusOf(asked)).toBe("pending");
+        yield* respond(asked);
+        yield* reactor.sweep;
+        expect(yield* statusOf(asked)).toBe("resolved");
+      }
+      expect(yield* rows).toEqual([]);
+
+      const open = yield* ask(worker);
+      yield* reactor.sweep;
+      expect(yield* statusOf(open)).toBe("pending");
+      yield* supervise(false);
+      yield* reactor.sweep;
+      expect(yield* statusOf(open)).toBe("resolved");
+    }),
+  ),
+);
+
 it.effect("a request reported before its questions is answered once they are there", () =>
   withRun(({ worker, ask, requestOf, reactor }) =>
     Effect.gen(function* () {

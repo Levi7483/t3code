@@ -229,12 +229,18 @@ const make = Effect.gen(function* () {
     };
   });
 
-  /** The goal of the autonomous run that is on, null without one. */
-  const readRunGoal = (id: ThreadId) =>
-    sql<{ readonly goal: string }>`
-      SELECT goal FROM initiative_runs
+  /** The autonomous run that is on, null without one. */
+  const readRunMode = (id: ThreadId) =>
+    sql<{ readonly goal: string; readonly supervised: number }>`
+      SELECT goal, supervised FROM initiative_runs
       WHERE coordinator_thread_id = ${id} AND state IN ('first-questions', 'running')
-    `.pipe(Effect.mapBoth({ onFailure: readFailed, onSuccess: ([run]) => run?.goal ?? null }));
+    `.pipe(
+      Effect.mapBoth({
+        onFailure: readFailed,
+        onSuccess: ([run]) =>
+          run === undefined ? null : { goal: run.goal, supervised: run.supervised === 1 },
+      }),
+    );
 
   const contextFor: InitiativeStore["Service"]["contextFor"] = Effect.fn(
     "InitiativeStore.contextFor",
@@ -245,9 +251,9 @@ const make = Effect.gen(function* () {
     const input = Effect.all([readRow(initiativeId), readMemory(initiativeId)]).pipe(
       Effect.map(([row, memory]) => ({ ...row, memory })),
     );
-    const runGoal = yield* readRunGoal(initiativeId);
+    const run = yield* readRunMode(initiativeId);
     if (role === "coordinator") {
-      const text = buildCoordinatorContext({ ...(yield* input), planApproval, runGoal });
+      const text = buildCoordinatorContext({ ...(yield* input), planApproval, run });
       return planApproval ? { role, text, noNativeAgents: true } : { role, text };
     }
     const saved = sql<{ readonly context: string }>`
@@ -257,7 +263,7 @@ const make = Effect.gen(function* () {
     if (existing !== undefined) return { role, text: existing.context };
     yield* sql`
       INSERT OR IGNORE INTO initiative_workers (thread_id, coordinator_thread_id, context, created_at)
-      VALUES (${threadId}, ${initiativeId}, ${buildWorkerContext({ ...(yield* input), runGoal })}, ${yield* now})
+      VALUES (${threadId}, ${initiativeId}, ${buildWorkerContext({ ...(yield* input), run })}, ${yield* now})
     `.pipe(Effect.mapError(saveFailed));
     const [stored] = yield* saved;
     return stored === undefined ? yield* notFound() : { role, text: stored.context };

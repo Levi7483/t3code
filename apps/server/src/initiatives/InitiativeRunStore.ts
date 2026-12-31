@@ -53,6 +53,8 @@ const StoredRun = Schema.Struct({
   runId: InitiativeRunId,
   coordinatorThreadId: ThreadId,
   goal: Schema.String,
+  /** Its questions wait for the user, and T3 answers none. */
+  supervised: Schema.BooleanFromBit,
   state: InitiativeRunState,
   round: Schema.Int,
   revision: Schema.Int,
@@ -177,6 +179,8 @@ interface OpenInput {
   readonly runId: InitiativeRunId;
   readonly initiativeId: ThreadId;
   readonly goal: string;
+  /** It then starts without first questions, as they can come at any time. */
+  readonly supervised?: boolean | undefined;
   readonly endsAt?: string | null | undefined;
   readonly questionsUntil?: string | null | undefined;
   readonly defaultBranch?: string | null | undefined;
@@ -193,6 +197,7 @@ interface MoveInput {
         Pick<
           StoredRun,
           | "goal"
+          | "supervised"
           | "endsAt"
           | "questionsUntil"
           | "round"
@@ -870,16 +875,18 @@ const make = Effect.gen(function* () {
             return yield* refuse("wrong-status", "This initiative already has an autonomous run.");
           }
           const at = yield* now;
+          const supervised = input.supervised ?? false;
           const run: StoredRun = {
             runId,
             coordinatorThreadId: initiativeId,
             goal,
-            state: "first-questions",
+            supervised,
+            state: supervised ? "running" : "first-questions",
             round: 1,
             revision: 0,
             startedAt: at,
             activeSince: at,
-            questionsUntil: input.questionsUntil ?? null,
+            questionsUntil: supervised ? null : (input.questionsUntil ?? null),
             endsAt: input.endsAt ?? null,
             endedAt: null,
             endReason: null,

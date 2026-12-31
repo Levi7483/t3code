@@ -439,8 +439,8 @@ type InitiativeThread = {
   /** Only the user can approve new work. */
   readonly planApproval: boolean;
   readonly memory: string;
-  /** The goal of the autonomous run that is on. */
-  readonly runGoal: string | null;
+  /** The autonomous run that is on. */
+  readonly run: { readonly goal: string; readonly supervised: boolean } | null;
 };
 
 /** One fake thread, one JSON object per line in a case file. */
@@ -469,6 +469,8 @@ export const McpToolUseCase = Schema.Struct({
     planApproval: Schema.optional(Schema.Boolean),
     /** An autonomous run with this goal is on, past its first questions. */
     runGoal: Schema.optional(Schema.String),
+    /** The user answers the questions of that run. */
+    runSupervised: Schema.optional(Schema.Boolean),
     /** T3 tells the coordinator which decisions of its run the user changed. Replaces `prompt`. */
     changedAnswers: Schema.optional(
       Schema.Array(
@@ -745,8 +747,8 @@ const EVAL_INITIATIVE = {
 const EVAL_TASK_TIME = "2026-12-01T09:00:00.000Z";
 const initiativeContext = (thread: InitiativeThread | undefined) => {
   if (thread === undefined) return undefined;
-  const { role, planApproval, memory, runGoal } = thread;
-  const input = { ...EVAL_INITIATIVE, memory, runGoal };
+  const { role, planApproval, memory, run } = thread;
+  const input = { ...EVAL_INITIATIVE, memory, run };
   return role === "worker"
     ? { role, text: buildWorkerContext(input) }
     : {
@@ -4125,13 +4127,14 @@ const main = Effect.gen(function* () {
         );
   // Codex has no native subagents; its cases with that role run as top-level threads.
   const baseKey = ({ setup }: McpToolUseCase) =>
-    `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.forge !== false}:${setup.world?.agentFeedback ?? defaultAgentFeedback}:${setup.initiative ?? ""}:${setup.memory ?? ""}:${setup.runGoal ?? ""}`;
+    `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.forge !== false}:${setup.world?.agentFeedback ?? defaultAgentFeedback}:${setup.initiative ?? ""}:${setup.memory ?? ""}:${setup.runSupervised === true}:${setup.runGoal ?? ""}`;
   const base = yield* buildFor("top", true, true, true);
-  const bases = new Map<string, Base>([[`top:true:true:true:${defaultAgentFeedback}:::`, base]]);
+  const bases = new Map<string, Base>([[`top:true:true:true:${defaultAgentFeedback}:::false:`, base]]);
   for (const testCase of selected) {
     const key = baseKey(testCase);
     if (bases.has(key)) continue;
-    const { initiative, memory = "", runGoal = null } = testCase.setup;
+    const { initiative, memory = "", runGoal, runSupervised = false } = testCase.setup;
+    const run = runGoal === undefined ? null : { goal: runGoal, supervised: runSupervised };
     const [role, device, browser, forge, feedback] = key.split(":") as [
       McpToolUseCase["setup"]["role"],
       string,
@@ -4147,7 +4150,7 @@ const main = Effect.gen(function* () {
         browser === "true",
         forge === "true",
         feedback as AgentFeedbackMode,
-        initiative && { role: initiative, planApproval, memory, runGoal },
+        initiative && { role: initiative, planApproval, memory, run },
       ),
     );
   }

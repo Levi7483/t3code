@@ -39,7 +39,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as InitiativePlanService from "./InitiativePlanService.ts";
 import * as InitiativeQueueService from "./InitiativeQueueService.ts";
 import { InitiativeRuns } from "./InitiativeRuns.ts";
-import { COORDINATOR_RUN_RULES } from "./initiativeRunRules.ts";
+import { coordinatorRunRules } from "./initiativeRunRules.ts";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import * as InitiativeRunWatch from "./InitiativeRunWatch.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
@@ -49,6 +49,7 @@ import { readInterviewFacts } from "./interviewFacts.ts";
 import { wasStoppedSince } from "./queueStop.ts";
 import { isReworkApproved, reworkGaps, reworkTasks } from "./runApproval.ts";
 import { isRunWorking, readDueEnd } from "./runEnd.ts";
+import { hasOpenRequest } from "./openRequests.ts";
 import * as RunMessages from "./runMessages.ts";
 import { queueProgress } from "./runProgress.ts";
 import { makeRunReviewer } from "./runReviewer.ts";
@@ -120,9 +121,14 @@ const checkFailed = failed("T3 Code couldn't check this, so nothing was changed.
 const later = (at: string | null) => (at === null ? Infinity : Date.parse(at));
 const isoAt = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 
+const goingOn = (run: StoredRun) =>
+  `This goes on with the earlier run${run.supervised ? "" : ", without first questions"}. The goal may have changed, so propose again what still waits and belongs to it.`;
+
 const startText = (run: StoredRun) =>
   [
-    "The user has switched on autonomous mode for this initiative and is about to leave.",
+    run.supervised
+      ? "The user has switched on supervised autonomous mode for this initiative. They stay available, and answer the questions that you and the workers ask."
+      : "The user has switched on autonomous mode for this initiative and is about to leave.",
     `The goal:\n${run.goal}`,
     ...(run.endsAt === null ? [] : [`The run ends at ${run.endsAt}.`]),
     ...(run.state === "first-questions"
@@ -130,10 +136,12 @@ const startText = (run: StoredRun) =>
           "First, ask your fundamental questions now, all at once, with your question tool: only those whose answer changes what gets built. The user is still here for them. Nothing starts until they are over: they are answered, or T3 tells you to decide. If you have none, call initiative_run_report with no-questions.",
           "Then go on without the user.",
         ]
-      : [
-          `This goes on with the earlier run, without first questions. The goal may have changed, so propose again what still waits and belongs to it.`,
-        ]),
-    `Until the run ends:\n${COORDINATOR_RUN_RULES.join("\n")}`,
+      : run.supervised && run.activeSince === run.startedAt
+        ? [
+            "Start now: propose the tasks that the goal needs. Ask when a question comes up, and go on with everything that doesn't depend on the answer.",
+          ]
+        : [goingOn(run)]),
+    `Until the run ends:\n${coordinatorRunRules(run).join("\n")}`,
   ].join("\n\n");
 
 const idleText = (run: StoredRun, stuck: ReadonlyArray<string>) =>
@@ -342,6 +350,7 @@ const make = Effect.gen(function* () {
               runId,
               initiativeId,
               goal,
+              supervised: input.supervised,
               endsAt,
               questionsUntil: isoAt(now + QUESTIONS_MS),
               ...mainline,
@@ -375,7 +384,7 @@ const make = Effect.gen(function* () {
               runId,
               from: ["ended", "rework", "closed"],
               to: "running",
-              values: { goal, endsAt },
+              values: { goal, endsAt, supervised: input.supervised },
             });
             if (!isMoved) return yield* changed;
           }
@@ -606,12 +615,24 @@ const make = Effect.gen(function* () {
     return yield* wasStoppedSince(sql, initiativeId, since);
   });
 
-  /** Asks the coordinator once for more work when nothing goes on, and ends the run after that. */
+  /** With no worker working: something is asked of the user, or a worker can't go on without them. */
+  const isUserNeeded = Effect.fnUntraced(function* (run: StoredRun) {
+    const { coordinatorThreadId: initiativeId, reviewThreadId } = run;
+    return (
+      (yield* hasOpenRequest(sql, initiativeId)) ||
+      (yield* readUnfinished(initiativeId)).some((threadId) => threadId !== reviewThreadId)
+    );
+  });
+
+  /**
+   * Asks the coordinator once for more work when nothing goes on, and ends the run after that. A
+   * supervised run stays on for as long as something waits for the user.
+   */
   const lookForWork = Effect.fnUntraced(function* (run: StoredRun, isBeingChecked: boolean) {
     const { runId, coordinatorThreadId: initiativeId } = run;
     const list = yield* queue.list(initiativeId);
     const facts = yield* tasks.facts(initiativeId);
-    const { isGoing, isHeld, stuck } = queueProgress(list, facts);
+    const { isGoing, isHeld, awaitsUser, stuck } = queueProgress(list, facts);
     const working = yield* workerStart.countRunning(initiativeId, { except: run.reviewThreadId });
     if (run.idleAskedAt !== null && working > 0) {
       yield* runs.move({
@@ -629,6 +650,7 @@ const make = Effect.gen(function* () {
       (yield* reading(
         hasThreadStopped(work, initiativeId, "coordinator", { ignoresWaiting: true }),
       )) &&
+      !(run.supervised && (yield* isUserNeeded(run))) &&
       !(yield* isStoppedByUser(run));
     if (!isIdle) {
       idleSince.delete(runId);
@@ -643,7 +665,12 @@ const make = Effect.gen(function* () {
       const notDone = stuck.length === 0 ? [] : ["Not done:", ...stuck.map((line) => `- ${line}`)];
       return Effect.as(end(run, "nothing-left", [...why, ...notDone].join("\n") || null), now);
     };
-    if (run.idleAskedAt !== null && (yield* isAsked(run))) return yield* giveUp();
+    if (run.idleAskedAt !== null && (yield* isAsked(run))) {
+      if (!run.supervised || !awaitsUser) return yield* giveUp();
+      // What the user decides takes a moment to reach the coordinator.
+      idleSince.delete(runId);
+      return Infinity;
+    }
     const shell = yield* projections.getThreadShell(initiativeId);
     if (shell?.lastErrorClass === "usage_limit") {
       return yield* giveUp(
@@ -1002,7 +1029,9 @@ const make = Effect.gen(function* () {
     switch (input.report) {
       case "no-questions":
         if (run.state !== "running" && !(yield* endQuestions(run.runId))) return yield* notRunning;
-        return "The run goes on without the user now. Propose the tasks that the goal needs.";
+        return run.supervised
+          ? "The run goes on. Propose the tasks that the goal needs."
+          : "The run goes on without the user now. Propose the tasks that the goal needs.";
       case "goal-reached": {
         const isEnded = yield* runs.transact(
           run.runId,
@@ -1013,6 +1042,12 @@ const make = Effect.gen(function* () {
               return yield* refuse(
                 "wrong-status",
                 "A second model still checks a task that you marked as inside the goal. Report this again when that is over, or cancel the task.",
+              );
+            }
+            if (now.supervised && (yield* hasOpenRequest(sql, initiativeId))) {
+              return yield* refuse(
+                "wrong-status",
+                "A question or a permission request still waits for the user. Go on with what doesn't depend on it, or end your turn, and report this again after the answer. Stop the agent that asked if its work is no longer needed.",
               );
             }
             return yield* end(now, "goal-reached");
@@ -1027,6 +1062,12 @@ const make = Effect.gen(function* () {
           Effect.gen(function* () {
             const now = yield* runs.current(initiativeId);
             if (now?.runId !== run.runId || now.state !== "running") return false;
+            if (now.supervised) {
+              return yield* refuse(
+                "wrong-status",
+                "The user is available in this run, so it doesn't end for a question. Ask them with your question tool, and go on with what doesn't depend on the answer.",
+              );
+            }
             yield* runs.record({
               threadId,
               source: "t3",

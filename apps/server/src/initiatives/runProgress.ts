@@ -12,6 +12,13 @@ type Listed = Pick<InitiativeTask, "id" | "title" | "worker" | "resolution" | "p
 const STOPPED = ["failed", "interrupted", "cancelled", "rolled_back"];
 const PASSING_WAITS = ["slot", "shared-folder", "retry"];
 
+/** Whether a task without a worker can go on once the user decides about it or fixes something. */
+const awaitsUser = (plan: InitiativeTaskPlan) =>
+  plan.queued
+    ? plan.problem !== undefined || plan.waiting?.kind === "issue"
+    : (plan.approval === "proposed" || plan.approval === "changed") &&
+      plan.run?.userDecides !== true;
+
 const waitText = (plan: InitiativeTaskPlan, titleOf: (id: InitiativeTaskId) => string) => {
   if (plan.problem !== undefined) return plan.problem;
   const wait = plan.waiting;
@@ -81,6 +88,17 @@ export const queueProgress = (
     /** Tasks that the user keeps from starting, with a Stop or a limit of none. */
     isHeld: queued.length > 0 && (queue?.stopped != null || queue?.limit === 0),
     isGoing: going.size > 0,
+    /** Something waits for the user, other than what they kept to themselves. */
+    awaitsUser: facts.some(({ task: { id }, outcome }) => {
+      const task = byId.get(id);
+      return (
+        outcome === null &&
+        task?.plan !== undefined &&
+        !task.plan.starting &&
+        !hasLiveWorker(task) &&
+        awaitsUser(task.plan)
+      );
+    }),
     stuck,
   };
 };
