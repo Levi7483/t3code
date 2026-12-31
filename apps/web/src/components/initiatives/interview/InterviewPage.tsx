@@ -506,7 +506,7 @@ function FinishBar({
     (openQuestion.id === step || openQuestion.id === following);
   return (
     <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-t border-border px-4 py-3 text-sm">
-      <div role="status" className="min-w-0 flex-1">
+      <p role="status" className="flex-1">
         {required === 0 ? (
           <T>Nothing needs your answer.</T>
         ) : isTotalOpen ? (
@@ -521,11 +521,11 @@ function FinishBar({
           )}`
         )}
         {following === undefined && !isBehind && interview.finishBlocker != null ? (
-          <p className="max-h-24 overflow-y-auto text-warning-foreground wrap-anywhere">
+          <span className="block max-h-24 overflow-y-auto text-warning-foreground wrap-anywhere">
             {interview.finishBlocker}
-          </p>
+          </span>
         ) : null}
-      </div>
+      </p>
       {error === null ? null : (
         <p role="alert" className="basis-full text-destructive">
           {error}
