@@ -1583,6 +1583,10 @@ it("a column of a long list shows 50 cards and then more, and Done its latest fi
   await showsTitles("Done", ["Task 2", ...latest.slice(0, 4)]);
   await expect.element(header("Done")).toMatchTextContent(/^Done\s*\(?101\)?$/);
   await expect.element(older.getByText(latest[4]!, { exact: true })).toBeVisible();
+  // Going back to an older one keeps its list open, and does not keep the card once it is hidden.
+  await older.getByRole("button", { name: latest[5]!, exact: true }).click();
+  await taskButton("Back to tasks").click();
+  await expect.element(older.getByText(latest[5]!, { exact: true })).toBeVisible();
   await button("Hide older completions").click();
   await expect.element(older).not.toBeInTheDocument();
   await expect.element(button("Show 96 older completions")).toBeVisible();

@@ -37,6 +37,7 @@ export type InitiativeTaskIssue = typeof InitiativeTaskIssue.Type;
 
 /** Without the title that Linear puts after `/<workspace>/issue/<KEY>`, which can change. */
 export const initiativeIssueAddress = ({ tracker, url }: InitiativeTaskIssue): string => {
+  if (!URL.canParse(url)) return url;
   const { host, pathname } = new URL(url);
   const address = `${host}${pathname.replace(/\/+$/, "")}`.toLowerCase();
   return tracker === "linear"

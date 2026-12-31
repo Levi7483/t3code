@@ -87,7 +87,7 @@ interface WorkerPullRequest {
   /** Null while unknown. */
   readonly state: PullRequestState | null;
   readonly stacked: boolean;
-  /** Approved, with no check left to pass. */
+  /** Approved, with no check left to pass, and nothing known that prevents the merge. */
   readonly ready: boolean;
   readonly mergedAt: string | null;
 }
@@ -103,13 +103,24 @@ function workerPullRequests(
   const isOnBranch = (link: (typeof linked)[number]) =>
     branchKey !== null && threadPullRequestKeysEqual(link, branchKey);
   const all = linked.map((link): WorkerPullRequest => {
-    const { state = null, reviewDecision, checksState, mergedAt = null } = link.snapshot ?? {};
+    const {
+      state = null,
+      reviewDecision,
+      checksState,
+      isDraft,
+      mergeability,
+      mergedAt = null,
+    } = link.snapshot ?? {};
     return {
       number: link.number,
       state,
       stacked: isOnlyInStack(link, thread.branch) && !isOnBranch(link),
       // An older server leaves the checks out, which is not the same as having none.
-      ready: reviewDecision === "approved" && (checksState === "passing" || checksState === null),
+      ready:
+        reviewDecision === "approved" &&
+        (checksState === "passing" || checksState === null) &&
+        isDraft !== true &&
+        mergeability !== "conflicting",
       mergedAt,
     };
   });
@@ -137,7 +148,7 @@ function savedPullRequests(
 
 /**
  * What the pull requests of finished work wait for: a review or checks, a merge once none is left
- * to pass, or nothing. `unknown` when none is known to be open and one could not be read.
+ * to pass, or nothing. `unknown` when none is known to be waiting and one could not be read.
  */
 export type InitiativeReview = "awaiting" | "ready" | "unknown" | "none";
 
@@ -145,8 +156,9 @@ export function initiativeReview(
   pullRequests: ReadonlyArray<Pick<WorkerPullRequest, "state"> & { readonly ready?: boolean }>,
 ): InitiativeReview {
   const open = pullRequests.filter(({ state }) => state === "open");
-  if (open.length > 0) return open.every(({ ready }) => ready === true) ? "ready" : "awaiting";
-  return pullRequests.some(({ state }) => state === null) ? "unknown" : "none";
+  if (open.some(({ ready }) => ready !== true)) return "awaiting";
+  if (pullRequests.some(({ state }) => state === null)) return "unknown";
+  return open.length > 0 ? "ready" : "none";
 }
 
 export function initiativeWorkerReview(

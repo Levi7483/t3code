@@ -200,9 +200,9 @@ export function TaskColumn({
     if (rows.length > limit && more > 0) setLimit(Math.min(rows.length, limit + more));
   }
   const shown = rows.filter(({ task }, index) => index < limit || task.id === returnedTo);
-  const shownOlder = older.filter(
-    ({ task }, index) => (olderExpanded && index < olderLimit) || task.id === returnedTo,
-  );
+  const shownOlder = olderExpanded
+    ? older.filter(({ task }, index) => index < olderLimit || task.id === returnedTo)
+    : NO_ROWS;
   const shownCanceled = canceledExpanded ? canceled.slice(0, canceledLimit) : [];
   const workerName = useTaskWorkerNames(threadRef.environmentId, [
     ...shown,

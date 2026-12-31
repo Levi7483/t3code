@@ -547,6 +547,13 @@ describe("a board that changes while it is open", () => {
     ["one ready, one not", [link(1, approved("passing")), link(2)], "awaiting"],
     ["approved and passing", [link(1, approved("passing"))], "ready"],
     ["approved, without checks", [link(1, approved(null))], "ready"],
+    ["ready, but a draft", [link(1, { ...approved("passing"), isDraft: true })], "awaiting"],
+    [
+      "ready, but conflicting",
+      [link(1, { ...approved("passing"), mergeability: "conflicting" })],
+      "awaiting",
+    ],
+    ["one ready, one never read", [link(1, approved("passing")), link(2, null)], "unknown"],
     ["never read", [link(1, null)], "unknown"],
     ["closed", [link(1, { state: "closed" })], "none"],
     ["no pull request", [], "none"],
@@ -599,6 +606,7 @@ describe("a board that changes while it is open", () => {
         ...(externalId === undefined ? {} : { externalId }),
       },
     });
+    const badAddress = { issue: { ...issue("BAD-1").issue, url: "no address" } };
     const rows = [
       row("first", "todo", issue("WEB-1")),
       row("renamed", "todo", issue("web-1", undefined, "/new-title")),
@@ -610,9 +618,11 @@ describe("a board that changes while it is open", () => {
       row("queued", "queued", issue("WEB-3")),
       row("started", "working", issue("WEB-4")),
       row("split", "todo", issue("WEB-4")),
+      row("unreadable", "todo", badAddress),
+      row("readable", "todo", issue("BAD-1")),
     ];
     const { columns } = initiativeBoard(rows);
-    expect(ids(columns.todo)).toBe("first other plain alike split");
+    expect(ids(columns.todo)).toBe("first other plain alike split unreadable readable");
     expect(ids(columns.queued)).toBe("queued");
     // Holding the first card for a drag must not bring out its copy.
     const held = { todo: columns.todo.map(({ task }) => task.id), queued: [] };
