@@ -472,6 +472,8 @@ function FinishBar({
   const gt = useGT();
   const [isOpen, setIsOpen] = useState(false);
   const { required, unanswered, unpicked, toAnswer } = finishPreview(interview);
+  const blocker =
+    isBehind || unanswered.length + unpicked.length > 0 ? null : (interview.finishBlocker ?? null);
   const hasDraft = useHasUnsavedAnswer(toAnswer);
   const isSaving = useHasPendingSave(interview);
   const [keeping, setKeeping] = useState<string | null>(null);
@@ -520,6 +522,11 @@ function FinishBar({
             },
           )}`
         )}
+        {following === undefined && blocker !== null ? (
+          <span className="block max-h-24 overflow-y-auto text-warning-foreground wrap-anywhere">
+            {blocker}
+          </span>
+        ) : null}
       </p>
       {error === null ? null : (
         <p role="alert" className="basis-full text-destructive">
@@ -567,6 +574,7 @@ function FinishBar({
         </Button>
       )}
       <FinishDialog
+        blocker={blocker}
         interview={interview}
         actions={actions}
         open={isOpen}

@@ -840,10 +840,11 @@ it.effect("Keep after all doesn't release half-done rework", () =>
         `kept:1:${first}`,
         `kept:1:${second}`,
       ]);
-      expect(yield* refusal(run.finish)).toMatchObject({
-        message: expect.stringContaining("haven't been checked as they are now"),
-      });
+      const pending = (yield* run.interview).finishBlocker;
+      expect(pending).toContain("haven't been checked as they are now");
+      expect((yield* refusal(run.finish)).message).toBe(pending);
       yield* run.review;
+      expect((yield* run.interview).finishBlocker).toBeNull();
       yield* run.finish;
       expect(writes()).toEqual(["ready #1", "ready #2"]);
       expect(yield* run.state).toBe("finished");
@@ -893,15 +894,32 @@ it.effect("no interview is finished while a worker or its helper isn't done", ()
         runId: asked.id,
         payload: { ...asked, status: "completed" },
       });
-      const holding = yield* kit.worker("holding", run.initiativeId);
-      const held = yield* kit.createRun(holding, "queued", { queueHeld: true });
-      expect((yield* refusal(run.finish)).message).toContain("isn't done yet");
-      yield* kit.record({
-        type: "run.updated",
-        threadId: holding.id,
-        runId: held.id,
-        payload: { ...held, status: "cancelled" },
-      });
+      const retries = yield* Effect.forEach(["checkout", "receipts"], (name) =>
+        Effect.gen(function* () {
+          const worker = yield* kit.worker(name, run.initiativeId);
+          return yield* kit.createRun(worker, "queued", { queueHeld: true });
+        }),
+      );
+      const client = yield* follow(kit.service.subscribe(run.initiativeId));
+      const blocked = (yield* client.next)!;
+      expect(blocked.decisions).toEqual([]);
+      expect(blocked.finishBlocker).toContain("checkout");
+      expect(blocked.finishBlocker).toContain("receipts");
+      expect((yield* refusal(run.finish)).message).toBe(blocked.finishBlocker);
+      for (const held of retries) {
+        yield* kit.record({
+          type: "run.updated",
+          threadId: held.threadId,
+          runId: held.id,
+          payload: { ...held, status: "cancelled" },
+        });
+        const next = (yield* client.next)!;
+        expect(next.fingerprint).toBe(blocked.fingerprint);
+        if (held === retries[0]) {
+          expect(next.finishBlocker).not.toContain("checkout");
+          expect(next.finishBlocker).toContain("receipts");
+        } else expect(next.finishBlocker).toBeNull();
+      }
       yield* run.finish;
       expect(yield* run.state).toBe("finished");
     }),

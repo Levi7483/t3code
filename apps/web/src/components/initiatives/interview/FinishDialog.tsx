@@ -33,12 +33,14 @@ import type { InterviewActions } from "./useInterviewActions";
 /** Shows every changed answer once more, and what finishing does, before it is done. */
 export function FinishDialog({
   interview,
+  blocker,
   actions,
   open,
   onClose,
   onFinished,
 }: {
   readonly interview: InitiativeInterview;
+  readonly blocker: string | null;
   readonly actions: InterviewActions;
   readonly open: boolean;
   readonly onClose: () => void;
@@ -54,7 +56,12 @@ export function FinishDialog({
       <DialogPopup>
         {/* Starts anew each time, with what the user sees then. */}
         {open ? (
-          <FinishForm interview={interview} actions={actions} onFinished={onFinished} />
+          <FinishForm
+            interview={interview}
+            blocker={blocker}
+            actions={actions}
+            onFinished={onFinished}
+          />
         ) : null}
       </DialogPopup>
     </Dialog>
@@ -85,10 +92,12 @@ const isPutBack = ({ decisions }: InitiativeInterview, { id, answer }: PutBack) 
 
 function FinishForm({
   interview,
+  blocker,
   actions,
   onFinished,
 }: {
   readonly interview: InitiativeInterview;
+  readonly blocker: string | null;
   readonly actions: InterviewActions;
   readonly onFinished: () => void;
 }) {
@@ -98,6 +107,8 @@ function FinishForm({
   const [putsBack, setPutsBack] = useState<PutBack | null>(null);
   const [isBusy, setIsBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A refusal can arrive before the feed names the same blocker. Let the feed clear it.
+  if (error !== null && error === blocker) setError(null);
   // The user's own change is on screen, so finishing with it hides nothing.
   if (putsBack !== null && seen !== fingerprint) {
     if (
@@ -119,7 +130,7 @@ function FinishForm({
     setError(null);
     const failure = await request;
     setIsBusy(false);
-    setError(failure);
+    setError(failure === blocker ? null : failure);
     return failure === null;
   };
   const putBack = async (decision: InitiativeRunDecision) => {
@@ -206,6 +217,14 @@ function FinishForm({
         {isStale ? (
           <p className="text-warning-foreground" role="alert">
             <T>Something was added. Go back and look at it, then finish.</T>
+          </p>
+        ) : null}
+        {!isStale && blocker !== null ? (
+          <p
+            className="max-h-24 overflow-y-auto text-warning-foreground wrap-anywhere"
+            role="status"
+          >
+            {blocker}
           </p>
         ) : null}
         {error === null || isStale ? null : (

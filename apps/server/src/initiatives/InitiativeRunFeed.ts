@@ -28,10 +28,13 @@ import * as InitiativeWorkerStart from "./InitiativeWorkerStart.ts";
 import { readInterviewFacts } from "./interviewFacts.ts";
 import {
   decisionVersion,
+  finishBlocker,
   interviewFingerprint,
   keepAllChoices,
   isInterviewReady,
   needsAnswer,
+  needsPick,
+  reviewCovers,
   wasMergedInto,
 } from "./runInterview.ts";
 
@@ -98,6 +101,10 @@ const makeChangesWork = () => {
   };
 };
 
+type ReadUnfinished = (
+  run: InitiativeRunStore.StoredRun,
+) => Effect.Effect<{ readonly titles: ReadonlyArray<string> }, InitiativeRunError>;
+
 export class InitiativeRunFeed extends Context.Service<
   InitiativeRunFeed,
   {
@@ -108,6 +115,7 @@ export class InitiativeRunFeed extends Context.Service<
     /** Everything the interview shows. Null without a run. */
     readonly subscribeInterview: (
       initiativeId: ThreadId,
+      readUnfinished: ReadUnfinished,
     ) => Stream.Stream<InitiativeInterview | null, InitiativeRunError>;
   }
 >()("t3/initiatives/InitiativeRunFeed") {}
@@ -250,6 +258,7 @@ const make = Effect.gen(function* () {
 
   const readInterview = Effect.fn("InitiativeRunFeed.readInterview")(function* (
     initiativeId: ThreadId,
+    readUnfinished: ReadUnfinished,
   ) {
     return yield* reading(
       Effect.gen(function* () {
@@ -257,6 +266,18 @@ const make = Effect.gen(function* () {
         const run = yield* runs.current(initiativeId);
         if (run === null) return null;
         const { pullRequests, tasks, ...facts } = yield* readInterviewFacts(sql, runs, run);
+        const answersComplete =
+          (run.state === "ended" || run.state === "rework") &&
+          !facts.decisions.some((d) => needsAnswer(d, run.round) || needsPick(d, run.round));
+        const blocker = answersComplete
+          ? finishBlocker({
+              run,
+              decisions: facts.decisions,
+              pullRequests,
+              covers: reviewCovers(pullRequests, facts.decisions),
+              unfinishedWorkers: [...new Set((yield* readUnfinished(run)).titles)],
+            })
+          : null;
         const decisions = facts.decisions.map((decision) => ({
           id: decision.decisionId,
           round: decision.round,
@@ -294,6 +315,7 @@ const make = Effect.gen(function* () {
         }));
         return {
           run: toRun(run),
+          ...(answersComplete ? { finishBlocker: blocker } : {}),
           fingerprint: interviewFingerprint(run.revision, facts.decisions),
           keepAllCount: keepAllChoices(run, facts.decisions).length,
           decisions,
@@ -328,14 +350,14 @@ const make = Effect.gen(function* () {
   });
 
   /**
-   * Emits `read` now, after each saved change, and after the deletion of the initiative, leaving
+   * Emits `readValue` now, after each saved change, and after the deletion of the initiative, leaving
    * out repeats. With `countsWorkers`, also after what a thread of the initiative does while that
    * says so.
    */
   const follow = <A>(
     initiativeId: ThreadId,
-    read: Effect.Effect<A, InitiativeRunError>,
-    countsWorkers?: () => boolean,
+    readValue: Effect.Effect<A, InitiativeRunError>,
+    countsWorkers: (value: A) => boolean,
   ) =>
     Stream.unwrap(
       Effect.gen(function* () {
@@ -348,21 +370,24 @@ const make = Effect.gen(function* () {
         const deleted = eventSink
           .stream({ threadId: initiativeId, afterSequence, eventType: "thread.deleted" })
           .pipe(Stream.map(() => undefined));
-        const work =
-          countsWorkers === undefined
-            ? Stream.empty
-            : Stream.mergeAll(
-                WORK_CHANGES.map((eventType) => eventSink.stream({ afterSequence, eventType })),
-                { concurrency: "unbounded" },
-              ).pipe(
-                Stream.map(({ event }) => event),
-                Stream.filter(makeChangesWork()),
-              );
+        const work = Stream.mergeAll(
+          WORK_CHANGES.map((eventType) => eventSink.stream({ afterSequence, eventType })),
+          { concurrency: "unbounded" },
+        ).pipe(
+          Stream.map(({ event }) => event),
+          Stream.filter(makeChangesWork()),
+        );
+        let watching = false;
+        const read = Effect.tap(readValue, (value) =>
+          Effect.sync(() => {
+            watching = countsWorkers(value);
+          }),
+        );
         // Asked here and not in a filter before it, which could run ahead of the read that first
         // shows an open run.
         const readIfShown = Effect.fnUntraced(function* (event: OrchestrationV2DomainEvent | void) {
           if (event !== undefined) {
-            if (countsWorkers?.() !== true) return [];
+            if (!watching) return [];
             const membership = yield* store
               .membershipOf(event.threadId)
               .pipe(Effect.mapError(readFailed));
@@ -383,21 +408,21 @@ const make = Effect.gen(function* () {
     );
 
   const subscribe: InitiativeRunFeed["Service"]["subscribe"] = (initiativeId) =>
-    Stream.suspend(() => {
-      let isOpen = false;
-      return follow(
-        initiativeId,
-        Effect.tap(readStatus(initiativeId), ({ run }) =>
-          Effect.sync(() => {
-            isOpen = run !== null && run.state !== "finished";
-          }),
-        ),
-        () => isOpen,
-      );
-    });
+    follow(
+      initiativeId,
+      readStatus(initiativeId),
+      ({ run }) => run !== null && run.state !== "finished",
+    );
 
-  const subscribeInterview: InitiativeRunFeed["Service"]["subscribeInterview"] = (initiativeId) =>
-    follow(initiativeId, readInterview(initiativeId));
+  const subscribeInterview: InitiativeRunFeed["Service"]["subscribeInterview"] = (
+    initiativeId,
+    readUnfinished,
+  ) =>
+    follow(
+      initiativeId,
+      readInterview(initiativeId, readUnfinished),
+      (interview) => interview?.finishBlocker !== undefined,
+    );
 
   return InitiativeRunFeed.of({ subscribe, subscribeInterview });
 });
