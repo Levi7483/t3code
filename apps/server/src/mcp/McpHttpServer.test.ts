@@ -2,7 +2,13 @@ import { expect, it } from "@effect/vitest";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { EnvironmentId, EventId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  EventId,
+  MessageId,
+  ProjectId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { DeviceId } from "@t3tools/contracts/device";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { PreviewTabId } from "@t3tools/contracts/preview";
@@ -51,6 +57,8 @@ import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as PullRequestSyncReactor from "../orchestration-v2/PullRequestSyncReactor.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { descriptorOf } from "../peer/PeerLinks.testkit.ts";
+import { withRuns } from "../../testkit/InitiativeRunHarness.ts";
+import * as InitiativeMergeService from "../initiatives/InitiativeMergeService.ts";
 import * as PullRequestFilesViewed from "../persistence/PullRequestFilesViewed.ts";
 import * as PullRequestReviewGuides from "../persistence/PullRequestReviewGuides.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
@@ -121,6 +129,9 @@ const layerLiveThreadShell = Layer.effect(
 const makeLayerPullRequestsSupport = (
   prefix: string,
   servesProject: PullRequestService.PullRequestService["Service"]["servesProject"],
+  instructed: InitiativeMergeService.InitiativeMergeService["Service"] = {
+    merge: () => Effect.die("unexpected merge"),
+  },
 ) => {
   const layerSupport = makeLayerMcpSupport(prefix);
   const layerPullRequests = PullRequestService.layer.pipe(
@@ -142,6 +153,7 @@ const makeLayerPullRequestsSupport = (
   const layerGitManager = GitManager.layer.pipe(Layer.provide(layerPullRequestsOverride));
   return Layer.mergeAll(
     layerPullRequestsOverride,
+    Layer.succeed(InitiativeMergeService.InitiativeMergeService, instructed),
     PullRequestReviewGuideService.layer.pipe(
       Layer.provide(PullRequestReviewGuides.layer),
       Layer.provide(layerPullRequestsOverride),
@@ -2194,4 +2206,160 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       ]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("merge instruction E1 E3 E9 through the registered coordinator tool", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2030-01-02T00:00:00Z"));
+    yield* withRuns((kit) =>
+      Effect.gen(function* () {
+        yield* kit.createProject("web", "github.com/acme/web");
+        kit.outside.origins.set("/w/web", "github.com/acme/web");
+        const { thread } = yield* kit.createInitiative("team");
+        const worker = yield* kit.worker("worker", thread.id);
+        const ordinary = yield* kit.createThread("ordinary", thread.projectId);
+        const side = yield* kit.createThread("side", thread.projectId, thread.id, {
+          lineage: {
+            parentThreadId: thread.id,
+            rootThreadId: thread.id,
+            relationshipToParent: "fork",
+            sideChat: true,
+          },
+        });
+        const run = yield* kit.createRun(thread, "running", {
+          userMessageId: MessageId.make("user"),
+        });
+        const now = yield* DateTime.now;
+        for (const createdBy of ["agent", "user"] as const)
+          yield* kit.record({
+            type: "message.updated",
+            threadId: thread.id,
+            runId: run.id,
+            payload: {
+              threadId: thread.id,
+              runId: run.id,
+              id: MessageId.make(createdBy),
+              role: "user",
+              text: "merge #1",
+              nodeId: null,
+              attachments: [],
+              streaming: false,
+              createdBy,
+              creationSource: createdBy === "agent" ? "mcp" : "web",
+              createdAt: now,
+              updatedAt: now,
+            },
+          });
+        const target = {
+          number: 1,
+          host: "github.com",
+          repository: "acme/web",
+          expectedHeadSha: "a".repeat(40),
+          expectedBaseBranch: "main",
+        };
+        const sent: number[] = [];
+        const read = () => ({
+          number: 1,
+          repository: target.repository,
+          headSha: target.expectedHeadSha,
+          headBranch: "topic",
+          defaultBranch: "main",
+          baseBranch: "main",
+          createdAt: "2030-01-01T00:00:00Z",
+          state: sent.length ? ("merged" as const) : ("open" as const),
+          checks: "passing" as const,
+          blocker: null,
+          stack: null,
+        });
+        const instructed = yield* InitiativeMergeService.make(
+          {
+            readForInstructedMerge: () => Effect.sync(read),
+            checkAction: () => Effect.void,
+            runAction: Effect.fn("fake.send")(function* (input, caller, guard) {
+              expect(caller).toEqual({ kind: "thread", threadId: thread.id });
+              expect(input.expectedHeadSha).toBe(target.expectedHeadSha);
+              if (guard && (yield* guard.beforeSend(read()))) sent.push(input.number);
+              return undefined;
+            }),
+          },
+          { judgeMergeInstruction: () => Effect.die("unexpected model call") },
+        );
+        const layer = McpHttpServer.layerPullRequestsToolkit.pipe(
+          Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+          Layer.provide(layerLiveThreadShell),
+          Layer.provide(
+            makeLayerPullRequestsSupport(
+              "t3-mcp-instructed-",
+              () => Effect.succeed(true),
+              instructed,
+            ),
+          ),
+          Layer.provide(NodeServices.layer),
+        );
+        yield* Effect.gen(function* () {
+          const server = yield* McpServer.McpServer;
+          const scope: McpInvocationContext.McpInvocationScope = {
+            ...invocation,
+            initiative: "coordinator",
+            thread: { ...invocation.thread, threadId: thread.id },
+            capabilities: new Set(["pull-requests"]),
+          };
+          const call = (
+            overrides: Partial<McpInvocationContext.McpInvocationScope>,
+            messageId = "user",
+          ) =>
+            server
+              .callTool({
+                name: "pull_request_merge_from_instruction",
+                arguments: { messageId, pullRequests: [target] },
+              })
+              .pipe(
+                Effect.provideService(McpInvocationContext.McpInvocationContext, {
+                  ...scope,
+                  ...overrides,
+                }),
+                Effect.provideService(McpSchema.McpServerClient, client),
+              );
+          for (const overrides of [
+            { initiative: "worker", thread: { ...invocation.thread, threadId: worker.id } },
+            { initiative: undefined, thread: { ...invocation.thread, threadId: ordinary.id } },
+            { initiative: undefined, thread: { ...invocation.thread, threadId: side.id } },
+            {
+              initiative: undefined,
+              thread: undefined,
+              client: { linked: true, sessionId: "peer", label: "peer", access: "full-access" },
+            },
+            { forge: false },
+          ] as const)
+            expect((yield* call(overrides).pipe(Effect.flip)).message).toContain("not found");
+          const result = Effect.fn("readResult")(function* (
+            caller: Partial<McpInvocationContext.McpInvocationScope>,
+            id = "user",
+          ) {
+            const reply = yield* call(caller, id);
+            const first = reply.content[0]!;
+            if (first.type !== "text") return yield* Effect.die("expected text");
+            return decodeJsonText(first.text);
+          });
+          for (const other of [worker, ordinary, side])
+            expect(
+              yield* result({ thread: { ...invocation.thread, threadId: other.id } }),
+            ).toMatchObject({
+              results: [{ status: "refused", reason: expect.stringContaining("coordinator") }],
+            });
+          expect(yield* result({}, "agent")).toMatchObject({
+            messageId: "agent",
+            results: [{ status: "refused", reason: expect.stringContaining("you sent") }],
+          });
+          expect(sent).toEqual([]);
+          expect(yield* result({})).toMatchObject({
+            messageId: "user",
+            results: [{ number: 1, status: "merged", checks: "passing" }],
+          });
+          expect(yield* result({})).toMatchObject({ results: [{ status: "already-used" }] });
+          expect(sent).toEqual([1]);
+        }).pipe(Effect.provide(layer));
+      }),
+    );
+  }),
 );
