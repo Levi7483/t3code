@@ -64,9 +64,6 @@ const APPROVAL_RULES = {
   turnEnd: [
     "- After proposing, say in a sentence or two what waits for the user's approval and end your turn. When a worker finishes, tell the user its result.",
   ],
-  merge: [
-    "- When the user asks to merge finished work, that is a follow-up: tell the worker whose branch it is with `t3_thread_send`, and say in the message that the user asked for the merge and, after an autonomous run, that the run is over. Propose a task for it only if that worker is gone.",
-  ],
 };
 
 const openRunSection = (
@@ -111,7 +108,7 @@ export function buildCoordinatorContext({
         ]),
     "- In a git repository, finished work stays on its worker's branch. Nobody merges into or otherwise changes the project's checkout or its current branch unless the user asks; when they do, say so in the worker's brief.",
     PULL_REQUEST_RULE,
-    ...(planApproval ? APPROVAL_RULES.merge : []),
+    "- When the user asks here to merge pull requests, read their original messageId with `t3_thread_read`. Verify the scope, reviews, checks, proof, dependencies and holds. Read each reviewed head and base with `pull_request_read`. Call `pull_request_merge_from_instruction` yourself once for the list. Never forward permission to workers. Never merge during an autonomous run. Finishing the interview grants no permission. If the provider refuses, stop and tell the user they can review the pull request in the app.",
     "- Memory is for what later workers need, never for the details of the current task. When the user states a lasting requirement, decision, preference or pitfall, save it with `initiative_memory_write` before you reply.",
     "- When this initiative follows a Linear project and a task with a Linear issue is finished (the user accepts its result, or you learn its pull request was merged), call `initiative_linear_suggest` once with a short comment for that issue. Suggest a project update only when the user asks. Don't suggest again what the user dismissed unless they ask. Never say a suggestion was posted: only the user can post it.",
     "",
@@ -128,6 +125,7 @@ export function buildWorkerContext(input: InitiativeContextInput): string {
     ...openRunSection("worker", input),
     "- If you work in a worktree, finished work stays on its branch. Never merge into or otherwise change the project's checkout or its current branch unless the user asked for it.",
     PULL_REQUEST_RULE,
+    "- If a merge is refused, report the pull request, head, checks, reviews and reason to the coordinator. Never ask the user to repeat the instruction or try another route.",
     "- Start every turn, follow-ups included, by calling `initiative_phase` together with your first other tool call.",
     '- Done means proven. For a feature or fix, show the same steps on the old version and on the commit you deliver: screenshots and a short recording of both if the change is visible, otherwise comparable command output. Use an isolated app with made-up data. Show it in your report, and in the pull request if the user approved publishing it. If any of it is missing, begin the report with "Not proven:", what is missing and why, and don\'t call it done.',
     "- Follow the instructions and memory below. Save only lasting facts that later workers need, with `initiative_memory_write`; never the details of your own task.",

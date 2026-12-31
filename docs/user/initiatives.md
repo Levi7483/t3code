@@ -48,7 +48,15 @@ To remove the banner above the message box in all your initiatives, select **Hid
 
 You can also approve a task that nobody proposed, such as one you added or one from Linear, from its menu, its page, or by dragging it to **Queued** on the board. If an agent or Linear changes an approved task, it needs approval again. Your own edits don't.
 
-**A go-ahead in chat doesn't count.** Neither does one saved in the instructions or in memory, such as "work through all the stages without asking". The coordinator can still propose the tasks, but it can't approve them. You do that in the app, or T3 Code does it for the goal you set in autonomous mode. Without approval, the coordinator can write to workers it already has, for example to have one merge its pull request, and start workers that review existing work. A review worker that belongs to no task is marked **Not in the plan**.
+**A go-ahead in chat doesn't count.** Neither does one saved in the instructions or in memory, such as "work through all the stages without asking". The coordinator can still propose the tasks, but it can't approve them. You do that in the app, or T3 Code does it for the goal you set in autonomous mode. Without approval, the coordinator can write to workers it already has, for example to ask for test results, and start workers that review existing work. A review worker that belongs to no task is marked **Not in the plan**.
+
+### Ask the coordinator to merge
+
+After you review the work, tell the coordinator which pull requests to merge. For example, write "Merge #12 and #13" or "Merge all ready PRs in my fork". You only need to ask in the coordinator chat. For wording like "merge them", T3 Code asks your [text generation model](./text-generation.md) to check what you meant. If it can't tell or the model is unavailable, name the pull requests in a new message.
+
+The instruction lasts 24 hours. You can withdraw it in the same chat before T3 Code sends the merge. If the reviewed commit or target changes, send a new instruction after reviewing the change. The coordinator verifies dependencies, holds, CI results and reviews for each pull request. Finishing the interview alone never authorizes a merge.
+
+This works for the project's origin on github.com without a merge queue. If the host is unsupported or your provider refuses, review the pull request in the app.
 
 ### The queue
 

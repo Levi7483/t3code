@@ -2562,46 +2562,59 @@ export function summarizeT3ToolCalls(
           ? call.input?.auto === true
           : call.output.state !== "merged",
       ).length;
-      const merged = selected.length - queued;
-      label = !done
-        ? resolve(
-            msg`${plural(
-              { count: selected.length },
-              {
-                one: part`Tried to merge ${{ count: selected.length }} pull request`,
-                other: part`Tried to merge ${{ count: selected.length }} pull requests`,
-              },
-            )}`,
-          )
-        : merged === 0
+      let count = 0;
+      let uncertain = false;
+      for (const { input, output } of selected) {
+        const rows = output?.results;
+        if (Array.isArray(rows) && rows.length) {
+          count += rows.length;
+          uncertain ||= rows.some((row) => asRecord(row)?.status !== "merged");
+        } else if (Array.isArray(input?.pullRequests)) {
+          count += input.pullRequests.length;
+          uncertain = true;
+        } else count++;
+      }
+      const merged = count - queued;
+      label =
+        !done || uncertain
           ? resolve(
               msg`${plural(
-                { count: queued },
+                { count },
                 {
-                  one: part`Queued ${{ count: queued }} pull request to merge`,
-                  other: part`Queued ${{ count: queued }} pull requests to merge`,
+                  one: part`Tried to merge ${{ count }} pull request`,
+                  other: part`Tried to merge ${{ count }} pull requests`,
                 },
               )}`,
             )
-          : queued === 0
+          : merged === 0
             ? resolve(
                 msg`${plural(
-                  { count: merged },
+                  { count: queued },
                   {
-                    one: part`Merged ${{ count: merged }} pull request`,
-                    other: part`Merged ${{ count: merged }} pull requests`,
+                    one: part`Queued ${{ count: queued }} pull request to merge`,
+                    other: part`Queued ${{ count: queued }} pull requests to merge`,
                   },
                 )}`,
               )
-            : resolve(
-                msg`${plural(
-                  { merged },
-                  {
-                    one: part`Merged ${{ merged }} pull request, queued ${{ queued }}`,
-                    other: part`Merged ${{ merged }} pull requests, queued ${{ queued }}`,
-                  },
-                )}`,
-              );
+            : queued === 0
+              ? resolve(
+                  msg`${plural(
+                    { count: merged },
+                    {
+                      one: part`Merged ${{ count: merged }} pull request`,
+                      other: part`Merged ${{ count: merged }} pull requests`,
+                    },
+                  )}`,
+                )
+              : resolve(
+                  msg`${plural(
+                    { merged },
+                    {
+                      one: part`Merged ${{ merged }} pull request, queued ${{ queued }}`,
+                      other: part`Merged ${{ merged }} pull requests, queued ${{ queued }}`,
+                    },
+                  )}`,
+                );
       break;
     }
     case "ci-logs": {

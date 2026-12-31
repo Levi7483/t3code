@@ -7,6 +7,7 @@ import {
   EventId,
   MessageId,
   ProjectId,
+  ScheduledTaskId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import { DeviceId } from "@t3tools/contracts/device";
@@ -2226,11 +2227,26 @@ it.effect("merge instruction E1 E3 E9 through the registered coordinator tool", 
             sideChat: true,
           },
         });
+        for (const other of [worker, ordinary, side]) yield* kit.startTurn(other);
         const run = yield* kit.createRun(thread, "running", {
           userMessageId: MessageId.make("user"),
         });
         const now = yield* DateTime.now;
-        for (const createdBy of ["agent", "user"] as const)
+        const indirect = [
+          { id: "agent", createdBy: "agent", creationSource: "mcp", senderThreadId: worker.id },
+          {
+            id: "schedule",
+            createdBy: "user",
+            creationSource: "web",
+            scheduledTaskId: ScheduledTaskId.make("timer"),
+          },
+          { id: "system", createdBy: "user", creationSource: "server" },
+          { id: "async-answer:one", createdBy: "user", creationSource: "server" },
+        ] as const;
+        for (const { id, ...origin } of [
+          ...indirect,
+          { id: "user", createdBy: "user", creationSource: "web" },
+        ] as const)
           yield* kit.record({
             type: "message.updated",
             threadId: thread.id,
@@ -2238,14 +2254,13 @@ it.effect("merge instruction E1 E3 E9 through the registered coordinator tool", 
             payload: {
               threadId: thread.id,
               runId: run.id,
-              id: MessageId.make(createdBy),
+              id: MessageId.make(id),
               role: "user",
               text: "merge #1",
               nodeId: null,
               attachments: [],
               streaming: false,
-              createdBy,
-              creationSource: createdBy === "agent" ? "mcp" : "web",
+              ...origin,
               createdAt: now,
               updatedAt: now,
             },
@@ -2332,11 +2347,25 @@ it.effect("merge instruction E1 E3 E9 through the registered coordinator tool", 
             { forge: false },
           ] as const)
             expect((yield* call(overrides).pipe(Effect.flip)).message).toContain("not found");
+          for (const overrides of [
+            { capabilities: new Set<never>() },
+            {
+              thread: undefined,
+              client: { sessionId: "peer", label: "peer", access: "full-access", linked: true },
+            },
+            {
+              thread: undefined,
+              client: { sessionId: "external", label: "client", access: "read-only" },
+            },
+            { thread: { ...invocation.thread, threadId: thread.id, subagent: true } },
+          ] as const)
+            expect((yield* call(overrides)).isError).toBe(true);
           const result = Effect.fn("readResult")(function* (
             caller: Partial<McpInvocationContext.McpInvocationScope>,
             id = "user",
           ) {
             const reply = yield* call(caller, id);
+            expect(reply.isError, JSON.stringify(reply)).not.toBe(true);
             const first = reply.content[0]!;
             if (first.type !== "text") return yield* Effect.die("expected text");
             return decodeJsonText(first.text);
@@ -2347,10 +2376,11 @@ it.effect("merge instruction E1 E3 E9 through the registered coordinator tool", 
             ).toMatchObject({
               results: [{ status: "refused", reason: expect.stringContaining("coordinator") }],
             });
-          expect(yield* result({}, "agent")).toMatchObject({
-            messageId: "agent",
-            results: [{ status: "refused", reason: expect.stringContaining("you sent") }],
-          });
+          for (const { id } of indirect)
+            expect(yield* result({}, id)).toMatchObject({
+              messageId: id,
+              results: [{ status: "refused", reason: expect.stringContaining("you sent") }],
+            });
           expect(sent).toEqual([]);
           expect(yield* result({})).toMatchObject({
             messageId: "user",

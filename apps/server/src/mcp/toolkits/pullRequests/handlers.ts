@@ -1,3 +1,4 @@
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import {
   CommandId,
   NonNegativeInt,
@@ -43,6 +44,7 @@ import * as Schema from "effect/Schema";
 import * as ServerConfig from "../../../config.ts";
 import * as GitManager from "../../../git/GitManager.ts";
 import { mergesItself, turnOffAutoMerge } from "../../../initiatives/heldPullRequests.ts";
+import * as InitiativeMergeService from "../../../initiatives/InitiativeMergeService.ts";
 import * as RunPullRequestPolicy from "../../../initiatives/RunPullRequestPolicy.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as PullRequestSyncReactor from "../../../orchestration-v2/PullRequestSyncReactor.ts";
@@ -532,6 +534,7 @@ const make = Effect.gen(function* () {
   const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
   const watches = yield* PullRequestWatchService.PullRequestWatchService;
   const pullRequests = yield* PullRequestService.PullRequestService;
+  const instructed = yield* InitiativeMergeService.InitiativeMergeService;
   const runPolicy = yield* RunPullRequestPolicy.RunPullRequestPolicy;
   const pullRequestSync = yield* PullRequestSyncReactor.PullRequestSyncReactor;
   const git = yield* GitManager.GitManager;
@@ -1892,6 +1895,23 @@ const make = Effect.gen(function* () {
           )
           .pipe(Effect.mapError(forgeFailure));
         return identityOf(target);
+      }),
+    ),
+    pull_request_merge_from_instruction: McpToolAccess.writesWithCapability((input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.requireMcpCapability("pull-requests");
+        if (
+          !scope.thread ||
+          scope.thread.subagent ||
+          scope.client ||
+          scope.initiative !== "coordinator" ||
+          scope.forge === false
+        )
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "Return this request to the active initiative coordinator.",
+          });
+        return yield* instructed.merge(yield* pullRequestCaller, input);
       }),
     ),
     pull_request_merge: McpToolAccess.writesWithCapability((input) =>
