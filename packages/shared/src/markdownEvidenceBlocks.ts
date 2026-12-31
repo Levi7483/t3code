@@ -9,7 +9,7 @@ import { splitMarkdown } from "./markdownChunks.ts";
 
 const CHUNK_TARGET_CHARS = 4_096;
 const MAX_PARSE_CHUNK_CHARS = 16_384;
-const QUESTION_END = /[?？؟⸮]["')\]*_）」』»]*$/;
+const QUESTION_MARK = /[？؟⸮]|\?(?=[^ -~\s]|[)\]}"'”’»）」』*_~|>.,!:;]*(?:\s|$))/u;
 const PROSE_CHAR = /[\p{L}\p{N}]/u;
 const RAW_HTML = /<!--|<!\[CDATA\[|<\?|<!\[?[A-Za-z]|<\/?[A-Za-z][A-Za-z0-9-]*(?:[\s/>]|$)/;
 const THEMATIC_BREAK = /^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
@@ -113,12 +113,26 @@ const oversizedListTail = (text: string, minTailChars: number): string | null =>
 };
 
 type PhrasingOutcome =
-  | { readonly kind: "ok"; readonly text: string; readonly hasProse: boolean }
+  | {
+      readonly kind: "ok";
+      readonly text: string;
+      readonly prose: string;
+      readonly hasProse: boolean;
+    }
   | { readonly kind: "reject" }
   | { readonly kind: "html" };
 
+const isAutolinkText = (url: string, children: ReadonlyArray<PhrasingContent>) =>
+  children.length === 1 &&
+  children[0]?.type === "text" &&
+  (children[0].value === url ||
+    `http://${children[0].value}` === url ||
+    `https://${children[0].value}` === url ||
+    `mailto:${children[0].value}` === url);
+
 const extractPhrasing = (children: ReadonlyArray<PhrasingContent>): PhrasingOutcome => {
   let text = "";
+  let prose = "";
   let hasProse = false;
   let rejected = false;
   for (const node of children) {
@@ -130,15 +144,18 @@ const extractPhrasing = (children: ReadonlyArray<PhrasingContent>): PhrasingOutc
     }
     if (node.type === "text") {
       text += node.value;
+      prose += node.value;
       if (!hasProse && PROSE_CHAR.test(node.value)) hasProse = true;
       continue;
     }
     if (node.type === "inlineCode") {
       text += node.value;
+      prose += " x ";
       continue;
     }
     if (node.type === "break") {
       text += " ";
+      prose += " ";
       continue;
     }
     if (
@@ -152,6 +169,8 @@ const extractPhrasing = (children: ReadonlyArray<PhrasingContent>): PhrasingOutc
       if (inner.kind === "reject") rejected = true;
       else {
         text += inner.text;
+        prose +=
+          node.type === "link" && isAutolinkText(node.url, node.children) ? " x " : inner.prose;
         hasProse ||= inner.hasProse;
       }
       continue;
@@ -159,7 +178,7 @@ const extractPhrasing = (children: ReadonlyArray<PhrasingContent>): PhrasingOutc
     if (containsHtmlNode(node)) return { kind: "html" };
     rejected = true;
   }
-  return rejected ? { kind: "reject" } : { kind: "ok", text, hasProse };
+  return rejected ? { kind: "reject" } : { kind: "ok", text, prose, hasProse };
 };
 
 type BlockOutcome =
@@ -172,9 +191,10 @@ const extractTextBlock = (node: Paragraph | Heading): BlockOutcome => {
   if (phrased.kind !== "ok") return phrased;
   if (!phrased.hasProse) return { kind: "reject" };
   const plain = normalizePlainText(phrased.text);
+  const prose = normalizePlainText(phrased.prose);
   if (
     plain === "" ||
-    QUESTION_END.test(plain) ||
+    QUESTION_MARK.test(prose) ||
     (node.type === "paragraph" && plain.startsWith("|"))
   ) {
     return { kind: "reject" };

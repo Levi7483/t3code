@@ -370,6 +370,17 @@ it.each([
     "I updated ~/a and ~/b in config.ts.",
     "I updated ~/a and ~/b in `config.ts`.",
   ],
+  [
+    "a paragraph with a URL query string and optional chaining",
+    "I kept https://example.com/search?q=1&sort=asc and x?.y.",
+    "I kept https://example.com/search?q=1&sort=asc and `x?.y`.",
+  ],
+  [
+    "a paragraph with a question mark inside inline code",
+    "I kept `a ? b : c` in both formats.",
+    "I kept `a ? b : c` in both formats.",
+  ],
+  ["a separate answer block after a question paragraph", KEPT, `Proceed? Still unsure.\n\n${KEPT}`],
   ["a paragraph with a Unicode line separator", KEPT, "I kept\u2028both formats."],
   [
     "the last item of a long uninterrupted list",
@@ -398,6 +409,28 @@ it.each([
   ["words no reply has", "I dropped the old one.", KEPT],
   ["a question", "Keep both formats?", "Keep both formats?"],
   ["a question without its mark", "Keep both formats", "Keep both formats?"],
+  [
+    "an embedded question in a paragraph",
+    "Proceed? I am still deciding.",
+    "Proceed? I am still deciding.",
+  ],
+  [
+    "an embedded question in a heading",
+    "## Proceed? Still deciding.",
+    "## Proceed? Still deciding.",
+  ],
+  [
+    "an embedded question in a list item",
+    "- Proceed? I am still deciding.",
+    "- Proceed? I am still deciding.",
+  ],
+  ["an embedded CJK question in a paragraph", "继续吗？我还在决定。", "继续吗？我还在决定。"],
+  [
+    "an embedded Arabic question in a paragraph",
+    "هل أستمر؟ ما زلت أقرر.",
+    "هل أستمر؟ ما زلت أقرر.",
+  ],
+  ["an embedded reversed question mark", "Proceed⸮ Still deciding.", "Proceed⸮ Still deciding."],
   ["the end of a word", "approved", "unapproved"],
   ["the end of a sentence", "Approved.", "It is not\nApproved."],
   ["the end of a Chinese sentence", "请求批准。", "还没有请求批准。"],
