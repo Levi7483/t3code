@@ -497,6 +497,40 @@ it.effect("a third plain text question in a row waits for the user, also through
   ),
 );
 
+it.effect(
+  "a restart after accepting the second plain text answer leaves the third for the user",
+  () =>
+    withRun(({ worker, ask, isLeftOpen, requestOf, states, orchestrator, reactor }) =>
+      Effect.gen(function* () {
+        expect(yield* isLeftOpen({ plainText: true })).toBe(false);
+        const second = yield* ask(worker, { plainText: true });
+        const context = yield* Layer.build(
+          Layer.fresh(RunQuestionReactor.layer).pipe(
+            Layer.provide(
+              Layer.succeed(Orchestrator.OrchestratorV2, {
+                ...orchestrator,
+                dispatch: (command) =>
+                  orchestrator.dispatch(command).pipe(Effect.andThen(Effect.interrupt)),
+              }),
+            ),
+          ),
+        );
+        yield* Effect.exit(
+          Context.get(context, RunQuestionReactor.RunQuestionReactor).handle(second.event),
+        );
+        expect((yield* requestOf(second)).status).toBe("resolved");
+        expect(yield* states).toEqual(["answered", "saved"]);
+
+        const third = yield* ask(worker, { plainText: true });
+        yield* reactor.handle(third.event);
+        expect((yield* requestOf(third)).status).toBe("pending");
+        yield* reactor.sweep;
+        expect(yield* states).toEqual(["answered", "answered"]);
+        expect((yield* requestOf(third)).status).toBe("pending");
+      }),
+    ),
+);
+
 const PORT = { ...QUESTION, id: "port", question: "Which port?" };
 const COLOR = { ...QUESTION, id: "color", question: "Which color?" };
 it.effect.each([
