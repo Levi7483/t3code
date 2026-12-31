@@ -5369,6 +5369,64 @@ it.effect(
     ),
 );
 
+it.effect.each([true, false])(
+  "a worker's plain text question outlasts turns the user didn't start, supervised=%s",
+  (supervised) =>
+    scenario(
+      Effect.gen(function* () {
+        const install = yield* makeInstall();
+        yield* Effect.gen(function* () {
+          const t3 = yield* useServer(install.turns);
+          yield* t3.addProject(install.checkout);
+          const team = yield* startTeam(t3);
+          const runs = yield* InitiativeRunStore.InitiativeRunStore;
+          const runId = InitiativeRunId.make("run");
+          yield* runs.open({ runId, initiativeId: team.id, goal: "Clean up", supervised });
+          const questions = yield* lookForQuestions(FORMAT_FOUND);
+          const notify = (threadId: ThreadId) =>
+            t3.orchestrator.dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make(`notice:${threadId}`),
+              threadId,
+              messageId: MessageId.make(`notice:${threadId}`),
+              text: "Checks passed",
+              attachments: [],
+              dispatchMode: { type: "queue_after_active" },
+              createdBy: "agent",
+              creationSource: "server",
+              notification: {
+                source: { kind: "monitor" },
+                outcome: "updated",
+                summary: "Checks passed",
+              },
+            });
+          for (const [task, startTurn] of [
+            ["Told by T3", notify],
+            ["Told by an agent", (id: ThreadId) => t3.send(id, "Checks passed", "agent")],
+            ["Told by a schedule", (id: ThreadId) => t3.send(id, "Checks passed", "schedule")],
+          ] as const) {
+            const { threadId, runId: asking } = yield* team.finished(task);
+            yield* questions.react(threadId);
+            const { requestId } = plainTextQuestionIds(asking);
+            expect(yield* requestStatuses(t3, threadId)).toEqual([[requestId, "pending"]]);
+            yield* startTurn(threadId);
+            const next = yield* t3.turnOf(threadId, 2);
+            yield* questions.react(threadId);
+            expect(yield* requestStatuses(t3, threadId)).toEqual([
+              [requestId, supervised ? "pending" : "cancel"],
+            ]);
+            if (!supervised) continue;
+            yield* t3.finish(next, "Noted.");
+            yield* t3.send(threadId, "Use CSV");
+            yield* t3.turnOf(threadId, 3);
+            yield* questions.react(threadId);
+            expect(yield* requestStatuses(t3, threadId)).toEqual([[requestId, "cancel"]]);
+          }
+        }).pipe(Effect.provide(install.server({ restarted: false })));
+      }),
+    ),
+);
+
 /** Asks through the provider's question tool, without waiting for the answer. */
 const askWithTool = Effect.fn("askWithTool")(function* (
   t3: TestServer,

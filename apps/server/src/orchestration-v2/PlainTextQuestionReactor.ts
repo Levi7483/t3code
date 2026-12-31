@@ -46,6 +46,7 @@ import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import { hasThreadStopped } from "./DelegatedWork.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import {
+  answeredAs,
   isOvertaken,
   joinQuestions,
   lastWrittenAt,
@@ -241,6 +242,7 @@ const make = Effect.gen(function* () {
       messageRoles: ["user"],
       messageRunIds: runs.map((run) => run.id),
     });
+    const isSupervised = yield* initiatives.isSupervised(threadId);
     for (const { id: requestId } of found) {
       const askingId = RunId.make(requestId.slice(PLAIN_TEXT_QUESTION_REQUEST_PREFIX.length));
       const asking =
@@ -248,9 +250,10 @@ const make = Effect.gen(function* () {
         (yield* projections.getRun(threadId, askingId)) ??
         null;
       if (
-        !isOvertaken(asking, runs, messages, role) &&
-        !(asking && pullRequestsFinishedSince(asking, role, thread.pullRequests)) &&
-        !(yield* hasClosedWorker(threadId, membership))
+        !isOvertaken(asking, runs, messages, answeredAs(role, isSupervised)) &&
+        (isSupervised ||
+          (!(asking && pullRequestsFinishedSince(asking, role, thread.pullRequests)) &&
+            !(yield* hasClosedWorker(threadId, membership))))
       ) {
         continue;
       }
@@ -507,7 +510,14 @@ const make = Effect.gen(function* () {
         return [runId, cleared ? "cleared" : "done"] as const;
       }),
     );
-    const turns = { runs, messages, replies, checked, role };
+    const isSupervised = yield* initiatives.isSupervised(threadId);
+    const turns = {
+      runs,
+      messages,
+      replies,
+      checked,
+      role: answeredAs(role, isSupervised),
+    };
     const oldestRead = unreadReplies(turns).at(-1)?.run ?? run;
     return {
       runId: run.id,

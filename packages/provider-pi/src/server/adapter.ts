@@ -7,7 +7,10 @@ import {
   createScopeStopper,
   exitSignalFromCause,
 } from "@t3tools/shared/AgentScope";
-import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
+import {
+  getModelSelectionStringOptionValue,
+  SLASH_COMMAND_PATTERN,
+} from "@t3tools/shared/model";
 import { commandDescription } from "@t3tools/shared/toolActivity";
 import { readToolOutputImage } from "@t3tools/shared/toolOutput";
 import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
@@ -65,7 +68,7 @@ import {
   STREAMED_TOOL_JSON_SCAN_LIMIT,
 } from "@t3tools/provider-core/server/mcpToolPresentation";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
-import { parsePiCompactCommand, type PiCompactCommand } from "./commands.ts";
+import { isPiCommand, parsePiCompactCommand, type PiCompactCommand } from "./commands.ts";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -4378,8 +4381,16 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
                 : null;
             // Pi reads its rules when it starts. In front of a command, they would keep it from running.
             const newRules = changedWorkerRules(input.runtimePolicy, turnInput.runtimePolicy);
+            const runsCommand =
+              payload !== null &&
+              newRules !== undefined &&
+              SLASH_COMMAND_PATTERN.test(payload.message.trimStart()) &&
+              (yield* request({ type: "get_commands" }, 2_000).pipe(
+                Effect.map((commands) => isPiCommand(payload.message, commands)),
+                Effect.orElseSucceed(() => true),
+              ));
             const promptMessage =
-              payload === null || newRules === undefined || payload.message.trimStart().startsWith("/")
+              payload === null || newRules === undefined || runsCommand
                 ? payload?.message
                 : `${newRules}\n\n${payload.message}`;
             const startedAt = yield* DateTime.now;

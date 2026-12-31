@@ -797,6 +797,32 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("tells a worker its changed rules in the message while background work runs", () =>
+    Effect.gen(function* () {
+      const policy = (text: string) => ({
+        runtimePolicy: { initiative: { role: "worker" as const, text } },
+      });
+      const h = yield* makeClaudeHarness();
+      yield* h.startTurn("Request 1", policy("Decide yourself."));
+      const first = h.claude.latestOptions();
+      yield* h.claude.emitAndWait(wakeTaskStarted);
+      yield* h.finishTurn();
+
+      yield* h.startTurn("Request 2", policy("Ask the user."));
+      yield* h.finishTurn("Understood.");
+      yield* h.startTurn("/review", policy("Ask the user."));
+      assert.strictEqual(h.claude.latestOptions(), first);
+      const [before, changed, command] = h.claude.offers().map(({ message }) => message.content);
+      assert.notInclude(encodeJsonString(before), "Ask the user.");
+      assert.isArray(changed);
+      const [rules, request] = changed as ReadonlyArray<{ readonly text: string }>;
+      assert.match(rules!.text, /^T3 Code changed the rules[^]*Ask the user\.$/);
+      assert.equal(request!.text, "Request 2");
+      // Claude Code runs a command only when it opens the message.
+      assert.equal(command, "/review");
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("takes Claude's native agents only from a session that may start no work itself", () =>
     Effect.gen(function* () {
       const text = "<initiative>\nFix the due dates.\n</initiative>";
