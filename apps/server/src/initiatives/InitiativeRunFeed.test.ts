@@ -371,6 +371,7 @@ it.effect("the interview has the run's decisions with their pull requests and re
       const interview = {
         run: expect.objectContaining({ id, state: "first-questions", revision: 4 }),
         fingerprint: expect.any(String),
+        keepAllCount: 0,
         decisions: [shown],
         pullRequests: [
           pullRequest(1, { taskId: "dates", threadId: worker }),

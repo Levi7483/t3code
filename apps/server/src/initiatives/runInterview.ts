@@ -22,7 +22,7 @@ import type { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import type { PullRequestState } from "@t3tools/contracts/pullRequest";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 
-import type { StoredPick } from "./InitiativeRunStore.ts";
+import type { StoredDecision, StoredPick } from "./InitiativeRunStore.ts";
 
 type DecisionSource =
   | { readonly requestId: string; readonly questionId: string }
@@ -524,19 +524,45 @@ export const decisionVersion = ({
   readonly reworkState: InitiativeRunReworkState | null;
 }) => hashOf([round, kind, question, choice, undoable, changedTo, reworkState]);
 
-/** What the user looks at, so that nothing else is finished. The revision alone misses some of it. */
+export const keepAllChoices = (
+  run: { readonly state: InitiativeRunState; readonly round: number },
+  decisions: ReadonlyArray<
+    Omit<StoredDecision, "pick"> & {
+      readonly reworkTaskIds: ReadonlyArray<InitiativeTaskId>;
+    }
+  >,
+) =>
+  decisions.filter(
+    (decision) =>
+      (run.state === "ended" || run.state === "rework") &&
+      decision.round === run.round &&
+      decision.kind === "decision" &&
+      decision.undoable === true &&
+      decision.choice?.trim() &&
+      decision.answer === null &&
+      decision.changedTo === null &&
+      decision.reworkState === null &&
+      decision.reworkTaskIds.length === 0,
+  );
+
+/** Task assignments and holds can change without raising the run revision. */
 export const interviewFingerprint = (
   revision: number,
   decisions: ReadonlyArray<
-    Pick<AnsweredDecision, "pullRequests" | "pick"> & {
+    Pick<AnsweredDecision, "pullRequests" | "pick" | "answer"> & {
       readonly decisionId: InitiativeRunDecisionId;
+      readonly taskIds: NamedTasks;
+      readonly reworkTaskIds: ReadonlyArray<InitiativeTaskId>;
     }
   >,
 ) =>
   hashOf([
     revision,
-    decisions.map(({ decisionId: id, pullRequests, pick }) => [
-      id,
+    decisions.map(({ decisionId, taskIds, reworkTaskIds, answer, pullRequests, pick }) => [
+      decisionId,
+      taskIds,
+      reworkTaskIds,
+      answer,
       ...[pullRequests, pick?.undecided ?? []].map((keys) =>
         keys.map(({ host, repository, number }) => [host, repository, number]),
       ),

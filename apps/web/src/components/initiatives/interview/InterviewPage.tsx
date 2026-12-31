@@ -40,9 +40,9 @@ import { NotLoaded, UpdatesStopped } from "../PanelMessage";
 import { RUN_END_REASONS } from "../runEndReasons";
 import { useDisconnected } from "../useDisconnected";
 import { type ExplanationSearch, useExplanationInAddress } from "../useExplanationInAddress";
-import { DecisionCard, decisionExplainedBy } from "./DecisionCard";
+import { DecisionCard, decisionExplainedBy, useHasUnsavedAnswer } from "./DecisionCard";
 import { Fact, UserText } from "./DecisionOutcome";
-import { useNewestInterview } from "./decisionSaves";
+import { useHasPendingSave, useNewestInterview } from "./decisionSaves";
 import { FinishDialog } from "./FinishDialog";
 import { AnswerSummary, InterviewStepNav } from "./InterviewSteps";
 import { ReworkList } from "./ReworkList";
@@ -471,7 +471,22 @@ function FinishBar({
 }) {
   const gt = useGT();
   const [isOpen, setIsOpen] = useState(false);
-  const { required, unanswered, unpicked } = finishPreview(interview);
+  const { required, unanswered, unpicked, toAnswer } = finishPreview(interview);
+  const hasDraft = useHasUnsavedAnswer(toAnswer);
+  const isSaving = useHasPendingSave(interview);
+  const [keeping, setKeeping] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const isKeeping = keeping === interview.fingerprint;
+  const keepAll = async () => {
+    setKeeping(interview.fingerprint);
+    setError(null);
+    const failure = await actions.keepAll(interview.fingerprint);
+    // A successful reply can arrive before the answers reach this page.
+    if (failure !== null) {
+      setKeeping(null);
+      setError(failure);
+    }
+  };
   const { step, steps, go } = stepping;
   const at = step === null ? -1 : steps.indexOf(step);
   const previous = at < 0 ? undefined : steps[at - 1];
@@ -506,6 +521,21 @@ function FinishBar({
           )}`
         )}
       </p>
+      {error === null ? null : (
+        <p role="alert" className="basis-full text-destructive">
+          {error}
+        </p>
+      )}
+      {actions.canKeepAll && (interview.keepAllCount ?? 0) > 0 ? (
+        <Button
+          variant="outline"
+          title={gt`Keep all unanswered reversible choices`}
+          disabled={isBehind || hasDraft || isSaving || isKeeping}
+          onClick={() => void keepAll()}
+        >
+          <T context="verb, accepts what an agent decided">Keep all</T>
+        </Button>
+      ) : null}
       {openQuestion === null || isNear ? null : (
         <Button variant={step === null ? "outline" : "ghost"} onClick={goToOpen}>
           {unanswered.length === 0 ? (
@@ -524,7 +554,9 @@ function FinishBar({
       )}
       {following === undefined ? (
         <Button
-          disabled={unanswered.length + unpicked.length > 0 || isBehind || !actions.canFinish}
+          disabled={
+            unanswered.length + unpicked.length > 0 || isBehind || isKeeping || !actions.canFinish
+          }
           onClick={() => setIsOpen(true)}
         >
           <T context="verb, ends the interview">Finish…</T>

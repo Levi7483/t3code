@@ -102,6 +102,8 @@ The run ends when the goal is reached, when there is nothing more to do, at the 
 
 When the run has ended, select **Open interview**. An agent that built nothing first checks the pull requests for decisions nobody wrote down. For each important decision, keep what the agent chose or say what you want instead, then select **Finish interview**.
 
+Select **Keep all** to keep every unanswered two-way choice, including small ones. Your existing answers stay as they are. One-way doors and rework still need individual review. You can edit any answer before you confirm **Finish**. Keep all leaves pull requests in draft.
+
 Each decision that needs your answer shows its number and the total. **One-way door** marks one that is hard to undo later, so keeping it is your approval. Those come first. **Two-way door** marks one you can still change later at little cost. If an agent didn't say which it is, it counts as a one-way door. A one-way door always needs your answer, also when the agent called it a small choice. If you mark a pull request ready or merge it yourself before that, T3 Code lists the one-way doors it rests on, and going on approves them. A one-way door that comes up after you finished the interview doesn't hold back a pull request that was already marked ready.
 
 - Pull requests that no changed answer affects are marked ready. T3 Code doesn't merge them.

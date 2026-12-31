@@ -29,6 +29,7 @@ import { readInterviewFacts } from "./interviewFacts.ts";
 import {
   decisionVersion,
   interviewFingerprint,
+  keepAllChoices,
   isInterviewReady,
   needsAnswer,
   wasMergedInto,
@@ -294,6 +295,7 @@ const make = Effect.gen(function* () {
         return {
           run: toRun(run),
           fingerprint: interviewFingerprint(run.revision, facts.decisions),
+          keepAllCount: keepAllChoices(run, facts.decisions).length,
           decisions,
           pullRequests: pullRequests.map((pr) => ({
             host: pr.host,

@@ -819,6 +819,7 @@ export const WS_METHODS = {
   initiativeRunSubscribe: "initiativeRun.subscribe",
   initiativeRunSubscribeInterview: "initiativeRun.subscribeInterview",
   initiativeRunAnswer: "initiativeRun.answer",
+  initiativeRunKeepAll: "initiativeRun.keepAll",
   initiativeRunFinish: "initiativeRun.finish",
   initiativeRunKeepAfterAll: "initiativeRun.keepAfterAll",
   initiativeRunRetryReady: "initiativeRun.retryReady",
@@ -2951,6 +2952,12 @@ const WsInitiativeRunAnswerRpc = Rpc.make(WS_METHODS.initiativeRunAnswer, {
   error: Schema.Union([InitiativeRunError, EnvironmentAuthorizationError]),
 });
 
+const WsInitiativeRunKeepAllRpc = Rpc.make(WS_METHODS.initiativeRunKeepAll, {
+  payload: InitiativeRunFinishInput,
+  success: Schema.Struct({}),
+  error: Schema.Union([InitiativeRunError, EnvironmentAuthorizationError]),
+});
+
 const WsInitiativeRunFinishRpc = Rpc.make(WS_METHODS.initiativeRunFinish, {
   payload: InitiativeRunFinishInput,
   success: Schema.Struct({}),
@@ -3336,6 +3343,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsInitiativeRunSubscribeRpc,
   WsInitiativeRunSubscribeInterviewRpc,
   WsInitiativeRunAnswerRpc,
+  WsInitiativeRunKeepAllRpc,
   WsInitiativeRunFinishRpc,
   WsInitiativeRunKeepAfterAllRpc,
   WsInitiativeRunRetryReadyRpc,

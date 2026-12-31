@@ -97,6 +97,7 @@ export interface ServeInterviewOptions extends Partial<
   Pick<InitiativeInterview, "decisions" | "pullRequests" | "approvedTasks">
 > {
   readonly run?: Partial<InitiativeInterview["run"]>;
+  readonly keepAllCount?: number;
   readonly workersWorking?: number;
   /** Nothing has run yet, until the user starts it. */
   readonly neverRan?: boolean;
@@ -138,6 +139,7 @@ export function serveInterview(id: string, options: ServeInterviewOptions) {
       ...options.run,
     },
     fingerprint: "seen-1",
+    ...(options.keepAllCount === undefined ? {} : { keepAllCount: options.keepAllCount }),
     decisions: options.decisions ?? [],
     pullRequests: options.pullRequests ?? [],
     approvedTasks: options.approvedTasks ?? [],
@@ -191,6 +193,12 @@ export function serveInterview(id: string, options: ServeInterviewOptions) {
     });
     return { answeredAt };
   });
+  answer(WS_METHODS.initiativeRunKeepAll, (_sent: InitiativeRunFinishInput) =>
+    change(({ decisions }) => ({
+      keepAllCount: 0,
+      decisions: decisions.map((entry) => ({ ...entry, answer: "keep", answeredAt: AT })),
+    })),
+  );
   answer(WS_METHODS.initiativeRunFinish, (_sent: InitiativeRunFinishInput) =>
     setRun({ state: "finished" }),
   );
