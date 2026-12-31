@@ -72,6 +72,13 @@ describe("searchSettings", () => {
         ).toEqual(["commit-style"]);
       }
     }
+    for (const query of ["teaching skills", "unpack", "socratic-tutor"]) {
+      expect(searchSettings(query)[0]).toMatchObject({
+        id: "prompt-suggestion-excluded-skills",
+        to: "/settings/threads",
+        scope: "environment-defaults",
+      });
+    }
     for (const query of ["fallback", "fallback agent", "fallback model"]) {
       expect(searchSettings(query)[0]).toMatchObject({
         id: "fallback-model",

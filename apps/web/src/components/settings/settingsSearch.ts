@@ -1155,6 +1155,13 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "prompt-suggestion-excluded-skills",
+    title: msg("Hide suggestions after these skills"),
+    to: "/settings/threads",
+    scope: "environment-defaults",
+    searchTerms: [msg("teaching skills"), "unpack", "socratic-tutor", msg("Suggest next prompt")],
+  },
+  {
     id: "thread-title-instructions",
     title: msg("Thread title instructions"),
     to: "/settings/threads",

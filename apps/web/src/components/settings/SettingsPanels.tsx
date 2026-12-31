@@ -1,3 +1,4 @@
+import { parsePromptSuggestionSkills } from "@t3tools/client-runtime/state/shared-settings";
 import { scopedIdleCompaction } from "@t3tools/client-runtime/provider-advanced";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
@@ -2180,6 +2181,7 @@ export function ThreadsSettingsPanel() {
   const environmentId = environment?.environmentId ?? null;
   const hasServerTargets = connectedEnvironments.length > 0;
   const mixedResponseStreamingMode = useScopedSettingsMixed(["responseStreamingMode"]);
+  const mixedSkills = useScopedSettingsMixed(["promptSuggestionExcludedSkills"]);
   const providersByEnvironment = useEnvironmentProvidersIgnoringCheckedAt();
   const serverProviders =
     (environment?.serverConfig
@@ -2549,6 +2551,49 @@ export function ThreadsSettingsPanel() {
           }
         />
         <PromptSuggestionsRow />
+        {!isProjectScope &&
+        hasServerTargets &&
+        connectedEnvironments.every(
+          (entry) => entry.serverConfig?.promptSuggestionSkillSettings === true,
+        ) ? (
+          <SettingsRow
+            serverScoped
+            {...setting("prompt-suggestion-excluded-skills")}
+            settingKeys={["promptSuggestionExcludedSkills"]}
+            description={gt`Enter skill names separated by commas. Using one hides suggestions for the rest of the thread. Clear the list to allow suggestions again.`}
+            resetAction={
+              mixedSkills ||
+              settings.promptSuggestionExcludedSkills.join(",") !==
+                DEFAULT_UNIFIED_SETTINGS.promptSuggestionExcludedSkills.join(",") ? (
+                <SettingResetButton
+                  ariaLabel={gt`Reset excluded skills to default`}
+                  onClick={() =>
+                    updateSettings({
+                      promptSuggestionExcludedSkills:
+                        DEFAULT_UNIFIED_SETTINGS.promptSuggestionExcludedSkills,
+                    })
+                  }
+                />
+              ) : null
+            }
+            control={
+              <DraftInput
+                size="sm"
+                className="w-full sm:w-72"
+                dir="ltr"
+                value={mixedSkills ? "" : settings.promptSuggestionExcludedSkills.join(", ")}
+                onCommit={(value) =>
+                  updateSettings({
+                    promptSuggestionExcludedSkills: parsePromptSuggestionSkills(value),
+                  })
+                }
+                placeholder={mixedSkills ? gt`Mixed` : ""}
+                spellCheck={false}
+                aria-label={gt`Hide suggestions after these skills`}
+              />
+            }
+          />
+        ) : null}
         <AdvancedSettings
           targetIds={[setting("thread-title-instructions").id, setting("response-streaming").id]}
         >

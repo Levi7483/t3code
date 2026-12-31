@@ -198,7 +198,7 @@ const openPiSession = Effect.fn("PiTest.openSession")(function* (options: OpenPi
     backgroundCompaction: options.backgroundCompaction ?? Effect.succeed(false),
     ...(options.promptSuggestions === undefined
       ? {}
-      : { promptSuggestions: options.promptSuggestions }),
+      : { promptSuggestions: () => options.promptSuggestions! }),
     ...(options.initialNativeThreadId === undefined
       ? {}
       : { initialNativeThreadId: options.initialNativeThreadId }),

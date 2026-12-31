@@ -1,4 +1,5 @@
 import * as NodeUtil from "node:util";
+import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -612,12 +613,25 @@ export const layerWithOptions = (
       const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
       // Read live: Codex per turn (its shared session outlives a toggle), Claude per query.
       // Unreadable settings keep it off.
-      const promptSuggestionsEnabled = Option.isNone(serverSettings)
-        ? Effect.succeed(false)
-        : serverSettings.value.getSettings.pipe(
-            Effect.map((settings) => settings.promptSuggestionsEnabled),
-            Effect.orElseSucceed(() => false),
-          );
+      const promptSuggestionsEnabled = Effect.fn("ProviderSessionManager.promptSuggestionsEnabled")(
+        function* (threadId: ThreadId) {
+          if (Option.isNone(serverSettings)) return false;
+          const settings = yield* serverSettings.value.getSettings;
+          if (!settings.promptSuggestionsEnabled) return false;
+          const names = settings.promptSuggestionExcludedSkills;
+          if (names.length === 0) return true;
+          const messages = yield* projectionStore.getSkillMentionCandidates(threadId, names);
+          for (const { text } of messages) {
+            const command = /^\s*\/(\S+)/u.exec(text)?.[1];
+            if (command && names.includes(command)) return false;
+            for (const match of text.matchAll(SKILL_MENTION_PATTERN)) {
+              if (names.includes(match[2]!)) return false;
+            }
+          }
+          return true;
+        },
+        Effect.orElseSucceed(() => false),
+      );
       // Labs flag, read live: Codex picks it up when a thread loads, the others at once.
       const backgroundCompactionEnabled = Option.isNone(serverSettings)
         ? Effect.succeed(false)
@@ -4618,7 +4632,13 @@ export const layerWithOptions = (
               suggestion === null
                 ? Effect.succeed(null)
                 : projectionStore.getThread(threadId).pipe(
-                    Effect.map((thread) => (thread.deletedAt === null ? suggestion : null)),
+                    Effect.flatMap((thread) =>
+                      thread.deletedAt === null
+                        ? promptSuggestionsEnabled(threadId).pipe(
+                            Effect.map((enabled) => (enabled ? suggestion : null)),
+                          )
+                        : Effect.succeed(null),
+                    ),
                     Effect.orElseSucceed(() => null),
                   ),
             ),

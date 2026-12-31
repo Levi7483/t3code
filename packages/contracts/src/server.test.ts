@@ -843,6 +843,14 @@ describe("sparse ServerSettings wire encoding", () => {
     ).toBe(true);
     expect(decodeSparseServerSettings({}).promptSuggestionsEnabled).toBe(true);
     expect(DEFAULT_SERVER_SETTINGS.promptSuggestionsEnabled).toBe(true);
+    expect(decodeSparseServerSettings({}).promptSuggestionExcludedSkills).toEqual([
+      "unpack",
+      "socratic-tutor",
+    ]);
+    expect(
+      decodeSparseServerSettings({ promptSuggestionExcludedSkills: [] })
+        .promptSuggestionExcludedSkills,
+    ).toEqual([]);
   });
 
   it("expands CompactServerConfig with sparseSettings and modelCapabilityProfiles", () => {

@@ -2,7 +2,21 @@ import { describe, expect, it } from "@effect/vitest";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 import type { ProjectGroup } from "./projectGrouping.ts";
-import { isSettingsConfigPending, isSettingsScopeConfigPending } from "./sharedSettings.ts";
+import {
+  isSettingsConfigPending,
+  isSettingsScopeConfigPending,
+  promptSuggestionSkillsFromPrompt,
+} from "./sharedSettings.ts";
+
+it("preserves mixed skill lists on blank Save but allows clearing a shared value", () => {
+  expect(promptSuggestionSkillsFromPrompt(null, "")).toBeUndefined();
+  expect(promptSuggestionSkillsFromPrompt(null, " , ")).toBeUndefined();
+  expect(promptSuggestionSkillsFromPrompt(null, undefined)).toBeUndefined();
+  expect(promptSuggestionSkillsFromPrompt(null, "$study, /study")).toEqual(["study"]);
+  expect(promptSuggestionSkillsFromPrompt("study", "/study")).toBeUndefined();
+  expect(promptSuggestionSkillsFromPrompt("study", "$, /")).toBeUndefined();
+  expect(promptSuggestionSkillsFromPrompt("study", "")).toEqual([]);
+});
 
 const ready = { connection: { phase: "connected" as const }, serverConfig: {} };
 const awaitingConfig = { connection: { phase: "connected" as const }, serverConfig: null };

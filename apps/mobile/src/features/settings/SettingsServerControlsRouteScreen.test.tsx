@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 const { Children, mocks } = vi.hoisted(() => ({
   Children: ({ children }: { children?: ReactNode }) => children,
   mocks: {
+    editSkills: (_value: string) => {},
     branchNaming: { onChange: (_patch: ServerSettingsPatch) => {} },
     updateSettings: vi.fn(),
     alert: vi.fn(),
@@ -72,7 +73,13 @@ vi.mock("../threads/thread-settings-options", () => ({
   withManagedRuntimeModeLimits: (choices: readonly unknown[]) => choices,
 }));
 vi.mock("../../components/ui/ScreenScrollView", () => ({ ScreenScrollView: Children }));
-vi.mock("../../components/ui/AppText", () => ({ AppText: Children }));
+vi.mock("../../components/ui/AppText", () => ({
+  AppText: Children,
+  AppTextInput: ({ onChangeText }: { onChangeText: (text: string) => void }) => {
+    mocks.editSkills = onChangeText;
+    return null;
+  },
+}));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/Notice", () => ({ Notice: () => null }));
 vi.mock("../../components/ui/Button", () => ({
@@ -159,6 +166,7 @@ function environment(environmentId: string, label: string) {
     label,
     connection: { phase: "connected" },
     serverConfig: {
+      promptSuggestionSkillSettings: true,
       settings: {
         ...DEFAULT_SERVER_SETTINGS,
         defaultAutoPull: false,
@@ -209,6 +217,34 @@ describe("SettingsServerControlsRouteScreen", () => {
         patch: { branchNamingMode: "custom", branchNameInstructions: "Use issue IDs." },
       },
     });
+  });
+
+  it("only saves mixed skill lists after an edit and accepts an explicit clear", async () => {
+    const remote = environment("remote", "Remote");
+    remote.serverConfig.settings.promptSuggestionExcludedSkills = ["tutor"];
+    mocks.targets.push(remote);
+    act(() => root.render(<SettingsThreadsRouteScreen />));
+    const save = () =>
+      [...container.querySelectorAll("button")].find((button) => button.textContent === "Save");
+    expect(save()).toBeUndefined();
+    act(() => mocks.editSkills("tutor"));
+    act(() => mocks.editSkills(""));
+    await act(async () => save()!.click());
+    expect(mocks.updateSettings).toHaveBeenCalledTimes(2);
+    for (const environmentId of ["local", "remote"]) {
+      expect(mocks.updateSettings).toHaveBeenCalledWith({
+        environmentId,
+        input: { patch: { promptSuggestionExcludedSkills: [] } },
+      });
+    }
+  });
+
+  it("treats equivalent skill lists as unchanged", () => {
+    act(() => root.render(<SettingsThreadsRouteScreen />));
+    act(() => mocks.editSkills(" $unpack, /socratic-tutor, unpack, "));
+    expect(
+      [...container.querySelectorAll("button")].some((button) => button.textContent === "Save"),
+    ).toBe(false);
   });
 
   it("disables auto-settle when a selected environment cannot save settings", () => {

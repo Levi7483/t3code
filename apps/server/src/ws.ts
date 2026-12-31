@@ -2511,6 +2511,7 @@ export const layerServerConfigWsRpc = (options: {
           threadFind: true,
           threadFindProgressive: true,
           threadFindServerSkills: true,
+          promptSuggestionSkillSettings: true,
           secretProviderSettings: true,
           secretReferences: true,
           secretRequestReferences: true,
