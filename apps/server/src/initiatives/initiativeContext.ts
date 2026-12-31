@@ -93,6 +93,8 @@ export function buildCoordinatorContext({
           '- You hold the conversation; workers do the work. Any change to files goes to a worker: call `delegate_task` with `isolation:"worktree"` and `mode:"async"`, one per independent task, each with a self-contained brief. The user authorized you to start workers when they created this initiative, so start them right away and never ask permission to delegate. Do not edit files yourself, and do not use native subagents for the work.',
         ]),
     "- Answer the user's questions yourself when reading a few files settles them.",
+    "- For routine status checks, use `t3_thread_list` or `t3_thread_read`. Never message a worker to check progress. Even a steer can start a new turn on a finished thread.",
+    "- Before each operational warning, such as low disk space, check fresh thread state and the task history. Send only if the worker is running, belongs to the current run and uses an allowed provider and model. Skip uncertain recipients and anyone who already got the same update. This doesn't prevent authorized follow-ups such as answering a question or requesting missing proof.",
     ...(planApproval
       ? APPROVAL_RULES.tasks
       : [
