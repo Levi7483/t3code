@@ -1,5 +1,5 @@
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type { InitiativeRunStatus } from "@t3tools/contracts/initiativeRun";
+import { type InitiativeRunStatus, isFinishing } from "@t3tools/contracts/initiativeRun";
 import { Link } from "@tanstack/react-router";
 import { part, plural, T, useGT } from "gt-react";
 import { EyeIcon, MoreHorizontalIcon } from "lucide-react";
@@ -79,7 +79,7 @@ function ShownCard({
             <T>Interview ready</T>
           ) : run.state === "closed" ? (
             <T>Interview closed</T>
-          ) : run.state === "rework" ? (
+          ) : run.state === "rework" && !isFinishing(run) ? (
             <T>Your changed answers wait for rework</T>
           ) : (
             <T>Interview finished</T>
@@ -127,7 +127,7 @@ function ShownCard({
         ) : null}
       </div>
       {isReady ? <Unanswered count={unanswered} /> : null}
-      {heldPullRequests > 0 ? (
+      {heldPullRequests > 0 && !isFinishing(run) ? (
         <p className="text-muted-foreground">
           {gt`${plural(
             { count: heldPullRequests },

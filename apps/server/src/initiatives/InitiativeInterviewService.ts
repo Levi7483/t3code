@@ -12,6 +12,7 @@ import {
   type InitiativeRunKeepAfterAllInput,
   type InitiativeRunRetryReadyInput,
   isAnswerable,
+  isFinishing,
   isOneWayDoor,
 } from "@t3tools/contracts/initiativeRun";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -73,7 +74,10 @@ export class InitiativeInterviewService extends Context.Service<
       input: InitiativeRunAnswerInput,
     ) => Effect.Effect<InitiativeRunAnswerResult, InitiativeRunError>;
     readonly keepAll: (input: InitiativeRunFinishInput) => Effect.Effect<void, InitiativeRunError>;
-    /** Settles every answer and releases what none of them holds back, or changes nothing. */
+    /**
+     * Saves that the user is done, or refuses. T3 then looks at the host, and settles every answer
+     * and releases what none of them holds back. If something is new, the interview opens again.
+     */
     readonly finish: (input: InitiativeRunFinishInput) => Effect.Effect<void, InitiativeRunError>;
     /** Gives up a changed answer whose rework hasn't started. */
     readonly keepAfterAll: (
@@ -99,6 +103,8 @@ const failed = (message: string) => (error: unknown) =>
     : new InitiativeRunError({ reason: "failed", message, cause: error });
 const saveFailed = failed("Could not save this. Try again.");
 const checkFailed = failed("Couldn't check. Nothing was changed. Try again.");
+
+const STILL_CHECKING = "You just finished this interview, and T3 is still checking it.";
 
 const REWORK_STARTED =
   "The rework has already started. Wait for it, or stop its worker and cancel the task first.";
@@ -367,9 +373,6 @@ const make = Effect.gen(function* () {
     Effect.ignoreCause({ log: true }),
   );
 
-  const carryOut = (runId: InitiativeRunId) =>
-    releases.run(runId, Effect.andThen(tellAnswers(runId), readyReleased(runId)));
-
   /** The direct workers that aren't done, themselves or below, and tasks that are starting. */
   const readUnfinished = Effect.fnUntraced(function* (run: StoredRun) {
     return yield* sql
@@ -452,6 +455,120 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const isWaiting = ({ state }: StoredRun) => state === "ended" || state === "rework";
+
+  /** What the interview is about, or a refusal when the user can't finish it as they saw it. */
+  const readSettleable = Effect.fnUntraced(function* (
+    run: StoredRun,
+    fingerprint: string,
+    unfinishedWorkers: ReadonlyArray<string>,
+  ) {
+    const facts = yield* readInterviewFacts(sql, runs, run);
+    const { decisions, pullRequests: rows } = facts;
+    if (isWaiting(run) && interviewFingerprint(run.revision, decisions) !== fingerprint) {
+      return yield* refuse("changed", "Something was added. Look at it, then finish.");
+    }
+    const blocker = finishBlocker({
+      run,
+      decisions,
+      pullRequests: rows,
+      covers: reviewCovers(rows, decisions),
+      unfinishedWorkers,
+    });
+    if (blocker !== null) return yield* refuse("wrong-status", blocker);
+    return facts;
+  });
+
+  /** Settles an accepted finish, unless a look at the host shows that something is new. */
+  const settleFinish = Effect.fn("InitiativeInterviewService.settleFinish")(
+    function* (runId: InitiativeRunId) {
+      const [saved] = yield* sql<{ readonly initiativeId: ThreadId }>`
+        SELECT coordinator_thread_id AS "initiativeId" FROM initiative_runs
+        WHERE run_id = ${runId} AND json_extract(finish_json, '$.state') = 'checking'
+      `.pipe(NodeSqliteClient.readOnly);
+      if (saved === undefined) return;
+      const ref = { initiativeId: saved.initiativeId, runId };
+      const readFinishing = Effect.map(readRun(ref), (run) =>
+        run.finish?.state === "checking" ? { run, fingerprint: run.finish.fingerprint } : null,
+      );
+      const before = yield* readFinishing;
+      if (before === null) return;
+      const settle = Effect.gen(function* () {
+        const { titles } = yield* readWork(before.run);
+        yield* runs.transact(
+          runId,
+          Effect.gen(function* () {
+            const now = yield* readFinishing;
+            // One that was dropped and accepted anew needs a look of its own.
+            if (now?.fingerprint !== before.fingerprint) return;
+            const { run, fingerprint } = now;
+            const facts = yield* readSettleable(run, fingerprint, titles);
+            const { decisions, pullRequests: rows } = facts;
+            const settled = yield* Effect.forEach(decisions, (decision) => {
+              const settled = settleAnswer(decision, run.round, rows);
+              const values =
+                settled?.reworkState === "waiting" || decision.reworkState === "waiting"
+                  ? { ...settled, pick: decision.pickToSave }
+                  : settled;
+              return values === null
+                ? Effect.succeed(decision)
+                : Effect.as(runs.updateDecision(runId, decision.decisionId, values), {
+                    ...decision,
+                    ...values,
+                    pick: decision.pick,
+                  });
+            });
+            const round = run.round + 1;
+            // Of an answer that waits for longer, the proposed rework still counts.
+            const waiting = decisions.flatMap(({ decisionId, reworkState }) =>
+              reworkState === "waiting" ? [decisionId] : [],
+            );
+            if (waiting.length > 0) {
+              yield* tasks.transact(sql`
+                UPDATE initiative_task_plans SET rework_round = ${round}
+                WHERE coordinator_thread_id = ${run.coordinatorThreadId}
+                  AND rework_round = ${run.round} AND ${sql.in("rework_decision_id", waiting)}
+              `);
+            }
+            const covered = yield* release(run, facts, releaseOf(rows, settled, round));
+            yield* runs.move({
+              runId,
+              from: [run.state],
+              to: (yield* isOver(run, round)) ? "finished" : "rework",
+              values: { round, ...covered, finish: null },
+            });
+          }),
+        );
+      });
+      const giveBack = ({ message: reason }: InitiativeRunError) =>
+        sql.withTransaction(
+          Effect.gen(function* () {
+            const now = yield* readFinishing;
+            if (now?.fingerprint !== before.fingerprint) return;
+            const { state } = now.run;
+            yield* runs.move({
+              runId,
+              from: [state],
+              to: state,
+              values: { finish: { state: "given-back", reason } },
+            });
+          }),
+        );
+      yield* settle.pipe(Effect.mapError(saveFailed), Effect.catch(giveBack));
+    },
+    // What is left stays saved, and is tried again within a minute.
+    Effect.ignoreCause({ log: true }),
+  );
+
+  const carryOut = (runId: InitiativeRunId) =>
+    releases.run(
+      runId,
+      settleFinish(runId).pipe(
+        Effect.andThen(tellAnswers(runId)),
+        Effect.andThen(readyReleased(runId)),
+      ),
+    );
+
   const answer: InitiativeInterviewService["Service"]["answer"] = Effect.fn(
     "InitiativeInterviewService.answer",
   )(function* (input) {
@@ -469,6 +586,7 @@ const make = Effect.gen(function* () {
         if (run.state !== "ended" && run.state !== "rework") {
           return yield* refuse("wrong-status", "This run isn't waiting for an interview.");
         }
+        if (isFinishing(run)) return yield* refuse("wrong-status", STILL_CHECKING);
         const decision = (yield* runs.decisions(run.runId)).find(
           ({ decisionId }) => decisionId === input.decisionId,
         );
@@ -558,6 +676,7 @@ const make = Effect.gen(function* () {
       runId,
       Effect.gen(function* () {
         const run = yield* readRun(input);
+        if (isFinishing(run)) return yield* refuse("wrong-status", STILL_CHECKING);
         const { decisions } = yield* readInterviewFacts(sql, runs, run);
         if (interviewFingerprint(run.revision, decisions) !== fingerprint) {
           return yield* refuse("changed", "The interview changed. Review it before trying again.");
@@ -586,70 +705,28 @@ const make = Effect.gen(function* () {
   const finish: InitiativeInterviewService["Service"]["finish"] = Effect.fn(
     "InitiativeInterviewService.finish",
   )(function* ({ fingerprint, ...input }) {
-    const { runId } = input;
-    const before = yield* readRun(input);
-    // Finished by an earlier click of the same button.
-    if (before.state === "finished") return;
-    const isOpen = before.state === "ended" || before.state === "rework";
-    const { titles } = isOpen ? yield* readWork(before) : { titles: [] };
-    yield* runs
-      .transact(
-        runId,
+    yield* sql
+      .withTransaction(
         Effect.gen(function* () {
           const run = yield* readRun(input);
-          if (run.state === "finished") return;
-          const facts = yield* readInterviewFacts(sql, runs, run);
-          const { decisions, pullRequests: rows } = facts;
-          const isWaiting = run.state === "ended" || run.state === "rework";
-          if (isWaiting && interviewFingerprint(run.revision, decisions) !== fingerprint) {
-            return yield* refuse("changed", "Something was added. Look at it, then finish.");
-          }
-          const blocker = finishBlocker({
-            run,
-            decisions,
-            pullRequests: rows,
-            covers: reviewCovers(rows, decisions),
-            unfinishedWorkers: titles,
-          });
-          if (blocker !== null) return yield* refuse("wrong-status", blocker);
-
-          const settled = yield* Effect.forEach(decisions, (decision) => {
-            const settled = settleAnswer(decision, run.round, rows);
-            const values =
-              settled?.reworkState === "waiting" || decision.reworkState === "waiting"
-                ? { ...settled, pick: decision.pickToSave }
-                : settled;
-            return values === null
-              ? Effect.succeed(decision)
-              : Effect.as(runs.updateDecision(runId, decision.decisionId, values), {
-                  ...decision,
-                  ...values,
-                  pick: decision.pick,
-                });
-          });
-          const round = run.round + 1;
-          // Of an answer that waits for longer, the proposed rework still counts.
-          const waiting = decisions.flatMap(({ decisionId, reworkState }) =>
-            reworkState === "waiting" ? [decisionId] : [],
-          );
-          if (waiting.length > 0) {
-            yield* tasks.transact(sql`
-              UPDATE initiative_task_plans SET rework_round = ${round}
-              WHERE coordinator_thread_id = ${run.coordinatorThreadId}
-                AND rework_round = ${run.round} AND ${sql.in("rework_decision_id", waiting)}
-            `);
-          }
-          const covered = yield* release(run, facts, releaseOf(rows, settled, round));
+          // By an earlier click of the same button.
+          if (run.state === "finished" || isFinishing(run)) return;
+          const { titles } = isWaiting(run) ? yield* readUnfinished(run) : { titles: [] };
+          yield* readSettleable(run, fingerprint, titles);
           yield* runs.move({
-            runId,
+            runId: run.runId,
             from: [run.state],
-            to: (yield* isOver(run, round)) ? "finished" : "rework",
-            values: { round, ...covered },
+            to: run.state,
+            values: { finish: { state: "checking", fingerprint } },
           });
         }),
       )
-      .pipe(Effect.mapError(saveFailed));
-    yield* carryOut(runId);
+      .pipe(
+        Effect.mapError(saveFailed),
+        // The host can take long, so what it says is looked at after the user is told.
+        Effect.andThen(carryOut(input.runId)),
+        Effect.uninterruptible,
+      );
   });
 
   const keepAfterAll: InitiativeInterviewService["Service"]["keepAfterAll"] = Effect.fn(
@@ -664,6 +741,7 @@ const make = Effect.gen(function* () {
         runId,
         Effect.gen(function* () {
           const run = yield* readRun(input);
+          if (isFinishing(run)) return yield* refuse("wrong-status", STILL_CHECKING);
           const facts = yield* readInterviewFacts(sql, runs, run);
           const decision = facts.decisions.find((saved) => saved.decisionId === decisionId);
           if (decision === undefined) {
@@ -811,7 +889,10 @@ const make = Effect.gen(function* () {
   /** Carries on what a restart cut short, and tells a coordinator that can be told by now. */
   const resume = Effect.gen(function* () {
     const open = yield* sql<{ readonly id: string; readonly key: string | null }>`
-      SELECT run_id AS "id", NULL AS "key" FROM initiative_run_pull_requests
+      SELECT run_id AS "id", NULL AS "key" FROM initiative_runs
+      WHERE json_extract(finish_json, '$.state') = 'checking'
+      UNION
+      SELECT run_id, NULL FROM initiative_run_pull_requests
       WHERE state = 'released' AND ready_at IS NULL AND ready_error IS NULL
       UNION
       SELECT d.run_id, 'answers:' || d.round

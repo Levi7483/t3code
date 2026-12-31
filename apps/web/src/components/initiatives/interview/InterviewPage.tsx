@@ -7,10 +7,11 @@ import {
 } from "@t3tools/client-runtime/initiative-interview";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type {
-  InitiativeInterview,
-  InitiativeRunDecision,
-  InitiativeRunDecisionId,
+import {
+  type InitiativeInterview,
+  type InitiativeRunDecision,
+  type InitiativeRunDecisionId,
+  isFinishing,
 } from "@t3tools/contracts/initiativeRun";
 import { Link } from "@tanstack/react-router";
 import { part, plural, T, useGT, useMessages } from "gt-react";
@@ -167,7 +168,10 @@ function Interview({
   readonly notice: ReactNode;
 }) {
   const gt = useGT();
-  const interview = useNewestInterview(listed);
+  const [finishedOver, setFinishedOver] = useState<InitiativeInterview | null>(null);
+  const newest = useNewestInterview(listed);
+  // The server has accepted it, though what it lists doesn't say so yet.
+  const interview = finishedOver === listed ? asFinishing(newest) : newest;
   const contentRef = useRef<HTMLDivElement>(null);
   const { run, pullRequests, approvedTasks } = interview;
   const actions = useInterviewActions(threadRef, run.id);
@@ -313,12 +317,20 @@ function Interview({
           isBehind={interview !== listed}
           actions={answering}
           stepping={stepping}
-          onFinished={() => contentRef.current?.focus({ preventScroll: true })}
+          onFinished={() => {
+            setFinishedOver(listed);
+            contentRef.current?.focus({ preventScroll: true });
+          }}
         />
       )}
     </div>
   );
 }
+
+const asFinishing = (interview: InitiativeInterview): InitiativeInterview => ({
+  ...interview,
+  run: { ...interview.run, finish: { state: "checking", reason: null } },
+});
 
 /** Whether an agent at work can still add a question. */
 function useIsTotalOpen(threadRef: ScopedThreadRef, { run }: InitiativeInterview) {
@@ -380,6 +392,14 @@ function Standing({
           )}
         </>
       )}
+      {run.finish?.state === "given-back" ? (
+        <div className="text-warning-foreground" role="status">
+          <p>
+            <T>T3 opened this interview again after you finished it. Your answers are kept.</T>
+          </p>
+          {run.finish.reason === null ? null : <UserText>{run.finish.reason}</UserText>}
+        </div>
+      ) : null}
       {run.state === "first-questions" || run.state === "running" ? (
         <p>
           <T>This run is still going. You can answer here once it has ended.</T>
@@ -398,10 +418,20 @@ function Standing({
             <T>Reopen to answer</T>
           </Button>
         </>
-      ) : run.state === "finished" ? (
-        <p>
-          <T>You finished this interview.</T>
-        </p>
+      ) : run.state === "finished" || isFinishing(run) ? (
+        <>
+          <p>
+            <T>You finished this interview.</T>
+          </p>
+          {isFinishing(run) ? (
+            <p role="status">
+              <T>
+                T3 is checking for new work before it settles your answers. If it finds any, this
+                interview opens again.
+              </T>
+            </p>
+          ) : null}
+        </>
       ) : onlyWaits ? (
         <p>
           <T>

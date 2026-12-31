@@ -49,6 +49,13 @@ import { decisionId, decisionsMeant, missingFields, sameTasks } from "./runInter
 
 const Text = Schema.NullOr(Schema.String);
 
+const StoredFinish = Schema.Union([
+  /** Accepted, and carried out once a look at the host finds the interview as the user saw it. */
+  Schema.Struct({ state: Schema.Literal("checking"), fingerprint: Schema.String }),
+  /** Not carried out. The interview is open again. */
+  Schema.Struct({ state: Schema.Literal("given-back"), reason: Schema.String }),
+]);
+
 const StoredRun = Schema.Struct({
   runId: InitiativeRunId,
   coordinatorThreadId: ThreadId,
@@ -74,6 +81,7 @@ const StoredRun = Schema.Struct({
   reviewState: Schema.NullOr(InitiativeRunReviewState),
   reviewTries: Schema.Int,
   reviewCovers: Text,
+  finish: Schema.NullOr(Schema.fromJsonString(StoredFinish)),
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });
@@ -206,6 +214,7 @@ interface MoveInput {
           | "reviewState"
           | "reviewTries"
           | "reviewCovers"
+          | "finish"
         >
       > & {
         readonly ended?: {
@@ -392,6 +401,8 @@ const RUN_BOOKKEEPING = [
   "idleAskedAt",
   "reviewTries",
   "reviewCovers",
+  // Shown, but the user's own finish must not count as something they haven't seen.
+  "finish",
 ];
 const PULL_REQUEST_BOOKKEEPING = [
   "headBranch",
@@ -402,7 +413,15 @@ const PULL_REQUEST_BOOKKEEPING = [
   "seenAt",
 ];
 
-const JSON_FIELDS = ["taskIds", "workerIds", "belowNumbers", "earlierHeads", "options", "pick"];
+const JSON_FIELDS = [
+  "taskIds",
+  "workerIds",
+  "belowNumbers",
+  "earlierHeads",
+  "options",
+  "pick",
+  "finish",
+];
 const columnOf = (field: string) =>
   field.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`) +
   (JSON_FIELDS.includes(field) ? "_json" : "");
@@ -894,6 +913,7 @@ const make = Effect.gen(function* () {
             reviewState: null,
             reviewTries: 0,
             reviewCovers: null,
+            finish: null,
             createdAt: at,
             updatedAt: at,
           };
@@ -936,6 +956,8 @@ const make = Effect.gen(function* () {
           const at = yield* now;
           const next: StoredRun = {
             ...run,
+            // Closing the interview or going on with the run drops a finish.
+            ...(state === run.state ? {} : { finish: null }),
             ...given(rest),
             ...(goal === undefined ? {} : { goal: yield* checkGoal(goal) }),
             state,

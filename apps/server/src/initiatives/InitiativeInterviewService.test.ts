@@ -9,6 +9,7 @@ import type { OrchestrationV2RuntimeRequest } from "@t3tools/contracts/orchestra
 import * as Quiescence from "@t3tools/shared/Quiescence";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
@@ -171,6 +172,7 @@ const makeInterviewKit = Effect.fn("makeInterviewKit")(function* (kit: HeldPullR
       finish: Effect.gen(function* () {
         const { fingerprint } = yield* interview;
         yield* service.finish({ ...ref, fingerprint });
+        yield* background.awaitIdle;
         yield* settle;
       }),
       state: Effect.map(runs.current(initiativeId), (now) => now!.state),
@@ -926,19 +928,125 @@ it.effect("no interview is finished while a worker or its helper isn't done", ()
   ),
 );
 
-it.effect("no interview is finished when a worker starts while its pull requests are read", () =>
+it.effect.each(["a worker starts", "a commit is pushed", "a decision is added"] as const)(
+  "an accepted finish settles nothing when %s before its pull requests were looked at",
+  (event) =>
+    withInterview((kit) =>
+      Effect.gen(function* () {
+        const { host, service } = kit;
+        const run = yield* kit.start({ a: { number: 1 }, b: { number: 2 } });
+        const decisionId = yield* run.decide("a", "Dates?");
+        yield* run.end;
+        yield* service.answer({ ...run.ref, decisionId, answer: "change", text: "Luxon" });
+        const { fingerprint } = yield* run.interview;
+        const helper = yield* kit.worker("helper", run.worker("a"));
+        const happens = {
+          "a worker starts": kit.startTurn(helper).pipe(Effect.orDie, Effect.asVoid),
+          // As the look at the repository saves it, which there is none of here.
+          "a commit is pushed": Effect.gen(function* () {
+            host.set(2, { headSha: "2".repeat(40) });
+            const row = (yield* kit.runs.pullRequests(run.runId)).find((pr) => pr.number === 2);
+            yield* kit.runs.updatePullRequest(row!, { headSha: "2".repeat(40) });
+          }).pipe(Effect.orDie),
+          "a decision is added": run.decide("b", "Late?").pipe(Effect.orDie, Effect.asVoid),
+        }[event];
+        host.onRead = Effect.suspend(() => {
+          host.onRead = Effect.void;
+          return happens;
+        });
+        kit.writes();
+        yield* service.finish({ ...run.ref, fingerprint });
+        yield* run.settle;
+        const { run: shown } = yield* run.interview;
+        expect(shown).toMatchObject({ state: "ended", round: 1 });
+        expect(shown.finish).toEqual({
+          state: "given-back",
+          reason: expect.stringContaining(
+            {
+              "a worker starts": "isn't done yet",
+              "a commit is pushed": "haven't been checked as they are now",
+              "a decision is added": "Something was added",
+            }[event],
+          ),
+        });
+        expect((yield* run.decisions)["Dates?"]).toEqual({ ...none, answer: "change" });
+        expect(yield* run.rows).toEqual([
+          [1, "held", null],
+          [2, "held", null],
+        ]);
+        expect(kit.writes()).toEqual([]);
+        expect(kit.coordinator.told).toEqual([]);
+        if (event !== "a commit is pushed") return;
+        yield* run.review;
+        yield* run.finish;
+        expect(yield* run.state).toBe("rework");
+        expect((yield* run.interview).run.finish).toBeNull();
+        expect(kit.writes()).toEqual(["ready #2"]);
+      }),
+    ),
+);
+
+it.effect("nothing changes an accepted finish until it is settled, and closing drops it", () =>
   withInterview((kit) =>
     Effect.gen(function* () {
+      const { host, runs, service, writes } = kit;
       const run = yield* kit.start({ a: { number: 1 } });
+      const decisionId = yield* run.decide("a", "Dates?");
+      yield* run.end;
+      yield* service.answer({ ...run.ref, decisionId, answer: "keep" });
+      const { fingerprint } = yield* run.interview;
+      const answered = yield* Deferred.make<void>();
+      const accept = Effect.gen(function* () {
+        host.onRead = Deferred.await(answered);
+        yield* service.finish({ ...run.ref, fingerprint });
+      });
+      writes();
+      yield* accept;
+      yield* service.finish({ ...run.ref, fingerprint });
+      const checking = { reason: "wrong-status", message: expect.stringContaining("checking") };
+      const change = { ...run.ref, decisionId, answer: "change", text: "Luxon" } as const;
+      expect(yield* refusal(service.answer(change))).toMatchObject(checking);
+      expect(yield* refusal(service.keepAll({ ...run.ref, fingerprint }))).toMatchObject(checking);
+      const shown = yield* follow(service.subscribe(run.initiativeId));
+      expect(yield* shown.next).toMatchObject({
+        run: { state: "ended", finish: { state: "checking", reason: null } },
+      });
+      expect(yield* run.rows).toEqual([[1, "held", null]]);
+
+      yield* service.close(run.ref);
+      yield* Deferred.succeed(answered, undefined);
+      yield* run.settle;
+      expect(yield* run.state).toBe("closed");
+      expect((yield* runs.current(run.initiativeId))!.finish).toBeNull();
+      expect(yield* run.rows).toEqual([[1, "held", null]]);
+      expect(writes()).toEqual([]);
+    }),
+  ),
+);
+
+it.effect("a restart settles a finish that was accepted, once", () =>
+  withInterview(({ start, serve, runs, writes }) =>
+    Effect.gen(function* () {
+      const run = yield* start({ a: { number: 1 } });
       yield* run.end;
       const { fingerprint } = yield* run.interview;
-      const helper = yield* kit.worker("helper", run.worker("a"));
-      kit.host.onRead = Effect.suspend(() => {
-        kit.host.onRead = Effect.void;
-        return Effect.asVoid(Effect.orDie(kit.startTurn(helper)));
+      yield* runs.move({
+        runId: run.runId,
+        from: ["ended"],
+        to: "ended",
+        values: { finish: { state: "checking", fingerprint } },
       });
-      const refused = yield* refusal(kit.service.finish({ ...run.ref, fingerprint }));
-      expect(refused.message).toContain("isn't done yet");
+      writes();
+      const restarted = yield* serve;
+      yield* restarted.service.start();
+      yield* run.settle;
+      yield* TestClock.adjust("3 minutes");
+      expect(yield* runs.current(run.initiativeId)).toMatchObject({
+        state: "finished",
+        round: 2,
+        finish: null,
+      });
+      expect(writes()).toEqual(["ready #1"]);
     }),
   ),
 );

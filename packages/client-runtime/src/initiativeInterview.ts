@@ -6,6 +6,7 @@ import {
   type InitiativeRunPullRequest,
   isAnswerable,
   isAnswerRequired,
+  isFinishing,
   isOneWayDoor,
 } from "@t3tools/contracts/initiativeRun";
 
@@ -268,7 +269,7 @@ export function finishPreview(interview: InitiativeInterview) {
     unpicked: changed.filter(isPickOpen),
     released,
     kept: held.filter((pr) => blocking.has(pullRequestKey(pr))),
-    canAnswer: run.state === "ended" || run.state === "rework",
+    canAnswer: (run.state === "ended" || run.state === "rework") && !isFinishing(run),
   };
 }
 
