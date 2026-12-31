@@ -1364,7 +1364,11 @@ it("Explain sends the question on screen to an Auto side chat, and opens that on
   expect(fork).toMatchObject({ sourceThreadId: thread.id, sideChat: true });
   const [mode, message, ...rest] = sentTo(targetThreadId);
   expect(rest).toEqual([]);
-  expect(mode).toMatchObject({ type: "thread.runtime-mode.set", runtimeMode: "auto" });
+  expect(mode).toMatchObject({
+    type: "thread.runtime-mode.set",
+    runtimeMode: "auto",
+    expectedUnusedSideChatMode: "full-access",
+  });
   if (message?.type !== "message.dispatch") throw new Error("The question was not sent");
   expect(copiedQuestion(`${message.text}\n`)).toEqual([
     "Question (Storage):",
@@ -1458,6 +1462,24 @@ it("Explain follows the project permission override even on a Full access parent
   await expect.element(page.getByTestId("side-thread-pane")).toBeVisible();
   expect(sentTo(explanationForks()[0]!.targetThreadId)).toMatchObject([
     { type: "thread.runtime-mode.set", runtimeMode: "auto-accept-edits" },
+    { type: "message.dispatch" },
+  ]);
+});
+
+it("a managed cap on Auto does not opt an explanation into file edits", async () => {
+  const thread = asking(threadWithHistory("explain-cap", 1), draftQuestions.slice(0, 1), 0);
+  using _environment = installFakeEnvironment([thread], {
+    acceptCommands: true,
+    settings: { defaultRuntimeMode: "auto-accept-edits" },
+  });
+  using _limits = answerRpc(WS_METHODS.serverGetProviderRuntimeModeLimits, () =>
+    Effect.succeed({ limits: [], defaultRuntimeModeClamped: true }),
+  );
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await explainButton().click();
+  await expect.element(page.getByTestId("side-thread-pane")).toBeVisible();
+  expect(sentTo(explanationForks()[0]!.targetThreadId)).toMatchObject([
+    { type: "thread.runtime-mode.set", runtimeMode: "approval-required" },
     { type: "message.dispatch" },
   ]);
 });
