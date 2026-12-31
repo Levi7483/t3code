@@ -31,13 +31,33 @@ describe("explanationRuntimeMode", () => {
     "default %s, provider %j, ceiling %s, retry %s gives %s",
     (defaultMode, supported, ceiling, retryMode, expected) => {
       expect(
-        explanationRuntimeMode({ defaultMode, supported, ceiling, retryMode, limits: [] }),
+        explanationRuntimeMode({
+          driver: "codex",
+          defaultMode,
+          supported,
+          ceiling,
+          retryMode,
+          limits: [],
+        }),
       ).toBe(expected);
     },
   );
+  it("keeps generic ACP supervised where Auto would approve every command", () => {
+    expect(
+      explanationRuntimeMode({ driver: "acpRegistry", defaultMode: "full-access", limits: [] }),
+    ).toBe("approval-required");
+    expect(
+      explanationRuntimeMode({
+        driver: "acpRegistry",
+        defaultMode: "auto-accept-edits",
+        limits: [],
+      }),
+    ).toBe("auto-accept-edits");
+  });
   it("does not use Auto where a folder disables it", () => {
     expect(
       explanationRuntimeMode({
+        driver: "claudeAgent",
         defaultMode: "auto",
         limits: [{ mode: "auto", reason: "project-settings" }],
       }),

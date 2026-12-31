@@ -6,7 +6,9 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { OrchestrationV2DispatchCommandError } from "@t3tools/contracts/orchestrationV2";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { explanationRuntimeMode } from "@t3tools/client-runtime/question-explanation";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import type { StartThreadTurnInput } from "@t3tools/client-runtime/operations";
 import {
   type AtomCommandResult,
@@ -31,7 +33,9 @@ import { requestConfirmDialog } from "../../confirmDialog";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { startPanelOpen, useRightPanelStore } from "../../rightPanelStore";
-import { readThreadShell, waitForThreadShell } from "../../state/entities";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { serverEnvironment } from "../../state/server";
+import { readProject, readThreadShell, waitForThreadShell } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
@@ -70,7 +74,7 @@ interface ExplanationStart {
  */
 export function useSideChat(input: {
   readonly threadRef: ScopedThreadRef | null;
-  readonly readSettings: () => {
+  readonly readSettings?: () => {
     readonly runtimeMode: RuntimeMode;
     readonly modelSelection: ModelSelection | undefined;
   };
@@ -78,6 +82,9 @@ export function useSideChat(input: {
 }) {
   const m = useMessages();
   const pendingRef = useRef(false);
+  const readStart = useAtomCommand(threadEnvironment.readExplanationStart, {
+    reportFailure: false,
+  });
   const confirmSideChatTurn = useAtomCommand(threadEnvironment.confirmSideChatTurn, {
     reportFailure: false,
   });
@@ -107,6 +114,7 @@ export function useSideChat(input: {
     reuseUnconfirmed = true,
   ): Promise<boolean> => {
     const { message, draft } = content;
+    if (!input.readSettings) return false;
     const { runtimeMode, modelSelection } = input.readSettings();
     const readShell = (targetThreadId: ThreadId) =>
       readThreadShell(scopeThreadRef(threadRef.environmentId, targetThreadId));
@@ -278,7 +286,8 @@ export function useSideChat(input: {
         return false;
       }
     }
-    if (readThreadShell(targetRef)?.archivedAt !== null) {
+    const sideChat = readThreadShell(targetRef);
+    if (sideChat?.archivedAt !== null) {
       input.onError(m(msg("The side chat is no longer available.")));
       return false;
     }
@@ -302,14 +311,58 @@ export function useSideChat(input: {
       report(failure, fallback);
       return false;
     };
-    const { runtimeMode, modelSelection } = input.readSettings();
-    // Also when this client's copy already shows the mode, which can be out of date.
-    const mode = await setThreadRuntimeMode({
+    const permissionError = m(msg("Could not set the side chat's permission mode."));
+    const project = readProject(scopeProjectRef(environmentId, sideChat.projectId));
+    const cwd = sideChat.worktreePath ?? project?.workspaceRoot;
+    if (!cwd) {
+      input.onError(permissionError);
+      return false;
+    }
+    const start = await readStart({
       environmentId,
-      input: { threadId: targetThreadId, runtimeMode, createdAt: new Date().toISOString() },
+      input: {
+        threadId: targetThreadId,
+        sourceThreadId,
+        retry: forked,
+        instanceId: sideChat.providerInstanceId,
+        cwd,
+      },
     });
-    if (mode._tag === "Failure") {
-      return refuse(mode, m(msg("Could not set the side chat's permission mode.")));
+    if (start._tag === "Failure") {
+      report(start, permissionError);
+      return false;
+    }
+    if (start.value?.started) {
+      openTab();
+      return true;
+    }
+    const config = appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId));
+    const provider = config?.providers.find(
+      ({ instanceId }) => instanceId === sideChat.providerInstanceId,
+    );
+    if (!start.value || !config || !provider?.enabled) {
+      input.onError(permissionError);
+      return false;
+    }
+    const { settings } = resolveProjectSettings(config.settings, sideChat.projectId, project);
+    const runtimeMode = explanationRuntimeMode({
+      driver: provider.driver,
+      defaultMode: settings.defaultRuntimeMode,
+      supported: provider.supportedRuntimeModes,
+      ceiling: config.managedPolicy?.limits?.maxRuntimeMode,
+      limits: start.value.limits,
+      retryMode: start.value.retryMode,
+    });
+    if (!runtimeMode) {
+      input.onError(permissionError);
+      return false;
+    }
+    if (runtimeMode !== start.value.retryMode) {
+      const mode = await setThreadRuntimeMode({
+        environmentId,
+        input: { threadId: targetThreadId, runtimeMode, createdAt: new Date().toISOString() },
+      });
+      if (mode._tag === "Failure") return refuse(mode, permissionError);
     }
     // The fork copies plan mode, which would turn the explanation into a plan. The send below does
     // not change the mode of a thread that exists.
@@ -332,7 +385,6 @@ export function useSideChat(input: {
           text,
           attachments: [],
         },
-        ...(modelSelection === undefined ? {} : { modelSelection }),
         titleSeed: title,
         runtimeMode,
         interactionMode: "default",
@@ -347,7 +399,7 @@ export function useSideChat(input: {
     return true;
   };
   return {
-    available: input.threadRef !== null,
+    available: input.threadRef !== null && input.readSettings !== undefined,
     openExplanation,
     open: useStableCallback((message?: SideChatMessage) => begin(message ? { message } : {})),
     openDraft: useStableCallback((draft: string) => {

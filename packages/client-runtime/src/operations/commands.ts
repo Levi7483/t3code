@@ -460,6 +460,40 @@ const getProjection = (
     ...options,
   });
 
+// A lost send reply can leave the shell looking unused after a user changed the mode elsewhere.
+export const readExplanationStart = Effect.fn("EnvironmentCommands.readExplanationStart")(
+  function* (input: {
+    readonly threadId: ThreadId;
+    readonly sourceThreadId: ThreadId;
+    readonly retry: boolean;
+    readonly instanceId: ModelSelection["instanceId"];
+    readonly cwd: string;
+  }) {
+    let retryMode: RuntimeMode | undefined;
+    if (input.retry) {
+      const { thread, runs } = yield* getProjection(input.threadId, { fields: ["runs"] }).pipe(
+        Effect.timeout(2_000),
+      );
+      if (
+        thread.id !== input.threadId ||
+        !thread.lineage.sideChat ||
+        thread.lineage.parentThreadId !== input.sourceThreadId ||
+        thread.deletedAt !== null ||
+        thread.archivedAt !== null
+      )
+        return null;
+      if (runs.length > 0) return { started: true } as const;
+      if (thread.providerInstanceId !== input.instanceId) return null;
+      retryMode = thread.runtimeMode;
+    }
+    const { limits } = yield* request(WS_METHODS.serverGetProviderRuntimeModeLimits, {
+      instanceId: input.instanceId,
+      cwd: input.cwd,
+    }).pipe(Effect.timeout(5_000));
+    return { started: false, retryMode, limits } as const;
+  },
+);
+
 // A dispatch uses the mode at commit time. Replaying after a lost reply could start a
 // new run under permissions another client raised, so recovery only reads the original run.
 export const confirmSideChatTurn = Effect.fn("EnvironmentCommands.confirmSideChatTurn")(
