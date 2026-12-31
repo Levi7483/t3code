@@ -1797,6 +1797,8 @@
   "8c876bf61f962449": "Affiche un prochain message suggéré dans la zone de saisie vide après un tour, pour les fournisseurs qui le prennent en charge. Tab l’utilise sur le web et le bureau, Espace sur mobile. Chaque suggestion est une requête en cache supplémentaire sur votre forfait. Les fils ouverts peuvent nécessiter un redémarrage pour appliquer un changement.",
   "c0e9a6df07255072": "Masquer les suggestions après ces compétences",
   "5ec1102de3d54b9e": "Séparez les noms des compétences par des virgules. Dès que vous en utilisez une, les suggestions restent masquées jusqu’à la fin du fil. Videz la liste pour les autoriser à nouveau.",
+  "60d9c7b573ad99d3": "Effacer les compétences exclues",
+  "0842da8e5598b672": "Les exclusions seront supprimées de tous les environnements sélectionnés.",
   "080216bcb7953282": "Navigateur d’aperçu",
   "cc274ca68179cb42": "Accès des agents au navigateur",
   "f10b70ce3d236ea6": "Autorise les agents à utiliser le navigateur d’aperçu intégré.",

@@ -2,7 +2,7 @@ import { useEnvironmentSymbol } from "../../state/environmentSymbol.ts";
 import {
   T3_TOOLS_TITLE,
   alwaysAllowedCount,
-  parsePromptSuggestionSkills,
+  promptSuggestionSkillsFromPrompt,
   promptSuggestionSkillsValue,
   projectToolApprovals,
   revokeToolApprovalWrites,
@@ -46,7 +46,7 @@ import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
-import { prompt } from "../../ui/uikit.ts";
+import { confirmAlert, prompt } from "../../ui/uikit.ts";
 import { ChoiceRow, Note, SETTINGS_SECTION_GAP, SettingsPage, ToggleRow } from "./controls.tsx";
 import {
   type SettingsTarget,
@@ -739,7 +739,7 @@ export function ServerSettingsScreen() {
               </GroupedSection>
             )}
             {!projectSelected && supportsSkillSettings ? (
-              <GroupedSection>
+              <GroupedSection separated>
                 <GroupedRow
                   title={m(msg("Hide suggestions after these skills"))}
                   subtitle={
@@ -756,12 +756,31 @@ export function ServerSettingsScreen() {
                         ),
                       ),
                       initialValue: skillNames ?? "",
+                      placeholder: skillNames === null ? m(msg("Mixed")) : "",
                       confirmText: m(msg("Save")),
                     });
-                    if (next !== undefined)
-                      write({ promptSuggestionExcludedSkills: parsePromptSuggestionSkills(next) });
+                    const names = promptSuggestionSkillsFromPrompt(skillNames, next);
+                    if (names !== undefined) write({ promptSuggestionExcludedSkills: names });
                   }}
                 />
+                {skillNames === null ? (
+                  <GroupedRow
+                    title={m(msg("Clear excluded skills"))}
+                    tint={theme.danger}
+                    disabled={disabledFor("promptSuggestionExcludedSkills")}
+                    onPress={async () => {
+                      const confirmed = await confirmAlert({
+                        title: m(msg("Clear excluded skills")),
+                        message: m(
+                          msg("This removes the exclusions from all selected environments."),
+                        ),
+                        confirmTitle: m(msg("Clear")),
+                        destructive: true,
+                      });
+                      if (confirmed) write({ promptSuggestionExcludedSkills: [] });
+                    }}
+                  />
+                ) : null}
               </GroupedSection>
             ) : null}
             <GroupedSection title={m(msg("Preview browser"))}>

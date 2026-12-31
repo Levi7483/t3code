@@ -1797,6 +1797,8 @@
   "8c876bf61f962449": "Muestra un mensaje siguiente previsto en el cuadro de mensaje vacío tras un turno, en los proveedores que lo admiten. Tab lo usa en la web y el escritorio, y Espacio en el móvil. Cada uno es una solicitud extra en caché de tu plan. Los hilos abiertos pueden necesitar reiniciarse para aplicar un cambio.",
   "c0e9a6df07255072": "Ocultar sugerencias después de usar estas habilidades",
   "5ec1102de3d54b9e": "Separa los nombres de las habilidades con comas. Al usar una de ellas, se ocultarán las sugerencias durante el resto del hilo. Vacía la lista para volver a permitirlas.",
+  "60d9c7b573ad99d3": "Borrar las habilidades excluidas",
+  "0842da8e5598b672": "Se eliminarán las exclusiones de todos los entornos seleccionados.",
   "080216bcb7953282": "Navegador de vista previa",
   "cc274ca68179cb42": "Acceso de agentes al navegador",
   "f10b70ce3d236ea6": "Permite que los agentes usen el navegador de vista previa de la app.",

@@ -27,6 +27,17 @@ export function promptSuggestionSkillsValue(
   return values.every((value) => value === values[0]) ? (values[0] ?? "") : null;
 }
 
+// A native prompt returns the same blank text for an untouched mixed field and a cleared field.
+export function promptSuggestionSkillsFromPrompt(
+  current: string | null,
+  submitted: string | undefined,
+) {
+  if (submitted === undefined || submitted === current) return undefined;
+  const names = parsePromptSuggestionSkills(submitted);
+  if (names.length === 0 && (current === null || submitted.trim() !== "")) return undefined;
+  return names.join(", ") === current ? undefined : names;
+}
+
 interface SettingsEnvironmentState {
   readonly connection: { readonly phase: EnvironmentConnectionPhase };
   readonly serverConfig: object | null;

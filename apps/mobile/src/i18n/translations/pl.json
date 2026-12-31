@@ -1797,6 +1797,8 @@
   "8c876bf61f962449": "Pokazuj przewidywaną następną wiadomość w pustym composerze po turze, u dostawców, którzy to obsługują. W przeglądarce i na komputerze wpisuje ją Tab, na telefonie spacja. Każda to dodatkowe zapisane żądanie w ramach Twojego planu. Otwarte wątki mogą wymagać restartu, by uwzględnić zmianę.",
   "c0e9a6df07255072": "Ukryj sugestie po użyciu tych umiejętności",
   "5ec1102de3d54b9e": "Wpisz nazwy umiejętności oddzielone przecinkami. Użycie jednej z nich ukryje sugestie do końca wątku. Wyczyść listę, aby ponownie zezwolić na sugestie.",
+  "60d9c7b573ad99d3": "Wyczyść listę wykluczonych umiejętności",
+  "0842da8e5598b672": "Wykluczenia zostaną usunięte ze wszystkich wybranych środowisk.",
   "080216bcb7953282": "Przeglądarka podglądu",
   "cc274ca68179cb42": "Dostęp agenta do przeglądarki",
   "f10b70ce3d236ea6": "Pozwalaj agentom używać przeglądarki podglądu w aplikacji.",

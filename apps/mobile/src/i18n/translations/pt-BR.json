@@ -1797,6 +1797,8 @@
   "8c876bf61f962449": "Mostra uma próxima mensagem prevista no editor vazio após um turno, nos provedores que oferecem suporte. Tab a usa na web e no desktop, Espaço no celular. Cada uma é uma requisição extra em cache no seu plano. Threads abertas podem precisar ser reiniciadas para aplicar uma mudança.",
   "c0e9a6df07255072": "Ocultar sugestões após usar estas habilidades",
   "5ec1102de3d54b9e": "Separe os nomes das habilidades por vírgulas. Ao usar uma delas, as sugestões ficam ocultas pelo restante da conversa. Limpe a lista para voltar a permitir sugestões.",
+  "60d9c7b573ad99d3": "Limpar habilidades excluídas",
+  "0842da8e5598b672": "Isso remove as exclusões de todos os ambientes selecionados.",
   "080216bcb7953282": "Navegador de pré-visualização",
   "cc274ca68179cb42": "Acesso dos agentes ao navegador",
   "f10b70ce3d236ea6": "Permite que os agentes usem o navegador de pré-visualização do app.",

@@ -1797,6 +1797,8 @@
   "8c876bf61f962449": "Visa ett förutsagt nästa meddelande i det tomma inmatningsfältet efter en omgång, för leverantörer som stöder det. Tab använder det på webben och datorn, mellanslag i mobilen. Varje förslag är en extra cachad begäran i ditt abonnemang. Öppna trådar kan behöva startas om för att ta in en ändring.",
   "c0e9a6df07255072": "Dölj förslag efter dessa färdigheter",
   "5ec1102de3d54b9e": "Ange färdigheternas namn avgränsade med kommatecken. När du använder någon av dem döljs förslagen under resten av tråden. Töm listan för att tillåta förslag igen.",
+  "60d9c7b573ad99d3": "Rensa undantagna färdigheter",
+  "0842da8e5598b672": "Undantagen tas bort från alla valda miljöer.",
   "080216bcb7953282": "Förhandsvisningswebbläsare",
   "cc274ca68179cb42": "Agenters webbläsaråtkomst",
   "f10b70ce3d236ea6": "Låt agenter använda förhandsvisningswebbläsaren i appen.",

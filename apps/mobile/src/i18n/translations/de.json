@@ -1825,6 +1825,8 @@
   "8c876bf61f962449": "Nach einer Runde eine vorhergesagte nächste Nachricht im leeren Eingabefeld anzeigen, sofern der Anbieter das unterstützt. Im Web und auf dem Desktop übernimmt Tab sie, auf Mobilgeräten die Leertaste. Jede ist eine zusätzliche gecachte Anfrage in deinem Tarif. Offene Threads übernehmen eine Änderung eventuell erst nach einem Neustart.",
   "c0e9a6df07255072": "Vorschläge nach diesen Skills ausblenden",
   "5ec1102de3d54b9e": "Gib die Namen der Skills durch Kommas getrennt ein. Sobald du einen davon verwendest, bleiben Vorschläge für den Rest des Threads ausgeblendet. Leere die Liste, um Vorschläge wieder zuzulassen.",
+  "60d9c7b573ad99d3": "Ausgeschlossene Skills zurücksetzen",
+  "0842da8e5598b672": "Dadurch werden die Ausschlüsse aus allen ausgewählten Umgebungen entfernt.",
   "080216bcb7953282": "Vorschau-Browser",
   "cc274ca68179cb42": "Browserzugriff für Agenten",
   "f10b70ce3d236ea6": "Agenten den In-App-Vorschau-Browser nutzen lassen.",
