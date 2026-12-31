@@ -671,8 +671,7 @@ const make = Effect.gen(function* () {
     const { createdAt, title, description, isUnchanged } = row;
     let board: GoalFitBoard | null = null;
     if (title !== null && description !== null) {
-      board =
-        isUnchanged === 1 ? { state: "unchanged" } : { state: "changed", title, description };
+      board = isUnchanged === 1 ? { state: "unchanged" } : { state: "changed", title, description };
     } else if (createdAt >= run.startedAt) {
       board = { state: "added-later" };
     }

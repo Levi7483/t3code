@@ -36,7 +36,10 @@ Return only a JSON object: {"inside": boolean, "reason": string}`;
 
 /** A text can't end its own block or open another. */
 const escapeTags = (text: string) =>
-  text.replace(/<(?=\s*(?:\/\s*)?(?:goal|task_title|task_description|board_check|start_title|start_description))/giu, "&lt;");
+  text.replace(
+    /<(?=\s*(?:\/\s*)?(?:goal|task_title|task_description|board_check|start_title|start_description))/giu,
+    "&lt;",
+  );
 
 const cutDescription = (description: string) =>
   escapeTags(
