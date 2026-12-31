@@ -1,6 +1,12 @@
 import { assert, it } from "@effect/vitest";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import { CommandId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  ProjectId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -588,6 +594,19 @@ it.live(
     ),
 );
 
+/** What the setup card says while the worker waits for disk space. */
+const waitReason = (
+  tracker: WorktreeSetupTracker.WorktreeSetupTracker["Service"],
+  threadId: ThreadId,
+  stageId: string,
+) =>
+  tracker.stream({ threadId }).pipe(
+    Stream.map((shown) => shown?.stages.find(({ id }) => id === stageId)?.detail ?? ""),
+    Stream.filter((detail) => detail.startsWith("Not enough disk space")),
+    Stream.runHead,
+    Effect.map(Option.getOrThrow),
+  );
+
 it.effect("an agent's workers wait in line for disk space, and the user's threads don't", () =>
   withGitRepo("launch-disk-space-", ({ repo }) =>
     Effect.gen(function* () {
@@ -643,14 +662,8 @@ it.effect("an agent's workers wait in line for disk space, and the user's thread
           });
           return worker;
         });
-        /** What the setup card says while the worker waits. */
         const waits = (threadId: ThreadId, stageId: string) =>
-          tracker.stream({ threadId }).pipe(
-            Stream.map((shown) => shown?.stages.find(({ id }) => id === stageId)?.detail ?? ""),
-            Stream.filter((detail) => detail.startsWith("Not enough disk space")),
-            Stream.runHead,
-            Effect.map(Option.getOrThrow),
-          );
+          waitReason(tracker, threadId, stageId);
 
         const first = yield* delegate("First");
         assert.include(yield* waits(first.threadId, "fetch"), "5 GiB free, 13 GiB needed");
@@ -695,6 +708,81 @@ it.effect("an agent's workers wait in line for disk space, and the user's thread
       }).pipe(Effect.provide(fixture.layer));
     }),
   ),
+);
+
+it.effect(
+  "a linked environment's worker waits for disk space before its checkout and its setup",
+  () =>
+    withGitRepo("launch-disk-linked-", ({ repo }) =>
+      Effect.gen(function* () {
+        let freeGiB = 5;
+        let nextReads: Array<number> = [];
+        const userSetup = yield* Deferred.make<void>();
+        const fixture = makeLaunchFixture({
+          workspaceRoot: repo,
+          freeGiB: () => nextReads.shift() ?? freeGiB,
+          runSetup: ({ threadId }) =>
+            threadId === "thread:disk:user"
+              ? Deferred.succeed(userSetup, undefined).pipe(Effect.andThen(Effect.never))
+              : Effect.succeed({ status: "no-script" as const }),
+        });
+        yield* Effect.gen(function* () {
+          const launches = yield* ThreadLaunch.ThreadLaunchService;
+          const threads = yield* ThreadManagement.ThreadManagementService;
+          const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+          const linked = (name: string) =>
+            launches.launch({
+              ...launchInput({
+                command: `command:disk:${name}`,
+                message: name,
+                workspace: { type: "worktree", baseRef: "main" },
+              }),
+              linkOrigin: {
+                sessionId: "mcp-session:linked",
+                label: "Linked laptop",
+                access: "full-access",
+              },
+              delegatedFrom: {
+                environmentId: EnvironmentId.make("linked"),
+                threadId: ThreadId.make("thread:linked"),
+                title: "Linked",
+              },
+            });
+          const first = yield* linked("first");
+          assert.include(yield* waitReason(tracker, first.threadId, "fetch"), "5 GiB free");
+
+          // Another program fills the disk during the checkout.
+          nextReads = [9];
+          freeGiB = 7;
+          yield* TestClock.adjust("1 minute");
+          assert.include(
+            yield* waitReason(tracker, first.threadId, "setup-script"),
+            "7 GiB free, 8 GiB needed",
+          );
+          const { thread } = yield* threads.getThreadProjection(first.threadId);
+          assert.isNotNull(thread.worktreePath);
+          assert.lengthOf(fixture.setupCalls, 0);
+          freeGiB = 8;
+          yield* TestClock.adjust("1 minute");
+          yield* tracker.awaitWorkspaceRelease(first.threadId);
+          assert.lengthOf(fixture.setupCalls, 1);
+
+          // The user's setup in a worktree that exists goes ahead, and still counts.
+          freeGiB = 5;
+          yield* launches.launch(
+            launchInput({
+              command: "command:disk:user",
+              thread: "thread:disk:user",
+              message: "Mine",
+              workspace: { type: "existing_worktree", worktreePath: thread.worktreePath! },
+            }),
+          );
+          yield* Deferred.await(userSetup);
+          const second = yield* linked("second");
+          assert.include(yield* waitReason(tracker, second.threadId, "fetch"), "counting 2 others");
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+    ),
 );
 
 it.live("a plain worktree checkout skips project setup scripts for links below full access", () =>

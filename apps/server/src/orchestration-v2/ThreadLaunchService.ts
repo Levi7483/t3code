@@ -15,6 +15,7 @@ import {
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { GitCommandError } from "@t3tools/contracts/git";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { isDelegatedAppThread } from "@t3tools/contracts/orchestrationV2";
 import type {
   OrchestrationV2Actor,
   OrchestrationV2CreationSource,
@@ -714,20 +715,14 @@ const make = Effect.gen(function* () {
     return false;
   });
 
-  /** Agents' workers wait until their checkout and install fit on the disk. The user's own threads don't. */
-  const takeSetupSpace = Effect.fn("ThreadLaunchService.takeSetupSpace")(function* (
-    input: PreparationInput,
+  /** Holds an agent's worker back until the next step of its setup fits on the disk. */
+  const awaitSetupSpace = Effect.fn("ThreadLaunchService.awaitSetupSpace")(function* (
     threadId: ThreadId,
+    step: "checkout" | "install",
   ) {
-    const { thread } = yield* threads
-      .getThreadRecords(threadId, [])
-      .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)));
-    if (thread.lineage.relationshipToParent !== "subagent") {
-      return yield* setupSpace.count(threadId);
-    }
-    const stage = input.workspaceStrategy.type === "worktree" ? "fetch" : "setup-script";
+    const stage = step === "checkout" ? "fetch" : "setup-script";
     let waited = false;
-    yield* setupSpace.acquire(threadId, (message) => {
+    yield* setupSpace.acquire(threadId, step, (message) => {
       waited = true;
       return setupTracker.stageStatus(threadId, stage, "running", message);
     });
@@ -794,7 +789,19 @@ const make = Effect.gen(function* () {
     }
     const projectCommandsNow = projectCommandsFor(input, threadId);
     yield* Effect.gen(function* () {
-      if (tracked) yield* takeSetupSpace(input, threadId);
+      // The user's own threads never wait for disk space.
+      const waitsForSpace =
+        tracked &&
+        isDelegatedAppThread(
+          (yield* threads
+            .getThreadRecords(threadId, [])
+            .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)))).thread,
+        );
+      if (!waitsForSpace) {
+        if (tracked) yield* setupSpace.count(threadId);
+      } else if (reused === undefined) {
+        yield* awaitSetupSpace(threadId, "checkout");
+      }
       const initialMessage = input.initialMessage;
       const generateBranchNameFor = Effect.fn("ThreadLaunchService.generateBranchNameFor")(
         function* (cwd: string, message: ThreadLaunchInitialMessage) {
@@ -1291,6 +1298,8 @@ const make = Effect.gen(function* () {
           })
           .pipe(Effect.mapError(mapError(input, "update-thread", threadId)));
       }
+      if (waitsForSpace) yield* awaitSetupSpace(threadId, "install");
+      else if (worktreePath !== null) yield* setupSpace.count(threadId);
       yield* setupTracker.stageStatus(threadId, "setup-script", "running");
       const setup =
         worktreePath === null || (yield* projectCommandsNow) !== "permitted"
@@ -1319,6 +1328,12 @@ const make = Effect.gen(function* () {
                 },
               })
               .pipe(Effect.mapError(mapError(input, "run-setup-script", threadId)));
+      // Nothing here sees the end of a script in a worktree that existed.
+      if (!tracked) {
+        yield* setup.status === "started"
+          ? setupSpace.releaseAfterInstall(threadId)
+          : setupSpace.release(threadId);
+      }
 
       let awaitAsyncSetup = Effect.void;
       if (setup.status === "started") {

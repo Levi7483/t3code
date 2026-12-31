@@ -19,6 +19,8 @@ const GiB = 1024 ** 3;
  * shared store, as on macOS, a setup uses much less.
  */
 const SETUP_BYTES = 4 * GiB;
+/** What a setup still needs once its checkout is on the disk. */
+const INSTALL_BYTES = 3 * GiB;
 /** Without a setup script the agent installs the dependencies, which T3 Code can't see. */
 const AGENT_INSTALL_MS = 15 * 60_000;
 /** Backstop for a worker that was given space but whose setup never began. */
@@ -48,9 +50,13 @@ export class SetupDiskSpace extends Context.Service<
       start: (space: SetupSpace) => Effect.Effect<A, E, R>,
       threadsOf: (result: A) => ReadonlyArray<ThreadId>,
     ) => Effect.Effect<A, E, R>;
-    /** Reserves space for a setup that begins now, after waiting its turn for enough of it. */
+    /**
+     * Reserves space for the next step of a setup, after waiting its turn for enough of it. Space
+     * reserved earlier is checked again, since something else may have used it.
+     */
     readonly acquire: (
       threadId: ThreadId,
+      step: "checkout" | "install",
       onWait: (message: string) => Effect.Effect<void>,
     ) => Effect.Effect<void>;
     /** Counts a setup that nothing may hold back. */
@@ -112,25 +118,25 @@ export const make = Effect.fnUntraced(function* (readVolume: Effect.Effect<Volum
   const waiting = new Set<ThreadId>();
   const turn = yield* Semaphore.make(1);
 
-  /** `ahead` counts the setups that wait and go first. */
-  const measure = Effect.fnUntraced(function* (ahead: number) {
+  /** `others` counts the setups that go first, and `bytes` is what this one needs. */
+  const measure = Effect.fnUntraced(function* (others: () => number, bytes: number) {
     const volume = yield* readVolume;
     if (volume === null) yield* Effect.logWarning("Could not read the free disk space");
     const nowMs = yield* Clock.currentTimeMillis;
     for (const [id, endsAt] of reservations) if (endsAt <= nowMs) reservations.delete(id);
     const free = volume?.free ?? Infinity;
-    const others = reservations.size + ahead;
+    const ahead = others();
     const floor = volume === null ? 0 : severeDiskFreeBytes(volume.total);
-    const needed = floor + others * SETUP_BYTES + SETUP_BYTES;
-    const counted = others === 0 ? "" : `, counting ${others} other${others === 1 ? "" : "s"}`;
+    const needed = floor + ahead * SETUP_BYTES + bytes;
+    const counted = ahead === 0 ? "" : `, counting ${ahead} other${ahead === 1 ? "" : "s"}`;
     return {
       nowMs,
-      setups: Math.max(0, Math.floor((free - floor) / SETUP_BYTES) - others),
+      setups: Math.max(0, Math.floor((free - needed) / SETUP_BYTES) + 1),
       message: `Not enough disk space to set up this worker: ${freeText(free)} free, ${neededText(needed)} needed${counted}.`,
     };
   });
 
-  const read = Effect.suspend(() => measure(waiting.size)).pipe(
+  const read = measure(() => reservations.size + waiting.size, SETUP_BYTES).pipe(
     Effect.map(({ nowMs, setups, message }) => ({
       setups,
       wait: { at: DateTime.formatIso(DateTime.makeUnsafe(nowMs + RECHECK_MS)), message },
@@ -152,11 +158,24 @@ export const make = Effect.fnUntraced(function* (readVolume: Effect.Effect<Volum
     });
 
   const acquire: SetupDiskSpace["Service"]["acquire"] = Effect.fn("SetupDiskSpace.acquire")(
-    function* (threadId, onWait) {
-      waiting.add(threadId);
+    function* (threadId, step, onWait) {
       const take = Effect.gen(function* () {
-        const { setups, message } = yield* measure([...waiting].indexOf(threadId));
-        if (setups < 1 && !reservations.has(threadId)) return message;
+        const { setups, message } = yield* measure(
+          () => {
+            // Those who wait hold no space, so one that still does goes before them.
+            if (reservations.has(threadId)) return reservations.size - 1;
+            const place = [...waiting].indexOf(threadId);
+            return reservations.size + (place === -1 ? waiting.size : place);
+          },
+          step === "checkout" ? SETUP_BYTES : INSTALL_BYTES,
+        );
+        if (setups < 1) {
+          // Two that both kept their space could wait for each other.
+          reservations.delete(threadId);
+          waiting.add(threadId);
+          return message;
+        }
+        waiting.delete(threadId);
         yield* count(threadId);
         return null;
       }).pipe(turn.withPermit);
