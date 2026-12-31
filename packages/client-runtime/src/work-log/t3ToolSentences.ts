@@ -1465,6 +1465,23 @@ const T3_TOOL_SENTENCES: ReadonlyMap<string, T3ToolSentence> = new Map<string, T
     },
   ],
   [
+    "Merge\nMerging\nChecked\npull requests",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Merging pull requests",
+            completed: "Checked pull requests",
+            failed: "Failed to merge pull requests",
+            declined: "Declined to merge pull requests",
+            stopped: "Stopped merging pull requests",
+            other: "Merging pull requests",
+          },
+        )}`,
+    },
+  ],
+  [
     "Merge\nMerging\nRequested a merge of\nthread context",
     {
       detail: ({ status }: { status: string }) =>

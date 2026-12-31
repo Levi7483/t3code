@@ -2137,6 +2137,9 @@
   "a9da49acd7d1e1d6": [
     ["status", "select", { "completed": "Fork dieses Threads angefordert", "declined": "Forken dieses Threads abgelehnt", "failed": "Dieser Thread konnte nicht geforkt werden", "inProgress": "Dieser Thread wird geforkt", "other": "Dieser Thread wird geforkt", "stopped": "Forken dieses Threads abgebrochen" }]
   ],
+  "2e02c973ce180469": [
+    ["status", "select", { "completed": "Pull Requests geprüft", "declined": "Mergen von Pull Requests abgelehnt", "failed": "Pull Requests konnten nicht gemergt werden", "inProgress": "Pull Requests werden gemergt", "other": "Pull Requests werden gemergt", "stopped": "Mergen von Pull Requests abgebrochen" }]
+  ],
   "2d72420ac8793d3f": [
     [
       "status",
@@ -2493,6 +2496,7 @@
   "1650099f658e2d29": "Auf Pull Request antworten",
   "39521aab44a1af98": "Pull Request reviewen",
   "38fde2d59c82c5f1": "Pull Request mergen",
+  "149ec3ab001bd12b": "Pull Requests mergen",
   "22f467e9b33118ac": "CI-Logs lesen",
   "19a158e0e79f75a5": "CI erneut ausführen",
   "c0ccdf04ac123a4d": "Issues auflisten",

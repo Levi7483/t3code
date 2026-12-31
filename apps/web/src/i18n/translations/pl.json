@@ -2468,6 +2468,7 @@
     ]
   ],
   "a9da49acd7d1e1d6": [["status", "select", { "completed": "Zażądano forka tego wątku", "declined": "Odrzucono forkowanie tego wątku", "failed": "Nie udało się sforkować tego wątku", "inProgress": "Forkowanie tego wątku", "other": "Forkowanie tego wątku", "stopped": "Zatrzymano forkowanie tego wątku" }]],
+  "2e02c973ce180469": [["status", "select", { "completed": "Sprawdzono pull requesty", "declined": "Odrzucono scalanie pull requestów", "failed": "Nie udało się scalić pull requestów", "inProgress": "Scalanie pull requestów", "other": "Scalanie pull requestów", "stopped": "Zatrzymano scalanie pull requestów" }]],
   "2d72420ac8793d3f": [
     ["status", "select", { "completed": "Zażądano scalenia kontekstu wątku", "declined": "Odrzucono scalanie kontekstu wątku", "failed": "Nie udało się scalić kontekstu wątku", "inProgress": "Scalanie kontekstu wątku", "other": "Scalanie kontekstu wątku", "stopped": "Zatrzymano scalanie kontekstu wątku" }]
   ],
@@ -2789,6 +2790,7 @@
   "1650099f658e2d29": "Odpowiedz w pull requeście",
   "39521aab44a1af98": "Przejrzyj pull request",
   "38fde2d59c82c5f1": "Scal pull request",
+  "149ec3ab001bd12b": "Scal pull requesty",
   "22f467e9b33118ac": "Przeczytaj logi CI",
   "19a158e0e79f75a5": "Ponownie uruchom CI",
   "c0ccdf04ac123a4d": "Wyświetl listę zgłoszeń",

@@ -5055,6 +5055,7 @@
     ]
   ],
   "a9da49acd7d1e1d6": [["status", "select", { "completed": "Pediu um fork desta thread", "declined": "Recusou-se a fazer fork desta thread", "failed": "Falha ao fazer fork desta thread", "inProgress": "Fazendo fork desta thread", "other": "Fazendo fork desta thread", "stopped": "Parou de fazer fork desta thread" }]],
+  "2e02c973ce180469": [["status", "select", { "completed": "Verificou os pull requests", "declined": "Recusou-se a mesclar os pull requests", "failed": "Falha ao mesclar os pull requests", "inProgress": "Mesclando pull requests", "other": "Mesclando pull requests", "stopped": "Parou de mesclar os pull requests" }]],
   "2d72420ac8793d3f": [
     [
       "status",
@@ -5425,6 +5426,7 @@
   "1650099f658e2d29": "Responder em um pull request",
   "39521aab44a1af98": "Revisar um pull request",
   "38fde2d59c82c5f1": "Mesclar um pull request",
+  "149ec3ab001bd12b": "Mesclar pull requests",
   "22f467e9b33118ac": "Ler logs de CI",
   "19a158e0e79f75a5": "Executar CI novamente",
   "c0ccdf04ac123a4d": "Listar issues",
