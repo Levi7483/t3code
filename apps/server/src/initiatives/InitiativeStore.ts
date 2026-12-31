@@ -415,7 +415,7 @@ const make = Effect.gen(function* () {
         return yield* new InitiativeError({
           reason: "wrong-status",
           message:
-            "A subagent from an earlier turn is still running, and T3 Code can't tell its calls from yours. Nothing was saved, so this turn counts as mixed. Go on with your work.",
+            "A subagent from an earlier turn is still running, and T3 Code can't tell its calls from yours. No phase was saved. Go on with your work.",
         });
       }
       yield* sql`

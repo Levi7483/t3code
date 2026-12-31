@@ -33,6 +33,7 @@ const KIND_LABELS: Record<InitiativeWorkKind, string | Msg> = {
   research: msg({ context: "a kind of work an agent does" })`Research`,
   other: msg({ context: "a kind of work an agent does" })`Other`,
   coordination: msg({ context: "a kind of work an agent does" })`Coordination`,
+  unattributed: msg("Unattributed"),
   mixed: msg({ context: "a kind of work an agent does" })`Mixed`,
 };
 
@@ -40,7 +41,8 @@ const COORDINATOR_LABEL = msg("The initiative's own chat");
 
 const KIND_NOTES: Partial<Record<InitiativeWorkKind, string | Msg>> = {
   coordination: COORDINATOR_LABEL,
-  mixed: msg("Turns with several kinds of work, or none named"),
+  mixed: msg("Several phases recorded for the same run"),
+  unattributed: msg("No phase or specific assignment recorded"),
 };
 
 const tokensOf = (amount: InitiativeUsageAmount) =>
@@ -66,7 +68,10 @@ export function TokensTab({ threadRef }: { readonly threadRef: ScopedThreadRef }
   const gt = useGT();
   const { environmentId, threadId } = threadRef;
   const query = useEnvironmentQuery(
-    serverEnvironment.initiativeUsage({ environmentId, input: { initiativeId: threadId } }),
+    serverEnvironment.initiativeUsage({
+      environmentId,
+      input: { initiativeId: threadId, splitUnattributed: true },
+    }),
     m,
   );
   if (query.data === null) return <NotLoaded query={query} />;
@@ -118,7 +123,7 @@ function TimeView({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
   const query = useEnvironmentQuery(
     serverEnvironment.initiativeUsage({
       environmentId: threadRef.environmentId,
-      input: { initiativeId: threadRef.threadId, time: true },
+      input: { initiativeId: threadRef.threadId, time: true, splitUnattributed: true },
     }),
     m,
   );
@@ -295,7 +300,10 @@ function Breakdown({
         columns={columns}
         total={total}
         rows={kinds.map(({ kind, ...row }) => {
-          const note = KIND_NOTES[kind];
+          const note =
+            kind === "mixed" && !usage.splitUnattributed
+              ? msg("Turns with several kinds of work, or none named")
+              : KIND_NOTES[kind];
           return {
             key: kind,
             label: m(KIND_LABELS[kind]),

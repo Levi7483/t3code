@@ -163,7 +163,7 @@ const makeUsageKit = Effect.fn("makeUsageKit")(function* (kit: InitiativeRunKit)
         }),
         ({ id }) => id,
       ),
-    read: (id: ThreadId, time = false) => usage.read(id, RATES, time),
+    read: (id: ThreadId, time = false, split = true) => usage.read(id, RATES, time, split),
   };
 });
 
@@ -306,7 +306,7 @@ it.effect("each turn counts once, under the kind its agent named, its worker and
       // The only turn of a helper is certain without what T3 Code saves now.
       expect(yield* readOlder).toEqual(yield* kit.read(initiativeId));
 
-      // The next turn says it again, or it is mixed. Two kinds are mixed too. While a helper of an
+      // The next turn says it again, or it is unattributed. Two kinds are mixed too. While a helper of an
       // earlier turn runs, the call may be the helper's, so it is refused.
       const second = yield* kit.run(builder, 2);
       expect(yield* says(builder, "research")).toMatchObject({ code: "invalid_request" });
@@ -332,9 +332,14 @@ it.effect("each turn counts once, under the kind its agent named, its worker and
       expect(Object.fromEntries(usage.kinds.map(({ kind, total }) => [kind, total]))).toEqual({
         coordination: amount(40, 60, 1),
         implementation: amount(70, 150, 5, 2_200),
-        mixed: { ...amount(540, 200, 11, 12_600), unpricedTokens: 11 },
+        unattributed: amount(100, 200, 4, 3_200),
+        mixed: { ...amount(440, 0, 7, 9_400), unpricedTokens: 11 },
         review: amount(500, 0, 6),
         other: amount(600, 0, 7),
+      });
+      expect((yield* kit.read(initiativeId, false, false)).kinds).toContainEqual({
+        kind: "mixed",
+        total: { ...amount(540, 200, 11, 12_600), unpricedTokens: 11 },
       });
       expect(usage.threads).toMatchObject([
         {
@@ -571,6 +576,37 @@ it.effect("counts overlapping waits once and omits restart gaps and incomplete t
         elapsedMs: 12000,
         unknownTurns: 3,
       });
+    }),
+  ),
+);
+
+it.effect("an older review assignment identifies only its own run, even outside the plan", () =>
+  withUsage((kit) =>
+    Effect.gen(function* () {
+      const { initiativeId } = yield* kit.createInitiative("release");
+      const worker = yield* kit.worker("check", initiativeId);
+      const run = yield* kit.run(worker);
+      const message = JSON.stringify({
+        creationSource: "mcp",
+        senderThreadId: initiativeId,
+        text: "Act as the review sub-agent for this task.\n\nCheck this.",
+      });
+      yield* kit.sql`
+        INSERT INTO orchestration_v2_projection_messages
+          (message_id, thread_id, run_id, role, streaming, created_at, updated_at, payload_json)
+        VALUES (${`message:${worker.id}`}, ${worker.id}, ${run}, 'user', 0, '', '', ${message})
+      `;
+      yield* kit.turn(worker, run, { turnTokenUsage: own(200, 100, 2) });
+      yield* kit.turn(worker, yield* kit.run(worker, 2), { turnTokenUsage: own(10, 0, 1) });
+      const result = yield* kit.read(initiativeId);
+      expect(result.kinds).toEqual([
+        { kind: "review", total: amount(100, 100, 2) },
+        { kind: "unattributed", total: amount(10, 0, 1) },
+      ]);
+      expect(sum(result.kinds)).toEqual(result.total);
+      expect((yield* kit.read(initiativeId, true)).total).toEqual(
+        (yield* kit.read(initiativeId, true, false)).total,
+      );
     }),
   ),
 );
