@@ -267,9 +267,11 @@ const make = Effect.gen(function* () {
     return { defaultBranch, startCommit };
   });
 
-  /** Keeps the open tasks as they are now, so that agents can't say what the goal covers. */
+  /**
+   * Keeps the open tasks as they are when a run starts. Never again for the same run, also when
+   * its goal changes: tasks that agents added since would count as the user's.
+   */
   const saveBoard = Effect.fnUntraced(function* (runId: InitiativeRunId, initiativeId: ThreadId) {
-    yield* sql`DELETE FROM initiative_run_board_tasks WHERE run_id = ${runId}`;
     yield* sql`
       INSERT INTO initiative_run_board_tasks (run_id, task_id, title, description)
       SELECT ${runId}, task_id, title, description FROM initiative_tasks
@@ -345,6 +347,7 @@ const make = Effect.gen(function* () {
               ...mainline,
             });
             yield* watch.joinExisting(opening, existing);
+            yield* saveBoard(runId, initiativeId);
           } else {
             const membership = yield* store.membershipOf(initiativeId);
             if (membership?.halt === "archived") {
@@ -376,8 +379,6 @@ const make = Effect.gen(function* () {
             });
             if (!isMoved) return yield* changed;
           }
-          // Under the same goal, what agents added since the start still needs the user.
-          if (isNew || last?.goal !== goal) yield* saveBoard(runId, initiativeId);
           yield* sql`
             UPDATE initiatives SET goal_check = ${goalCheck.enabled ? 1 : 0},
               goal_check_model_json = ${model}

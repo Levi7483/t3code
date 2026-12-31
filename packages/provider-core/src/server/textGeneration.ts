@@ -152,7 +152,7 @@ export interface WaitingQuestionsResult {
   settled: ReadonlyArray<number>;
 }
 
-/** Where a task stood when the user gave the run its goal, as T3 saved it itself. */
+/** Where a task stood when the run started, as T3 saved it itself. */
 export type GoalFitBoard =
   | { readonly state: "unchanged" }
   /** With its text from then. */

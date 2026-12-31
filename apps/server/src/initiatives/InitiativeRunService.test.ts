@@ -720,18 +720,17 @@ it.effect("the second model learns from T3 what was on the board when the run st
         plan: { waiting: { kind: "tasks", taskIds: [taskId("Busy")] } },
       });
 
-      // The same goal keeps the board from the start. Another one covers the board of now.
+      // Going on with the run keeps the board from its start, also with another goal.
       kit.boards.clear();
       yield* server.stop(run.ref);
-      yield* run.start(check);
-      yield* run.propose([proposal("Later", inside)]);
+      yield* run.start({ ...check, goal: "Clean up, but only with Codex" });
+      yield* run.propose([proposal("Same", inside), proposal("Later", inside)]);
       yield* TICK;
-      expect(kit.boards.size).toBe(0);
-      yield* server.stop(run.ref);
-      yield* run.start({ ...check, goal: "Finish the board" });
-      yield* run.propose([proposal("Later", inside)]);
-      yield* TICK;
-      expect(kit.boards.get("Later")).toEqual({ state: "unchanged" });
+      expect(Object.fromEntries(kit.boards)).toEqual({
+        Same: { state: "unchanged" },
+        Later: { state: "added-later" },
+      });
+      expect((yield* run.approvals).Later).toBe("proposed");
     }),
   ),
 );
@@ -748,12 +747,22 @@ it.effect("a refusal isn't reused once the task was on the board at the start of
       yield* TICK;
       expect((yield* run.approvals).Later).toBe("proposed");
       yield* server.stop(run.ref);
+      yield* TestClock.adjust("1 minute");
       yield* kit.sql`UPDATE initiative_runs SET state = 'finished' WHERE run_id = ${run.ref.runId}`;
       kit.outside.verdicts.set("Later", { inside: true, reason: "It was on the board." });
       yield* run.running({ ...check, runId: runId("second") });
       yield* TICK;
       expect(kit.boards.get("Later")).toEqual({ state: "unchanged" });
       expect((yield* run.approvals).Later).toBe("approved");
+
+      // A run from before T3 saved boards: it can't tell for a task that is older than the run.
+      yield* server.stop({ ...run.ref, runId: runId("second") });
+      yield* kit.sql`DELETE FROM initiative_run_board_tasks`;
+      yield* run.start({ ...check, runId: runId("second"), goal: "Finish the board" });
+      yield* run.propose([proposal("Later", inside), proposal("New", inside)]);
+      yield* TICK;
+      expect(kit.boards.get("Later")).toBeNull();
+      expect(kit.boards.get("New")).toEqual({ state: "added-later" });
     }),
   ),
 );

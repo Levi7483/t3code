@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
-/** The open tasks of an initiative, as they were when the user gave its run the goal. */
+/** The open tasks of an initiative, as they were when its run started. */
 export default Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`

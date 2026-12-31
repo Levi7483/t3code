@@ -650,7 +650,7 @@ const make = Effect.gen(function* () {
     return heldByRework(decisions, yield* tasks.facts(run.coordinatorThreadId), run.round);
   });
 
-  /** What T3 itself knows of a task's place on the board when the run got its goal. */
+  /** What T3 itself knows of a task's place on the board when the run started. */
   const readBoard = Effect.fnUntraced(function* (
     run: InitiativeRunStore.StoredRun,
     id: InitiativeTaskId,
