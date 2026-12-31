@@ -347,6 +347,16 @@ it.effect("caps the side chat context block without summarizing discarded parent
       ),
     );
 
+    const copied = ContextHandoffService.makeSideChatContext({
+      parentThreadId,
+      digest: [
+        importedItem({ role: "assistant", id: "quoted", text: "$review @notes", ordinal: 1 }),
+        "- Command: /check git diff ./src/main.ts",
+      ],
+    });
+    assert.include(copied, "- Assistant: $\u2060review @\u2060notes");
+    assert.include(copied, "- Command: /\u2060check git diff ./src/main.ts");
+
     const framingOnly = ContextHandoffService.makeSideChatContext({
       parentThreadId,
       digest: [],
