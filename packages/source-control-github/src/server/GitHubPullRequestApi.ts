@@ -2715,6 +2715,7 @@ export const make = Effect.gen(function* () {
         number: pr.number,
         headSha: pr.headRefOid,
         headBranch: pr.headRefName,
+        fromFork: pr.isCrossRepository,
         baseBranch: pr.baseRefName,
         repository: repository.nameWithOwner,
         defaultBranch: repository.defaultBranchRef.name,

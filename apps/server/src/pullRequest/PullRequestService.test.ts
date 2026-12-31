@@ -5210,6 +5210,7 @@ it.effect.each([true, false])(
                   number,
                   headSha,
                   headBranch: "topic",
+                  fromFork: false,
                   baseBranch: "main",
                   defaultBranch: "main",
                   createdAt: "2030-01-01T00:00:00Z",

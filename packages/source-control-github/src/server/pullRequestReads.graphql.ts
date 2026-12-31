@@ -3316,6 +3316,8 @@ export const InstructedMergeRepositoryPullRequestPullRequest = Schema.Struct({
   createdAt: Shared.DateTime,
   /** Identifies the name of the head Ref associated with the pull request, even if the ref has been deleted. */
   headRefName: Schema.String,
+  /** The head and base repositories are different. */
+  isCrossRepository: Schema.Boolean,
   /** Whether or not the pull request can be merged based on the existence of merge conflicts. */
   mergeable: GraphQL.enumLiterals(Shared.MergeableState.literals),
   /** Returns the auto-merge request object if one exists for this pull request. */
@@ -3353,7 +3355,7 @@ export const InstructedMerge = GraphQL.query("InstructedMerge", {
       { name: "number", body: "Int!" }
     ],
     selections: [
-      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){nameWithOwner defaultBranchRef{name}pullRequest(number:$", "number", "){...PullRequestActionFields number url state isDraft createdAt headRefName mergeable autoMergeRequest{mergeMethod}reviewDecision latestOpinionatedReviews(first:100){totalCount nodes{state}pageInfo{hasNextPage}}reviewThreads(first:100){totalCount nodes{isResolved}pageInfo{hasNextPage}}statusCheckRollup{state contexts(first:100){totalCount nodes{__typename...on StatusContext{state}...on CheckRun{status conclusion isRequired(pullRequestNumber:$", "number", ")}}pageInfo{hasNextPage}}}stack{number size baseRefName entries(first:100){totalCount nodes{position pullRequest{number state}}pageInfo{hasNextPage}}}}}"] }
+      { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){nameWithOwner defaultBranchRef{name}pullRequest(number:$", "number", "){...PullRequestActionFields number url state isDraft createdAt headRefName isCrossRepository mergeable autoMergeRequest{mergeMethod}reviewDecision latestOpinionatedReviews(first:100){totalCount nodes{state}pageInfo{hasNextPage}}reviewThreads(first:100){totalCount nodes{isResolved}pageInfo{hasNextPage}}statusCheckRollup{state contexts(first:100){totalCount nodes{__typename...on StatusContext{state}...on CheckRun{status conclusion isRequired(pullRequestNumber:$", "number", ")}}pageInfo{hasNextPage}}}stack{number size baseRefName entries(first:100){totalCount nodes{position pullRequest{number state}}pageInfo{hasNextPage}}}}}"] }
     ],
     fragments: [
       { name: "PullRequestActionFields", body: ["on PullRequest{id headRefOid baseRefName isMergeQueueEnabled isInMergeQueue mergeStateStatus}"] }

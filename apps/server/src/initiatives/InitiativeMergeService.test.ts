@@ -34,6 +34,7 @@ const ready = (number: number): InstructedMergeRead => ({
   defaultBranch: "main",
   baseBranch: "main",
   headBranch: "feat/" + number,
+  fromFork: false,
   headSha: named(number).expectedHeadSha,
   createdAt: "2030-01-01T00:00:00Z",
   state: "open",
@@ -657,6 +658,16 @@ it.effect("merge instruction E8 names a blocker or withdrawal that appears befor
         f.rows[1]!.blocker = "A reviewer requested changes.";
       });
       expect((yield* merge()).results[0]?.reason).toBe("A reviewer requested changes.");
+      f.denied = true;
+      f.before = Effect.sync(() => {
+        f.rows[2]!.checks = "pending";
+      });
+      expect((yield* merge([named(2)])).results[0]).toMatchObject({
+        checks: "pending",
+        reason: "Checks are pending.",
+      });
+      f.denied = false;
+      f.rows[2]!.checks = "none";
       f.before = say("wait", "stop").pipe(Effect.orDie, Effect.asVoid);
       expect((yield* merge([named(2)])).results[0]?.reason).toMatch(/verify the instruction/i);
       expect(f.sent).toEqual([]);
@@ -706,6 +717,45 @@ it.effect.each(["uncovered", "merged", "other target"])(
         expect(f.sent).toEqual([]);
       }),
     ),
+);
+
+it.effect("merge instruction E2 E5 keeps waiting for an open pull request two layers below", () =>
+  check(({ say, f, merge }) =>
+    Effect.gen(function* () {
+      yield* say("merge all ready PRs");
+      f.rows[1]!.checks = "pending";
+      f.rows[2]!.baseBranch = "feat/1";
+      f.rows[3]!.baseBranch = "feat/2";
+      yield* merge([first, named(2, "feat/1"), named(3, "feat/2")]);
+      f.rows[2] = { ...ready(2), state: "merged" };
+      f.rows[3]!.baseBranch = "main";
+      expect((yield* merge([named(3)])).results[0]).toMatchObject({
+        status: "skipped",
+        reason: expect.stringContaining("#1"),
+      });
+      f.rows[1] = ready(1);
+      expect((yield* merge([named(3), first])).results.map((r) => r.status)).toEqual([
+        "merged",
+        "merged",
+      ]);
+      expect(f.sent).toEqual([1, 3]);
+    }),
+  ),
+);
+
+it.effect("merge instruction E5 refuses a fork's branch as the pull request below", () =>
+  check(({ say, f, merge }) =>
+    Effect.gen(function* () {
+      yield* say("merge #1 and #2");
+      f.rows[1]!.fromFork = true;
+      f.rows[2]!.baseBranch = "feat/1";
+      f.retarget = false;
+      yield* merge([first, named(2, "feat/1")]);
+      f.rows[2]!.baseBranch = "main";
+      expect((yield* merge([named(2)])).results[0]?.status).toBe("refused");
+      expect(f.sent).toEqual([1]);
+    }),
+  ),
 );
 
 it.effect("merge instruction F6 checks whether naming one PR narrowed an earlier all request", () =>

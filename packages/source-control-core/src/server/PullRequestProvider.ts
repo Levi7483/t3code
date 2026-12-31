@@ -388,6 +388,7 @@ export interface InstructedMergeRead {
   number: number;
   headSha: string;
   headBranch: string;
+  fromFork: boolean;
   baseBranch: string;
   defaultBranch: string;
   createdAt: string;

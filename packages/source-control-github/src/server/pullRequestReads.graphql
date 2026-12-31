@@ -1131,6 +1131,7 @@ query InstructedMerge($owner: String!, $name: String!, $number: Int!) {
       isDraft
       createdAt
       headRefName
+      isCrossRepository
       mergeable
       autoMergeRequest { mergeMethod }
       reviewDecision

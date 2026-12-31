@@ -2357,11 +2357,14 @@ layer("GitHubPullRequestApi.layer", (it) => {
         ...state,
       };
       route(
-        ["InstructedMerge", strictState()],
+        ["InstructedMerge", strictState({ isCrossRepository: true })],
         ["actions/runs?", { total_count: 1, workflow_runs: [run] }],
       );
       const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
-      expect((yield* cli.readForInstructedMerge(pullRequestInput)).checks).toBe("pending");
+      expect(yield* cli.readForInstructedMerge(pullRequestInput)).toMatchObject({
+        checks: "pending",
+        fromFork: true,
+      });
     }),
   );
   it.effect.each([{ total_count: 1, workflow_runs: [] }, {}])(

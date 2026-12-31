@@ -517,8 +517,11 @@ export const make = Effect.fn("InitiativeMergeService.make")(function* (
       }
     }
     // The user's words must cover every open pull request between this one and the default branch.
-    const coveredParent = (pr: Read, seen: readonly number[] = []): number | null => {
-      const parents = [...accepted.values()].filter((p) => p.headBranch === pr.baseBranch);
+    const coveredBelow = (pr: Read, seen: readonly number[] = []): readonly number[] | null => {
+      if (pr.baseBranch === pr.defaultBranch) return seen;
+      const parents = [...accepted.values()].filter(
+        (p) => !p.fromFork && p.headBranch === pr.baseBranch,
+      );
       const [parent] = parents;
       if (
         !parent ||
@@ -529,17 +532,9 @@ export const make = Effect.fn("InitiativeMergeService.make")(function* (
         results.has(targets.get(parent.number)!)
       )
         return null;
-      return parent.baseBranch === parent.defaultBranch ||
-        coveredParent(parent, [...seen, parent.number])
-        ? parent.number
-        : null;
+      return coveredBelow(parent, [...seen, parent.number]);
     };
-    const parentOf = new Map(
-      [...accepted].map(([number, pr]) => [
-        number,
-        pr.baseBranch === pr.defaultBranch ? null : coveredParent(pr),
-      ]),
-    );
+    const below = new Map([...accepted].map(([number, pr]) => [number, coveredBelow(pr)]));
     const policy = yield* blockers(thread);
     const bound = new Map<number, Row>();
     for (const [number, pr] of accepted) {
@@ -553,8 +548,8 @@ export const make = Effect.fn("InitiativeMergeService.make")(function* (
         ...(pr.stack?.below ?? []),
       ]);
       if (pr.baseBranch !== pr.defaultBranch) {
-        const parent = parentOf.get(number);
-        if (parent) deps.add(parent);
+        const covered = below.get(number);
+        if (covered) for (const n of covered) deps.add(n);
         else if (!prior) reason ??= stale;
       }
       const row: Row = {
@@ -725,6 +720,8 @@ export const make = Effect.fn("InitiativeMergeService.make")(function* (
           return refused(stale);
         }
         if (latest?.blocker) return refused(latest.blocker);
+        if (latest && latest.checks !== "none" && latest.checks !== "passing")
+          return { ...refused("Checks are " + latest.checks + "."), checks: latest.checks };
         if (!stopped && Result.isFailure(sent) && sent.failure._tag === "PullRequestOperationError")
           return refused(sent.failure.detail);
         return refused(
