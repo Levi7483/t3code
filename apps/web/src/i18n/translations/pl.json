@@ -14543,19 +14543,19 @@
   "a402fad2410caecc": "Kolejka się zatrzymała",
   "1a369549e94e07d4": "Autonomiczny przebieg",
   "cafccd910c58ea37": "Działania wywiadu",
-  "50ffbb377d746a1d": [["count", "plural", { "few": [["count"], " decyzje wymagają twojej odpowiedzi."], "many": [["count"], " decyzji wymaga twojej odpowiedzi."], "one": [["count"], " decyzja wymaga twojej odpowiedzi."], "other": [["count"], " decyzji wymaga twojej odpowiedzi."] }]],
-  "577ee68857ffb8d3": [
+  "055c38f33e792c3f": [
     [
       "count",
       "plural",
       {
-        "few": [["count"], " pull requesty pozostają do tego czasu wersjami roboczymi."],
-        "many": [["count"], " pull requestów pozostaje do tego czasu wersjami roboczymi."],
-        "one": [["count"], " pull request pozostaje do tego czasu wersją roboczą."],
-        "other": [["count"], " pull requestu pozostaje do tego czasu wersją roboczą."]
+        "few": [["count"], " pull requesty pozostają do zakończenia wywiadu wersjami roboczymi."],
+        "many": [["count"], " pull requestów pozostaje do zakończenia wywiadu wersjami roboczymi."],
+        "one": [["count"], " pull request pozostaje do zakończenia wywiadu wersją roboczą."],
+        "other": [["count"], " pull requestu pozostaje do zakończenia wywiadu wersją roboczą."]
       }
     ]
   ],
+  "50ffbb377d746a1d": [["count", "plural", { "few": [["count"], " decyzje wymagają twojej odpowiedzi."], "many": [["count"], " decyzji wymaga twojej odpowiedzi."], "one": [["count"], " decyzja wymaga twojej odpowiedzi."], "other": [["count"], " decyzji wymaga twojej odpowiedzi."] }]],
   "46453a5f7084359b": [
     [
       "count",
@@ -14572,7 +14572,8 @@
   "c396ebec23556f22": "Wywiad zamknięty",
   "5cbc266e0c37d722": "Zmienione odpowiedzi czekają na poprawki",
   "32cf1cc8993a5265": "Wywiad zakończony",
-  "4a308b52c67a755b": "Otwórz wywiad ponownie",
+  "757f41e7a17055e0": "Zobacz decyzje",
+  "d8fed714590626d8": "Otwórz ponownie, aby odpowiedzieć",
   "afe6f6e5e4de1027": "Otwórz wywiad",
   "c128473ccb920d29": "Zamknij bez wywiadu",
   "9d5544ba811bcb91": "Zamknąć bez wywiadu?",
