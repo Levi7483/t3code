@@ -31,6 +31,7 @@ import {
 import * as InitiativeRunFeed from "./InitiativeRunFeed.ts";
 import * as InitiativeWorkerStart from "./InitiativeWorkerStart.ts";
 
+const noWorkers = () => Effect.succeed({ titles: [] });
 const layerFeed = InitiativeRunFeed.layer.pipe(Layer.provide(InitiativeWorkerStart.layer));
 const at = "1970-01-01T00:00:00.000Z";
 
@@ -162,7 +163,7 @@ it.effect("a client follows the run's status, and its working workers only while
 
       yield* cleanup.delete;
       expect(yield* client.ended).toMatchObject({ reason: "not-found" });
-      const missing = yield* follow(feed.subscribeInterview(ThreadId.make("missing")));
+      const missing = yield* follow(feed.subscribeInterview(ThreadId.make("missing"), noWorkers));
       expect(yield* missing.ended).toMatchObject({ reason: "not-found" });
     }),
   ),
@@ -298,7 +299,7 @@ it.effect("the interview has the run's decisions with their pull requests and re
     Effect.gen(function* () {
       const { runs, sql } = kit;
       const without = yield* kit.createInitiative("without");
-      const empty = yield* follow(feed.subscribeInterview(without.initiativeId));
+      const empty = yield* follow(feed.subscribeInterview(without.initiativeId, noWorkers));
       expect(yield* empty.next).toBeNull();
 
       const { initiativeId, runId: id, create, update } = yield* kit.openRun("cleanup");
@@ -322,7 +323,7 @@ it.effect("the interview has the run's decisions with their pull requests and re
       yield* kit.join(initiativeId, 2, { headBranch: "export", baseBranch: "dates" });
       yield* kit.join(other, 3);
 
-      const client = yield* follow(feed.subscribeInterview(initiativeId));
+      const client = yield* follow(feed.subscribeInterview(initiativeId, noWorkers));
       const key = (number: number) => ({ host: "github.com", repository: "acme/web", number });
       const pullRequest = (number: number, facts: object) => ({
         ...key(number),

@@ -97,7 +97,11 @@ function FinishForm({
   const seen = seenInterview.fingerprint;
   const [putsBack, setPutsBack] = useState<PutBack | null>(null);
   const [isBusy, setIsBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{
+    interview: InitiativeInterview;
+    message: string;
+  } | null>(null);
+  const error = failure?.interview === interview ? failure.message : null;
   // The user's own change is on screen, so finishing with it hides nothing.
   if (putsBack !== null && seen !== fingerprint) {
     if (
@@ -116,11 +120,11 @@ function FinishForm({
 
   const run = async (request: Promise<string | null>) => {
     setIsBusy(true);
-    setError(null);
-    const failure = await request;
+    setFailure(null);
+    const message = await request;
     setIsBusy(false);
-    setError(failure);
-    return failure === null;
+    if (message !== null) setFailure({ interview, message });
+    return message === null;
   };
   const putBack = async (decision: InitiativeRunDecision) => {
     const answer = isOpenQuestion(decision) ? null : "keep";
@@ -208,7 +212,15 @@ function FinishForm({
             <T>Something was added. Go back and look at it, then finish.</T>
           </p>
         ) : null}
-        {error === null || isStale ? null : (
+        {!isStale && interview.finishBlocker != null ? (
+          <p
+            className="max-h-24 overflow-y-auto text-warning-foreground wrap-anywhere"
+            role="status"
+          >
+            {interview.finishBlocker}
+          </p>
+        ) : null}
+        {error === null || error === interview.finishBlocker || isStale ? null : (
           <p className="text-destructive" role="alert">
             {error}
           </p>

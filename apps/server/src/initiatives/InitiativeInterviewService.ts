@@ -788,7 +788,9 @@ const make = Effect.gen(function* () {
   const subscribe: InitiativeInterviewService["Service"]["subscribe"] = (initiativeId) =>
     Stream.merge(
       Stream.zipLatestWith(
-        feed.subscribeInterview(initiativeId),
+        feed.subscribeInterview(initiativeId, (run) =>
+          readUnfinished(run).pipe(Effect.mapError(checkFailed)),
+        ),
         SubscriptionRef.changes(unsent),
         (interview, waiting) =>
           interview !== null && waiting.has(interview.run.id)

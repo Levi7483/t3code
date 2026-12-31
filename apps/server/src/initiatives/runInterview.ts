@@ -686,7 +686,7 @@ export const touchedBy = <PullRequest extends PullRequestKey>(
 ) => prs.filter((pr) => heldBy(decision).some((key) => isSame(key, pr)));
 
 /** Whether the user still has to say which pull requests their changed answer holds. */
-const needsPick = ({ answer, pick, ...decision }: AnsweredDecision, round: number) =>
+export const needsPick = ({ answer, pick, ...decision }: AnsweredDecision, round: number) =>
   answer === "change" &&
   decision.round === round &&
   decision.reworkState !== "waiting" &&
