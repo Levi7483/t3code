@@ -23,7 +23,19 @@ export const InitiativeWorkKind = Schema.Literals([
 ]);
 export type InitiativeWorkKind = typeof InitiativeWorkKind.Type;
 
+export const InitiativeTime = Schema.Struct({
+  /** Includes measured turns whose active and waiting portions cannot be separated. */
+  agentMs: NonNegativeInt,
+  activeMs: NonNegativeInt,
+  waitingMs: NonNegativeInt,
+  /** Union of measured intervals. Concurrent agents count once. */
+  elapsedMs: NonNegativeInt,
+  unknownTurns: NonNegativeInt,
+});
+export type InitiativeTime = typeof InitiativeTime.Type;
+
 export const InitiativeUsageAmount = Schema.Struct({
+  time: Schema.optionalKey(InitiativeTime),
   /** Input the provider had not cached, cache writes included. */
   newInputTokens: NonNegativeInt,
   cachedInputTokens: NonNegativeInt,
@@ -51,6 +63,7 @@ export const InitiativeUsageThread = Schema.Struct({
 export type InitiativeUsageThread = typeof InitiativeUsageThread.Type;
 
 export const InitiativeUsage = Schema.Struct({
+  supportsTime: Schema.optionalKey(Schema.Boolean),
   total: InitiativeUsageAmount,
   kinds: Schema.Array(Schema.Struct({ kind: InitiativeWorkKind, total: InitiativeUsageAmount })),
   /** Null when the provider did not name the model. */
@@ -75,5 +88,8 @@ export const InitiativeUsage = Schema.Struct({
 });
 export type InitiativeUsage = typeof InitiativeUsage.Type;
 
-export const InitiativeUsageInput = Schema.Struct({ initiativeId: ThreadId });
+export const InitiativeUsageInput = Schema.Struct({
+  initiativeId: ThreadId,
+  time: Schema.optionalKey(Schema.Boolean),
+});
 export type InitiativeUsageInput = typeof InitiativeUsageInput.Type;

@@ -95,6 +95,19 @@ it("shows tokens by kind, worker and model, reads them again on request, and say
     notCounted: { runningTurns: 1, silentTurns: 2, partialTurns: 0, unclearHelperTurns: 1 },
     pricesFrom: "2026-03-01T00:00:00.000Z",
   };
+  const measured = {
+    ...building,
+    time: { agentMs: 24000, activeMs: 19000, waitingMs: 5000, elapsedMs: 18000, unknownTurns: 2 },
+  };
+  const timing = {
+    ...usage,
+    total: measured,
+    kinds: [{ kind: "implementation" as const, total: measured }],
+    threads: usage.threads
+      .slice(0, 1)
+      .map((thread) => ({ ...thread, total: measured, helperTokens: 0 })),
+    models: [{ model: "claude-opus-5-6", total: measured }],
+  };
   using server = serveInitiative(initiative, [coordinator, builder], {
     usage: (index) =>
       index === 1
@@ -105,17 +118,20 @@ it("shows tokens by kind, worker and model, reads them again on request, and say
             }),
           )
         : Effect.succeed(
-            index === 0
-              ? usage
-              : {
-                  ...usage,
-                  total: {
-                    ...usage.total,
-                    outputTokens: 1_043_000,
-                    costUsd: 0,
-                    unpricedTokens: 4_743_000,
+            index === 3
+              ? timing
+              : index === 0
+                ? usage
+                : {
+                    ...usage,
+                    supportsTime: true,
+                    total: {
+                      ...usage.total,
+                      outputTokens: 1_043_000,
+                      costUsd: 0,
+                      unpricedTokens: 4_743_000,
+                    },
                   },
-                },
           ),
   });
   await page.viewport(1400, 900);
@@ -142,6 +158,8 @@ it("shows tokens by kind, worker and model, reads them again on request, and say
   await expect.element(page.getByText(/^1 turn is still running/)).toBeVisible();
   await expect.element(page.getByText(/^2 turns ended without a token count/)).toBeVisible();
   await expect.element(page.getByText(/^In 1 turn, not all of the helpers' share/)).toBeVisible();
+  const time = page.getByRole("button", { name: "Time", exact: true });
+  await expect.element(time).not.toBeInTheDocument();
   expect(server.usageReads()).toBe(1);
 
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
@@ -153,6 +171,15 @@ it("shows tokens by kind, worker and model, reads them again on request, and say
   await expect.element(page.getByText(/^about /)).not.toBeInTheDocument();
   expect(server.usageReads()).toBe(3);
 
+  await time.click();
+  await expect.element(page.getByText("Combined agent time 24s")).toBeVisible();
+  expect(server.usageReads()).toBe(4);
+  const durations = ["19s", "5s", "18s", "2"];
+  expect(cells("By kind of work", /^Implementation/)).toEqual(durations);
+  expect(cells("By task and worker", /Landing page/)).toEqual(durations);
+  expect(cells("By model", /^claude-opus/)).toEqual(durations);
+  await page.getByRole("button", { name: "Cost", exact: true }).click();
+  await expect.element(page.getByText("4.74M tokens")).toBeVisible();
   await page.getByRole("link", { name: builder.title }).click();
   await vi.waitFor(() => {
     expect(app.router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${builder.id}`);

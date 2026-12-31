@@ -2,10 +2,12 @@ import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { expect, it } from "@effect/vitest";
 import {
   NodeId,
+  ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
   RunAttemptId,
   RunId,
+  RuntimeRequestId,
   type ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type { InitiativeUsageAmount } from "@t3tools/contracts/initiativeUsage";
@@ -161,7 +163,7 @@ const makeUsageKit = Effect.fn("makeUsageKit")(function* (kit: InitiativeRunKit)
         }),
         ({ id }) => id,
       ),
-    read: (id: ThreadId) => usage.read(id, RATES),
+    read: (id: ThreadId, time = false) => usage.read(id, RATES, time),
   };
 });
 
@@ -466,6 +468,109 @@ it.effect("what a provider leaves out is said, and never guessed or priced", () 
       expect(sum(usage.models)).toEqual(usage.total);
       expect(usage.threads).toMatchObject([{ helperTokens: 32 }]);
       expect(usage.notCounted).toMatchObject({ unclearHelperTurns: 2 });
+    }),
+  ),
+);
+
+it.effect("counts overlapping waits once and omits restart gaps and incomplete turns", () =>
+  withUsage((kit) =>
+    Effect.gen(function* () {
+      const { initiativeId, thread } = yield* kit.createInitiative("timing");
+      const worker = yield* kit.worker("worker", initiativeId);
+      const base = DateTime.toEpochMillis(yield* DateTime.now);
+      const at = (seconds: number) => DateTime.makeUnsafe(base + seconds * 1000);
+      const run = yield* kit.createRun(thread, "completed", {
+        requestedAt: at(0),
+        startedAt: at(2),
+        completedAt: at(12),
+      });
+      yield* kit.turn(thread, run.id, { startedAt: at(2), completedAt: at(12) });
+      for (const [index, kind] of [
+        "live",
+        "live",
+        "message",
+        "dynamic_tool_call",
+        "auth_refresh",
+      ].entries()) {
+        yield* kit.record({
+          type: "runtime-request.updated",
+          threadId: thread.id,
+          runId: run.id,
+          payload: {
+            id: RuntimeRequestId.make("question-" + index),
+            nodeId: NodeId.make("node-turn-1"),
+            providerTurnId: ProviderTurnId.make("turn-1"),
+            nativeRequestRef: null,
+            kind: index === 3 ? "dynamic_tool_call" : index === 4 ? "auth_refresh" : "user_input",
+            status: "resolved",
+            responseCapability:
+              kind !== "message"
+                ? { type: "live", providerSessionId: ProviderSessionId.make("session") }
+                : { type: "message" },
+            createdAt: at(5 + index),
+            resolvedAt: at(7 + index),
+          },
+        });
+      }
+      yield* kit.turn(worker, null, { startedAt: at(6), completedAt: at(14) });
+      yield* kit.turn(thread, null, {
+        status: "cancelled",
+        startedAt: at(14),
+        completedAt: at(30),
+      });
+      yield* kit.turn(worker, null, { startedAt: at(30), completedAt: at(34) });
+      yield* kit.turn(worker, null, { status: "running", startedAt: at(34), completedAt: null });
+      const usage = yield* kit.read(initiativeId, true);
+      expect(usage.total.time).toEqual({
+        agentMs: 24000,
+        activeMs: 19000,
+        waitingMs: 5000,
+        elapsedMs: 18000,
+        unknownTurns: 2,
+      });
+      expect(usage.models).toEqual([{ model: "gpt-test", total: usage.total }]);
+      expect(usage.kinds.find((row) => row.kind === "coordination")?.total.time).toMatchObject({
+        activeMs: 7000,
+        waitingMs: 5000,
+        elapsedMs: 12000,
+        unknownTurns: 1,
+      });
+      expect(usage.threads.find((row) => row.threadId === worker.id)?.total.time).toMatchObject({
+        activeMs: 12000,
+        waitingMs: 0,
+        elapsedMs: 12000,
+        unknownTurns: 1,
+      });
+
+      yield* kit.turn(thread, null, {
+        runAttemptId: RunAttemptId.make("attempt-turn-1"),
+        startedAt: at(12),
+        completedAt: at(13),
+      });
+      expect((yield* kit.read(initiativeId, true)).total.time).toMatchObject({
+        agentMs: 25000,
+        waitingMs: 5000,
+        activeMs: 20000,
+      });
+      yield* kit.sql`UPDATE orchestration_v2_projection_runtime_requests SET payload_json = '{' WHERE runtime_request_id = 'question-0'`;
+      yield* kit.sql`UPDATE orchestration_v2_projection_runs SET payload_json = '{' WHERE run_id = ${run.id}`;
+      const damaged = yield* kit.read(initiativeId, true);
+      expect(damaged.total.time).toMatchObject({
+        agentMs: 23000,
+        waitingMs: 0,
+        activeMs: 13000,
+        elapsedMs: 16000,
+        unknownTurns: 3,
+      });
+      yield* kit.saveThread("thread.deleted", { ...worker, deletedAt: yield* DateTime.now });
+      const deleted = yield* kit.read(initiativeId, true);
+      expect(deleted.threads.find((row) => row.threadId === worker.id)?.total.time).toMatchObject({
+        agentMs: 12000,
+        activeMs: 0,
+        waitingMs: 0,
+        elapsedMs: 12000,
+        unknownTurns: 3,
+      });
     }),
   ),
 );

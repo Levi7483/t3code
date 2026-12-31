@@ -9,6 +9,7 @@ import type { DelegatedTaskRole } from "@t3tools/contracts/orchestrationV2";
 import type { TurnTokenUsage } from "@t3tools/contracts/providerRuntime";
 import type { UsageSpeed } from "@t3tools/provider-core/server/usage";
 
+import { initiativeTime, type TurnTiming } from "./initiativeTime.ts";
 import { lookupRate, priceUsageWithCacheSavings, type RateTable } from "../usage/usagePricing.ts";
 
 /** How many threads are sent one by one. The rest are added up, so a large initiative stays small. */
@@ -30,6 +31,7 @@ export interface UsageThread {
 }
 
 export interface UsageTurn {
+  readonly timing?: TurnTiming;
   readonly threadId: ThreadId;
   readonly runId: RunId | null;
   readonly ended: boolean;
@@ -52,6 +54,7 @@ export interface UsageTask {
 }
 
 export interface UsageTotalsInput {
+  readonly time: boolean;
   readonly coordinatorId: ThreadId;
   readonly threads: ReadonlyArray<UsageThread>;
   readonly turns: ReadonlyArray<UsageTurn>;
@@ -118,6 +121,7 @@ interface Counts {
 
 /** Adds up what each turn used itself. Every turn lands in one kind, one model and one thread row. */
 export function initiativeUsageTotals({
+  time,
   coordinatorId,
   threads: allThreads,
   turns,
@@ -213,6 +217,8 @@ export function initiativeUsageTotals({
   const rows = new Map<ThreadId, { readonly total: Amount; helperTokens: number }>();
   const notCounted = { runningTurns: 0, silentTurns: 0, partialTurns: 0, unclearHelperTurns: 0 };
 
+  const timings = new Map<Amount, TurnTiming[]>();
+  if (time) timings.set(total, []);
   const paths = new Map<ThreadId, ReturnType<typeof pathOf>>();
   for (const turn of turns) {
     let path = paths.get(turn.threadId);
@@ -222,6 +228,30 @@ export function initiativeUsageTotals({
     }
     if (path === null) continue;
     const { usage } = turn;
+    const marked = turn.runId === null ? undefined : marks.get(turn.runId);
+    const [mark] = marked ?? [];
+    const kind = mark === undefined ? kindOfPath(path) : marked!.size > 1 ? "mixed" : mark;
+    // The coordinator's own row, or that of the worker it started directly.
+    const worker = path.at(-2);
+    const top = worker?.relation === "subagent" && !worker.native ? worker.id : coordinatorId;
+    const row = rows.get(top) ?? { total: none(), helperTokens: 0 };
+    rows.set(top, row);
+    if (turn.timing) {
+      if (usage?.localCommand === true) continue;
+      const names = usage?.usageByModel?.map(({ model }) => model) ?? usage?.models ?? [];
+      const model = names.length > 1 ? null : (names[0] ?? turn.model);
+      const key = model === null ? null : modelName(model);
+      const kindAmount = kinds.get(kind) ?? none();
+      kinds.set(kind, kindAmount);
+      const modelAmount = models.get(key) ?? none();
+      models.set(key, modelAmount);
+      for (const amount of [total, kindAmount, modelAmount, row.total]) {
+        const entries = timings.get(amount) ?? [];
+        entries.push(turn.timing);
+        timings.set(amount, entries);
+      }
+      continue;
+    }
     if (!turn.ended) {
       notCounted.runningTurns += 1;
       continue;
@@ -240,14 +270,6 @@ export function initiativeUsageTotals({
       notCounted.partialTurns += 1;
     }
 
-    const marked = turn.runId === null ? undefined : marks.get(turn.runId);
-    const [mark] = marked ?? [];
-    const kind = mark === undefined ? kindOfPath(path) : marked!.size > 1 ? "mixed" : mark;
-    // The coordinator's own row, or that of the worker it started directly.
-    const worker = path.at(-2);
-    const top = worker?.relation === "subagent" && !worker.native ? worker.id : coordinatorId;
-    const row = rows.get(top) ?? { total: none(), helperTokens: 0 };
-    rows.set(top, row);
     const count = (model: string | null, counts: Counts) => {
       if (counts.inputTokens + counts.outputTokens === 0) return;
       const name = model === null ? null : modelName(model);
@@ -283,13 +305,16 @@ export function initiativeUsageTotals({
     }
   }
 
+  for (const [amount, entries] of timings) amount.time = initiativeTime(entries);
+  const size = (amount: InitiativeUsageAmount) =>
+    amount.time ? amount.time.agentMs : totalTokens(amount);
   const bySize = <Entry extends { readonly total: InitiativeUsageAmount }>(entries: Entry[]) =>
-    entries.toSorted((a, b) => totalTokens(b.total) - totalTokens(a.total));
+    entries.toSorted((a, b) => size(b.total) - size(a.total));
   const tasksOf = Map.groupBy(tasks, ({ workerThreadId }) => workerThreadId);
   const threadRows = bySize(
     [...rows].flatMap(([threadId, row]): InitiativeUsageThread[] => {
       const thread = threads.get(threadId);
-      return thread === undefined || totalTokens(row.total) === 0
+      return thread === undefined || (!row.total.time && totalTokens(row.total) === 0)
         ? []
         : [
             {
@@ -304,9 +329,12 @@ export function initiativeUsageTotals({
     }),
   );
   const others = none();
-  for (const row of threadRows.slice(MAX_THREADS)) add(others, row.total);
+  const remainder = threadRows.slice(MAX_THREADS);
+  if (time) others.time = initiativeTime(remainder.flatMap((row) => timings.get(row.total) ?? []));
+  else for (const row of remainder) add(others, row.total);
 
   return {
+    supportsTime: true,
     total,
     kinds: bySize([...kinds].map(([kind, amount]) => ({ kind, total: amount }))),
     models: bySize([...models].map(([model, amount]) => ({ model, total: amount }))),

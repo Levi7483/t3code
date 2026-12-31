@@ -5,6 +5,7 @@ import type {
   InitiativeUsageAmount,
   InitiativeWorkKind,
 } from "@t3tools/contracts/initiativeUsage";
+import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { formatTokens, formatUsd } from "@t3tools/shared/usageFormat";
 import { Link } from "@tanstack/react-router";
 import { msg, type Msg, part, plural, T, useGT, useLocale, useMessages, Var } from "gt-react";
@@ -16,6 +17,7 @@ import { textDirection } from "~/textDirection";
 import { buildThreadRouteParams } from "~/threadRoutes";
 import { RelativeTime } from "../RelativeTime";
 import { Button, InlineButton } from "../ui/button";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { RefreshIcon } from "../ui/refresh-icon";
 import { NotLoaded, PanelMessage, UpdatesStopped } from "./PanelMessage";
 import { ShowMoreButton } from "./ShowMoreButton";
@@ -60,6 +62,8 @@ interface Row {
 /** What the initiative used so far, by kind of work, by task and worker, and by model. */
 export function TokensTab({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
   const m = useMessages();
+  const [showTime, setShowTime] = useState(false);
+  const gt = useGT();
   const { environmentId, threadId } = threadRef;
   const query = useEnvironmentQuery(
     serverEnvironment.initiativeUsage({ environmentId, input: { initiativeId: threadId } }),
@@ -79,11 +83,83 @@ export function TokensTab({ threadRef }: { readonly threadRef: ScopedThreadRef }
   }
   return (
     <div className="scrollbar-gutter-both flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-3">
-      <Total usage={query.data} query={query} />
+      {query.data.supportsTime ? (
+        <ToggleGroup
+          aria-label={gt`Measure`}
+          value={[showTime ? "time" : "cost"]}
+          onValueChange={([value]) => {
+            if (value) setShowTime(value === "time");
+          }}
+        >
+          <Toggle value="cost">
+            <T>Cost</T>
+          </Toggle>
+          <Toggle value="time">
+            <T>Time</T>
+          </Toggle>
+        </ToggleGroup>
+      ) : null}
+      {showTime && query.data.supportsTime ? (
+        <TimeView threadRef={threadRef} />
+      ) : (
+        <>
+          <Total usage={query.data} query={query} />
+          <UpdatesStopped query={query} />
+          <Breakdown usage={query.data} threadRef={threadRef} />
+          <NotCounted usage={query.data} />
+        </>
+      )}
+    </div>
+  );
+}
+
+function TimeView({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
+  const m = useMessages();
+  const query = useEnvironmentQuery(
+    serverEnvironment.initiativeUsage({
+      environmentId: threadRef.environmentId,
+      input: { initiativeId: threadRef.threadId, time: true },
+    }),
+    m,
+  );
+  if (query.data === null) return <NotLoaded query={query} />;
+  const time = query.data.total.time;
+  if (!time)
+    return (
+      <PanelMessage>
+        <T>Time unavailable</T>
+      </PanelMessage>
+    );
+  return (
+    <>
+      <div className="flex flex-col gap-1">
+        <div className="flex items-start gap-2">
+          <p className="min-w-0 flex-1 text-base font-medium tabular-nums">
+            <T>Combined agent time</T> {time.agentMs === 0 ? "0" : formatDuration(time.agentMs, m)}
+          </p>
+          <Button size="xs" variant="outline" disabled={query.isPending} onClick={query.refresh}>
+            <RefreshIcon refreshing={query.isPending} />
+            <T>Refresh</T>
+          </Button>
+        </div>
+        <p className="text-xs text-muted-foreground">
+          <T>
+            Active time includes tools. Waiting covers recorded run queues and blocking questions or
+            approvals. Elapsed time counts overlapping work and waits once.
+          </T>
+        </p>
+        {time.unknownTurns > 0 ? (
+          <p className="text-xs text-muted-foreground">
+            <T>
+              Unknown time is excluded. Counts show turns with missing times, including unfinished
+              turns and queues from before the last server restart.
+            </T>
+          </p>
+        ) : null}
+      </div>
       <UpdatesStopped query={query} />
       <Breakdown usage={query.data} threadRef={threadRef} />
-      <NotCounted usage={query.data} />
-    </div>
+    </>
   );
 }
 
@@ -168,6 +244,8 @@ function Breakdown({
   const [shown, setShown] = useState(THREADS_PAGE);
   const { kinds, models, threads, otherThreads, total } = usage;
   const columns = {
+    time: total.time !== undefined,
+    unknown: (total.time?.unknownTurns ?? 0) > 0,
     hasUnsplit: total.unsplitInputTokens > 0,
     hasCost: usage.pricesFrom !== null,
   };
@@ -270,30 +348,53 @@ function Breakdown({
 
 function UsageTable({
   title,
-  columns: { hasUnsplit, hasCost },
+  columns: { hasUnsplit, hasCost, time, unknown },
   rows,
   total: sum,
 }: {
   readonly title: string;
-  readonly columns: { readonly hasUnsplit: boolean; readonly hasCost: boolean };
+  readonly columns: {
+    readonly time: boolean;
+    readonly unknown: boolean;
+    readonly hasUnsplit: boolean;
+    readonly hasCost: boolean;
+  };
   readonly rows: ReadonlyArray<Row>;
   /** Shown in a last row. Every table adds up to the same, so one of them says it. */
   readonly total?: InitiativeUsageAmount;
 }) {
   const locale = useLocale();
   const titleId = useId();
+  const m = useMessages();
   const count = (tokens: number) => (tokens === 0 ? "0" : formatTokens(tokens, locale));
-  const cells = (total: InitiativeUsageAmount) => (
-    <>
-      <td>{count(total.newInputTokens)}</td>
-      <td>{count(total.cachedInputTokens)}</td>
-      {hasUnsplit ? <td>{count(total.unsplitInputTokens)}</td> : null}
-      <td>{count(total.outputTokens)}</td>
-      {hasCost ? (
-        <td>{isUnpriced(total) ? <T>Unpriced</T> : formatUsd(total.costUsd, locale)}</td>
-      ) : null}
-    </>
-  );
+  const duration = (ms: number) => (ms === 0 ? "0" : formatDuration(ms, m));
+  const cells = (total: InitiativeUsageAmount) =>
+    total.time ? (
+      <>
+        {total.time.agentMs > 0 && total.time.activeMs + total.time.waitingMs === 0 ? (
+          <td colSpan={2}>
+            <T>Unknown</T>
+          </td>
+        ) : (
+          <>
+            <td>{duration(total.time.activeMs)}</td>
+            <td>{duration(total.time.waitingMs)}</td>
+          </>
+        )}
+        <td>{duration(total.time.elapsedMs)}</td>
+        {unknown ? <td>{total.time.unknownTurns}</td> : null}
+      </>
+    ) : (
+      <>
+        <td>{count(total.newInputTokens)}</td>
+        <td>{count(total.cachedInputTokens)}</td>
+        {hasUnsplit ? <td>{count(total.unsplitInputTokens)}</td> : null}
+        <td>{count(total.outputTokens)}</td>
+        {hasCost ? (
+          <td>{isUnpriced(total) ? <T>Unpriced</T> : formatUsd(total.costUsd, locale)}</td>
+        ) : null}
+      </>
+    );
   if (rows.length === 0) return null;
   return (
     <section className="flex w-full flex-col gap-1">
@@ -304,25 +405,46 @@ function UsageTable({
         <thead className="text-muted-foreground">
           <tr className="border-b border-border/60 *:py-1 *:pl-2 *:text-right *:align-bottom *:font-normal">
             <td />
-            <th scope="col" className="w-14">
-              <T context="input tokens the provider had not cached">New input</T>
-            </th>
-            <th scope="col" className="w-15">
-              <T context="input tokens read from the provider's cache">Cached input</T>
-            </th>
-            {hasUnsplit ? (
-              <th scope="col" className="w-15">
-                <T context="input tokens not known to be new or cached">Input, not split</T>
-              </th>
-            ) : null}
-            <th scope="col" className="w-14">
-              <T context="tokens a model wrote">Output</T>
-            </th>
-            {hasCost ? (
-              <th scope="col" className="w-18">
-                <T>Estimated cost</T>
-              </th>
-            ) : null}
+            {time ? (
+              <>
+                <th scope="col" className="w-16 wrap-anywhere">
+                  <T>Active</T>
+                </th>
+                <th scope="col" className="w-16 wrap-anywhere">
+                  <T>Waiting</T>
+                </th>
+                <th scope="col" className="w-16 wrap-anywhere">
+                  <T>Elapsed</T>
+                </th>
+                {unknown ? (
+                  <th scope="col" className="w-16 wrap-anywhere">
+                    <T>Unknown</T>
+                  </th>
+                ) : null}
+              </>
+            ) : (
+              <>
+                <th scope="col" className="w-14">
+                  <T context="input tokens the provider had not cached">New input</T>
+                </th>
+                <th scope="col" className="w-15">
+                  <T context="input tokens read from the provider's cache">Cached input</T>
+                </th>
+                {hasUnsplit ? (
+                  <th scope="col" className="w-15">
+                    <T context="input tokens not known to be new or cached">Input, not split</T>
+                  </th>
+                ) : null}
+                <th scope="col" className="w-14">
+                  <T context="tokens a model wrote">Output</T>
+                </th>
+                {hasCost ? (
+                  <th scope="col" className="w-18">
+                    <T>Estimated cost</T>
+                  </th>
+                ) : null}
+              </>
+            )}
           </tr>
         </thead>
         <tbody>
