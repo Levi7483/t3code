@@ -250,6 +250,13 @@ async function explain(server: ReturnType<typeof serveInterview>, question: stri
     if (send?.type !== "message.dispatch") throw new Error("The explanation was not sent");
     return send.threadId;
   });
+  expect(dispatchedCommands().slice(before)).toContainEqual(
+    expect.objectContaining({
+      type: "thread.runtime-mode.set",
+      threadId: id,
+      runtimeMode: "auto",
+    }),
+  );
   addThread({
     ...threadWithHistory(id, 1),
     title: `Explain: ${question}`,

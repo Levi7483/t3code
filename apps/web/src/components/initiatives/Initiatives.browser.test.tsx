@@ -1423,6 +1423,13 @@ it("Explain opens a tab beside the Overview, which then shows the same question 
     command.type === "thread.fork" ? [command] : [],
   );
   expect(forks).toMatchObject([{ sourceThreadId: second.id, sideChat: true }]);
+  expect(dispatchedCommands()).toContainEqual(
+    expect.objectContaining({
+      type: "thread.runtime-mode.set",
+      threadId: forks[0]!.targetThreadId,
+      runtimeMode: "auto",
+    }),
+  );
   // Its agent is at work now, in a side chat of the worker.
   addThread({
     ...threadWithHistory(forks[0]!.targetThreadId, 1),

@@ -13,6 +13,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import {
   ORCHESTRATION_V2_WS_METHODS,
+  type OrchestrationV2ThreadProjection,
   type OrchestrationV2Command,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ThreadLaunchInput,
@@ -1339,7 +1340,7 @@ const copiedQuestion = (text: string) =>
     .split(/\n\s*/)
     .filter(Boolean);
 
-it("Explain sends the question on screen to a supervised side chat, and opens that one from then on", async () => {
+it("Explain sends the question on screen to an Auto side chat, and opens that one from then on", async () => {
   await page.viewport(1400, 900);
   const [storage, expiry] = draftQuestions;
   const questions = [{ ...storage!, context: "They are lost on reload." }, expiry!];
@@ -1363,7 +1364,7 @@ it("Explain sends the question on screen to a supervised side chat, and opens th
   expect(fork).toMatchObject({ sourceThreadId: thread.id, sideChat: true });
   const [mode, message, ...rest] = sentTo(targetThreadId);
   expect(rest).toEqual([]);
-  expect(mode).toMatchObject({ type: "thread.runtime-mode.set", runtimeMode: "approval-required" });
+  expect(mode).toMatchObject({ type: "thread.runtime-mode.set", runtimeMode: "auto" });
   if (message?.type !== "message.dispatch") throw new Error("The question was not sent");
   expect(copiedQuestion(`${message.text}\n`)).toEqual([
     "Question (Storage):",
@@ -1380,18 +1381,27 @@ it("Explain sends the question on screen to a supervised side chat, and opens th
     "Description: Keep losing them",
   ]);
 
-  // Its message never reached the list, and the list's mode can be out of date.
+  // After a lost reply the user lowered the mode on another device.
   const sideChat = { ...threadWithHistory(targetThreadId, 0), sideChatOf: thread.id };
   const supervised = { runtimeMode: "approval-required", latestUserMessageAt: null } as const;
   addThread({ ...sideChat, shell: supervised });
+  {
+    // The shell is behind the committed send. Even the interaction mode must stay untouched.
+    using _confirmed = answerRpc(ORCHESTRATION_V2_WS_METHODS.getThreadProjection, (_, usual) =>
+      Effect.map(usual() as Effect.Effect<OrchestrationV2ThreadProjection>, (projection) => ({
+        ...projection,
+        runs: threadWithHistory(targetThreadId, 1).runs,
+      })),
+    );
+    const sent = changes().length;
+    await explainButton().click();
+    await expect.element(explainButton()).toBeEnabled();
+    expect(changes()).toHaveLength(sent);
+  }
   await explainButton().click();
-  await vi.waitFor(() => expect(sentTo(targetThreadId)).toHaveLength(4));
+  await vi.waitFor(() => expect(sentTo(targetThreadId)).toHaveLength(3));
   expect(explanationForks()).toHaveLength(1);
-  const [, , modeAgain, messageAgain] = sentTo(targetThreadId);
-  expect(modeAgain).toMatchObject({
-    type: "thread.runtime-mode.set",
-    runtimeMode: "approval-required",
-  });
+  const [, , messageAgain] = sentTo(targetThreadId);
   expect(messageAgain).toMatchObject({
     type: "message.dispatch",
     commandId: message.commandId,
@@ -1399,7 +1409,11 @@ it("Explain sends the question on screen to a supervised side chat, and opens th
     text: message.text,
   });
 
-  addThread({ ...threadWithHistory(targetThreadId, 1), sideChatOf: thread.id });
+  addThread({
+    ...threadWithHistory(targetThreadId, 1),
+    sideChatOf: thread.id,
+    shell: { runtimeMode: "auto-accept-edits" },
+  });
   await expect.element(openExplanationButton()).toBeEnabled();
   act(() => useRightPanelStore.getState().close(scopeThreadRef(ENVIRONMENT_ID, thread.id)));
   await expect.element(pane).not.toBeInTheDocument();
@@ -1431,6 +1445,23 @@ it("Explain sends the question on screen to a supervised side chat, and opens th
   );
 });
 
+it("Explain follows the project permission override even on a Full access parent", async () => {
+  const thread = asking(threadWithHistory("explain-project", 1), draftQuestions.slice(0, 1), 0);
+  using _environment = installFakeEnvironment([thread], {
+    acceptCommands: true,
+    settings: {
+      projectSettingsOverrides: { [PROJECT_ID]: { defaultRuntimeMode: "auto-accept-edits" } },
+    },
+  });
+  await using _app = await openApp(`/${ENVIRONMENT_ID}/${thread.id}`);
+  await explainButton().click();
+  await expect.element(page.getByTestId("side-thread-pane")).toBeVisible();
+  expect(sentTo(explanationForks()[0]!.targetThreadId)).toMatchObject([
+    { type: "thread.runtime-mode.set", runtimeMode: "auto-accept-edits" },
+    { type: "message.dispatch" },
+  ]);
+});
+
 it("an Explain that fails says why, starts again, and leaves the question to be answered", async () => {
   await page.viewport(1400, 900);
   const thread = asking(threadWithHistory("explain-refused", 1), draftQuestions.slice(0, 1), 0);
@@ -1453,7 +1484,7 @@ it("an Explain that fails says why, starts again, and leaves the question to be 
     expect(explanationForks()).toHaveLength(index + 1);
   }
   const ids = explanationForks().map(({ targetThreadId }) => targetThreadId);
-  // Without Supervised nothing may be sent, and what never got its question is not kept.
+  // Without a confirmed permission mode nothing may be sent, and what never got its question is not kept.
   expect(sentTo(ids[1]!).map(({ type }) => type)).toEqual([
     "thread.runtime-mode.set",
     "thread.delete",
@@ -1545,7 +1576,7 @@ it("Explain in plan mode leaves plan mode before it sends, and sends nothing whe
   // Both modes come first, in either order.
   expect(commands.at(-1)).toMatchObject({ type: "message.dispatch" });
   expect(commands).toContainEqual(
-    expect.objectContaining({ type: "thread.runtime-mode.set", runtimeMode: "approval-required" }),
+    expect.objectContaining({ type: "thread.runtime-mode.set", runtimeMode: "auto" }),
   );
   expect(sent("message.dispatch")).toHaveLength(1);
   // Only the explanation leaves plan mode.

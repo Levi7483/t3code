@@ -10,7 +10,40 @@ import {
   newQuestionExplanationThreadId,
   questionExplanationDigest,
   questionExplanationMessage,
+  explanationRuntimeMode,
 } from "./questionExplanation.ts";
+
+describe("explanationRuntimeMode", () => {
+  it.each([
+    ["full-access", undefined, undefined, undefined, "auto"],
+    ["auto", [], "auto", undefined, "auto"],
+    ["auto-accept-edits", undefined, "auto", undefined, "auto-accept-edits"],
+    ["approval-required", undefined, undefined, undefined, "approval-required"],
+    ["auto", ["approval-required", "full-access"], undefined, undefined, "approval-required"],
+    ["full-access", ["full-access"], undefined, undefined, null],
+    ["full-access", undefined, "auto-accept-edits", undefined, "approval-required"],
+    ["auto", undefined, "approval-required", undefined, "approval-required"],
+    ["auto", undefined, undefined, "approval-required", "approval-required"],
+    ["auto", undefined, undefined, "auto-accept-edits", "auto-accept-edits"],
+    ["approval-required", undefined, undefined, "auto", "approval-required"],
+    ["full-access", undefined, undefined, "full-access", "auto"],
+  ] as const)(
+    "default %s, provider %j, ceiling %s, retry %s gives %s",
+    (defaultMode, supported, ceiling, retryMode, expected) => {
+      expect(
+        explanationRuntimeMode({ defaultMode, supported, ceiling, retryMode, limits: [] }),
+      ).toBe(expected);
+    },
+  );
+  it("does not use Auto where a folder disables it", () => {
+    expect(
+      explanationRuntimeMode({
+        defaultMode: "auto",
+        limits: [{ mode: "auto", reason: "project-settings" }],
+      }),
+    ).toBe("approval-required");
+  });
+});
 
 const storage: ExplainableQuestion = {
   header: "Storage",

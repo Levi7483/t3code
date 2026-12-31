@@ -565,6 +565,11 @@ const handlers: Record<string, (input: never) => unknown> = {
         if (vcsStatusSubscriber === queue) vcsStatusSubscriber = null;
       };
     }),
+  [WS_METHODS.serverGetProviderRuntimeModeLimits]: () => Effect.succeed({ limits: [] }),
+  [ORCHESTRATION_V2_WS_METHODS.getThreadProjection]: ({ threadId }: { threadId: ThreadId }) => {
+    const thread = threads.find((candidate) => candidate.id === threadId);
+    return thread ? Effect.succeed(projectionOf(thread)) : Effect.never;
+  },
   [WS_METHODS.subscribeServerConfig]: subscribeConfig,
 };
 
