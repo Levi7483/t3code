@@ -1122,7 +1122,9 @@ query PullRequestSourceBranch($repositoryId: ID!, $ref: String!) {
 query InstructedMerge($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     nameWithOwner
-    defaultBranchRef { name }
+    defaultBranchRef {
+      name
+    }
     pullRequest(number: $number) {
       ...PullRequestActionFields
       number
@@ -1133,17 +1135,27 @@ query InstructedMerge($owner: String!, $name: String!, $number: Int!) {
       headRefName
       isCrossRepository
       mergeable
-      autoMergeRequest { mergeMethod }
+      autoMergeRequest {
+        mergeMethod
+      }
       reviewDecision
       latestOpinionatedReviews(first: 100) {
         totalCount
-        nodes { state }
-        pageInfo { hasNextPage }
+        nodes {
+          state
+        }
+        pageInfo {
+          hasNextPage
+        }
       }
       reviewThreads(first: 100) {
         totalCount
-        nodes { isResolved }
-        pageInfo { hasNextPage }
+        nodes {
+          isResolved
+        }
+        pageInfo {
+          hasNextPage
+        }
       }
       statusCheckRollup {
         state
@@ -1151,10 +1163,18 @@ query InstructedMerge($owner: String!, $name: String!, $number: Int!) {
           totalCount
           nodes {
             __typename
-            ... on StatusContext { state }
-            ... on CheckRun { status conclusion isRequired(pullRequestNumber: $number) }
+            ... on StatusContext {
+              state
+            }
+            ... on CheckRun {
+              status
+              conclusion
+              isRequired(pullRequestNumber: $number)
+            }
           }
-          pageInfo { hasNextPage }
+          pageInfo {
+            hasNextPage
+          }
         }
       }
       stack {
@@ -1163,8 +1183,16 @@ query InstructedMerge($owner: String!, $name: String!, $number: Int!) {
         baseRefName
         entries(first: 100) {
           totalCount
-          nodes { position pullRequest { number state } }
-          pageInfo { hasNextPage }
+          nodes {
+            position
+            pullRequest {
+              number
+              state
+            }
+          }
+          pageInfo {
+            hasNextPage
+          }
         }
       }
     }

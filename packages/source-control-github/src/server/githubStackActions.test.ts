@@ -68,7 +68,7 @@ const graphQlHttp = (send: Send) =>
 
 const runGitHubStackAction = (
   send: Send,
-  input: Omit<Parameters<typeof runStackAction>[0], "resolveMergeMethod"> & {
+  input: Omit<Parameters<typeof runStackAction>[0], "resolveMergeMethod" | "guard"> & {
     mergeMethod?: "squash";
   },
 ) =>
