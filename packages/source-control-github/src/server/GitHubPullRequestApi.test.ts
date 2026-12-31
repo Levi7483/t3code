@@ -2184,6 +2184,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
     totalCount: nodes.length,
     pageInfo: { hasNextPage: false },
   });
+  const noWorkflows = ["actions/runs?", { total_count: 0, workflow_runs: [] }] as const;
   const strictState = (changes: Record<string, unknown> = {}) => {
     const {
       data: { repository },
@@ -2227,7 +2228,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
     [{ mergeStateStatus: "BLOCKED" }, /blocked/i],
   ] as const)("merge instruction E8 refuses %j", ([changes, reason]) =>
     Effect.gen(function* () {
-      route(["InstructedMerge", strictState(changes)]);
+      route(["InstructedMerge", strictState(changes)], noWorkflows);
       const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
       expect((yield* cli.readForInstructedMerge(pullRequestInput)).blocker).toMatch(reason);
     }),
@@ -2258,9 +2259,24 @@ layer("GitHubPullRequestApi.layer", (it) => {
     ],
   ] as const)("merge instruction E8 distinguishes %s checks", ([expected, statusCheckRollup]) =>
     Effect.gen(function* () {
-      route(["InstructedMerge", strictState({ statusCheckRollup })]);
+      route(["InstructedMerge", strictState({ statusCheckRollup })], noWorkflows);
       const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
       expect((yield* cli.readForInstructedMerge(pullRequestInput)).checks).toBe(expected);
+    }),
+  );
+  it.effect.each([
+    { total_count: 1, workflow_runs: [] },
+    { total_count: 1, workflow_runs: [{ status: "queued", conclusion: null }] },
+    { total_count: 1, workflow_runs: [{ status: "completed", conclusion: "action_required" }] },
+    {},
+  ])("merge instruction E8 refuses incomplete or pending Actions evidence %j", (runs) =>
+    Effect.gen(function* () {
+      route(["InstructedMerge", strictState()], ["actions/runs?", runs]);
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      const result = yield* cli
+        .readForInstructedMerge(pullRequestInput)
+        .pipe(Effect.orElseSucceed(() => null));
+      expect(result?.checks ?? "unknown").toMatch(/^(pending|unknown|failing)$/);
     }),
   );
   it.effect.each([
@@ -2277,6 +2293,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
       const head = "a".repeat(40);
       const native = mode === "native" || mode === "rejected";
       route(
+        noWorkflows,
         [
           "query PullRequestActionState",
           actionState({
