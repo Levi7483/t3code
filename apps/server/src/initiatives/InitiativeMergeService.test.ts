@@ -11,6 +11,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Statement from "effect/sql/Statement";
 import * as TestClock from "effect/testing/TestClock";
 
 import { fileDatabase } from "../../testkit/InitiativeLinearHarness.ts";
@@ -54,6 +55,7 @@ const host = () => ({
   lost: false,
   retarget: true,
   held: false,
+  denied: false,
   before: Effect.void as Effect.Effect<void>,
   after: Effect.void as Effect.Effect<void>,
 });
@@ -85,6 +87,11 @@ const open = Effect.fn("open")(function* (kit: InitiativeRunKit, f: ReturnType<t
             { number: input.number, headSha: input.expectedHeadSha },
           ]);
         yield* f.before;
+        if (f.denied)
+          return yield* new PullRequestOperationError({
+            operation: "runAction",
+            detail: "Missing merge permission.",
+          });
         if (!guard || !(yield* guard.beforeSend(f.rows[input.number]!))) return yield* failure;
         f.sent.push(input.number);
         yield* f.after;
@@ -419,6 +426,7 @@ it.effect.each(["yes", "unsure", "no", "automatic", "answer"])(
   (mode) =>
     check(({ say, replyTo, f, merge }) =>
       Effect.gen(function* () {
+        if (mode === "automatic") yield* say("Check #1", "original");
         yield* replyTo(mode === "automatic");
         const id = mode === "answer" ? "async-answer:one" : "m";
         const text = mode === "answer" ? "merge #1" : "merge them";
@@ -615,4 +623,104 @@ it.effect("merge instruction E6 E8 rechecks positive CI and the last observed he
       expect(f.sent).toEqual([]);
     }),
   ),
+);
+
+it.effect(
+  "merge instruction F5 reports permission denial before claiming and permits a retry",
+  () =>
+    check(({ say, f, merge }) =>
+      Effect.gen(function* () {
+        yield* say("merge #1");
+        f.denied = true;
+        expect((yield* merge()).results[0]?.reason).toBe("Missing merge permission.");
+        f.denied = false;
+        expect((yield* merge()).results[0]?.status).toBe("merged");
+        expect(f.sent).toEqual([1]);
+      }),
+    ),
+);
+
+it.effect("merge instruction F6 checks whether naming one PR narrowed an earlier all request", () =>
+  check(({ say, f, merge }) =>
+    Effect.gen(function* () {
+      yield* say("merge all ready PRs");
+      yield* say("merge #1", "new");
+      f.answer = "no";
+      expect((yield* merge([first, named(2)])).results.map((r) => r.status)).toEqual([
+        "refused",
+        "refused",
+      ]);
+      expect(f.judgments).toEqual(["merge all ready PRs"]);
+      expect(f.sent).toEqual([]);
+      expect((yield* merge([first], "new")).results[0]?.status).toBe("merged");
+    }),
+  ),
+);
+
+it.effect("merge instruction F7 keeps a bound judgment after thanks", () =>
+  check(({ say, f, merge }) =>
+    Effect.gen(function* () {
+      yield* say("Land PR #1");
+      f.held = true;
+      expect((yield* merge()).results[0]?.status).toBe("refused");
+      yield* say("thanks", "ack");
+      f.held = false;
+      expect((yield* merge()).results[0]?.status).toBe("merged");
+      expect(f.judgments).toEqual(["Land PR #1"]);
+    }),
+  ),
+);
+
+it.effect.each([
+  "Merge #1 into main.",
+  "Merge https://github.com/acme/web/pull/1.",
+  "Merge 1 and 2",
+])("merge instruction F8 checks %s with a model", (text) =>
+  check(({ say, f, merge }) =>
+    Effect.gen(function* () {
+      yield* say("PR 1 and 2", "prior");
+      yield* say(text);
+      const items = text === "Merge 1 and 2" ? [first, named(2)] : [first];
+      yield* merge(items);
+      expect(f.judgments).toEqual([text]);
+      expect(f.sent).toEqual(items.map((p) => p.number));
+    }),
+  ),
+);
+
+it.effect("merge instruction F8 excludes conflicting duplicates before judgment", () =>
+  check(({ say, f, merge }) =>
+    Effect.gen(function* () {
+      yield* say("Land PR #1");
+      expect(
+        (yield* merge([first, { ...first, expectedBaseBranch: "other" }])).results.map(
+          (r) => r.status,
+        ),
+      ).toEqual(["refused", "refused"]);
+      expect(f.judgments).toEqual([]);
+      expect(f.sent).toEqual([]);
+    }),
+  ),
+);
+
+it.effect(
+  "merge instruction F9 loads the transcript once and notices new input during a batch",
+  () =>
+    check(({ say, f, merge }) =>
+      Effect.gen(function* () {
+        yield* say("merge #1 and #2");
+        f.after = say("wait", "stop").pipe(Effect.orDie, Effect.asVoid);
+        let scans = 0;
+        const result = yield* merge([first, named(2)]).pipe(
+          Effect.provideService(Statement.CurrentTransformer, (statement) => {
+            const [query] = statement.compile();
+            if (query.includes("message.updated") && !/sequence\s*>/.test(query)) scans++;
+            return Effect.succeed(statement);
+          }),
+        );
+        expect(result.results.map((r) => r.status)).toEqual(["merged", "refused"]);
+        expect(f.sent).toEqual([1]);
+        expect(scans).toBe(1);
+      }),
+    ),
 );

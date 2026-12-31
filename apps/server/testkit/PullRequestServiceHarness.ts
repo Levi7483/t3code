@@ -38,6 +38,7 @@ import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
 import * as ProjectEnrichmentService from "../src/project/ProjectEnrichmentService.ts";
 import * as ProjectFaviconResolver from "../src/project/ProjectFaviconResolver.ts";
 import * as ProjectService from "../src/project/ProjectService.ts";
+import * as RepositoryOrigin from "../src/initiatives/RepositoryOrigin.ts";
 import * as RepositoryIdentityResolver from "../src/project/RepositoryIdentityResolver.ts";
 import * as T3ProjectFileLoader from "../src/project/T3ProjectFileLoader.ts";
 import * as PullRequestProviderRegistry from "../src/pullRequest/PullRequestProviderRegistry.ts";
@@ -84,6 +85,7 @@ export const layerRunPullRequestPolicy = (initiatives: InitiativesLayer = layerN
   );
 
 export interface PullRequestServiceHarnessOptions {
+  readonly origin?: (cwd: string) => string | null;
   readonly settings?: ServerSettings;
   readonly rateLimits?: SourceControlRateLimit.SourceControlRateLimit["Service"];
   readonly projects?: ReadonlyArray<OrchestrationProjectShell>;
@@ -275,6 +277,9 @@ export function makePullRequestServiceHarness(
     const layerProjectStore = ProjectStore.layer.pipe(Layer.provide(layerDatabase));
 
     const layerDeps = Layer.mergeAll(
+      Layer.succeed(RepositoryOrigin.RepositoryOrigin, {
+        keyOf: (cwd) => Effect.succeed(input.origin?.(cwd) ?? null),
+      }),
       layerDatabase,
       layerProjectStore,
       layerProjectEnrichment,

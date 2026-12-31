@@ -2265,6 +2265,86 @@ layer("GitHubPullRequestApi.layer", (it) => {
     }),
   );
   it.effect.each([
+    "failure",
+    "cancelled",
+    "timed_out",
+    "startup_failure",
+    "stale",
+    null,
+    "neutral",
+    "skipped",
+    "success",
+    "superseded",
+    "different event",
+    "different workflow",
+  ])(
+    "merge instruction F3 checks the latest Actions run per workflow and event: %s",
+    (conclusion) =>
+      Effect.gen(function* () {
+        const replacement =
+          conclusion === "superseded" ||
+          conclusion === "different event" ||
+          conclusion === "different workflow";
+        const run = {
+          workflow_id: 1,
+          event: "pull_request",
+          head_sha: "a".repeat(40),
+          run_number: 2,
+          status: "completed",
+          conclusion: replacement ? "failure" : conclusion,
+        };
+        const runs = replacement
+          ? [
+              run,
+              {
+                ...run,
+                run_number: 3,
+                workflow_id: conclusion === "different workflow" ? 2 : 1,
+                event: conclusion === "different event" ? "push" : run.event,
+                conclusion: "success",
+              },
+            ]
+          : [run];
+        route(
+          [
+            "InstructedMerge",
+            strictState({
+              statusCheckRollup: {
+                state: "SUCCESS",
+                contexts: page([{ __typename: "StatusContext", state: "SUCCESS" }]),
+              },
+            }),
+          ],
+          ["actions/runs?", { total_count: runs.length, workflow_runs: runs }],
+        );
+        const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+        expect((yield* cli.readForInstructedMerge(pullRequestInput)).checks).toBe(
+          ["success", "neutral", "skipped", "superseded"].includes(conclusion ?? "")
+            ? "passing"
+            : "failing",
+        );
+      }),
+  );
+  it.effect("merge instruction F4 rejects incomplete stack entries without throwing", () =>
+    Effect.gen(function* () {
+      route([
+        "InstructedMerge",
+        strictState({
+          stack: {
+            number: 3,
+            size: 2,
+            baseRefName: "main",
+            entries: page([{ position: 1, pullRequest: { number: 7, state: "OPEN" } }, null]),
+          },
+        }),
+      ]);
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      expect((yield* cli.readForInstructedMerge(pullRequestInput).pipe(Effect.result))._tag).toBe(
+        "Failure",
+      );
+    }),
+  );
+  it.effect.each([
     { total_count: 1, workflow_runs: [] },
     { total_count: 1, workflow_runs: [{ status: "queued", conclusion: null }] },
     { total_count: 1, workflow_runs: [{ status: "completed", conclusion: "action_required" }] },

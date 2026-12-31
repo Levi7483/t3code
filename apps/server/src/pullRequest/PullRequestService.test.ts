@@ -5178,3 +5178,84 @@ it.effect("the app is told what a click would land, and whose decisions are open
     }),
   ),
 );
+
+it.effect.each([true, false])(
+  "merge instruction F1 uses only the selected fork origin, fork first %s",
+  (forkFirst) =>
+    Effect.gen(function* () {
+      const fork = project({
+        id: "fork",
+        title: "fork",
+        workspaceRoot: "/fork",
+        repository: "upstream/web",
+      });
+      const other = project({
+        id: "another",
+        title: "another",
+        workspaceRoot: "/another",
+        repository: "another/web",
+      });
+      const headSha = "a".repeat(40);
+      const calls: string[] = [];
+      const service = yield* makeService({
+        projects: forkFirst ? [fork, other] : [other, fork],
+        origin: (cwd) => (cwd === "/fork" ? "github.com/acme/web" : "github.com/another/web"),
+        providers: [
+          fakePullRequestProvider("github", {
+            readForInstructedMerge: ({ cwd, repository, number }) =>
+              Effect.sync(() => {
+                calls.push("read " + cwd + " " + repository);
+                return {
+                  repository,
+                  number,
+                  headSha,
+                  headBranch: "topic",
+                  baseBranch: "main",
+                  defaultBranch: "main",
+                  createdAt: "2030-01-01T00:00:00Z",
+                  state: "open" as const,
+                  checks: "none" as const,
+                  blocker: null,
+                  stack: null,
+                };
+              }),
+            getChangeRequest: () => Effect.succeed({ ...hostedChangeRequest("body"), headSha }),
+            getChangeRequestSummary: () =>
+              Effect.succeed({ ...changeRequest(1, "2026-09-03T00:00:00Z"), headSha }),
+            runAction: ({ cwd, repository }) =>
+              Effect.sync(() => {
+                calls.push("send " + cwd + " " + repository);
+              }),
+          }),
+        ],
+      });
+      const outcomes = [];
+      for (const repository of ["upstream/web", "another/web", "acme/web"]) {
+        const ref = {
+          projectId: ProjectId.make("fork"),
+          host: "github.com",
+          repository,
+          number: 1,
+        };
+        const read = yield* service.readForInstructedMerge(ref).pipe(Effect.result);
+        const write = yield* service
+          .runAction(
+            { ...ref, action: "merge", expectedHeadSha: headSha },
+            { kind: "thread", threadId: "team" as ThreadId },
+            {
+              expectedBaseBranch: "main",
+              beforeSend: () => Effect.succeed(true),
+              onRefusal: () => {},
+            },
+          )
+          .pipe(Effect.result);
+        outcomes.push([repository, read._tag, write._tag]);
+      }
+      expect(outcomes).toEqual([
+        ["upstream/web", "Failure", "Failure"],
+        ["another/web", "Failure", "Failure"],
+        ["acme/web", "Success", "Success"],
+      ]);
+      expect(calls).toEqual(["read /fork acme/web", "send /fork acme/web"]);
+    }),
+);
