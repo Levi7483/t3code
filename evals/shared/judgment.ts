@@ -44,7 +44,7 @@ export const judgmentCommand = <T extends { id: string }>(
       fixture: Flag.Literals("case", [...cases.map(({ id }) => id), "all"]).pipe(
         Flag.withDefault("all"),
       ),
-      "dry-run": Flag.Boolean("dry-run"),
+      "dry-run": Flag.Boolean("dry-run").pipe(Flag.withDefault(false)),
       samples: Flag.Int("samples").pipe(Flag.withDefault(3)),
     },
     Effect.fn("judgment.run")(function* ({
