@@ -239,7 +239,7 @@ export function InitiativeTaskPage({
 }) {
   const gt = useGT();
   const { environmentId, threadId: initiativeId } = threadRef;
-  const { task, finished, doneBy, heldByFailure } = row;
+  const { task, finished, doneBy, needsMarkDone } = row;
   const { id, issue } = task;
   const { edits, changeEdit } = useInitiativeTaskDrafts(threadRef);
   const edit = edits.get(id);
@@ -433,7 +433,7 @@ export function InitiativeTaskPage({
             </>
           ) : (
             <>
-              {heldByFailure ? (
+              {needsMarkDone ? (
                 <Button
                   size="sm"
                   variant="outline"

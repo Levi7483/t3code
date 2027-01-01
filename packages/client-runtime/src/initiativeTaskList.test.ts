@@ -312,6 +312,25 @@ describe("initiativeTaskRows", () => {
     ]);
   });
 
+  it("a changed answer whose worker was settled can still be marked done", () => {
+    const plan = (reworks: boolean) => ({ run: { runId: null, reworks } }) as never;
+    const rows = initiativeTaskRows({
+      tasks: [
+        task("rework", { ...archived(kept), plan: plan(true) }),
+        task("marked", { ...archived(kept), plan: plan(true), ...resolved("done") }),
+        task("ordinary", { ...archived(kept), plan: plan(false) }),
+      ],
+      workers: new Map(),
+      workersPending: false,
+      readPullRequestState: () => null,
+    });
+    expect(rows.map(({ finished, needsMarkDone }) => [finished, needsMarkDone])).toEqual([
+      [true, true],
+      [true, false],
+      [true, false],
+    ]);
+  });
+
   it("looks up only what an archived or deleted worker left unmerged and undecided", () => {
     const asked: Array<ThreadLinkedPullRequest> = [];
     const open = (number: number) => ({

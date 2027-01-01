@@ -279,8 +279,11 @@ export const InitiativeQueue = Schema.Struct({
   running: Schema.optionalKey(Schema.Int),
   /** Starts nothing until the user continues it. */
   stopped: Schema.NullOr(Schema.Struct({ reason: Schema.String, at: IsoDateTime })),
-  /** Paused, archived or at the coordinator's first questions. Absent from older servers. */
-  halted: Schema.optionalKey(Schema.Literal(true)),
+  /** What else lets nothing start. Absent when nothing does, and from older servers. */
+  halted: ForwardCompatibleOptional(
+    /** The last: until the coordinator's first questions are over. */
+    Schema.Literals(["archived", "paused", "first-questions"]),
+  ),
   /** Absent until the coordinator first used its controls. */
   coordinator: ForwardCompatibleOptional(InitiativeQueueControls),
 });

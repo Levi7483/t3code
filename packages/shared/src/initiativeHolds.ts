@@ -95,10 +95,14 @@ export const TaskHold = Schema.Struct({
   taskId: Schema.optionalKey(InitiativeTaskId),
   /** How many others it waits for too. */
   more: Schema.Int,
-  /** Where the chain starts that `taskId` is in. `remedy` and `by` are about this one. */
+  /**
+   * Where the chain starts that `taskId` is in. `remedy` and `by` are about this one, unless it
+   * would end by itself while the queue lets nothing start. Then they are about the queue.
+   */
   rootId: Schema.optionalKey(InitiativeTaskId),
   remedy: TaskHoldRemedy,
-  by: Schema.Literals(["automatic", "user"]),
+  /** Unknown when an older server doesn't say enough of it. */
+  by: Schema.Literals(["automatic", "user", "unknown"]),
   /** When it is tried again, or when the coordinator's hold ends. */
   at: Schema.optionalKey(Schema.String),
   message: Schema.optionalKey(Schema.String),
@@ -164,6 +168,7 @@ const isUnstarted = (task: InitiativeTask): task is PlannedTask =>
   task.plan !== undefined && task.plan.fingerprint !== null && liveWorker(task) === null;
 
 const automatic = (cause: TaskHoldCause) => ({ cause, remedy: "wait", by: "automatic" }) as const;
+const unknown = (cause: TaskHoldCause) => ({ cause, remedy: "wait", by: "unknown" }) as const;
 const user = (cause: TaskHoldCause, remedy: TaskHoldRemedy) =>
   ({ cause, remedy, by: "user" }) as const;
 
@@ -193,7 +198,7 @@ const standingOfWorker = (
   if (isOut && plan?.run?.reworks !== true) return user("task-unmerged", "merge");
   return state === "finished" || resolved || isOwnWorkMerged({ pullRequests })
     ? user("task-unchecked", "mark-done")
-    : automatic("task-open");
+    : unknown("task-open");
 };
 
 const standingOfApproval = (plan: InitiativeTaskPlan | undefined, hadWorker: boolean): Standing => {
@@ -228,7 +233,7 @@ const otherHold = (
       const when = { ...blocked, at, message };
       return cause === "disk-space"
         ? { ...when, ...user("disk-space", "free-space") }
-        : { ...when, ...automatic(cause ?? "retry") };
+        : { ...when, ...(cause === undefined ? unknown("retry") : automatic(cause)) };
     }
     case "paused":
       return { ...blocked, ...user("paused", "resume") };
@@ -341,13 +346,42 @@ const readHolds = ({ tasks, queue }: InitiativeTaskListResult) => {
   return { byId, holds, standingOf };
 };
 
+/** What the user has to do before the queue starts anything at all, or null. */
+const queueRemedy = (queue: InitiativeTaskListResult["queue"]): TaskHoldRemedy | null => {
+  switch (queue?.halted) {
+    case "archived":
+      return "restore";
+    case "paused":
+      return "resume";
+    case "first-questions":
+      return "answer-coordinator";
+    default:
+      if (queue === undefined) return null;
+      if (queue.stopped !== null) return "continue";
+      if (queue.limit === 0) return "raise-limit";
+      return queue.coordinator?.hold?.until === null ? "lift-hold" : null;
+  }
+};
+
 /**
  * What holds back each task that is approved, or that changed since. Goes by what the queue says of
  * it, and decides nothing itself.
  */
 export const taskHolds = (
   list: InitiativeTaskListResult,
-): ReadonlyMap<InitiativeTaskId, TaskHold> => readHolds(list).holds;
+): ReadonlyMap<InitiativeTaskId, TaskHold> => {
+  const { holds } = readHolds(list);
+  const remedy = queueRemedy(list.queue);
+  if (remedy === null) return holds;
+  return new Map(
+    [...holds].map(([id, hold]) => [
+      id,
+      hold.state === "blocked" && hold.by !== "user"
+        ? { ...hold, remedy, by: "user" as const }
+        : hold,
+    ]),
+  );
+};
 
 /** What has to be done before a task without a worker can start, now or once it is approved. */
 const openWaitsOf = ({
@@ -399,7 +433,7 @@ export const outOfDateWaits = ({
 /** What keeps free workers idle and what the user can do, or null when there is nothing to say. */
 export const idleCapacity = (list: InitiativeTaskListResult): IdleCapacity | null => {
   const { queue } = list;
-  if (queue?.running === undefined || queue.stopped !== null || queue.halted === true) return null;
+  if (queue?.running === undefined || queue.stopped !== null || queue.halted != null) return null;
   const { running, coordinator } = queue;
   const limit = queueLimitInEffect(queue);
   const isHeldOpen = coordinator != null && coordinator.hold?.until === null;

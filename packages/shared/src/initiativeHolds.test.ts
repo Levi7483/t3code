@@ -111,7 +111,7 @@ describe("taskHolds", () => {
     [
       "a retry of an older server",
       queued(retry),
-      { state: "blocked", cause: "retry", ...automatic, ...shown },
+      { state: "blocked", cause: "retry", ...automatic, by: "unknown", ...shown },
     ],
     [
       "the disk",
@@ -188,7 +188,7 @@ describe("taskHolds", () => {
   const merged = { pullRequests: [pullRequest("merged")] };
   const reworks = { run: { reworks: true } as NonNullable<InitiativeTaskPlan["run"]> };
   const prerequisites: ReadonlyArray<
-    readonly [string, InitiativeTask, cause: string, remedy: string, by?: "automatic"]
+    readonly [string, InitiativeTask, cause: string, remedy: string, by?: "automatic" | "unknown"]
   > = [
     ["asks", task("P", {}, worker({ state: "asks", ...open })), "task-asks", "answer"],
     [
@@ -257,7 +257,7 @@ describe("taskHolds", () => {
       "mark-done",
     ],
     ["was stopped", task("P", {}, worker({ state: "stopped" })), "task-stopped", "open-worker"],
-    ["is unknown", task("P", {}, worker()), "task-open", "wait", "automatic"],
+    ["is unknown", task("P", {}, worker()), "task-open", "wait", "unknown"],
     [
       "failed and was deleted",
       task("P", {}, worker({ gone: "deleted", lastTurnFailed: true, state: "failed" })),
@@ -337,6 +337,32 @@ describe("taskHolds", () => {
       by: "user",
       at: AT,
       message: "Full.",
+    });
+  });
+
+  it.each<readonly [string, Partial<InitiativeQueue>, string]>([
+    ["paused", { halted: "paused" }, "resume"],
+    ["archived", { halted: "archived" }, "restore"],
+    ["asking its first questions", { halted: "first-questions" }, "answer-coordinator"],
+    ["stopped", { stopped: { reason: "Stop.", at: AT } }, "continue"],
+    ["at a limit of 0", { limit: 0, running: 0 }, "raise-limit"],
+    [
+      "held by the coordinator without an end",
+      { coordinator: { seq: 1, limit: null, hold: { reason: "Disk", at: AT, until: null } } },
+      "lift-hold",
+    ],
+  ])("promises no start by itself while the queue is %s", (_, queue, remedy) => {
+    const tasks = [
+      task("C", after("B")),
+      task("B", after("A")),
+      task("A", {}, worker({ state: "working" })),
+      task("D", after("R")),
+      task("R", { sentBack: { at: AT, note: "" } }),
+    ];
+    expect(holdsOf(tasks, queue)).toMatchObject({
+      B: { cause: "task-working", taskId: "A", remedy, by: "user" },
+      C: { cause: "task-blocked", taskId: "B", rootId: "A", remedy, by: "user" },
+      D: { cause: "task-sent-back", taskId: "R", remedy: "approve", by: "user" },
     });
   });
 
@@ -613,7 +639,7 @@ describe("idleCapacity", () => {
   );
 
   it.each([
-    ["the server says it is halted", list(chain, { halted: true })],
+    ["the server says it is halted", list(chain, { halted: "paused" })],
     ["no worker is free", list(chain, { running: 3 })],
     ["more run than may", list(chain, { limit: 1, running: 2 })],
     ["the server doesn't say how many run", { tasks: chain, queue: { limit: 3, stopped: null } }],

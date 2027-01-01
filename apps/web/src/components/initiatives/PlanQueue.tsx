@@ -77,7 +77,7 @@ export function PlanQueue({
           <div className="flex min-w-0 items-start gap-1.5">
             {taskTitle(task)}
             {withdrawButton(task)}
-            {renderMenu?.(task, ids)}
+            {renderMenu?.(task, ids, approvable(task).version)}
           </div>
           <div className="flex flex-col gap-0.5 px-1 pb-0.5 text-xs text-secondary-label">
             {hold === undefined ? null : (
@@ -109,7 +109,7 @@ export function PlanQueue({
                   <span className="flex h-6 items-center">
                     <TaskStage stage="needs-you" />
                   </span>
-                  {renderMenu?.(task, problemIds)}
+                  {renderMenu?.(task, problemIds, approvable(task).version)}
                 </div>
                 <div className="flex flex-col gap-1 px-1 pb-0.5 text-xs">
                   <p className="text-warning-foreground wrap-anywhere">{plan?.problem}</p>

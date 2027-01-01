@@ -810,10 +810,10 @@ it.effect("a queued task shows the first reason it waits for", () =>
         "Not approved": [false, undefined, undefined],
       });
       const queue = Effect.map(website.planned, (list) => list.queue);
-      expect(yield* queue).toEqual({ limit: 3, stopped, halted: true });
+      expect(yield* queue).toEqual({ limit: 3, stopped, halted: "archived" });
       expect(yield* shown).toEqual(expected({ kind: "archived" }));
       yield* website.unarchive;
-      expect(yield* queue).toEqual({ limit: 3, stopped, halted: true });
+      expect(yield* queue).toEqual({ limit: 3, stopped, halted: "paused" });
       expect(yield* shown).toEqual(expected({ kind: "paused" }));
       yield* website.resume;
       expect(yield* queue).toEqual({ limit: 3, stopped });
