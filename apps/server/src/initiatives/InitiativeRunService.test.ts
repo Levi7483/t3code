@@ -18,6 +18,7 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { TextGenerationError } from "@t3tools/contracts/git";
+import type { GoalFitBoard } from "@t3tools/provider-core/server/textGeneration";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -122,6 +123,8 @@ const makeServiceKit = Effect.fn("makeServiceKit")(function* (kit: HeldPullReque
     reviewerFails: false,
   };
   const asked: Array<string> = [];
+  /** What the second model was told of the board at the start, by the task's title. */
+  const boards = new Map<string, GoalFitBoard | null>();
   const reviews: Array<{ readonly commandId: CommandId; readonly brief: string }> = [];
 
   const layerStart = Layer.effect(
@@ -163,7 +166,8 @@ const makeServiceKit = Effect.fn("makeServiceKit")(function* (kit: HeldPullReque
       }),
       Layer.succeed(TextGeneration.TextGeneration, {
         ...textGeneration,
-        judgeGoalFit: Effect.fn("judgeGoalFit")(function* ({ title, goal, modelSelection }) {
+        judgeGoalFit: Effect.fn("judgeGoalFit")(function* ({ title, goal, board, modelSelection }) {
+          boards.set(title, board);
           asked.push(`${title} | ${goal} | ${modelSelection.model}`);
           if (outside.thinking !== null) yield* Deferred.await(outside.thinking);
           return (
@@ -307,6 +311,7 @@ const makeServiceKit = Effect.fn("makeServiceKit")(function* (kit: HeldPullReque
     orchestrator,
     outside,
     asked,
+    boards,
     reviews,
     serve,
     beginTurn,
@@ -667,6 +672,97 @@ it.effect("a second model that disagrees or fails leaves the task to the user", 
       yield* TICK;
       expect(kit.asked).toEqual(["Extra | Clean up and extend | opus"]);
       expect((yield* run.approvals).Extra).toBe("approved");
+    }),
+  ),
+);
+
+it.effect("the second model learns from T3 what was on the board when the run started", () =>
+  withRunService((kit) =>
+    Effect.gen(function* () {
+      const server = yield* kit.serve;
+      const run = yield* kit.create(server);
+      const check = { goalCheck: { enabled: true, modelSelection: HAIKU } };
+      const yes = { inside: true, reason: "It was on the board." };
+      for (const title of ["Same", "Behind", "Rewritten", "Left", "Returned"]) {
+        yield* run.create(title);
+        kit.outside.verdicts.set(title, yes);
+      }
+      kit.outside.verdicts.set("Later", { inside: false, reason: "It came later." });
+      yield* run.propose([proposal("Left"), proposal("Returned")]);
+      yield* run.sendBack(["Returned"], "Not now");
+      yield* run.running({ ...check, leave: [taskId("Left")] });
+      yield* run.busy("Busy");
+      yield* run.propose([
+        proposal("Same", inside),
+        proposal("Behind", { ...inside, waitsFor: ["Busy"] }),
+        proposal("Rewritten", { ...inside, description: "And more" }),
+        proposal("Later", inside),
+        proposal("Left", inside),
+        proposal("Returned", inside),
+      ]);
+      yield* TICK;
+      expect(Object.fromEntries(kit.boards)).toEqual({
+        Same: { state: "unchanged" },
+        Behind: { state: "unchanged" },
+        Rewritten: { state: "changed", title: "Rewritten", description: "" },
+        Later: { state: "added-later" },
+      });
+      expect(yield* run.approvals).toMatchObject({
+        Same: "approved",
+        Behind: "approved",
+        Later: "proposed",
+        Left: "proposed",
+        Returned: "proposed",
+      });
+      const behind = (yield* run.planned).tasks.find(({ id }) => id === "Behind")!;
+      expect(behind).toMatchObject({
+        worker: null,
+        plan: { waiting: { kind: "tasks", taskIds: [taskId("Busy")] } },
+      });
+
+      // Going on with the run keeps the board from its start, also with another goal.
+      kit.boards.clear();
+      yield* server.stop(run.ref);
+      yield* run.start({ ...check, goal: "Clean up, but only with Codex" });
+      yield* run.propose([proposal("Same", inside), proposal("Later", inside)]);
+      yield* TICK;
+      expect(Object.fromEntries(kit.boards)).toEqual({
+        Same: { state: "unchanged" },
+        Later: { state: "added-later" },
+      });
+      expect((yield* run.approvals).Later).toBe("proposed");
+    }),
+  ),
+);
+
+it.effect("a refusal isn't reused once the task was on the board at the start of a new run", () =>
+  withRunService((kit) =>
+    Effect.gen(function* () {
+      const server = yield* kit.serve;
+      const run = yield* kit.create(server);
+      const check = { goalCheck: { enabled: true, modelSelection: HAIKU } };
+      kit.outside.verdicts.set("Later", { inside: false, reason: "It came later." });
+      yield* run.running(check);
+      yield* run.propose([proposal("Later", inside)]);
+      yield* TICK;
+      expect((yield* run.approvals).Later).toBe("proposed");
+      yield* server.stop(run.ref);
+      yield* TestClock.adjust("1 minute");
+      yield* kit.sql`UPDATE initiative_runs SET state = 'finished' WHERE run_id = ${run.ref.runId}`;
+      kit.outside.verdicts.set("Later", { inside: true, reason: "It was on the board." });
+      yield* run.running({ ...check, runId: runId("second") });
+      yield* TICK;
+      expect(kit.boards.get("Later")).toEqual({ state: "unchanged" });
+      expect((yield* run.approvals).Later).toBe("approved");
+
+      // A run from before T3 saved boards: it can't tell for a task that is older than the run.
+      yield* server.stop({ ...run.ref, runId: runId("second") });
+      yield* kit.sql`DELETE FROM initiative_run_board_tasks`;
+      yield* run.start({ ...check, runId: runId("second"), goal: "Finish the board" });
+      yield* run.propose([proposal("Later", inside), proposal("New", inside)]);
+      yield* TICK;
+      expect(kit.boards.get("Later")).toBeNull();
+      expect(kit.boards.get("New")).toEqual({ state: "added-later" });
     }),
   ),
 );

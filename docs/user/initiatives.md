@@ -89,7 +89,7 @@ In autonomous mode an initiative works toward a goal while you are away. T3 Code
 ### Turn it on
 
 1. Turn on **Autonomous mode** in the **Overview** panel, or select **Turn on autonomous mode** in the command palette.
-2. Check the goal. Only tasks that belong to it start by themselves, so say what should be done and what shouldn't. You can also set an end time, and have a second model agree before a task is approved.
+2. Check the goal. Only tasks that belong to it start by themselves, so say what should be done and what shouldn't. You can also set an end time, and have a second model agree before a task is approved. With a goal such as "Finish all tasks on the board", T3 Code tells that model which tasks were open on the board when the run first started, also after you continue the run or change its goal. A new run counts the board again. Without a second model, the coordinator alone judges which tasks belong to the goal.
 3. Tick the waiting tasks you approve now, then select **Turn on**.
 4. Stay for the first questions. The coordinator asks what it has to know before it starts, and nothing starts until you have answered. After 15 minutes without an answer, or when you select **Skip questions**, it goes on without you.
 

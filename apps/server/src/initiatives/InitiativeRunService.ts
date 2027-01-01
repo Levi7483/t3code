@@ -267,6 +267,18 @@ const make = Effect.gen(function* () {
     return { defaultBranch, startCommit };
   });
 
+  /**
+   * Keeps the open tasks as they are when a run starts. Never again for the same run, also when
+   * its goal changes: tasks that agents added since would count as the user's.
+   */
+  const saveBoard = Effect.fnUntraced(function* (runId: InitiativeRunId, initiativeId: ThreadId) {
+    yield* sql`
+      INSERT INTO initiative_run_board_tasks (run_id, task_id, title, description)
+      SELECT ${runId}, task_id, title, description FROM initiative_tasks
+      WHERE coordinator_thread_id = ${initiativeId} AND resolution IS NULL
+    `;
+  });
+
   const start: InitiativeRunService["Service"]["start"] = Effect.fn("InitiativeRunService.start")(
     function* (input) {
       if (!isOn) return yield* refuse("wrong-status", "Autonomous mode isn't available here.");
@@ -335,6 +347,7 @@ const make = Effect.gen(function* () {
               ...mainline,
             });
             yield* watch.joinExisting(opening, existing);
+            yield* saveBoard(runId, initiativeId);
           } else {
             const membership = yield* store.membershipOf(initiativeId);
             if (membership?.halt === "archived") {
@@ -435,7 +448,7 @@ const make = Effect.gen(function* () {
   /** Asks the second model. Its answer is saved, so a restart after it doesn't ask again. */
   const askSecondModel = Effect.fnUntraced(
     function* (check: InitiativePlanService.GoalCheck) {
-      const { initiativeId, id, context, goal, title, description, modelSelection } = check;
+      const { initiativeId, id, context, modelSelection, goal, title, description, board } = check;
       const answer = yield* readCoordinator(initiativeId).pipe(
         Effect.flatMap(({ projectId }) =>
           Effect.flatMap(projects.getShell(projectId), (project) =>
@@ -444,6 +457,7 @@ const make = Effect.gen(function* () {
               goal,
               title,
               description,
+              board,
               modelSelection,
               projectId,
             }),
