@@ -1,3 +1,4 @@
+import type { InitiativeBoardColumn } from "@t3tools/client-runtime/initiative-board";
 import { awaitsApproval } from "@t3tools/client-runtime/initiative-plan";
 import type { InitiativeTaskRow } from "@t3tools/client-runtime/initiative-task-list";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -153,7 +154,7 @@ export const BoardCard = memo(function BoardCard({
   canMove,
   canMoveUp,
   canMoveDown,
-  isQueued,
+  column,
   isApproving,
   fingerprint,
   unsaved,
@@ -173,7 +174,7 @@ export const BoardCard = memo(function BoardCard({
   readonly canMove: boolean;
   readonly canMoveUp: boolean;
   readonly canMoveDown: boolean;
-  readonly isQueued: boolean;
+  readonly column: InitiativeBoardColumn;
   /** It was dropped on Queued, and the list does not show that yet. */
   readonly isApproving: boolean;
   /** Of the version that approving it now approves, null while it can't be approved. */
@@ -184,6 +185,12 @@ export const BoardCard = memo(function BoardCard({
 }) {
   const { id, plan } = row.task;
   const version = fingerprint === null ? null : { id, fingerprint };
+  const isWaiting = column === "queued" || column === "blocked";
+  const canApprove =
+    plan?.starting === false &&
+    column !== "queued" &&
+    (row.stage === "todo" || (row.stage === "blocked" && awaitsApproval(row.task)));
+  const approve = (chosen: PlanVersion) => onApprove([chosen]);
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-1">
       <div className="flex min-h-6 min-w-0 items-start gap-1.5">
@@ -196,12 +203,11 @@ export const BoardCard = memo(function BoardCard({
             moves={
               canMove ? { up: canMoveUp, down: canMoveDown, onMove: (to) => onMove(id, to) } : null
             }
-            approve={
-              plan === undefined || isQueued || row.stage !== "todo" || plan.starting
-                ? undefined
-                : { version, onApprove: (chosen) => onApprove([chosen]) }
+            approve={canApprove ? { version, onApprove: approve } : undefined}
+            startWithout={
+              plan === undefined ? undefined : { threadRef, version, onApprove: approve }
             }
-            onWithdraw={isQueued && plan?.starting === false ? onWithdraw : undefined}
+            onWithdraw={isWaiting && plan?.starting === false ? onWithdraw : undefined}
             onDecide={onDecide}
           />
         )}
@@ -217,7 +223,7 @@ export const BoardCard = memo(function BoardCard({
           canChange={canChange}
           onApprove={onApprove}
         />
-      ) : plan?.starting === true && !isQueued ? (
+      ) : plan?.starting === true && !isWaiting ? (
         <p className="text-xs text-secondary-label">
           <T>Starting…</T>
         </p>

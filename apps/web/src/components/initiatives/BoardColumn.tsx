@@ -3,14 +3,16 @@ import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-
 import { CSS } from "@dnd-kit/utilities";
 import type { HeldTasks, InitiativeBoardColumn } from "@t3tools/client-runtime/initiative-board";
 import type { InitiativeTaskRow } from "@t3tools/client-runtime/initiative-task-list";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type { InitiativeTask, InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
+import type { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import { part, plural, useGT, useMessages } from "gt-react";
 import { ChevronDownIcon, GripVerticalIcon } from "lucide-react";
 import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from "react";
 
 import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
+import { useInitiativeHolds } from "~/state/initiativeTasks";
 import { LandedClickGuard, useLandedClicks } from "../chat/LandedClickGuard";
 import { Button } from "../ui/button";
 import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
@@ -18,8 +20,8 @@ import { BoardCard, type BoardCardActions } from "./BoardCard";
 import { columnDropId, isSortedColumn, useQueueGap } from "./boardDrag";
 import { STAGE_LABELS, useTaskWorkerNames } from "./InitiativeTaskInfo";
 import { TASKS_PAGE_COUNT } from "./InitiativeTaskList";
-import { PlanWait } from "./PlanTaskInfo";
 import { ShowMoreButton } from "./ShowMoreButton";
+import { TaskHoldInfo } from "./TaskHold";
 import { usePanelFocus } from "./usePanelFocus";
 import type { usePlanActions } from "./usePlanActions";
 import { usePlanHeights } from "./usePlanHeights";
@@ -95,8 +97,8 @@ export interface BoardPlan extends Pick<
   ReturnType<typeof usePlanActions>,
   "approvable" | "refused"
 > {
-  /** All of the initiative's, in order. */
-  readonly tasks: ReadonlyArray<InitiativeTask>;
+  /** Of all the initiative's tasks. */
+  readonly titles: ReadonlyMap<InitiativeTaskId, string>;
   /** The tasks dropped on Queued that the list does not show there yet. */
   readonly approving: ReadonlyArray<InitiativeTaskId>;
 }
@@ -148,7 +150,7 @@ interface TaskColumnProps extends BoardCardActions {
   readonly isDragging: boolean;
   /** Null where the user approves no tasks. */
   readonly plan: BoardPlan | null;
-  /** Queued as a drag holds it, while a card of To do can be dropped between its cards. */
+  /** Queued as a drag holds it, while a card of another column can be dropped between its cards. */
   readonly gapsOf: HeldTasks["queued"] | null;
   readonly hint: ReactNode;
   /** Changes with what is above the columns, which moves them. */
@@ -225,7 +227,8 @@ export function TaskColumn({
     clicks.reset();
   }
   const isSorted = isSortedColumn(column);
-  const isQueued = column === "queued";
+  const isWaiting = column === "queued" || column === "blocked";
+  const holds = useInitiativeHolds(threadKey(threadRef));
   const lastId = rows.at(-1)?.task.id;
   const approvableOf = ({ task }: InitiativeTaskRow) =>
     plan === null || task.plan === undefined ? null : plan.approvable(task);
@@ -241,7 +244,7 @@ export function TaskColumn({
         canMove={isSorted}
         canMoveUp={isSorted && index > 0}
         canMoveDown={isSorted && row.task.id !== lastId}
-        isQueued={isQueued}
+        column={column}
         isApproving={plan?.approving.includes(row.task.id) === true}
         fingerprint={approvable?.version?.fingerprint ?? null}
         unsaved={approvable?.unsaved ?? null}
@@ -254,17 +257,30 @@ export function TaskColumn({
       />
     );
   };
-  const wait = ({ task, stage }: InitiativeTaskRow) =>
-    !isQueued || plan === null || stage !== "queued" || plan.approving.includes(task.id) ? null : (
-      <p className="text-xs text-secondary-label wrap-anywhere">
-        <PlanWait threadRef={threadRef} task={task} tasks={plan.tasks} />
-      </p>
+  const wait = ({ task, stage }: InitiativeTaskRow) => {
+    const hold = holds.get(task.id);
+    if (!isWaiting || plan === null || hold === undefined) return null;
+    if ((stage !== "queued" && stage !== "blocked") || plan.approving.includes(task.id))
+      return null;
+    // The card itself asks to approve it again.
+    if (hold.cause === "changed") return null;
+    return (
+      <div className="flex flex-col gap-0.5 text-xs text-secondary-label">
+        <TaskHoldInfo
+          threadRef={threadRef}
+          task={task}
+          hold={hold}
+          titles={plan.titles}
+          onOpen={onOpen}
+        />
+      </div>
     );
+  };
   const canPickUp = (row: InitiativeTaskRow) => {
     if (!canChange || changing.includes(row.task.id) || row.task.plan?.starting === true) {
       return false;
     }
-    if (isQueued || isDragging || rows.length > 1) return true;
+    if (isWaiting || isDragging || rows.length > 1) return true;
     const approvable = approvableOf(row);
     return approvable !== null && (approvable.version !== null || approvable.unsaved !== null);
   };

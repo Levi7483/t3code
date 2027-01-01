@@ -6,12 +6,18 @@ import {
 import type { InitiativeTaskRow } from "@t3tools/client-runtime/initiative-task-list";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import { T } from "gt-react";
 
-import { initiativeTasksAtom, useInitiativeOverlaps } from "~/state/initiativeTasks";
+import {
+  initiativeTasksAtom,
+  useInitiativeHolds,
+  useInitiativeOverlaps,
+} from "~/state/initiativeTasks";
 import { Button } from "../ui/button";
 import { ApproveButton } from "./ApproveButton";
-import { factsLayout, PlanFacts, PlanOverlap, PlanRefusal, PlanWait } from "./PlanTaskInfo";
+import { factsLayout, PlanFacts, PlanOverlap, PlanRefusal } from "./PlanTaskInfo";
+import { TaskHoldInfo } from "./TaskHold";
 import { type PlanVersion, usePlanActions } from "./usePlanActions";
 
 function placeOf(row: InitiativeTaskRow) {
@@ -28,6 +34,7 @@ export function usePlanPage(threadRef: ScopedThreadRef, row: InitiativeTaskRow) 
   const key = threadKey(threadRef);
   const tasks = useAtomValue(initiativeTasksAtom(key)) ?? [];
   const overlaps = useInitiativeOverlaps(key).get(row.task.id) ?? [];
+  const hold = useInitiativeHolds(key).get(row.task.id);
   const place = placeOf(row);
   const titles = new Map(tasks.map(({ id, title }) => [id, title]));
   const refusal = refused.get(row.task.id);
@@ -35,12 +42,12 @@ export function usePlanPage(threadRef: ScopedThreadRef, row: InitiativeTaskRow) 
     place,
     /** Whether it has a button that needs its text to be saved first. */
     needsSavedText: place !== null && place !== "queued",
-    tasks,
+    hold,
     titles,
     overlaps,
     refusal,
     /** Changes with what is above the page's fields and buttons. */
-    layout: JSON.stringify([place, factsLayout(row.task, titles, overlaps), refusal]),
+    layout: JSON.stringify([place, factsLayout(row.task, titles, overlaps), refusal, hold]),
   };
 }
 
@@ -50,11 +57,13 @@ type PlanPage = ReturnType<typeof usePlanPage>;
 export function PlanPageInfo({
   threadRef,
   row: { task },
-  page: { place, tasks, titles, overlaps, refusal },
+  page: { place, hold, titles, overlaps, refusal },
+  onOpenTask,
 }: {
   readonly threadRef: ScopedThreadRef;
   readonly row: InitiativeTaskRow;
   readonly page: PlanPage;
+  readonly onOpenTask: (id: InitiativeTaskId) => void;
 }) {
   const { plan } = task;
   if (plan === undefined || (place === null && overlaps.length === 0)) return null;
@@ -66,20 +75,27 @@ export function PlanPageInfo({
         </p>
       ) : place === "problem" ? (
         <p className="text-warning-foreground wrap-anywhere">{plan.problem}</p>
-      ) : place === "queued" ? (
-        <p className="wrap-anywhere">
-          <PlanWait threadRef={threadRef} task={task} tasks={tasks} />
-        </p>
+      ) : place === "queued" && hold !== undefined ? (
+        <TaskHoldInfo
+          threadRef={threadRef}
+          task={task}
+          hold={hold}
+          titles={titles}
+          onOpen={onOpenTask}
+          hasReason={false}
+        />
       ) : null}
       {place === null ? (
         <PlanOverlap titles={titles} overlaps={overlaps} all />
       ) : (
         <PlanFacts
-          environmentId={threadRef.environmentId}
+          threadRef={threadRef}
+          id={task.id}
           plan={plan}
           titles={titles}
           overlaps={overlaps}
           all
+          onOpen={onOpenTask}
         />
       )}
       {place === null || refusal === undefined ? null : (

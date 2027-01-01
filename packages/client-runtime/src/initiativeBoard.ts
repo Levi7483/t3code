@@ -31,6 +31,7 @@ import { formatSubagentDisplayTitle } from "./state/subagentDisplay.ts";
 export const INITIATIVE_BOARD_COLUMNS = [
   "todo",
   "queued",
+  "blocked",
   "working",
   "needs-you",
   "in-review",
@@ -38,9 +39,14 @@ export const INITIATIVE_BOARD_COLUMNS = [
 ] as const;
 export type InitiativeBoardColumn = (typeof INITIATIVE_BOARD_COLUMNS)[number];
 
-/** Only where the user approves tasks does any wait in a queue. */
-export const initiativeBoardColumns = (hasPlan: boolean): ReadonlyArray<InitiativeBoardColumn> =>
-  INITIATIVE_BOARD_COLUMNS.filter((column) => hasPlan || column !== "queued");
+/** Only where the user approves tasks does any wait in a queue. Blocked shows only with a task. */
+export const initiativeBoardColumns = (
+  hasPlan: boolean,
+  hasBlocked = false,
+): ReadonlyArray<InitiativeBoardColumn> =>
+  INITIATIVE_BOARD_COLUMNS.filter((column) =>
+    column === "queued" ? hasPlan : column === "blocked" ? hasPlan && hasBlocked : true,
+  );
 
 type Rows = ReadonlyArray<InitiativeTaskRow>;
 
@@ -48,9 +54,10 @@ type Rows = ReadonlyArray<InitiativeTaskRow>;
 export interface HeldTasks {
   readonly todo: ReadonlyArray<InitiativeTaskId>;
   readonly queued: ReadonlyArray<InitiativeTaskId>;
+  readonly blocked: ReadonlyArray<InitiativeTaskId>;
 }
 
-const NOTHING_HELD: HeldTasks = { todo: [], queued: [] };
+const NOTHING_HELD: HeldTasks = { todo: [], queued: [], blocked: [] };
 type WorkerGroups = ReturnType<typeof groupInitiativeWorkers>;
 type Worker = WorkerGroups[number]["workers"][number];
 
@@ -64,6 +71,7 @@ const PLACES: Record<
 > = {
   todo: "todo",
   queued: "queued",
+  blocked: "blocked",
   working: "working",
   "needs-you": "needs-you",
   "in-review": "in-review",
@@ -77,11 +85,15 @@ const PLACES: Record<
 const isIdle = ({ stage, review }: InitiativeTaskRow) =>
   stage === "in-review" && review !== "awaiting";
 
-/** Where a task is on the board, for what changed since the user last looked. Null for no column. */
+/**
+ * Where a task is on the board, for what changed since the user last looked. Null for no column.
+ * A blocked one is where apps without that column have it, as they share what is saved of this.
+ */
 export const boardColumnOf = (
   row: InitiativeTaskRow,
-): InitiativeBoardColumn | "canceled" | null => {
+): Exclude<InitiativeBoardColumn, "blocked"> | "canceled" | null => {
   const place = PLACES[row.stage];
+  if (place === "blocked") return row.task.plan?.queued === true ? "queued" : "todo";
   return isIdle(row) || place === "unknown" || place === "checking" ? null : place;
 };
 
@@ -128,16 +140,20 @@ export function initiativeBoard(
   } = {},
 ) {
   const byId = new Map(rows.map((row) => [row.task.id, row]));
-  const heldIds = new Set([...held.todo, ...held.queued]);
+  const heldIds = new Set([...held.todo, ...held.queued, ...held.blocked]);
   const approvingIds = new Set(approving);
   const rest = rows.filter(({ task }) => !heldIds.has(task.id));
   const placeOf = ({ stage, task }: InitiativeTaskRow) =>
-    stage === "todo" && approvingIds.has(task.id) ? "queued" : PLACES[stage];
+    (stage === "todo" || stage === "blocked") && approvingIds.has(task.id)
+      ? "queued"
+      : PLACES[stage];
   const inPlace = (from: Rows, place: ReturnType<typeof placeOf>) =>
     from.filter((row) => placeOf(row) === place);
   const at = (place: ReturnType<typeof placeOf>) => inPlace(rest, place);
   // Among all rows, so that holding a card does not bring out its copies.
-  const todo = new Set(withoutCopies(inPlace(rows, "todo"), inPlace(rows, "queued")));
+  const todo = new Set(
+    withoutCopies(inPlace(rows, "todo"), [...inPlace(rows, "queued"), ...inPlace(rows, "blocked")]),
+  );
   const inReview = at("in-review");
   const columns: Record<InitiativeBoardColumn, Rows> = {
     todo: [
@@ -145,6 +161,7 @@ export function initiativeBoard(
       ...rest.filter((row) => todo.has(row)),
     ],
     queued: [...held.queued.flatMap((id) => byId.get(id) ?? []), ...at("queued")],
+    blocked: [...held.blocked.flatMap((id) => byId.get(id) ?? []), ...at("blocked")],
     working: at("working"),
     "needs-you": at("needs-you"),
     "in-review": inReview.filter((row) => !isIdle(row)),
@@ -356,9 +373,9 @@ export function unreadNeedsYou(input: {
 
 /** Whether a drag does not keep the entry's task in its old column. See `initiativeBoard`. */
 export const isNotHeld =
-  ({ todo, queued }: HeldTasks = NOTHING_HELD) =>
+  ({ todo, queued, blocked }: HeldTasks = NOTHING_HELD) =>
   ({ row }: NeedsYouEntry) =>
-    row === null || !(todo.includes(row.task.id) || queued.includes(row.task.id));
+    row === null || ![todo, queued, blocked].some((ids) => ids.includes(row.task.id));
 
 /** `next` with the objects of `previous` for the entries that are the same. */
 export function keepNeedsYouEntries(

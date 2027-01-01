@@ -19,6 +19,7 @@ import { useWaitingLinearSuggestions } from "~/state/initiatives";
 import {
   initiativeQueueAtom,
   initiativeTaskRowsAtom,
+  useInitiativeHolds,
   useInitiativeOverlaps,
   useInitiativePlanSupported,
 } from "~/state/initiativeTasks";
@@ -126,8 +127,9 @@ function LoadedTasks({
   const queue = useAtomValue(initiativeQueueAtom(threadKey(threadRef)));
   const plan = usePlanActions(threadRef);
   useForgetDecided(threadRef);
-  const { awaiting, problems, queued } = initiativePlanGroups(tasks);
-  const planned = [...awaiting, ...problems, ...queued];
+  const holds = useInitiativeHolds(threadKey(threadRef));
+  const { awaiting, problems, queued, blocked } = initiativePlanGroups(tasks, holds);
+  const planned = [...awaiting, ...problems, ...queued, ...blocked];
   const plannedIds = new Set(planned.map(({ id }) => id));
   const listed = ordered.filter(({ task }) => !plannedIds.has(task.id));
   const open = listed.filter(({ finished }) => !finished);
@@ -188,7 +190,7 @@ function LoadedTasks({
       pageRow?.task.id,
       queue === null,
       queue?.stopped == null,
-      ...[awaiting, problems, queued].map((group) => group.map(({ id }) => id)),
+      ...[awaiting, problems, queued, blocked].map((group) => group.map(({ id }) => id)),
     ]),
   );
   const noticeMoves = useMovesBy(useInitiativeNotice(threadRef), viewRef);
@@ -264,6 +266,11 @@ function LoadedTasks({
               if (overId !== undefined) move(id, overId, sectionIds);
             },
           }}
+          startWithout={{
+            threadRef,
+            version: plan.approvable(row.task).version,
+            onApprove: (version) => void plan.approve([version]),
+          }}
           onDecide={decide}
         />
       );
@@ -318,6 +325,7 @@ function LoadedTasks({
               canChange={canChange}
               isChanging={plan.busy.includes(pageRow.task.id)}
               onDecide={(decision) => decide(pageRow.task.id, decision)}
+              onOpenTask={openTask}
               onBack={() => change(() => ({ page: { kind: "list", from: pageRow.task.id } }))}
             />
           ) : (

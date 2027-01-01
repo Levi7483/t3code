@@ -2260,7 +2260,7 @@ it("a worker of no task is marked as not in the plan, unless it is settled", asy
 it("a move goes past the next task on screen, also when tasks of other groups lie between", async () => {
   await using opened = await openPlan("moving-groups", "Tasks", {
     tasks: [
-      plannedTask("csv", CSV, queued),
+      plannedTask("csv", CSV, { ...queued, waiting: { kind: "shared-folder" } }),
       plannedTask("speed", SPEED),
       // Higher than the row it moves past.
       plannedTask("notes", NOTES, {

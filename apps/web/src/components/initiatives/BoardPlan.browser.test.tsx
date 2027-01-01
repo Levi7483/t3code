@@ -2042,7 +2042,7 @@ it("four approved tasks that wait for others are blocked, with the start of the 
   await expect
     .element(idle)
     .toMatchTextContent(
-      `Free workers: 2 of 3. No approved task can start yet.${NOTES}Approve it. Waiting behind it: ${CSV}, then ${SPEED}, then ${DOCS}.`,
+      `Free workers: 2 of 3. No approved task can start yet.${NOTES} Approve it. Waiting behind it: ${CSV}, then ${SPEED}, then ${DOCS}.`,
     );
   // Each name opens its task.
   const opensTask = async (link: Locator, title: string) => {
@@ -2052,7 +2052,7 @@ it("four approved tasks that wait for others are blocked, with the start of the 
   await opensTask(card("Blocked", DOCS).getByRole("button", { name: SPEED, exact: true }), SPEED);
   // The page says the same, and its links work too.
   await expect.element(task()).toMatchTextContent(chain);
-  await opensTask(task().getByRole("button", { name: CSV, exact: true }), CSV);
+  await opensTask(task().getByRole("button", { name: CSV, exact: true }).first(), CSV);
   await opensTask(card("Blocked", DOCS).getByRole("button", { name: NOTES, exact: true }), NOTES);
   await opensTask(idle.getByRole("button", { name: NOTES, exact: true }), NOTES);
 

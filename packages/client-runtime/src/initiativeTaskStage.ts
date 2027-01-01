@@ -4,6 +4,7 @@ import {
   type InitiativeTaskWorker,
 } from "@t3tools/contracts/initiativeTask";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import type { TaskHold } from "@t3tools/shared/initiativeHolds";
 
 import {
   initiativeWorkerPlacement,
@@ -15,6 +16,8 @@ export type InitiativeTaskStage =
   | "todo"
   /** Approved, and waiting to start. */
   | "queued"
+  /** Approved, and something else than a free worker has to come first. */
+  | "blocked"
   | "working"
   | "needs-you"
   | "in-review"
@@ -22,11 +25,12 @@ export type InitiativeTaskStage =
   | "canceled";
 
 /** For a task that nothing works on. */
-function stageWithoutWorker({
-  linear,
-  plan,
-}: Pick<InitiativeTask, "linear" | "plan">): InitiativeTaskStage | null {
+function stageWithoutWorker(
+  { linear, plan }: Pick<InitiativeTask, "linear" | "plan">,
+  hold: TaskHold | undefined,
+): InitiativeTaskStage | null {
   if (linear?.outcome != null) return linear.outcome;
+  if (hold?.state === "blocked") return "blocked";
   if (plan?.queued !== true) return null;
   return plan.problem === undefined ? "queued" : "needs-you";
 }
@@ -45,10 +49,12 @@ export function initiativeTaskStage(
   pendingSubagentRequest: PendingSubagentRequest | null = null,
   /** Also asked for what an archived or deleted worker left unmerged, which nothing refreshes. */
   readPullRequestState: ReadBranchPullRequestState = () => null,
+  /** What holds it back, from `taskHolds`. Without it, a blocked task counts as queued. */
+  hold?: TaskHold,
 ): InitiativeTaskStage | null {
   const { resolution, worker } = task;
   if (resolution !== null) return resolution.outcome;
-  if (worker === null) return stageWithoutWorker(task) ?? "todo";
+  if (worker === null) return stageWithoutWorker(task, hold) ?? "todo";
   if (worker.gone !== null) {
     const states = ownPullRequests(worker.pullRequests).map((pullRequest) =>
       pullRequest.state === "merged"
@@ -59,7 +65,7 @@ export function initiativeTaskStage(
     if (isSettledGone(worker) || allMerged) return "done";
     if (worker.gone === "archived") return "in-review";
     // Without plan approval, a deleted worker's task stays where that worker left it.
-    const planned = task.plan === undefined ? null : stageWithoutWorker(task);
+    const planned = task.plan === undefined ? null : stageWithoutWorker(task, hold);
     return planned ?? (states.some((state) => state !== "closed") ? "in-review" : "todo");
   }
   if (workerShell === null) return null;
