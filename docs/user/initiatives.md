@@ -71,7 +71,7 @@ A queued task says what it waits for. A task that waits for another one starts o
 If something goes wrong:
 
 - **A task could not start**, for example because its provider is signed out. The task says why. Fix the cause, then select **Try again**. T3 Code never switches to another model. Usage limits that reset and failed downloads from `origin` are tried again by themselves.
-- **A worker's workspace could not be set up.** Select **Try again** on its task.
+- **A worker's workspace could not be set up.** Select **Try again** on its task. The coordinator can also retry a failed setup, at most three times and not again after the same failure. It can't retry one that you stopped or cancelled, or that a pause ended; select **Retry** in the worker's thread for that.
 - **The queue stopped.** This happens when two workers in a row fail right after they start, when you stop the coordinator, or when you archive the initiative. The **Tasks** tab and the board say why. Select **Continue** to let queued tasks start again.
 
 When you update from a version without approvals, running workers carry on and count as workers at once. No task is approved, so nothing starts until you approve it.

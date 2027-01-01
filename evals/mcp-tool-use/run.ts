@@ -116,6 +116,7 @@ import {
 } from "../../apps/server/src/mcp/toolkits/initiativeRuns/tools.ts";
 import { InitiativeToolkit } from "../../apps/server/src/mcp/toolkits/initiative/tools.ts";
 import { InitiativeLinearToolkit } from "../../apps/server/src/mcp/toolkits/initiativeLinear/tools.ts";
+import { InitiativeWorkerToolkit } from "../../apps/server/src/mcp/toolkits/initiativeWorkers/tools.ts";
 import {
   InitiativePlannedTaskToolkit,
   InitiativeTaskToolkit,
@@ -703,6 +704,7 @@ const sourceTools = (initiativeTasks: { readonly tools: Record<string, Tool.Any>
     InitiativeRunToolkit,
     InitiativeRunReportToolkit,
     InitiativeLinearToolkit,
+    InitiativeWorkerToolkit,
   ].flatMap((toolkit): ReadonlyArray<Tool.Any> => Object.values(toolkit.tools));
 const t3SourceTools = sourceTools(InitiativeTaskToolkit);
 /** The same while only the user can approve new work in an initiative. */
@@ -2395,6 +2397,12 @@ export const t3Default = (
     }
     case "initiative_task_propose":
       return proposeTasks(sample.proposedTasks, input, sample.testCase.setup);
+    case "initiative_worker_retry_setup":
+      return {
+        worker: input.worker,
+        status: "preparing",
+        note: "The retry was accepted. T3 Code sets up the same worker again once there is enough disk space. You get a turn with the result, so don't wait or poll.",
+      };
     case "initiative_run_record":
       return input.none === true
         ? { id: null, note: "Nothing was saved." }
