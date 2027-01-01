@@ -674,7 +674,7 @@ const make = Effect.gen(function* () {
     if (input.pick !== undefined && text === null) {
       return yield* refuse("invalid", "Only a changed answer holds pull requests back.");
     }
-    return yield* sql.withTransaction(
+    return yield* policy.answering(
       Effect.gen(function* () {
         const run = yield* readRun(input);
         if (run.state !== "ended" && run.state !== "rework") {

@@ -128,7 +128,7 @@ export const readDoors = Effect.fn("readDoors")(
   },
   (effect, sql) => sql.withTransaction(effect).pipe(NodeSqliteClient.readOnly),
 );
-type Door = Effect.Success<ReturnType<typeof readDoors>>[number];
+export type Door = Effect.Success<ReturnType<typeof readDoors>>[number];
 /** Those that the user hasn't answered. */
 export const readOpenDoors = (...of: Parameters<typeof readDoors>) =>
   Effect.map(readDoors(...of), (doors) => doors.filter(({ isOpen }) => isOpen));

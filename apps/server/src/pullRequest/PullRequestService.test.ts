@@ -5258,6 +5258,7 @@ it.effect.each([true, false])(
             {
               expectedBaseBranch: "main",
               beforeSend: () => Effect.succeed(true),
+              claim: Effect.succeed(true),
               onRefusal: () => {},
             },
           )

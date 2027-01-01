@@ -11,6 +11,7 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import * as GitCafeCredentials from "./GitCafeCredentials.ts";
 import * as GitCafeHosts from "./gitCafeHosts.ts";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 
 const NO_REDIRECT: RequestInit = { redirect: "manual" };
 const MAX_REDIRECTS = 3;
@@ -154,6 +155,7 @@ export const make = Effect.gen(function* () {
         HttpClientRequest.setHeaders({ accept: "application/json", "user-agent": "t3code" }),
       );
       return Effect.gen(function* () {
+        yield* WriteGate.askBefore("request");
         const response = yield* httpClient
           .execute(
             input.body === undefined

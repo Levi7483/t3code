@@ -1,10 +1,21 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+
+export class WriteNotSentError extends Schema.TaggedError<WriteNotSentError>()(
+  "WriteNotSentError",
+  {},
+) {
+  readonly detail = "Nothing was merged. This may no longer be sent.";
+  override get message() {
+    return this.detail;
+  }
+}
 
 /**
  * Whether a request that merges, arms a merge or prepares one may still leave. `ask` is quick and
  * local, so the transport asks it as the last step before sending: after its slot and credential.
- * `at` is what asks, and null where nothing does: reads, and what undoes a write.
+ * `at` is what asks, and null where nothing does, as for a read.
  */
 export const WriteGate = Context.Reference<{
   readonly ask: Effect.Effect<boolean>;
@@ -13,7 +24,7 @@ export const WriteGate = Context.Reference<{
   defaultValue: () => ({ ask: Effect.succeed(true), at: null }),
 });
 
-/** Marks the requests of `write`, whose last step is asked about. */
+/** Marks the one call that merges, or prepares it. */
 export const gated = <A, E, R>(write: Effect.Effect<A, E, R>) =>
   Effect.updateService(write, WriteGate, (gate) => ({ ...gate, at: "request" as const }));
 
@@ -23,17 +34,8 @@ export const byProcess = <A, E, R>(run: Effect.Effect<A, E, R>) =>
     gate.at === null ? gate : { ...gate, at: "process" as const },
   );
 
-/** Goes right before sending. */
-export const askBefore = <E>(
-  at: "request" | "process",
-  refused: (detail: string) => E,
-): Effect.Effect<void, E> =>
-  Effect.flatMap(WriteGate, (gate) =>
-    gate.at !== at
-      ? Effect.void
-      : Effect.flatMap(gate.ask, (isAllowed) =>
-          isAllowed
-            ? Effect.void
-            : Effect.fail(refused("Nothing was merged. This may no longer be sent.")),
-        ),
-  );
+/** Goes right before sending. Shares the span of the request, of which every one passes here. */
+export const askBefore = Effect.fnUntraced(function* (at: "request" | "process") {
+  const gate = yield* WriteGate;
+  if (gate.at === at && !(yield* gate.ask)) return yield* new WriteNotSentError();
+});

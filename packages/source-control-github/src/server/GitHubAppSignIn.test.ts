@@ -19,6 +19,7 @@ import { readSourceControlHostSettings } from "@t3tools/source-control-core/shar
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 
 import * as GitHubClient from "../shared/definition.ts";
 import * as GitHubAppAccess from "./GitHubAppAccess.ts";
@@ -400,9 +401,10 @@ describe("GitHub requests with the app sign-in", () => {
       handle: () => ({ status: 404, body: {} }),
     });
     return Effect.gen(function* () {
-      const maySend = Effect.sync(() => requests.length === 0);
+      const ask = Effect.sync(() => requests.length === 0);
       yield* readUser.pipe(
-        Effect.provideService(GitHubRequestPolicy.MaySend, maySend),
+        WriteGate.gated,
+        Effect.provideService(WriteGate.WriteGate, { ask, at: null }),
         Effect.exit,
       );
       expect(requests.map((sent) => sent.token)).toEqual(["ghu_current"]);

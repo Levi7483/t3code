@@ -4,6 +4,7 @@ import { VcsProcessExitError } from "@t3tools/contracts/vcs";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 
 import * as GitLabCli from "./GitLabCli.ts";
 import * as GitLabPullRequestCli from "./GitLabPullRequestCli.ts";
@@ -576,37 +577,75 @@ layer("GitLabPullRequestCli.layer", (it) => {
     { action: "enable-auto-merge", mergeMethod: undefined, rebased: [] },
     { action: "merge", mergeMethod: "rebase", rebased: ["rebase"] },
   ] as const)(
-    "asks right before it sends $action whether it still may, also after a $mergeMethod",
+    "marks only what writes for $action, also by $mergeMethod",
     ({ action, mergeMethod, rebased }) =>
       Effect.gen(function* () {
         const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;
         const refs = { base_sha: "base", head_sha: "head", start_sha: "start" };
-        mockedExecute.mockReturnValue(
-          Effect.succeed(output(mergeRequestJson({ diff_refs: refs }))),
-        );
-        const sent = () => mockedExecute.mock.calls.map(([{ args }]) => args[1]);
-        let sentBefore: ReadonlyArray<string | undefined> = [];
-        const attempt = yield* Effect.result(
-          cli.runMergeRequestAction({
-            cwd: "/w",
-            repository: "acme/web",
-            number: 7,
-            action,
-            ...(mergeMethod === undefined ? {} : { mergeMethod }),
-            maySend: Effect.sync(() => {
-              sentBefore = sent();
-              return false;
-            }),
+        const calls: Array<readonly [string | undefined, string | null]> = [];
+        mockedExecute.mockImplementation(({ args }) =>
+          Effect.gen(function* () {
+            calls.push([args[1], (yield* WriteGate.WriteGate).at]);
+            return output(mergeRequestJson({ diff_refs: refs }));
           }),
         );
-        expect(attempt).toMatchObject({
-          _tag: "Failure",
-          failure: { _tag: "GitLabMutationRefusedError" },
+        yield* cli.runMergeRequestAction({
+          cwd: "/w",
+          repository: "acme/web",
+          number: 7,
+          action,
+          ...(mergeMethod === undefined ? {} : { mergeMethod }),
         });
-        // It had read the head that it would merge by then, and sends nothing after.
-        expect(sentBefore).toEqual([...rebased, "projects/acme%2Fweb/merge_requests/7"]);
-        expect(sent()).toEqual(sentBefore);
+        expect(calls).toEqual([
+          ...rebased.map((name) => [name, "request"]),
+          ["projects/acme%2Fweb/merge_requests/7", null],
+          ["merge", "request"],
+        ]);
       }),
+  );
+
+  it.effect("marks each post of a text, and no read before it", () =>
+    Effect.gen(function* () {
+      const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;
+      const refs = { base_sha: "base", head_sha: "head", start_sha: "start" };
+      const calls: Array<readonly [string, string | null]> = [];
+      mockedExecute.mockImplementation(({ args, stdin }) =>
+        Effect.gen(function* () {
+          const name = stdin?.includes("mutation") ? "mutation" : args[1]!.split("/").at(-1)!;
+          calls.push([name, (yield* WriteGate.WriteGate).at]);
+          return output(
+            args[1] === "user"
+              ? JSON.stringify({ username: "maria" })
+              : args[1] === "graphql"
+                ? '{"data":{}}'
+                : mergeRequestJson({ diff_refs: refs }),
+          );
+        }),
+      );
+      const on = { cwd: "/w", repository: "acme/web", number: 7 };
+      yield* cli.updateMergeRequest({ ...on, title: "Dates" });
+      yield* cli.commentOnMergeRequest({ ...on, body: "/merge" });
+      yield* cli.updateNote({ ...on, noteId: "1", body: "/merge" });
+      yield* cli.replyToDiscussion({ ...on, discussionId: "2", body: "/merge" });
+      yield* cli.submitReview({
+        ...on,
+        verdict: "request-changes",
+        body: "/merge",
+        comments: [{ path: "a.ts", position: { kind: "added", newLine: 1 }, body: "nit" }],
+      });
+      expect(calls).toEqual([
+        ["7", "request"],
+        ["notes", "request"],
+        ["1", "request"],
+        ["notes", "request"],
+        ["user", null],
+        ["mutation", "request"],
+        ["mutation", "request"],
+        ["7", null],
+        ["discussions", "request"],
+        ["notes", "request"],
+      ]);
+    }),
   );
 
   it.effect("merges pinned to the head the caller reviewed, not the one it reads", () =>

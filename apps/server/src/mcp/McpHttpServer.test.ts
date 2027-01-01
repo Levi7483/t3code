@@ -2487,7 +2487,8 @@ it.effect("merge instruction E1 E3 E9 through the registered coordinator tool", 
             runAction: Effect.fn("fake.send")(function* (input, caller, guard) {
               expect(caller).toEqual({ kind: "thread", threadId: thread.id });
               expect(input.expectedHeadSha).toBe(target.expectedHeadSha);
-              if (guard && (yield* guard.beforeSend(read()))) sent.push(input.number);
+              if (guard && (yield* guard.beforeSend(read())) && (yield* guard.claim))
+                sent.push(input.number);
               return undefined;
             }),
           },

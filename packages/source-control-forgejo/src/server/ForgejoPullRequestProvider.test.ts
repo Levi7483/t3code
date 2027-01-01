@@ -2,6 +2,7 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 
 import * as ForgejoCli from "./ForgejoCli.ts";
 import * as ForgejoPullRequestProvider from "./ForgejoPullRequestProvider.ts";
@@ -89,9 +90,16 @@ const fastForwardOnlyProvider = (
           const [path, query] = input.path.split("?");
           const reply = (value: unknown) =>
             Effect.succeed(TestSourceControlHost.processOutput(JSON.stringify(value)));
-          if (input.method === "POST") {
-            writes.push({ path: input.path, body: input.body });
-            return reply("");
+          if (input.method === "POST" || input.method === "PATCH") {
+            return WriteGate.askBefore("request").pipe(
+              Effect.mapError(
+                ({ detail }) => new ForgejoCli.ForgejoCliError({ command: "fj", cwd: "/", detail }),
+              ),
+              Effect.tap(() =>
+                Effect.sync(() => writes.push({ path: input.path, body: input.body })),
+              ),
+              Effect.andThen(reply("")),
+            );
           }
           if (input.method === "DELETE") {
             writes.push({ path: input.path, body: input.body, method: "DELETE" });
@@ -197,9 +205,11 @@ it.effect.each(["merge", "enable-auto-merge"] as const)(
         const provider = yield* fastForwardOnlyProvider(writes, {}, [], {}, () => {
           mayGoOn = !isHeld;
         });
-        const maySend = Effect.sync(() => mayGoOn);
+        const ask = Effect.sync(() => mayGoOn);
         const exit = yield* Effect.exit(
-          provider.runAction({ ...fastForwardOnly, action, maySend }),
+          provider
+            .runAction({ ...fastForwardOnly, action })
+            .pipe(Effect.provideService(WriteGate.WriteGate, { ask, at: null })),
         );
         assert.strictEqual(exit._tag, isHeld ? "Failure" : "Success");
         assert.deepStrictEqual(
@@ -208,6 +218,18 @@ it.effect.each(["merge", "enable-auto-merge"] as const)(
         );
       }
     }),
+);
+
+it.effect("doesn't send a title once it may no longer go out", () =>
+  Effect.gen(function* () {
+    const writes: Array<{ path: string; body: unknown }> = [];
+    const provider = yield* fastForwardOnlyProvider(writes);
+    const edit = provider.updateChangeRequest!({ ...fastForwardOnly, title: "Dates" });
+    const gate = { ask: Effect.succeed(false), at: null };
+    const exit = yield* Effect.exit(Effect.provideService(edit, WriteGate.WriteGate, gate));
+    assert.strictEqual(exit._tag, "Failure");
+    assert.deepStrictEqual(writes, []);
+  }),
 );
 
 it.effect("reads auto-merge state from the latest timeline schedule event", () =>

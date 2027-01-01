@@ -13,6 +13,7 @@ import * as Fiber from "effect/Fiber";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Layer from "effect/Layer";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 
 import { driver } from "./driver.ts";
 import { withGitPrefixes } from "./gitPatchPrefixes.ts";
@@ -243,9 +244,11 @@ describe("Bitbucket Data Center driver", () => {
         const posts = () => sent.filter(({ method }) => method === "POST").length;
         for (const action of ["merge", "enable-auto-merge"] as const) {
           const before = posts();
-          const maySend = Effect.sync(() => posts() === before);
+          const ask = Effect.sync(() => posts() === before);
           const refused = yield* Effect.flip(
-            pullRequests!.runAction({ ...REPOSITORY, number: 7, action, maySend }),
+            pullRequests!
+              .runAction({ ...REPOSITORY, number: 7, action })
+              .pipe(Effect.provideService(WriteGate.WriteGate, { ask, at: null })),
           );
           expect(refused.detail).toContain("may no longer");
           expect(posts()).toBe(before + 1);
@@ -267,14 +270,14 @@ describe("Bitbucket Data Center driver", () => {
           Effect.fnUntraced(function* ({ pullRequests }, sent) {
             const settle = Effect.repeat(Effect.yieldNow, { times: 500 });
             let isAllowed = true;
+            const ask = Effect.sync(() => isAllowed);
             const click = yield* pullRequests!
-              .runAction({
-                ...REPOSITORY,
-                number: 7,
-                action,
-                maySend: Effect.sync(() => isAllowed),
-              })
-              .pipe(Effect.flip, Effect.forkChild({ startImmediately: true }));
+              .runAction({ ...REPOSITORY, number: 7, action })
+              .pipe(
+                Effect.provideService(WriteGate.WriteGate, { ask, at: null }),
+                Effect.flip,
+                Effect.forkChild({ startImmediately: true }),
+              );
             // These take every turn, so the merge waits for one once it has read its version.
             for (let busy = 0; busy < 4; busy += 1) {
               yield* pullRequests!

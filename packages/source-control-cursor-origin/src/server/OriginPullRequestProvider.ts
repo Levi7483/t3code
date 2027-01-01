@@ -15,7 +15,6 @@ import type {
 } from "@t3tools/contracts/pullRequest";
 import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import {
-  ensureMaySend,
   PullRequestProviderError,
   type ProviderChangeRequest,
   type ProviderChangeRequestActivity,
@@ -23,6 +22,7 @@ import {
   type ProviderRepositoryRef,
   type PullRequestProviderApi,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 
 import * as OriginCli from "./OriginCli.ts";
 import {
@@ -924,21 +924,9 @@ export const make = Effect.gen(function* () {
           case "merge":
             return refuseStackedMerge(input).pipe(
               Effect.andThen(
-                ensureMaySend(
-                  input,
-                  (detail) =>
-                    new PullRequestProviderError({
-                      provider: SourceControlProviderKind.make("cursor-origin"),
-                      operation: "runAction",
-                      reason: "failed",
-                      detail,
-                    }),
-                ),
-              ),
-              Effect.andThen(
                 write(input, "runAction", "POST", `${path}/merge`, {
                   mergeMethod: input.mergeMethod === "squash" ? "squash" : "merge",
-                }),
+                }).pipe(WriteGate.gated),
               ),
             );
           case "close":

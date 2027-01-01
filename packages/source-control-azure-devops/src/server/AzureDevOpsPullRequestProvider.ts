@@ -740,7 +740,6 @@ export const make = Effect.gen(function* () {
           cwd: input.cwd,
           number: input.number,
           action: input.action,
-          ...(input.maySend === undefined ? {} : { maySend: input.maySend }),
           ...(input.mergeMethod === undefined ? {} : { mergeMethod: input.mergeMethod }),
         })
         .pipe(

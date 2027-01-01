@@ -14,13 +14,13 @@ import { decodeJsonResult } from "@t3tools/shared/schemaJson";
 import * as ForgejoCli from "./ForgejoCli.ts";
 import { parseDiffFileRevisions } from "@t3tools/source-control-core/server/diffFileRevisions";
 import {
-  ensureMaySend,
   PullRequestProviderError,
   type ProviderChangeRequestDetail,
   type ProviderChangeRequestSummary,
   type ProviderRepositoryRef,
   type PullRequestProviderApi,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 import {
   ForgejoPullRequest,
   ForgejoRepository,
@@ -342,12 +342,10 @@ export const make = Effect.gen(function* () {
       readonly number: number;
       readonly mergeMethod?: PullRequestMergeMethod | undefined;
       readonly expectedHeadSha?: string | undefined;
-      readonly maySend?: Effect.Effect<boolean>;
     },
     whenChecksSucceed: boolean,
   ) {
     const deleteBranch = (yield* getRepo(input)).default_delete_branch_after_merge ?? false;
-    yield* ensureMaySend(input, (detail) => failure("runAction", detail));
     yield* write({
       ...input,
       path: `${pullPath(input)}/merge`,
@@ -362,6 +360,7 @@ export const make = Effect.gen(function* () {
         ...(whenChecksSucceed ? { merge_when_checks_succeed: true } : {}),
       },
     }).pipe(
+      WriteGate.gated,
       Effect.catchTags({
         // Forgejo merges before deleting the branch, so a refused deletion still merged.
         PullRequestProviderError: (error) =>
@@ -793,7 +792,7 @@ export const make = Effect.gen(function* () {
           ...(input.title === undefined ? {} : { title: input.title }),
           ...(input.body === undefined ? {} : { body: input.body }),
         },
-      }),
+      }).pipe(WriteGate.gated),
     comment: (input) =>
       write({
         ...input,

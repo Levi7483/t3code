@@ -36,10 +36,8 @@ import {
   type AzureDevOpsPullRequest,
   type AzureDevOpsRepositoryLocation,
 } from "./azureDevOpsPullRequestJson.ts";
-import {
-  ensureMaySend,
-  type ProviderListCursor,
-} from "@t3tools/source-control-core/server/PullRequestProvider";
+import type { ProviderListCursor } from "@t3tools/source-control-core/server/PullRequestProvider";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 
 export class AzureDevOpsPullRequestReadError extends Schema.TaggedError<AzureDevOpsPullRequestReadError>()(
   "AzureDevOpsPullRequestReadError",
@@ -56,20 +54,6 @@ export class AzureDevOpsPullRequestReadError extends Schema.TaggedError<AzureDev
 
   override get message(): string {
     return `Azure CLI failed in ${this.operation}: ${this.detail}`;
-  }
-}
-
-export class AzureDevOpsPullRequestNotSentError extends Schema.TaggedError<AzureDevOpsPullRequestNotSentError>()(
-  "AzureDevOpsPullRequestNotSentError",
-  {
-    command: Schema.Literal("az"),
-    cwd: Schema.String,
-    operation: Schema.String,
-    detail: Schema.String,
-  },
-) {
-  override get message(): string {
-    return this.detail;
   }
 }
 
@@ -125,7 +109,6 @@ export class AzureDevOpsReviewerNameError extends Schema.TaggedError<AzureDevOps
 export type AzureDevOpsPullRequestCliError =
   | AzureDevOpsCli.AzureDevOpsCliError
   | AzureDevOpsPullRequestReadError
-  | AzureDevOpsPullRequestNotSentError
   | AzureDevOpsPullRequestIncompleteError
   | AzureDevOpsReviewerNameError
   | AzureDevOpsViewerUnavailableError;
@@ -261,7 +244,6 @@ export class AzureDevOpsPullRequestCli extends Context.Service<
       readonly cwd: string;
       readonly number: number;
       readonly action: PullRequestAction;
-      readonly maySend?: Effect.Effect<boolean>;
       readonly mergeMethod?: PullRequestMergeMethod;
     }) => Effect.Effect<AzureDevOpsPullRequest | void, AzureDevOpsPullRequestCliError>;
 
@@ -620,7 +602,6 @@ export const make = Effect.gen(function* () {
       readonly cwd: string;
       readonly number: number;
       readonly action: "merge" | "enable-auto-merge";
-      readonly ensureMaySend: Effect.Effect<void, AzureDevOpsPullRequestCliError>;
     }) {
       const readFailure = (cause: unknown) =>
         new AzureDevOpsPullRequestReadError({
@@ -675,7 +656,6 @@ export const make = Effect.gen(function* () {
           }),
         )
         .pipe(Effect.mapError(readFailure));
-      if (input.action === "merge") yield* input.ensureMaySend;
       return yield* executeJson({
         cwd: input.cwd,
         args: [
@@ -698,7 +678,7 @@ export const make = Effect.gen(function* () {
           "--in-file",
           request,
         ],
-      });
+      }).pipe(WriteGate.gated);
     },
     Effect.scoped,
   );
@@ -997,30 +977,15 @@ export const make = Effect.gen(function* () {
             cwd,
             args: ["repos", "pr", "update", ...detectArgs, "--id", String(number), ...args],
           });
-        const ensureStill = ensureMaySend(
-          input,
-          (detail) =>
-            new AzureDevOpsPullRequestNotSentError({
-              command: "az",
-              cwd,
-              operation: action,
-              detail,
-            }),
-        );
         const rebases =
           mergeMethod === "rebase" && (action === "merge" || action === "enable-auto-merge");
-        const rebased = rebases
-          ? yield* rebasePullRequest({ cwd, number, action, ensureMaySend: ensureStill })
-          : undefined;
+        const rebased = rebases ? yield* rebasePullRequest({ cwd, number, action }) : undefined;
         // Auto-complete needs the account's identity id, which `pr update` looks up. Without
         // `--squash` it leaves the strategy just set alone.
         const result =
           rebased !== undefined && action === "merge"
             ? rebased
-            : yield* Effect.andThen(
-                ensureStill,
-                update(actionArgs(action, rebases ? undefined : mergeMethod)),
-              );
+            : yield* WriteGate.gated(update(actionArgs(action, rebases ? undefined : mergeMethod)));
         // Both print the pull request they left, in the shape `pr show` prints.
         const decoded = decodePullRequestJson(result.stdout.trim());
         return Result.isSuccess(decoded) ? (decoded.success ?? undefined) : undefined;

@@ -9,6 +9,7 @@ import type * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 
 import * as GitCafeApi from "./GitCafeApi.ts";
 import * as GitCafeCredentials from "./GitCafeCredentials.ts";
@@ -986,11 +987,13 @@ describe("GitCafePullRequestProvider", () => {
       const ofStack = { stackNumber: 3, expectedStackHeads: [{ number: 7, headSha: headOid }] };
       for (const input of [{}, ofStack]) {
         server.sent.length = 0;
-        const maySend = Effect.sync(() => server.sent.length === 0);
+        const ask = Effect.sync(() => server.sent.length === 0);
         const refused = yield* Effect.flip(
-          provider.runAction({ ...target, ...input, action: "merge", maySend }),
+          provider
+            .runAction({ ...target, ...input, action: "merge" })
+            .pipe(Effect.provideService(WriteGate.WriteGate, { ask, at: null })),
         );
-        assert.include(refused.detail, "may no longer");
+        assert.include(refused.detail, "Could not reach");
         assert.isAbove(server.sent.length, 0);
         assert.deepStrictEqual(server.writes(), []);
       }

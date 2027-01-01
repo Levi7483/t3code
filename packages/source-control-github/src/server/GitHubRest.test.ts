@@ -32,6 +32,7 @@ import * as GitHubQuota from "./GitHubQuota.ts";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import type * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 import * as GitHubAppSignIn from "./GitHubAppSignIn.ts";
 import * as GitHubHttpClient from "./GitHubHttpClient.ts";
 import * as GitHubGraphQlClient from "./gitHubGraphQlClient.ts";
@@ -266,20 +267,20 @@ describe("GitHubRest", () => {
     });
     return Effect.gen(function* () {
       const api = yield* GitHubPullRequestApi.make.pipe(Effect.provide(GitHubAppAccess.layer));
-      yield* Effect.exit(
-        api.runPullRequestAction({
+      const ask = Effect.sync(() => {
+        askedAt.push(requests.length);
+        return sent.length < allowed.length;
+      });
+      yield* api
+        .runPullRequestAction({
           cwd: "/w",
           repository: "acme/web",
           host: "github.com",
           number: 7,
           action,
           ...stack,
-          maySend: Effect.sync(() => {
-            askedAt.push(requests.length);
-            return sent.length < allowed.length;
-          }),
-        }),
-      );
+        })
+        .pipe(Effect.provideService(WriteGate.WriteGate, { ask, at: null }), Effect.exit);
       expect(sent).toEqual(allowed);
       // The last one asked is the one that isn't sent.
       expect(askedAt).toHaveLength(allowed.length + 1);
@@ -385,8 +386,8 @@ describe("GitHubRest", () => {
         const api = yield* GitHubPullRequestApi.make.pipe(Effect.provide(GitHubAppAccess.layer));
         const calls: Array<string> = [];
         const ask = (name: string) => Effect.sync(() => calls.push(name) > 0);
-        const merge = Effect.exit(
-          api.runPullRequestAction({
+        const merge = api
+          .runPullRequestAction({
             cwd: "/w",
             repository: "acme/web",
             host: "github.com",
@@ -396,20 +397,22 @@ describe("GitHubRest", () => {
             ...("stackNumber" in stack
               ? { stackNumber: 3, expectedStackHeads: [{ number: 7, headSha }] }
               : {}),
-            maySend: ask("maySend"),
             directOnly: {
               expectedBaseBranch: "main",
-              beforeSend: () => ask("claim"),
+              beforeSend: () => ask("last look"),
               onRefusal: () => {},
             },
-          }),
-        );
+          })
+          .pipe(
+            Effect.provideService(WriteGate.WriteGate, { ask: ask("claim"), at: null }),
+            Effect.exit,
+          );
         expect(yield* merge).toMatchObject({ _tag: "Success" });
-        expect(calls.splice(0)).toEqual(["claim", "maySend"]);
+        expect(calls.splice(0)).toEqual(["last look", "claim"]);
         expect(sent.splice(0)).toHaveLength(1);
         isPaused = true;
         expect(yield* merge).toMatchObject({ _tag: "Failure" });
-        expect({ calls, sent }).toEqual({ calls: [], sent: [] });
+        expect({ calls, sent }).toEqual({ calls: ["last look"], sent: [] });
       }).pipe(
         Effect.provide(Layer.mergeAll(layer, TestSourceControlHost.layer(), NodeServices.layer)),
       );

@@ -6,7 +6,6 @@ import {
 } from "@t3tools/contracts/pullRequest";
 import { normalizeHost } from "@t3tools/source-control-core/server/pullRequestUtils";
 import {
-  ensureMaySend,
   PullRequestProviderError,
   tailLogLines,
   type ProviderChangeRequestDetail,
@@ -15,6 +14,7 @@ import {
   type ProviderRepositoryRef,
   type PullRequestProviderApi,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 import * as Cache from "effect/Cache";
 import * as Digest from "effect/crypto/Digest";
 import * as Duration from "effect/Duration";
@@ -377,12 +377,11 @@ export const make = Effect.gen(function* () {
         "TanStack Source has not reported the pull request's head yet.",
       );
     const path = yield* pullPath("merge", input);
-    yield* ensureMaySend(input, (detail) => failure("merge", detail));
     yield* send("merge", input, {
       method: "PUT",
       path: `${path}/merge`,
       body: { merge_method: input.mergeMethod === "squash" ? "squash" : "merge", sha },
-    });
+    }).pipe(WriteGate.gated);
   });
 
   const provider: PullRequestProviderApi = {
@@ -849,12 +848,11 @@ export const make = Effect.gen(function* () {
           return;
         }
         case "enable-auto-merge":
-          yield* ensureMaySend(input, (detail) => failure(input.action, detail));
           yield* send(input.action, input, {
             method: "PUT",
             path: `${path}/auto-merge`,
             body: { merge_method: input.mergeMethod === "squash" ? "squash" : "merge" },
-          });
+          }).pipe(WriteGate.gated);
           return;
         case "disable-auto-merge":
           yield* send(input.action, input, { method: "DELETE", path: `${path}/auto-merge` });
