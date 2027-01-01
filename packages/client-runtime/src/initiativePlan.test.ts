@@ -325,6 +325,7 @@ const rowOf = (
   canAnswer: false,
   workerTitle: null,
   heldByFailure,
+  needsMarkDone: heldByFailure,
   review: null,
   completedAt: null,
 });
