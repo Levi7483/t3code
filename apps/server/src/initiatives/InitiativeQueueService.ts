@@ -423,7 +423,7 @@ const make = Effect.gen(function* () {
     const stop = {
       stopped_reason: `${TWO_FAILURES} before finishing their first turn: ${names}. Check what went wrong before you continue.`,
       stopped_at: stopTime(failures[1].at, null),
-      stop_notice: `T3 Code stopped starting approved tasks: two workers in a row failed before finishing their first turn (${names}). The user can start the queue again with Continue. Find out why they failed and tell the user what to fix. Don't start workers for the queued tasks yourself.`,
+      stop_notice: `T3 Code stopped starting approved tasks: two workers in a row failed before finishing their first turn (${names}). Find out why they failed. Once you have fixed the cause, you may continue the queue with initiative_queue_control, which says if only the user can. Otherwise tell the user what to fix; they can select Continue. Don't start workers for the queued tasks yourself.`,
       updated_at: now,
     };
     yield* sql`

@@ -9476,7 +9476,7 @@ it.effect("a failed worker leaves the others alone, and a second one stops the q
             event.type === "message.updated" &&
             event.threadId === id &&
             event.payload.text ===
-              `T3 Code stopped starting approved tasks: two workers in a row failed before finishing their first turn ("A" and "B"). The user can start the queue again with Continue. Find out why they failed and tell the user what to fix. Don't start workers for the queued tasks yourself.`,
+              `T3 Code stopped starting approved tasks: two workers in a row failed before finishing their first turn ("A" and "B"). Find out why they failed. Once you have fixed the cause, you may continue the queue with initiative_queue_control, which says if only the user can. Otherwise tell the user what to fix; they can select Continue. Don't start workers for the queued tasks yourself.`,
         );
         const told = yield* notices(t3, id);
         expect(told).toEqual([resumedAt]);
