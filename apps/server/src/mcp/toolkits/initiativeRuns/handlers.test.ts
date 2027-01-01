@@ -156,3 +156,39 @@ it.effect("an agent hears what was saved, what the user answered, and what to tr
     }),
   ),
 );
+
+it.effect("an agent saves what can't be undone, and steps that await the user's permission", () =>
+  withTool((kit, agentOf) =>
+    Effect.gen(function* () {
+      const { initiativeId, runId, thread } = yield* kit.openRun("cleanup");
+      yield* kit.startTurn(thread);
+      const agent = yield* agentOf(initiativeId);
+      const save = (input: object) =>
+        Effect.map(agent.call(TOOL, input), (result) => result as { readonly id: string });
+      const oneWay = { ...complete, question: "Sync it?", undoable: false };
+      expect(yield* save(oneWay)).toEqual(invalid(expect.stringContaining("consequence")));
+      expect(yield* save({ ...oneWay, consequence: "Others get it." })).toMatchObject({
+        note: "Saved.",
+      });
+      const step = {
+        kind: "permission",
+        question: "Install the skill",
+        choice: "link.sh",
+        reason: "Outside my worktree",
+        group: "Skill",
+      };
+      expect(yield* save(step)).toEqual(invalid(expect.stringContaining("undoable false")));
+      const { id } = yield* save({ ...step, undoable: true });
+      expect(yield* kit.runs.decisions(runId)).toMatchObject([
+        { kind: "decision", reason: "Can't be undone later: Others get it.\n\nBuilt in" },
+        { decisionId: id, kind: "left-for-you", header: "Skill", choice: "link.sh" },
+      ]);
+      // The user can still take it back, so this must not sound like a go-ahead.
+      yield* kit.setDecision(id, { answer: "keep" });
+      expect(yield* save({ id, choice: "other.sh" })).toEqual({
+        id,
+        note: "The user has allowed this as it is saved, so it can't change any more. Don't do it until T3 Code tells the coordinator to.",
+      });
+    }),
+  ),
+);

@@ -5149,7 +5149,11 @@ it.effect("the app is told what a click would land, and whose decisions are open
         // The others can be undone, so they need no answer.
         unanswered: ["Small, for good?"],
         oneWayDoors: [
-          expect.objectContaining({ question: "Small, for good?", choice: "Temporal" }),
+          expect.objectContaining({
+            question: "Small, for good?",
+            choice: "Temporal",
+            reason: "Can't be undone later: Nobody can bring it back.\n\nBuilt in",
+          }),
         ],
       };
       const key = (number: number) => ({ repository: "acme/web", number });

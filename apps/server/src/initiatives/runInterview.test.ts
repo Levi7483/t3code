@@ -4,6 +4,7 @@ import {
   InitiativeRunId,
   isAnswerRequired,
   isPermission,
+  NO_PERMISSION_GROUP,
   splitConsequence,
   withConsequence,
 } from "@t3tools/contracts/initiativeRun";
@@ -659,7 +660,12 @@ describe("what Finish needs", () => {
     const checked = [decision("a"), left];
     const stored = "a1f22485cb34d978fec5be119d751e0c";
     expect(reviewCovers([held(1)], checked)).toBe(stored);
-    const permission = { ...decision("c"), kind: "left-for-you" as const, undoable: true };
+    const permission = {
+      ...decision("c"),
+      kind: "left-for-you" as const,
+      undoable: true,
+      header: NO_PERMISSION_GROUP,
+    };
     const withPermission = reviewCovers([held(1)], [...checked, permission]);
     expect(withPermission).not.toBe(stored);
     for (const changed of [{ choice: "Luxon" }, { header: "Skills" }, { reason: "New" }]) {
@@ -727,11 +733,19 @@ it("only a prepared step that can be undone awaits a permission", () => {
   const found = kinds.flatMap((kind) =>
     [true, false, null].flatMap((undoable) =>
       ["A patch", " ", null].flatMap((choice) =>
-        isPermission({ kind, undoable, choice }) ? [[kind, undoable, choice]] : [],
+        // An older version saved what is left for the user without any header.
+        ["Skills", NO_PERMISSION_GROUP, ""].flatMap((header) =>
+          isPermission({ kind, undoable, choice, header })
+            ? [[kind, undoable, choice, header]]
+            : [],
+        ),
       ),
     ),
   );
-  expect(found).toEqual([["left-for-you", true, "A patch"]]);
+  expect(found).toEqual([
+    ["left-for-you", true, "A patch", "Skills"],
+    ["left-for-you", true, "A patch", NO_PERMISSION_GROUP],
+  ]);
 });
 
 it.each<
@@ -839,7 +853,11 @@ it("shows the independent check what was called reversible, and every permission
     decisionId: InitiativeRunDecisionId.make(id),
     question: `About ${id}?`,
   });
-  const permission = { kind: "left-for-you", choice: "A patch" } as const;
+  const permission = {
+    kind: "left-for-you",
+    choice: "A patch",
+    header: NO_PERMISSION_GROUP,
+  } as const;
   const brief = reviewBrief(
     { goal: "Ship it", supervised: false },
     {
