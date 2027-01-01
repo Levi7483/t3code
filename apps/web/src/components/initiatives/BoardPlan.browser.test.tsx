@@ -1,6 +1,6 @@
 import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { InitiativeQueue } from "@t3tools/contracts/initiativeTask";
+import type { InitiativeQueue, InitiativeTask } from "@t3tools/contracts/initiativeTask";
 import {
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
   ORCHESTRATION_V2_WS_METHODS,
@@ -27,7 +27,15 @@ import {
   signInWith,
   threadWithHistory,
 } from "../../../test/fakeEnvironment";
-import { asking, marked, sentAnswers, settled, workedBy } from "../../../test/initiativeFixtures";
+import {
+  asking,
+  marked,
+  pullRequest,
+  running,
+  sentAnswers,
+  settled,
+  workedBy,
+} from "../../../test/initiativeFixtures";
 import {
   CHANGED_MESSAGE,
   HAS_WORKER_MESSAGE,
@@ -35,6 +43,7 @@ import {
   plannedTask,
   proposed,
   queued,
+  queuedAfter,
   refusedChange,
   servePlan,
   type ServePlanOptions,
@@ -1684,17 +1693,17 @@ it("a card that waits for approval says so, and is approved from its button or m
   });
   const { calls } = opened.server;
   const waiting = "Waiting for your approval";
-  await shows({ "To do": [NOTES, DOCS, CONFIG], Queued: QUEUED });
+  await shows({ "To do": TODO, Queued: QUEUED, Blocked: [CONFIG] });
   await expect.element(card("To do", NOTES).getByText(waiting)).toBeVisible();
   await expect
-    .element(card("To do", CONFIG).getByText("Changed since you approved it"))
+    .element(card("Blocked", CONFIG).getByText("Changed since you approved it"))
     .toBeVisible();
   await expect.element(card("To do", DOCS).getByText(waiting)).not.toBeInTheDocument();
   await expect.element(button(`Approve: ${DOCS}`)).not.toBeInTheDocument();
   await button(`Approve: ${NOTES}`).click();
-  await shows({ "To do": [DOCS, CONFIG], Queued: [...QUEUED, NOTES] });
+  await shows({ "To do": [DOCS], Queued: [...QUEUED, NOTES] });
   await act(DOCS, "Approve");
-  await shows({ "To do": [CONFIG], Queued: [...QUEUED, NOTES, DOCS] });
+  await shows({ "To do": [], Queued: [...QUEUED, NOTES, DOCS] });
   expect(calls).toEqual([approve("notes"), approve("docs")]);
 
   // What was drawn as the menu opened, not what came while it was open.
@@ -1707,7 +1716,7 @@ it("a card that waits for approval says so, and is approved from its button or m
   await approveInMenu.click();
   await eventually(() => expect(calls.slice(2)).toEqual([approve("config")]));
   await expect
-    .element(card("To do", renamed).getByRole("alert"))
+    .element(card("Blocked", renamed).getByRole("alert"))
     .toMatchTextContent(CHANGED_MESSAGE);
 });
 
@@ -1758,8 +1767,13 @@ it("a queued card says what it waits for, and the board why nothing starts", asy
       plannedTask("notes", NOTES, proposed),
     ],
   });
-  const textOf = (index: number) => card("Queued", `Task ${index}`).element().textContent;
-  await shows({ "To do": [NOTES], Queued: waits.map((_, index) => `Task ${index}`) });
+  const textOf = (index: number) =>
+    card(
+      column("Queued").getByText(`Task ${index}`).elements().length > 0 ? "Queued" : "Blocked",
+      `Task ${index}`,
+    ).element().textContent;
+  const [free, ...blocked] = waits.map((_, index) => `Task ${index}`);
+  await shows({ "To do": [NOTES], Queued: [free!], Blocked: blocked });
   await eventually(() =>
     expect(waits.filter(([text], index) => !textOf(index).includes(text))).toEqual([]),
   );
@@ -1778,6 +1792,8 @@ it("a queued card says what it waits for, and the board why nothing starts", asy
   );
   opened.server.setQueue({ limit: 0 });
   await eventually(() => expect(textOf(0)).toContain("Nothing starts while the worker limit is 0"));
+  // No worker will become free.
+  await shows({ Queued: [], Blocked: [free!, ...blocked] });
   await button("Continue").click();
   await expect.element(main().getByText(reason)).not.toBeInTheDocument();
   expect(opened.server.calls).toEqual([
@@ -1790,8 +1806,16 @@ it("a worker whose workspace could not be set up is tried again from Needs you",
   const run = RunId.make("setup-run");
   const reason = "Could not create the branch t3/export: it already exists.";
   const csv = worker(ThreadId.make(id), "csv", "Export worker");
-  await using _opened = await openBoard(id, {
-    tasks: [plannedTask("csv", CSV, {}, workedBy(csv.id))],
+  await using opened = await openBoard(id, {
+    tasks: [
+      plannedTask(
+        "csv",
+        CSV,
+        {},
+        workedBy(csv.id, { lastTurnFailed: true, state: "setup-failed", heldMessages: 1 }),
+      ),
+      plannedTask("notes", NOTES, queuedAfter("csv")),
+    ],
     threads: () => [
       {
         ...csv,
@@ -1806,6 +1830,11 @@ it("a worker whose workspace could not be set up is tried again from Needs you",
   });
   await shows({ "Needs you": [CSV] });
   await expect.element(card("Needs you", CSV).getByText(reason)).toBeVisible();
+  const held = card("Needs you", CSV).getByText("1 message waits. It is sent once setup works.");
+  await expect.element(held).toBeVisible();
+  await expect
+    .element(card("Blocked", NOTES))
+    .toMatchTextContent(`Waits for ${CSV}Its worker could not be set up. Try its setup again.`);
   // The worker's new state hasn't arrived yet, and a second try would be refused.
   await button(`Try again: ${CSV}`).dblClick();
   await expect.element(button(`Try again: ${CSV}`)).toBeDisabled();
@@ -1815,6 +1844,9 @@ it("a worker whose workspace could not be set up is tried again from Needs you",
     ]),
   );
   await expect.element(button(`Try again: ${CSV}`)).toBeEnabled();
+  // The queue read the worker again, and its message was sent.
+  opened.server.change("csv", {}, workedBy(csv.id, { state: "setup-failed" }));
+  await expect.element(held).not.toBeInTheDocument();
 });
 
 it("Needs you has the plan and the tasks that could not start, with one thing open at a time", async () => {
@@ -1832,7 +1864,12 @@ it("Needs you has the plan and the tasks that could not start, with one thing op
     threads: () => [asks],
   });
   const { calls } = opened.server;
-  await shows({ "Needs you": [CSV, asks.title, "Plan"], "To do": [NOTES, DOCS], Queued: [] });
+  await shows({
+    "Needs you": [CSV, asks.title, "Plan"],
+    "To do": [NOTES],
+    Queued: [],
+    Blocked: [DOCS],
+  });
   await expect.element(button("3 need you")).toBeVisible();
   await expect.element(header("Needs you")).toMatchTextContent(/^Needs you\s*\(?3\)?$/);
   await expect.element(card("Needs you", CSV).getByText("Could not start")).toBeVisible();
@@ -1960,6 +1997,486 @@ it("a server that does not announce plan approval shows none of it, whatever it 
   const items = page.getByRole("menuitem");
   await expect.element(items.first()).toBeVisible();
   expect(items.elements().map((item) => item.textContent)).not.toContain("Approve");
+});
+
+const task = () => main().getByRole("region", { name: "Task", exact: true });
+const sentBack = { sentBack: { at: "2026-03-17T19:12:28.000Z", note: "Split it" } } as const;
+/** Text that is missing from each of these cards, without the spaces that no element has. */
+const missingTexts = (
+  rows: ReadonlyArray<readonly [column: string, title: string, texts: ReadonlyArray<string>]>,
+) =>
+  rows.flatMap(([name, title, texts]) => {
+    const shown = card(name, title).elements()[0]?.textContent ?? "";
+    const missing = texts.filter((text) => !shown.includes(text));
+    return missing.length === 0 ? [] : [{ title, missing, shown }];
+  });
+
+it("four approved tasks that wait for others are blocked, with the start of the chain and what it needs", async () => {
+  const id = "sent-back-chain";
+  const busy = running(worker(ThreadId.make(id), "node", "Node worker"));
+  await using opened = await openBoard(id, {
+    queue: { limit: 3, running: 1 },
+    tasks: [
+      plannedTask("csv", CSV, queuedAfter("notes")),
+      plannedTask("speed", SPEED, queuedAfter("csv")),
+      plannedTask("docs", DOCS, queuedAfter("speed")),
+      plannedTask("config", CONFIG, queuedAfter("node")),
+      plannedTask("notes", NOTES, sentBack),
+      plannedTask("node", NODE, { fingerprint: null }, workedBy(busy.id, { state: "working" })),
+    ],
+    threads: () => [busy],
+  });
+  const { server } = opened;
+  const board = { "To do": [NOTES], Queued: [], Blocked: [CSV, SPEED, DOCS, CONFIG] };
+  await shows({ ...board, Working: [NODE] });
+  const chain = `It is blocked too. The chain starts at ${NOTES}. Approve it.`;
+  expect(
+    missingTexts([
+      ["Blocked", CSV, ["Needs you", `Waits for ${NOTES}`, "You sent it back. Approve it."]],
+      ["Blocked", SPEED, ["Needs you", `Waits for ${CSV}`, chain]],
+      ["Blocked", DOCS, ["Needs you", `Waits for ${SPEED}`, chain]],
+      ["Blocked", CONFIG, ["Automatic", `Waits for ${NODE}`, "Its worker is working."]],
+    ]),
+  ).toEqual([]);
+  const idle = main().getByRole("region", { name: "Free workers", exact: true });
+  await expect
+    .element(idle)
+    .toMatchTextContent(
+      `Free workers: 2 of 3. No approved task can start yet.${NOTES}Approve it. Waiting behind it: ${CSV}, then ${SPEED}, then ${DOCS}.`,
+    );
+  // Each name opens its task.
+  const opensTask = async (link: Locator, title: string) => {
+    await link.click();
+    await expect.element(task().getByRole("textbox", { name: "Title" })).toHaveValue(title);
+  };
+  await opensTask(card("Blocked", DOCS).getByRole("button", { name: SPEED, exact: true }), SPEED);
+  // The page says the same, and its links work too.
+  await expect.element(task()).toMatchTextContent(chain);
+  await opensTask(task().getByRole("button", { name: CSV, exact: true }), CSV);
+  await opensTask(card("Blocked", DOCS).getByRole("button", { name: NOTES, exact: true }), NOTES);
+  await opensTask(idle.getByRole("button", { name: NOTES, exact: true }), NOTES);
+
+  // Nothing could start then, whatever the user approves.
+  server.setStatus("paused");
+  await expect.element(idle).not.toBeInTheDocument();
+  server.setStatus("active");
+  await expect.element(idle).toBeVisible();
+  // A queue that could not be read says nothing of workers.
+  server.setTasks((tasks) =>
+    tasks.map((entry) => {
+      const { waiting: _, ...plan } = entry.plan!;
+      return { ...entry, plan };
+    }),
+  );
+  await shows({ "To do": [NOTES], Queued: [CSV, SPEED, DOCS, CONFIG] });
+  await expect.element(column("Blocked")).not.toBeInTheDocument();
+  await expect.element(idle).not.toBeInTheDocument();
+  expect(missingTexts([["Queued", CSV, ["Waiting to start"]]])).toEqual([]);
+  expect(main().element().textContent).not.toContain("free worker");
+});
+
+it("each blocked card says what holds it, what ends that, and whether it needs the user", async () => {
+  const AT = "2099-01-01T00:00:00.000Z";
+  const gone = (name: string, fields: Parameters<typeof workedBy>[1]) =>
+    workedBy(ThreadId.make(`gone-${name}`), fields);
+  const retry = { kind: "retry", at: AT, message: "Later." } as const;
+  const prerequisites: ReadonlyArray<
+    readonly [
+      name: string,
+      plan: Parameters<typeof plannedTask>[2],
+      fields: Partial<InitiativeTask>,
+      by: "Needs you" | "Automatic",
+      text: string,
+    ]
+  > = [
+    [
+      "asks",
+      {},
+      gone("asks", { state: "asks" }),
+      "Needs you",
+      "Its worker asks you something. Answer it.",
+    ],
+    [
+      "limited",
+      {},
+      gone("limited", { state: "limited" }),
+      "Automatic",
+      "Its worker hit a usage limit. T3 Code resumes it when the limit ends.",
+    ],
+    [
+      "failed",
+      {},
+      gone("failed", { state: "failed" }),
+      "Needs you",
+      "Its worker failed. Open its worker.",
+    ],
+    [
+      "stopped",
+      {},
+      gone("stopped", { state: "stopped" }),
+      "Needs you",
+      "Its worker was stopped. Open its worker.",
+    ],
+    [
+      "unmerged",
+      {},
+      gone("unmerged", { state: "finished", pullRequests: [pullRequest(1, "open")] }),
+      "Needs you",
+      "Its pull request has to be merged. Merge it, or mark the task done.",
+    ],
+    [
+      "unchecked",
+      {},
+      gone("unchecked", { state: "finished" }),
+      "Needs you",
+      "Work on it has ended, but it isn't marked done. Check it and mark it done.",
+    ],
+    [
+      "problem",
+      { ...queued, problem: SIGNED_OUT },
+      {},
+      "Needs you",
+      "Its worker could not be started. Open it to see why.",
+    ],
+    [
+      "changed",
+      { approval: "changed" },
+      {},
+      "Needs you",
+      "It changed since you approved it. Approve it.",
+    ],
+    ["proposed", proposed, {}, "Needs you", "It isn't approved. Approve it."],
+    ["queued", queued, {}, "Automatic", "It is in the queue."],
+  ];
+  const own: ReadonlyArray<
+    readonly [
+      name: string,
+      waiting: NonNullable<InitiativeTask["plan"]>["waiting"],
+      texts: ReadonlyArray<string>,
+    ]
+  > = [
+    [
+      "canceled",
+      { kind: "canceled-task", taskId: taskId("asks") },
+      [
+        "Needs you",
+        "Waits for P asks",
+        "It was canceled. Select Start without waiting in this task's menu.",
+      ],
+    ],
+    [
+      "removed",
+      { kind: "tasks", taskIds: [taskId("nowhere")] },
+      [
+        "Needs you",
+        "A task it waits for is no longer in this initiative",
+        "Select Start without waiting in this task's menu.",
+      ],
+    ],
+    ["limit", { ...retry, cause: "usage-limit" }, ["Automatic", "Later. Tries again at"]],
+    ["start", { ...retry, cause: "start-failed" }, ["Automatic", "Later. Tries again at"]],
+    [
+      "disk",
+      { ...retry, cause: "disk-space" },
+      ["Needs you", "Later. Tries again at", "Free up disk space."],
+    ],
+    ["paused", { kind: "paused" }, ["Needs you", "Starts after you resume the initiative"]],
+    ["archived", { kind: "archived" }, ["Needs you", "Nothing starts until you unarchive"]],
+    ["stopped", { kind: "queue-stopped" }, ["Needs you", "The queue stopped", "Select Continue."]],
+    [
+      "questions",
+      { kind: "first-questions" },
+      [
+        "Needs you",
+        "Starts once the coordinator's first questions are over",
+        "If the coordinator asks something, answer it.",
+      ],
+    ],
+    [
+      "never",
+      { kind: "never-ran" },
+      [
+        "Needs you",
+        "Starts after the coordinator has run at least once",
+        "Send the coordinator a message.",
+      ],
+    ],
+    ["folder", { kind: "shared-folder" }, ["Automatic", "Waits until no other worker uses"]],
+    ["finding", { kind: "finding-base" }, ["Automatic", "Finding the branch to start from"]],
+    [
+      "base",
+      { kind: "base", reason: "not-pushed", taskIds: [taskId("asks")] },
+      [
+        "Automatic",
+        "Needs the work of P asks",
+        "Not all of it is pushed. T3 Code keeps looking, and tells the coordinator if this lasts.",
+      ],
+    ],
+    [
+      "issue",
+      { kind: "issue", mark: "archived" },
+      ["Needs you", "Its Linear issue was archived", "Check the issue in Linear."],
+    ],
+  ];
+  await using _opened = await openBoard("all-causes", {
+    queue: { limit: 3, running: 3 },
+    tasks: [
+      ...prerequisites.map(([name, plan, fields]) => plannedTask(name, `P ${name}`, plan, fields)),
+      ...prerequisites.map(([name]) =>
+        plannedTask(`after-${name}`, `After ${name}`, queuedAfter(name)),
+      ),
+      ...own.map(([name, waiting]) =>
+        plannedTask(`own-${name}`, `Own ${name}`, { ...queued, ...(waiting && { waiting }) }),
+      ),
+      plannedTask("several", "Several", queuedAfter("queued", "asks", "failed")),
+    ],
+  });
+  await eventually(() =>
+    expect(
+      missingTexts([
+        ...prerequisites.map(
+          ([name, , , by, text]) =>
+            ["Blocked", `After ${name}`, [by, `Waits for P ${name}`, text]] as const,
+        ),
+        ...own.map(([name, , texts]) => ["Blocked", `Own ${name}`, texts] as const),
+        ["Blocked", "Several", ["Needs you", "Waits for P asks and 2 more"]],
+      ]),
+    ).toEqual([]),
+  );
+  // All three run, so nothing is idle.
+  await expect.element(main().getByText(/Free workers/)).not.toBeInTheDocument();
+});
+
+it("a dependency says why it exists, and that it may be out of date", async () => {
+  const OUTDATED = "This dependency may be out of date.";
+  const [notes, docs] = [taskId("notes"), taskId("docs")];
+  await using opened = await openBoard("reasons", {
+    tasks: [
+      plannedTask("notes", NOTES, { expectedFiles: ["NOTES.md"] }),
+      plannedTask("docs", DOCS, { expectedFiles: ["docs"] }),
+      plannedTask("csv", CSV, {
+        ...queuedAfter("notes", "docs"),
+        expectedFiles: ["src/csv.ts"],
+        waitReasons: [{ taskId: notes, kind: "needs-code", why: "Uses its parser." }],
+      }),
+      plannedTask("speed", SPEED, {
+        ...queuedAfter("docs"),
+        expectedFiles: ["docs/speed.md"],
+        waitReasons: [{ taskId: docs, kind: "same-files", files: ["docs/speed.md"] }],
+      }),
+    ],
+  });
+  await shows({ Blocked: [CSV, SPEED] });
+  expect(
+    missingTexts([
+      ["Blocked", CSV, ["Needs its code: Uses its parser."]],
+      ["Blocked", SPEED, ["Changes the same files: docs/speed.md"]],
+    ]),
+  ).toEqual([]);
+  await expect.element(column("Blocked").getByText(OUTDATED)).not.toBeInTheDocument();
+  // The page has the other dependency as well.
+  await button(CSV).click();
+  await expect
+    .element(task().getByRole("list", { name: "Waits for" }))
+    .toMatchTextContent(`${NOTES}Needs its code: Uses its parser.${DOCS}${OUTDATED}`);
+  opened.server.change("docs", { expectedFiles: ["guide"] });
+  await expect.element(card("Blocked", SPEED).getByText(OUTDATED)).toBeVisible();
+  await shows({ Blocked: [CSV, SPEED] });
+  expect(opened.server.calls).toEqual([]);
+});
+
+it("a blocked task is started without a dependency as it was when its menu opened", async () => {
+  const without = (id: string, fingerprint: string, other: string) => ({
+    method: "initiativePlan.approve",
+    input: { tasks: [{ id, fingerprint, withoutWaitingFor: other }] },
+  });
+  const startWithout = (title: string) =>
+    page.getByRole("menuitem", { name: `Start without waiting for ${title}`, exact: true });
+  await using opened = await openBoard("without-waiting", {
+    tasks: [
+      plannedTask("notes", NOTES, sentBack),
+      plannedTask("docs", DOCS),
+      plannedTask("csv", CSV, queuedAfter("notes", "docs")),
+      plannedTask("speed", SPEED, queued),
+    ],
+  });
+  const { server } = opened;
+  await shows({ Queued: [SPEED], Blocked: [CSV] });
+  await button(`Actions for ${SPEED}`).click();
+  await expect.element(page.getByRole("menuitem", { name: "Withdraw" })).toBeVisible();
+  await expect.element(page.getByRole("menuitem", { name: /without/ })).not.toBeInTheDocument();
+  await userEvent.keyboard("{Escape}");
+
+  await button(`Actions for ${CSV}`).click();
+  await expect.element(startWithout(DOCS)).toBeVisible();
+  // Changed after the menu opened, so the server refuses what the user chose.
+  server.change("csv", { fingerprint: "csv-2" }, { title: "Add CSV and JSON export" });
+  await says("Add CSV and JSON export");
+  await startWithout(NOTES).click();
+  await popUp(NOT_APPROVED, CHANGED_MESSAGE);
+  await shows({ Queued: [SPEED], Blocked: ["Add CSV and JSON export"] });
+  expect(server.calls).toEqual([without("csv", "csv-1", "notes")]);
+
+  await act("Add CSV and JSON export", `Start without waiting for ${NOTES}`);
+  await eventually(() =>
+    expect(missingTexts([["Blocked", "CSV and JSON", [`Waits for ${DOCS}`]]])).toEqual([]),
+  );
+  await act("Add CSV and JSON export", `Start without waiting for ${DOCS}`);
+  await shows({ Queued: ["Add CSV and JSON export", SPEED] });
+  await expect.element(column("Blocked")).not.toBeInTheDocument();
+  expect(server.calls.slice(1)).toEqual([
+    without("csv", "csv-2", "notes"),
+    without("csv", "csv-without-notes", "docs"),
+  ]);
+});
+
+it("no dependency can be taken off on a server that would ignore that", async () => {
+  await using _opened = await openBoard("keeps-dependencies", {
+    removesDependencies: false,
+    tasks: [
+      plannedTask("notes", NOTES, {}, marked("canceled")),
+      plannedTask("csv", CSV, {
+        ...queuedAfter("notes"),
+        waiting: { kind: "canceled-task", taskId: taskId("notes") },
+      }),
+    ],
+  });
+  await expect
+    .element(card("Blocked", CSV))
+    .toMatchTextContent("It was canceled. Ask the coordinator to remove this dependency.");
+  await button(`Actions for ${CSV}`).click();
+  await expect.element(page.getByRole("menuitem", { name: "Withdraw" })).toBeVisible();
+  await expect.element(page.getByRole("menuitem", { name: /without/ })).not.toBeInTheDocument();
+});
+
+const blockedPlan = () => [
+  ...planTasks(),
+  plannedTask("config", CONFIG, queuedAfter("docs")),
+  plannedTask("changed", CHANGED, { approval: "changed" }),
+];
+const CHANGED = "Move the settings";
+it.each<{
+  readonly when: string;
+  readonly title: string;
+  readonly over: () => Locator;
+  readonly calls: ReadonlyArray<object>;
+  readonly meanwhile?: (server: Server) => void;
+}>([
+  {
+    when: "a blocked card on To do",
+    title: CONFIG,
+    over: () => column("To do"),
+    calls: [withdraw("config")],
+  },
+  {
+    when: "a card that stopped being blocked meanwhile on To do",
+    title: CONFIG,
+    meanwhile: (server) => server.change("config", { openWaits: [], waiting: { kind: "slot" } }),
+    over: () => column("To do"),
+    calls: [withdraw("config")],
+  },
+  { when: "a blocked card on Queued", title: CONFIG, over: () => column("Queued"), calls: [] },
+  {
+    when: "a changed card on Queued",
+    title: CHANGED,
+    over: () => card("Queued", SPEED),
+    calls: [approve("changed", "csv")],
+  },
+  {
+    when: "a card of To do on Blocked",
+    title: NOTES,
+    over: () => card("Blocked", CONFIG),
+    calls: [],
+  },
+  {
+    when: "a card of Queued on Blocked",
+    title: CSV,
+    over: () => card("Blocked", CONFIG),
+    calls: [],
+  },
+  {
+    when: "a card of Blocked on another",
+    title: CHANGED,
+    over: () => card("Blocked", CONFIG),
+    calls: [move("changed", "docs")],
+  },
+])("dropping $when", async ({ when, title, over, calls, meanwhile }) => {
+  await using opened = await openBoard(`blocked-${when.replaceAll(" ", "-")}`, {
+    tasks: blockedPlan(),
+  });
+  const { server } = opened;
+  const before = { "To do": TODO, Queued: QUEUED, Blocked: [CONFIG, CHANGED] };
+  await shows(before);
+  {
+    await using held = await hold(title);
+    await held.over(over(), "top");
+    if (meanwhile !== undefined) {
+      meanwhile(server);
+      server.change("docs", {}, { title: "Write all the docs" });
+      await expect.element(card("To do", "Write all the docs")).toBeVisible();
+      // Nothing moves away while a card is held.
+      await shows({ Queued: QUEUED, Blocked: [CONFIG, CHANGED] });
+    }
+    await held.over(over(), "top");
+  }
+  // Sent last, so once it is there, nothing else was sent.
+  await act(SPEED, "Mark done");
+  await eventually(() => expect(server.calls.at(-1)).toMatchObject({ input: { id: "speed" } }));
+  expect(server.calls.slice(0, -1)).toEqual(calls);
+  await says(calls.length === 0 ? `Put ${title} back.` : /^Dropped /);
+});
+
+it("Blocked is sorted by keyboard and menu, and comes and goes only while nothing is dragged", async () => {
+  await using opened = await openBoard("sorting-blocked", { tasks: blockedPlan() });
+  const { server } = opened;
+  await shows({ Blocked: [CONFIG, CHANGED] });
+  await button(`Reorder ${CONFIG}`).click();
+  await userEvent.keyboard(" ");
+  await says(new RegExp(`^(Picked up ${CONFIG}\\.|${CONFIG} is back in its place\\.)$`));
+  await userEvent.keyboard("{ArrowDown}");
+  await says(`${CONFIG} is over ${CHANGED}.`);
+  await userEvent.keyboard(" ");
+  await shows({ Blocked: [CHANGED, CONFIG] });
+  await act(CONFIG, "Move up");
+  await shows({ Blocked: [CONFIG, CHANGED] });
+  await eventually(() =>
+    expect(server.calls).toEqual([move("config", "changed"), move("config", "docs")]),
+  );
+
+  const unblock = (id: string) => {
+    server.change(id, { ...queued, openWaits: [], waiting: { kind: "slot" } });
+  };
+  {
+    await using held = await hold(CSV);
+    await held.over(column("Working"));
+    unblock("config");
+    unblock("changed");
+    server.change("docs", {}, { title: "Write all the docs" });
+    await expect.element(card("To do", "Write all the docs")).toBeVisible();
+    await shows({ Queued: QUEUED, Blocked: [CONFIG, CHANGED] });
+  }
+  await shows({ Queued: [...QUEUED, CONFIG, CHANGED] });
+  await expect.element(column("Blocked")).not.toBeInTheDocument();
+  {
+    await using held = await hold(CSV);
+    await held.over(column("Working"));
+    server.change("speed", queuedAfter("docs"));
+    server.change("docs", {}, { title: DOCS });
+    await expect.element(card("To do", DOCS)).toBeVisible();
+    await shows({ Queued: [...QUEUED, CONFIG, CHANGED] });
+    await expect.element(column("Blocked")).not.toBeInTheDocument();
+  }
+  await shows({ Queued: [CSV, CONFIG, CHANGED], Blocked: [SPEED] });
+
+  // In a narrow window, the column that was picked can go.
+  await page.viewport(500, 900);
+  const picker = main().getByRole("combobox", { name: "Column", exact: true });
+  await picker.click();
+  await page.getByRole("option", { name: "Blocked (1)", exact: true }).click();
+  await expect.element(card("Blocked", SPEED)).toBeVisible();
+  server.change("speed", { ...queued, openWaits: [], waiting: { kind: "slot" } });
+  await expect.element(picker).toMatchTextContent(/^(Needs you|To do)/);
+  await expect.element(column("Blocked")).not.toBeInTheDocument();
 });
 
 it("the summary counts what was approved since", async () => {

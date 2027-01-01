@@ -819,6 +819,8 @@ export function installFakeEnvironment(
     readonly initiativeUsage?: boolean;
     /** The user approves an initiative's tasks before their workers start. */
     readonly initiativePlanApproval?: boolean;
+    /** An approval can take a dependency off the task. */
+    readonly initiativeDependencyRemoval?: boolean;
     /** Initiatives can follow a Linear project. */
     readonly initiativeLinear?: boolean;
     /** Coordinators can suggest Linear updates. */
@@ -842,6 +844,7 @@ export function installFakeEnvironment(
     ...(options?.initiativeLastSeen ? { initiativeLastSeen: true } : {}),
     ...(options?.initiativeUsage ? { initiativeUsage: true } : {}),
     ...(options?.initiativePlanApproval ? { initiativePlanApproval: true } : {}),
+    ...(options?.initiativeDependencyRemoval ? { initiativeDependencyRemoval: true } : {}),
     ...(options?.initiativeLinear ? { initiativeLinear: true } : {}),
     ...(options?.initiativeLinearSuggestions ? { initiativeLinearSuggestions: true } : {}),
     ...(options?.initiativeRuns ? { initiativeRuns: true } : {}),
