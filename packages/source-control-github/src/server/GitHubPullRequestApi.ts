@@ -989,6 +989,7 @@ export class GitHubPullRequestApi extends Context.Service<
     ) => Effect.Effect<InstructedMergeRead, GitHubPullRequestApiError>;
     readonly runPullRequestAction: (input: {
       readonly directOnly?: DirectMerge;
+      readonly maySend?: Effect.Effect<boolean>;
       readonly cwd: string;
       readonly repository: string;
       readonly host: string;
@@ -3859,6 +3860,10 @@ export const make = Effect.gen(function* () {
 
     runPullRequestAction: Effect.fn("GitHubPullRequestApi.runPullRequestAction")(function (input) {
       const direct = input.directOnly;
+      const ifAllowed = Effect.provideService(
+        GitHubRequestPolicy.MaySend,
+        input.maySend ?? Effect.succeed(true),
+      );
       const guard = Effect.gen(function* () {
         if (!direct) return;
         const current = yield* readForInstructedMerge(input);
@@ -4025,7 +4030,7 @@ export const make = Effect.gen(function* () {
                       },
                     })
                     .pipe(Effect.map((result) => result.enablePullRequestAutoMerge?.pullRequest)),
-                ).pipe(graphql(target)),
+                ).pipe(graphql(target), ifAllowed),
               ),
             );
           }),
@@ -4258,6 +4263,7 @@ export const make = Effect.gen(function* () {
               Effect.map((result) => result.enqueuePullRequest?.mergeQueueEntry?.pullRequest),
               actionSummary,
               graphql(target),
+              ifAllowed,
             );
         }
         const capabilities = yield* readPullRequestMergeCapabilities(
@@ -4321,7 +4327,11 @@ export const make = Effect.gen(function* () {
                 ? client.MergePullRequestLegacy({ input: merge })
                 : client.MergePullRequest({ input: merge })
               ).pipe(Effect.map((result) => result.mergePullRequest?.pullRequest)),
-        ).pipe(graphql(target), Effect.provideService(GitHubRequestPolicy.SingleAttempt, !!direct));
+        ).pipe(
+          graphql(target),
+          Effect.provideService(GitHubRequestPolicy.SingleAttempt, !!direct),
+          ifAllowed,
+        );
       });
     }),
 

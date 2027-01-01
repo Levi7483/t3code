@@ -851,6 +851,7 @@ export const make = Effect.gen(function* () {
           number: input.number,
           action: input.action,
           ...(input.directOnly ? { directOnly: input.directOnly } : {}),
+          ...(input.maySend ? { maySend: input.maySend } : {}),
           ...(input.removeAgentCreditsOnMerge === true ? { removeAgentCreditsOnMerge: true } : {}),
           ...(input.stackNumber === undefined ? {} : { stackNumber: input.stackNumber }),
           ...(input.expectedStackHeads === undefined

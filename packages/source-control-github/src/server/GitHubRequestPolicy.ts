@@ -51,6 +51,11 @@ export const SingleAttempt = Context.Reference<boolean>("github/SingleAttempt", 
   defaultValue: () => false,
 });
 
+/** Asked right before each send of a request, a retry with another credential included. */
+export const MaySend = Context.Reference<Effect.Effect<boolean>>("github/MaySend", {
+  defaultValue: () => Effect.succeed(true),
+});
+
 export class GitHubApiRequestError extends Schema.TaggedError<GitHubApiRequestError>()(
   "GitHubApiRequestError",
   { host: Schema.String, operation: Schema.String, cause: Schema.Defect() },
@@ -606,6 +611,16 @@ export const make = Effect.gen(function* () {
                   }),
                 ),
               );
+            // What it reads itself is no such request, and must not ask again.
+            const maySend = (yield* MaySend).pipe(
+              Effect.provideService(MaySend, Effect.succeed(true)),
+            );
+            if (!(yield* maySend)) {
+              return yield* new GitHubApiRequestError({
+                ...context,
+                cause: new Error("This request may no longer be sent."),
+              });
+            }
             // One deadline covers the headers and the body: a host that answers headers and then
             // stalls must not hold a shared slot for undici's own five-minute body timeout.
             const answer = yield* send(

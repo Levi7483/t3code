@@ -689,6 +689,8 @@ export interface PullRequestProviderApi {
       readonly number: number;
       readonly action: PullRequestAction;
       readonly directOnly?: DirectMerge;
+      /** Asked right before each request that merges or arms a merge. None is sent once it is false. */
+      readonly maySend?: Effect.Effect<boolean>;
       readonly stackNumber?: number;
       readonly expectedStackHeads?: ReadonlyArray<PullRequestStackHead>;
       /** Hosts that can pin a merge to a head commit do; the caller has already checked it. */
