@@ -8470,9 +8470,12 @@ it.effect("a coordinator can ask while the queue works, and knows of the buttons
         yield* questions.sweep;
         yield* ask(4, plan.approve("B"));
         yield* questions.sweep;
+        yield* plans.propose({ initiativeId: id, tasks: [{ id: taskId("D"), title: "D" }] });
+        yield* ask(5, plans.sendBack({ initiativeId: id, ids: [taskId("D")], hold: true }));
+        yield* questions.sweep;
         yield* plans.propose({ initiativeId: id, tasks: [{ id: taskId("C"), title: "C" }] });
         yield* ask(
-          5,
+          6,
           plans.sendBack({
             initiativeId: id,
             ids: [taskId("C")],
@@ -8480,15 +8483,15 @@ it.effect("a coordinator can ask while the queue works, and knows of the buttons
           }),
         );
         // T3 Code tells it of the note, so both replies are unread.
-        const told = yield* t3.turnOf(id, 6);
+        const told = yield* t3.turnOf(id, 7);
         yield* TestClock.adjust("1 second");
         yield* t3.finish(told, "I'll leave it out.");
         yield* t3.checkpointSaved(told);
         yield* questions.sweep;
         expect(
           questions.approvesTasksInApp,
-          "none, proposed, approved in the turn, sent back in the turn",
-        ).toEqual([false, true, true, true]);
+          "none, proposed, approved, put on hold and sent back in the turn",
+        ).toEqual([false, true, true, true, true]);
       }).pipe(Effect.provide(install.server({ restarted: false })));
     }),
   ),
@@ -10093,6 +10096,15 @@ const usePlans = Effect.fn("usePlans")(function* (id: ThreadId) {
         ...(note === undefined ? {} : { note }),
       });
     }),
+    /** The same with the other button, which the coordinator must hear nothing of. */
+    putOnHold: Effect.fn("putOnHold")(function* (names: ReadonlyArray<string>, note: string) {
+      yield* propose(names);
+      yield* TestClock.adjust("1 second");
+      const ids = names.map((name) => InitiativeTaskId.make(name));
+      yield* plans.sendBack({ initiativeId: id, ids, note, hold: true });
+    }),
+    takeOffHold: (name: string) =>
+      plans.takeOffHold({ initiativeId: id, id: InitiativeTaskId.make(name) }),
     approve: Effect.fn("approve")(function* (name: string) {
       const { tasks: all } = yield* tasks.list(id, { plans: true });
       const task = all.find((candidate) => candidate.id === name)!;
@@ -10494,6 +10506,49 @@ it.effect("nothing is said about a send-back until the switch is on, then once o
         yield* plans.sendBack(["After a restart"]);
         yield* t3.turnOf(id, 5);
         expect(yield* plans.told).toEqual([["Early"], ["Late"], ["After a restart"]]);
+      }).pipe(Effect.provide(install.server({ restarted: true, planApproval: true })));
+    }),
+  ),
+);
+
+it.effect("a coordinator hears nothing of a hold, whether idle, busy or after a restart", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      const id = yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        yield* t3.addProject(install.checkout);
+        const { threadId: id } = (yield* t3.createIdle("Todo cleanup")).turn;
+        const plans = yield* usePlans(id);
+        // Each hold comes before a send-back, which the coordinator would otherwise hear of second.
+        yield* plans.putOnHold(["A", "B", "C"], "not yet");
+        yield* plans.sendBack(["Split"], "Split it");
+        yield* t3.finish(yield* t3.turnOf(id, 2));
+        expect(yield* plans.told).toEqual([["Split"]]);
+
+        yield* t3.send(id, "Look around");
+        const busy = yield* t3.turnOf(id, 3);
+        yield* plans.putOnHold(["D"], "");
+        yield* plans.sendBack(["Join"], "Join it");
+        yield* t3.finish(busy);
+        yield* t3.finish(yield* t3.turnOf(id, 4));
+        expect(yield* plans.told).toEqual([["Split"], ["Join"]]);
+
+        yield* plans.takeOffHold("B");
+        yield* plans.putOnHold(["E"], "not yet");
+        yield* t3.effects.drain();
+        return id;
+      }).pipe(Effect.provide(install.server({ restarted: false, planApproval: true })));
+
+      yield* TestClock.adjust("1 second");
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        const plans = yield* usePlans(id);
+        yield* plans.sendBack(["Last"]);
+        yield* t3.turnOf(id, 5);
+        yield* t3.effects.drain();
+        expect(yield* plans.told).toEqual([["Split"], ["Join"], ["Last"]]);
+        expect(t3.turnCounts(id)).toEqual([5]);
       }).pipe(Effect.provide(install.server({ restarted: true, planApproval: true })));
     }),
   ),

@@ -558,6 +558,14 @@ const makeKit = (linear: FakeLinear, outside: Outside) =>
             ids: ids.map(taskId),
             ...(note === undefined ? {} : { note }),
           }),
+        putOnHold: (ids: ReadonlyArray<string>, note?: string) =>
+          plans.sendBack({
+            initiativeId,
+            ids: ids.map(taskId),
+            hold: true,
+            ...(note === undefined ? {} : { note }),
+          }),
+        takeOffHold: (id: string) => plans.takeOffHold({ initiativeId, id: taskId(id) }),
         continueQueue: (stoppedAt: string) => plans.continueQueue({ initiativeId, stoppedAt }),
         setWorkerLimit: (limit: number) => plans.setWorkerLimit({ initiativeId, limit }),
         /** The tasks with their plans, and the queue, as a client's list shows them. */

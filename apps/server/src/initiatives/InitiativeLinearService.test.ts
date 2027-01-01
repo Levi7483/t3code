@@ -1785,6 +1785,35 @@ it.effect("unlinking keeps the copies that are proposed, approved or waited for"
   ),
 );
 
+it.effect("a hold outlasts its Linear issue being closed, and the link itself", () =>
+  withServer((kit) =>
+    Effect.gen(function* () {
+      const { linear } = kit;
+      for (const number of [1, 2]) linear.issue(number);
+      const website = yield* linked(kit);
+      const [closed, other] = [1, 2].map(website.taskOf);
+      yield* website.propose([{ id: closed! }, { id: other! }]);
+      yield* website.putOnHold([closed!, other!], "Not yet");
+      const holds = Effect.map(website.planned, ({ tasks }) =>
+        tasks.map(({ id, plan }) => [id, plan!.approval, plan!.onHold?.note]),
+      );
+      const both = [
+        [closed!, "none", "Not yet"],
+        [other!, "none", "Not yet"],
+      ];
+      linear.issue(1, { state: done });
+      yield* website.refresh();
+      expect(yield* holds).toEqual([[closed!, "none", undefined], both[1]]);
+      linear.issue(1, { state: started });
+      yield* website.refresh();
+      expect(yield* holds).toEqual(both);
+      const { linkId } = (yield* website.status).project!;
+      expect(yield* website.unlink(linkId)).toEqual({ removed: 0, kept: 2 });
+      expect(yield* holds).toEqual(both);
+    }),
+  ),
+);
+
 it.effect("unlinking queues no task that its Linear issue was holding back", () =>
   withServer((kit) =>
     Effect.gen(function* () {

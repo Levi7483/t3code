@@ -573,6 +573,65 @@ it.effect(
     ),
 );
 
+it.effect("a supervised run stays on for a task on hold, and says nothing about it", () =>
+  withRunService((kit) =>
+    Effect.gen(function* () {
+      const server = yield* kit.serve;
+      const run = yield* kit.create(server);
+      yield* run.start({ supervised: true });
+      yield* TICK;
+      yield* run.propose([proposal("Later")]);
+      yield* kit.endTurn(run.initiativeId);
+      yield* TestClock.adjust("2 minutes");
+      yield* kit.endTurn(run.initiativeId);
+      for (const change of [
+        () => run.putOnHold(["Later"], "Not yet"),
+        () => run.takeOffHold("Later"),
+      ]) {
+        yield* change();
+        yield* TestClock.adjust("20 minutes");
+        expect(yield* run.told()).toEqual([ON, IDLE]);
+        expect(yield* run.state).toBe("running");
+      }
+      yield* run.putOnHold(["Later"]);
+      yield* run.update("Later", { resolution: "canceled" });
+      yield* TestClock.adjust("2 minutes");
+      expect(yield* run.ended).toMatchObject({ reason: "nothing-left" });
+    }),
+  ),
+);
+
+it.effect("an unattended run leaves a task on hold alone, and says whose hold it is", () =>
+  withRunService((kit) =>
+    Effect.gen(function* () {
+      const server = yield* kit.serve;
+      const run = yield* kit.create(server);
+      yield* run.running();
+      yield* run.propose([proposal("Later", inside), proposal("Waiting")]);
+      yield* run.create("New");
+      yield* run.putOnHold(["Later"], "Not yet");
+      yield* TestClock.adjust("90 seconds");
+      expect(yield* run.approvals).toEqual({ Later: "none", Waiting: "proposed", New: "none" });
+      expect(yield* run.told()).toEqual([ON, IDLE]);
+      const [idle] = yield* kit.sql<{ readonly text: string }>`
+        SELECT json_extract(payload_json, '$.text') AS "text"
+        FROM orchestration_v2_projection_messages
+        WHERE thread_id = ${run.initiativeId} AND message_id LIKE '%:idle:%'
+      `;
+      expect(idle!.text.split("\n").filter((line) => line.startsWith('- "'))).toEqual([
+        '- "Later": the user put it on hold, so leave it alone until they bring it up',
+        `- "Waiting": it waits for the user's approval`,
+        `- "New": it hasn't been proposed`,
+      ]);
+      // Lifting a hold approves nothing either.
+      yield* run.takeOffHold("Later");
+      yield* TICK;
+      expect((yield* run.approvals).Later).toBe("proposed");
+      expect((yield* kit.sql`SELECT * FROM initiative_worker_starts`).length).toBe(0);
+    }),
+  ),
+);
+
 it.effect("a coordinator that the user stopped is left alone until they write to it", () =>
   withRunService((kit) =>
     Effect.gen(function* () {

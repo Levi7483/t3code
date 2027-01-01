@@ -1491,7 +1491,7 @@ it.effect("a coordinator sees where each of its proposals stands, and no tool de
       const sql = yield* SqlClient.SqlClient;
       const { initiativeId } = website;
       const waitsFor = [taskId("Proposed")];
-      const ids = ["Proposed", "Waiting", "Changed", "Stuck", "Sent back"].map(taskId);
+      const ids = ["Proposed", "Waiting", "Changed", "Stuck", "Sent back", "On hold"].map(taskId);
       yield* plans.propose({
         initiativeId,
         tasks: ids.map((id) => ({
@@ -1512,6 +1512,7 @@ it.effect("a coordinator sees where each of its proposals stands, and no tool de
       yield* sql`UPDATE initiative_task_plans SET problem = 'No such model.' WHERE task_id = 'Stuck'`;
       yield* TestClock.setTime(1_000);
       yield* plans.sendBack({ initiativeId, ids: [taskId("Sent back")], note: "Split it" });
+      yield* plans.sendBack({ initiativeId, ids: [taskId("On hold")], note: "Not yet", hold: true });
       yield* website.create("Later");
 
       const nothing = { waitsFor: [], queued: false };
@@ -1530,6 +1531,11 @@ it.effect("a coordinator sees where each of its proposals stands, and no tool de
           ...nothing,
           approval: "none",
           sentBack: { at: "1970-01-01T00:00:01.000Z", note: "Split it" },
+        },
+        "On hold": {
+          ...nothing,
+          approval: "none",
+          onHold: { at: "1970-01-01T00:00:01.000Z", note: "Not yet" },
         },
         Later: { ...nothing, approval: "none" },
       };

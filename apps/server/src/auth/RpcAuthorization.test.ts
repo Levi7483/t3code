@@ -126,6 +126,7 @@ describe("RPC authorization scopes", () => {
       WS_METHODS.initiativePlanApprove,
       WS_METHODS.initiativePlanWithdraw,
       WS_METHODS.initiativePlanSendBack,
+      WS_METHODS.initiativePlanTakeOffHold,
       WS_METHODS.initiativePlanSetWorkerLimit,
       WS_METHODS.initiativePlanContinue,
       WS_METHODS.initiativeLastSeenMark,
