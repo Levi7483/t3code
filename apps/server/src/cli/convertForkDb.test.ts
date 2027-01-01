@@ -20,7 +20,11 @@ import { runServicePreflight } from "../cloud/servicePreflight.ts";
 import { SERVICE_LAUNCHER_PROTOCOL } from "../cloud/serviceProtocol.ts";
 import * as ServerConfig from "../config.ts";
 import { initializeV2Database } from "../persistence/initializeV2Database.ts";
-import { forkMigrationManifest, migrationManifest, runMigrations } from "../persistence/Migrations.ts";
+import {
+  forkMigrationManifest,
+  migrationManifest,
+  runMigrations,
+} from "../persistence/Migrations.ts";
 import { migrationSchemaQuery } from "../persistence/migrationSchema.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
