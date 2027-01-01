@@ -419,7 +419,8 @@ const make = Effect.gen(function* () {
       return task === undefined || since === undefined ? [] : [{ task, since, userRaised }];
     });
     if (held.length === 0) return;
-    // Schedules, guests, agents and T3 itself can also write messages that count as the user's.
+    // Schedules, guests, agents, T3 itself and the app by itself (`idleCompaction`) can also write
+    // messages that count as the user's.
     const [last] = yield* sql<{ readonly at: string | null }>`
       SELECT MAX(created_at) AS "at" FROM orchestration_v2_projection_messages
       WHERE thread_id = ${initiativeId} AND role = 'user'
@@ -432,6 +433,7 @@ const make = Effect.gen(function* () {
         AND payload_json ->> '$.notification' IS NULL
         AND payload_json ->> '$.delegatedCompletion' IS NULL
         AND payload_json ->> '$.workflowScript' IS NULL
+        AND payload_json ->> '$.idleCompaction' IS NULL
     `;
     const writtenAt = last?.at ?? "";
     const refused = held.filter(({ since, userRaised }) => !userRaised || writtenAt <= since);

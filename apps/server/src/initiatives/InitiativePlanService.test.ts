@@ -658,6 +658,10 @@ it.effect("a task on hold is proposed again only once the user has brought it up
         "the user, web": [fromUser, true],
         "the user, mobile": [{ creationSource: "mobile" }, true],
         "the user, in another chat": [{ threadId: thread }, false],
+        "the app, compacting when the user returns": [
+          { text: "/compact", idleCompaction: "onReturn" },
+          false,
+        ],
         "an answer of the coordinator": [{ role: "assistant", createdBy: "agent" }, false],
         "an agent": [{ createdBy: "agent", creationSource: "mcp" }, false],
         "another thread": [{ senderThreadId: thread }, false],
