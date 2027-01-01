@@ -5,7 +5,8 @@ import * as NodeSqlite from "node:sqlite";
 
 import * as Migrator from "effect/sql/Migrator";
 
-import { BUILD_MIGRATION_HEAD } from "./Migrations.ts";
+import { migrationSchemaQuery } from "./migrationSchema.ts";
+import { BUILD_MIGRATION_HEAD, type MigrationSnapshot, classifyMigrations } from "./Migrations.ts";
 
 // Creating a new database can discard committed pages in a previous database's WAL.
 export function missingDatabaseError(databasePath: string) {
@@ -32,7 +33,7 @@ export function missingDatabaseError(databasePath: string) {
 /** Read the history startup will see. An unreadable history is unknown. */
 export function recordedMigrations(
   databasePath: string,
-): ReadonlyArray<{ readonly id: number; readonly name: string }> | Migrator.MigrationError | null {
+): (MigrationSnapshot & { databasePath: string }) | Migrator.MigrationError | null {
   let db: NodeSqlite.DatabaseSync;
   try {
     db = new NodeSqlite.DatabaseSync(databasePath, { readOnly: true });
@@ -43,19 +44,33 @@ export function recordedMigrations(
     // The first V2 start imports this file before running migrations.
     return NodePath.basename(databasePath) === "statev2.sqlite"
       ? recordedMigrations(NodePath.join(NodePath.dirname(databasePath), "state.sqlite"))
-      : [];
+      : { databasePath, schema: new Set(), recorded: [], fork: [] };
   }
   try {
-    const hasTable = db
-      .prepare(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'",
-      )
-      .get();
-    if (hasTable === undefined) return [];
-    return db
-      .prepare("SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id")
-      .all()
-      .map((row) => ({ id: Number(row.migration_id), name: String(row.name) }));
+    db.exec("BEGIN");
+    const schema = new Set(
+      db
+        .prepare(migrationSchemaQuery)
+        .all()
+        .map((row) => String(row.name)),
+    );
+    const rows = (table: "effect_sql_migrations" | "fork_sql_migrations") =>
+      schema.has(table)
+        ? db
+            .prepare(`SELECT migration_id AS id,name FROM ${table} ORDER BY migration_id`)
+            .all()
+            .map(({ id, name }) => {
+              if (typeof id !== "number" || typeof name !== "string")
+                throw new Error("Malformed migration record");
+              return { id, name };
+            })
+        : [];
+    return {
+      databasePath,
+      schema,
+      recorded: rows("effect_sql_migrations"),
+      fork: rows("fork_sql_migrations"),
+    };
   } catch {
     return null;
   } finally {
@@ -71,9 +86,12 @@ export function recordedMigrations(
  * build may have recorded more than this build knows. Undefined when the database is unreadable. */
 export function databaseMigrationHead(databasePath: string): number | undefined {
   const recorded = recordedMigrations(databasePath);
-  return recorded === null || "message" in recorded
-    ? undefined
-    : Math.max(BUILD_MIGRATION_HEAD, ...recorded.map(({ id }) => id));
+  if (recorded === null || "message" in recorded) return undefined;
+  const state = classifyMigrations(recorded);
+  if (state.reason === undefined && state.legacy) return undefined;
+  const head = recorded.recorded.at(-1)?.id ?? 0;
+  if (head > BUILD_MIGRATION_HEAD) return head;
+  return state.reason === undefined ? BUILD_MIGRATION_HEAD : undefined;
 }
 
 /** Bytes in pages SQLite uses, without the freelist. Undefined when the database cannot be read. */

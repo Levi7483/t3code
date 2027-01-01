@@ -3,6 +3,7 @@ import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
 import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { isRuntimeModeAbove } from "@t3tools/contracts/providerPolicy";
 import { ProjectScript } from "@t3tools/contracts/project";
 import {
   type ProviderInstanceConfig,
@@ -407,6 +408,7 @@ export class ServerSettingsService extends Context.Service<
     readonly managedPolicy?: ManagedPolicySummary | undefined;
 
     readonly getSettings: Effect.Effect<ServerSettings, ServerSettingsError>;
+    readonly defaultRuntimeModeClamped?: (projectId: ProjectId) => Effect.Effect<boolean>;
 
     readonly updateSettings: (
       patch: ServerSettingsPatch,
@@ -432,8 +434,10 @@ export class ServerSettingsService extends Context.Service<
       patch?: ProjectSettingsOverrides,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
+    /** `requireDecoded` fails where reads give defaults or leave out an instance with a bad key. */
     readonly withSettingsSnapshot: <A, E, R>(
       use: (settings: ServerSettings) => Effect.Effect<A, E, R>,
+      options?: { readonly requireDecoded?: boolean },
     ) => Effect.Effect<A, E | ServerSettingsError, R>;
 
     readonly streamChanges: Stream.Stream<ServerSettings>;
@@ -586,6 +590,7 @@ export const readServerSettingsFromDisk = Effect.gen(function* () {
 }).pipe(Effect.withSpan("ServerSettings.readServerSettingsFromDisk"));
 
 type ServerSettingsFileReport =
+  | { readonly _tag: "Unreadable"; readonly settingsPath: string; readonly reason: string }
   | { readonly _tag: "Rejected"; readonly settingsPath: string; readonly reason: string }
   | {
       readonly _tag: "SkippedProviderInstances";
@@ -593,14 +598,18 @@ type ServerSettingsFileReport =
       readonly skippedProviderInstanceIds: ReadonlyArray<string>;
     };
 
-/** Why the server rejected the settings file or skipped invalid providerInstances keys on load. */
+/** Report read errors, rejected settings and skipped provider instances. A missing file is normal. */
 export const readServerSettingsFileReport = Effect.gen(function* () {
   const { settingsPath } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
   const { settings: managed } = yield* ManagedPolicy.ManagedPolicy;
-  const raw = yield* fs.readFileString(settingsPath).pipe(Effect.option);
-  if (Option.isNone(raw)) return Option.none<ServerSettingsFileReport>();
-  const { failure, skippedProviderInstances } = decodeSettingsFile(raw.value, managed);
+  const raw = yield* Effect.result(fs.readFileString(settingsPath));
+  if (raw._tag === "Failure") {
+    const reason = raw.failure.reason._tag;
+    if (reason === "NotFound") return Option.none<ServerSettingsFileReport>();
+    return Option.some<ServerSettingsFileReport>({ _tag: "Unreadable", settingsPath, reason });
+  }
+  const { failure, skippedProviderInstances } = decodeSettingsFile(raw.success, managed);
   if (failure !== undefined) {
     const squashed = Cause.squash(failure);
     return Option.some<ServerSettingsFileReport>({
@@ -1468,6 +1477,19 @@ const make = Effect.gen(function* () {
   const reloadSettings = Cache.invalidate(settingsCache, cacheKey).pipe(
     Effect.andThen(Cache.get(settingsCache, cacheKey)),
   );
+  const reloadDecodedSettings = reloadSettings.pipe(
+    Effect.tap(({ parseFailure }) =>
+      Option.isSome(parseFailure)
+        ? Effect.fail(
+            new ServerSettingsError({
+              settingsPath,
+              operation: "read-file",
+              cause: parseFailure.value,
+            }),
+          )
+        : Effect.void,
+    ),
+  );
 
   const materializeSettingsSecrets = Effect.fn("serverSettings.materializeSettingsSecrets")(
     function* (settings: ServerSettings): Effect.fn.Return<ServerSettings, ServerSettingsError> {
@@ -1764,14 +1786,7 @@ const make = Effect.gen(function* () {
   ): Effect.Effect<ServerSettings, ServerSettingsError> =>
     writeSemaphore.withPermits(1)(
       Effect.gen(function* () {
-        const { settings: current, parseFailure, skippedProviderInstances } = yield* reloadSettings;
-        if (Option.isSome(parseFailure)) {
-          return yield* new ServerSettingsError({
-            settingsPath,
-            operation: "read-file",
-            cause: parseFailure.value,
-          });
-        }
+        const { settings: current, skippedProviderInstances } = yield* reloadDecodedSettings;
         if (guard) {
           // Stored settings contain redaction markers in place of the credentials being compared.
           const snapshot = yield* getMaterializedSettings;
@@ -1850,8 +1865,26 @@ const make = Effect.gen(function* () {
       }),
     );
 
-  const withSettingsSnapshot: ServerSettingsService["Service"]["withSettingsSnapshot"] = (use) =>
-    writeSemaphore.withPermits(1)(getMaterializedSettings.pipe(Effect.flatMap(use)));
+  const withSettingsSnapshot: ServerSettingsService["Service"]["withSettingsSnapshot"] = (
+    use,
+    options,
+  ) =>
+    writeSemaphore.withPermits(1)(
+      (options?.requireDecoded
+        ? reloadDecodedSettings.pipe(
+            Effect.filterOrFail(
+              ({ skippedProviderInstances }) => skippedProviderInstances.ids.length === 0,
+              () =>
+                new ServerSettingsError({
+                  settingsPath,
+                  operation: "read-file",
+                  cause: "Invalid provider instance keys",
+                }),
+            ),
+          )
+        : Effect.void
+      ).pipe(Effect.andThen(getMaterializedSettings), Effect.flatMap(use)),
+    );
 
   // Changes carry secrets read under the lock, so a late consumer can't pair them with a later save.
   const revalidateAndEmit = writeSemaphore.withPermits(1)(
@@ -2007,6 +2040,19 @@ const make = Effect.gen(function* () {
     start,
     ready: Deferred.await(startedDeferred),
     getSettings: getMaterializedSettings,
+    defaultRuntimeModeClamped: Effect.fn("ServerSettings.defaultRuntimeModeClamped")(function* (
+      projectId: ProjectId,
+    ) {
+      const ceiling = managedPolicy?.limits?.maxRuntimeMode;
+      // Locked defaults are validated against the ceiling when loading the policy.
+      if (ceiling === undefined || managed.lockedPaths.includes("defaultRuntimeMode")) return false;
+      const settings = yield* getSettingsFromCache.pipe(Effect.orElseSucceed(() => null));
+      if (!settings) return true;
+      const chosen =
+        settings.projectSettingsOverrides[projectId]?.defaultRuntimeMode ??
+        settings.defaultRuntimeMode;
+      return isRuntimeModeAbove(chosen, ceiling);
+    }),
     updateSettings: (patch, guard) =>
       updateAndPersistSettings(
         patch,

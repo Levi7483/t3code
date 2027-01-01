@@ -86,7 +86,7 @@ export const initializeV2Database = Effect.fn("initializeV2Database")(function* 
       return Effect.promise(() => worker.terminate());
     });
     // Check the exact snapshot before it can become the permanent V2 database.
-    yield* checkDatabaseFile(snapshotPath);
+    yield* checkDatabaseFile(snapshotPath, { sourcePath });
     yield* fs.link(snapshotPath, destinationPath).pipe(
       Effect.catchIf(
         (error) => error.reason._tag === "AlreadyExists",

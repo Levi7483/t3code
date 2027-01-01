@@ -49,10 +49,19 @@ import { decisionId, decisionsMeant, missingFields, sameTasks } from "./runInter
 
 const Text = Schema.NullOr(Schema.String);
 
+const StoredFinish = Schema.Union([
+  /** Accepted, and carried out once a look at the host finds the interview as the user saw it. */
+  Schema.Struct({ state: Schema.Literal("checking"), fingerprint: Schema.String }),
+  /** Not carried out. The interview is open again. */
+  Schema.Struct({ state: Schema.Literal("given-back"), reason: Schema.String }),
+]);
+
 const StoredRun = Schema.Struct({
   runId: InitiativeRunId,
   coordinatorThreadId: ThreadId,
   goal: Schema.String,
+  /** Its questions wait for the user, and T3 answers none. */
+  supervised: Schema.BooleanFromBit,
   state: InitiativeRunState,
   round: Schema.Int,
   revision: Schema.Int,
@@ -74,6 +83,7 @@ const StoredRun = Schema.Struct({
   reviewState: Schema.NullOr(InitiativeRunReviewState),
   reviewTries: Schema.Int,
   reviewCovers: Text,
+  finish: Schema.NullOr(Schema.fromJsonString(StoredFinish)),
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });
@@ -177,6 +187,8 @@ interface OpenInput {
   readonly runId: InitiativeRunId;
   readonly initiativeId: ThreadId;
   readonly goal: string;
+  /** It then starts without first questions, as they can come at any time. */
+  readonly supervised?: boolean | undefined;
   readonly endsAt?: string | null | undefined;
   readonly questionsUntil?: string | null | undefined;
   readonly defaultBranch?: string | null | undefined;
@@ -193,6 +205,7 @@ interface MoveInput {
         Pick<
           StoredRun,
           | "goal"
+          | "supervised"
           | "endsAt"
           | "questionsUntil"
           | "round"
@@ -206,6 +219,7 @@ interface MoveInput {
           | "reviewState"
           | "reviewTries"
           | "reviewCovers"
+          | "finish"
         >
       > & {
         readonly ended?: {
@@ -392,6 +406,8 @@ const RUN_BOOKKEEPING = [
   "idleAskedAt",
   "reviewTries",
   "reviewCovers",
+  // Shown, but the user's own finish must not count as something they haven't seen.
+  "finish",
 ];
 const PULL_REQUEST_BOOKKEEPING = [
   "headBranch",
@@ -402,7 +418,15 @@ const PULL_REQUEST_BOOKKEEPING = [
   "seenAt",
 ];
 
-const JSON_FIELDS = ["taskIds", "workerIds", "belowNumbers", "earlierHeads", "options", "pick"];
+const JSON_FIELDS = [
+  "taskIds",
+  "workerIds",
+  "belowNumbers",
+  "earlierHeads",
+  "options",
+  "pick",
+  "finish",
+];
 const columnOf = (field: string) =>
   field.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`) +
   (JSON_FIELDS.includes(field) ? "_json" : "");
@@ -870,16 +894,18 @@ const make = Effect.gen(function* () {
             return yield* refuse("wrong-status", "This initiative already has an autonomous run.");
           }
           const at = yield* now;
+          const supervised = input.supervised ?? false;
           const run: StoredRun = {
             runId,
             coordinatorThreadId: initiativeId,
             goal,
-            state: "first-questions",
+            supervised,
+            state: supervised ? "running" : "first-questions",
             round: 1,
             revision: 0,
             startedAt: at,
             activeSince: at,
-            questionsUntil: input.questionsUntil ?? null,
+            questionsUntil: supervised ? null : (input.questionsUntil ?? null),
             endsAt: input.endsAt ?? null,
             endedAt: null,
             endReason: null,
@@ -894,6 +920,7 @@ const make = Effect.gen(function* () {
             reviewState: null,
             reviewTries: 0,
             reviewCovers: null,
+            finish: null,
             createdAt: at,
             updatedAt: at,
           };
@@ -936,6 +963,8 @@ const make = Effect.gen(function* () {
           const at = yield* now;
           const next: StoredRun = {
             ...run,
+            // Closing the interview or going on with the run drops a finish.
+            ...(state === run.state ? {} : { finish: null }),
             ...given(rest),
             ...(goal === undefined ? {} : { goal: yield* checkGoal(goal) }),
             state,

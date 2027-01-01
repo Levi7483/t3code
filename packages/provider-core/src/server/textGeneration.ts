@@ -69,6 +69,8 @@ export interface ThreadTitleGenerationInput {
   projectTitle?: string | undefined;
   previousTitle?: string | undefined;
   forkSource?: ThreadTitleForkSource | undefined;
+  /** Titles of the existing threads the message names by chip, link, or id. */
+  referencedThreadTitles?: ReadonlyArray<string> | undefined;
   attachments?: ReadonlyArray<ChatAttachment> | undefined;
   instructions?: string | undefined;
   modelSelection: ModelSelection;
@@ -78,6 +80,8 @@ export interface ThreadTitleGenerationInput {
 export interface ThreadTitleGenerationResult {
   title: string;
   needsRefinement?: boolean | undefined;
+  /** The model would not title the thread, so `title` is not one. */
+  declined?: boolean | undefined;
 }
 
 export interface ReviewGuideStackLayer {
@@ -152,6 +156,13 @@ export interface WaitingQuestionsResult {
   settled: ReadonlyArray<number>;
 }
 
+/** Where a task stood when the run started, as T3 saved it itself. */
+export type GoalFitBoard =
+  | { readonly state: "unchanged" }
+  /** With its text from then. */
+  | { readonly state: "changed"; readonly title: string; readonly description: string }
+  | { readonly state: "added-later" };
+
 export interface GoalFitInput {
   cwd: string;
   /** Of an initiative's autonomous run. */
@@ -159,6 +170,8 @@ export interface GoalFitInput {
   /** Of a task that its coordinator proposed. */
   title: string;
   description: string;
+  /** Null when T3 doesn't know. */
+  board: GoalFitBoard | null;
   modelSelection: ModelSelection;
   projectId?: ProjectId | null | undefined;
 }
@@ -168,7 +181,35 @@ export interface GoalFitResult {
   reason: string;
 }
 
+export interface MergeInstructionInput {
+  cwd: string;
+  modelSelection: ModelSelection;
+  projectId?: ProjectId;
+  instruction: string;
+  previous: string;
+  context: readonly string[];
+  automatic: boolean;
+  later: readonly string[];
+  pullRequests: ReadonlyArray<{
+    host: string;
+    repository: string;
+    number: number;
+    expectedBaseBranch: string;
+    expectedHeadSha: string;
+  }>;
+}
+
 export interface ProviderTextGeneration {
+  readonly judgeMergeInstruction: (input: MergeInstructionInput) => Effect.Effect<
+    {
+      readonly decisions: ReadonlyArray<{
+        readonly number: number;
+        readonly verdict: "yes" | "no" | "unsure";
+      }>;
+    },
+    TextGenerationError
+  >;
+
   readonly generateTranscriptionPostProcessing: (
     input: TranscriptionPostProcessingInput,
   ) => Effect.Effect<TranscriptionPostProcessingResult, TextGenerationError>;

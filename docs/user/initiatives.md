@@ -48,13 +48,23 @@ To remove the banner above the message box in all your initiatives, select **Hid
 
 You can also approve a task that nobody proposed, such as one you added or one from Linear, from its menu, its page, or by dragging it to **Queued** on the board. If an agent or Linear changes an approved task, it needs approval again. Your own edits don't.
 
-**A go-ahead in chat doesn't count.** Neither does one saved in the instructions or in memory, such as "work through all the stages without asking". The coordinator can still propose the tasks, but it can't approve them. You do that in the app, or T3 Code does it for the goal you set in autonomous mode. Without approval, the coordinator can write to workers it already has, for example to have one merge its pull request, and start workers that review existing work. A review worker that belongs to no task is marked **Not in the plan**.
+**A go-ahead in chat doesn't count.** Neither does one saved in the instructions or in memory, such as "work through all the stages without asking". The coordinator can still propose the tasks, but it can't approve them. You do that in the app, or T3 Code does it for the goal you set in autonomous mode. Without approval, the coordinator can write to workers it already has, for example to ask for test results, and start workers that review existing work. A review worker that belongs to no task is marked **Not in the plan**.
+
+### Ask the coordinator to merge
+
+After you review the work, tell the coordinator which pull requests to merge. For example, write "Merge #12 and #13" or "Merge all ready PRs in my fork". You only need to ask in the coordinator chat. For wording like "merge them", T3 Code asks your [text generation model](./text-generation.md) to check what you meant. If it can't tell or the model is unavailable, name the pull requests in a new message.
+
+The instruction lasts 24 hours. You can withdraw it in the same chat before T3 Code sends the merge. If the reviewed commit or target changes, send a new instruction after reviewing the change. The coordinator verifies dependencies, holds, CI results and reviews for each pull request. Finishing the interview alone never authorizes a merge.
+
+This works for the project's origin on github.com without a merge queue. If the host is unsupported or your provider refuses, review the pull request in the app.
 
 ### The queue
 
 T3 Code starts queued tasks in order, also while you're away, as long as the server runs. **Workers at once** in the **Tasks** tab sets how many may run: 3 at first, and up to 10. At 0, nothing new starts. Lowering it stops no one. A worker that waits for your answer doesn't count, and your own messages and reviews always go through.
 
 In a Git repository, each worker gets its own worktree and branch. It starts from the newest code on `origin` or in your project folder. If the two have gone separate ways, it starts from `origin`, and the task says how many of your commits aren't in it. In a folder without Git, one queued task at a time runs in the folder.
+
+A worktree and its dependencies need disk space, so T3 Code starts a worker only when 4 GiB fits beside the workers already being set up and 5 GiB stays free (5% on a disk under 100 GiB). A task without enough space says so and starts by itself once there is room. The same goes for agents' helpers that get their own worktree. Threads you start yourself don't wait. T3 Code deletes nothing to make room.
 
 A queued task says what it waits for. A task that waits for another one starts once that one is done, which usually means that its pull request is merged; in autonomous mode it starts earlier. If the other task's worker failed or hit a usage limit, settling, archiving or deleting that worker is not enough, because its work may be incomplete. Closing its Linear issue is not enough either: mark the task done to let the next one start. If the other task is canceled, the task keeps waiting until you or the coordinator change it.
 
@@ -79,21 +89,35 @@ The board shows the same tasks in columns: **To do**, **Queued**, **Working**, *
 - Drag a card from **To do** to **Queued** to approve it at that place, and back to withdraw it. Before you let go, **Queued** says whether it would start now or what it would wait for. Drag inside either column to change the order of the work. The other columns fill by themselves as workers, pull requests and linked Linear issues change, so you can't drag a card there. A card's menu can move it too, and marks its task done or cancels it.
 - Select a card's title to open its task beside the board, where you can edit it, mark it done or cancel it. **New task** adds one. What you type is also there in the **Tasks** tab until you save it. Back closes the task first, and then leaves the board.
 - **Needs you** holds everything that waits for you, longest wait first: tasks, workers without a task, and the coordinator. Answer questions and approvals there without opening a thread. **Explain** on a question opens the explanation beside the board, and the question stays there to answer. No other question can be answered next to it until you close it or select **Answer** on another card. Back closes it.
+- **In review** holds only work with an open pull request that still waits for a review or checks. Other stopped work is listed above the columns with the reason: it's ready to merge, it has no open pull request, or its pull request can't be read. Select a title to open the task.
+- **Done** shows the five latest completions. The older ones are together under **Show older completions**, and tasks without a recorded completion time come last.
+- The board leaves out what needs nothing from you: the failure of a worker whose task is finished or whose replacement succeeded on the same pull requests, and unstarted copies of a task with the same issue. The copies stay in the **Tasks** tab, and the workers in the **Overview** panel.
 - Workers without a task are otherwise not on the board. The line above the columns says how many there are and opens them in the **Overview** panel.
 - Select **Mark as seen**, and the board says above the columns what has changed since then, such as "2 finished, 3 new", until you select it again. Select a count to see its tasks. Everyone who is signed in to the same server shares this, on all their devices.
 
 ## Autonomous mode
 
-In autonomous mode an initiative works toward a goal while you are away. T3 Code approves the tasks that belong to the goal and starts them, and the agents decide what they would otherwise ask you. They save what they decide, and every pull request stays a draft until you have gone through those decisions.
+In autonomous mode an initiative works toward a goal while you are away. T3 Code approves the tasks that belong to the goal and starts them, and the agents decide what they would otherwise ask you. They save what they decide, and every pull request stays a draft until you have gone through those decisions. If you stay available, you can have it [ask you instead](#answer-the-questions-yourself).
 
 ### Turn it on
 
 1. Turn on **Autonomous mode** in the **Overview** panel, or select **Turn on autonomous mode** in the command palette.
-2. Check the goal. Only tasks that belong to it start by themselves, so say what should be done and what shouldn't. You can also set an end time, and have a second model agree before a task is approved.
+2. Check the goal. Only tasks that belong to it start by themselves, so say what should be done and what shouldn't. You can also set an end time, and have a second model agree before a task is approved. With a goal such as "Finish all tasks on the board", T3 Code tells that model which tasks were open on the board when the run first started, also after you continue the run or change its goal. A new run counts the board again. Without a second model, the coordinator alone judges which tasks belong to the goal.
 3. Tick the waiting tasks you approve now, then select **Turn on**.
 4. Stay for the first questions. The coordinator asks what it has to know before it starts, and nothing starts until you have answered. After 15 minutes without an answer, or when you select **Skip questions**, it goes on without you.
 
 The server has to keep running, so leave the computer on. An agent whose [permission mode](./permission-modes.md) asks before it acts still waits for you: T3 Code never gives a permission for you.
+
+### Answer the questions yourself
+
+Turn on **Ask me when a question comes up** before you select **Turn on**. T3 Code then never answers for you, no matter how long a question waits, and neither can the coordinator or another agent.
+
+- Work starts at once, without a separate time for first questions. Questions appear where they do outside autonomous mode, under **Needs you** on the board and in the initiative's chat.
+- Only the work that needs your answer waits. Other tasks that belong to the goal go on and start by themselves, and the waiting work goes on when you answer.
+- The run stays on while a question, a permission request or a proposed task waits for you. It still ends at the end time, when workers keep failing, or when you turn it off.
+- Agents still make choices that are easy to undo by themselves. You go through those at the end, and the pull requests stay drafts until then.
+
+To change this during a run, turn autonomous mode off, then on again with the other choice. If you turn the setting off, agents also decide the questions that are still open. A worker that is in the middle of a turn follows the new choice from its next turn.
 
 ### While you are away
 
@@ -119,6 +143,8 @@ Each decision that needs your answer shows its number and the total. **One-way d
 Not sure about a decision? Select **Explain**: the explanation opens beside the interview, where you can ask more while you answer. Drag its left edge to resize it. In a narrow window it covers part of the interview until you close it.
 
 To see one question at a time instead of one long page, turn on **Show interview questions one at a time** under **Settings → Appearance**. Saving an answer then takes you to the next question without one, and you can skip a question and return to it. **Overview** has the goal and any problems. **Summary** has your answers, the small choices, what is left for you and the pull requests, and is where you finish. An open explanation follows you: it closes when the next question has none. You can switch at any time without losing answers or your place.
+
+After you finish, T3 Code checks the pull requests once more, which can take a while with many of them. You can leave the page. Nothing is settled or marked ready until that check is over. If an agent added something in the meantime, the interview opens again with your answers and the reason.
 
 You can stop halfway and come back; saved answers stay. If a decision was answered somewhere else while you were writing your own answer, you choose which one to keep.
 

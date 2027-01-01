@@ -38,6 +38,7 @@ import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
 import * as ProjectEnrichmentService from "../src/project/ProjectEnrichmentService.ts";
 import * as ProjectFaviconResolver from "../src/project/ProjectFaviconResolver.ts";
 import * as ProjectService from "../src/project/ProjectService.ts";
+import * as RepositoryOrigin from "../src/initiatives/RepositoryOrigin.ts";
 import * as RepositoryIdentityResolver from "../src/project/RepositoryIdentityResolver.ts";
 import * as T3ProjectFileLoader from "../src/project/T3ProjectFileLoader.ts";
 import * as PullRequestProviderRegistry from "../src/pullRequest/PullRequestProviderRegistry.ts";
@@ -68,8 +69,16 @@ type InitiativesLayer = Layer.Layer<
 >;
 
 /** The real policy, on a server without a run unless it is given one. */
-export const layerRunPullRequestPolicy = (initiatives: InitiativesLayer = layerNoInitiatives) =>
+export const layerRunPullRequestPolicy = (
+  initiatives: InitiativesLayer = layerNoInitiatives,
+  origin?: (cwd: string) => string | null,
+) =>
   RunPullRequestPolicy.layer.pipe(
+    Layer.merge(
+      Layer.succeed(RepositoryOrigin.RepositoryOrigin, {
+        keyOf: (cwd) => Effect.succeed(origin?.(cwd) ?? null),
+      }),
+    ),
     Layer.provide(
       Layer.mergeAll(
         initiatives,
@@ -84,6 +93,7 @@ export const layerRunPullRequestPolicy = (initiatives: InitiativesLayer = layerN
   );
 
 export interface PullRequestServiceHarnessOptions {
+  readonly origin?: (cwd: string) => string | null;
   readonly settings?: ServerSettings;
   readonly rateLimits?: SourceControlRateLimit.SourceControlRateLimit["Service"];
   readonly projects?: ReadonlyArray<OrchestrationProjectShell>;
@@ -294,7 +304,7 @@ export function makePullRequestServiceHarness(
     ).pipe(Layer.provideMerge(NodeCrypto.layer));
 
     const layerAll = PullRequestService.layer.pipe(
-      Layer.provideMerge(layerRunPullRequestPolicy(layerInitiatives)),
+      Layer.provideMerge(layerRunPullRequestPolicy(layerInitiatives, input.origin)),
       Layer.provideMerge(layerDeps),
     );
     const context = yield* Layer.build(layerAll).pipe(Effect.orDie);

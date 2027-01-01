@@ -39,6 +39,7 @@ import * as PeerForwarding from "../src/peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../src/peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../src/peer/PeerLinks.ts";
 import * as PeerMcpClient from "../src/peer/PeerMcpClient.ts";
+import * as LaunchNotices from "../src/mcp/LaunchNotices.ts";
 import * as RemoteDelegation from "../src/peer/RemoteDelegation.ts";
 import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
 import * as ManagedPolicy from "../src/policy/ManagedPolicy.ts";
@@ -73,6 +74,7 @@ import * as LayoutCommandApprovals from "../src/workspace/LayoutCommandApprovals
 import * as TaskFolders from "../src/workspace/TaskFolders.ts";
 import * as TaskFolderStore from "../src/workspace/TaskFolderStore.ts";
 import * as WorkspacePaths from "../src/workspace/WorkspacePaths.ts";
+import * as SetupDiskSpaceMock from "./SetupDiskSpaceMock.ts";
 import * as ProviderReplayHarness from "./ProviderReplayHarness.ts";
 import { makeProviderSession, makeProviderThread } from "./PersistenceFixtures.ts";
 
@@ -148,12 +150,16 @@ const layerProjectOrchestration = Layer.mergeAll(
   ProjectCloneTracker.layer,
   ProjectSetupScriptRunner.layer,
   Layer.fresh(RemoteDelegation.layer),
+  Layer.fresh(LaunchNotices.layer),
   Layer.fresh(ThreadHandoff.layer),
 ).pipe(
   Layer.provideMerge(ManagedProjectFolders.layer.pipe(Layer.provideMerge(layerWorkspaceServices))),
 );
 
-const layerLaunch = ThreadLaunch.layer.pipe(Layer.provideMerge(layerProjectOrchestration));
+const layerLaunch = ThreadLaunch.layer.pipe(
+  Layer.provideMerge(SetupDiskSpaceMock.layerRoomy),
+  Layer.provideMerge(layerProjectOrchestration),
+);
 
 /**
  * Real supporting service graph for MCP orchestrator / project / thread toolkits over an

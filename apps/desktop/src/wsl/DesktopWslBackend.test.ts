@@ -62,6 +62,7 @@ const layerServerExposure = Layer.succeed(DesktopServerExposure.DesktopServerExp
   configureFromSettings: () => Effect.die("unexpected configureFromSettings"),
   setMode: () => Effect.die("unexpected setMode"),
   setTailscaleServeEnabled: () => Effect.die("unexpected setTailscaleServeEnabled"),
+  disableRetiredTailscaleServe: Effect.void,
   getAdvertisedEndpoints: Effect.succeed([]),
 } satisfies DesktopServerExposure.DesktopServerExposure["Service"]);
 
@@ -166,14 +167,18 @@ describe("DesktopWslBackend", () => {
       assert.deepEqual(yield* backend.lastPreflightError, Option.none());
       const nextSpec = registeredSpec;
       if (!nextSpec?.onStartupFailure) throw new Error("Expected startup failure callback");
+      const reason = "Stop T3 Code before running this command.";
+      const command =
+        "t3 convert-fork-db --database '/home/demo/T3 Data/userdata/statev2.sqlite' --confirm";
       yield* nextSpec.onStartupFailure({
         kind: "incompatible-database",
-        reason: "Incompatible database",
-        output: "",
+        reason,
+        forkDatabaseRefusal: true,
+        output: command,
       });
       yield* backend.reconcile;
       assert.equal(startCount, 2);
-      assert.deepEqual(yield* backend.lastPreflightError, Option.some("Incompatible database"));
+      assert.deepEqual(yield* backend.lastPreflightError, Option.some(`${reason}\n\n${command}`));
       yield* settings.setWslBackendEnabled(false);
       yield* backend.reconcile;
       yield* settings.setWslBackendEnabled(true);

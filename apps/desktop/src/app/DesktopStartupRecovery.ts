@@ -121,7 +121,8 @@ function buildStartupRecoveryHtml(input: {
   readonly offer: StartupRecoveryOffer;
   readonly logDir: string;
 }): string {
-  const offer = describeOffer(input.offer);
+  const offline = input.failure.forkDatabaseRefusal;
+  const offer = offline ? { text: "", action: "" } : describeOffer(input.offer);
   const output = input.failure.output.trim();
   const footer =
     input.failure.kind === "incompatible-database"
@@ -339,7 +340,7 @@ export const listen: Effect.Effect<
         // The backend manager already logs each failure's reason.
         yield* logWarning("primary backend failing to start");
         yield* show();
-        if (!(yield* Ref.getAndSet(checkedRef, true))) {
+        if (!failure.forkDatabaseRefusal && !(yield* Ref.getAndSet(checkedRef, true))) {
           yield* updates.check("startup-recovery").pipe(Effect.forkScoped);
         }
       }),

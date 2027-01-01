@@ -42,6 +42,14 @@ function normalizePiSkillScope(scope: string | undefined): string | undefined {
   return scope;
 }
 
+/** Whether Pi runs this message as one of its commands. A list it can't read counts as yes. */
+export function isPiCommand(message: string, data: unknown): boolean {
+  const commands = recordField(data, "commands");
+  if (!Array.isArray(commands)) return true;
+  const [name] = message.trimStart().slice(1).split(/\s/u);
+  return commands.some((command) => recordString(command, "name") === name);
+}
+
 export function parsePiDiscoveredCommands(data: unknown): PiDiscoveredCommands {
   const commands = recordField(data, "commands");
   if (!Array.isArray(commands)) return { slashCommands: [], skills: [] };

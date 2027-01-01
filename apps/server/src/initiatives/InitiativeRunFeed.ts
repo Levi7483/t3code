@@ -4,6 +4,7 @@ import {
   type InitiativeRun,
   InitiativeRunError,
   type InitiativeRunStatus,
+  isFinishing,
 } from "@t3tools/contracts/initiativeRun";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
@@ -144,6 +145,7 @@ const toRun = (run: InitiativeRunStore.StoredRun): InitiativeRun => ({
   id: run.runId,
   initiativeId: run.coordinatorThreadId,
   goal: run.goal,
+  supervised: run.supervised,
   state: run.state,
   round: run.round,
   revision: run.revision,
@@ -156,6 +158,13 @@ const toRun = (run: InitiativeRunStore.StoredRun): InitiativeRun => ({
     run.reviewThreadId === null && run.reviewState === null
       ? null
       : { threadId: run.reviewThreadId, state: run.reviewState },
+  finish:
+    run.finish === null
+      ? null
+      : {
+          state: run.finish.state,
+          reason: run.finish.state === "given-back" ? run.finish.reason : null,
+        },
 });
 
 const make = Effect.gen(function* () {
@@ -227,8 +236,9 @@ const make = Effect.gen(function* () {
             ) AS "awaitingRework"
         `;
         const decisions = yield* runs.decisions(run.runId);
-        const interviewReady =
-          run.state === "rework"
+        const interviewReady = isFinishing(run)
+          ? false
+          : run.state === "rework"
             ? yield* Effect.map(readInterviewFacts(sql, runs, run), (facts) =>
                 isInterviewReady(run, facts.decisions, facts.pullRequests),
               )
@@ -268,6 +278,7 @@ const make = Effect.gen(function* () {
         const { pullRequests, tasks, ...facts } = yield* readInterviewFacts(sql, runs, run);
         const answersComplete =
           (run.state === "ended" || run.state === "rework") &&
+          !isFinishing(run) &&
           !facts.decisions.some((d) => needsAnswer(d, run.round) || needsPick(d, run.round));
         const blocker = answersComplete
           ? finishBlocker({

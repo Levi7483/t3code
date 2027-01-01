@@ -12,6 +12,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as CliError from "effect/cli/CliError";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect has no free-space query.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -22,6 +23,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { checkMigrations, checkDatabaseFile, isDatabaseBusy } from "./Migrations.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import { rebuildMessageSearch } from "../orchestration-v2/messageSearchIndex.ts";
+import { fileSystemBlockSize } from "../fileSystemBlockSize.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 
 export class DatabaseMissingError extends Schema.TaggedError<DatabaseMissingError>()(
@@ -30,6 +32,10 @@ export class DatabaseMissingError extends Schema.TaggedError<DatabaseMissingErro
 ) {
   override get message() {
     return "No existing T3 Code database was found in this data directory.";
+  }
+
+  override get [CliError.userMessage]() {
+    return this.message;
   }
 }
 
@@ -47,6 +53,10 @@ export class DatabaseInUseError extends Schema.TaggedError<DatabaseInUseError>()
       return `Stop T3 Code server process ${this.pid}${this.serviceManaged ? "" : ", which the background service did not start,"} before repairing the database.`;
     }
     return "Stop the T3 Code server and desktop app, including any version before 0.1.0, before repairing the database.";
+  }
+
+  override get [CliError.userMessage]() {
+    return this.message;
   }
 }
 
@@ -136,6 +146,10 @@ export class DatabaseInsufficientSpaceError extends Schema.TaggedError<DatabaseI
   override get message() {
     return `Reclaiming needs ${formatDatabaseBytes(this.neededBytes)} of free disk space in ${this.directory}. ${formatDatabaseBytes(this.freeBytes)} is free.`;
   }
+
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
 }
 
 type LegacyOnlyRecords = { readonly projects: number; readonly threads: number };
@@ -169,7 +183,7 @@ export class DatabaseMaintenance extends Context.Service<
         readonly legacyDatabaseBytes: number | null;
         readonly legacyOnlyRecords: LegacyOnlyRecords | null;
       },
-      DatabaseMissingError | DatabaseInspectError
+      DatabaseMissingError | DatabaseInspectError | Migrator.MigrationError
     >;
     /**
      * Compacts history, then VACUUMs into incremental auto_vacuum. Refuses while a server has it open.
@@ -276,14 +290,20 @@ const applyOfflinePragmas = Effect.fnUntraced(function* (sql: SqlClient.SqlClien
  * refused while any other connection has the file open, even an idle one,
  * which is how a running server or desktop app is detected.
  */
+export const acquireExclusiveLock = Effect.fn("DatabaseMaintenance.acquireExclusiveLock")(
+  function* (databasePath: string) {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`PRAGMA busy_timeout = 0`;
+    yield* sql`PRAGMA main.locking_mode = EXCLUSIVE`;
+    yield* sql`BEGIN EXCLUSIVE`.pipe(Effect.mapError(lockError(databasePath)));
+    yield* sql`COMMIT`;
+  },
+);
+
 const lockExclusively = Effect.fn("DatabaseMaintenance.lockExclusively")(function* (
   databasePath: string,
 ) {
-  const sql = yield* SqlClient.SqlClient;
-  yield* sql`PRAGMA busy_timeout = 0`;
-  yield* sql`PRAGMA main.locking_mode = EXCLUSIVE`;
-  yield* sql`BEGIN EXCLUSIVE`.pipe(Effect.mapError(lockError(databasePath)));
-  yield* sql`COMMIT`;
+  yield* acquireExclusiveLock(databasePath);
   yield* checkMigrations();
 });
 
@@ -327,7 +347,8 @@ const make = Effect.gen(function* () {
   const inspect = Effect.fn("DatabaseMaintenance.inspect")(
     function* (databasePath: string) {
       const { resolved, file } = yield* locate(databasePath);
-      const storage = yield* readStorage.pipe(
+      const storage = yield* checkMigrations(undefined, resolved).pipe(
+        Effect.andThen(readStorage),
         Effect.provide(NodeSqliteClient.layer({ filename: resolved, readonly: true })),
       );
       const legacy = legacyPath(databasePath);
@@ -346,7 +367,9 @@ const make = Effect.gen(function* () {
     (effect, databasePath) =>
       effect.pipe(
         Effect.mapError((cause) =>
-          isDomainError(cause) ? cause : new DatabaseInspectError({ path: databasePath, cause }),
+          isDomainError(cause) || cause._tag === "MigrationError"
+            ? cause
+            : new DatabaseInspectError({ path: databasePath, cause }),
         ),
       ),
   );
@@ -567,7 +590,7 @@ const readVolume = Effect.fn("DatabaseMaintenance.readVolume")(function* (direct
     try: () => NodeFSP.statfs(directory),
     catch: checkError,
   });
-  return { dev, freeBytes: stats.bavail * stats.bsize };
+  return { dev, freeBytes: stats.bavail * fileSystemBlockSize(stats) };
 });
 
 /**

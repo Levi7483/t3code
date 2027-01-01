@@ -59,6 +59,7 @@ export interface LazyProviderAdapterOptions<Module, E, R> {
     input: ProviderSelectionTransitionInput,
   ) => Effect.Effect<ProviderSelectionTransitionPlan, ProviderAdapterError>;
   readonly hasNeedsOwnTurn?: boolean;
+  readonly hasReadSteers?: boolean;
   readonly loadModule: () => Promise<Module>;
   readonly create: (
     module: Module,
@@ -144,6 +145,16 @@ export const makeLazyProviderAdapter = Effect.fn("ProviderAdapter.makeLazy")(fun
       ? {
           needsOwnTurn: (input) =>
             loaded?.needsOwnTurn ? loaded.needsOwnTurn(input) : Effect.succeed(false),
+        }
+      : {}),
+    // Asked right after a restart, before any session has loaded the adapter.
+    ...(options.hasReadSteers
+      ? {
+          readSteers: (input) =>
+            Cache.get(cache, "adapter").pipe(
+              Effect.flatMap((adapter) => adapter.readSteers?.(input) ?? Effect.succeed([])),
+              Effect.orElseSucceed(() => []),
+            ),
         }
       : {}),
     openSession: Effect.fn("ProviderAdapter.lazyOpenSession")(function* (input) {
@@ -232,6 +243,10 @@ export const makeLazyProviderTextGeneration = Effect.fn("ProviderTextGeneration.
       findWaitingQuestions: (input) =>
         Effect.flatMap(resolve("findWaitingQuestions"), (service) =>
           service.findWaitingQuestions(input),
+        ),
+      judgeMergeInstruction: (input) =>
+        Effect.flatMap(resolve("judgeMergeInstruction"), (service) =>
+          service.judgeMergeInstruction(input),
         ),
       judgeGoalFit: (input) =>
         Effect.flatMap(resolve("judgeGoalFit"), (service) => service.judgeGoalFit(input)),

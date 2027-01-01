@@ -59,6 +59,7 @@ const unsupportedTextGeneration: ProviderTextGeneration = (() => {
     generateReviewGuide: () => unsupported("generateReviewGuide"),
     generateTranscriptionPostProcessing: () => unsupported("generateTranscriptionPostProcessing"),
     findWaitingQuestions: () => unsupported("findWaitingQuestions"),
+    judgeMergeInstruction: () => unsupported("judgeMergeInstruction"),
     judgeGoalFit: () => unsupported("judgeGoalFit"),
   };
 })();

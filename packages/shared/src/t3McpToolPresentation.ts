@@ -226,6 +226,11 @@ const T3_MCP_TOOL_DEFINITIONS = {
     "merge-pr",
     "pull-request",
   ),
+  pull_request_merge_from_instruction: tool(
+    ["Merge", "Merging", "Checked", "pull requests"],
+    "merge-pr",
+    "pull-request",
+  ),
   orchestrator_capabilities: tool(
     ["Get", "Getting", "Got", "orchestration capabilities"],
     "capabilities",
@@ -500,6 +505,10 @@ const T3_MCP_TOOL_DEFINITIONS = {
   t3_thread_import: tool(
     ["Import", "Importing", "Imported", "a thread from another environment"],
     "thread-create",
+  ),
+  t3_thread_delegation_claims: tool(
+    ["Update", "Updating", "Updated", "T3 thread metadata"],
+    "thread-update",
   ),
   t3_project_list: tool(["List", "Listing", "Listed", "projects"], "project-list"),
   t3_project_read: tool(["Read", "Reading", "Read", "a project"], "project-read"),

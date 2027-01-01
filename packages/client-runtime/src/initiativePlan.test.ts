@@ -337,6 +337,8 @@ const rowOf = (
   canAnswer: false,
   workerTitle: null,
   heldByFailure,
+  review: null,
+  completedAt: null,
 });
 type Approval = Parameters<typeof waitOnceApproved>[0];
 /** What the column says of `row`. Unless told otherwise, one of three workers is busy. */

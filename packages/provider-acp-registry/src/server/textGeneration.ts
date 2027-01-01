@@ -28,6 +28,11 @@ export const makeAcpRegistryTextGeneration = Effect.fn("AcpRegistryTextGeneratio
   const fs = yield* FileSystem.FileSystem;
   const run: TextGenerationOperations.Runner = Effect.fn("AcpRegistryTextGeneration.run")(
     function* (request) {
+      if (request.operation === "judgeMergeInstruction")
+        return yield* new TextGenerationError({
+          operation: request.operation,
+          detail: "This agent cannot guarantee a tool-free answer from the selected model.",
+        });
       const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-acp-text-" });
       const runtime = yield* makeAcpRegistryManagementRuntime({ ...input, cwd });
       // ACP replaces and clears messages by ID, so each message keeps its own text.

@@ -2447,6 +2447,7 @@ it.effect("a stop around T3 Code's own compaction is about the turn before it", 
           yield* left(started);
           yield* t3.finish(started);
           yield* t3.effects.drain();
+          yield* t3.checkpointSaved(started);
           const compacting = yield* t3.compact(threadId);
           return { ...started, compacting };
         });
@@ -2507,6 +2508,7 @@ it.effect("a compaction cut by a restart leaves a finished worker finished", () 
         yield* t3.finish(worker);
         yield* t3.finish(coordinator);
         yield* t3.effects.drain();
+        yield* t3.checkpointSaved(worker);
         yield* t3.compact(threadId);
         const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
         yield* recovery.prepareForShutdown;
@@ -4468,13 +4470,15 @@ it.effect("an old user message protects later helper questions after the worker 
         const reply = yield* t3.turnOf(threadId, 3);
         yield* t3.finish(reply, CHOICES);
         yield* t3.checkpointSaved(reply);
-        yield* t3.finish(yield* t3.turnOf(parent, 4), "Noted.");
-        yield* t3.resultDelivered(threadId, CHOICES);
-        yield* t3.orchestrator.dispatch({
-          type: "thread.settle",
-          threadId: parent,
-          commandId: CommandId.make("close-again"),
-        });
+        yield* t3.effects.drain();
+        yield* t3.resultSaved(threadId, CHOICES);
+        expect(t3.turnCounts(parent)).toEqual([3]);
+        expect((yield* t3.orchestrator.getThreadShell(parent))?.settledOverride).toBe("settled");
+        expect((yield* t3.tasks(parent)).map(({ delivery }) => delivery)).toEqual([
+          "delivered",
+          "delivered",
+          "disposed",
+        ]);
         const questions = yield* lookForQuestions(FORMAT_FOUND);
         yield* questions.react(threadId);
         yield* questions.sweep;
@@ -5364,6 +5368,64 @@ it.effect(
             "The second one?",
             "The third one?",
           ]);
+        }).pipe(Effect.provide(install.server({ restarted: false })));
+      }),
+    ),
+);
+
+it.effect.each([true, false])(
+  "a worker's plain text question outlasts turns the user didn't start, supervised=%s",
+  (supervised) =>
+    scenario(
+      Effect.gen(function* () {
+        const install = yield* makeInstall();
+        yield* Effect.gen(function* () {
+          const t3 = yield* useServer(install.turns);
+          yield* t3.addProject(install.checkout);
+          const team = yield* startTeam(t3);
+          const runs = yield* InitiativeRunStore.InitiativeRunStore;
+          const runId = InitiativeRunId.make("run");
+          yield* runs.open({ runId, initiativeId: team.id, goal: "Clean up", supervised });
+          const questions = yield* lookForQuestions(FORMAT_FOUND);
+          const notify = (threadId: ThreadId) =>
+            t3.orchestrator.dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make(`notice:${threadId}`),
+              threadId,
+              messageId: MessageId.make(`notice:${threadId}`),
+              text: "Checks passed",
+              attachments: [],
+              dispatchMode: { type: "queue_after_active" },
+              createdBy: "agent",
+              creationSource: "server",
+              notification: {
+                source: { kind: "monitor" },
+                outcome: "updated",
+                summary: "Checks passed",
+              },
+            });
+          for (const [task, startTurn] of [
+            ["Told by T3", notify],
+            ["Told by an agent", (id: ThreadId) => t3.send(id, "Checks passed", "agent")],
+            ["Told by a schedule", (id: ThreadId) => t3.send(id, "Checks passed", "schedule")],
+          ] as const) {
+            const { threadId, runId: asking } = yield* team.finished(task);
+            yield* questions.react(threadId);
+            const { requestId } = plainTextQuestionIds(asking);
+            expect(yield* requestStatuses(t3, threadId)).toEqual([[requestId, "pending"]]);
+            yield* startTurn(threadId);
+            const next = yield* t3.turnOf(threadId, 2);
+            yield* questions.react(threadId);
+            expect(yield* requestStatuses(t3, threadId)).toEqual([
+              [requestId, supervised ? "pending" : "cancel"],
+            ]);
+            if (!supervised) continue;
+            yield* t3.finish(next, "Noted.");
+            yield* t3.send(threadId, "Use CSV");
+            yield* t3.turnOf(threadId, 3);
+            yield* questions.react(threadId);
+            expect(yield* requestStatuses(t3, threadId)).toEqual([[requestId, "cancel"]]);
+          }
         }).pipe(Effect.provide(install.server({ restarted: false })));
       }),
     ),
@@ -7890,6 +7952,34 @@ it.effect.each([
     ),
 );
 
+const readHelperResult = Effect.fn("readHelperResult")(function* (
+  { orchestrator, agents }: Effect.Success<ReturnType<typeof useServer>>,
+  worker: StartedTurn,
+  taskId: NodeId,
+) {
+  const afterSend = yield* Deferred.make<Effect.Effect<void>>();
+  const read = yield* agents.taskStatus(
+    {
+      ...scopeOf(worker),
+      afterResponseSent: (work) => Deferred.succeed(afterSend, work).pipe(Effect.asVoid),
+    },
+    taskId,
+  );
+  expect(read.status).toBe("completed");
+  const delivery = orchestrator
+    .getThreadProjection(worker.turn.threadId)
+    .pipe(
+      Effect.map(({ subagents }) => subagents.find(({ id }) => id === taskId)?.completionDelivery),
+    );
+  expect((yield* delivery)?.state).toBe("claimed");
+  const acknowledge = yield* Deferred.await(afterSend);
+  yield* acknowledge;
+  expect(yield* delivery).toMatchObject({
+    state: "acknowledged",
+    observedByRunId: worker.turn.runId,
+  });
+});
+
 /** For each saved result a turn of the worker is to be told of, how many tasks it covers. */
 const deliveries = Effect.fn("deliveries")(function* (
   { orchestrator }: Effect.Success<ReturnType<typeof useServer>>,
@@ -7904,7 +7994,7 @@ const deliveries = Effect.fn("deliveries")(function* (
 });
 
 it.effect(
-  "a cut worker that had read its helper's result itself frees its slot minutes after a restart",
+  "a cut worker that read its helper's result releases its slot on restart without a second wake",
   () =>
     scenario(
       Effect.gen(function* () {
@@ -7928,9 +8018,9 @@ it.effect(
           expect(yield* t3.countRunning(id)).toBe(1);
 
           const { subagents } = yield* t3.orchestrator.getThreadProjection(workerThreadId);
-          const read = yield* t3.agents.taskStatus(scopeOf(worker), subagents[0]!.id);
-          expect(read).toMatchObject({ status: "completed" });
-          expect(yield* deliveries(t3, workerThreadId)).toEqual([["running", 0]]);
+          yield* readHelperResult(t3, worker, subagents[0]!.id);
+          expect(yield* deliveries(t3, workerThreadId)).toEqual([]);
+          expect(yield* t3.countRunning(id)).toBe(1);
           const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
           yield* recovery.prepareForShutdown;
           return { id, workerThreadId };
@@ -7939,13 +8029,14 @@ it.effect(
         yield* Effect.gen(function* () {
           const t3 = yield* useServer(install.turns);
           yield* t3.effects.drain();
-          expect(yield* deliveries(t3, workerThreadId)).toEqual([["cancelled", 0]]);
+          expect(yield* deliveries(t3, workerThreadId)).toEqual([]);
+          expect(yield* t3.runStatuses(workerThreadId)).toEqual(["cancelled"]);
           const counts = [yield* t3.countRunning(id)];
           yield* TestClock.adjust("3 minutes");
           yield* t3.effects.drain();
           counts.push(yield* t3.countRunning(id));
           expect(t3.turnCounts(workerThreadId)).toEqual([1]);
-          expect(counts).toEqual([1, 0]);
+          expect(counts).toEqual([0, 0]);
         }).pipe(Effect.provide(install.server({ restarted: true })));
       }),
     ),
@@ -7972,7 +8063,7 @@ it.effect(
           const task = subagents.find(
             ({ childThreadId }) => childThreadId === first.turn.threadId,
           )!;
-          yield* t3.agents.taskStatus(scopeOf(woken), task.id);
+          yield* readHelperResult(t3, woken, task.id);
           yield* t3.finish(second, "Timed.");
           yield* t3.resultSaved(second.turn.threadId, "Timed.");
 
@@ -7993,37 +8084,47 @@ it.effect(
     ),
 );
 
-it.effect("a worker takes a slot while its provider may still decline a result it has read", () =>
-  scenario(
-    Effect.gen(function* () {
-      const install = yield* makeInstall();
-      yield* Effect.gen(function* () {
-        const t3 = yield* useServer(install.turns);
-        yield* t3.addProject(install.checkout);
-        const { threadId: id } = (yield* t3.createIdle("Todo cleanup")).turn;
-        const { workerThreadId } = yield* t3.startWorker(id, "Fix time zones", {
-          target: { providerInstanceId: ProviderInstanceId.make(codex), model: "codex-test" },
-        });
-        const worker = yield* t3.turnOf(workerThreadId, 1);
-        const helper = yield* t3.delegate(worker, "Find the dates");
-        const offered = yield* Deferred.make<void>();
-        const declines = yield* Deferred.make<void>();
-        install.unansweredSteers.set(workerThreadId, offered);
-        install.lateDeclines.set(workerThreadId, declines);
-        yield* t3.finish(helper, "Found.");
-        yield* Deferred.await(offered);
-        const { subagents } = yield* t3.orchestrator.getThreadProjection(workerThreadId);
-        yield* t3.agents.taskStatus(scopeOf(worker), subagents[0]!.id);
-        yield* t3.finish(worker);
-        expect(yield* deliveries(t3, workerThreadId)).toEqual([["completed", 0]]);
-        const running = yield* t3.countRunning(id);
-        // T3 Code then sends the declined message as a turn of its own.
-        yield* Deferred.succeed(declines, undefined);
-        yield* t3.turnOf(workerThreadId, 2);
-        expect(running).toBe(1);
-      }).pipe(Effect.provide(install.server({ restarted: false })));
-    }),
-  ),
+it.effect.each([true, false])(
+  "a declined steer wakes a worker only when it still needs the helper result (read: %s)",
+  (read) =>
+    scenario(
+      Effect.gen(function* () {
+        const install = yield* makeInstall();
+        yield* Effect.gen(function* () {
+          const t3 = yield* useServer(install.turns);
+          yield* t3.addProject(install.checkout);
+          const { threadId: id } = (yield* t3.createIdle("Todo cleanup")).turn;
+          const { workerThreadId } = yield* t3.startWorker(id, "Fix time zones", {
+            target: { providerInstanceId: ProviderInstanceId.make(codex), model: "codex-test" },
+          });
+          const worker = yield* t3.turnOf(workerThreadId, 1);
+          const helper = yield* t3.delegate(worker, "Find the dates");
+          const offered = yield* Deferred.make<void>();
+          const declines = yield* Deferred.make<void>();
+          install.unansweredSteers.set(workerThreadId, offered);
+          install.lateDeclines.set(workerThreadId, declines);
+          yield* t3.finish(helper, "Found.");
+          yield* Deferred.await(offered);
+          const { subagents } = yield* t3.orchestrator.getThreadProjection(workerThreadId);
+          if (read) yield* readHelperResult(t3, worker, subagents[0]!.id);
+          yield* t3.finish(worker);
+          expect(yield* deliveries(t3, workerThreadId)).toEqual(read ? [] : [["completed", 1]]);
+          expect(yield* t3.runStatuses(workerThreadId)).toEqual(["completed"]);
+          const running = yield* t3.countRunning(id);
+          yield* Deferred.succeed(declines, undefined);
+          yield* t3.effects.drain();
+          if (read) {
+            expect(t3.turnCounts(workerThreadId)).toEqual([1]);
+            expect(yield* t3.countRunning(id)).toBe(0);
+          } else {
+            const wake = yield* t3.turnOf(workerThreadId, 2);
+            expect(lastLine(wake)).toBe("Found.");
+            expect(yield* t3.countRunning(id)).toBe(1);
+          }
+          expect(running).toBe(read ? 0 : 1);
+        }).pipe(Effect.provide(install.server({ restarted: false })));
+      }),
+    ),
 );
 
 type Server = Effect.Success<ReturnType<typeof useServer>>;
@@ -10044,7 +10145,7 @@ it.effect("a coordinator is told which tasks the user sent back, and their note"
         expect(rest).toEqual([
           '- "Alone" (Alone)',
           "",
-          "They left no note. Ask the user what should change before proposing again; during an autonomous run, leave these to them and go on. Skip any task you have already proposed again.",
+          "They left no note. Ask the user what should change before proposing again; during an autonomous run that isn't supervised, leave these to them and go on. Skip any task you have already proposed again.",
         ]);
         expect(all!.split("\n").slice(0, 33)).toEqual([
           "The user sent back 32 proposed tasks in the app; they were not approved:",

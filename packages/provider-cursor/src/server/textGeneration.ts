@@ -294,7 +294,10 @@ export const makeCursorTextGeneration = Effect.fn("makeCursorTextGeneration")(fu
       }).pipe(
         Effect.retry({
           times: 1,
-          while: (cause) => isTextGenerationError(cause) && Schema.isSchemaError(cause.cause),
+          while: (cause) =>
+            operation !== "judgeMergeInstruction" &&
+            isTextGenerationError(cause) &&
+            Schema.isSchemaError(cause.cause),
         }),
       );
       return yield* request.pipe(

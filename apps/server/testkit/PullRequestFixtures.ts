@@ -150,6 +150,7 @@ export function pullRequestServiceTestLayer(
     filesViewed: unused("PullRequestService.filesViewed"),
     setFilesViewed: unused("PullRequestService.setFilesViewed"),
     changeBreakdown: unused("PullRequestService.changeBreakdown"),
+    readForInstructedMerge: unused("PullRequestService.readForInstructedMerge"),
     runAction: unused("PullRequestService.runAction"),
     checkAction: () => Effect.void,
     heldPullRequest: unused("PullRequestService.heldPullRequest"),

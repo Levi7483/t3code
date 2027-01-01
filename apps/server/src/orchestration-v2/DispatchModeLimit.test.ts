@@ -55,6 +55,62 @@ const createThread = (threadId: ThreadId) =>
   });
 
 it.layer(layerTest)("DispatchModeLimit", (it) => {
+  it.effect(
+    "initializing an unused side chat cannot overwrite another device's choice or a started chat",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const parent = ThreadId.make("thread:explain-parent");
+        const threadId = ThreadId.make("thread:explain-child");
+        yield* createThread(parent);
+        yield* orchestrator.dispatch({
+          type: "thread.fork",
+          commandId: CommandId.make("fork-explain"),
+          sideChat: true,
+          sourceThreadId: parent,
+          targetThreadId: threadId,
+          sourcePoint: { type: "latest_stable" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const initialize = {
+          type: "thread.runtime-mode.set",
+          commandId: CommandId.make("setup"),
+          threadId,
+          runtimeMode: "auto",
+          expectedUnusedSideChatMode: "approval-required",
+        } as const;
+        yield* orchestrator.dispatch(initialize);
+        yield* orchestrator.dispatch({
+          type: "thread.runtime-mode.set",
+          commandId: CommandId.make("other-device"),
+          threadId,
+          runtimeMode: "approval-required",
+        });
+        const stale = {
+          ...initialize,
+          commandId: CommandId.make("stale"),
+          expectedUnusedSideChatMode: "auto",
+        } as const;
+        const refused = yield* orchestrator.dispatch(stale).pipe(Effect.flip);
+        assert.equal(refused._tag, "OrchestratorDispatchError");
+        assert.equal(
+          (yield* projections.getThreadShell(threadId))?.runtimeMode,
+          "approval-required",
+        );
+        yield* orchestrator.dispatch(sendMessage(threadId, "question"));
+        const started = yield* orchestrator
+          .dispatch({ ...initialize, commandId: CommandId.make("late") })
+          .pipe(Effect.flip);
+        assert.equal(started._tag, "OrchestratorDispatchError");
+        assert.equal(
+          (yield* projections.getThreadShell(threadId))?.runtimeMode,
+          "approval-required",
+        );
+      }),
+  );
+
   it.effect("refuses a limited command on a thread its user raised, and records nothing", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;

@@ -7,6 +7,7 @@ import {
   INITIATIVE_TASK_DESCRIPTION_MAX_CHARS,
   INITIATIVE_TASK_TITLE_MAX_CHARS,
   type InitiativeTaskIssue,
+  isSameInitiativeIssue,
 } from "@t3tools/contracts/initiativeTask";
 import type {
   LinearProjectIssue,
@@ -14,7 +15,7 @@ import type {
 } from "@t3tools/issue-tracker-linear/server/LinearProjectReader";
 import { LINEAR_KIND } from "@t3tools/issue-tracker-linear/shared/issueUrl";
 
-import { isSameIssue, type LinearPresence } from "./InitiativeTaskService.ts";
+import { type LinearPresence } from "./InitiativeTaskService.ts";
 
 /** A row of `initiative_linear_issues`, without its initiative. */
 export interface LinearIssueRow {
@@ -156,7 +157,7 @@ export function reconcileLinearIssues({
       byIssueId.get(issue.id) ??
       byKey
         .get(issue.identifier.toLowerCase())
-        ?.find((other) => other.issue && isSameIssue(other.issue, reference));
+        ?.find((other) => other.issue && isSameInitiativeIssue(other.issue, reference));
     if (task !== undefined) {
       const followed =
         row !== undefined && row.task_id === task.id && task.issue?.externalId === issue.id

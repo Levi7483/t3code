@@ -26,7 +26,7 @@ import * as McpToolServer from "../../testkit/McpToolServer.ts";
 import * as InitiativeHandlers from "../mcp/toolkits/initiative/handlers.ts";
 import { InitiativeToolkit } from "../mcp/toolkits/initiative/tools.ts";
 import { DELETED_THREAD_CONTENT_TABLES } from "../orchestration-v2/ProjectionMaintenance.ts";
-import saveOlderTurns from "../persistence/Migrations/193_InitiativeWorkMarks.ts";
+import saveOlderTurns from "../persistence/ForkMigrations/193_InitiativeWorkMarks.ts";
 import { parseRateTable } from "../usage/usagePricing.ts";
 import * as InitiativeUsageService from "./InitiativeUsageService.ts";
 

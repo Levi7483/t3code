@@ -2179,6 +2179,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
             defaultRuntimeMode: "auto",
             projectSettingsOverrides: {
               [raised]: { defaultRuntimeMode: "full-access" },
+              "project-explicit": { defaultRuntimeMode: "auto-accept-edits" },
               [supervised]: { defaultRuntimeMode: "approval-required" },
             },
           }),
@@ -2194,6 +2195,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
           settings.projectSettingsOverrides[supervised]?.defaultRuntimeMode,
           "approval-required",
         );
+
+        const inherited = ProjectId.make("project-inherited");
+        assert.isTrue(yield* service.defaultRuntimeModeClamped!(inherited));
+        assert.isTrue(yield* service.defaultRuntimeModeClamped!(raised));
+        assert.isFalse(yield* service.defaultRuntimeModeClamped!(supervised));
+        const explicit = ProjectId.make("project-explicit");
+        assert.isFalse(yield* service.defaultRuntimeModeClamped!(explicit));
 
         yield* service.updateSettings({ defaultAutoPull: true });
         const stored = JSON.parse(yield* fs.readFileString(config.settingsPath));
@@ -2676,8 +2684,9 @@ it.effect("publishes edits made before the restored settings watch is registered
                       Stream.concat(Stream.never),
                     );
                   }
-                  if (directory !== active) return fs.watch(directory, options);
-                  if (yield* Deferred.isDone(replaced)) {
+                  // The symlink itself never changes. A late native event for its creation
+                  // would publish the old value before the simulated replacement.
+                  if (directory === active && (yield* Deferred.isDone(replaced))) {
                     yield* Deferred.succeed(registering, undefined);
                     yield* Deferred.await(allowRegistration);
                   }

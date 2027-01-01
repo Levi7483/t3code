@@ -81,6 +81,7 @@ const descriptor = {
     repositoryIdentity: true,
     sideChats: true,
     workerSideChats: true,
+    guardedSideChatMode: true,
     freshContext: true,
     worktreeLaunchWithoutBaseRef: true,
     fileAttachments: { maxUploadBytes: 10_000_000 },
@@ -267,6 +268,7 @@ export interface FakeThread {
   readonly providerThreads?: ReadonlyArray<OrchestrationV2ProviderThread>;
   readonly issues?: OrchestrationV2ThreadShell["issues"];
   readonly pullRequests?: OrchestrationV2ThreadShell["pullRequests"];
+  readonly pendingBackgroundTasks?: OrchestrationV2ThreadShell["pendingBackgroundTasks"];
   /** Makes this a thread a linked environment's agent started, delegated from that thread. */
   readonly linkOrigin?: OrchestrationV2ThreadShell["linkOrigin"];
   readonly delegatedFrom?: OrchestrationV2ThreadShell["delegatedFrom"];
@@ -323,6 +325,9 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     activeProviderThreadId: thread.providerThreads?.[0]?.id ?? null,
     ...(thread.issues === undefined ? {} : { issues: thread.issues }),
     ...(thread.pullRequests === undefined ? {} : { pullRequests: thread.pullRequests }),
+    ...(thread.pendingBackgroundTasks === undefined
+      ? {}
+      : { pendingBackgroundTasks: thread.pendingBackgroundTasks }),
     ...(thread.linkOrigin === undefined ? {} : { linkOrigin: thread.linkOrigin }),
     ...(thread.delegatedFrom === undefined ? {} : { delegatedFrom: thread.delegatedFrom }),
     lineage: {
@@ -477,7 +482,8 @@ const subscribe = <A>(first: ReadonlyArray<A>, register?: (queue: Queue.Queue<A>
     }),
   );
 
-const handlers: Record<string, (input: never) => unknown> = {
+type RpcHandler = (input: never, environmentId: EnvironmentId) => unknown;
+const handlers: Record<string, RpcHandler> = {
   // Recorded, and accepted only when the scenario asks, since a pending command holds every
   // later command on its thread. Accepted commands' events never arrive.
   [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
@@ -513,17 +519,19 @@ const handlers: Record<string, (input: never) => unknown> = {
       pendingDispatches.push({ command, reply });
       return Deferred.await(reply);
     }),
-  [WS_METHODS.subscribeTerminalMetadata]: () =>
+  [WS_METHODS.subscribeTerminalMetadata]: (_input, environmentId) =>
     subscribe<TerminalMetadataStreamEvent>([{ type: "snapshot", terminals: [] }], (queue) => {
+      if (environmentId !== ENVIRONMENT_ID) return () => {};
       terminalMetadataSubscriber = queue;
       return () => {
         if (terminalMetadataSubscriber === queue) terminalMetadataSubscriber = null;
       };
     }),
-  [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: () =>
+  [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: (_input, environmentId) =>
     subscribe<OrchestrationV2ShellStreamItem>(
       [shellSnapshot(), { kind: "synchronized" }],
       (queue) => {
+        if (environmentId !== ENVIRONMENT_ID) return () => {};
         shellSubscriber = queue;
         return () => {
           if (shellSubscriber === queue) shellSubscriber = null;
@@ -565,27 +573,32 @@ const handlers: Record<string, (input: never) => unknown> = {
         if (vcsStatusSubscriber === queue) vcsStatusSubscriber = null;
       };
     }),
+  [WS_METHODS.serverGetProviderRuntimeModeLimits]: () =>
+    Effect.succeed({ limits: [], defaultRuntimeModeClamped: false }),
+  [ORCHESTRATION_V2_WS_METHODS.getThreadProjection]: ({ threadId }: { threadId: ThreadId }) => {
+    const thread = threads.find((candidate) => candidate.id === threadId);
+    return thread ? Effect.succeed(projectionOf(thread)) : Effect.never;
+  },
   [WS_METHODS.subscribeServerConfig]: subscribeConfig,
 };
 
 // Unanswered calls stay pending, like a server that has not replied yet.
-const pendingUnlessAnswered = <T extends object>(answers: T) =>
+const clientOf = (environmentId: EnvironmentId, answers = handlers) =>
   new Proxy(answers, {
-    get: (target, method: string) =>
-      Reflect.get(target, method) ??
-      (() => {
-        const rpc = WsRpcGroup.requests.get(method);
-        return rpc && RpcSchema.isStreamSchema(rpc.successSchema) ? Stream.never : Effect.never;
-      }),
-  });
-const client = pendingUnlessAnswered(handlers);
+    get: (target, method: string) => (input: never) => {
+      const handler = target[method];
+      if (handler) return handler(input, environmentId);
+      const rpc = WsRpcGroup.requests.get(method);
+      return rpc && RpcSchema.isStreamSchema(rpc.successSchema) ? Stream.never : Effect.never;
+    },
+  }) as unknown as WsRpcProtocolClient;
 
-const session: EnvironmentConnectionLease["session"] = {
-  client: client as unknown as WsRpcProtocolClient,
+const session: Omit<EnvironmentConnectionLease["session"], "client"> = {
   initialConfig: Effect.sync(serverConfig),
   subscribeServerConfig: subscribeConfig,
   ready: Effect.void,
   probe: Effect.void,
+  socketOpened: Effect.void,
   inboundFrames: Effect.succeed(0),
   awaitingReply: Effect.succeed(false),
   closed: Effect.never,
@@ -598,7 +611,11 @@ Deferred.doneUnsafe(reachable, Effect.void);
 /** The sessions of the environments beside the fake one, by environment id. */
 const otherSessions = new Map<EnvironmentId, EnvironmentConnectionLease["session"]>();
 
-/** Stands in for client-runtime's ConnectionDriver: every connection opens the session above. */
+/**
+ * Stands in for client-runtime's ConnectionDriver: every connection opens the session above, so
+ * a second registered machine starts with the same project and threads. Live updates reach only
+ * the first machine.
+ */
 export const fakeDriver = {
   connect: (
     entry: ConnectionCatalogEntry,
@@ -618,7 +635,11 @@ export const fakeDriver = {
           httpAuthorization: null,
           target: entry.target,
         },
-        session: other ?? { ...session, closed: Deferred.await(closed) },
+        session: other ?? {
+          ...session,
+          client: clientOf(environmentId),
+          closed: Deferred.await(closed),
+        },
         refusedRouteIds: [],
       };
     }),
@@ -745,7 +766,7 @@ export async function connectOtherEnvironment(options: {
   };
   otherSessions.set(environmentId, {
     ...session,
-    client: pendingUnlessAnswered(answers) as unknown as WsRpcProtocolClient,
+    client: clientOf(environmentId, answers),
     initialConfig: Effect.succeed(config),
     subscribeServerConfig: subscribeOtherConfig,
   });
@@ -804,10 +825,15 @@ export function installFakeEnvironment(
     readonly initiativeLinearSuggestions?: boolean;
     /** Initiatives can run on their own. */
     readonly initiativeRuns?: boolean;
+    /** Those runs can leave their questions to the user. */
+    readonly initiativeSupervisedRuns?: boolean;
     /** The server can show issues, also when no thread has one. */
     readonly issues?: boolean;
     /** False for a server that has side chats, but not of workers. */
     readonly workerSideChats?: boolean;
+    readonly guardedSideChatMode?: boolean;
+    /** Groups the project with its copy on another machine. */
+    readonly repositoryIdentity?: OrchestrationProjectShell["repositoryIdentity"];
   },
 ): Disposable {
   const capabilities: Readonly<Record<string, boolean>> = {
@@ -819,8 +845,10 @@ export function installFakeEnvironment(
     ...(options?.initiativeLinear ? { initiativeLinear: true } : {}),
     ...(options?.initiativeLinearSuggestions ? { initiativeLinearSuggestions: true } : {}),
     ...(options?.initiativeRuns ? { initiativeRuns: true } : {}),
+    ...(options?.initiativeSupervisedRuns ? { initiativeSupervisedRuns: true } : {}),
     ...(options?.issues ? { issues: true } : {}),
     ...(options?.workerSideChats === false ? { workerSideChats: false } : {}),
+    ...(options?.guardedSideChatMode === false ? { guardedSideChatMode: false } : {}),
   };
   threads = fixtures;
   baseServerConfig = {
@@ -836,7 +864,9 @@ export function installFakeEnvironment(
   dispatched = [];
   acceptCommands = options?.acceptCommands === true;
   projects = [
-    ...(options?.withoutProjects ? [] : [project]),
+    ...(options?.withoutProjects
+      ? []
+      : [{ ...project, repositoryIdentity: options?.repositoryIdentity ?? null }]),
     ...(options?.extraProjects ?? []).map((extra) => ({
       ...project,
       ...extra,
@@ -921,10 +951,11 @@ export function liveValue<A>(initial: A) {
 /** Answers one RPC method with `handler` until disposed. It also gets the usual answer. */
 export function answerRpc(
   method: string,
-  handler: (input: never, usual: () => unknown) => unknown,
+  handler: (input: never, usual: () => unknown, environmentId: EnvironmentId) => unknown,
 ): Disposable {
   const previous = handlers[method];
-  handlers[method] = (input) => handler(input, () => previous?.(input));
+  handlers[method] = (input, environmentId) =>
+    handler(input, () => previous?.(input, environmentId), environmentId);
   return {
     [Symbol.dispose]: () => {
       if (previous) handlers[method] = previous;

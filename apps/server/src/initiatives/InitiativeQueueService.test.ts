@@ -63,6 +63,7 @@ import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterReg
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as SetupDiskSpaceMock from "../../testkit/SetupDiskSpaceMock.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as InitiativeQueueService from "./InitiativeQueueService.ts";
@@ -158,6 +159,8 @@ const makeT3 = Effect.fn("makeT3")(function* (kit: InitiativeLinearKit) {
     /** What the host says of a pull request, by its address. */
     pullRequests: new Map<string, PullRequestState>(),
     settingsUnreadable: false,
+    /** Of the disk that holds the worktrees. Null when it can't be read. */
+    freeGiB: 900 as number | null,
     /** The tasks whose base the run decides, and what is found when it is looked for. */
     bases: new Map<
       string,
@@ -382,6 +385,7 @@ const makeT3 = Effect.fn("makeT3")(function* (kit: InitiativeLinearKit) {
                 ),
               }),
               ProviderRegistryMock.layer(providers),
+              SetupDiskSpaceMock.layerWithDisk(() => outside.freeGiB),
             ),
           ),
         ),
@@ -1063,6 +1067,101 @@ it.effect("a task waits for a known usage limit, and goes on when that ends earl
       yield* t3.plan(website, ["Unknown reset"]);
       yield* pass;
       expect(t3.started().at(-1)).toBe("Unknown reset");
+    }),
+  ),
+);
+
+it.effect("tasks share the free disk space across initiatives, and the rest wait for more", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const [website, shop] = [yield* t3.create("website"), yield* t3.create("shop")];
+      // 5 GiB stays free and a setup takes 4, so this is exactly enough for three.
+      t3.outside.freeGiB = 17;
+      yield* t3.plan(website, ["A", "B"]);
+      yield* t3.plan(shop, ["C", "D"]);
+      const server = yield* t3.serve;
+      yield* pass;
+      expect(t3.starts).toHaveLength(3);
+      const shown = [yield* server.shows(website), yield* server.shows(shop)];
+      const waiting = shown.flatMap(({ tasks }) => Object.values(tasks));
+      const message =
+        "Not enough disk space to set up this worker: 17 GiB free, 21 GiB needed, counting 3 others.";
+      expect(waiting.filter((task) => task !== "has a worker")).toEqual([
+        { kind: "retry", at: expect.any(String), message },
+      ]);
+
+      t3.outside.freeGiB = 21 - 1 / 1024 ** 3;
+      yield* TestClock.adjust("70 seconds");
+      expect(t3.starts).toHaveLength(3);
+      t3.outside.freeGiB = 21;
+      yield* TestClock.adjust("70 seconds");
+      expect(t3.started().toSorted()).toEqual(["A", "B", "C", "D"]);
+      expect([...(yield* t3.workersOf(website)), ...(yield* t3.workersOf(shop))]).toHaveLength(4);
+    }),
+  ),
+);
+
+it.effect("space that returns starts nothing a pause or a usage limit holds back", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const website = yield* t3.create();
+      const now = yield* DateTime.now;
+      const [codex, claude] = [t3.providers[0]!, t3.providers[1]!];
+      const window = {
+        id: "primary",
+        kind: "session",
+        label: "Session",
+        usedPercent: 100,
+      } as const;
+      t3.providers[1] = {
+        ...claude,
+        usageLimits: {
+          checkedAt: DateTime.formatIso(now),
+          windows: [{ ...window, resetsAt: isoAfter(now, 86_400_000) }],
+        },
+      };
+      t3.outside.freeGiB = 5;
+      yield* t3.plan(website, [
+        proposal("Limited", { modelSelection: modelOf("claudeAgent", "opus") }),
+        proposal("A", { modelSelection: modelOf(codex.driver, "gpt-5") }),
+      ]);
+      const server = yield* t3.serve;
+      yield* pass;
+      const limit = { kind: "retry", message: expect.stringContaining("usage limit") };
+      const { tasks } = yield* server.shows(website);
+      expect(tasks.Limited).toMatchObject(limit);
+      expect(tasks.A).toMatchObject({ message: expect.stringContaining("5 GiB free, 9 GiB") });
+
+      yield* website.pause;
+      t3.outside.freeGiB = 900;
+      yield* TestClock.adjust("11 minutes");
+      expect(t3.started()).toEqual([]);
+      expect((yield* server.shows(website)).tasks.A).toEqual({ kind: "paused" });
+
+      yield* website.resume;
+      yield* pass;
+      expect(t3.started()).toEqual(["A"]);
+      expect((yield* server.shows(website)).tasks.Limited).toMatchObject(limit);
+    }),
+  ),
+);
+
+it.effect("a start that fails gives its space back, and an unknown disk holds back nothing", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const website = yield* t3.create();
+      t3.outside.freeGiB = 9;
+      t3.outside.failures.set("Broken", startError("workspace", "The folder is gone."));
+      yield* t3.plan(website, ["Broken", "A", "B"]);
+      const server = yield* t3.serve;
+      yield* pass;
+      yield* TestClock.adjust("70 seconds");
+      expect(t3.started()).toEqual(["Broken", "A"]);
+      expect((yield* server.shows(website)).tasks.B).toMatchObject({ kind: "retry" });
+
+      t3.outside.freeGiB = null;
+      yield* TestClock.adjust("70 seconds");
+      expect(t3.started()).toEqual(["Broken", "A", "B"]);
     }),
   ),
 );

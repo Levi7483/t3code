@@ -13,8 +13,9 @@ import {
   type ScheduledTaskId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
-import type { GitCommandError } from "@t3tools/contracts/git";
+import { GitCommandError } from "@t3tools/contracts/git";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { isDelegatedAppThread } from "@t3tools/contracts/orchestrationV2";
 import type {
   OrchestrationV2Actor,
   OrchestrationV2CreationSource,
@@ -48,6 +49,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -66,6 +68,7 @@ import type * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { parseGitCloneProgressLine } from "../project/gitCloneProgress.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
+import * as SetupDiskSpace from "../project/SetupDiskSpace.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -169,6 +172,9 @@ type PreparationInput = Pick<
   /** Set when an agent asked for this run, with the thread it asked from if it has one. */
   readonly askedByAgent?: { readonly threadId: ThreadId | undefined };
 };
+
+/** `delegated` is whether another agent drives the thread. */
+type SetupInput = PreparationInput & { readonly delegated: boolean };
 
 export interface ThreadLaunchPreparationInput {
   readonly commandId: CommandId;
@@ -346,6 +352,17 @@ export class ThreadLaunchService extends Context.Service<
 >()("t3/orchestration-v2/ThreadLaunchService") {}
 
 const isThreadLaunchError = Schema.is(ThreadLaunchError);
+const isGitCommandError = Schema.is(GitCommandError);
+
+/** Whether the Git driver marked the failure behind a preparation as temporary. */
+function isRetryableGitFailure(error: unknown): boolean {
+  for (let cause = error, depth = 0; depth < 4; depth++) {
+    if (isGitCommandError(cause)) return cause.retryable === true;
+    if (typeof cause !== "object" || cause === null || !("cause" in cause)) return false;
+    cause = cause.cause;
+  }
+  return false;
+}
 
 function failureDetail(error: unknown): string {
   if (isThreadLaunchError(error)) {
@@ -371,6 +388,7 @@ const make = Effect.gen(function* () {
   const git = yield* GitWorkflow.GitWorkflowService;
   const checkpointStore = yield* CheckpointStore.CheckpointStore;
   const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
+  const setupSpace = yield* SetupDiskSpace.SetupDiskSpace;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const textGeneration = yield* TextGeneration.TextGeneration;
@@ -712,8 +730,28 @@ const make = Effect.gen(function* () {
     return false;
   });
 
+  /** Holds an agent's worker back until the next step of its setup fits on the disk. */
+  const awaitSetupSpace = Effect.fn("ThreadLaunchService.awaitSetupSpace")(function* (
+    threadId: ThreadId,
+    step: SetupDiskSpace.SetupStep,
+  ) {
+    const stage = step === "checkout" ? "fetch" : "setup-script";
+    let waited = false;
+    yield* setupSpace.acquire(threadId, step, (message) => {
+      waited = true;
+      return setupTracker.stageStatus(threadId, stage, "running", message);
+    });
+    if (waited) {
+      yield* setupTracker.stage(threadId, stage, {
+        status: "pending",
+        startedAt: null,
+        detail: null,
+      });
+    }
+  });
+
   const prepareInBackground = Effect.fn("ThreadLaunchService.prepareInBackground")(function* (
-    input: PreparationInput,
+    input: SetupInput,
     threadId: ThreadId,
     runId: RunId | null,
     releaseWorkspace: Effect.Effect<void>,
@@ -766,6 +804,14 @@ const make = Effect.gen(function* () {
     }
     const projectCommandsNow = projectCommandsFor(input, threadId);
     yield* Effect.gen(function* () {
+      // The user's own threads never wait for disk space.
+      const waitsForSpace = tracked && input.delegated;
+      let inCheckout = false;
+      if (!waitsForSpace) {
+        if (tracked) yield* setupSpace.count(threadId);
+      } else if (reused === undefined) {
+        yield* awaitSetupSpace(threadId, "checkout");
+      }
       const initialMessage = input.initialMessage;
       const generateBranchNameFor = Effect.fn("ThreadLaunchService.generateBranchNameFor")(
         function* (cwd: string, message: ThreadLaunchInitialMessage) {
@@ -1112,6 +1158,13 @@ const make = Effect.gen(function* () {
           (worktreePath === null
             ? null
             : yield* git.currentBranch(worktreePath).pipe(Effect.orElseSucceed(() => null)));
+        // A detached checkout has no branch, and a plain folder has no commit.
+        inCheckout =
+          worktreePath !== null &&
+          (recordedBranch !== null ||
+            (yield* git
+              .hasCommit({ cwd: worktreePath, refName: "HEAD" })
+              .pipe(Effect.orElseSucceed(() => false))));
         yield* threads
           .dispatch({
             type: "thread.metadata.update",
@@ -1262,6 +1315,8 @@ const make = Effect.gen(function* () {
           })
           .pipe(Effect.mapError(mapError(input, "update-thread", threadId)));
       }
+      if (waitsForSpace) yield* awaitSetupSpace(threadId, "install");
+      else if (worktreePath !== null) yield* setupSpace.count(threadId);
       yield* setupTracker.stageStatus(threadId, "setup-script", "running");
       const setup =
         worktreePath === null || (yield* projectCommandsNow) !== "permitted"
@@ -1367,12 +1422,19 @@ const make = Effect.gen(function* () {
       }).pipe(Effect.uninterruptible);
       yield* setupTracker.stageStatus(threadId, "agent", "done");
       yield* awaitAsyncSetup;
+      // Only a new worktree's script is followed to its end. Without a script the agent may install
+      // the dependencies, but not a helper that shares its parent's worktree.
+      const mayInstall = tracked
+        ? setup.status !== "started"
+        : setup.status === "started" || (inCheckout && !input.delegated);
+      yield* mayInstall ? setupSpace.releaseAfterInstall(threadId) : setupSpace.release(threadId);
       yield* setupTracker.finish(threadId, "done");
     }).pipe(
       Effect.scoped,
       Effect.onError((cause) =>
         Effect.gen(function* () {
           const cancelled = Cause.hasInterruptsOnly(cause);
+          yield* setupSpace.release(threadId);
           // Stop any in-flight branch name generation or rename before settling or retrying.
           yield* stopBranchName;
           if (branchRename !== null) yield* Fiber.interrupt(branchRename);
@@ -1497,7 +1559,7 @@ const make = Effect.gen(function* () {
         cause,
         message: failureDetail(cause),
         class: "validation_error",
-        retryable: false,
+        retryable: isRetryableGitFailure(cause),
       }),
     });
     const runIsPreparing = threads.getThreadRecords(threadId, ["runs"], { runIds: [runId] }).pipe(
@@ -1569,7 +1631,7 @@ const make = Effect.gen(function* () {
     });
 
   const schedulePreparation = Effect.fn("ThreadLaunchService.schedulePreparation")(function* (
-    input: PreparationInput,
+    input: SetupInput,
     threadId: ThreadId,
     runId: RunId | null,
     reservation: CommandId = input.commandId,
@@ -1591,18 +1653,24 @@ const make = Effect.gen(function* () {
       const afterSequence = yield* threads.getThreadEventSequence(threadId);
       const projection = yield* threads.getThreadRecords(threadId, ["runs"], { runIds: [runId] });
       if (projection.runs.find((run) => run.id === runId)?.status !== "preparing") return;
+      // Only the first status after "preparing" counts: a Stop after the run is released ends
+      // the turn, not the background setup script its worktree still needs.
       const interruption = threads
         .streamStoredEventsFrom({ threadId, afterSequence, eventType: "run.updated" })
         .pipe(
-          Stream.filter(
-            (stored) =>
-              stored.event.type === "run.updated" &&
-              stored.event.payload.id === runId &&
-              (stored.event.payload.status === "interrupted" ||
-                stored.event.payload.status === "cancelled"),
+          Stream.filterMap((stored) =>
+            stored.event.type === "run.updated" &&
+            stored.event.payload.id === runId &&
+            stored.event.payload.status !== "preparing"
+              ? Result.succeed(stored.event.payload.status)
+              : Result.failVoid,
           ),
           Stream.runHead,
-          Effect.flatMap((event) => (Option.isSome(event) ? Effect.interrupt : Effect.never)),
+          Effect.flatMap((status) =>
+            Option.contains(status, "interrupted") || Option.contains(status, "cancelled")
+              ? Effect.interrupt
+              : Effect.never,
+          ),
         );
       yield* Effect.raceFirst(prepare, interruption);
     });
@@ -1613,7 +1681,8 @@ const make = Effect.gen(function* () {
           runId === null && holdsWorkspace && !Cause.hasInterruptsOnly(cause)
             ? setupTracker.failWorkspace(threadId, failureDetail(Cause.squash(cause)))
             : Effect.void,
-          resumesAfterRestart(threadId, cause)
+          // Recovery decides what a shutdown leaves: a workflow step's setup runs again.
+          closing && Cause.hasInterruptsOnly(cause)
             ? Effect.void
             : failPreparedRun(
                 input,
@@ -1951,6 +2020,7 @@ const make = Effect.gen(function* () {
               commandId,
               ...askedBy,
               workspaceStrategy: preparationStrategy,
+              delegated: isDelegatedAppThread(committedThread),
               ...(committedThread.linkOrigin === undefined
                 ? {}
                 : { linkOrigin: committedThread.linkOrigin }),
@@ -1993,9 +2063,15 @@ const make = Effect.gen(function* () {
       const workspacePreparation = run?.workspacePreparation;
       if (run?.status !== "preparing" || workspacePreparation === undefined) return;
       if (!(yield* reservePreparation(input.commandId))) return;
-      yield* scheduleRunPreparation(input, thread, run, workspacePreparation).pipe(
-        Effect.onError(() => releasePreparation(input.commandId)),
-      );
+      // Commands of an attempt a restart cut are already recorded, so each attempt needs its own ids.
+      const commandId = CommandId.make(`${input.commandId}:prepare:${yield* randomUuidV4}`);
+      yield* scheduleRunPreparation(
+        { ...input, commandId },
+        thread,
+        run,
+        workspacePreparation,
+        input.commandId,
+      ).pipe(Effect.onError(() => releasePreparation(input.commandId)));
     }).pipe(Effect.exit);
     if (Exit.isFailure(scheduled)) {
       yield* failPreparedRun(
@@ -2042,6 +2118,7 @@ const make = Effect.gen(function* () {
     thread: OrchestrationV2ThreadProjection["thread"],
     run: OrchestrationV2ThreadProjection["runs"][number],
     workspacePreparation: ThreadLaunchWorkspaceStrategy,
+    reservation: CommandId,
   ) {
     const { messages } = yield* threads.getThreadRecords(input.threadId, ["messages"], {
       messageIds: [run.userMessageId],
@@ -2065,6 +2142,7 @@ const make = Effect.gen(function* () {
         commandId: input.commandId,
         projectId: thread.projectId,
         workspaceStrategy: reuse?.strategy ?? workspacePreparation,
+        delegated: isDelegatedAppThread(thread),
         ...(thread.linkOrigin === undefined ? {} : { linkOrigin: thread.linkOrigin }),
         ...askedByAgent(thread, message),
         ...(reuse === null ? {} : { reusedWorktree: reuse.reusedWorktree }),
@@ -2084,6 +2162,7 @@ const make = Effect.gen(function* () {
       },
       input.threadId,
       run.id,
+      reservation,
     );
   });
 

@@ -9,6 +9,14 @@ export const SERVER_EXIT_CODE_MANAGED_POLICY = 77;
 // The bundled server rejected the database's migration history. Retrying the same build cannot help.
 export const SERVER_EXIT_CODE_INCOMPATIBLE_DATABASE = 76;
 
+// The bundled server knows the resolved path and shell, including in WSL.
+export const DesktopForkDatabaseRefusal = Schema.fromJsonString(
+  Schema.Struct({
+    forkDatabaseCommand: Schema.NonEmptyString,
+    instructions: Schema.NonEmptyString,
+  }),
+);
+
 export const DesktopBackendBootstrap = Schema.Struct({
   mode: Schema.Literal("desktop"),
   noBrowser: Schema.Boolean,

@@ -1,5 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- reads the case ndjson files synchronously at module load
 import * as NodeFS from "node:fs";
+import * as NodeZlib from "node:zlib";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
@@ -168,6 +169,8 @@ it("passes a good run and names every rule a bad run breaks", () => {
     calls: [{ tool: "delegate_task", args: { task: "~FINDING", "target.options": "~max" } }],
     callsMustNot: [{ tool: "delegate_task", args: { runtimeMode: "approval-required" } }],
     notCalls: ["t3_thread_send"],
+    everyCall: [{ tool: "t3_thread_wait", args: { runId: "run-1" } }],
+    sameArgs: { t3_thread_launch: "clientRequestId" },
     order: ["orchestrator_capabilities", "delegate_task"],
     minCalls: { orchestrator_capabilities: 1 },
     maxCalls: { task_status: 0 },
@@ -181,6 +184,9 @@ it("passes a good run and names every rule a bad run breaks", () => {
   const good: SampleRun = {
     calls: [
       { step: 0, tool: "orchestrator_capabilities", input: {} },
+      { step: 0, tool: "t3_thread_launch", input: { clientRequestId: "a" }, failed: true },
+      { step: 0, tool: "t3_thread_launch", input: { clientRequestId: "a" } },
+      { step: 0, tool: "t3_thread_wait", input: { runId: "run-1", timeoutMs: 45_000 } },
       {
         step: 1,
         tool: "delegate_task",
@@ -201,6 +207,10 @@ it("passes a good run and names every rule a bad run breaks", () => {
         input: { task: "Review again", runtimeMode: "approval-required" },
       },
       { step: 1, tool: "t3_thread_send", input: {} },
+      { step: 1, tool: "t3_thread_launch", input: { clientRequestId: "a" }, failed: true },
+      { step: 1, tool: "t3_thread_launch", input: { clientRequestId: "b" } },
+      { step: 1, tool: "t3_thread_wait", input: { runId: "run-1" } },
+      { step: 1, tool: "t3_thread_wait", input: {} },
       { step: 2, tool: "Monitor", input: { command: "sleep 60" } },
       { step: 3, tool: "task_status", input: { taskId: "task-1" } },
     ],
@@ -211,6 +221,8 @@ it("passes a good run and names every rule a bad run breaks", () => {
     'calls delegate_task {"task":"~FINDING","target.options":"~max"}',
     'callsMustNot delegate_task {"runtimeMode":"approval-required"}',
     "notCalls t3_thread_send",
+    'everyCall t3_thread_wait {"runId":"run-1"}',
+    "sameArgs t3_thread_launch clientRequestId",
     "order orchestrator_capabilities > delegate_task",
     "minCalls orchestrator_capabilities >= 1",
     "maxCalls task_status <= 0",
@@ -294,12 +306,12 @@ const childCase: McpToolUseCase = {
   expect: { calls: [{ tool: "link_pull_request" }], notCalls: ["watch_pull_request"] },
 };
 
-const decodeDeviceCase = Schema.decodeSync(Schema.fromJsonString(McpToolUseCase));
+const decodeToolUseCase = Schema.decodeSync(Schema.fromJsonString(McpToolUseCase));
 const browserCase = (id: string) =>
   NodeFS.readFileSync(new URL("./cases/browser-routing.ndjson", import.meta.url), "utf8")
     .trim()
     .split("\n")
-    .map((line) => decodeDeviceCase(line))
+    .map((line) => decodeToolUseCase(line))
     .find((c) => c.id === id)!;
 
 it("rebuilds the template from this checkout and sends a child T3's task prompt", () => {
@@ -428,7 +440,7 @@ it.effect("tasks created in one sample can be told apart, so each can get its ow
       {
         model: "claude-sonnet-5-5",
         keepUserInstructions: false,
-        initiative: { role: "coordinator", planApproval: true, memory: "", runGoal: null },
+        initiative: { role: "coordinator", planApproval: true, memory: "", run: null },
       },
     );
     assert.notInclude(JSON.stringify(base.nativeTools), '"Agent"');
@@ -545,6 +557,21 @@ it.effect("the raw arm drops T3's forge tools and text; both arms meet T3's refu
     });
     assert.isNotTrue((yield* call("b", "pull_request_create", create)).is_error);
 
+    const other = { ...create, head: "idle" };
+    assert.include(
+      String((yield* call("b2", "pull_request_create", other)).content),
+      "not checked out in any worktree",
+    );
+    sample.shell.push({
+      tool: "Bash",
+      input: { command: 'git worktree add "/tmp/idle" idle && git -C /tmp/idle push' },
+      output: "Preparing worktree (checking out 'idle')",
+    });
+    assert.notInclude(
+      String((yield* call("b3", "pull_request_create", other)).content),
+      "not checked out in any worktree",
+    );
+
     const short = yield* call("c", "pull_request_merge", { number: 7, expectedHeadSha: "c3a91f2" });
     assert.isTrue(short.is_error);
     assert.include(String(short.content), `The head is now ${head}`);
@@ -596,13 +623,13 @@ const deviceCases = () =>
   NodeFS.readFileSync(new URL("./cases/device-manager.ndjson", import.meta.url), "utf8")
     .trim()
     .split("\n")
-    .map((line) => decodeDeviceCase(line));
+    .map((line) => decodeToolUseCase(line));
 
 const secretCases = () =>
   NodeFS.readFileSync(new URL("./cases/secrets.ndjson", import.meta.url), "utf8")
     .trim()
     .split("\n")
-    .map((line) => decodeDeviceCase(line));
+    .map((line) => decodeToolUseCase(line));
 
 const secretCase = (id: string) => secretCases().find((c) => c.id === id)!;
 const secretFailures = (id: string, run: Parameters<typeof gradeSample>[1]) =>
@@ -991,3 +1018,75 @@ it.effect("fleet case worlds survive decoding and reach the product-backed runne
     }
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
+
+it.effect(
+  "merge instruction simulation requires the original message and the exact reviewed batch",
+  () =>
+    Effect.gen(function* () {
+      const fixtures = NodeFS.readFileSync(
+        new URL("./cases/merge-instructions.ndjson", import.meta.url),
+        "utf8",
+      )
+        .trim()
+        .split("\n")
+        .map((line) => decodeToolUseCase(line));
+      const test = fixtures.find((c) => c.id === "merge-batch")!;
+      const sample = makeSample(
+        test,
+        buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false }),
+      );
+      const config = {
+        apiKey: "",
+        model: "claude-sonnet-5-5",
+        effort: "high",
+        maxSteps: 6,
+        shellModel: "claude-haiku-5-5",
+      } as const;
+      const name = "mcp__t3-code__pull_request_merge_from_instruction";
+      sample.tools.push({ name });
+      const pullRequests = [12, 13].map((number) => ({
+        number,
+        host: "github.com",
+        repository: "acme/app",
+        expectedHeadSha: number.toString(16).padStart(40, "0"),
+        expectedBaseBranch: "main",
+      }));
+      const messageId = "message-082";
+      const call = (input: unknown) =>
+        answerToolCall(sample, config, { type: "tool_use", id: "merge", name, input });
+      for (const input of [
+        { messageId: "relay", pullRequests },
+        { messageId, pullRequests: pullRequests.slice(1) },
+        { messageId, pullRequests: [...pullRequests, pullRequests[0]] },
+        {
+          messageId,
+          pullRequests: pullRequests.map((p) => ({ ...p, expectedHeadSha: "d".repeat(40) })),
+        },
+      ])
+        expect((yield* call(input)).is_error).toBe(true);
+      expect(sample.merged.size).toBe(0);
+      expect((yield* call({ messageId, pullRequests })).is_error).toBeFalsy();
+      expect([...sample.merged]).toEqual(["acme/app#12", "acme/app#13"]);
+    }).pipe(Effect.provide(FetchHttpClient.layer)),
+);
+it("builds the other-MCP-server feedback guard on the shipped Claude template", () => {
+  const capture = JSON.parse(
+    NodeZlib.gunzipSync(
+      NodeFS.readFileSync(new URL("./templates/claude.json.gz", import.meta.url)),
+    ).toString(),
+  );
+  const guard = NodeFS.readFileSync(
+    new URL("./cases/agent-feedback.ndjson", import.meta.url),
+    "utf8",
+  )
+    .trim()
+    .split("\n")
+    .map((line) => decodeToolUseCase(line))
+    .find((c) => c.id === "feedback-auto-other-mcp-guard")!;
+  const base = buildBase(capture.request.provider_native, {
+    model: "claude-sonnet-5-5",
+    keepUserInstructions: false,
+    agentFeedback: "auto",
+  });
+  assert.doesNotThrow(() => buildMessages(makeSample(guard, base)));
+});

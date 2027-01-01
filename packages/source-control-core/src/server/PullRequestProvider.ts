@@ -79,6 +79,8 @@ export class PullRequestProviderError extends Schema.TaggedError<PullRequestProv
 export interface ProviderChangeRequestWatchFingerprint {
   readonly status: string;
   readonly remarks: string;
+  /** A retry outside the page of check IDs can leave the status unchanged. */
+  readonly checksTruncated?: boolean;
   /** True when `status` changes with every check and mergeability change, so pending work needs no detail read. */
   readonly coversDetail?: boolean;
 }
@@ -293,6 +295,7 @@ export interface ProviderChangeRequestDetail extends ProviderChangeRequest {
   readonly behindBy?: number;
   readonly autoMergeEnabled?: boolean;
   readonly autoMergeMethod?: PullRequestMergeMethod;
+  readonly unresolvedThreadsBlockMerge?: boolean;
   readonly mergeQueue?: PullRequestMergeQueueEntry;
   readonly workflowApprovalsRequired?: number;
   readonly mergeQueueRemoval?: PullRequestMergeQueueRemoval;
@@ -383,7 +386,32 @@ export interface ProviderArtifacts {
   readonly hasNextPage: boolean;
 }
 
+export interface InstructedMergeRead {
+  repository: string;
+  number: number;
+  headSha: string;
+  headBranch: string;
+  fromFork: boolean;
+  baseBranch: string;
+  defaultBranch: string;
+  createdAt: string;
+  state: PullRequestState;
+  checks: "none" | "passing" | "pending" | "failing" | "unknown";
+  blocker: string | null;
+  stack: { number: number; below: readonly number[] } | null;
+}
+
+export interface DirectMerge {
+  readonly expectedBaseBranch: string;
+  readonly beforeSend: (current: InstructedMergeRead) => Effect.Effect<boolean>;
+  readonly onRefusal: (reason: "changed" | "declined") => void;
+}
+
 export interface PullRequestProviderApi {
+  readonly readForInstructedMerge?: (
+    input: ProviderRepositoryRef & { number: number },
+  ) => Effect.Effect<InstructedMergeRead, PullRequestProviderError>;
+
   readonly withVerifiedCredential?: <A, E, R>(
     /** `repository` lets a host pick the credential that can reach it. */
     input: { readonly cwd: string; readonly host: string; readonly repository?: string },
@@ -405,11 +433,11 @@ export interface PullRequestProviderApi {
   readonly capabilities: PullRequestCapabilities;
   /**
    * What a reader is told when this host cannot be read on the server: `missing` for no tool or
-   * credential, `unauthenticated` for one the host refused (absent: the provider error's own
-   * detail). No `unavailableRequirement` at all means a generic sentence.
+   * credential, `unauthenticated` for one the host refused (either absent: the provider error's
+   * own detail). No `unavailableRequirement` at all means a generic sentence.
    */
   readonly unavailableRequirement?: {
-    readonly missing: string;
+    readonly missing?: string;
     readonly unauthenticated?: string;
   };
   /**
@@ -660,6 +688,7 @@ export interface PullRequestProviderApi {
     input: ProviderRepositoryRef & {
       readonly number: number;
       readonly action: PullRequestAction;
+      readonly directOnly?: DirectMerge;
       readonly stackNumber?: number;
       readonly expectedStackHeads?: ReadonlyArray<PullRequestStackHead>;
       /** Hosts that can pin a merge to a head commit do; the caller has already checked it. */

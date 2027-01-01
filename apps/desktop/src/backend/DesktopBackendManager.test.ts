@@ -799,6 +799,47 @@ describe("DesktopBackendManager", () => {
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
+  it.effect("reports the offline command for an older fork without restarting", () =>
+    Effect.gen(function* () {
+      const reason = "Stop T3 Code before running this command.";
+      const directory = `/${"x".repeat(245)}`.repeat(16);
+      const command = `t3 convert-fork-db --database '${directory}/Demo  Folder/statev2.sqlite' --confirm`;
+      const diagnostic = JSON.stringify({ forkDatabaseCommand: command, instructions: reason });
+      assert.isAbove(diagnostic.length, 4_000);
+      const refusal = yield* Deferred.make<DesktopBackendManager.BackendStartupFailure>();
+      const instance = yield* makeTestInstance({
+        spawnerLayer: Layer.succeed(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(() =>
+            Effect.succeed(
+              makeProcess({
+                stderr: Stream.encodeText(
+                  Stream.make(
+                    "Starting...\n",
+                    diagnostic.slice(0, 2048),
+                    diagnostic.slice(2048) + "\n",
+                  ),
+                ),
+                exitCode: Effect.succeed(
+                  ChildProcessSpawner.ExitCode(SERVER_EXIT_CODE_INCOMPATIBLE_DATABASE),
+                ),
+              }),
+            ),
+          ),
+        ),
+        httpClientLayer: layerHttpClient(() => Effect.never),
+        onStartupFailure: (failure) => Deferred.succeed(refusal, failure).pipe(Effect.asVoid),
+      });
+      yield* instance.start;
+      const failure = yield* Deferred.await(refusal);
+      assert.equal(failure.kind, "incompatible-database");
+      assert.equal(failure.reason, reason);
+      assert.equal(failure.output, command);
+      assert.isTrue(failure.forkDatabaseRefusal);
+      assert.isFalse((yield* instance.snapshot).restartScheduled);
+    }),
+  );
+
   it.effect.each([
     { code: 1, exits: 3, kind: "generic", retry: true },
     { code: SERVER_EXIT_CODE_MANAGED_POLICY, exits: 1, kind: "managed-policy", retry: true },
@@ -860,12 +901,14 @@ describe("DesktopBackendManager", () => {
         const { exitCount: exitsWhenReported, failure } = yield* Queue.take(reports);
         assert.equal(exitsWhenReported, exits);
         if (retry) assert.equal(failure.reason, `The server could not start (code=${code}).`);
+        else assert.include(failure.reason, "compatible update");
         assert.equal(failure.kind, kind);
         const snapshot = yield* instance.snapshot;
         assert.equal(snapshot.desiredRunning, retry);
         assert.equal(snapshot.restartScheduled, retry);
         if (!retry) assert.equal(exitCount, 1);
         assert.isTrue(failure.output.endsWith(message));
+        assert.equal(failure.output.length, 4_000);
         assert.isTrue(failure.output.isWellFormed());
         assert.isTrue(progress.some((value) => value?.current === 1 && value.total === 3));
         assert.isNull(progress.at(-1));

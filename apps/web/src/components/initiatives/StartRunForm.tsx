@@ -22,12 +22,13 @@ import { useEnvironmentSettings } from "~/hooks/useSettings";
 import { randomUUID } from "~/lib/utils";
 import { getTextGenerationModelOptionsByInstance } from "~/modelSelection";
 import { useThreadShell } from "~/state/entities";
+import { useSupervisedRunsSupported } from "~/state/initiativeRuns";
 import { initiativeQueueAtom, initiativeTasksAtom } from "~/state/initiativeTasks";
 import { providersIgnoringCheckedAtAtom } from "~/state/server";
 import { textDirection } from "~/textDirection";
 import { useTextGenerationTargets } from "~/textGenerators";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
-import { toDateTimeLocalValue } from "../settings/scheduledTasksSettings.logic";
+import { toDateTimeLocalValue } from "@t3tools/client-runtime/scheduled-task-time-zone";
 import { SETTINGS_PICKER_TRIGGER_CLASSNAME } from "../settings/settingsLayout";
 import { Alert, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
@@ -103,6 +104,8 @@ export function StartRunForm({
       ? toDateTimeLocalValue(new Date(earlier.endsAt))
       : "",
   );
+  const canSupervise = useSupervisedRunsSupported(environmentId);
+  const [isSupervised, setIsSupervised] = useState(earlier?.supervised ?? false);
   const [isChecked, setIsChecked] = useState(status.goalCheck.enabled);
   const [pickedModel, setPickedModel] = useState<ModelSelection | null>(
     status.goalCheck.modelSelection,
@@ -165,6 +168,7 @@ export function StartRunForm({
       runId,
       ...(continues === undefined ? {} : { continues }),
       goal: goal.trim(),
+      ...(canSupervise ? { supervised: isSupervised } : {}),
       endsAt: end === null ? null : end.toISOString(),
       goalCheck: { enabled: isChecked, modelSelection: isChecked ? model : null },
       approve: choices.flatMap(({ isTicked, version }) =>
@@ -192,11 +196,19 @@ export function StartRunForm({
             <T>Turn on autonomous mode</T>
           </DialogTitle>
           <DialogDescription>
-            <T>
-              The initiative works toward the goal without you. It decides for you and writes down
-              each important decision. Its pull requests stay drafts until you have gone through the
-              decisions at the end.
-            </T>
+            {canSupervise && isSupervised ? (
+              <T>
+                The initiative works toward the goal and asks you its questions. It writes down what
+                it decides without asking. Its pull requests stay drafts until you have gone through
+                those decisions at the end.
+              </T>
+            ) : (
+              <T>
+                The initiative works toward the goal without you. It decides for you and writes down
+                each important decision. Its pull requests stay drafts until you have gone through
+                the decisions at the end.
+              </T>
+            )}
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
@@ -218,6 +230,28 @@ export function StartRunForm({
                 <T>T3 Code approves only tasks that belong to this goal. Others wait for you.</T>
               </p>
             </div>
+            {canSupervise ? (
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2">
+                  <Label htmlFor={`${id}-supervised`} className="flex-1">
+                    <T>Ask me when a question comes up</T>
+                  </Label>
+                  <Switch
+                    id={`${id}-supervised`}
+                    size="sm"
+                    checked={isSupervised}
+                    disabled={isBusy}
+                    onCheckedChange={setIsSupervised}
+                  />
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  <T>
+                    T3 Code never answers for you. Work that needs your answer waits for it, and the
+                    rest goes on.
+                  </T>
+                </p>
+              </div>
+            ) : null}
             <div className="space-y-1.5">
               <Label htmlFor={`${id}-end`} className="w-full">
                 <T>End time (optional)</T>

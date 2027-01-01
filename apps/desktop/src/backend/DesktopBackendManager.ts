@@ -25,6 +25,7 @@ import {
   SERVER_EXIT_CODE_MANAGED_POLICY,
   SERVER_EXIT_CODE_STATE_DIR_OWNED,
   DesktopBackendBootstrap,
+  DesktopForkDatabaseRefusal,
   type DesktopBackendBootstrap as DesktopBackendBootstrapValue,
 } from "@t3tools/contracts/desktopBootstrap";
 import { PRIMARY_LOCAL_ENVIRONMENT_ID } from "@t3tools/contracts/ipc";
@@ -67,6 +68,8 @@ const BACKEND_READINESS_PATH = "/.well-known/t3/environment";
 // Three restarts without readiness is about 2 s of backoff: past a blip, early enough to help.
 const STARTUP_FAILURE_RESTART_ATTEMPTS = 3;
 const STARTUP_FAILURE_OUTPUT_CHARS = 4_000;
+// Shell quoting and JSON escaping can expand even a valid path beyond the ordinary log tail.
+const STARTUP_REFUSAL_CHARS = 128 * 1024;
 const { logWarning: logBackendProcessWarning } =
   DesktopObservability.makeComponentLogger("desktop-backend-process");
 
@@ -265,9 +268,12 @@ export const PRIMARY_INSTANCE_ID: BackendInstanceId = BackendInstanceId(
 export interface BackendStartupFailure {
   readonly reason: string;
   readonly kind: "generic" | "managed-policy" | "incompatible-database";
-  /** Tail of the last run's stdout and stderr. */
+  readonly forkDatabaseRefusal?: true;
+  /** The offline command for a legacy fork, otherwise the last run's output tail. */
   readonly output: string;
 }
+
+const decodeForkRefusal = Schema.decodeOption(DesktopForkDatabaseRefusal);
 
 export interface DesktopBackendInstance {
   readonly id: BackendInstanceId;
@@ -1023,13 +1029,14 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
             },
           ]);
 
+          let startupStderr: string | undefined = "";
           const finalizeRun = Effect.fn("desktop.backendInstance.finalizeRun")(function* (
             reason: string,
             exitCode?: number,
           ) {
             const stateDirOwned = exitCode === SERVER_EXIT_CODE_STATE_DIR_OWNED;
             const incompatibleDatabase = exitCode === SERVER_EXIT_CODE_INCOMPATIBLE_DATABASE;
-            yield* mutex.withPermits(1)(
+            const refusedOwnedHome = yield* mutex.withPermits(1)(
               Effect.gen(function* () {
                 const { isCurrentRun, nextState, pid, exitObserved, stopRequested, wasReady } =
                   yield* SubscriptionRef.modify(
@@ -1105,27 +1112,40 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
                       ...latest,
                       desiredRunning: false,
                     }));
-                    if (stateDirOwned) {
-                      yield* (spec.onStateDirOwned?.(config.value) ?? Effect.void).pipe(
-                        Effect.ignore,
+                    if (stateDirOwned) return true;
+                    yield* logInstanceError("backend refused incompatible database", { reason });
+                    const stderr = startupStderr?.trimEnd() ?? "";
+                    const refusal = decodeForkRefusal(stderr.slice(stderr.lastIndexOf("\n") + 1));
+                    if (Option.isSome(refusal)) {
+                      yield* (
+                        spec.onStartupFailure?.({
+                          reason: refusal.value.instructions,
+                          kind: "incompatible-database",
+                          forkDatabaseRefusal: true,
+                          output: refusal.value.forkDatabaseCommand,
+                        }) ?? Effect.void
                       );
-                    } else {
-                      yield* logInstanceError("backend refused incompatible database", { reason });
-                      yield* reportStartupFailure(
-                        m(
-                          msg(
-                            "This version of T3 Code does not support the database’s migration history. Use the build that last wrote to the database or install a compatible update.",
-                          ),
-                        ),
-                        "incompatible-database",
-                      );
+                      return false;
                     }
-                    return;
+                    yield* reportStartupFailure(
+                      m(
+                        msg(
+                          "This version of T3 Code does not support the database’s migration history. Use the build that last wrote to the database or install a compatible update.",
+                        ),
+                      ),
+                      "incompatible-database",
+                    );
+                    return false;
                   }
                   yield* scheduleRestart(reason, exitCode);
                 }
+                return false;
               }),
             );
+            // Outside the lock: this waits for the user's answer, and quitting needs the lock to stop.
+            if (refusedOwnedHome) {
+              yield* (spec.onStateDirOwned?.(config.value) ?? Effect.void).pipe(Effect.ignore);
+            }
           });
 
           const program = runBackendProcess({
@@ -1182,6 +1202,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
                     return false;
                   }
 
+                  startupStderr = undefined;
                   yield* Ref.set(migrationProgress, null);
                   yield* spec.onMigrationProgress?.(null) ?? Effect.void;
                   yield* spec.onReady?.(config.value.httpBaseUrl, pid) ?? Effect.void;
@@ -1224,7 +1245,11 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
             ),
             onOutput: (streamName, chunk) =>
               Ref.modify(outputTail, (tail) => {
-                const output = tail + outputDecoders[streamName].decode(chunk, { stream: true });
+                const text = outputDecoders[streamName].decode(chunk, { stream: true });
+                if (startupStderr !== undefined && streamName === "stderr") {
+                  startupStderr = (startupStderr + text).slice(-STARTUP_REFUSAL_CHARS);
+                }
+                const output = tail + text;
                 return [
                   output,
                   // A cut through a surrogate pair would make encodeURIComponent throw when rendering.
