@@ -4469,6 +4469,14 @@ const layerWsRpc = (
             ),
           [WS_METHODS.serverGetProviderRuntimeModeLimits]: Effect.fnUntraced(function* (input) {
             return {
+              ...(input.explanationProjectId !== undefined &&
+              serverSettings.defaultRuntimeModeClamped !== undefined
+                ? {
+                    defaultRuntimeModeClamped: yield* serverSettings.defaultRuntimeModeClamped(
+                      input.explanationProjectId,
+                    ),
+                  }
+                : {}),
               limits: yield* providerRegistry.runtimeModeLimits({
                 instanceId: input.instanceId,
                 scanCwd: yield* projectService.workspaceScanDirectory(input.cwd),

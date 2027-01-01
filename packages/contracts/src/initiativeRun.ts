@@ -206,6 +206,8 @@ export const InitiativeRun = Schema.Struct({
   id: InitiativeRunId,
   initiativeId: ThreadId,
   goal: Schema.String,
+  /** Questions wait for the user instead of being decided for them. Older servers don't say. */
+  supervised: Schema.optionalKey(Schema.Boolean),
   state: ForwardCompatibleNullable(InitiativeRunState),
   round: Schema.Int,
   /**
@@ -362,6 +364,11 @@ export const InitiativeRunStartInput = Schema.Struct({
    */
   continues: Schema.optionalKey(IsoDateTime),
   goal: Schema.String,
+  /**
+   * Whether questions wait for the user. Without it, a run that goes on stays as it was. A server
+   * without the `initiativeSupervisedRuns` capability would ignore it and decide for the user.
+   */
+  supervised: Schema.optionalKey(Schema.Boolean),
   endsAt: Schema.NullOr(IsoDateTime),
   /** Whether a second model also checks each task that the coordinator calls part of the goal. */
   goalCheck: Schema.Struct({

@@ -152,6 +152,13 @@ export interface WaitingQuestionsResult {
   settled: ReadonlyArray<number>;
 }
 
+/** Where a task stood when the run started, as T3 saved it itself. */
+export type GoalFitBoard =
+  | { readonly state: "unchanged" }
+  /** With its text from then. */
+  | { readonly state: "changed"; readonly title: string; readonly description: string }
+  | { readonly state: "added-later" };
+
 export interface GoalFitInput {
   cwd: string;
   /** Of an initiative's autonomous run. */
@@ -159,6 +166,8 @@ export interface GoalFitInput {
   /** Of a task that its coordinator proposed. */
   title: string;
   description: string;
+  /** Null when T3 doesn't know. */
+  board: GoalFitBoard | null;
   modelSelection: ModelSelection;
   projectId?: ProjectId | null | undefined;
 }

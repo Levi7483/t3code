@@ -81,6 +81,7 @@ const descriptor = {
     repositoryIdentity: true,
     sideChats: true,
     workerSideChats: true,
+    guardedSideChatMode: true,
     freshContext: true,
     worktreeLaunchWithoutBaseRef: true,
     fileAttachments: { maxUploadBytes: 10_000_000 },
@@ -565,6 +566,12 @@ const handlers: Record<string, (input: never) => unknown> = {
         if (vcsStatusSubscriber === queue) vcsStatusSubscriber = null;
       };
     }),
+  [WS_METHODS.serverGetProviderRuntimeModeLimits]: () =>
+    Effect.succeed({ limits: [], defaultRuntimeModeClamped: false }),
+  [ORCHESTRATION_V2_WS_METHODS.getThreadProjection]: ({ threadId }: { threadId: ThreadId }) => {
+    const thread = threads.find((candidate) => candidate.id === threadId);
+    return thread ? Effect.succeed(projectionOf(thread)) : Effect.never;
+  },
   [WS_METHODS.subscribeServerConfig]: subscribeConfig,
 };
 
@@ -804,10 +811,13 @@ export function installFakeEnvironment(
     readonly initiativeLinearSuggestions?: boolean;
     /** Initiatives can run on their own. */
     readonly initiativeRuns?: boolean;
+    /** Those runs can leave their questions to the user. */
+    readonly initiativeSupervisedRuns?: boolean;
     /** The server can show issues, also when no thread has one. */
     readonly issues?: boolean;
     /** False for a server that has side chats, but not of workers. */
     readonly workerSideChats?: boolean;
+    readonly guardedSideChatMode?: boolean;
   },
 ): Disposable {
   const capabilities: Readonly<Record<string, boolean>> = {
@@ -819,8 +829,10 @@ export function installFakeEnvironment(
     ...(options?.initiativeLinear ? { initiativeLinear: true } : {}),
     ...(options?.initiativeLinearSuggestions ? { initiativeLinearSuggestions: true } : {}),
     ...(options?.initiativeRuns ? { initiativeRuns: true } : {}),
+    ...(options?.initiativeSupervisedRuns ? { initiativeSupervisedRuns: true } : {}),
     ...(options?.issues ? { issues: true } : {}),
     ...(options?.workerSideChats === false ? { workerSideChats: false } : {}),
+    ...(options?.guardedSideChatMode === false ? { guardedSideChatMode: false } : {}),
   };
   threads = fixtures;
   baseServerConfig = {

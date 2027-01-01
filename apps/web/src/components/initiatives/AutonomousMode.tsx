@@ -129,6 +129,12 @@ function WorkingLine({
         ) : (
           gt`First questions until ${{ time: at(run.questionsUntil) }}. Then it goes on without you.`
         )
+      ) : run.supervised === true ? (
+        run.endsAt === null ? (
+          gt`Running since ${{ time: at(run.startedAt) }}. It asks you its questions.`
+        ) : (
+          gt`Running since ${{ time: at(run.startedAt) }}, until ${{ end: at(run.endsAt) }}. It asks you its questions.`
+        )
       ) : run.endsAt === null ? (
         gt`Running since ${{ time: at(run.startedAt) }}`
       ) : (

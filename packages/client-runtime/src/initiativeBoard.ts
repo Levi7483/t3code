@@ -1,10 +1,18 @@
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
+import {
+  type InitiativeTaskId,
+  type InitiativeTaskIssue,
+  isSameInitiativeIssue,
+} from "@t3tools/contracts/initiativeTask";
 import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 import * as Equal from "effect/Equal";
 
-import { type groupInitiativeWorkers, workerAskedAtMs } from "./initiativeOverview.ts";
+import {
+  type groupInitiativeWorkers,
+  replacesFailedWorker,
+  workerAskedAtMs,
+} from "./initiativeOverview.ts";
 import { awaitsApproval } from "./initiativePlan.ts";
 import {
   applyInitiativeTaskMoves,
@@ -65,8 +73,47 @@ const PLACES: Record<
   loading: "checking",
 };
 
+/** Work that stopped with nothing for a reviewer or a check to do. No column is for it. */
+const isIdle = ({ stage, review }: InitiativeTaskRow) =>
+  stage === "in-review" && review !== "awaiting";
+
+/** Where a task is on the board, for what changed since the user last looked. Null for no column. */
+export const boardColumnOf = (
+  row: InitiativeTaskRow,
+): InitiativeBoardColumn | "canceled" | null => {
+  const place = PLACES[row.stage];
+  return isIdle(row) || place === "unknown" || place === "checking" ? null : place;
+};
+
+/** Latest first. Those without a time come last, in the saved order. */
+const byCompletion = (rows: Rows): Rows => {
+  const timeOf = ({ completedAt }: InitiativeTaskRow) =>
+    completedAt === null ? Number.NEGATIVE_INFINITY : Date.parse(completedAt);
+  return [...rows].sort((left, right) => {
+    const [first, second] = [timeOf(left), timeOf(right)];
+    return first === second ? 0 : second > first ? 1 : -1;
+  });
+};
+
+/** Without the copies of a task that is queued or listed before: those that name the same issue. */
+const withoutCopies = (todo: Rows, queued: Rows): Rows => {
+  const seen = new Map<string, Array<InitiativeTaskIssue>>();
+  /** Whether it is the first task with this issue. Looks only at those with the same key or id. */
+  const isFirst = ({ task: { issue } }: InitiativeTaskRow) => {
+    if (issue === null) return true;
+    const { key, externalId } = issue;
+    const names = [`key:${key.toLowerCase()}`, ...(externalId ? [`id:${externalId}`] : [])];
+    const alike = names.flatMap((name) => seen.get(name) ?? []);
+    if (alike.some((other) => isSameInitiativeIssue(other, issue))) return false;
+    for (const name of names) seen.set(name, [...(seen.get(name) ?? []), issue]);
+    return true;
+  };
+  for (const row of queued) isFirst(row);
+  return todo.filter(isFirst);
+};
+
 /**
- * Where each task is on the board, in the saved order. During a drag, the tasks in `held` stay in
+ * Where each task is on the board, in the saved order, except that Done has the latest first. During a drag, the tasks in `held` stay in
  * their column in that order, and are left out of where they went meanwhile.
  */
 export function initiativeBoard(
@@ -86,18 +133,28 @@ export function initiativeBoard(
   const rest = rows.filter(({ task }) => !heldIds.has(task.id));
   const placeOf = ({ stage, task }: InitiativeTaskRow) =>
     stage === "todo" && approvingIds.has(task.id) ? "queued" : PLACES[stage];
-  const at = (place: ReturnType<typeof placeOf>) => rest.filter((row) => placeOf(row) === place);
+  const inPlace = (from: Rows, place: ReturnType<typeof placeOf>) =>
+    from.filter((row) => placeOf(row) === place);
+  const at = (place: ReturnType<typeof placeOf>) => inPlace(rest, place);
+  // Among all rows, so that holding a card does not bring out its copies.
+  const todo = new Set(withoutCopies(inPlace(rows, "todo"), inPlace(rows, "queued")));
+  const inReview = at("in-review");
   const columns: Record<InitiativeBoardColumn, Rows> = {
-    todo: [...held.todo.flatMap((id) => byId.get(id) ?? []), ...at("todo")],
+    todo: [
+      ...held.todo.flatMap((id) => byId.get(id) ?? []),
+      ...rest.filter((row) => todo.has(row)),
+    ],
     queued: [...held.queued.flatMap((id) => byId.get(id) ?? []), ...at("queued")],
     working: at("working"),
     "needs-you": at("needs-you"),
-    "in-review": at("in-review"),
-    done: at("done"),
+    "in-review": inReview.filter((row) => !isIdle(row)),
+    done: byCompletion(at("done")),
   };
   return {
     columns,
     canceled: at("canceled"),
+    /** Stopped work that waits for no review or check, so it is in no column. */
+    idle: inReview.filter(isIdle),
     unknown: at("unknown"),
     /** How many wait for their worker to load. */
     checking: at("checking").length,
@@ -206,9 +263,17 @@ export function initiativeNeedsYou(input: {
     });
     shown.add(threadId);
   }
+  const finished = new Set(
+    rows.flatMap((row) => (row.finished ? (row.task.worker?.threadId ?? []) : [])),
+  );
+  /** A failure asks for nothing once the work is finished, by this worker or its replacement. */
+  const isObsolete = (worker: Worker) =>
+    (worker.reason === "failed" || worker.reason === "limited") &&
+    (finished.has(worker.shell.id) ||
+      (!linked.has(worker.shell.id) && listed.some((next) => replacesFailedWorker(worker, next))));
   for (const worker of groups.find(({ group }) => group === "waiting")?.workers ?? []) {
     const { id, title } = worker.shell;
-    if (shown.has(id)) continue;
+    if (shown.has(id) || isObsolete(worker)) continue;
     entries.push({
       key: `worker:${id}`,
       threadId: id,
@@ -439,8 +504,10 @@ export function keepBoardRows(previous: Rows, next: Rows): Rows {
       last.stage !== "unknown" &&
       last.task.worker?.threadId === row.task.worker?.threadId &&
       Equal.equals(last.task.resolution, row.task.resolution);
-    const { stage, finished, doneBy, workerTitle } = last;
-    const kept = isReadAgain ? { ...row, stage, finished, doneBy, workerTitle } : row;
+    const { stage, finished, doneBy, workerTitle, review, completedAt } = last;
+    const kept = isReadAgain
+      ? { ...row, stage, finished, doneBy, workerTitle, review, completedAt }
+      : row;
     return Equal.equals(last, kept) ? last : kept;
   });
 }

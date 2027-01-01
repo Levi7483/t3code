@@ -534,7 +534,9 @@ const migrationEntries = [
   [191, "InitiativeRunPicks", () => import("./Migrations/191_InitiativeRunPicks.ts")],
   [192, "InitiativeRunEarlierHeads", () => import("./Migrations/192_InitiativeRunEarlierHeads.ts")],
   [193, "InitiativeWorkMarks", () => import("./Migrations/193_InitiativeWorkMarks.ts")],
-  [197, "InitiativeRunFinish", () => import("./Migrations/197_InitiativeRunFinish.ts")],
+  [194, "InitiativeRunBoards", () => import("./Migrations/194_InitiativeRunBoards.ts")],
+  [195, "SupervisedInitiativeRuns", () => import("./Migrations/195_SupervisedInitiativeRuns.ts")],
+  [196, "InitiativeRunFinish", () => import("./Migrations/196_InitiativeRunFinish.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

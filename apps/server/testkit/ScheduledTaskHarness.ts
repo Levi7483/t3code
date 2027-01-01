@@ -58,6 +58,7 @@ import * as LayoutCommandApprovals from "../src/workspace/LayoutCommandApprovals
 import * as TaskFolders from "../src/workspace/TaskFolders.ts";
 import * as TaskFolderStore from "../src/workspace/TaskFolderStore.ts";
 import * as WorkspacePaths from "../src/workspace/WorkspacePaths.ts";
+import * as SetupDiskSpaceMock from "./SetupDiskSpaceMock.ts";
 import * as ProviderReplayHarness from "./ProviderReplayHarness.ts";
 import { makeThread } from "./PersistenceFixtures.ts";
 
@@ -302,6 +303,7 @@ function makeScheduledTaskDepsLayer(options: ScheduledTaskDepsOptions = {}) {
   );
 
   const layerBaseThreadLaunch = ThreadLaunchService.layer.pipe(
+    Layer.provide(SetupDiskSpaceMock.layerRoomy),
     Layer.provide(
       Layer.mergeAll(
         layerConfig,

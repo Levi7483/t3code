@@ -4607,7 +4607,8 @@ const make = Effect.gen(function* () {
                   error._tag === "OrchestratorInitiativeHaltedError" ||
                   error._tag === "OrchestratorSubagentThreadReadOnlyError"
                 ? failure("thread_not_sendable", error.message)
-                : error._tag === "OrchestratorNeedsApprovalError"
+                : error._tag === "OrchestratorNeedsApprovalError" ||
+                    error._tag === "OrchestratorOnlyUserAnswersError"
                   ? dispatchFailure(error)
                   : failure(
                       "orchestration_error",

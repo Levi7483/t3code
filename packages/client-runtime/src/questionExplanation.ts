@@ -1,11 +1,44 @@
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { isRuntimeModeAbove, type RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import type { ProviderRuntimeModeLimit } from "@t3tools/contracts/server";
 import { DEFUSE_MARK, defuseCopiedText as defuse } from "@t3tools/shared/inlineSkills";
 import { graphemeCutIndex } from "@t3tools/shared/String";
 
 import type { EnvironmentThreadShell } from "./state/models.ts";
 import { sideChatHasStarted } from "./unconfirmedSideChatFork.ts";
+
+/** Recovered forks may have a stricter choice than today's default. Never promote it. */
+export function explanationRuntimeMode(input: {
+  readonly driver: string;
+  readonly defaultMode: RuntimeMode;
+  readonly defaultRuntimeModeClamped?: boolean | undefined;
+  readonly supported?: ReadonlyArray<RuntimeMode> | undefined;
+  readonly ceiling?: RuntimeMode | undefined;
+  readonly retryMode?: RuntimeMode | undefined;
+  readonly limits: ReadonlyArray<ProviderRuntimeModeLimit>;
+}): RuntimeMode | null {
+  const { defaultMode, supported, ceiling, retryMode, limits } = input;
+  // A ceiling can turn Auto or Full access into Auto-accept edits. Only an explicit
+  // edit default should approve changes without the provider's review.
+  const preferred =
+    defaultMode === "full-access"
+      ? "auto"
+      : defaultMode === "auto-accept-edits" && input.defaultRuntimeModeClamped
+        ? "approval-required"
+        : defaultMode;
+  const mode =
+    retryMode !== undefined && isRuntimeModeAbove(preferred, retryMode) ? retryMode : preferred;
+  const allowed = (candidate: RuntimeMode) =>
+    // Generic ACP treats Auto like Full access for commands and out-of-folder writes.
+    !(input.driver === "acpRegistry" && candidate === "auto") &&
+    !isRuntimeModeAbove(candidate, ceiling) &&
+    (!supported?.length || supported.includes(candidate)) &&
+    !limits.some((limit) => limit.mode === candidate);
+  if (allowed(mode)) return mode;
+  return allowed("approval-required") ? "approval-required" : null;
+}
 
 export interface ExplainableQuestion {
   readonly header: string;

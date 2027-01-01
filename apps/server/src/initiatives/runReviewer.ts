@@ -26,7 +26,11 @@ const isOpen = ({ state, seenState }: InitiativeRunStore.StoredRunPullRequest) =
 
 const briefOf = (run: StoredRun, { decisions, pullRequests }: Facts) =>
   [
-    "An autonomous run of this initiative has ended. While the user was away, agents decided things for them. The user now goes through the saved decisions and trusts that list, so check that it is complete and right. You are independent: don't take the word of the coordinator or of the workers.",
+    `An autonomous run of this initiative has ended. ${
+      run.supervised
+        ? "The user answered the questions that agents asked, and agents decided the rest alone."
+        : "While the user was away, agents decided things for them."
+    } The user now goes through the saved decisions and trusts that list, so check that it is complete and right. You are independent: don't take the word of the coordinator or of the workers.`,
     `The goal of the run:\n${run.goal}`,
     `The pull requests to check, all drafts:\n${pullRequests
       .filter(isOpen)
@@ -48,6 +52,9 @@ const briefOf = (run: StoredRun, { decisions, pullRequests }: Facts) =>
     }`,
     "Read the diff of each pull request, and compare it with the goal and with the list. Look for important decisions that nobody saved, for choices that the code doesn't follow, and for reasons or evidence that don't hold. Important is what changes behavior, data, security, cost or a method, and every one-way door: what can't be reversed later, or only at high cost.",
     "Save each finding with initiative_run_record: the decision as a question, what was chosen, your reason and how sure you are, and in tasks the ids of the tasks it affects. Don't save again what the list already has right.",
+    ...(run.supervised
+      ? ["What the user decided themselves during the run isn't missing from the list."]
+      : []),
     "Change nothing: no code, commits, comments or pull requests. Don't ask the user anything. End with one short paragraph on what you checked and what you couldn't.",
   ].join("\n\n");
 

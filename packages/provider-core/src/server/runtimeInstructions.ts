@@ -54,6 +54,17 @@ export function buildRuntimeInstructions(runtime: {
   ].join("\n\n");
 }
 
+/** For a process that started with other rules and can't be given new ones. */
+export const changedWorkerRules = (
+  started: ProviderAdapterRuntimePolicy | undefined,
+  current: ProviderAdapterRuntimePolicy,
+): string | undefined => {
+  const rules = current.initiative;
+  return rules?.role !== "worker" || rules.text === started?.initiative?.text
+    ? undefined
+    : `T3 Code changed the rules of this initiative. This replaces the <initiative> block you were given before:\n\n${rules.text}`;
+};
+
 const isUnnamedSetting = (value: string) => /^(auto|default)$/i.test(value);
 
 function toSingleLine(value: string): string {

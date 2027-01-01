@@ -213,8 +213,9 @@ export function serveInterview(id: string, options: ServeInterviewOptions) {
   let hasRun = options.neverRan !== true;
   answer(WS_METHODS.initiativeRunStart, (sent: InitiativeRunStartInput) => {
     hasRun = true;
-    const { runId: runningId, goal, endsAt } = sent;
-    return setRun({ id: runningId, goal, endsAt, state: "first-questions", ended: null });
+    const { runId: runningId, goal, endsAt, supervised = false } = sent;
+    const state = supervised ? "running" : "first-questions";
+    return setRun({ id: runningId, goal, endsAt, supervised, state, ended: null });
   });
   answer(WS_METHODS.initiativeRunSkipQuestions, () => setRun({ state: "running" }));
   answer(WS_METHODS.initiativeRunStop, () =>

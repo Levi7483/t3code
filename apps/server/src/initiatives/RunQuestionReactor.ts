@@ -73,10 +73,11 @@ const make = Effect.gen(function* () {
   const threadLock = yield* KeyedLock.make<ThreadId>();
   const { isIdleCompactionMessage } = ProjectionStore.shellRunSql(sql);
 
-  /** The run that answers this thread's questions now, or null. */
+  /** The run that answers this thread's questions now, or null. A supervised one answers none. */
   const answeringRun = Effect.fnUntraced(function* (threadId: ThreadId) {
     const member = yield* runs.forThread(threadId);
     if (member === null || member.run.state !== "running" || member.halt !== null) return null;
+    if (member.run.supervised) return null;
     return (yield* readDueEnd(runs, member.run)) === null ? member.run : null;
   });
 

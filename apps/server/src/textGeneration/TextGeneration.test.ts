@@ -222,6 +222,7 @@ it.effect.each(PREFLIGHT_PRIMARY_STATES)("text generation preflight: %s", (prima
         goal: "Ship it",
         title: "Ship",
         description: "",
+        board: null,
         modelSelection: selection,
         projectId,
       })

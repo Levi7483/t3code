@@ -1,15 +1,15 @@
 import { INITIATIVE_MEMORY_CONTEXT_CHARS } from "@t3tools/contracts/initiative";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 
-import { PULL_REQUEST_RULE, runSection } from "./initiativeRunRules.ts";
+import { PULL_REQUEST_RULE, type RunMode, runSection } from "./initiativeRunRules.ts";
 
 interface InitiativeContextInput {
   readonly name: string;
   readonly goal: string;
   readonly instructions: string;
   readonly memory: string;
-  /** What an autonomous run is to reach. Null or absent while none is on. */
-  readonly runGoal?: string | null;
+  /** The autonomous run. Null or absent while none is on. */
+  readonly run?: RunMode | null;
 }
 
 /** What users and agents wrote must not close the block it is quoted in. */
@@ -71,8 +71,9 @@ const APPROVAL_RULES = {
 
 const openRunSection = (
   role: "coordinator" | "worker",
-  { runGoal = null }: InitiativeContextInput,
-): ReadonlyArray<string> => (runGoal === null ? [] : runSection(role, quoted(runGoal)));
+  { run = null }: InitiativeContextInput,
+): ReadonlyArray<string> =>
+  run === null ? [] : runSection(role, { ...run, goal: quoted(run.goal) });
 
 export function buildCoordinatorContext({
   planApproval = false,

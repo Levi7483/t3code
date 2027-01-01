@@ -68,6 +68,13 @@ export const runsToRead = (runs: Runs, messages: Messages) =>
 type Role = "coordinator" | "worker";
 
 /**
+ * Whose rules decide what answers a thread. In a supervised run only the user answers a worker,
+ * as is always so for a coordinator.
+ */
+export const answeredAs = (role: Role, isSupervised: boolean): Role =>
+  isSupervised ? "coordinator" : role;
+
+/**
  * Whether the thread went on after the turn that asked this, or that turn is gone. Workers'
  * reports keep starting a coordinator's turns, so there only the user's message counts, and any
  * other turn is judged by its reply.

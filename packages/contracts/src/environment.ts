@@ -117,6 +117,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
    * thread it belongs to.
    */
   workerSideChats: Schema.optionalKey(Schema.Boolean),
+  /** Checks expectedUnusedSideChatMode under the thread lock. */
+  guardedSideChatMode: Schema.optionalKey(Schema.Boolean),
   vcsBranchStatus: Schema.optionalKey(Schema.Boolean),
   /** Every protocol-2 server sends this; older mobile builds still read it. */
   inlineMessageContext: Schema.optionalKey(Schema.Boolean),
@@ -271,6 +273,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   initiativeLinearSuggestions: Schema.optionalKey(Schema.Boolean),
   /** Server keeps autonomous runs; older servers answer their calls with a defect. */
   initiativeRuns: Schema.optionalKey(Schema.Boolean),
+  /** Server can leave an autonomous run's questions to the user; older servers answer them. */
+  initiativeSupervisedRuns: Schema.optionalKey(Schema.Boolean),
   /** Server can transcribe 16 kHz mono PCM audio on the environment machine. */
   voiceTranscription: Schema.optionalKey(Schema.Boolean),
   cloudVoiceTranscription: Schema.optionalKey(Schema.Boolean),
