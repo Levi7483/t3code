@@ -144,7 +144,7 @@ Each decision that needs your answer shows its number and the total. **One-way d
 - Select **Allow** for a step you want done. Steps that serve one purpose can be in a named group, which you can allow together with **Allow all**.
 - Select **Take back** to change your mind before you finish.
 - When you finish, the coordinator is told to do exactly the steps you allowed. The others stay undone, and you can finish without allowing any.
-- A step that can't be undone is never in this list. It is a one-way door with its own answer.
+- T3 Code refuses to list a step here when the agent says it can't be undone or can't tell. That is a one-way door with its own answer.
 
 If you mark a pull request ready or merge it yourself before you finish, T3 Code lists the one-way doors it rests on, and going on approves them. A one-way door that comes up after you finished the interview doesn't hold back a pull request that was already marked ready.
 
