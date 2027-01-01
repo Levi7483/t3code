@@ -364,13 +364,18 @@ function isRetryableGitFailure(error: unknown): boolean {
   return false;
 }
 
+const FAILURE_PREFIX = "Workspace preparation failed";
+const WORKTREE_SETUP_CANCELLED = "Worktree setup cancelled.";
+/** What a run keeps of a setup that was cancelled, which otherwise looks like a failed one. */
+export const WORKTREE_SETUP_CANCELLED_FAILURE = `${FAILURE_PREFIX}: ${WORKTREE_SETUP_CANCELLED}`;
+
 function failureDetail(error: unknown): string {
   if (isThreadLaunchError(error)) {
     const cause = error.cause;
     const detail = cause instanceof Error ? cause.message : String(cause);
-    return `Workspace preparation failed during ${error.operation.replaceAll("-", " ")}: ${detail}`;
+    return `${FAILURE_PREFIX} during ${error.operation.replaceAll("-", " ")}: ${detail}`;
   }
-  return `Workspace preparation failed: ${error instanceof Error ? error.message : String(error)}`;
+  return `${FAILURE_PREFIX}: ${error instanceof Error ? error.message : String(error)}`;
 }
 
 const serverPinnedBase = (threadId: ThreadId, baseRef: string) =>
@@ -1688,7 +1693,7 @@ const make = Effect.gen(function* () {
                 input,
                 threadId,
                 runId,
-                Cause.hasInterruptsOnly(cause) ? "Worktree setup cancelled." : Cause.squash(cause),
+                Cause.hasInterruptsOnly(cause) ? WORKTREE_SETUP_CANCELLED : Cause.squash(cause),
               ),
         ),
       ),
@@ -2108,7 +2113,8 @@ const make = Effect.gen(function* () {
           runId: input.runId,
         })
         .pipe(Effect.provideService(WorktreeSetupTracker.WorkspaceRetryStopped, retry.isStopped));
-      yield* prepareRun(input);
+      // A request that was answered before may find a later retry at work on the same run.
+      if (dispatched.replayed !== true) yield* prepareRun(input);
       return dispatched;
     }).pipe(Effect.uninterruptible);
   }, Effect.scoped);

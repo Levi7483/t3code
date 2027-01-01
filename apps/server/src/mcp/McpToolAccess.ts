@@ -262,11 +262,11 @@ export const writesWithCapability = <P, A, E, R>(handle: (params: P) => Effect.E
     () => writingCaller,
   );
 
-export const writesThreads = <P, A, E, R>(
+export const writesThreads = <P, A, E, R, R2 = never>(
   threads: (params: P) => ReadonlyArray<ThreadId | undefined>,
   handle: (params: P) => Effect.Effect<A, E, R>,
   /** Runs before the mode check, whose refusal would hide this one. */
-  refuse?: (caller: Caller, params: P) => Effect.Effect<void, OrchestratorMcpFailure>,
+  refuse?: (caller: Caller, params: P) => Effect.Effect<void, OrchestratorMcpFailure, R2>,
 ) =>
   declare(
     (params: P) =>

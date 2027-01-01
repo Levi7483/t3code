@@ -85,6 +85,7 @@ import { InitiativeWorkerToolkit } from "../mcp/toolkits/initiativeWorkers/tools
 import { ClaudeProviderCapabilities } from "../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as DelegatedTaskQuestionReactor from "../orchestration-v2/DelegatedTaskQuestionReactor.ts";
+import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import { InitiativeWorkerStartDispatch } from "../orchestration-v2/InitiativeWorkerStartDispatch.ts";
@@ -131,6 +132,7 @@ import * as InitiativeStackBase from "./InitiativeStackBase.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
 import * as InitiativeWorkerStart from "./InitiativeWorkerStart.ts";
+import { reviewCovers } from "./runInterview.ts";
 import * as RunMessages from "./runMessages.ts";
 import * as RunPullRequestPolicy from "./RunPullRequestPolicy.ts";
 import * as RunQuestionReactor from "./RunQuestionReactor.ts";
@@ -11125,7 +11127,9 @@ const useRetries = Effect.fn("useRetries")(function* (t3: Server, id: ThreadId) 
     }),
     notices: (worker: ThreadId) =>
       Effect.map(t3.orchestrator.getThreadProjection(worker), ({ turnItems }) =>
-        turnItems.flatMap((item) => (item.type === "system_notice" ? [item.message] : [])),
+        turnItems.flatMap((item) =>
+          item.type === "system_notice" && item.message.includes("retried") ? [item.message] : [],
+        ),
       ),
     /** What a refusal must leave as it was. */
     state: (worker: ThreadId) =>
@@ -11241,8 +11245,16 @@ it.effect.each([
         const { thread } = yield* t3.orchestrator.getThreadProjection(worker);
         expect(thread.worktreePath !== null).toBe(inScript);
         const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
-        if (how === "quit") yield* recovery.reconcile("shutdown");
-        return { id, worker, place: thread.worktreePath };
+        if (how === "quit") {
+          // A server that quits starts nothing more, and then settles what it leaves.
+          const outbox = yield* EffectOutbox.EffectOutboxV2;
+          vi.spyOn(outbox, "claimNext").mockReturnValue(Effect.succeedNone);
+          yield* recovery.reconcile("shutdown");
+        } else {
+          // One that dies doesn't clean up after itself.
+          vi.spyOn(setups.git, "removeWorktree").mockReturnValue(setups.fails("died"));
+        }
+        return { id, worker, place: how === "crash" ? thread.worktreePath : null };
       }).pipe(Effect.provide(install.server({ restarted: false })));
 
       yield* Effect.gen(function* () {
@@ -11262,7 +11274,7 @@ it.effect.each([
         const first = yield* t3.turnOf(worker, 1);
         if (place !== null) expect(first.turn.runtimePolicy.cwd).toBe(place);
         expect(yield* setups.worktreesOf(install.checkout)).toBe(2);
-        expect(setups.begun).toEqual({ worktrees: inScript ? 0 : 1, scripts: 1 });
+        expect(setups.begun).toEqual({ worktrees: place === null ? 1 : 0, scripts: 1 });
         yield* t3.finish(told);
         yield* t3.finish(first, "Fixed.");
         const second = yield* t3.turnOf(worker, 2);
@@ -11353,10 +11365,10 @@ it.effect.each([
       const install = yield* makeInstall();
       const endAndRetry = Effect.fn("endAndRetry")(function* (
         t3: Server,
+        setups: FailedSetup["setups"],
         id: ThreadId,
         worker: ThreadId,
       ) {
-        const setups = yield* useRetries(t3, id);
         const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
         if (by === "Cancel") expect(yield* tracker.cancel(worker)).toBe(true);
         else if (by === "a pause") {
@@ -11397,28 +11409,34 @@ it.effect.each([
         yield* t3.send(worker, "Also the docs", "agent", "queue_after_active");
         yield* t3.finish(lead);
         yield* t3.checkpointSaved(lead);
-        if (by !== "a Stop after a restart cut it off") yield* endAndRetry(t3, id, worker);
+        if (by !== "a Stop after a restart cut it off") yield* endAndRetry(t3, setups, id, worker);
         return { id, worker };
       }).pipe(Effect.provide(install.server({ restarted: false })));
       if (by !== "a Stop after a restart cut it off") return;
       yield* Effect.gen(function* () {
         const t3 = yield* useServer(install.turns);
-        yield* endAndRetry(t3, started.id, started.worker);
+        const { id, worker } = started;
+        yield* endAndRetry(t3, yield* useRetries(t3, id), id, worker);
       }).pipe(Effect.provide(install.server({ restarted: true })));
     }),
   ),
 );
 
-const HALTED_SETUP =
-  "The initiative was paused or archived when the server restarted during worktree setup.";
 it.effect.each([
-  { ending: "A pause", said: HALTED_SETUP },
-  { ending: "An archive", said: HALTED_SETUP },
+  {
+    ending: "A pause",
+    said: "The initiative was paused or archived when the server restarted during worktree setup.",
+  },
+  {
+    // One that a crash cuts short is undone when the server starts.
+    ending: "An archive",
+    said: "The initiative was paused or archived when the server shut down during worktree setup.",
+  },
   {
     ending: "A Stop on the coordinator",
     said: "The setup was being stopped when the server restarted.",
   },
-] as const)("$ending that a crash cut short still refuses a retry", ({ ending, said }) =>
+] as const)("$ending that the server's end cut short still refuses a retry", ({ ending, said }) =>
   scenario(
     Effect.gen(function* () {
       const install = yield* makeInstall();
@@ -11442,6 +11460,8 @@ it.effect.each([
         else if (ending === "An archive") yield* store.setArchiving(id, true);
         else yield* t3.stop(id);
         expect(yield* t3.runStatuses(worker)).toEqual(["preparing", "queued"]);
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        if (ending === "An archive") yield* recovery.reconcile("shutdown");
         return worker;
       }).pipe(Effect.provide(install.server({ restarted: false, stalled: true })));
 
@@ -11449,9 +11469,6 @@ it.effect.each([
         const t3 = yield* useServer(install.turns);
         const setups = yield* useRetries(t3, id);
         if (ending === "A pause") yield* t3.initiatives.changeStatus({ id, action: "resume" });
-        if (ending === "An archive") {
-          yield* t3.initiatives.changeStatus({ id, action: "unarchive" });
-        }
         yield* t3.send(id, "Retry it");
         yield* t3.turnOf(id, 2);
         expect(yield* setups.retry(worker)).toBe(`Not retried. ${said} ${ONLY_USER_RETRIES}`);
@@ -11551,11 +11568,12 @@ it.effect("the same failure isn't retried twice, and another one is", () =>
         );
         setups.worktrees.push(setups.fails(second));
         yield* failAgain(accepted);
-        const before = yield* setups.state(worker);
+        const saved = t3.eventSink.latestSequence({ threadId: worker });
+        const before = yield* saved;
         expect(yield* setups.retry(worker)).toBe(
           `Not retried. It was already retried after this same failure: ${noWorktree(second)}. ${USER_MAY_RETRY}`,
         );
-        expect(yield* setups.state(worker)).toEqual(before);
+        expect(yield* saved).toBe(before);
 
         setups.exits.push(Effect.succeed(1), Effect.succeed(127), Effect.succeed(127));
         yield* failAgain(setups.press(worker));
@@ -11598,6 +11616,8 @@ it.effect("a setup is retried three times at most, and one request counts once",
         yield* t3.finish(told);
         yield* t3.checkpointSaved(told);
         begun += setups.begun.worktrees - before;
+        // A restart names what it settles by the time, so no two of them may share one.
+        yield* TestClock.adjust("1 second");
       });
       const { id, worker } = yield* Effect.gen(function* () {
         const { t3, id, setups, worker, told } = yield* useFailedSetup(install);
@@ -11909,7 +11929,7 @@ it.effect("a retried worker no longer keeps the interview from finishing", () =>
         const { threadId: id } = (yield* t3.createIdle("Todo cleanup")).turn;
         const { runs, runId, ...run } = yield* useRun(t3, install.checkout, yield* makeHost(), id);
         const queue = yield* startQueueWith(run.readPullRequest);
-        const { interview } = yield* useRunServices(runs, queue.service);
+        const { interview, background } = yield* useRunServices(runs, queue.service);
         const setups = yield* useRetries(t3, id);
         yield* run.open;
         yield* run.start;
@@ -11927,9 +11947,14 @@ it.effect("a retried worker no longer keeps the interview from finishing", () =>
         yield* t3.finish(yield* t3.turnOf(worker, 1));
         yield* t3.finish(yield* t3.turnOf(worker, 2));
         yield* t3.effects.drain();
+        // The check of the run's pull requests is done, which is all else it needs.
+        const covered = reviewCovers(yield* runs.pullRequests(runId), yield* runs.decisions(runId));
+        const values = { reviewState: "done" as const, reviewCovers: covered };
+        yield* runs.move({ runId, from: ["ended"], to: "ended", values });
         const { finishBlocker, fingerprint } = yield* page;
         expect(finishBlocker).toBeNull();
         yield* interview.finish({ initiativeId: id, runId, fingerprint });
+        yield* background.awaitIdle;
         expect((yield* runs.current(id))!.state).toBe("finished");
       }).pipe(Effect.provide(install.server({ restarted: false })));
     }),
