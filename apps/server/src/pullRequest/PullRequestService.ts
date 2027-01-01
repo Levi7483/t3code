@@ -3083,7 +3083,7 @@ const make = Effect.gen(function* () {
                   removeAgentCreditsOnMerge,
                 })),
                 Effect.tap(() =>
-                  // A merge that was told to go on asks again before it is claimed.
+                  // A merge that was told to go on asks once it is claimed.
                   directOnly
                     ? Effect.void
                     : Effect.filterOrFail(
@@ -3100,23 +3100,15 @@ const make = Effect.gen(function* () {
                       host: project.host,
                       number: input.number,
                       action: input.action,
-                      ...(directOnly
+                      ...(directOnly ? { directOnly } : {}),
+                      ...(input.action === "merge" || input.action === "enable-auto-merge"
                         ? {
-                            directOnly: {
-                              ...directOnly,
-                              beforeSend: (current) =>
-                                Effect.flatMap(maySend, (isAllowed) =>
-                                  isAllowed
-                                    ? directOnly.beforeSend(current)
-                                    : Effect.succeed(false),
-                                ),
-                            },
+                            maySend: Effect.tap(maySend, (isAllowed) =>
+                              Effect.sync(() => {
+                                if (!isAllowed) directOnly?.onRefusal("held");
+                              }),
+                            ),
                           }
-                        : {}),
-                      // Nothing may refuse a merge once it is claimed.
-                      ...(!directOnly &&
-                      (input.action === "merge" || input.action === "enable-auto-merge")
-                        ? { maySend }
                         : {}),
                       ...(removeAgentCreditsOnMerge ? { removeAgentCreditsOnMerge: true } : {}),
                       ...(input.stackNumber === undefined

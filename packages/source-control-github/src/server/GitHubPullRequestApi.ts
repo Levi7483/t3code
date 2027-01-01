@@ -3860,10 +3860,14 @@ export const make = Effect.gen(function* () {
 
     runPullRequestAction: Effect.fn("GitHubPullRequestApi.runPullRequestAction")(function (input) {
       const direct = input.directOnly;
-      const ifAllowed = Effect.provideService(
-        GitHubRequestPolicy.MaySend,
-        input.maySend ?? Effect.succeed(true),
-      );
+      /** What the guard of an instructed merge read last. */
+      let instructed: InstructedMergeRead | undefined;
+      // The claim comes first, so that nothing slow is left between the last look and the request.
+      const maySend = Effect.gen(function* () {
+        if (direct && !(instructed && (yield* direct.beforeSend(instructed)))) return false;
+        return input.maySend === undefined || (yield* input.maySend);
+      });
+      const ifAllowed = Effect.provideService(GitHubRequestPolicy.MaySend, maySend);
       const guard = Effect.gen(function* () {
         if (!direct) return;
         const current = yield* readForInstructedMerge(input);
@@ -3882,14 +3886,14 @@ export const make = Effect.gen(function* () {
           current.baseBranch !== current.defaultBranch ||
           current.stack?.number !== input.stackNumber ||
           current.stack?.below.length ||
-          (current.checks !== "none" && current.checks !== "passing") ||
-          !(yield* direct.beforeSend(current))
+          (current.checks !== "none" && current.checks !== "passing")
         )
           return yield* readError(
             input.cwd,
             "runPullRequestAction",
             new Error("The merge is no longer authorized."),
           );
+        instructed = current;
       });
       if (input.action === "delete-branch") {
         return Effect.gen(function* () {
@@ -3989,6 +3993,7 @@ export const make = Effect.gen(function* () {
             ...input,
             action,
             stackNumber,
+            maySend,
             ...(direct ? { guard } : {}),
             resolveMergeMethod: (branch) =>
               readBranchMergeCapabilities({ ...target, allowReserve: true }, branch).pipe(

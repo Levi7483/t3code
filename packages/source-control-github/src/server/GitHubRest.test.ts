@@ -289,6 +289,133 @@ describe("GitHubRest", () => {
     );
   });
 
+  it.effect.each([{}, STACK])(
+    "claims an instructed merge only once it can be sent: %j",
+    (stack) => {
+      const headSha = "a".repeat(40);
+      const page = (...nodes: ReadonlyArray<unknown>) => ({
+        nodes,
+        totalCount: nodes.length,
+        pageInfo: { hasNextPage: false, endCursor: null },
+      });
+      let isPaused = false;
+      const sent: Array<string> = [];
+      const pullRequest = {
+        id: "PR_7",
+        number: 7,
+        url: "https://github.com/acme/web/pull/7",
+        state: "OPEN",
+        isDraft: false,
+        createdAt: "2026-10-05T12:00:00Z",
+        headRefName: "feature",
+        headRefOid: headSha,
+        baseRefName: "main",
+        isCrossRepository: false,
+        mergeable: "MERGEABLE",
+        mergeStateStatus: "CLEAN",
+        reviewDecision: null,
+        autoMergeRequest: null,
+        latestOpinionatedReviews: page(),
+        reviewThreads: page(),
+        isInMergeQueue: false,
+        isMergeQueueEnabled: false,
+        statusCheckRollup: null,
+        baseRef: null,
+        stack:
+          "stackNumber" in stack
+            ? {
+                number: 3,
+                size: 1,
+                baseRefName: "main",
+                entries: page({ position: 1, pullRequest: { number: 7, state: "OPEN" } }),
+              }
+            : null,
+      };
+      const { layer } = harness((request) => {
+        // The last answer before the merge uses up what the account may send.
+        const last = (body: unknown, resource: "core" | "graphql") =>
+          json(body, {
+            headers: isPaused
+              ? {
+                  "x-ratelimit-resource": resource,
+                  "x-ratelimit-limit": "5000",
+                  "x-ratelimit-remaining": "0",
+                  "x-ratelimit-reset": String(Math.floor(NOW / 1000) + 600),
+                }
+              : {},
+          });
+        if (request.url.includes("/actions/runs"))
+          return last({ total_count: 0, workflow_runs: [] }, "core");
+        if (request.url.includes("/merge-async")) {
+          sent.push("merge-async");
+          return json({ status: "merged", details: {} });
+        }
+        if (request.url.includes("/stacks")) {
+          const layers = [
+            { number: 7, head: { ref: "feature", sha: headSha }, state: "open", draft: false },
+          ];
+          const url = "https://api.github.com/repos/acme/web/stacks/3";
+          return json([{ number: 3, url, base: { ref: "main" }, pull_requests: layers }]);
+        }
+        const { operationName } = JSON.parse(
+          request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "{}",
+        ) as { operationName: string };
+        if (operationName.startsWith("MergePullRequest")) {
+          sent.push(operationName);
+          return json({ data: { mergePullRequest: null } });
+        }
+        const reply = {
+          data: {
+            repository: {
+              nameWithOwner: "acme/web",
+              defaultBranchRef: { name: "main" },
+              mergeCommitAllowed: true,
+              squashMergeAllowed: true,
+              rebaseMergeAllowed: true,
+              autoMergeAllowed: true,
+              pullRequest,
+              ref: { rules: page(), refUpdateRule: null },
+            },
+          },
+        };
+        return operationName === "InstructedMerge" ? last(reply, "graphql") : json(reply);
+      });
+      return Effect.gen(function* () {
+        yield* TestClock.setTime(NOW);
+        const api = yield* GitHubPullRequestApi.make.pipe(Effect.provide(GitHubAppAccess.layer));
+        const calls: Array<string> = [];
+        const ask = (name: string) => Effect.sync(() => calls.push(name) > 0);
+        const merge = Effect.exit(
+          api.runPullRequestAction({
+            cwd: "/w",
+            repository: "acme/web",
+            host: "github.com",
+            number: 7,
+            action: "merge",
+            expectedHeadSha: headSha,
+            ...("stackNumber" in stack
+              ? { stackNumber: 3, expectedStackHeads: [{ number: 7, headSha }] }
+              : {}),
+            maySend: ask("maySend"),
+            directOnly: {
+              expectedBaseBranch: "main",
+              beforeSend: () => ask("claim"),
+              onRefusal: () => {},
+            },
+          }),
+        );
+        expect(yield* merge).toMatchObject({ _tag: "Success" });
+        expect(calls.splice(0)).toEqual(["claim", "maySend"]);
+        expect(sent.splice(0)).toHaveLength(1);
+        isPaused = true;
+        expect(yield* merge).toMatchObject({ _tag: "Failure" });
+        expect({ calls, sent }).toEqual({ calls: [], sent: [] });
+      }).pipe(
+        Effect.provide(Layer.mergeAll(layer, TestSourceControlHost.layer(), NodeServices.layer)),
+      );
+    },
+  );
+
   it.live("routes REST and GraphQL through gh's plain HTTP Unix socket", () =>
     Effect.gen(function* () {
       const directory = yield* Effect.acquireRelease(

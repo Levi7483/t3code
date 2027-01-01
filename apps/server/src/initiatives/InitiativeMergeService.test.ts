@@ -889,9 +889,14 @@ const withInstructed = <A, E, R>(
     readonly decide: Effect.Effect<void>;
     readonly merge: Effect.Effect<ReadonlyArray<{ status: string; reason: string }>>;
     readonly claims: Effect.Effect<ReadonlyArray<unknown>>;
+    /** The user finished the interview, so #12 is released and ready again. */
+    readonly finish: Effect.Effect<void>;
   }) => Effect.Effect<A, E, R>,
-  /** Goes on right after a merge is claimed. */
-  afterClaim: (decide: Effect.Effect<void>) => Effect.Effect<void> = () => Effect.void,
+  /** Go on right before a merge is claimed, and right after. */
+  claiming: {
+    readonly before?: (decide: Effect.Effect<void>) => Effect.Effect<void>;
+    readonly after?: (decide: Effect.Effect<void>) => Effect.Effect<void>;
+  } = {},
 ) =>
   TestClock.setTime(epoch).pipe(
     Effect.andThen(
@@ -926,8 +931,9 @@ const withInstructed = <A, E, R>(
                 kit.pullRequests.runAction(input, caller, {
                   ...direct!,
                   beforeSend: (read) =>
-                    Effect.tap(direct!.beforeSend(read), (claimed) =>
-                      claimed ? afterClaim(decide) : Effect.void,
+                    (claiming.before?.(decide) ?? Effect.void).pipe(
+                      Effect.andThen(direct!.beforeSend(read)),
+                      Effect.tap(claiming.after?.(decide) ?? Effect.void),
                     ),
                 }),
             },
@@ -948,6 +954,14 @@ const withInstructed = <A, E, R>(
                 })),
               );
               return (yield* merges.merge(caller, { messageId: "m", pullRequests })).results;
+            }).pipe(Effect.orDie),
+            finish: Effect.gen(function* () {
+              for (const { decisionId, kind } of yield* kit.runs.decisions(id)) {
+                if (kind === "decision")
+                  yield* kit.runs.updateDecision(id, decisionId, { round: 0 });
+              }
+              const held = (yield* kit.row(id, 12))!;
+              yield* kit.runs.updatePullRequest(held, { state: "released", readyAt: at });
             }).pipe(Effect.orDie),
             claims:
               kit.sql`SELECT number, state FROM initiative_merge_instructions ORDER BY number`.pipe(
@@ -980,25 +994,35 @@ it.effect("a pull request held again during the last read is refused, and the ot
   ),
 );
 
-it.effect("a hold never leaves a claimed merge behind", () => {
-  let decided = false;
-  return withInstructed(
-    ({ host, merge, claims, questions }) =>
-      Effect.gen(function* () {
-        // Once it is claimed, nothing stops the request any more, so it isn't left unknown.
-        expect((yield* merge).map(({ status }) => status)).toEqual(["merged", "merged"]);
-        expect(yield* claims).toEqual([
-          { number: 1, state: "merged" },
-          { number: 2, state: "merged" },
-        ]);
-        expect(host.writes).toEqual(["merge #1", "merge #2"]);
-        expect(yield* questions).toEqual(["Pull request #1 was merged before T3 could hold it"]);
-      }),
-    (decide) =>
+it.effect.each(["before", "after"] as const)(
+  "a hold that comes just %s the claim sends nothing and leaves the instruction unused",
+  (moment) => {
+    let decided = false;
+    const once = (decide: Effect.Effect<void>) =>
       Effect.suspend(() => {
         if (decided) return Effect.void;
         decided = true;
         return decide;
-      }),
-  );
-});
+      });
+    return withInstructed(
+      ({ host, merge, claims, questions, finish }) =>
+        Effect.gen(function* () {
+          expect(yield* merge).toMatchObject([
+            { status: "refused", reason: expect.stringContaining("This would also land #12") },
+            { status: "merged" },
+          ]);
+          expect(yield* claims).toEqual([
+            { number: 1, state: "bound" },
+            { number: 2, state: "merged" },
+          ]);
+          expect(host.writes).toEqual(["merge #2"]);
+          expect(yield* questions).toEqual([]);
+          // The same instruction still counts once the interview is finished.
+          yield* finish;
+          expect((yield* merge).map(({ status }) => status)).toEqual(["merged", "already-used"]);
+          expect(host.writes).toEqual(["merge #2", "merge #1"]);
+        }),
+      { [moment]: once },
+    );
+  },
+);

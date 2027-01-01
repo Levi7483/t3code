@@ -637,7 +637,7 @@ export const make = Effect.fn("InitiativeMergeService.make")(function* (
             : "The host cannot verify a pinned merge. Review it in the app.",
         );
       let claimed = false;
-      let refusal: "changed" | "declined" | undefined;
+      let refusal: "changed" | "declined" | "held" | undefined;
       let stopped = false;
       const beforeSend = Effect.fn("InitiativeMergeService.beforeSend")(
         function* (last: Read) {
@@ -706,6 +706,15 @@ export const make = Effect.fn("InitiativeMergeService.make")(function* (
       if (refusal === "changed") {
         yield* invalidate(number, stale);
         return refused(stale);
+      }
+      if (claimed && refusal === "held" && Result.isFailure(sent)) {
+        // Nothing was sent, so the instruction still counts once the interview is finished.
+        yield* sql`UPDATE initiative_merge_instructions SET state='bound' WHERE thread=${thread} AND message=${message} AND number=${number} AND state='claimed'`;
+        return refused(
+          sent.failure._tag === "PullRequestOperationError"
+            ? sent.failure.detail
+            : "An autonomous run came to hold this pull request.",
+        );
       }
       if (claimed && refusal === "declined") {
         yield* sql`UPDATE initiative_merge_instructions SET state='declined' WHERE thread=${thread} AND message=${message} AND number=${number} AND state='claimed'`;
