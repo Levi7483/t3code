@@ -11,18 +11,22 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import { type HeldPullRequestKit, withoutGit } from "../../testkit/HeldPullRequestHarness.ts";
 import { taskId } from "../../testkit/InitiativeLinearHarness.ts";
 import { follow, refusal } from "../../testkit/InitiativeRunHarness.ts";
 import { taskPlanRow } from "../../testkit/InitiativeRunRows.ts";
+import { layerRunPullRequestPolicy } from "../../testkit/PullRequestServiceHarness.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as InitiativeInterviewService from "./InitiativeInterviewService.ts";
 import * as InitiativeRunFeed from "./InitiativeRunFeed.ts";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import * as InitiativeRunWatch from "./InitiativeRunWatch.ts";
+import * as InitiativeStore from "./InitiativeStore.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
 import * as InitiativeWorkerStart from "./InitiativeWorkerStart.ts";
 import { decisionVersion, reviewCovers } from "./runInterview.ts";
@@ -32,7 +36,9 @@ import * as RunPullRequestPolicy from "./RunPullRequestPolicy.ts";
 const ONE_WAY = { undoable: false } as const;
 type Decide = Parameters<HeldPullRequestKit["decide"]>[1];
 
-const makeInterviewKit = Effect.fn("makeInterviewKit")(function* (kit: HeldPullRequestKit) {
+const makeInterviewKit = Effect.fn("makeInterviewKit")(function* (
+  kit: Omit<HeldPullRequestKit, "service">,
+) {
   const { runs, sql, host } = kit;
   const coordinator = {
     outcome: "sent" as "sent" | "later",
@@ -1072,6 +1078,139 @@ it.effect("a click stays when the user changed an answer before it, also once re
       expect(writes()).toEqual(["ready #1"]);
       expect(host.pullRequests.get(1)).toMatchObject({ isDraft: false });
       expect((yield* runs.pullRequests(run.runId))[0]).toMatchObject({ userReadied: true });
+    }),
+  ),
+);
+
+/** A server of its own on the same database, which remembers nothing of before. */
+const restarted = Effect.fn("restarted")(function* (kit: InterviewKit) {
+  const services = yield* Layer.build(
+    layerRunPullRequestPolicy(
+      Layer.mergeAll(
+        Layer.succeed(SqlClient.SqlClient, kit.sql),
+        Layer.succeed(InitiativeStore.InitiativeStore, kit.store),
+        Layer.succeed(InitiativeRunStore.InitiativeRunStore, kit.runs),
+      ),
+    ),
+  );
+  const policy = Context.get(services, RunPullRequestPolicy.RunPullRequestPolicy);
+  return yield* makeInterviewKit({ ...kit, policy });
+});
+
+it.effect.each(
+  (["ready", "enable-auto-merge"] as const).flatMap((action) =>
+    (["never", "before it", "after its answer"] as const).flatMap((restart) =>
+      (["keep", "change"] as const).map((answer) => ({ action, restart, answer })),
+    ),
+  ),
+)(
+  "a later one-way door ends the user's $action, answered $answer before T3 looks, restarted $restart",
+  ({ action, restart, answer }) =>
+    withLetGo((kit) =>
+      Effect.gen(function* () {
+        const { run, host, pullRequests, ref, writes } = kit;
+        yield* run.decide("a", "Delete it?", ONE_WAY);
+        yield* kit.watch.check(run.runId);
+        const preview = yield* pullRequests.heldPullRequest({ ...ref(1), action });
+        const confirmedDecisions = preview!.initiatives
+          .flatMap(({ oneWayDoors = [] }) => oneWayDoors)
+          .map(({ id, version }) => ({ id, version }));
+        yield* pullRequests.runAction(
+          { ...ref(1), action, confirmHeld: true, confirmedDecisions },
+          { kind: "user" },
+        );
+        yield* TestClock.adjust("1 minute");
+        writes();
+
+        let server = restart === "before it" ? yield* restarted(kit) : kit;
+        // What was clicked stays through a restart as such.
+        yield* server.watch.check(run.runId);
+        expect(writes()).toEqual([]);
+        const decisionId = yield* run.decide("a", "Drop the table?", ONE_WAY);
+        yield* server.service.answer({
+          ...run.ref,
+          decisionId,
+          answer,
+          ...(answer === "change" ? { text: "Keep it" } : {}),
+        });
+        if (restart === "after its answer") server = yield* restarted(kit);
+        for (let look = 0; look < 2; look += 1) {
+          yield* TestClock.adjust("1 minute");
+          yield* server.watch.check(run.runId);
+        }
+        expect(writes()).toEqual([action === "ready" ? "draft #1" : "disable-auto-merge #1"]);
+        expect(host.pullRequests.get(1)).toMatchObject({ isDraft: true, autoMergeEnabled: false });
+      }),
+    ),
+);
+
+it.effect("a click ends at a decision that it doesn't cover while the host still has it", () =>
+  withLetGo((kit) =>
+    Effect.gen(function* () {
+      const { run, host, pullRequests, ref, runs, service } = kit;
+      yield* kit.watch.check(run.runId);
+      let during: unknown;
+      host.onWrite = Effect.suspend(() => {
+        host.onWrite = Effect.void;
+        return Effect.gen(function* () {
+          const decisionId = yield* run.decide("a", "Drop the table?", ONE_WAY);
+          yield* service.answer({ ...run.ref, decisionId, answer: "keep" });
+          during = (yield* runs.pullRequests(run.runId))[0];
+        }).pipe(Effect.orDie);
+      });
+      yield* run.decide("a", "Delete it?", ONE_WAY);
+      const preview = yield* pullRequests.heldPullRequest({ ...ref(1), action: "ready" });
+      const confirmedDecisions = preview!.initiatives
+        .flatMap(({ oneWayDoors = [] }) => oneWayDoors)
+        .map(({ id, version }) => ({ id, version }));
+      const click = pullRequests.runAction(
+        { ...ref(1), action: "ready", confirmHeld: true, confirmedDecisions },
+        { kind: "user" },
+      );
+      expect(yield* Effect.exit(click)).toMatchObject({ _tag: "Failure" });
+      // If T3 stops now, the next start still returns it to draft.
+      expect(during).toMatchObject({ userReadied: false, releasedAt: expect.any(String) });
+    }),
+  ),
+);
+
+it.effect("a click isn't saved once another decision came after T3 looked", () =>
+  withLetGo((kit) =>
+    Effect.gen(function* () {
+      const { run, host, policy, pullRequests, ref, runs, writes } = kit;
+      yield* run.decide("a", "Delete it?", ONE_WAY);
+      yield* kit.watch.check(run.runId);
+      writes();
+      const action = "enable-auto-merge";
+      const preview = yield* pullRequests.heldPullRequest({ ...ref(1), action });
+      const confirmedDecisions = preview!.initiatives
+        .flatMap(({ oneWayDoors = [] }) => oneWayDoors)
+        .map(({ id, version }) => ({ id, version }));
+      const [row] = yield* runs.pullRequests(run.runId);
+      const saved: Array<unknown> = [];
+      host.onPermissions = Effect.gen(function* () {
+        saved.push((yield* runs.pullRequests(run.runId))[0]!.userMerged);
+      }).pipe(Effect.orDie);
+      // The click is through its look, and waits to be saved, when the decision comes.
+      const meanwhile = Effect.sleep("1 second").pipe(
+        Effect.andThen(run.decide("a", "Drop the table?", ONE_WAY)),
+      );
+      host.onRead = Effect.suspend(() => {
+        host.onRead = Effect.void;
+        return policy
+          .unlessChanged(row!, Number.MAX_SAFE_INTEGER, meanwhile)
+          .pipe(Effect.orDie, Effect.forkDetach({ startImmediately: true }), Effect.asVoid);
+      });
+      const click = yield* pullRequests
+        .runAction({ ...ref(1), action, confirmHeld: true, confirmedDecisions }, { kind: "user" })
+        .pipe(Effect.exit, Effect.forkChild({ startImmediately: true }));
+      // Lets it get that far.
+      yield* Effect.repeat(Effect.yieldNow, { times: 500 });
+      yield* TestClock.adjust("1 second");
+      expect(String(yield* Fiber.join(click))).toContain("Drop the table?");
+      expect(saved).toEqual([]);
+      expect(writes()).toEqual([]);
+      expect(yield* run.decisions).toMatchObject({ "Delete it?": { answer: null } });
     }),
   ),
 );

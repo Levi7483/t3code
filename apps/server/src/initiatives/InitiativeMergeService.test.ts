@@ -884,6 +884,7 @@ const withInstructed = <A, E, R>(
   body: (kit: {
     readonly host: HeldPullRequestKit["host"];
     readonly runId: InitiativeRunId;
+    readonly say: (text: string, id: string) => Effect.Effect<void>;
     readonly questions: Effect.Effect<ReadonlyArray<string>>;
     /** A one-way door comes up for #12, and is answered but not finished. */
     readonly decide: Effect.Effect<void>;
@@ -896,6 +897,7 @@ const withInstructed = <A, E, R>(
   claiming: {
     readonly before?: (decide: Effect.Effect<void>) => Effect.Effect<void>;
     readonly after?: (decide: Effect.Effect<void>) => Effect.Effect<void>;
+    readonly isApart?: boolean;
   } = {},
 ) =>
   TestClock.setTime(epoch).pipe(
@@ -911,7 +913,7 @@ const withInstructed = <A, E, R>(
           yield* kit.runs.open({ runId: id, initiativeId, goal: "Ship it", defaultBranch: "main" });
           yield* kit.runs.move({ runId: id, from: ["first-questions"], to: "running" });
           yield* kit.repository.branch("feature-12");
-          yield* kit.repository.branch("feature-1", "feature-12");
+          yield* kit.repository.branch("feature-1", claiming.isApart ? "main" : "feature-12");
           yield* kit.repository.branch("feature-2");
           for (const number of [12, 1, 2]) yield* kit.hosted(number);
           const worker = yield* kit.worker("worker", initiativeId);
@@ -942,6 +944,7 @@ const withInstructed = <A, E, R>(
           return yield* body({
             host: kit.host,
             runId: id,
+            say: (text, message) => say(text, message).pipe(Effect.orDie),
             questions: Effect.map(kit.runs.decisions(id), (saved) =>
               saved.flatMap(({ kind, question }) => (kind === "problem" ? question : [])),
             ).pipe(Effect.orDie),
@@ -1023,6 +1026,44 @@ it.effect.each(["before", "after"] as const)(
           expect(host.writes).toEqual(["merge #2", "merge #1"]);
         }),
       { [moment]: once },
+    );
+  },
+);
+
+it.effect.each([
+  { text: "stop", statuses: ["refused", "refused"], writes: [], state: "bound" },
+  { text: null, statuses: ["merged", "merged"], writes: ["merge #1", "merge #2"], state: "merged" },
+] as const)(
+  "what the user says while T3 looks again counts for a merge that is about to be sent: $text",
+  ({ text, statuses, writes, state }) => {
+    let isLooking = false;
+    let speak: Effect.Effect<void> = Effect.void;
+    return withInstructed(
+      ({ host, merge, claims, say }) =>
+        Effect.gen(function* () {
+          if (text !== null) speak = say(text, "stop");
+          host.onRead = Effect.suspend(() => {
+            if (!isLooking) return Effect.void;
+            host.onRead = Effect.void;
+            return speak;
+          });
+          expect((yield* merge).map(({ status }) => status)).toEqual(statuses);
+          expect(host.writes).toEqual(writes);
+          expect(yield* claims).toEqual([
+            { number: 1, state },
+            { number: 2, state },
+          ]);
+        }),
+      {
+        // Neither has any work of #12, which the decision is about.
+        isApart: true,
+        after: (decide) =>
+          Effect.suspend(() => {
+            if (isLooking) return Effect.void;
+            isLooking = true;
+            return decide;
+          }),
+      },
     );
   },
 );

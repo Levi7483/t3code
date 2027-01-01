@@ -176,12 +176,16 @@ export const makeFakeHost = (kind: FakeHostKind = "github") => {
     /** Whether a merge has to name the stack, instead of always landing what is below. */
     namesStack: true,
     down: false,
+    /** How many of the next reads fail. */
+    failingReads: 0,
     /** Goes on while the host is being read. */
     onRead: Effect.void as Effect.Effect<void>,
     /** Goes on while T3 asks what it may do, which is after its first look and before its last. */
     onPermissions: Effect.void as Effect.Effect<void>,
     /** Goes on once T3 has prepared an action, just before the host gets it. */
     beforeWrite: Effect.void as Effect.Effect<void>,
+    /** Goes on once the host has rebased, where that takes a request of its own before the merge. */
+    onRebased: null as Effect.Effect<void> | null,
     /** Goes on while the host carries out an action. */
     onWrite: Effect.void as Effect.Effect<void>,
     /** What the host does with a text or title it got. */
@@ -211,7 +215,11 @@ export const makeFakeHost = (kind: FakeHostKind = "github") => {
   const read = <A>(operation: string, answer: () => A) =>
     Effect.suspend(() => {
       host.reads += 1;
-      return host.down ? Effect.fail(failed(operation)) : Effect.as(host.onRead, answer());
+      const isFailing = host.failingReads > 0;
+      if (isFailing) host.failingReads -= 1;
+      return host.down || isFailing
+        ? Effect.fail(failed(operation))
+        : Effect.as(host.onRead, answer());
     });
   const readPullRequest = ({ number }: { readonly number: number }) =>
     read("getChangeRequest", () => pullRequests.get(number)!);
@@ -299,6 +307,11 @@ export const makeFakeHost = (kind: FakeHostKind = "github") => {
         if (directOnly && !(yield* directOnly.beforeSend(readInstructed(input.number))))
           return yield* failed("runAction");
         if (maySend !== undefined && !(yield* maySend)) return yield* failed("runAction");
+        if (host.onRebased !== null) {
+          yield* write("rebase", input);
+          yield* host.onRebased;
+          if (maySend !== undefined && !(yield* maySend)) return yield* failed("runAction");
+        }
         host.readsBeforeWrite = host.reads;
         host.pinned.push(input.expectedHeadSha);
         yield* write(input.action, input);

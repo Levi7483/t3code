@@ -22,6 +22,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 
 import * as ProcessLauncher from "./process/ProcessLauncher.ts";
 import * as ProcessRunner from "./processRunner.ts";
@@ -282,6 +283,42 @@ describe("runProcess", () => {
       yield* Deferred.succeed(finish, undefined);
       expect((yield* Fiber.join(poll)).stdout).toBe("idle");
       expect((yield* Fiber.join(check)).stdout).toBe("active");
+    }),
+  );
+
+  it.effect("doesn't start a merge that was stopped while it waited, and asks for no other", () =>
+    Effect.gen(function* () {
+      const finish = yield* Deferred.make<void>();
+      const started: Array<string> = [];
+      const run = runWith(
+        makeSpawner(({ args }) =>
+          Effect.sync(() => {
+            started.push(String(args[0]));
+            return makeHandle({
+              exitCode: Deferred.await(finish).pipe(Effect.as(ChildProcessSpawner.ExitCode(0))),
+            });
+          }),
+        ),
+      );
+      const pollSemaphore = yield* Semaphore.make(1);
+      let isAllowed = true;
+      const ask = Effect.sync(() => isAllowed);
+      const start = (name: string) => run({ command: "glab", args: [name], pollSemaphore });
+      const write = Effect.gen(function* () {
+        // What it needs first, such as a token, isn't the merge.
+        yield* start("token");
+        return yield* Effect.flip(WriteGate.byProcess(start("merge")));
+      }).pipe(WriteGate.gated, Effect.provideService(WriteGate.WriteGate, { ask, at: null }));
+      const other = yield* start("other").pipe(Effect.forkChild({ startImmediately: true }));
+      yield* TestClock.adjust(0);
+      const merge = yield* write.pipe(Effect.forkChild({ startImmediately: true }));
+      yield* TestClock.adjust(0);
+      expect(started).toEqual(["other"]);
+      isAllowed = false;
+      yield* Deferred.succeed(finish, undefined);
+      yield* Fiber.join(other);
+      expect(String((yield* Fiber.join(merge)).cause)).toContain("may no longer be sent");
+      expect(started).toEqual(["other", "token"]);
     }),
   );
 
