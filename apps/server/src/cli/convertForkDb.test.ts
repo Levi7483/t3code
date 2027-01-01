@@ -252,6 +252,8 @@ it.effect.each([
 it.effect.each([
   "DELETE FROM fork_sql_migrations",
   "DELETE FROM fork_sql_migrations WHERE migration_id=191",
+  // A build that had 199 before 198: 198 would never run there.
+  "DELETE FROM fork_sql_migrations WHERE migration_id=198",
   "UPDATE fork_sql_migrations SET name='Unknown' WHERE migration_id=197",
   "INSERT INTO fork_sql_migrations (migration_id,name) SELECT MAX(migration_id)+1,'Future' FROM fork_sql_migrations",
   "DROP TABLE fork_sql_migrations",
