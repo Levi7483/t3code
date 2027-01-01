@@ -1205,7 +1205,8 @@ const make = Effect.gen(function* () {
               question !== existing.question ||
               (passed.choice ?? existing.choice) !== existing.choice ||
               passed.taskIds !== undefined ||
-              (had !== null && splitConsequence(passed.reason ?? existing.reason).consequence !== had);
+              (had !== null &&
+                splitConsequence(passed.reason ?? existing.reason).consequence !== had);
             if (weakens) {
               return yield* refuse(
                 "invalid",
