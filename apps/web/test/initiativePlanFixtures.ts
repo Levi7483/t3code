@@ -302,6 +302,14 @@ export function servePlan(id: string, options: ServePlanOptions) {
     "id" in sent &&
     list.update((same) => same).tasks.find(({ id: task }) => task === sent.id)?.plan?.starting ===
       true;
+  /** The first of the tasks sent that doesn't wait for approval, which the server refuses. */
+  const decidedAlready = (sent: object) => {
+    const ids = "ids" in sent ? (sent.ids as ReadonlyArray<InitiativeTaskId>) : [];
+    const { tasks } = list.update((same) => same);
+    return ids
+      .map((id) => tasks.find((task) => task.id === id)!)
+      .find(({ plan }) => plan?.approval !== "proposed" && plan?.approval !== "changed");
+  };
 
   const calls: Array<{ readonly method: string; readonly input: unknown }> = [];
   const answer = <Input extends { readonly initiativeId: ThreadId }>(
@@ -313,11 +321,21 @@ export function servePlan(id: string, options: ServePlanOptions) {
         Effect.suspend(() => {
           const { initiativeId: _, ...sent } = input;
           const index = calls.push({ method, input: sent }) - 1;
-          const saved = Effect.suspend(() =>
-            method === WS_METHODS.initiativePlanWithdraw && isStarting(sent)
-              ? refusedChange(STARTING_MESSAGE)
-              : Effect.sync(() => save(input)),
-          );
+          const saved = Effect.suspend(() => {
+            if (method === WS_METHODS.initiativePlanWithdraw && isStarting(sent)) {
+              return refusedChange(STARTING_MESSAGE);
+            }
+            const decided =
+              method === WS_METHODS.initiativePlanSendBack ? decidedAlready(sent) : undefined;
+            return decided === undefined
+              ? Effect.sync(() => save(input))
+              : Effect.fail(
+                  new InitiativeTaskError({
+                    reason: "wrong-status",
+                    message: `"${decided.title}" isn't waiting for your approval.`,
+                  }),
+                );
+          });
           return options.reply?.(saved, index) ?? saved;
         }),
       ),

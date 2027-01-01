@@ -1660,6 +1660,88 @@ it.each([
   },
 );
 
+/** What is sent when the chosen tasks are put on hold or changes are asked for. */
+const sentBack = (ids: ReadonlyArray<string>, more: object) => ({
+  method: "initiativePlan.sendBack",
+  input: { ids, ...more },
+});
+const putOnHold = (within: Locator, count: number) =>
+  within.getByRole("button", { name: `Put on hold (${count})`, exact: true });
+const notWaiting = (title: string) =>
+  failurePopUp("Could not put on hold").getByText(`"${title}" isn't waiting for your approval.`);
+
+it("a hold is refused once for a chosen task that was decided elsewhere, then takes the others", async () => {
+  await using opened = await openPlan("decided-elsewhere", "Tasks", {
+    tasks: [
+      plannedTask("csv", CSV, proposed),
+      plannedTask("speed", SPEED, proposed),
+      plannedTask("notes", NOTES, proposed),
+    ],
+    reply: (save, index) => (index === 0 ? refusedChange("Nothing was changed.") : save),
+  });
+  const { panel, server } = opened;
+  const chosen = (title: string) => rowOf(panel, title).getByRole("checkbox");
+  const note = panel.getByRole("textbox", { name: "Note (optional)", exact: true });
+  await panel.getByRole("button", { name: "Send back", exact: true }).click();
+  await chosen(NOTES).click();
+  await userEvent.fill(note, "Not yet");
+  server.change("speed", queued);
+  await expect.element(heading(panel, "Queued", 1)).toBeVisible();
+  // Failing for another reason doesn't tell the user about that task.
+  await putOnHold(panel, 1).click();
+  await expect
+    .element(failurePopUp("Could not put on hold").getByText("Nothing was changed."))
+    .toBeVisible();
+  await putOnHold(panel, 1).click();
+  await expect.element(notWaiting(SPEED)).toBeVisible();
+  await expect.element(waitingFor(panel, 2)).toBeVisible();
+  await expect.element(note).toHaveValue("Not yet");
+  await expect.element(chosen(CSV)).toBeChecked();
+  await expect.element(chosen(NOTES)).not.toBeChecked();
+  await putOnHold(panel, 1).click();
+  await expect.element(heading(panel, "On hold", 1)).toBeVisible();
+  const held = { note: "Not yet", hold: true };
+  expect(server.calls).toEqual([
+    sentBack(["csv", "speed"], held),
+    sentBack(["csv", "speed"], held),
+    sentBack(["csv"], held),
+  ]);
+});
+
+it("a refused hold goes on without a task that leaves the list later, and asking for changes needs no refusal", async () => {
+  const lists = holdLists();
+  await using opened = await openPlan("leaving-later", "Tasks", {
+    tasks: [plannedTask("csv", CSV, proposed), plannedTask("speed", SPEED, proposed)],
+    readTasks: lists.readTasks,
+  });
+  const { panel, server } = opened;
+  const sendBack = panel.getByRole("button", { name: "Send back", exact: true });
+  await sendBack.click();
+  await expect.element(putOnHold(panel, 2)).toBeVisible();
+  lists.hold();
+  server.change("speed", queued);
+  await putOnHold(panel, 2).click();
+  await expect.element(notWaiting(SPEED)).toBeVisible();
+  lists.release();
+  await putOnHold(panel, 1).click();
+  await expect.element(heading(panel, "On hold", 1)).toBeVisible();
+
+  server.setTasks((tasks) => [
+    ...tasks,
+    plannedTask("notes", NOTES, proposed),
+    plannedTask("settings", SETTINGS, proposed),
+  ]);
+  await sendBack.click();
+  server.change("settings", queued);
+  await panel.getByRole("button", { name: "Ask for changes (1)", exact: true }).click();
+  await expect.element(waitingFor(panel, 1)).not.toBeInTheDocument();
+  expect(server.calls).toEqual([
+    sentBack(["csv", "speed"], { hold: true }),
+    sentBack(["csv"], { hold: true }),
+    sentBack(["notes"], {}),
+  ]);
+});
+
 it("a task on hold shows its note, and is taken off hold or approved from its row and its page", async () => {
   const NOTE = "After the launch";
   await using opened = await openPlan("on-hold", "Tasks", {

@@ -177,7 +177,8 @@ export function PlanApproval({
             onSend={(hold) => {
               focusHeading();
               setStartedChoosing(false);
-              void plan.sendBack(chosenIds, form.note, hold);
+              // A hold takes all that was chosen or nothing, also what is no longer in the list.
+              void plan.sendBack(hold ? form.ids : chosenIds, form.note, hold);
             }}
           />
         )}
