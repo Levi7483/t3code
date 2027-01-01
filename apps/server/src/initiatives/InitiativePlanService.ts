@@ -295,6 +295,7 @@ const make = Effect.gen(function* () {
     initiativeId: ThreadId,
     id: InitiativeTaskId,
     values: Record<string, string | number | null>,
+    options?: { readonly keepsModel: boolean },
   ) {
     yield* sql`
       UPDATE initiative_task_plans SET ${sql.update({
@@ -305,7 +306,7 @@ const make = Effect.gen(function* () {
         retry_at: null,
         ...values,
         updated_at: yield* nowIso,
-      })}, ${InitiativeTaskService.endDecision(sql)}
+      })}, ${InitiativeTaskService.endDecision(sql, options)}
       WHERE coordinator_thread_id = ${initiativeId} AND task_id = ${id}
     `;
   });
@@ -732,14 +733,16 @@ const make = Effect.gen(function* () {
               `"${task.title}" isn't waiting for your approval.`,
             );
           }
-          yield* saveEnd(initiativeId, id, {
+          const values = {
             proposed_at: null,
             sent_back_note: trimmed,
             // The coordinator is told of every `sent_back_at`.
             ...(hold
               ? { on_hold_at: now, sent_back_at: null }
               : { sent_back_at: now, user_decides: 1 }),
-          });
+          };
+          // Off hold, the task is what it was.
+          yield* saveEnd(initiativeId, id, values, { keepsModel: hold });
         }
       }),
     );

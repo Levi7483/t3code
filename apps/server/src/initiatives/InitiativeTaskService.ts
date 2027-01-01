@@ -445,13 +445,14 @@ export const keptWaitDetails = (sql: SqlClient.SqlClient) => sql`
 
 /**
  * What else to set in `initiative_task_plans` when a proposal or an approval ends. The model of a
- * task that was approved without a proposal is the coordinator's again.
+ * task that was approved without a proposal is the coordinator's again, unless `keepsModel`.
  */
-export const endDecision = (sql: SqlClient.SqlClient) => sql`
+export const endDecision = (sql: SqlClient.SqlClient, { keepsModel = false } = {}) => sql`
   decision = decision + 1,
   wait_details_json = ${keptWaitDetails(sql)},
   model_selection_json = CASE
-    WHEN proposed_at IS NOT NULL OR approved_at IS NULL THEN model_selection_json
+    WHEN ${keepsModel ? 1 : 0} OR proposed_at IS NOT NULL OR approved_at IS NULL
+      THEN model_selection_json
   END
 `;
 

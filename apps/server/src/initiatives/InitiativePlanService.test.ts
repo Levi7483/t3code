@@ -418,17 +418,22 @@ it.effect("an approval can be withdrawn until the task's start has begun", () =>
   ),
 );
 
-it.effect("only a proposed task keeps its model once its approval is gone", () =>
+it.effect("only a task that was proposed or put on hold keeps its model without its approval", () =>
   withServer((kit) =>
     Effect.gen(function* () {
       const website = yield* alone(kit);
-      for (const id of ["Withdrawn", "Reopened"]) yield* website.create(id);
+      const edited = ["Sent back", "Held", "Lifted"];
+      for (const id of ["Withdrawn", "Reopened", ...edited]) yield* website.create(id);
       yield* website.propose([proposal("Proposed")]);
-      yield* approve(website, ["Withdrawn", "Reopened", "Proposed"]);
+      yield* approve(website, ["Withdrawn", "Reopened", ...edited, "Proposed"]);
       for (const id of ["Withdrawn", "Proposed"]) yield* website.withdraw(id);
+      for (const id of edited) yield* website.update(id, { description: "More" });
+      yield* website.sendBack(["Sent back"]);
+      yield* website.putOnHold(["Held", "Lifted"]);
       yield* website.update("Reopened", { resolution: "done" });
       yield* website.update("Reopened", { resolution: null });
       yield* website.switchModel(modelOf("gpt-6"));
+      yield* website.takeOffHold("Lifted");
       const models = Object.entries(yield* plans(website)).map(([id, { modelSelection }]) => [
         id,
         modelSelection.model,
@@ -436,6 +441,9 @@ it.effect("only a proposed task keeps its model once its approval is gone", () =
       expect(models).toEqual([
         ["Withdrawn", "gpt-6"],
         ["Reopened", "gpt-6"],
+        ["Sent back", "gpt-6"],
+        ["Held", "gpt-5"],
+        ["Lifted", "gpt-5"],
         ["Proposed", "gpt-5"],
       ]);
     }),
