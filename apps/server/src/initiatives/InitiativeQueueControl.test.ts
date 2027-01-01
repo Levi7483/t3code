@@ -199,7 +199,7 @@ describe("what the user set stays, and the coordinator hears why", () => {
     kit: InitiativeLinearKit,
   ) => Effect.Effect<
     unknown,
-    unknown,
+    { readonly message: string },
     CommandReceiptStore.CommandReceiptStoreV2 | InitiativeRunStore.InitiativeRunStore
   >;
   const paused = "The user paused this initiative. Only the user can resume it.";
@@ -584,6 +584,35 @@ it.effect("a hold ends by itself, and a limit equal to the user's is none", () =
       expect(queueLimitInEffect(yield* queueOf(website))).toBe(2);
       yield* website.control({ action: "set-limit", limit: 3 });
       expect(yield* queueOf(website)).toMatchObject({ limit: 3, coordinator: { limit: null } });
+    }),
+  ),
+);
+
+it.effect("the answer says what goes on and what still holds the queue", () =>
+  withInitiative((website, kit) =>
+    Effect.gen(function* () {
+      const worker = yield* kit.createThread("worker", website.projectId, website.initiativeId);
+      yield* kit.createRun(worker, "running");
+      const stoppedAt = yield* twoFail(kit, website);
+      const failed = 'Two workers in a row failed before finishing their first turn: "A" and "B".';
+      expect(yield* website.control({ action: "hold", until: HOUR })).toEqual({
+        applied: true,
+        running: 1,
+        message: `No new worker starts until ${HOUR}. 1 running or starting now, which go on. Still holding the queue: ${failed}`,
+      });
+      expect((yield* website.control({ action: "set-limit", limit: 2 })).message).toBe(
+        `At most 2 run at once. The user's limit stays 3. 1 running or starting now, which go on. Still holding the queue: ${failed} You hold the queue until ${HOUR}: The disk is almost full`,
+      );
+      expect((yield* website.control({ action: "continue", stoppedAt })).message).toBe(
+        `The queue goes on. If two workers in a row fail again, only the user can continue it. Still holding the queue: You hold the queue until ${HOUR}: The disk is almost full`,
+      );
+      yield* twoFail(kit, website);
+      expect((yield* website.control({ action: "resume" })).message).toBe(
+        `Your hold is over. Still holding the queue: ${failed}`,
+      );
+      expect((yield* website.control({ action: "resume" })).message).toBe(
+        `You have no hold in force. What holds the queue: ${failed}`,
+      );
     }),
   ),
 );

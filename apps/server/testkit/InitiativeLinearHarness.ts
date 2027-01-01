@@ -331,8 +331,15 @@ const layerIdleQueue = Layer.unwrap(
       Layer.succeed(
         InitiativeWorkerStart.InitiativeWorkerStart,
         InitiativeWorkerStart.InitiativeWorkerStart.of({
-          start: () => Effect.die("Unused in these tests."),
-          inspect: () => Effect.die("Unused in these tests."),
+          start: () =>
+            Effect.fail(
+              new InitiativeWorkerStart.InitiativeWorkerStartError({
+                reason: "failed",
+                message: "This server starts no workers.",
+                commandIdSpent: false,
+              }),
+            ),
+          inspect: () => Effect.succeed({ hasRun: true, sharesFolder: false }),
           countRunning: (id) =>
             sql<{ readonly count: number }>`
               SELECT COUNT(*) AS "count" FROM orchestration_v2_projection_runs r

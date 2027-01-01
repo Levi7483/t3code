@@ -210,6 +210,8 @@ export const planTasks = ({
     readonly archived: boolean;
     readonly paused: boolean;
     readonly queueStopped: boolean;
+    /** The coordinator's own hold, while it is in force. */
+    readonly hold: { readonly until: string | null } | null;
     /** Its autonomous run is still at the coordinator's first questions. */
     readonly firstQuestions: boolean;
     /** Linear no longer has the linked project, or hides it. */
@@ -251,6 +253,10 @@ export const planTasks = ({
     if (initiative.archived) return { kind: "archived" };
     if (initiative.paused) return { kind: "paused" };
     if (initiative.queueStopped) return { kind: "queue-stopped" };
+    if (initiative.hold !== null) {
+      const { until } = initiative.hold;
+      return { kind: "held", ...(until === null ? {} : { until }) };
+    }
     if (initiative.firstQuestions) return { kind: "first-questions" };
     if (looking !== null) {
       return looking.waitsFor.length === 0

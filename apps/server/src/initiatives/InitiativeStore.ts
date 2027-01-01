@@ -20,14 +20,18 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
+import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as SqlError from "effect/sql/SqlError";
 import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import { buildCoordinatorContext, buildWorkerContext } from "./initiativeContext.ts";
 import { hasOtherRunMode } from "./initiativeRunRules.ts";
 import { InitiativePlanApproval } from "./InitiativePlanApproval.ts";
+import { recordUserAction } from "./queueControls.ts";
+import { saveDueStops } from "./queueStop.ts";
 
 export type InitiativeHalt = "paused" | "archived";
 
@@ -117,6 +121,8 @@ interface StoredInitiative {
   readonly createdAt: string;
   readonly updatedAt: string;
 }
+
+const isInitiativeError = Schema.is(InitiativeError);
 
 const failed = (message: string) => (cause: unknown) =>
   new InitiativeError({ reason: "failed", message, cause });
@@ -322,7 +328,8 @@ const make = Effect.gen(function* () {
       WHERE coordinator_thread_id = ${id} RETURNING coordinator_thread_id
     `.pipe(
       Effect.mapError(saveFailed),
-      Effect.tap((rows) => (rows.length === 0 ? Effect.void : notifyChanged)),
+      // Inside a larger transaction, the signal waits until that one is saved.
+      Effect.tap((rows) => (rows.length === 0 ? Effect.void : sql.afterCommit(notifyChanged))),
       Effect.uninterruptible,
     );
     if (updated.length === 0) return yield* notFound();
@@ -342,7 +349,29 @@ const make = Effect.gen(function* () {
 
   const setPaused: InitiativeStore["Service"]["setPaused"] = Effect.fn("InitiativeStore.setPaused")(
     function* (id, paused) {
-      yield* update(id, { paused_at: paused ? yield* now : null });
+      if (paused) return yield* update(id, { paused_at: yield* now });
+      yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const wasPaused = yield* sql`
+              SELECT 1 FROM initiatives WHERE coordinator_thread_id = ${id} AND paused_at IS NOT NULL
+            `;
+            // A Stop under the coordinator's hold counts, also when this ends the hold.
+            if (planApproval) yield* saveDueStops(sql);
+            yield* update(id, { paused_at: null });
+            if (wasPaused.length > 0) {
+              yield* recordUserAction(sql, { initiativeId: id, action: "resume" });
+            }
+          }),
+        )
+        .pipe(
+          // SQLite can end the whole transaction itself, as on a full disk, which Effect reports so.
+          Effect.catchDefect((defect) =>
+            SqlError.isSqlError(defect) ? Effect.fail(defect) : Effect.die(defect),
+          ),
+          Effect.mapError((error) => (isInitiativeError(error) ? error : saveFailed(error))),
+          Effect.uninterruptible,
+        );
     },
   );
 
@@ -474,6 +503,9 @@ const make = Effect.gen(function* () {
           `;
           yield* sql`DELETE FROM initiative_task_plans WHERE coordinator_thread_id = ${threadId}`;
           yield* sql`DELETE FROM initiative_queues WHERE coordinator_thread_id = ${threadId}`;
+          yield* sql`
+            DELETE FROM initiative_queue_actions WHERE coordinator_thread_id = ${threadId}
+          `;
           yield* sql`
             DELETE FROM initiative_worker_starts WHERE coordinator_thread_id = ${threadId}
           `;
