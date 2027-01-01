@@ -2053,11 +2053,15 @@ it.effect("nothing is said of free workers while halted, nor that one approval d
       expect(yield* idle).toBeNull();
       yield* website.resume;
       yield* pass;
-      const actions = [{ rootId: "R", remedy: "approve", unblocks: [] as ReadonlyArray<string> }];
-      expect(yield* idle).toMatchObject({ free: 3, actions });
+      const approve = (rootId: string, ...unblocks: ReadonlyArray<string>) => ({
+        rootId,
+        remedy: "approve",
+        unblocks,
+      });
+      expect(yield* idle).toMatchObject({ free: 3, actions: [approve("R"), approve("S")] });
       yield* website.update("S", { resolution: "done" });
       yield* pass;
-      expect(yield* idle).toMatchObject({ actions: [{ ...actions[0], unblocks: ["A"] }] });
+      expect(yield* idle).toMatchObject({ actions: [approve("R", "A")] });
 
       const asking = yield* t3.create("asking");
       yield* t3.runs.open({
