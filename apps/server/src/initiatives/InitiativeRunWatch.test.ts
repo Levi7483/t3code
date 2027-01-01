@@ -914,6 +914,136 @@ it.effect("a place in the merge queue that outlasts its undo is no undo", () =>
   ),
 );
 
+it.effect("an auto-merge state that the host leaves out is no proof that it is off", () =>
+  withLetGo((kit) =>
+    Effect.gen(function* () {
+      const { host, runId, agent, pullRequests, ref, row, pass, questions } = kit;
+      host.detailHidesAutoMerge = true;
+      once(
+        host,
+        "onWrite",
+      )(
+        Effect.andThen(
+          kit.newDoor(),
+          Effect.sync(() => void (host.onWrite = Effect.sync(() => host.refusing.add(13)))),
+        ),
+      );
+      const enable = pullRequests.runAction({ ...ref(13), action: "enable-auto-merge" }, agent);
+      expect(yield* Effect.flip(enable)).toMatchObject({
+        detail: expect.stringContaining("T3 couldn't undo this."),
+      });
+      const leftOn = (number: number) =>
+        `T3 couldn't turn off auto-merge for pull request #${number}`;
+      expect(yield* questions(runId)).toEqual([leftOn(13)]);
+
+      host.refusing.add(12);
+      host.set(12, { autoMergeEnabled: true });
+      yield* pass(runId);
+      expect((yield* row(runId, 12))!.releasedAt).not.toBeNull();
+      expect(yield* questions(runId)).toContain(leftOn(12));
+      host.refusing.clear();
+      const restarted = yield* makeWatchKit(kit);
+      yield* restarted.pass(runId);
+      expect(host.pullRequests.get(12)).toMatchObject({ isDraft: true, autoMergeEnabled: false });
+      // The host took it, but nothing has shown yet that it is off.
+      expect((yield* row(runId, 12))!.releasedAt).not.toBeNull();
+      host.detailHidesAutoMerge = false;
+      yield* restarted.pass(runId);
+      expect((yield* row(runId, 12))!.releasedAt).toBeNull();
+      expect(yield* questions(runId)).toContain("T3 turned off auto-merge for pull request #12");
+    }),
+  ),
+);
+
+it.effect.each(["no auto-merge", "closed"] as const)(
+  "pulling back ends without an auto-merge state when the host has or can have none: %s",
+  (reason) =>
+    withLetGo((kit) =>
+      Effect.gen(function* () {
+        const { host, runId } = kit;
+        host.detailHidesAutoMerge = true;
+        if (reason === "closed") host.set(12, { state: "closed" });
+        else host.hasAutoMerge = false;
+        yield* kit.newDoor();
+        yield* kit.pass(runId);
+        yield* kit.pass(runId);
+        expect(host.writes).toEqual(reason === "closed" ? [] : ["draft #12"]);
+        expect((yield* kit.row(runId, 12))!.releasedAt).toBeNull();
+        expect(yield* kit.questions(runId)).toEqual([]);
+      }),
+    ),
+);
+
+it.effect("a merge that T3 first sees when it pulls back is told once", () =>
+  withLetGo((kit) =>
+    Effect.gen(function* () {
+      const { host, runId } = kit;
+      yield* kit.newDoor();
+      // Its auto-merge went off before T3 got to it, and T3 has restarted since.
+      host.set(12, { state: "merged" });
+      const restarted = yield* makeWatchKit(kit);
+      yield* restarted.pass(runId);
+      yield* restarted.pass(runId);
+      expect(host.writes).toEqual([]);
+      expect(yield* kit.problems(runId)).toMatchObject([
+        {
+          question: "Pull request #12 was merged before T3 could hold it",
+          threadId: null,
+          important: true,
+        },
+      ]);
+    }),
+  ),
+);
+
+it.effect("a hold that comes while T3 looks a last time still stops the merge", () =>
+  withLetGo((kit) =>
+    Effect.gen(function* () {
+      const { host, runId, agent, pullRequests, ref, row } = kit;
+      const other = (yield* row(runId, 14))!.threadId!;
+      // The first one holds only #14, so T3 looks at #13 again. The second comes during that look.
+      once(
+        host,
+        "beforeWrite",
+      )(
+        kit
+          .decide(other, { question: "Drop the table?", undoable: false })
+          .pipe(
+            Effect.orDie,
+            Effect.andThen(Effect.sync(() => once(host, "onRead")(kit.newDoor()))),
+          ),
+      );
+      const merge = pullRequests.runAction({ ...ref(13), action: "merge" }, agent);
+      expect(yield* Effect.flip(merge)).toMatchObject({
+        detail: expect.stringContaining("This would also land #12"),
+      });
+      expect(host.writes.filter((write) => write.startsWith("merge"))).toEqual([]);
+    }),
+  ),
+);
+
+it.effect("a merge is refused when what is held changes at every look", () =>
+  withLetGo((kit) =>
+    Effect.gen(function* () {
+      const { host, pullRequests, ref, repository } = kit;
+      yield* repository.branch("feature-15");
+      yield* kit.hosted(15);
+      const worker = (yield* kit.row(kit.runId, 12))!.threadId!;
+      let asked = 0;
+      const another = Effect.suspend(() =>
+        kit.decide(worker, { question: `Delete copy ${(asked += 1)}?`, undoable: false }),
+      ).pipe(Effect.orDie, Effect.asVoid);
+      host.beforeWrite = another;
+      yield* another;
+      host.onRead = another;
+      const merge = pullRequests.runAction({ ...ref(15), action: "merge" }, { kind: "user" });
+      expect(yield* Effect.exit(merge)).toMatchObject({ _tag: "Failure" });
+      expect(asked).toBeLessThan(12);
+      expect(host.writes).not.toContain("merge #15");
+    }),
+  ),
+);
+
 it.effect("an undo whose answer is lost is no failure", () =>
   withLetGo((kit) =>
     Effect.gen(function* () {
@@ -1217,6 +1347,54 @@ it.effect("what shares commits with one that is held again waits too, unless it 
       expect(yield* merge(11)).toBe("merged");
     }),
   ),
+);
+
+it.effect.each([
+  { name: "approved where it is", moves: false, ready: true, merges: true },
+  { name: "moved on without approval", moves: true, ready: true, merges: false },
+  { name: "released, but its Ready failed", moves: false, ready: false, merges: false },
+] as const)(
+  "only an approved head of the pull request below exempts its commits: $name",
+  ({ moves, ready, merges }) =>
+    withLetGo((kit) =>
+      Effect.gen(function* () {
+        const { host, runId, pullRequests, ref, repository, row } = kit;
+        const { inClone } = repository;
+        // #18 is stacked on #11. T3 only ever saw its last commit, and both are someone else's push.
+        yield* repository.branch("feature-11");
+        const unapproved = yield* repository.branch("feature-18", "feature-11");
+        yield* repository.commit("feature-18");
+        const other = (yield* row(runId, 14))!.threadId!;
+        for (const number of [11, 18]) {
+          const baseBranch = number === 18 ? "feature-11" : "main";
+          yield* kit.hosted(number, { isDraft: false, baseBranch });
+          yield* kit.join(other, number, {
+            headSha: yield* repository.headOf(`feature-${number}`),
+          });
+        }
+        yield* kit.letGo(11);
+        if (!ready) {
+          yield* kit.sql`UPDATE initiative_run_pull_requests SET ready_at = NULL,
+            ready_error = 'HTTP 504' WHERE number = 11`;
+        }
+        if (moves) {
+          yield* inClone("branch", "--quiet", "--force", "feature-11", unapproved);
+          yield* repository.push("feature-11");
+        }
+        expect((yield* row(runId, 18))!.belowNumbers).toEqual([11]);
+        yield* repository.branch("feature-16", "feature-11");
+        yield* kit.hosted(16, { isDraft: false });
+        const merge = pullRequests.runAction(
+          { ...ref(16), action: "merge" },
+          { kind: "thread", threadId: other },
+        );
+        const exit = yield* Effect.exit(merge);
+        if (!merges) {
+          expect(String(exit)).toContain("also land #18");
+        }
+        expect(host.writes).toEqual(merges ? ["merge #16"] : []);
+      }),
+    ),
 );
 
 it.effect("the user's auto-merge ends with the pull request it was turned on for", () =>

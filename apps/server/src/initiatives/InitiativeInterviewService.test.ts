@@ -1002,10 +1002,11 @@ it.effect("a one-way door leaves alone what it doesn't touch, and a two-way door
 it.effect.each(["ready", "enable-auto-merge"] as const)(
   "what the user does after seeing the one-way door stays, unless another comes: %s",
   (action) =>
-    Effect.forEach([false, true], (another) =>
+    Effect.forEach(["none", "open", "changed"] as const, (second) =>
       withLetGo((kit) =>
         Effect.gen(function* () {
-          const { run, host, pullRequests, ref, runs, watch, writes } = kit;
+          const { run, service, host, pullRequests, ref, runs, watch, writes } = kit;
+          const another = second !== "none";
           const shown = yield* run.decide("a", "Delete it?", ONE_WAY);
           yield* watch.check(run.runId);
           writes();
@@ -1021,10 +1022,16 @@ it.effect.each(["ready", "enable-auto-merge"] as const)(
           // Another look at what is held comes before the host is done.
           host.onWrite = Effect.suspend(() => {
             host.onWrite = Effect.void;
-            return Effect.andThen(
-              another ? run.decide("a", "Drop the table?", ONE_WAY) : Effect.void,
-              kit.policy.syncHolds,
-            ).pipe(Effect.orDie);
+            return Effect.gen(function* () {
+              if (another) {
+                const decisionId = yield* run.decide("a", "Drop the table?", ONE_WAY);
+                if (second === "changed") {
+                  const answer = { decisionId, answer: "change", text: "Keep it" } as const;
+                  yield* service.answer({ ...run.ref, ...answer });
+                }
+              }
+              yield* kit.policy.syncHolds;
+            }).pipe(Effect.orDie);
           });
           const click = pullRequests.runAction(confirmed, { kind: "user" });
           expect(yield* Effect.isSuccess(click)).toBe(!another);
@@ -1039,11 +1046,34 @@ it.effect.each(["ready", "enable-auto-merge"] as const)(
           });
           expect(yield* run.decisions).toMatchObject({
             "Delete it?": { answer: "keep" },
-            ...(another ? { "Drop the table?": { answer: null } } : {}),
+            ...(another
+              ? { "Drop the table?": { answer: second === "changed" ? "change" : null } }
+              : {}),
           });
         }),
       ),
     ),
+);
+
+it.effect("a click stays when the user changed an answer before it, also once rework starts", () =>
+  withLetGo((kit) =>
+    Effect.gen(function* () {
+      const { run, service, host, pullRequests, ref, runs, watch, writes } = kit;
+      const decisionId = yield* run.decide("a", "Delete it?", ONE_WAY);
+      yield* watch.check(run.runId);
+      yield* service.answer({ ...run.ref, decisionId, answer: "change", text: "Keep it" });
+      writes();
+      const click = { ...ref(1), action: "ready", confirmHeld: true } as const;
+      yield* pullRequests.runAction(click, { kind: "user" });
+      yield* run.review;
+      yield* run.finish;
+      yield* watch.check(run.runId);
+      expect(yield* run.decisions).toMatchObject({ "Delete it?": { reworkState: "waiting" } });
+      expect(writes()).toEqual(["ready #1"]);
+      expect(host.pullRequests.get(1)).toMatchObject({ isDraft: false });
+      expect((yield* runs.pullRequests(run.runId))[0]).toMatchObject({ userReadied: true });
+    }),
+  ),
 );
 
 it.effect("Keep after all doesn't release half-done rework", () =>

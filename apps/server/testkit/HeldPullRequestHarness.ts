@@ -198,6 +198,10 @@ export const makeFakeHost = (kind: FakeHostKind = "github") => {
     pinned: [] as Array<string | undefined>,
     /** Whether a short read leaves auto-merge out, as some hosts do. */
     summaryHidesAutoMerge: false,
+    /** Whether a full read leaves it out too, as Forgejo's does when it can't read it. */
+    detailHidesAutoMerge: false,
+    /** Whether the host has auto-merge at all. */
+    hasAutoMerge: true,
     set: (number: number, change: Partial<ProviderChangeRequestDetail>) => {
       const known = pullRequests.get(number) ?? hostedPullRequest(kind, number);
       pullRequests.set(number, { ...known, ...change });
@@ -237,7 +241,9 @@ export const makeFakeHost = (kind: FakeHostKind = "github") => {
       read("readForInstructedMerge", () => readInstructed(number)),
     capabilities: {
       ...base.capabilities,
-      actions: ACTIONS,
+      get actions() {
+        return ACTIONS.filter((action) => host.hasAutoMerge || !action.endsWith("auto-merge"));
+      },
       mergeMethods: ["merge", "squash", "rebase"],
       stacks: true,
       get stackActions() {
@@ -257,7 +263,12 @@ export const makeFakeHost = (kind: FakeHostKind = "github") => {
         truncated: false,
         continues: false,
       })),
-    getChangeRequest: readPullRequest,
+    getChangeRequest: (input) =>
+      Effect.map(readPullRequest(input), ({ autoMergeEnabled, ...detail }) =>
+        host.detailHidesAutoMerge || autoMergeEnabled === undefined
+          ? detail
+          : { ...detail, autoMergeEnabled },
+      ),
     getChangeRequestSummary: (input) =>
       Effect.map(readPullRequest(input), ({ headSha, autoMergeEnabled, ...summary }) => ({
         ...summary,

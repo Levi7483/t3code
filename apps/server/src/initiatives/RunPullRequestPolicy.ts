@@ -38,7 +38,13 @@ import { normalizeThreadPullRequestKey } from "../sourceControl/threadPullReques
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { containsHeld, HeldCommitsError } from "./heldCommits.ts";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
-import { approveDoors, readInterviewFacts, readOpenDoors } from "./interviewFacts.ts";
+import {
+  approveDoors,
+  doorKey,
+  readDoors,
+  readInterviewFacts,
+  readOpenDoors,
+} from "./interviewFacts.ts";
 import { isBlocking, needsAnswer, touchedBy as touchedByDecision } from "./runInterview.ts";
 
 type HeldAction = InitiativeHeldPullRequestInput["action"];
@@ -63,12 +69,6 @@ export const undoProblem = (undo: Undo, row: Pick<Row, "host" | "repository" | "
 export const isPullBackDue = ({ state, releasedAt }: Pick<Row, "state" | "releasedAt">) =>
   state === "held" && releasedAt !== null;
 
-interface PullRequestName {
-  readonly host: string;
-  readonly repository: string;
-  readonly number: number;
-  readonly url?: string | undefined;
-}
 /**
  * Whether the host still shows what `undo` is for. A host with auto-merge that doesn't say whether
  * it is on may have it on.
@@ -89,6 +89,12 @@ export const mergedProblem = (of: Pick<Row, "host" | "repository" | "number">) =
   question: `Pull request #${of.number} was merged before T3 could hold it`,
 });
 
+interface PullRequestName {
+  readonly host: string;
+  readonly repository: string;
+  readonly number: number;
+  readonly url?: string | undefined;
+}
 
 const SavedPullRequest = Schema.Struct({
   host: Schema.String,
@@ -182,13 +188,13 @@ export interface PullRequestAccess {
   readonly stack: Effect.Effect<PullRequestStack | null, PullRequestError>;
   /** Whether merging this one also lands the layers below it, without naming them. */
   readonly landsLayersBelow: boolean;
+  readonly hasAutoMerge: boolean;
   readonly undo: (action: Undo) => Effect.Effect<void, PullRequestError>;
 }
 
 export interface RunThread {
   readonly runId: InitiativeRunId;
   readonly initiativeId: ThreadId;
-  readonly hasAutoMerge: boolean;
   readonly defaultBranch: string | null;
   readonly threadId: ThreadId;
   readonly projectId: ProjectId;
@@ -262,6 +268,9 @@ const GO_ON = " Don't try another way, such as gh or git push. Go on with other 
 const RUN_UNREAD =
   "T3 couldn't check whether this belongs to an autonomous run, so nothing was changed. Try again.";
 
+/** How often one write is checked again in full while what runs hold keeps changing. */
+const LOOKS = 3;
+
 const LEFT_DRAFT =
   "Nothing was changed. An autonomous run let go of this PR, but T3 couldn't mark it ready yet, as when it got commits that the interview didn't cover. The user marks it ready with Try again in the interview.";
 
@@ -329,7 +338,7 @@ interface Landing {
 }
 
 const isShown = (
-  { decision, version }: Effect.Success<ReturnType<typeof readOpenDoors>>[number],
+  { decision, version }: Effect.Success<ReturnType<typeof readDoors>>[number],
   confirmed: ReadonlyArray<PullRequestConfirmedDecision> | undefined,
 ) => confirmed?.some((shown) => shown.id === decision.decisionId && shown.version === version);
 const holdOf = ({ runId, number }: Row) => `${runId} ${number}`;
@@ -348,7 +357,7 @@ interface Checked {
   /** The held pull requests that it would touch. */
   readonly rows: ReadonlyArray<Row>;
   /** What the user approves with it. */
-  readonly approved: Effect.Success<ReturnType<typeof readOpenDoors>>;
+  readonly approved: Effect.Success<ReturnType<typeof readDoors>>;
   readonly changes: ReadonlyArray<{ readonly row: Row; readonly marks: Marks }>;
   readonly seen: ProviderChangeRequestDetail | null;
   readonly checkedHead: string | undefined;
@@ -514,6 +523,8 @@ const make = Effect.gen(function* () {
   const acting = new Map<string, number>();
   const changedAt = new Map<string, number>();
   const mergeClicks = new Map<string, number>();
+  /** What was held when the user last clicked, by `doorKey`. Anything later ends that click. */
+  const covers = new Map<string, ReadonlySet<string>>();
   const keyOf = ({ runId, host, repository, number, url }: Row) => ({
     runId,
     host,
@@ -566,15 +577,19 @@ const make = Effect.gen(function* () {
     );
     // Holding one can settle what a decision without a known pull request holds, so those go first.
     if (released.length > 0) return released;
-    const unanswered = touched(doors.filter((decision) => needsAnswer(decision, run.round)));
-    return pullRequests.filter(
-      (row) =>
-        row.state === "held" &&
-        (row.userReadied || row.userMerged !== null) &&
-        unanswered.has(row) &&
-        // Its own look afterwards tells whether the user was shown the decision.
-        !acting.has(nameOf(row)),
-    );
+    return pullRequests.filter((row) => {
+      if (row.state !== "held" || (!row.userReadied && row.userMerged === null)) return false;
+      const covered = covers.get(nameOf(row));
+      return doors.some((decision) => {
+        const isCovered = covered?.has(doorKey(decision));
+        // A click under way is about to answer what it covers. After a restart only what is
+        // unanswered is known to be later.
+        const ends = needsAnswer(decision, run.round)
+          ? !(isCovered && acting.has(nameOf(row)))
+          : isCovered === false;
+        return ends && touchedByDecision(decision, [row]).length > 0;
+      });
+    });
   });
   const syncHolds: RunPullRequestPolicy["Service"]["syncHolds"] = Effect.gen(function* () {
     const initiatives = yield* sql<{ readonly id: ThreadId }>`
@@ -638,7 +653,13 @@ const make = Effect.gen(function* () {
     const [run] = yield* sql<{ readonly defaultBranch: string | null }>`
       SELECT default_branch AS "defaultBranch" FROM initiative_runs WHERE run_id = ${runId}
     `.pipe(NodeSqliteClient.readOnly);
+    const branches = yield* sql<{ readonly branch: string }>`
+      SELECT DISTINCT head_branch AS "branch" FROM initiative_run_pull_requests
+      WHERE state = 'released' AND head_branch IS NOT NULL
+        AND host = ${host} AND repository = ${repository}
+    `.pipe(NodeSqliteClient.readOnly);
     return {
+      released: new Set(branches.map(({ branch }) => branch)),
       accepted: released.map(({ headSha }) => headSha),
       approvedBelow: ({ belowNumbers }: Row) =>
         released.flatMap(({ number, headSha }) => (belowNumbers.includes(number) ? headSha : [])),
@@ -676,13 +697,7 @@ const make = Effect.gen(function* () {
       JOIN initiative_task_plans p
         ON p.coordinator_thread_id = t.coordinator_thread_id AND p.task_id = t.task_id
       WHERE t.coordinator_thread_id = ${found.initiativeId}
-    const branches = yield* sql<{ readonly branch: string }>`
-      SELECT DISTINCT head_branch AS "branch" FROM initiative_run_pull_requests
-      WHERE state = 'released' AND head_branch IS NOT NULL
-        AND host = ${host} AND repository = ${repository}
-    `.pipe(NodeSqliteClient.readOnly);
         AND t.worker_thread_id IN (SELECT thread_id FROM above)
-      released: new Set(branches.map(({ branch }) => branch)),
         AND (p.rework_pr_json IS NOT NULL OR p.base_pr_json IS NOT NULL)
       ORDER BY p.rework_pr_json IS NULL, t.worker_thread_id <> ${threadId}
       LIMIT 1
@@ -840,6 +855,7 @@ const make = Effect.gen(function* () {
         defaultBranch: facts.defaultBranch,
         accepted: facts.accepted,
         approvedBelow: facts.approvedBelow,
+        released: facts.released,
         held: others,
         base: into.length > 0 && !landsStack ? baseBranch : undefined,
         headRefOf,
@@ -878,7 +894,6 @@ const make = Effect.gen(function* () {
       NodeSqliteClient.readOnly,
       Effect.map((rows) =>
         rows.some((row) => isSamePullRequest({ ...row, number }, { host, repository, number, url }))
-        released: facts.released,
           ? LEFT_DRAFT
           : null,
       ),
@@ -952,13 +967,24 @@ const make = Effect.gen(function* () {
   /** The one-way doors that the user approves with these, or why that isn't possible. */
   const passDoors = (
     rows: ReadonlyArray<Row>,
+    /** What was held when the user clicked. */
+    covered: ReadonlySet<string>,
     confirmed?: ReadonlyArray<PullRequestConfirmedDecision>,
   ): Effect.Effect<Pick<Checked, "approved" | "refusal">> =>
-    readOpenDoors(sql, runs, rows).pipe(
-      Effect.map((approved) => {
+    readDoors(sql, runs, rows).pipe(
+      Effect.map((doors) => {
+        const approved = doors.filter(({ isOpen }) => isOpen);
         const unseen = approved.filter((door) => !isShown(door, confirmed));
-        if (unseen.length === 0) return { approved, refusal: null };
-        const names = listOf(unseen.map(({ decision }) => `"${decision.question}"`));
+        const later = doors.filter(
+          ({ decision, isOpen }) => !isOpen && !covered.has(doorKey(decision)),
+        );
+        const listed = (some: typeof doors) =>
+          listOf(some.map(({ decision }) => `"${decision.question}"`));
+        if (unseen.length === 0) {
+          const refusal = `Nothing was changed. ${listed(later)} came up meanwhile, and this waits for it. Finish the interview first.`;
+          return { approved, refusal: later.length === 0 ? null : refusal };
+        }
+        const names = listed(unseen);
         return {
           approved: [],
           refusal: `Nothing was changed. This would approve ${names}, which you haven't answered yet. ${
@@ -990,8 +1016,10 @@ const make = Effect.gen(function* () {
       action,
       seen,
       changes,
+      covered,
     }: {
       readonly access: PullRequestAccess;
+      readonly covered: ReadonlySet<string>;
       readonly operation: string;
       readonly action: HeldAction;
       readonly seen: ProviderChangeRequestDetail | null;
@@ -1008,12 +1036,16 @@ const make = Effect.gen(function* () {
         else acting.delete(name);
       }
     };
-    const clicksBefore = new Map(rows.map((row) => [nameOf(row), mergeClicks.get(nameOf(row))]));
+    const clicksBefore = rows.map((row) => {
+      const name = nameOf(row);
+      return { name, clicked: mergeClicks.get(name), covered: covers.get(name) };
+    });
     const begin = saveMarks(changes).pipe(
       Effect.andThen(
         Effect.sync(() => {
           count(1);
           for (const { row, marks } of changes) {
+            covers.set(nameOf(row), covered);
             if (marks.userMerged != null) mergeClicks.set(nameOf(row), access.number);
           }
         }),
@@ -1051,9 +1083,11 @@ const make = Effect.gen(function* () {
           }),
         )
         .pipe(marksLock.withPermits(1));
-      for (const [name, clicked] of clicksBefore) {
+      for (const { name, clicked, covered } of clicksBefore) {
         if (clicked === undefined) mergeClicks.delete(name);
         else mergeClicks.set(name, clicked);
+        if (covered === undefined) covers.delete(name);
+        else covers.set(name, covered);
       }
     });
     const finish = (exit: Exit.Exit<A, E>) =>
@@ -1108,22 +1142,13 @@ const make = Effect.gen(function* () {
     Effect.ignoreCause({ log: true }),
   );
 
-  /** What is held in the repository, and what the user wasn't shown of it. */
+  /** What is held in the repository, and for the user also what it waits for. */
   const readHolds = Effect.fnUntraced(
-    function* (
-      access: PullRequestAccess,
-      caller: PullRequestCaller,
-      confirmed: ReadonlyArray<PullRequestConfirmedDecision> | undefined,
-    ) {
+    function* (access: PullRequestAccess, caller: PullRequestCaller) {
       yield* syncHolds;
       const held = yield* readHeld(access);
-      const doors = caller.kind === "user" ? yield* readOpenDoors(sql, runs, held) : [];
-      return [
-        ...held.map(holdOf),
-        ...doors.flatMap((door) =>
-          isShown(door, confirmed) ? [] : `${door.decision.decisionId} ${door.version}`,
-        ),
-      ];
+      const doors = caller.kind === "user" ? yield* readDoors(sql, runs, held) : [];
+      return [...held.map(holdOf), ...doors.map(({ decision }) => doorKey(decision))];
     },
     Effect.catch((error) =>
       Effect.as(Effect.logWarning("could not read what autonomous runs hold", { error }), null),
@@ -1226,37 +1251,50 @@ const make = Effect.gen(function* () {
       input: {
         readonly access: PullRequestAccess;
         readonly caller: PullRequestCaller;
-        readonly confirmedDecisions?: ReadonlyArray<PullRequestConfirmedDecision> | undefined;
         readonly operation: string;
         readonly action: HeldAction;
         /** What the host may have done once it got this. */
         readonly effects: ReadonlyArray<HeldAction>;
-        readonly check: Effect.Effect<Checked>;
+        /** Gets what was held when the user clicked. */
+        readonly check: (covered: ReadonlySet<string>) => Effect.Effect<Checked>;
       },
       send: (
         checkedHead: string | undefined,
         maySend: Effect.Effect<boolean>,
       ) => Effect.Effect<A, E, R>,
     ) {
-      const { access, caller, operation, action, check } = input;
+      const { access, caller, operation, action } = input;
       const refuse = (detail: string) => new PullRequestOperationError({ operation, detail });
-      const read = readHolds(access, caller, input.confirmedDecisions);
+      const read = readHolds(access, caller);
       const before = yield* read;
+      const covered = new Set(before);
+      const check = input.check(covered);
       const first = yield* check;
       if (first.refusal !== null) return yield* refuse(first.refusal);
-      const known = new Set([...(before ?? []), ...first.rows.map(holdOf)]);
+      for (const { decision } of first.approved) covered.add(doorKey(decision));
+      const asked = new Set([...covered, ...first.rows.map(holdOf)]);
+      /** What the last full look knew. Nothing slow comes between comparing it and the request. */
+      let known = before === null ? null : asked;
       /** What it would be refused for now, or null. */
       const recheck = Effect.gen(function* () {
-        const now = yield* read;
-        if (before !== null && now?.every((hold) => known.has(hold))) return null;
-        const again = yield* check;
-        const unasked = again.rows.filter((row) => !known.has(holdOf(row)));
-        const refusal =
-          again.refusal ??
-          (unasked.length === 0
-            ? null
-            : `Nothing was changed. ${namesOf(unasked)} came to wait for an interview meanwhile. Try again.`);
-        return refusal === null ? null : { refusal, rows: again.rows };
+        let rows = first.rows;
+        for (let looks = 0; ; looks += 1) {
+          const now = yield* read;
+          if (now?.every((hold) => known?.has(hold))) return null;
+          // The user may go on after confirming, also when T3 can't read what is held.
+          if (now === null && looks > 0 && caller.kind === "user") return null;
+          if (looks === LOOKS) return { refusal: RUN_UNREAD, rows };
+          const again = yield* check;
+          rows = again.rows;
+          const unasked = rows.filter((row) => !asked.has(holdOf(row)));
+          const refusal =
+            again.refusal ??
+            (unasked.length === 0
+              ? null
+              : `Nothing was changed. ${namesOf(unasked)} came to wait for an interview meanwhile. Try again.`);
+          if (refusal !== null) return { refusal, rows };
+          known = new Set([...asked, ...(now ?? [])]);
+        }
       });
       let isSent = false;
       let stopped: string | null = null;
@@ -1275,7 +1313,7 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const exit = yield* restore(
             noting(
-              { access, operation, action, seen: first.seen, changes: first.changes },
+              { access, operation, action, covered, seen: first.seen, changes: first.changes },
               send(first.checkedHead, maySend).pipe(
                 Effect.tap(() =>
                   first.approved.length === 0
@@ -1322,7 +1360,7 @@ const make = Effect.gen(function* () {
         if (input.action === "draft" && caller.kind === "server") return yield* sent;
         return yield* sent.pipe(Effect.tap(() => forgetMarks(access, input.action, stackNumbers)));
       }
-      const check = Effect.gen(function* () {
+      const check = Effect.fnUntraced(function* (covered: ReadonlySet<string>) {
         const landing = yield* landingOf(access, {
           action,
           stackNumbers,
@@ -1331,7 +1369,7 @@ const make = Effect.gen(function* () {
         const detail = yield* refusalOf({ access, action, caller, confirmHeld }, landing);
         const doors =
           detail === null && caller.kind === "user"
-            ? yield* passDoors(landing.lands, confirmedDecisions)
+            ? yield* passDoors(landing.lands, covered, confirmedDecisions)
             : { approved: [], refusal: detail };
         const marks: Marks =
           action === "ready"
@@ -1385,7 +1423,7 @@ const make = Effect.gen(function* () {
           (yield* access.read.pipe(Effect.orElseSucceed(() => null)))?.isDraft === false;
         return isReadyAlready;
       });
-      const check = Effect.gen(function* () {
+      const check = Effect.fnUntraced(function* (covered: ReadonlySet<string>) {
         const merged =
           merge === undefined
             ? null
@@ -1416,7 +1454,7 @@ const make = Effect.gen(function* () {
             }),
           );
           // Text can't show what it would approve.
-          const { refusal } = yield* passDoors(rows);
+          const { refusal } = yield* passDoors(rows, covered);
           return { ...checked, rows: [...(merged?.into ?? []), ...rows], changes, refusal };
         }
         const refusalFor = (action: HeldAction, landing: Landing) =>

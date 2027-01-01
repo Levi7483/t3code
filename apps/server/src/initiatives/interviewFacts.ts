@@ -7,7 +7,14 @@ import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import type * as InitiativeRunStore from "./InitiativeRunStore.ts";
-import { decisionVersion, isOpenDoor, pullRequestsOf, touchedBy } from "./runInterview.ts";
+import { isOneWayDoor } from "@t3tools/contracts/initiativeRun";
+import {
+  decisionVersion,
+  isBlocking,
+  isOpenDoor,
+  pullRequestsOf,
+  touchedBy,
+} from "./runInterview.ts";
 
 const decodeWaitsFor = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Array(InitiativeTaskId)),
@@ -87,8 +94,15 @@ export const answerTime = (last: string | null) =>
     ),
   );
 
-/** The one-way doors that these held pull requests rest on and that the user hasn't answered. */
-export const readOpenDoors = Effect.fn("readOpenDoors")(
+/** What an agent said of a one-way door, whatever the user answered and T3 made of that. */
+export const doorKey = (
+  decision: Pick<InitiativeRunStore.StoredDecision, "decisionId"> &
+    Parameters<typeof decisionVersion>[0],
+) =>
+  `${decision.decisionId} ${decisionVersion({ ...decision, round: 0, changedTo: null, reworkState: null })}`;
+
+/** The one-way doors that these held pull requests wait for, also once they are answered. */
+export const readDoors = Effect.fn("readDoors")(
   function* (
     sql: SqlClient.SqlClient,
     runs: InitiativeRunStore.InitiativeRunStore["Service"],
@@ -100,8 +114,13 @@ export const readOpenDoors = Effect.fn("readOpenDoors")(
       if (run === null) continue;
       const ofRun = pullRequests.filter(({ runId }) => runId === run.runId);
       for (const decision of (yield* readInterviewFacts(sql, runs, run)).decisions) {
-        if (isOpenDoor(decision, run.round) && touchedBy(decision, ofRun).length > 0) {
-          doors.push({ decision, version: decisionVersion(decision) });
+        if (
+          isOneWayDoor(decision) &&
+          isBlocking(decision, run.round) &&
+          touchedBy(decision, ofRun).length > 0
+        ) {
+          const isOpen = isOpenDoor(decision, run.round);
+          doors.push({ decision, version: decisionVersion(decision), isOpen });
         }
       }
     }
@@ -109,13 +128,16 @@ export const readOpenDoors = Effect.fn("readOpenDoors")(
   },
   (effect, sql) => sql.withTransaction(effect).pipe(NodeSqliteClient.readOnly),
 );
-type OpenDoor = Effect.Success<ReturnType<typeof readOpenDoors>>[number];
+type Door = Effect.Success<ReturnType<typeof readDoors>>[number];
+/** Those that the user hasn't answered. */
+export const readOpenDoors = (...of: Parameters<typeof readDoors>) =>
+  Effect.map(readDoors(...of), (doors) => doors.filter(({ isOpen }) => isOpen));
 
 /** Saves that the user approves these as they saw them. One that changed since stays open. */
 export const approveDoors = Effect.fn("approveDoors")(function* (
   sql: SqlClient.SqlClient,
   runs: InitiativeRunStore.InitiativeRunStore["Service"],
-  doors: ReadonlyArray<OpenDoor>,
+  doors: ReadonlyArray<Door>,
 ) {
   yield* sql.withTransaction(
     Effect.gen(function* () {
