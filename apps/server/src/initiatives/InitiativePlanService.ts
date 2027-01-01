@@ -4,6 +4,7 @@ import {
   INITIATIVE_EXPECTED_FILES_MAX,
   INITIATIVE_GOAL_REASON_MAX_CHARS,
   INITIATIVE_SEND_BACK_NOTE_MAX_CHARS,
+  INITIATIVE_WAIT_REASON_MAX_CHARS,
   INITIATIVE_WORKER_LIMIT_MAX,
   type InitiativePlanApproveInput,
   type InitiativePlanApproveResult,
@@ -21,6 +22,7 @@ import {
   InitiativeTaskError,
   type InitiativeTaskId,
   type InitiativeTaskPlan,
+  InitiativeWaitReason,
 } from "@t3tools/contracts/initiativeTask";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { GoalFitBoard } from "@t3tools/provider-core/server/textGeneration";
@@ -127,6 +129,9 @@ type PlannedTask = InitiativeTask & { readonly plan: InitiativeTaskPlan };
 const encodeModelSelection = Schema.encodeEffect(Schema.fromJsonString(ModelSelection));
 const decodeModelSelection = Schema.decodeUnknownEffect(Schema.fromJsonString(ModelSelection));
 const encodeList = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
+const encodeReasons = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.Array(InitiativeWaitReason)),
+);
 const encodeKey = Schema.encodeEffect(
   Schema.fromJsonString(
     Schema.Struct({ host: Schema.String, repository: Schema.String, number: Schema.Int }),
@@ -161,6 +166,49 @@ const checkExpectedFiles = Effect.fnUntraced(function* (
     );
   }
   return files;
+});
+
+/** The reasons to save for a task that waits for `waitsFor`: those given replace the saved ones. */
+const checkWaitReasons = Effect.fnUntraced(function* (
+  title: string,
+  waitsFor: ReadonlyArray<InitiativeTaskId>,
+  saved: ReadonlyArray<InitiativeWaitReason>,
+  given: ReadonlyArray<InitiativeWaitReason>,
+) {
+  const reasons = new Map(saved.map((reason) => [reason.taskId, reason]));
+  const seen = new Set<InitiativeTaskId>();
+  for (const reason of given) {
+    const { taskId } = reason;
+    if (seen.has(taskId) || !waitsFor.includes(taskId)) {
+      return yield* refuse(
+        "invalid",
+        seen.has(taskId)
+          ? `"${title}" has more than one reason in waitReasons for "${taskId}".`
+          : `"${title}" has a reason in waitReasons for "${taskId}", which it doesn't wait for.`,
+      );
+    }
+    seen.add(taskId);
+    if (reason.kind === "same-files") {
+      const files = yield* checkExpectedFiles(title, reason.files);
+      if (files.length === 0) {
+        return yield* refuse("invalid", `Name the files that "${title}" shares with "${taskId}".`);
+      }
+      reasons.set(taskId, { ...reason, files });
+      continue;
+    }
+    const why = reason.why.trim();
+    if (why === "") {
+      return yield* refuse("invalid", `Say why "${title}" needs the code of "${taskId}".`);
+    }
+    if (why.length > INITIATIVE_WAIT_REASON_MAX_CHARS) {
+      return yield* refuse(
+        "too-long",
+        `The reason why "${title}" waits for "${taskId}" is over 500 characters.`,
+      );
+    }
+    reasons.set(taskId, { ...reason, why });
+  }
+  return waitsFor.flatMap((id) => reasons.get(id) ?? []);
 });
 
 const make = Effect.gen(function* () {
@@ -222,6 +270,16 @@ const make = Effect.gen(function* () {
       ON CONFLICT (coordinator_thread_id, task_id)
       DO UPDATE SET ${sql.update(saved)}
     `;
+  });
+
+  const waitValues = Effect.fnUntraced(function* (
+    waitsFor: ReadonlyArray<InitiativeTaskId>,
+    reasons: ReadonlyArray<InitiativeWaitReason>,
+  ) {
+    return {
+      waits_for_json: yield* encodeList(waitsFor),
+      wait_reasons_json: reasons.length === 0 ? null : yield* encodeReasons(reasons),
+    };
   });
 
   /** Ends a task's approval, and with `proposed_at` its proposal. */
@@ -362,7 +420,7 @@ const make = Effect.gen(function* () {
     const saved = yield* readPlanned(initiativeId);
     const waits = new Map([...saved].map(([id, { plan }]) => [id, plan.waitsFor]));
     for (const proposal of proposed) {
-      const { id, waitsFor, expectedFiles, modelSelection } = proposal;
+      const { id, waitsFor, waitReasons, expectedFiles, modelSelection } = proposal;
       const task = saved.get(id)!;
       const values: Record<string, string | number | null> = {
         sent_back_at: null,
@@ -382,7 +440,22 @@ const make = Effect.gen(function* () {
         }
         const once = [...new Set(waitsFor)];
         waits.set(id, once);
-        values.waits_for_json = yield* encodeList(once);
+        const { approval, openWaits = [] } = task.plan;
+        const wasApproved = approval === "approved" || approval === "changed";
+        // Only the user takes what isn't done off a task they approved, so no run may approve it.
+        if (wasApproved && openWaits.some((other) => !once.includes(other))) {
+          values.user_decides = 1;
+        }
+      }
+      if (waitsFor !== undefined || waitReasons !== undefined) {
+        const awaited = waits.get(id)!;
+        const reasons = yield* checkWaitReasons(
+          task.title,
+          awaited,
+          task.plan.waitReasons ?? [],
+          waitReasons ?? [],
+        );
+        Object.assign(values, yield* waitValues(awaited, reasons));
       }
       if (expectedFiles !== undefined) {
         values.expected_files_json = yield* encodeList(
@@ -476,9 +549,16 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const saved = yield* readPlanned(initiativeId);
         const now = yield* nowIso;
+        /** Approved by this call for what is left of it, which the other fingerprints aren't of. */
+        const reduced = new Set<InitiativeTaskId>();
+        const removals = new Set(
+          sent.flatMap(({ id, withoutWaitingFor }) =>
+            withoutWaitingFor === undefined ? [] : [id],
+          ),
+        );
         const refusalOf = (
           task: PlannedTask | undefined,
-          { fingerprint, after }: (typeof sent)[number],
+          { fingerprint, after, withoutWaitingFor }: (typeof sent)[number],
         ): { readonly reason: InitiativePlanRefusal; readonly message: string } | null => {
           if (task === undefined) {
             return { reason: "not-found", message: "This task no longer exists." };
@@ -488,10 +568,16 @@ const make = Effect.gen(function* () {
           if (task.plan.fingerprint === null) {
             return { reason: "finished", message: "This task is already finished." };
           }
-          if (task.plan.fingerprint !== fingerprint) {
+          if (task.plan.fingerprint !== fingerprint || reduced.has(task.id)) {
             return {
               reason: "changed",
               message: "This task changed since you last saw it. Check it and approve it again.",
+            };
+          }
+          if (withoutWaitingFor !== undefined && !task.plan.waitsFor.includes(withoutWaitingFor)) {
+            return {
+              reason: "changed",
+              message: "This task no longer waits for that one. Nothing was changed.",
             };
           }
           return after == null || saved.has(after)
@@ -504,10 +590,19 @@ const make = Effect.gen(function* () {
         const results = yield* Effect.forEach(
           sent,
           Effect.fnUntraced(function* (approval) {
-            const { id, fingerprint, after } = approval;
+            const { id, after, withoutWaitingFor } = approval;
             const task = saved.get(id);
             const refused = refusalOf(task, approval);
             if (task === undefined || refused !== null) return { id, refused };
+            let { fingerprint } = approval;
+            if (withoutWaitingFor !== undefined) {
+              const { waitsFor, waitReasons = [] } = task.plan;
+              const left = waitsFor.filter((other) => other !== withoutWaitingFor);
+              const reasons = waitReasons.filter(({ taskId }) => taskId !== withoutWaitingFor);
+              yield* savePlan(initiativeId, task, yield* waitValues(left, reasons));
+              fingerprint = (yield* readPlanned(initiativeId)).get(id)!.plan.fingerprint!;
+            }
+            if (removals.has(id)) reduced.add(id);
             yield* savePlan(initiativeId, task, {
               approved_at: now,
               approved_fingerprint: fingerprint,

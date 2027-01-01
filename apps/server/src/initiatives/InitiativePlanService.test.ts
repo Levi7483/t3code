@@ -932,7 +932,7 @@ it.effect("why a task waits is saved with the dependency, and an approval doesn'
       }
 
       yield* website.propose([proposal("A", { waitReasons: [needsCode("R", " Its parser. ")] })]);
-      expect(yield* reasons).toEqual([files, needsCode("R", "Its parser.")]);
+      expect(yield* reasons).toEqual([needsCode("R", "Its parser."), files]);
       expect((yield* approvals(website)).A).toBe("approved");
 
       yield* website.propose([proposal("A", { waitsFor: ["S"] })]);

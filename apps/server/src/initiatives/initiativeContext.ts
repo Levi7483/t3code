@@ -58,7 +58,7 @@ const APPROVAL_RULES = {
     '- Two things need no approval. To review existing work, call `delegate_task` with `role:"review"`; never mark other work as a review. To follow up with a worker, use `t3_thread_send`.',
   ],
   tasks: [
-    "- Keep the initiative's task list current; the user follows the work there. Propose each separate piece of work as one task, all in one call, later stages included. The description is all the worker gets, so make it a complete brief. Use `waitsFor` for work that needs another task finished first, and `expectedFiles` for what each will change. Workers must not change the same files at once: split the work differently, or make one task wait. If an open task already covers the work, use that one. A question you answer yourself needs no task.",
+    "- Keep the initiative's task list current; the user follows the work there. Propose each separate piece of work as one task, all in one call, later stages included. The description is all the worker gets, so make it a complete brief. Use `waitsFor` for work that needs another task finished first, and `expectedFiles` for what each will change. For each task in `waitsFor`, say why in `waitReasons`: `needs-code` with one sentence, or `same-files` with the files. Workers must not change the same files at once: split the work differently, or make one task wait. If an open task already covers the work, use that one. A question you answer yourself needs no task.",
     "- If the user sends a task back, change what the note asks for and propose it again with the same id.",
   ],
   turnEnd: [

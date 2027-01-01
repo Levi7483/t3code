@@ -14,6 +14,7 @@ import {
   OrchestratorMcpFailure,
   OrchestratorMcpModelSelection,
 } from "@t3tools/contracts/orchestratorMcp";
+import { TaskHold } from "@t3tools/shared/initiativeHolds";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schema from "effect/Schema";
@@ -63,10 +64,23 @@ const PlannedAgentTask = Schema.Struct({
     Schema.Struct({
       approval: InitiativeTaskPlan.fields.approval,
       waitsFor: InitiativeTaskPlan.fields.waitsFor,
+      waitReasons: InitiativeTaskPlan.fields.waitReasons,
+      mayBeOutOfDate: Schema.optionalKey(
+        Schema.Array(InitiativeTaskId).annotate({
+          description:
+            "Tasks it waits for without a saved reason or shared files. Check whether it still has to.",
+        }),
+      ),
       expectedFiles: Schema.optionalKey(InitiativeTaskPlan.fields.expectedFiles),
       queued: InitiativeTaskPlan.fields.queued,
       starting: Schema.optionalKey(Schema.Literal(true)),
       waiting: Schema.optionalKey(InitiativeTaskWait),
+      hold: Schema.optionalKey(
+        TaskHold.annotate({
+          description:
+            "Why an approved task hasn't started, what ends that, and whether it needs the user.",
+        }),
+      ),
       problem: InitiativeTaskPlan.fields.problem,
       sentBack: InitiativeTaskPlan.fields.sentBack,
       run: InitiativeTaskPlan.fields.run,
@@ -95,6 +109,9 @@ const taskListTool = <Task extends typeof AgentTask | typeof PlannedAgentTask>(
       tasks: Schema.Array(task),
       total: Schema.Int,
       nextOffset: Schema.optionalKey(Schema.Int),
+      workers: Schema.optionalKey(
+        Schema.Struct({ limit: Schema.Int, running: Schema.Int, free: Schema.Int }),
+      ),
     }),
   })
     .annotate(Tool.Title, "List initiative tasks")
@@ -211,6 +228,12 @@ const TaskProposeTool = Tool.make("initiative_task_propose", {
         waitsFor: Schema.optionalKey(
           Schema.Array(InitiativeTaskId).annotate({
             description: "Ids of tasks, here or in this call, that must be done first.",
+          }),
+        ),
+        waitReasons: Schema.optionalKey(
+          InitiativeTaskProposal.fields.waitReasons.schema.annotate({
+            description:
+              "Why it waits for each task in waitsFor: needs-code with one sentence, or same-files with the files.",
           }),
         ),
         expectedFiles: Schema.optionalKey(

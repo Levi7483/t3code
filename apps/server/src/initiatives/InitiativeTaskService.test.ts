@@ -1589,6 +1589,7 @@ it.effect("a coordinator sees where each of its proposals stands, and no tool de
       yield* website.create("Later");
 
       const nothing = { waitsFor: [], queued: false };
+      const onUser = { state: "blocked", more: 0, remedy: "approve", by: "user" };
       const expected = {
         Proposed: { ...nothing, approval: "proposed" },
         Waiting: {
@@ -1597,8 +1598,15 @@ it.effect("a coordinator sees where each of its proposals stands, and no tool de
           expectedFiles: ["src"],
           queued: true,
           waiting: { kind: "tasks", taskIds: waitsFor },
+          mayBeOutOfDate: waitsFor,
+          hold: {
+            ...onUser,
+            cause: "task-unapproved",
+            taskId: "Proposed",
+            rootId: "Proposed",
+          },
         },
-        Changed: { ...nothing, approval: "changed" },
+        Changed: { ...nothing, approval: "changed", hold: { ...onUser, cause: "changed" } },
         Stuck: { ...nothing, approval: "approved", queued: true, problem: "No such model." },
         "Sent back": {
           ...nothing,
@@ -1617,7 +1625,7 @@ it.effect("a coordinator sees where each of its proposals stands, and no tool de
         );
       expect(yield* listed(lead)).toEqual(expected);
       expect(yield* listed(helper)).toEqual(expected);
-      expect(yield* lead.outputs).not.toMatch(/"(fingerprint|limit|stopped)"/);
+      expect(yield* lead.outputs).not.toMatch(/"(fingerprint|stopped)"/);
 
       const reads = ["initiative_task_list", "initiative_task_read"];
       expect(yield* lead.tools).toEqual(

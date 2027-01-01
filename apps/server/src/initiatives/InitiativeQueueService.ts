@@ -8,7 +8,11 @@ import {
   type InitiativeTaskPullRequest,
 } from "@t3tools/contracts/initiativeTask";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import { type OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
+import {
+  ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
 import type { PullRequestState } from "@t3tools/contracts/pullRequest";
 import { isProviderAvailable } from "@t3tools/contracts/server";
 import {
@@ -47,6 +51,7 @@ import * as InitiativeStore from "./InitiativeStore.ts";
 import { firstTurnRun } from "./firstTurn.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
 import * as InitiativeWorkerStart from "./InitiativeWorkerStart.ts";
+import { hasOpenRequest } from "./openRequests.ts";
 import { makeQueueBases } from "./queueBases.ts";
 import { stopTime, trackStops } from "./queueStop.ts";
 import { isRunWorking, readDueEnd } from "./runEnd.ts";
@@ -840,7 +845,7 @@ const make = Effect.gen(function* () {
       }
       for (const { blocker } of judged) {
         if (blocker === null || blocker === "not-startable") continue;
-        if (blocker.kind === "slot" || blocker.kind === "shared-folder") {
+        if (["slot", "shared-folder", "finding-base"].includes(blocker.kind)) {
           next = Math.min(next, recheckAt);
         } else if (blocker.kind === "retry") {
           // A usage limit can also end early.
@@ -931,13 +936,91 @@ const make = Effect.gen(function* () {
     yield* scheduler.register("initiative-queue", sweep);
   });
 
-  const subscribeList: InitiativeQueueService["Service"]["subscribeList"] = (initiativeId) => {
-    const lists = tasks.subscribeList(initiativeId, { plans: true });
-    if (!store.planApproval) return lists;
-    /** The list and the count from one view of the database, so a start isn't counted twice. */
-    const read = Effect.gen(function* () {
+  const { lastTurnRunId } = ProjectionStore.shellRunSql(sql);
+  const readWorkerState = Effect.fnUntraced(function* (
+    settings: ServerSettingsData,
+    threadId: ThreadId,
+  ) {
+    if (yield* hasOpenRequest(sql, threadId)) return { state: "asks" } as const;
+    const [turn] = yield* sql<{
+      readonly status: OrchestrationV2Run["status"];
+      readonly isSetupFailure: number;
+    }>`
+      SELECT r.status AS "status", EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_turn_items item
+        WHERE item.run_id = r.run_id AND item.type = 'error' AND item.status = 'failed'
+          AND json_extract(item.payload_json, '$.failure.code')
+            = ${ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE}
+      ) AS "isSetupFailure"
+      FROM orchestration_v2_projection_runs r WHERE r.run_id = ${lastTurnRunId(sql`${threadId}`)}
+    `;
+    switch (turn?.status) {
+      case "preparing":
+      case "starting":
+      case "running":
+      case "waiting":
+        return { state: "working" } as const;
+      case "completed":
+        return { state: "finished" } as const;
+      case "cancelled":
+      case "interrupted":
+      case "rolled_back":
+        return { state: "stopped" } as const;
+      case "failed": {
+        if (turn.isSetupFailure !== 1) {
+          const resumes = yield* willResumeAfterLimit(projections, threadId, settings);
+          return { state: resumes ? "limited" : "failed" } as const;
+        }
+        const [held] = yield* sql<{ readonly count: number }>`
+          SELECT COUNT(*) AS "count" FROM orchestration_v2_projection_runs
+          WHERE thread_id = ${threadId} AND status = 'queued'
+        `;
+        const heldMessages = held!.count;
+        return { state: "setup-failed", ...(heldMessages > 0 ? { heldMessages } : {}) } as const;
+      }
+      default:
+        return {};
+    }
+  });
+
+  /** Says what the workers do that failed, or that an unfinished task waits for. */
+  const withWorkerStates = Effect.fnUntraced(function* (tasks: ReadonlyArray<PlannedTask>) {
+    const awaited = new Set(
+      tasks.flatMap(({ plan }) => (plan.fingerprint === null ? [] : (plan.openWaits ?? []))),
+    );
+    const settings = yield* serverSettings.getSettings;
+    return yield* Effect.forEach(tasks, (task) => {
+      const { id, worker, resolution } = task;
+      if (
+        worker === null ||
+        worker.gone === "deleted" ||
+        resolution !== null ||
+        !(awaited.has(id) || worker.lastTurnFailed === true)
+      ) {
+        return Effect.succeed(task);
+      }
+      return readWorkerState(settings, worker.threadId).pipe(
+        Effect.map((state) => ({ ...task, worker: { ...worker, ...state } })),
+        Effect.catchCauseIf(isFailure, (cause) =>
+          Effect.as(
+            Effect.logWarning("Could not read what a worker does", {
+              workerThreadId: worker.threadId,
+              cause,
+            }),
+            task,
+          ),
+        ),
+      );
+    });
+  });
+
+  const listWithReasons: InitiativeQueueService["Service"]["listWithReasons"] = Effect.fn(
+    "InitiativeQueueService.listWithReasons",
+  )(
+    function* (initiativeId) {
       const inspection = inspections.get(initiativeId) ?? (yield* inspect(initiativeId));
       const space = yield* setupSpace.read;
+      /** The list and the count from one view of the database, so a start isn't counted twice. */
       return yield* sql
         .withTransaction(
           Effect.gen(function* () {
@@ -945,31 +1028,41 @@ const make = Effect.gen(function* () {
             const facts = yield* readFacts(initiativeId, list, inspection, space);
             const judged = judge(list, facts, inspection.sharesFolder);
             return {
-              tasks: judged.map(({ task, blocker }) =>
-                blocker === null || blocker === "not-startable"
-                  ? task
-                  : { ...task, plan: { ...task.plan, waiting: blocker } },
+              tasks: yield* withWorkerStates(
+                judged.map(({ task, blocker }) =>
+                  blocker === null || blocker === "not-startable"
+                    ? task
+                    : { ...task, plan: { ...task.plan, waiting: blocker } },
+                ),
               ),
               queue: { ...list.queue!, running: facts.running },
             };
           }),
         )
         .pipe(NodeSqliteClient.readOnly);
-    }).pipe(
-      Effect.catchCause((cause) =>
+    },
+    (read, initiativeId) => {
+      const list = tasks.list(initiativeId, { plans: true });
+      if (!store.planApproval) return list;
+      return Effect.catchCause(read, (cause) =>
         Effect.andThen(
           Effect.logWarning("Could not read what an initiative's queue waits for", {
             initiativeId,
             cause,
           }),
-          tasks.list(initiativeId, { plans: true }),
+          list,
         ),
-      ),
-    );
+      );
+    },
+  );
+
+  const subscribeList: InitiativeQueueService["Service"]["subscribeList"] = (initiativeId) => {
+    const lists = tasks.subscribeList(initiativeId, { plans: true });
+    if (!store.planApproval) return lists;
     return Stream.unwrap(
       Effect.map(PubSub.subscribe(shown), (signals) =>
         Stream.merge(lists, Stream.fromSubscription(signals)).pipe(
-          Stream.mapEffect(() => read),
+          Stream.mapEffect(() => listWithReasons(initiativeId)),
           Stream.changes,
         ),
       ),
@@ -979,7 +1072,7 @@ const make = Effect.gen(function* () {
   return InitiativeQueueService.of({
     start,
     list: bases.list,
-    listWithReasons: bases.list,
+    listWithReasons,
     subscribeList,
   });
 });

@@ -2112,6 +2112,8 @@ it.effect("no mark, reason or hold starts a task or takes away what it waits for
       yield* t3.end("Independent", "completed");
       yield* check(["Independent"]);
       yield* t3.stop(website);
+      // The Stop is only on paper here, so something else has the queue look.
+      yield* website.create("Later");
       const stopped = yield* check(["Independent"]);
       expect(holdsOf(stopped).Marked).toMatchObject({ cause: "task-sent-back", taskId: "R" });
       expect(idleCapacity(stopped)).toBeNull();
@@ -2277,11 +2279,18 @@ it.effect("the list says what each worker that others wait for needs", () =>
           resolvedAt: null,
         },
       });
-      yield* t3.sql`
-        UPDATE orchestration_v2_projection_runs
-        SET payload_json = json_remove(payload_json, '$.requestedAt')
-        WHERE thread_id = 'Unreadable'
-      `;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const { getLimitRecoveryCandidates } = projections;
+      const reading = vi
+        .spyOn(projections, "getLimitRecoveryCandidates")
+        .mockImplementation((input) =>
+          input.threadId === "Unreadable"
+            ? new ProjectionStore.ProjectionStoreReadError({
+                threadId: input.threadId,
+                cause: diskError,
+              })
+            : getLimitRecoveryCandidates(input),
+        );
       yield* website.setWorkerLimit(10);
       yield* t3.plan(website, [
         ...rows.map(([id]) => proposal(`After ${id}`, { waitsFor: [id] })),
@@ -2300,6 +2309,7 @@ it.effect("the list says what each worker that others wait for needs", () =>
       );
       expect(holds["After two"]).toMatchObject({ cause: "task-failed", taskId: "Failed", more: 1 });
       expect(t3.started()).toEqual([]);
+      reading.mockRestore();
 
       const held = Effect.map(
         server.list(website),

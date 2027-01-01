@@ -18,6 +18,7 @@ import {
   INITIATIVE_TASK_DESCRIPTION_MAX_CHARS,
   INITIATIVE_TASK_TITLE_MAX_CHARS,
   INITIATIVE_TASKS_MAX,
+  InitiativeWaitReason,
   initiativeIssueAddress,
   isSameInitiativeIssue,
 } from "@t3tools/contracts/initiativeTask";
@@ -206,6 +207,7 @@ interface StoredPlan {
   readonly id: string;
   readonly waitsFor: string;
   readonly expectedFiles: string;
+  readonly waitReasons: string | null;
   readonly modelSelection: string | null;
   readonly proposedAt: string | null;
   readonly approvedAt: string | null;
@@ -283,6 +285,9 @@ const isInitiativeTaskError = Schema.is(InitiativeTaskError);
 
 const decodeWaitsFor = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Array(InitiativeTaskId)),
+);
+const decodeWaitReasons = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Array(InitiativeWaitReason)),
 );
 const decodeExpectedFiles = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Array(Schema.String)),
@@ -790,7 +795,7 @@ const make = Effect.gen(function* () {
     const coordinators = yield* decodeModelSelection(initiative.modelSelection);
     const stored = yield* sql<StoredPlan>`
       SELECT task_id AS "id", waits_for_json AS "waitsFor", expected_files_json AS "expectedFiles",
-        model_selection_json AS "modelSelection", proposed_at AS "proposedAt",
+        wait_reasons_json AS "waitReasons", model_selection_json AS "modelSelection", proposed_at AS "proposedAt",
         approved_at AS "approvedAt", approved_fingerprint AS "approvedFingerprint", decision,
         sent_back_at AS "sentBackAt", sent_back_note AS "sentBackNote",
         start_command_id AS "startCommandId", problem, retry_at AS "retryAt",
@@ -812,6 +817,8 @@ const make = Effect.gen(function* () {
         Effect.all({
           waitsFor: decodeWaitsFor(row.waitsFor),
           expectedFiles: decodeExpectedFiles(row.expectedFiles),
+          // They only explain, so unreadable ones don't take the list with them.
+          waitReasons: Effect.orElseSucceed(decodeWaitReasons(row.waitReasons ?? "[]"), () => []),
           modelSelection:
             row.modelSelection === null
               ? Effect.succeed(null)

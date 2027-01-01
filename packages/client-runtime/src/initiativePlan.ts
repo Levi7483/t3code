@@ -14,6 +14,7 @@ import {
   resolveProjectProviderInstanceEnabled,
   type ServerSettings,
 } from "@t3tools/contracts/settings";
+import { pathSegments } from "@t3tools/shared/initiativeHolds";
 import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 
 import type { InitiativeTaskRow } from "./initiativeTaskList.ts";
@@ -66,16 +67,6 @@ export function initiativePlanGroups(tasks: ReadonlyArray<InitiativeTask>) {
     }
   }
   return { awaiting, problems, queued };
-}
-
-/** The path's segments. None for the whole project. */
-function pathSegments(path: string): ReadonlyArray<string> {
-  const segments = path
-    .trim()
-    .split("/")
-    .filter((segment) => segment !== "" && segment !== ".");
-  const last = segments.at(-1);
-  return last === "*" || last === "**" ? segments.slice(0, -1) : segments;
 }
 
 /**
@@ -206,6 +197,8 @@ export function planWait(
     case "issue":
     case "retry":
       return waiting;
+    case "finding-base":
+      return { kind: "unknown" };
     default:
       return { kind: waiting.kind };
   }
@@ -340,6 +333,7 @@ export function waitOnceApproved(input: {
       plan?.problem === undefined &&
       (plan?.waiting === undefined ||
         plan.waiting.kind === "slot" ||
+        plan.waiting.kind === "finding-base" ||
         plan.waiting.kind === "retry"),
   ).length;
   const hasFreeWorker = startFirst < limit - running;

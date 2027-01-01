@@ -4,6 +4,7 @@ import {
   type InitiativeTaskPlan,
 } from "@t3tools/contracts/initiativeTask";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { outOfDateWaits, type TaskHold, taskHolds } from "@t3tools/shared/initiativeHolds";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -121,13 +122,20 @@ export const layer = McpToolAccess.toLayer(InitiativeTaskToolkit, {
   initiative_task_update,
 });
 
-const agentPlan = (plan: InitiativeTaskPlan) => ({
+const agentPlan = (
+  plan: InitiativeTaskPlan,
+  hold: TaskHold | undefined,
+  mayBeOutOfDate: ReadonlyArray<InitiativeTaskId> | undefined,
+) => ({
   approval: plan.approval,
   waitsFor: plan.waitsFor,
+  ...(plan.waitReasons === undefined ? {} : { waitReasons: plan.waitReasons }),
+  ...(mayBeOutOfDate === undefined ? {} : { mayBeOutOfDate }),
   ...(plan.expectedFiles.length === 0 ? {} : { expectedFiles: plan.expectedFiles }),
   queued: plan.queued,
   ...(plan.starting ? { starting: true as const } : {}),
   ...(plan.waiting === undefined ? {} : { waiting: plan.waiting }),
+  ...(hold === undefined ? {} : { hold }),
   ...(plan.problem === undefined ? {} : { problem: plan.problem }),
   ...(plan.sentBack === undefined ? {} : { sentBack: plan.sentBack }),
   ...(plan.run === undefined ? {} : { run: plan.run }),
@@ -150,13 +158,22 @@ export const layerPlanned = McpToolAccess.toLayer(InitiativePlannedTaskToolkit, 
     Effect.gen(function* () {
       const { initiativeId } = yield* readable;
       const queue = yield* InitiativeQueueService.InitiativeQueueService;
-      const all = (yield* orFailure(queue.list(initiativeId))).tasks;
-      return page(
-        all.map(({ plan, ...task }) =>
-          plan === undefined ? task : { ...task, plan: agentPlan(plan) },
+      const list = yield* orFailure(queue.listWithReasons(initiativeId));
+      // From the whole list, since a page can hold a task back from another page.
+      const holds = taskHolds(list);
+      const outOfDate = outOfDateWaits(list);
+      const shown = page(
+        list.tasks.map(({ plan, ...task }) =>
+          plan === undefined
+            ? task
+            : { ...task, plan: agentPlan(plan, holds.get(task.id), outOfDate.get(task.id)) },
         ),
         offset,
       );
+      const { limit, running } = list.queue ?? {};
+      return limit === undefined || running === undefined
+        ? shown
+        : { ...shown, workers: { limit, running, free: Math.max(0, limit - running) } };
     }),
   ),
   initiative_task_read,
