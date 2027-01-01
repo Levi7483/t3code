@@ -1,4 +1,5 @@
 import { CommandId, MessageId, type ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { queueLimitInEffect } from "@t3tools/contracts/initiativeQueue";
 import {
   type InitiativeTask,
   InitiativeTaskError,
@@ -311,7 +312,7 @@ const make = Effect.gen(function* () {
     return {
       hasRun,
       folderInUse,
-      room: list.queue!.limit - running,
+      room: queueLimitInEffect(list.queue!) - running,
       running,
       limitOf,
       setupSpace: sharesFolder ? UNLIMITED_SPACE : space,
