@@ -270,6 +270,14 @@ function RetryWait({ at, message }: { readonly at: string; readonly message: str
   );
 }
 
+function HeldWait({ until }: { readonly until: string | undefined }) {
+  const gt = useGT();
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
+  return until === undefined
+    ? gt`The coordinator is holding new tasks`
+    : gt`The coordinator is holding new tasks until ${{ time: formatDateTimeTimestamp(until, timestampFormat) }}`;
+}
+
 function SlotWait({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
   const queue = useAtomValue(initiativeQueueAtom(threadKey(threadRef)));
   const { limit } = useWorkerLimit(threadRef, queue?.limit ?? 0);
@@ -340,6 +348,8 @@ export function PlanWait({
       return m(ISSUE_WAITS[wait.mark]);
     case "retry":
       return <RetryWait at={wait.at} message={wait.message} />;
+    case "held":
+      return <HeldWait until={wait.until} />;
     case "slot":
       return <SlotWait threadRef={threadRef} />;
     default:
