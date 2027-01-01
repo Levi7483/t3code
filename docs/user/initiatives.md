@@ -68,6 +68,10 @@ A worktree and its dependencies need disk space, so T3 Code starts a worker only
 
 A queued task says what it waits for. A task that waits for another one starts once that one is done, which usually means that its pull request is merged; in autonomous mode it starts earlier. If the other task's worker failed or hit a usage limit, settling, archiving or deleting that worker is not enough, because its work may be incomplete. Closing its Linear issue is not enough either: mark the task done to let the next one start. If the other task is canceled, the task keeps waiting until you or the coordinator change it.
 
+The coordinator can slow its own queue down, for example while you're low on disk space or usage. It can hold new tasks, until a time or until it resumes, and run fewer workers at once than your limit. Workers that run already go on. The **Tasks** tab shows the hold or limit with the coordinator's reason, and your own limit stays as you set it. Select **Lift** to end both. Changing **Workers at once**, resuming the initiative and continuing a stopped queue also end them. **Queue history** lists what the coordinator did or tried, and your changes since.
+
+The coordinator can't undo what you set: a pause, a Stop, an archive or your limit. It can continue the queue by itself only after two workers in a row failed, and only once. After that, only you can until you select **Continue** yourself.
+
 If something goes wrong:
 
 - **A task could not start**, for example because its provider is signed out. The task says why. Fix the cause, then select **Try again**. T3 Code never switches to another model. Usage limits that reset and failed downloads from `origin` are tried again by themselves.
@@ -224,7 +228,7 @@ What you do yourself in T3 Code, such as commenting on the **Issues** screen, is
 
 ## Pause, archive or delete
 
-- **Pause** stops the coordinator and its workers. New messages are refused and scheduled tasks that come due are skipped. You can still approve tasks. After **Resume**, queued tasks start again, but stopped workers stay stopped until you or the coordinator write to them. A linked Linear project keeps refreshing.
+- **Pause** stops the coordinator and its workers. New messages are refused and scheduled tasks that come due are skipped. You can still approve tasks. After **Resume**, queued tasks start again, also those the coordinator held, but stopped workers stay stopped until you or the coordinator write to them. A linked Linear project keeps refreshing.
 - **Archive** also stops the work, and moves the initiative to the **Archived** list. **Unarchive** brings back its chat, workers, tasks, instructions, memory and scheduled tasks. Queued tasks then wait until you select **Continue**. A linked Linear project isn't refreshed while the initiative is archived.
 - **Delete** permanently removes the chat, workers, tasks, instructions, memory, scheduled tasks, suggested updates and the link to a Linear project. Nothing changes in Linear. Git branches and pull requests stay. Worktrees stay too, unless your [storage cleanup](./project-settings.md#storage-cleanup) settings remove them.
 
