@@ -105,7 +105,10 @@ export interface IdleCapacity {
   readonly limit: number;
   readonly running: number;
   readonly free: number;
-  /** What the user can do, and the tasks that this lets start, those nearest to the root first. */
+  /**
+   * What the user can do, and the tasks that this alone lets start in the end, those nearest to the
+   * root first. None when each of them needs something else of the user too.
+   */
   readonly actions: ReadonlyArray<{
     readonly rootId: InitiativeTaskId;
     readonly remedy: TaskHoldRemedy;
@@ -144,6 +147,13 @@ export const pathsOverlap = (
 
 const liveWorker = ({ worker }: InitiativeTask) =>
   worker === null || worker.gone === "deleted" ? null : worker;
+
+/** As the queue takes it, of a task that isn't done. */
+const isCanceled = (task: InitiativeTask) =>
+  task.resolution !== null ||
+  (task.linear?.outcome === "canceled" &&
+    liveWorker(task) === null &&
+    task.plan?.run?.reworks !== true);
 
 /** Not finished, and without a worker. */
 const isUnstarted = (task: InitiativeTask): task is PlannedTask =>
@@ -245,14 +255,7 @@ const otherHold = (
   }
 };
 
-/**
- * What holds back each task that is approved, or that changed since. Goes by what the queue says of
- * it, and decides nothing itself.
- */
-export const taskHolds = ({
-  tasks,
-  queue,
-}: InitiativeTaskListResult): ReadonlyMap<InitiativeTaskId, TaskHold> => {
+const readHolds = ({ tasks, queue }: InitiativeTaskListResult) => {
   const byId = new Map(tasks.map((task) => [task.id, task]));
   /** Null for a task that nothing of this is said of. */
   const known = new Map<InitiativeTaskId, TaskHold | null>();
@@ -318,12 +321,41 @@ export const taskHolds = ({
     return hold;
   };
 
-  return new Map(
+  const holds: ReadonlyMap<InitiativeTaskId, TaskHold> = new Map(
     tasks.flatMap((task) => {
       const hold = holdOf(task);
       return hold === null ? [] : [[task.id, hold] as const];
     }),
   );
+  return { byId, holds, standingOf };
+};
+
+/**
+ * What holds back each task that is approved, or that changed since. Goes by what the queue says of
+ * it, and decides nothing itself.
+ */
+export const taskHolds = (
+  list: InitiativeTaskListResult,
+): ReadonlyMap<InitiativeTaskId, TaskHold> => readHolds(list).holds;
+
+/** What has to be done before a task without a worker can start, now or once it is approved. */
+const openWaitsOf = ({
+  waiting,
+  openWaits,
+  queued,
+  problem,
+}: InitiativeTaskPlan): ReadonlyArray<InitiativeTaskId> => {
+  if (!queued || problem !== undefined) return openWaits ?? [];
+  switch (waiting?.kind) {
+    case "tasks":
+      return waiting.taskIds.filter((id) => openWaits?.includes(id) ?? true);
+    case "canceled-task":
+      return openWaits?.filter((id) => id !== waiting.taskId) ?? [];
+    case "issue":
+      return openWaits ?? [];
+    default:
+      return [];
+  }
 };
 
 /**
@@ -340,7 +372,7 @@ export const outOfDateWaits = ({
       const open = openWaits ?? (waiting?.kind === "tasks" ? waiting.taskIds : []);
       const marked = open.filter((other) => {
         const task = byId.get(other);
-        if (task === undefined || task.resolution !== null) return false;
+        if (task === undefined || isCanceled(task)) return false;
         const reason = waitReasons.find(({ taskId }) => taskId === other);
         if (reason?.kind === "needs-code") return false;
         // A side that names no files is taken to change those of the reason.
@@ -356,13 +388,14 @@ export const outOfDateWaits = ({
 /** What keeps free workers idle and what the user can do, or null when there is nothing to say. */
 export const idleCapacity = (list: InitiativeTaskListResult): IdleCapacity | null => {
   const { queue } = list;
-  if (queue?.running === undefined || queue.stopped !== null) return null;
+  if (queue?.running === undefined || queue.stopped !== null || queue.halted === true) return null;
   const { limit, running } = queue;
   const free = limit - running;
-  const holds = taskHolds(list);
+  const { byId, holds, standingOf } = readHolds(list);
   const isSilent = [...holds.values()].some(
     ({ state, cause }) =>
-      state === "queued" || ["paused", "archived", "queue-stopped"].includes(cause),
+      state === "queued" ||
+      ["paused", "archived", "queue-stopped", "first-questions"].includes(cause),
   );
   if (free <= 0 || holds.size === 0 || isSilent) return null;
 
@@ -371,6 +404,34 @@ export const idleCapacity = (list: InitiativeTaskListResult): IdleCapacity | nul
     return hold?.taskId === undefined || hold.rootId === undefined || hold.rootId === id
       ? 0
       : 1 + depthOf(hold.taskId);
+  };
+  /** The task behind each thing the user has to do before this one can start, once for each. */
+  const needsOf = (id: InitiativeTaskId) => {
+    const needs: Array<InitiativeTaskId> = [];
+    const seen = new Set([id]);
+    const visit = (task: InitiativeTask) => {
+      if (task.plan === undefined) return;
+      const waiting = task.plan.waiting?.kind === "tasks" ? task.plan.waiting : null;
+      if (waiting === null && holds.get(task.id)?.by === "user") needs.push(task.id);
+      for (const other of openWaitsOf(task.plan)) {
+        if (seen.has(other)) continue;
+        const next = byId.get(other);
+        if (next === undefined) {
+          needs.push(task.id);
+          continue;
+        }
+        seen.add(other);
+        if (!holds.has(other)) {
+          const { by, remedy } = standingOf(other, waiting?.findingBase === true);
+          if (by === "user") needs.push(other);
+          // With a worker, what it waited for no longer matters.
+          if (remedy !== "approve" && remedy !== "fix-problem") continue;
+        }
+        visit(next);
+      }
+    };
+    visit(byId.get(id)!);
+    return needs;
   };
   const actions = new Map<
     InitiativeTaskId,
@@ -381,7 +442,8 @@ export const idleCapacity = (list: InitiativeTaskListResult): IdleCapacity | nul
     if (hold === undefined || hold.by !== "user") continue;
     const rootId = hold.rootId ?? id;
     const action = actions.get(rootId) ?? { remedy: hold.remedy, unblocks: [] };
-    if (rootId !== id) action.unblocks.push(id);
+    const [need, ...others] = rootId === id ? [] : needsOf(id);
+    if (need === rootId && others.length === 0) action.unblocks.push(id);
     actions.set(rootId, action);
   }
   return {
