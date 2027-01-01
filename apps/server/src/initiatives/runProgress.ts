@@ -52,12 +52,16 @@ export const queueProgress = (
   const byId = new Map(tasks.map((task) => [task.id, task]));
   const titleOf = (id: InitiativeTaskId) => `"${byId.get(id)?.title ?? "a removed task"}"`;
   const queued = tasks.filter(({ plan }) => plan?.queued === true && plan.problem === undefined);
+  // T3 looks for what a task builds on only after a hold, so until its end these waits aren't final.
+  const hasTimedHold = typeof queue?.coordinator?.hold?.until === "string";
+  const goesOn = ({ waiting }: InitiativeTaskPlan) =>
+    waiting === undefined ||
+    isPassing(waiting) ||
+    (hasTimedHold && (waiting.kind === "tasks" || waiting.kind === "base"));
   const going = new Set(
     tasks.flatMap(({ id, plan }) =>
       plan?.starting === true ||
-      (plan?.queued === true &&
-        plan.problem === undefined &&
-        (plan.waiting === undefined || isPassing(plan.waiting)))
+      (plan?.queued === true && plan.problem === undefined && goesOn(plan))
         ? [id]
         : [],
     ),

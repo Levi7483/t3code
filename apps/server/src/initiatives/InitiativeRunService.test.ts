@@ -685,6 +685,34 @@ it.effect("a run waits for a hold that ends by itself, and asks about one that d
   ),
 );
 
+it.effect("a run waits for a timed hold that keeps T3 from finding what a task builds on", () =>
+  withRunService((kit) =>
+    Effect.gen(function* () {
+      const server = yield* kit.serve;
+      const run = yield* kit.create(server);
+      yield* run.running();
+      const worker = yield* run.busy("Built");
+      const until = DateTime.formatIso(DateTime.add(yield* DateTime.now, { hours: 2 }));
+      yield* run.control({ action: "hold", until });
+      yield* run.propose([proposal("Fits", { ...inside, waitsFor: ["Built"] })]);
+      yield* run.approveAll(["Fits"]);
+      yield* kit.hosted(1);
+      yield* kit.join(worker, 1);
+      yield* kit.decide(worker);
+      yield* kit.endTurn(worker);
+      yield* kit.endTurn(run.initiativeId);
+      yield* TestClock.adjust("4 minutes");
+      expect(yield* run.told()).not.toContain(IDLE);
+      yield* TestClock.adjust("1 hour");
+      expect(yield* run.told()).not.toContain(IDLE);
+      expect(yield* run.state).toBe("running");
+      yield* TestClock.adjust("2 hours");
+      // There is no Git here to build on "Built" with, so nothing goes on after the hold.
+      expect(yield* run.told()).toContain(IDLE);
+    }),
+  ),
+);
+
 it.effect("T3 approves only what is inside the goal and was left to it", () =>
   withRunService((kit) =>
     Effect.gen(function* () {
