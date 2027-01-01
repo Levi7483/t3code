@@ -17,6 +17,7 @@ import {
   isAnswerable,
   isAnswerRequired,
   isOneWayDoor,
+  isPermission,
 } from "@t3tools/contracts/initiativeRun";
 import type { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import type { PullRequestState } from "@t3tools/contracts/pullRequest";
@@ -469,6 +470,7 @@ interface ReviewedDecision {
   readonly decisionId: InitiativeRunDecisionId;
   readonly kind: InitiativeRunDecisionKind;
   readonly source: InitiativeRunDecisionSource;
+  readonly header: string;
   readonly question: string;
   readonly options: ReadonlyArray<InitiativeRunOption>;
   readonly choice: string | null;
@@ -486,43 +488,50 @@ export const reviewCovers = (
     }
   >,
   decisions: ReadonlyArray<ReviewedDecision>,
-) =>
-  hashOf([
+) => {
+  // An agent can still change its own. What the user answers changes none of these.
+  const factsOf = (decision: ReviewedDecision) => [
+    decision.decisionId,
+    decision.question,
+    decision.options,
+    decision.choice,
+    decision.reason,
+    decision.evidence,
+    decision.confidence,
+    decision.undoable,
+  ];
+  const byOthers = decisions.filter(({ source }) => source !== "reviewer");
+  const permissions = byOthers.filter(isPermission);
+  return hashOf([
     prs
       // One that was merged or closed since keeps its place: that is no new work to check.
       .filter(({ state }) => state === "held")
       .map(({ host, repository, number, headSha }) => [host, repository, number, headSha])
       .toSorted(byText),
-    decisions
-      .filter((decision) => isAnswerable(decision) && decision.source !== "reviewer")
-      // An agent can still change its own decision. What the user answers changes none of these.
-      .map((decision) => [
-        decision.decisionId,
-        decision.question,
-        decision.options,
-        decision.choice,
-        decision.reason,
-        decision.evidence,
-        decision.confidence,
-        decision.undoable,
-      ])
-      .toSorted(byText),
+    byOthers.filter(isAnswerable).map(factsOf).toSorted(byText),
+    // The value is stored, so a run without any keeps the one it has.
+    ...(permissions.length === 0
+      ? []
+      : [permissions.map((item) => [item.header, ...factsOf(item)]).toSorted(byText)]),
   ]);
+};
 
-/** What the user answers. Another value means that it, or its rework, has changed since. */
+/** What the user answers or allows. Another value means that it, or its rework, has changed since. */
 export const decisionVersion = ({
   round,
   kind,
+  header,
   question,
   choice,
+  reason,
   undoable,
   changedTo,
   reworkState,
-}: Pick<ReviewedDecision, "kind" | "question" | "choice" | "undoable"> & {
+}: Pick<ReviewedDecision, "kind" | "header" | "question" | "choice" | "reason" | "undoable"> & {
   readonly round: number;
   readonly changedTo: string | null;
   readonly reworkState: InitiativeRunReworkState | null;
-}) => hashOf([round, kind, question, choice, undoable, changedTo, reworkState]);
+}) => hashOf([round, kind, header, question, choice, reason, undoable, changedTo, reworkState]);
 
 export const keepAllChoices = (
   run: { readonly state: InitiativeRunState; readonly round: number },
@@ -602,7 +611,11 @@ export const isInterviewReady = (
     waiting.length === 0 ||
     decisions.some(
       (decision) =>
-        isAnswerable(decision) && decision.round === round && decision.reworkState !== "waiting",
+        decision.round === round &&
+        (isAnswerable(decision)
+          ? decision.reworkState !== "waiting"
+          : // Only an action can be allowed, and finishing tells the coordinator of it.
+            decision.answer === "keep"),
     ) ||
     releaseOf(prs, waiting, 0).some(({ pullRequest }) => !isClosed(pullRequest))
   );

@@ -785,7 +785,12 @@ it("keeps what can't be undone as the first paragraph of the reason", () => {
     consequence: "No refund.",
     reason: null,
   });
-  for (const plain of [null, "It is due.", "Why?\n\nCan't be undone later: No.", "Can't be undone later: "]) {
+  for (const plain of [
+    null,
+    "It is due.",
+    "Why?\n\nCan't be undone later: No.",
+    "Can't be undone later: ",
+  ]) {
     expect(splitConsequence(plain)).toEqual({ consequence: null, reason: plain });
   }
 });

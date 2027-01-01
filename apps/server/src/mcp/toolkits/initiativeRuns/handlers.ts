@@ -27,7 +27,7 @@ const orFailure = <A, R>(
 
 export const layer = McpToolAccess.toLayer(InitiativeRunToolkit, {
   initiative_run_record: McpToolAccess.writes(
-    ({ none, tasks, ...decision }) =>
+    ({ none, tasks, kind, consequence, group, ...decision }) =>
       Effect.gen(function* () {
         const { thread } = yield* McpInvocationContext.McpInvocationContext;
         const runs = yield* InitiativeRunStore.InitiativeRunStore;
@@ -46,12 +46,19 @@ export const layer = McpToolAccess.toLayer(InitiativeRunToolkit, {
           }
           return { id: null, note: "Nothing was saved." };
         }
+        // The store can't save these yet, and dropping one would hide it from the user.
+        if (kind === "permission" || consequence !== undefined || group !== undefined) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "This server can't save a permission, consequence or group yet.",
+          });
+        }
         const {
           outcome,
           decision: saved,
           replaced,
         } = yield* orFailure(
-          runs.record({ threadId, source: "agent", ...decision, taskIds: tasks }),
+          runs.record({ threadId, source: "agent", ...decision, kind, taskIds: tasks }),
         );
         if (outcome !== "answered") {
           return {

@@ -5,6 +5,7 @@ import {
   InitiativeRunError,
   type InitiativeRunStatus,
   isFinishing,
+  isPermission,
 } from "@t3tools/contracts/initiativeRun";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
@@ -294,6 +295,7 @@ const make = Effect.gen(function* () {
           round: decision.round,
           kind: decision.kind,
           important: decision.important,
+          ...(isPermission(decision) ? { awaitsPermission: true } : {}),
           source: decision.source,
           threadId: decision.threadId,
           taskIds: decision.taskIds,

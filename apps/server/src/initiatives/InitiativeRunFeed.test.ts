@@ -135,7 +135,7 @@ it.effect("a client follows the run's status, and its working workers only while
         ],
         [change(1, { seenState: "closed" }), { notReadied: 0 }],
         [move("first-questions", { values: { round: 2 } }), { unanswered: 0 }],
-        [decide(initiativeId, { question: "Next?" }), { unanswered: 1 }],
+        [decide(initiativeId, { question: "Next?", undoable: false }), { unanswered: 1 }],
       ] as const;
       for (const [step, status] of steps) {
         yield* step;

@@ -123,7 +123,11 @@ describe("the order of an interview", () => {
     const { needed, optional } = interviewSections(
       interview([
         decision("sure", ready),
-        decision("second", { ...ready, confidence: "medium", createdAt: "2026-03-17T20:00:00.000Z" }),
+        decision("second", {
+          ...ready,
+          confidence: "medium",
+          createdAt: "2026-03-17T20:00:00.000Z",
+        }),
         decision("first", { ...ready, confidence: "medium" }),
         decision("unsure", { ...ready, confidence: "low" }),
         decision("hard", { undoable: false }),

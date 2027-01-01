@@ -1,5 +1,5 @@
 import { CommandId, type ThreadId } from "@t3tools/contracts/baseSchemas";
-import { isAnswerable } from "@t3tools/contracts/initiativeRun";
+import { isAnswerable, isPermission } from "@t3tools/contracts/initiativeRun";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Cause from "effect/Cause";
@@ -24,7 +24,56 @@ const RETRY_MS = 60_000;
 const isOpen = ({ state, seenState }: InitiativeRunStore.StoredRunPullRequest) =>
   state === "held" && seenState !== "merged" && seenState !== "closed";
 
-const briefOf = (run: StoredRun, { decisions, pullRequests }: Facts) =>
+type Shown = Pick<
+  Facts["decisions"][number],
+  | "decisionId"
+  | "kind"
+  | "header"
+  | "question"
+  | "choice"
+  | "reason"
+  | "evidence"
+  | "confidence"
+  | "undoable"
+>;
+
+const listOf = (items: ReadonlyArray<Shown>) =>
+  items
+    .map((item) =>
+      [
+        `- ${item.decisionId}: ${item.question}`,
+        ...(isPermission(item)
+          ? [
+              `  Prepared: ${item.choice}`,
+              ...(item.header === "" ? [] : [`  Group: "${item.header}"`]),
+            ]
+          : [
+              `  Choice: ${item.choice ?? "not recorded"}`,
+              `  Saved as: ${
+                item.undoable === null
+                  ? "not said whether it can be undone"
+                  : item.undoable
+                    ? "can be undone"
+                    : "can't be undone"
+              }`,
+            ]),
+        ...(item.reason === null ? [] : [`  Reason: ${item.reason}`]),
+        ...(item.evidence === null ? [] : [`  Evidence: ${item.evidence}`]),
+        ...(item.confidence === null ? [] : [`  Confidence: ${item.confidence}`]),
+      ].join("\n"),
+    )
+    .join("\n") || "None.";
+
+export const reviewBrief = (
+  run: Pick<StoredRun, "goal" | "supervised">,
+  {
+    decisions,
+    pullRequests,
+  }: {
+    readonly decisions: ReadonlyArray<Shown>;
+    readonly pullRequests: Facts["pullRequests"];
+  },
+) =>
   [
     `An autonomous run of this initiative has ended. ${
       run.supervised
@@ -36,22 +85,11 @@ const briefOf = (run: StoredRun, { decisions, pullRequests }: Facts) =>
       .filter(isOpen)
       .map(({ url, headSha }) => `- ${url}${headSha === null ? "" : ` at ${headSha}`}`)
       .join("\n")}`,
-    `The decisions that are saved:\n${
-      decisions
-        .filter(isAnswerable)
-        .map(({ decisionId, question, choice, reason, evidence, confidence }) =>
-          [
-            `- ${decisionId}: ${question}`,
-            `  Choice: ${choice ?? "not recorded"}`,
-            ...(reason === null ? [] : [`  Reason: ${reason}`]),
-            ...(evidence === null ? [] : [`  Evidence: ${evidence}`]),
-            ...(confidence === null ? [] : [`  Confidence: ${confidence}`]),
-          ].join("\n"),
-        )
-        .join("\n") || "None."
-    }`,
+    `The decisions that are saved:\n${listOf(decisions.filter(isAnswerable))}`,
+    `The actions that agents prepared and that await the user's permission. All are saved as reversible, and nobody may have done one yet:\n${listOf(decisions.filter(isPermission))}`,
     "Read the diff of each pull request, and compare it with the goal and with the list. Look for important decisions that nobody saved, for choices that the code doesn't follow, and for reasons or evidence that don't hold. Important is what changes behavior, data, security, cost or a method, and every one-way door: what can't be reversed later, or only at high cost.",
-    "Save each finding with initiative_run_record: the decision as a question, what was chosen, your reason and how sure you are, and in tasks the ids of the tasks it affects. Don't save again what the list already has right.",
+    "The user may skip what is saved as reversible, and can allow several actions at once. So check that each of these can really be undone at little cost, and that each action is one single step. Save a wrong label as a finding of its own, a new item without that one's id: undoable false, and in consequence what can't be undone later. If you can't tell, it can't be undone.",
+    "Save each finding with initiative_run_record: the decision as a question, what was chosen, your reason, how sure you are and whether it can be undone, and in tasks the ids of the tasks it affects. Don't save again what the list already has right.",
     ...(run.supervised
       ? ["What the user decided themselves during the run isn't missing from the list."]
       : []),
@@ -103,7 +141,7 @@ export const makeRunReviewer = Effect.gen(function* () {
           coordinatorThreadId: run.coordinatorThreadId,
           commandId,
           title: "Check the run's decisions",
-          brief: briefOf(run, facts),
+          brief: reviewBrief(run, facts),
           role: "review",
         })
         .pipe(

@@ -121,33 +121,63 @@ const urgency = (decision: InitiativeRunDecision) =>
 const confidenceRank = ({ confidence }: InitiativeRunDecision) =>
   confidence === "high" ? 2 : confidence === "medium" ? 1 : 0;
 
+/** Those that matter more or that the agent wasn't sure of first. */
+const optionalFirst = (left: InitiativeRunDecision, right: InitiativeRunDecision) =>
+  Number(right.important) - Number(left.important) ||
+  confidenceRank(left) - confidenceRank(right) ||
+  left.createdAt.localeCompare(right.createdAt);
+
 /** What the interview shows, in the order in which it shows it. */
 export function interviewSections({ run, decisions }: InitiativeInterview) {
   const isWaiting = ({ reworkState }: InitiativeRunDecision) => reworkState === "waiting";
   const now = decisions.filter((decision) => decision.round === run.round && !isWaiting(decision));
   const toAnswer = now.filter(isAnswerable);
+  const permissions = decisions.filter(({ awaitsPermission }) => awaitsPermission === true);
+  /** Finishing that interview told the coordinator, so it can't be taken back. */
+  const isToldOf = ({ awaitsPermission, answer, round }: InitiativeRunDecision) =>
+    awaitsPermission === true && answer === "keep" && round < run.round;
   return {
     problems: now.filter(({ kind }) => kind === "problem"),
     fundamental: toAnswer.filter(({ kind }) => kind === "fundamental"),
-    important: toAnswer
+    /** Besides the fundamental ones, those without which the interview can't be finished. */
+    needed: toAnswer
       .filter((decision) => decision.kind === "decision" && isAnswerRequired(decision))
       .sort(
         (left, right) =>
           urgency(left) - urgency(right) || left.createdAt.localeCompare(right.createdAt),
       ),
-    small: toAnswer.filter((decision) => !isAnswerRequired(decision)),
+    optional: toAnswer.filter((decision) => !isAnswerRequired(decision)).sort(optionalFirst),
     /** Changed in an earlier interview, and not reworked yet. */
     waiting: oneWayFirst(decisions.filter(isWaiting)),
     /** Settled by an earlier interview. */
     settled: oneWayFirst(
       decisions.filter(
         (decision) =>
-          decision.round < run.round && decision.kind !== "left-for-you" && !isWaiting(decision),
+          decision.round < run.round &&
+          (decision.kind !== "left-for-you" || isToldOf(decision)) &&
+          !isWaiting(decision),
       ),
     ),
-    // These are for the user to do, so another interview doesn't end them.
-    leftForYou: decisions.filter(({ kind }) => kind === "left-for-you"),
+    // Nobody does these until the user says so, so another interview doesn't end them.
+    permissions: permissions.filter((permission) => !isToldOf(permission)),
+    leftForYou: decisions.filter(
+      (decision) => decision.kind === "left-for-you" && !permissions.includes(decision),
+    ),
   };
+}
+
+/** Actions with the same group together, in the order of the first. One without a group is alone. */
+export function permissionGroups(
+  permissions: Decisions,
+): ReadonlyArray<{ readonly name: string | null; readonly permissions: Decisions }> {
+  const groups: Array<{ name: string | null; permissions: Array<InitiativeRunDecision> }> = [];
+  for (const permission of permissions) {
+    const name = permission.header.trim() || null;
+    const group = name === null ? undefined : groups.find((other) => other.name === name);
+    if (group === undefined) groups.push({ name, permissions: [permission] });
+    else group.permissions.push(permission);
+  }
+  return groups;
 }
 
 const isClosed = ({ seenState }: InitiativeRunPullRequest) =>
@@ -241,8 +271,9 @@ export function changeEffect(decision: InitiativeRunDecision, pullRequests: Pull
 /** What finishing now would do, as far as this side can tell. */
 export function finishPreview(interview: InitiativeInterview) {
   const { decisions, pullRequests, run } = interview;
-  const { fundamental, important, small } = interviewSections(interview);
-  const current: Decisions = [...fundamental, ...important, ...small];
+  const { fundamental, needed, optional, permissions } = interviewSections(interview);
+  const current: Decisions = [...fundamental, ...needed, ...optional];
+  const allowed = permissions.filter(({ answer }) => answer === "keep");
   const changed = current.filter(({ answer }) => answer === "change");
   const required = current.filter(isAnswerRequired);
   const blocking = new Set(
@@ -258,6 +289,7 @@ export function finishPreview(interview: InitiativeInterview) {
     onlyWaits:
       run.state === "rework" &&
       current.length === 0 &&
+      allowed.length === 0 &&
       released.length === 0 &&
       decisions.some(({ reworkState }) => reworkState === "waiting"),
     /** What the user can answer now. */
@@ -267,6 +299,10 @@ export function finishPreview(interview: InitiativeInterview) {
     unanswered: required.filter(({ answer }) => answer === null),
     /** Changed, and the user hasn't said yet which pull requests that holds. */
     unpicked: changed.filter(isPickOpen),
+    /** The actions that the coordinator is told to do. */
+    allowed,
+    /** The actions that stay undone. */
+    notAllowed: permissions.filter((permission) => !allowed.includes(permission)),
     released,
     kept: held.filter((pr) => blocking.has(pullRequestKey(pr))),
     canAnswer: (run.state === "ended" || run.state === "rework") && !isFinishing(run),
