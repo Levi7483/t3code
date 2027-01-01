@@ -14,6 +14,7 @@ import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { EnvironmentId, RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { INITIATIVE_WORKER_LIMIT_DEFAULT } from "@t3tools/contracts/initiativePlan";
 import { InitiativeRunDecisionId } from "@t3tools/contracts/initiativeRun";
 import { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import * as SecretRequest from "@t3tools/contracts/secretRequest";
@@ -116,6 +117,7 @@ import {
 } from "../../apps/server/src/mcp/toolkits/initiativeRuns/tools.ts";
 import { InitiativeToolkit } from "../../apps/server/src/mcp/toolkits/initiative/tools.ts";
 import { InitiativeLinearToolkit } from "../../apps/server/src/mcp/toolkits/initiativeLinear/tools.ts";
+import { InitiativeQueueToolkit } from "../../apps/server/src/mcp/toolkits/initiativeQueue/tools.ts";
 import {
   InitiativePlannedTaskToolkit,
   InitiativeTaskToolkit,
@@ -703,6 +705,7 @@ const sourceTools = (initiativeTasks: { readonly tools: Record<string, Tool.Any>
     InitiativeRunToolkit,
     InitiativeRunReportToolkit,
     InitiativeLinearToolkit,
+    InitiativeQueueToolkit,
   ].flatMap((toolkit): ReadonlyArray<Tool.Any> => Object.values(toolkit.tools));
 const t3SourceTools = sourceTools(InitiativeTaskToolkit);
 /** The same while only the user can approve new work in an initiative. */
@@ -2401,6 +2404,25 @@ export const t3Default = (
         : { id: input.id ?? `decision-${sample.nextInitiativeTask++}`, note: "Saved." };
     case "initiative_run_report":
       return { note: "Noted." };
+    // An idle queue that nothing holds. A case with another one mocks both tools.
+    case "initiative_queue_read":
+      return {
+        limit: {
+          user: INITIATIVE_WORKER_LIMIT_DEFAULT,
+          coordinator: null,
+          inEffect: INITIATIVE_WORKER_LIMIT_DEFAULT,
+        },
+        running: 0,
+        holders: [],
+        stoppedAt: null,
+        queued: [],
+        queuedTotal: 0,
+        actions: [],
+      };
+    case "initiative_queue_control":
+      return input.action === "hold" || input.action === "set-limit"
+        ? { applied: true, message: "Saved.", running: 0 }
+        : { applied: false, message: "Nothing holds the queue.", running: 0 };
     case "initiative_task_read":
       return { code: "invalid_request", message: "Task not found." };
     case "initiative_task_create":
