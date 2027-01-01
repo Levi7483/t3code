@@ -181,9 +181,10 @@ const setup = Effect.fn("setup")(function* (kit: InitiativeRunKit) {
       payload: previous,
     });
   });
-  const startAutonomousRun = kit.runs
-    .open({ runId: runId("team-run"), initiativeId, goal: "Ship it" })
-    .pipe(Effect.orDie, Effect.asVoid);
+  const startAutonomousRun = (supervised: boolean) =>
+    kit.runs
+      .open({ runId: runId("team-run"), initiativeId, goal: "Ship it", supervised })
+      .pipe(Effect.orDie, Effect.asVoid);
   return { say, status, replyTo, startAutonomousRun };
 });
 const fixture = Effect.fn("fixture")(function* (kit: InitiativeRunKit) {
@@ -675,15 +676,19 @@ it.effect("merge instruction E8 names a blocker or withdrawal that appears befor
   ),
 );
 
-it.effect("merge instruction E8 stops when an autonomous run starts just before sending", () =>
-  check(({ say, f, merge, startAutonomousRun }) =>
-    Effect.gen(function* () {
-      yield* say("merge #1");
-      f.before = startAutonomousRun;
-      expect((yield* merge()).results[0]?.status).toBe("refused");
-      expect(f.sent).toEqual([]);
-    }),
-  ),
+it.effect.each([false, true])(
+  "merge instruction E8 stops when a run starts just before sending, supervised: %s",
+  (supervised) =>
+    check(({ say, f, merge, startAutonomousRun }) =>
+      Effect.gen(function* () {
+        yield* say("merge #1");
+        f.before = startAutonomousRun(supervised);
+        expect((yield* merge()).results[0]?.status).toBe("refused");
+        f.before = Effect.void;
+        expect((yield* merge()).results[0]?.reason).toMatch(/autonomous run is active/i);
+        expect(f.sent).toEqual([]);
+      }),
+    ),
 );
 
 it.effect("merge instruction E10 sends once when two servers share the database", () =>

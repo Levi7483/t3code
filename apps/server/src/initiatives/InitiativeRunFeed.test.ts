@@ -85,6 +85,7 @@ it.effect("a client follows the run's status, and its working workers only while
         endsAt: null,
         ended: null,
         review: null,
+        finish: null,
         supervised: false,
       };
       expect(yield* client.next).toEqual({ ...idle, run, workersWorking: 1 });

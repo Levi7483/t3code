@@ -195,6 +195,13 @@ export const InitiativeRunPullRequest = Schema.Struct({
 });
 export type InitiativeRunPullRequest = typeof InitiativeRunPullRequest.Type;
 
+export const InitiativeRunFinishState = Schema.Literals([
+  /** Accepted. T3 looks for new work before it settles anything. */
+  "checking",
+  /** That found something, so nothing was settled and the interview is open again. */
+  "given-back",
+]);
+
 export const InitiativeRun = Schema.Struct({
   id: InitiativeRunId,
   initiativeId: ThreadId,
@@ -225,11 +232,28 @@ export const InitiativeRun = Schema.Struct({
       state: ForwardCompatibleNullable(InitiativeRunReviewState),
     }),
   ),
+  /** The user's Finish that isn't settled. Older servers settle it before they answer. */
+  finish: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        state: ForwardCompatibleNullable(InitiativeRunFinishState),
+        /** Why it was given back. */
+        reason: Schema.NullOr(Schema.String),
+      }),
+    ),
+  ),
 });
 export type InitiativeRun = typeof InitiativeRun.Type;
 
 export const InitiativeRunInput = Schema.Struct({ initiativeId: ThreadId });
 export type InitiativeRunInput = typeof InitiativeRunInput.Type;
+
+/** Whether the user is done with the interview though T3 hasn't settled it yet. */
+export const isFinishing = ({
+  finish,
+}: {
+  readonly finish?: { readonly state: string | null } | null;
+}) => finish?.state === "checking";
 
 export const InitiativeRunStatus = Schema.Struct({
   /** The open run, else the last finished one. */
