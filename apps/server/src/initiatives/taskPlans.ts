@@ -38,6 +38,8 @@ export interface TaskPlanRow {
   /** The pull request it updates, as saved. */
   readonly reworkPullRequest: string | null;
   readonly reworkRound: number | null;
+  /** 1 when no autonomous run may start it, as SQLite saves it. */
+  readonly userDecides: number;
   /** What the task's autonomous run made of it, or undefined when none had to do with it. */
   readonly run?: InitiativeTaskPlan["run"];
 }

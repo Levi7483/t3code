@@ -84,7 +84,7 @@ The board shows the same tasks in columns: **To do**, **Queued**, **Working**, *
 
 ## Autonomous mode
 
-In autonomous mode an initiative works toward a goal while you are away. T3 Code approves the tasks that belong to the goal and starts them, and the agents decide what they would otherwise ask you. They save what they decide, and every pull request stays a draft until you have gone through those decisions.
+In autonomous mode an initiative works toward a goal while you are away. T3 Code approves the tasks that belong to the goal and starts them, and the agents decide what they would otherwise ask you. They save what they decide, and every pull request stays a draft until you have gone through those decisions. If you stay available, you can have it [ask you instead](#answer-the-questions-yourself).
 
 ### Turn it on
 
@@ -94,6 +94,17 @@ In autonomous mode an initiative works toward a goal while you are away. T3 Code
 4. Stay for the first questions. The coordinator asks what it has to know before it starts, and nothing starts until you have answered. After 15 minutes without an answer, or when you select **Skip questions**, it goes on without you.
 
 The server has to keep running, so leave the computer on. An agent whose [permission mode](./permission-modes.md) asks before it acts still waits for you: T3 Code never gives a permission for you.
+
+### Answer the questions yourself
+
+Turn on **Ask me when a question comes up** before you select **Turn on**. T3 Code then never answers for you, no matter how long a question waits, and neither can the coordinator or another agent.
+
+- Work starts at once, without a separate time for first questions. Questions appear where they do outside autonomous mode, under **Needs you** on the board and in the initiative's chat.
+- Only the work that needs your answer waits. Other tasks that belong to the goal go on and start by themselves, and the waiting work goes on when you answer.
+- The run stays on while a question, a permission request or a proposed task waits for you. It still ends at the end time, when workers keep failing, or when you turn it off.
+- Agents still make choices that are easy to undo by themselves. You go through those at the end, and the pull requests stay drafts until then.
+
+To change this during a run, turn autonomous mode off, then on again with the other choice. If you turn the setting off, agents also decide the questions that are still open. A worker that is in the middle of a turn follows the new choice from its next turn.
 
 ### While you are away
 

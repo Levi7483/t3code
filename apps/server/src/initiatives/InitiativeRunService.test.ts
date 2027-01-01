@@ -493,6 +493,84 @@ it.effect("a worker that waits for the user doesn't keep the run open", () =>
   ),
 );
 
+it.effect("a supervised run starts work at once, and stays on while a question is open", () =>
+  withRunService((kit) =>
+    Effect.gen(function* () {
+      const server = yield* kit.serve;
+      const run = yield* kit.create(server);
+      yield* run.start({ supervised: true });
+      expect(yield* run.state).toBe("running");
+      yield* TICK;
+      expect(yield* run.told()).toEqual([ON]);
+      yield* run.propose([proposal("Free", inside), proposal("Other")]);
+      const asking = yield* run.busy("Asking");
+      const answer = yield* kit.ask(asking, {
+        type: "live",
+        providerSessionId: ProviderSessionId.make("session"),
+      });
+      yield* TICK;
+      expect(yield* run.approvals).toMatchObject({ Free: "approved", Other: "proposed" });
+      yield* run.update("Free", { resolution: "canceled" });
+      yield* run.update("Other", { resolution: "canceled" });
+      yield* kit.endTurn(run.initiativeId);
+
+      yield* TestClock.adjust("20 minutes");
+      expect(yield* run.told()).toEqual([ON]);
+      expect(yield* run.state).toBe("running");
+      const goalReached = server.report(run.initiativeId, { report: "goal-reached" });
+      expect(yield* refusal(goalReached)).toMatchObject({
+        reason: "wrong-status",
+        message: expect.stringContaining("still waits for the user"),
+      });
+      const problem = { question: "Which?", options: [], reason: "Unclear", tasks: [] };
+      expect(
+        yield* refusal(
+          server.report(run.initiativeId, { report: "fundamental-problem", ...problem }),
+        ),
+      ).toMatchObject({ reason: "wrong-status" });
+
+      yield* answer;
+      yield* TestClock.adjust("20 minutes");
+      expect(yield* run.state).toBe("running");
+      yield* goalReached;
+      expect(yield* run.ended).toMatchObject({ reason: "goal-reached" });
+
+      // An older app doesn't say, so the questions stay the user's.
+      yield* run.start();
+      expect(yield* run.run).toMatchObject({ state: "running", supervised: true });
+      yield* server.stop(run.ref);
+      yield* run.start({ supervised: false });
+      expect(yield* run.run).toMatchObject({ state: "running", supervised: false });
+    }),
+  ),
+);
+
+it.effect(
+  "a supervised run stays on for a proposed task, unless the user kept it at the start",
+  () =>
+    withRunService((kit) =>
+      Effect.gen(function* () {
+        const server = yield* kit.serve;
+        const run = yield* kit.create(server);
+        yield* run.propose([proposal("Kept")]);
+        yield* run.start({ supervised: true, leave: [taskId("Kept")] });
+        yield* TICK;
+        yield* run.propose([proposal("Outside")]);
+        yield* kit.endTurn(run.initiativeId);
+        yield* TestClock.adjust("2 minutes");
+        expect(yield* run.told()).toEqual([ON, IDLE]);
+        yield* kit.endTurn(run.initiativeId);
+        yield* TestClock.adjust("20 minutes");
+        expect(yield* run.told()).toEqual([ON, IDLE]);
+        expect(yield* run.state).toBe("running");
+
+        yield* run.update("Outside", { resolution: "canceled" });
+        yield* TestClock.adjust("2 minutes");
+        expect(yield* run.ended).toMatchObject({ reason: "nothing-left" });
+      }),
+    ),
+);
+
 it.effect("a coordinator that the user stopped is left alone until they write to it", () =>
   withRunService((kit) =>
     Effect.gen(function* () {

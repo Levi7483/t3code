@@ -446,6 +446,46 @@ describe("PiAdapter", () => {
     }),
   );
 
+  piTest(
+    "tells a worker the rules that changed since Pi started, but not in front of a command",
+    Effect.gen(function* () {
+      const policy = (text: string) => ({
+        runtimePolicy: { initiative: { role: "worker" as const, text } },
+      });
+      const { fake, thread } = yield* openPi({
+        ...policy("Decide yourself."),
+        fake: yield* makeFakePi({
+          override: (request, response) =>
+            Effect.succeed(
+              request["type"] === "get_commands"
+                ? { ...response, data: { commands: [{ name: "skill:review", source: "skill" }] } }
+                : response,
+            ),
+        }),
+      });
+      const sent = Effect.fn("sent")(function* (text: string, rules: string) {
+        const turn = yield* thread.startTurn(text, policy(rules));
+        const { message } = yield* fake.takeRequest("prompt");
+        yield* fake.emitTurnEnd();
+        yield* turn.awaitTerminal();
+        return String(message);
+      });
+      assert.equal(yield* sent("Hello pi", "Decide yourself."), "Hello pi");
+      assert.match(
+        yield* sent("Go on", "Ask the user."),
+        /^T3 Code changed the rules[^]*Ask the user\.\n\nGo on$/,
+      );
+      for (const text of ["/tmp/report.csv needs a new column", "/tmp is full"]) {
+        const message = yield* sent(text, "Ask the user.");
+        assert.include(message, "Ask the user.");
+        assert.isTrue(message.endsWith(`\n\n${text}`));
+      }
+      for (const text of ["/skill:review", "/skill:review the last change"]) {
+        assert.equal(yield* sent(text, "Ask the user."), text);
+      }
+    }),
+  );
+
   piEach(
     [false, true],
     "completes a resumed user turn before native wake events arrive, Pi streaming=%s",

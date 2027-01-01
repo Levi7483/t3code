@@ -158,6 +158,8 @@ export interface ServePlanOptions {
   readonly suggestions?: boolean;
   /** Whether initiatives can run on their own. */
   readonly runs?: boolean;
+  /** False for a server that has runs, but would answer their questions. */
+  readonly supervisedRuns?: boolean;
   /** What the user last saw. Left out, the server is too old to keep it. */
   readonly lastSeen?: InitiativeLastSeen;
   /** The project is a checkout of a known repository, so each worker can have its own. */
@@ -224,6 +226,7 @@ export function servePlan(id: string, options: ServePlanOptions) {
         initiativeLinear: options.suggestions ?? false,
         initiativeLinearSuggestions: options.suggestions ?? false,
         initiativeRuns: options.runs ?? false,
+        initiativeSupervisedRuns: options.supervisedRuns ?? options.runs ?? false,
         initiativeLastSeen: options.lastSeen !== undefined,
         acceptCommands: true,
         ...(options.knowsRepository

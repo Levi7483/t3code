@@ -144,6 +144,7 @@ const toRun = (run: InitiativeRunStore.StoredRun): InitiativeRun => ({
   id: run.runId,
   initiativeId: run.coordinatorThreadId,
   goal: run.goal,
+  supervised: run.supervised,
   state: run.state,
   round: run.round,
   revision: run.revision,

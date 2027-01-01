@@ -804,6 +804,8 @@ export function installFakeEnvironment(
     readonly initiativeLinearSuggestions?: boolean;
     /** Initiatives can run on their own. */
     readonly initiativeRuns?: boolean;
+    /** Those runs can leave their questions to the user. */
+    readonly initiativeSupervisedRuns?: boolean;
     /** The server can show issues, also when no thread has one. */
     readonly issues?: boolean;
     /** False for a server that has side chats, but not of workers. */
@@ -819,6 +821,7 @@ export function installFakeEnvironment(
     ...(options?.initiativeLinear ? { initiativeLinear: true } : {}),
     ...(options?.initiativeLinearSuggestions ? { initiativeLinearSuggestions: true } : {}),
     ...(options?.initiativeRuns ? { initiativeRuns: true } : {}),
+    ...(options?.initiativeSupervisedRuns ? { initiativeSupervisedRuns: true } : {}),
     ...(options?.issues ? { issues: true } : {}),
     ...(options?.workerSideChats === false ? { workerSideChats: false } : {}),
   };

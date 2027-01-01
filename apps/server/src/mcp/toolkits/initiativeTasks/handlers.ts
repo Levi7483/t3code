@@ -198,6 +198,7 @@ export const layerPlanned = McpToolAccess.toLayer(InitiativePlannedTaskToolkit, 
                   isJudged:
                     plan?.run?.fit === "inside" && !plan.run.userDecides && !plan.run.reworks,
                 })),
+                run.supervised,
               )
             : proposedNote(proposed);
         return { tasks: proposed, note };

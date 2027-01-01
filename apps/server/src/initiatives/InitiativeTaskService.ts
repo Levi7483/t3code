@@ -112,6 +112,8 @@ export interface StackTask extends TaskFacts {
   /** The pull request it updates, as saved. */
   readonly reworkPullRequest: string | null;
   readonly reworkRound: number | null;
+  /** No autonomous run may start it: the user kept it, dropped it or sent it back. */
+  readonly userDecides: boolean;
 }
 
 export class InitiativeTaskService extends Context.Service<
@@ -1031,6 +1033,7 @@ const make = Effect.gen(function* () {
             reworkDecisionId: entry.row?.reworkDecisionId ?? null,
             reworkPullRequest: entry.row?.reworkPullRequest ?? null,
             reworkRound: entry.row?.reworkRound ?? null,
+            userDecides: entry.row?.userDecides === 1,
           }));
         }),
       );

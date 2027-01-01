@@ -317,7 +317,7 @@ export const make = Effect.gen(function* () {
       initiativeLinearSuggestions: true,
       ...(planApproval ? { initiativePlanApproval: true } : {}),
       // A run approves plans itself, so it needs the approvals.
-      ...(planApproval && runs ? { initiativeRuns: true } : {}),
+      ...(planApproval && runs ? { initiativeRuns: true, initiativeSupervisedRuns: true } : {}),
       npmReleaseLookup: true,
       voiceTranscription: isSpeechPlatformSupported(hostPlatform, hostArchitecture, hostLibc),
       cloudVoiceTranscription: true,

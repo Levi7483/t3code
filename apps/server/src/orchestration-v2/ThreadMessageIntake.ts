@@ -39,6 +39,7 @@ function dispatchWasNotAccepted(
     case "OrchestratorSteerBlockedByQuestionError":
     case "OrchestratorInitiativeHaltedError":
     case "OrchestratorNeedsApprovalError":
+    case "OrchestratorOnlyUserAnswersError":
     case "OrchestratorDispatchConditionError":
     case "ThreadManagementProviderInstanceDisabledError":
     case "ThreadManagementWorktreeRestoreError":

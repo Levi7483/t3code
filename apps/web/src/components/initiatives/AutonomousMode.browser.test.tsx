@@ -154,6 +154,41 @@ it("goes on with a run that ended", async () => {
   });
 });
 
+it("leaves the questions to the user when they ask for it, also when the run goes on", async () => {
+  await using run = await openRun("run-supervised", { neverRan: true });
+  const { server } = run;
+  const asksMe = () => form().getByRole("switch", { name: "Ask me when a question comes up" });
+  await mode().click();
+  await expect.element(asksMe()).not.toBeChecked();
+  await asksMe().click();
+  await turnOn().click();
+  await expect.element(page.getByText(/It asks you its questions\.$/)).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Skip questions" }))
+    .not.toBeInTheDocument();
+  await mode().click();
+  await expect.element(mode()).not.toBeChecked();
+
+  await mode().click();
+  await expect.element(asksMe()).toBeChecked();
+  await asksMe().click();
+  await turnOn().click();
+  await expect.element(mode()).toBeChecked();
+  expect(startsOf(server).map(({ supervised }) => supervised)).toEqual([true, false]);
+});
+
+it("doesn't offer to ask on a server that would answer anyway", async () => {
+  await using run = await openRun("run-older", { neverRan: true, plan: { supervisedRuns: false } });
+  await mode().click();
+  await expect.element(turnOn()).toBeVisible();
+  expect(
+    form().getByRole("switch", { name: "Ask me when a question comes up" }).query(),
+  ).toBeNull();
+  await turnOn().click();
+  await expect.element(form()).not.toBeInTheDocument();
+  expect(startsOf(run.server)[0]).not.toHaveProperty("supervised");
+});
+
 it("isn't there on a server without autonomous runs", async () => {
   using server = servePlan("run-none", { tasks: [] });
   await using _app = await openPanel("run-none", server.initiative.name);
