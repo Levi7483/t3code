@@ -161,6 +161,15 @@ const fork = [
     ),
     "initiative_merge_claim",
   ],
+  [
+    199,
+    ...table(
+      "initiative_queue_actions",
+      `seq coordinator_thread_id request_id request_json actor action worker_limit hold_until
+      stopped_at reason refusal result created_at`,
+    ),
+    "idx_initiative_queue_actions_request",
+  ],
 ] as const;
 
 // Only migration constants enter this SQL. Read columns from the same set of tables

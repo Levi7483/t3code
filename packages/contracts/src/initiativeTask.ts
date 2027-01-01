@@ -7,6 +7,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
+import { InitiativeQueueControls } from "./initiativeQueue.ts";
 import { IssueTrackerKind } from "./issue.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { PullRequestState } from "./pullRequest.ts";
@@ -153,6 +154,8 @@ export const InitiativeTaskWait = Schema.Union([
     ]),
   }),
   Schema.Struct({ kind: Schema.Literal("retry"), at: IsoDateTime, message: Schema.String }),
+  /** The coordinator holds the queue, until then or until it is lifted. */
+  Schema.Struct({ kind: Schema.Literal("held"), until: Schema.optionalKey(IsoDateTime) }),
   Schema.Struct({
     kind: Schema.Literals([
       "archived",
@@ -213,12 +216,14 @@ export type InitiativeTaskPlan = typeof InitiativeTaskPlan.Type;
 
 /** What an initiative's queue may do. */
 export const InitiativeQueue = Schema.Struct({
-  /** How many workers it may keep running. */
+  /** How many workers the user lets it keep running. */
   limit: Schema.Int,
   /** How many run now. */
   running: Schema.optionalKey(Schema.Int),
   /** Starts nothing until the user continues it. */
   stopped: Schema.NullOr(Schema.Struct({ reason: Schema.String, at: IsoDateTime })),
+  /** Absent until the coordinator first used its controls. */
+  coordinator: ForwardCompatibleOptional(InitiativeQueueControls),
 });
 export type InitiativeQueue = typeof InitiativeQueue.Type;
 
