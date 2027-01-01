@@ -14,7 +14,7 @@ export type InitiativeTaskMenuMove = "top" | "up" | "down";
 
 /** What can be done with a task without opening it. */
 export function InitiativeTaskMenu({
-  row: { task, finished, doneBy, heldByFailure },
+  row: { task, finished, doneBy, needsMarkDone },
   moves,
   approve,
   startWithout,
@@ -107,7 +107,7 @@ export function InitiativeTaskMenu({
           </>
         ) : (
           <>
-            {heldByFailure ? (
+            {needsMarkDone ? (
               <MenuItem onClick={() => onDecide(id, { resolution: "done" })}>
                 <T>Mark done</T>
               </MenuItem>

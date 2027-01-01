@@ -7,7 +7,11 @@ import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { InitiativeError } from "@t3tools/contracts/initiative";
-import type { InitiativeTaskError, InitiativeTaskPlan } from "@t3tools/contracts/initiativeTask";
+import {
+  type InitiativeTaskError,
+  InitiativeTaskId,
+  type InitiativeTaskPlan,
+} from "@t3tools/contracts/initiativeTask";
 import { ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
@@ -1495,6 +1499,43 @@ it("with its description open, a task is approved only as the title and the desc
     () => clickNow(approve),
   );
   await vi.waitFor(() => expect(server.calls).toEqual([approval(["csv", "csv-3"])]));
+});
+
+it("with its description open, a task is started without a dependency only as the two agree", async () => {
+  await using opened = await openPlan("agreeing-without", "Tasks", {
+    tasks: [
+      plannedTask("notes", NOTES),
+      plannedTask("csv", CSV, {
+        ...proposed,
+        approval: "changed",
+        waitsFor: [InitiativeTaskId.make("notes")],
+        openWaits: [InitiativeTaskId.make("notes")],
+      }),
+    ],
+    descriptions: { csv: null },
+  });
+  const { panel, server } = opened;
+  await toggleDescription(rowOf(panel, CSV));
+  server.setDetails("csv", { description: "As CSV", fingerprint: "csv-1" });
+  await expect.element(panel.getByText("As CSV")).toBeVisible();
+  server.change("csv", { fingerprint: "csv-2" }, { title: `${CSV} and import` });
+  const menu = panel.getByRole("button", { name: `Actions for ${CSV} and import` });
+  const start = page.getByRole("menuitem", { name: `Start without waiting for ${NOTES}` });
+  await menu.click();
+  await expect.element(start).toHaveAttribute("aria-disabled", "true");
+  await userEvent.keyboard("{Escape}");
+  server.setDetails("csv", { description: "As TSV", fingerprint: "csv-2" });
+  await expect.element(panel.getByText("As TSV")).toBeVisible();
+  await menu.click();
+  await start.click();
+  await vi.waitFor(() =>
+    expect(server.calls).toEqual([
+      {
+        method: "initiativePlan.approve",
+        input: { tasks: [{ id: "csv", fingerprint: "csv-2", withoutWaitingFor: "notes" }] },
+      },
+    ]),
+  );
 });
 
 it("tasks nobody proposed are approved from their menu and page, and withdrawn until they start", async () => {

@@ -46,7 +46,7 @@ import { factsLayout } from "./PlanTaskInfo";
 import { QueueStopped } from "./QueueStopped";
 import { type InitiativeTaskDecision, useInitiativeTaskChanges } from "./useInitiativeTaskChanges";
 import { useMovesBy } from "./useMovesBy";
-import { useForgetDecided, usePlanActions } from "./usePlanActions";
+import { type PlanVersion, useForgetDecided, usePlanActions } from "./usePlanActions";
 import { usePlanHeights } from "./usePlanHeights";
 import { useScrollJumps } from "./useScrollJumps";
 import { WorkerLimit } from "./WorkerLimit";
@@ -250,7 +250,11 @@ function LoadedTasks({
     tasks,
     canChange,
     onOpenTask: openTask,
-    renderMenu: ({ id }: InitiativeTask, sectionIds: ReadonlyArray<InitiativeTaskId>) => {
+    renderMenu: (
+      { id }: InitiativeTask,
+      sectionIds: ReadonlyArray<InitiativeTaskId>,
+      version: PlanVersion | null,
+    ) => {
       const row = byId.get(id);
       if (!canChange || row === undefined) return null;
       if (plan.busy.includes(id)) return <Spinner size="sm" />;
@@ -268,8 +272,8 @@ function LoadedTasks({
           }}
           startWithout={{
             threadRef,
-            version: plan.approvable(row.task).version,
-            onApprove: (version) => void plan.approve([version]),
+            version,
+            onApprove: (chosen) => void plan.approve([chosen]),
           }}
           onDecide={decide}
         />
