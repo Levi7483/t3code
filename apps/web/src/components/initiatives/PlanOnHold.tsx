@@ -29,7 +29,7 @@ export function PlanOnHold({
   returned = null,
 }: PlanSectionProps) {
   const gt = useGT();
-  const { busy, takeOffHold } = usePlanActions(threadRef);
+  const { busy, approvable, takeOffHold } = usePlanActions(threadRef);
   const { onHold } = initiativePlanGroups(tasks);
   const ids = onHold.map(({ id }) => id);
   return onHold.length === 0 ? null : (
@@ -55,7 +55,7 @@ export function PlanOnHold({
                   <T>Take off hold</T>
                 </Button>
               ) : null}
-              {renderMenu?.(task, ids)}
+              {renderMenu?.(task, ids, approvable(task).version)}
             </div>
             <div className="px-1 pb-0.5 text-xs text-secondary-label">
               <HoldNote task={task} />

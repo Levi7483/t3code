@@ -255,12 +255,15 @@ function LoadedTasks({
     tasks,
     canChange,
     onOpenTask: openTask,
-    renderMenu: ({ id }: InitiativeTask, sectionIds: ReadonlyArray<InitiativeTaskId>) => {
+    renderMenu: (
+      { id }: InitiativeTask,
+      sectionIds: ReadonlyArray<InitiativeTaskId>,
+      version: PlanVersion | null,
+    ) => {
       const row = byId.get(id);
       if (!canChange || row === undefined) return null;
       if (plan.busy.includes(id)) return <Spinner size="sm" />;
       const place = sectionIds.indexOf(id);
-      const { version } = plan.approvable(row.task);
       const onApprove = (chosen: PlanVersion) => void plan.approve([chosen]);
       return (
         <InitiativeTaskMenu

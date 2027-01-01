@@ -426,7 +426,7 @@ export function TaskHoldInfo({
     <>
       {by === "user" ? (
         <p className="font-medium text-warning-foreground">{m(STAGE_LABELS["needs-you"])}</p>
-      ) : (
+      ) : by === "unknown" ? null : (
         <p className="font-medium text-muted-foreground">
           <T context="a blocked task that starts without the user doing anything">Automatic</T>
         </p>

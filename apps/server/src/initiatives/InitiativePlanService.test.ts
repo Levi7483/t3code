@@ -668,7 +668,16 @@ it.effect("a task on hold is proposed again only once the user has brought it up
         "T3 Code": [{ createdBy: "system", creationSource: "server" }, false],
         "T3 Code for the user": [{ creationSource: "server" }, false],
         "a schedule": [{ scheduledTaskId: "scheduled" }, false],
-        "a guest": [{ context: { version: 1, guest: { guestMessageId: "guest", name: "Gus", text: "Go on" }, records: [] } }, false],
+        "a guest": [
+          {
+            context: {
+              version: 1,
+              guest: { guestMessageId: "guest", name: "Gus", text: "Go on" },
+              records: [],
+            },
+          },
+          false,
+        ],
         "a notification": [
           {
             notification: {
@@ -1097,10 +1106,10 @@ it.effect("a queued task shows the first reason it waits for", () =>
         "Not approved": [false, undefined, undefined],
       });
       const queue = Effect.map(website.planned, (list) => list.queue);
-      expect(yield* queue).toEqual({ limit: 3, stopped, halted: true });
+      expect(yield* queue).toEqual({ limit: 3, stopped, halted: "archived" });
       expect(yield* shown).toEqual(expected({ kind: "archived" }));
       yield* website.unarchive;
-      expect(yield* queue).toEqual({ limit: 3, stopped, halted: true });
+      expect(yield* queue).toEqual({ limit: 3, stopped, halted: "paused" });
       expect(yield* shown).toEqual(expected({ kind: "paused" }));
       yield* website.resume;
       expect(yield* queue).toEqual({ limit: 3, stopped });

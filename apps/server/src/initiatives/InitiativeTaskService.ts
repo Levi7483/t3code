@@ -8,6 +8,7 @@ import {
   InitiativeTaskError,
   InitiativeTaskId,
   InitiativeTaskIssue,
+  type InitiativeQueue,
   type InitiativeTaskLinearMark,
   type InitiativeTaskListResult,
   type InitiativeTaskOutcome,
@@ -1028,8 +1029,14 @@ const make = Effect.gen(function* () {
           if (!options?.plans) return { tasks: yield* readTasks(initiativeId) };
           const tasks = yield* readPlanned(initiativeId, initiative);
           const queue = yield* readQueue(initiativeId);
-          const isHalted =
-            initiative.archived === 1 || initiative.paused === 1 || initiative.firstQuestions === 1;
+          const halted: InitiativeQueue["halted"] =
+            initiative.archived === 1
+              ? "archived"
+              : initiative.paused === 1
+                ? "paused"
+                : initiative.firstQuestions === 1
+                  ? "first-questions"
+                  : undefined;
           const plans = planTasks({
             tasks,
             initiative: {
@@ -1044,7 +1051,7 @@ const make = Effect.gen(function* () {
           });
           return {
             tasks: tasks.map(({ task }) => ({ ...task, plan: plans.get(task.id)! })),
-            queue: { ...queue, ...(isHalted ? { halted: true as const } : {}) },
+            queue: { ...queue, ...(halted === undefined ? {} : { halted }) },
           };
         }),
       );

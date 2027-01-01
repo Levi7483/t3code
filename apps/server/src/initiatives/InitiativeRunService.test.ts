@@ -912,6 +912,8 @@ it.effect("what is known of an approval from before its dependencies were saved 
         "Pending with",
         "Unreadable",
         "Half readable",
+        "Reopened before",
+        "Proposed again",
         ...["Edited", "Proposed", "Ended"].flatMap((id) => [`${id} with`, `${id} without`]),
       ];
       const fresh = ["Fresh", "Canceled", "Had a worker"];
@@ -922,6 +924,8 @@ it.effect("what is known of an approval from before its dependencies were saved 
         proposal("Pending with", { ...inside, description: "More", waitsFor }),
         proposal("Fresh", { ...inside, waitsFor }),
       ]);
+      yield* run.update("Reopened before", { resolution: "canceled" }, "agent");
+      yield* run.update("Reopened before", { resolution: null }, "agent");
       // As the version before left them.
       yield* kit.sql`UPDATE initiative_task_plans SET wait_details_json = NULL, user_decides = 0`;
       yield* kit.sql`
@@ -955,6 +959,8 @@ it.effect("what is known of an approval from before its dependencies were saved 
       yield* run.propose([proposal("Half readable", inside)]);
       yield* run.propose([
         proposal("Half readable", inside),
+        proposal("Reopened before", inside),
+        proposal("Proposed again", { ...inside, waitsFor }),
         ...both("Edited"),
         ...both("Proposed").map((edited) => ({ ...edited, description: "More" })),
         proposal("Unreadable", inside),
@@ -969,15 +975,17 @@ it.effect("what is known of an approval from before its dependencies were saved 
         "Proposed without": "changed",
         Unreadable: "changed",
         "Half readable": "changed",
+        "Reopened before": "proposed",
         Canceled: "approved",
         "Had a worker": "approved",
       });
 
       yield* server.stop(run.ref);
       yield* run.running({ supervised: true });
-      yield* run.propose(both("Ended"));
+      yield* run.propose([...both("Ended"), proposal("Proposed again", { ...inside, waitsFor })]);
       yield* TICK;
       expect(yield* run.approvals).toMatchObject({
+        "Proposed again": "approved",
         "Ended with": "approved",
         "Ended without": "proposed",
       });

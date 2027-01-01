@@ -252,7 +252,7 @@ it.effect.each([
   "DELETE FROM fork_sql_migrations",
   "DELETE FROM fork_sql_migrations WHERE migration_id=191",
   "UPDATE fork_sql_migrations SET name='Unknown' WHERE migration_id=197",
-  "INSERT INTO fork_sql_migrations (migration_id,name) VALUES (198,'Future')",
+  "INSERT INTO fork_sql_migrations (migration_id,name) SELECT MAX(migration_id)+1,'Future' FROM fork_sql_migrations",
   "DROP TABLE fork_sql_migrations",
   "ALTER TABLE fork_sql_migrations DROP COLUMN created_at",
   "ALTER TABLE fork_sql_migrations RENAME TO previous; CREATE TABLE fork_sql_migrations AS SELECT * FROM previous UNION ALL SELECT * FROM previous WHERE migration_id=195",

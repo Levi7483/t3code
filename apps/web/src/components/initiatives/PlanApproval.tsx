@@ -26,10 +26,14 @@ export interface PlanSectionProps {
   readonly tasks: ReadonlyArray<InitiativeTask>;
   readonly canChange: boolean;
   readonly onOpenTask?: (id: InitiativeTaskId) => void;
-  /** A task's own menu. `sectionIds` has the tasks it can be moved among. */
+  /**
+   * A task's own menu. `sectionIds` has the tasks it can be moved among. `version` is what the row
+   * shows, null while that can't be approved.
+   */
   readonly renderMenu?: (
     task: InitiativeTask,
     sectionIds: ReadonlyArray<InitiativeTaskId>,
+    version: PlanVersion | null,
   ) => ReactNode;
   /** The task whose page was just left. `ref` gives its title the focus. */
   readonly returned?: {
@@ -210,7 +214,7 @@ export function PlanApproval({
                 }
                 approve={canDecide ? { ...approvable, onApprove: approve } : null}
                 refused={refused.get(id)}
-                menu={renderMenu?.(task, ids)}
+                menu={renderMenu?.(task, ids, approvable.version)}
               />
             );
           })}
