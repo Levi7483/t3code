@@ -746,6 +746,46 @@ it.effect.each([false, true])(
     ),
 );
 
+it.effect("ending an approval first doesn't let a run approve that a dependency is gone", () =>
+  withRunService((kit) =>
+    Effect.gen(function* () {
+      const server = yield* kit.serve;
+      const run = yield* kit.create(server);
+      yield* run.running({ supervised: true });
+      for (const id of ["Done", "R"]) yield* run.create(id);
+      const ids = ["Outside", "Reopened", "Keeps", "Drops done"];
+      const waitsFor = ["Done", "R"];
+      yield* run.propose(ids.map((id) => proposal(id, { ...inside, waitsFor })));
+      yield* TICK;
+      const all = (approval: string) => Object.fromEntries(ids.map((id) => [id, approval]));
+      expect(yield* run.approvals).toMatchObject(all("approved"));
+
+      yield* run.propose([{ id: taskId("Outside"), insideGoal: false }]);
+      for (const id of ids.slice(1)) {
+        yield* run.update(id, { resolution: "canceled" }, "agent");
+        yield* run.update(id, { resolution: null }, "agent");
+      }
+      yield* TICK;
+      expect(yield* run.approvals).toMatchObject({ ...all("none"), Outside: "proposed" });
+      yield* run.update("Done", { resolution: "done" });
+
+      yield* run.propose([
+        proposal("Outside", { ...inside, waitsFor: ["Done"] }),
+        proposal("Reopened", { ...inside, waitsFor: ["Done"] }),
+        proposal("Keeps", { ...inside, waitsFor }),
+        proposal("Drops done", { ...inside, waitsFor: ["R"] }),
+      ]);
+      yield* TICK;
+      expect(yield* run.approvals).toMatchObject({
+        Outside: "proposed",
+        Reopened: "proposed",
+        Keeps: "approved",
+        "Drops done": "approved",
+      });
+    }),
+  ),
+);
+
 it.effect("a second model that disagrees or fails leaves the task to the user", () =>
   withRunService((kit) =>
     Effect.gen(function* () {

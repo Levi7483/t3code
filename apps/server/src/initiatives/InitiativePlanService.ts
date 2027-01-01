@@ -440,11 +440,14 @@ const make = Effect.gen(function* () {
         }
         const once = [...new Set(waitsFor)];
         waits.set(id, once);
-        const { approval, openWaits = [] } = task.plan;
-        const wasApproved = approval === "approved" || approval === "changed";
-        // Only the user takes what isn't done off a task they approved, so no run may approve it.
-        if (wasApproved && openWaits.some((other) => !once.includes(other))) {
-          values.user_decides = 1;
+        // Only the user takes what isn't done off an approved task, so no run may approve it. Nor
+        // once that approval has ended, which `decision` still tells.
+        if (task.plan.openWaits?.some((other) => !once.includes(other))) {
+          yield* sql`
+            UPDATE initiative_task_plans SET user_decides = 1
+            WHERE coordinator_thread_id = ${initiativeId} AND task_id = ${id}
+              AND (approved_at IS NOT NULL OR decision > 0)
+          `;
         }
       }
       if (waitsFor !== undefined || waitReasons !== undefined) {
