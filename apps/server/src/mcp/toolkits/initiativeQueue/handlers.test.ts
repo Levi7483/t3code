@@ -1,6 +1,7 @@
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Tool from "effect/ai/Tool";
 
 import {
   type InitiativeLinearKit,
@@ -32,6 +33,13 @@ const withTools = <A, E, R>(
       ),
     { planApproval: true },
   );
+
+// A plain number also allows text like "NaN", and a model then sends the limit as text.
+it("the limit is offered to the model as a whole number only", () => {
+  expect(Tool.getJsonSchema(InitiativeQueueToolkit.tools[CONTROL])).toMatchObject({
+    properties: { limit: { type: "integer", description: expect.any(String) } },
+  });
+});
 
 it.effect("the coordinator reads what holds its queue, and who can clear it", () =>
   withTools((kit, agentOf) =>

@@ -92,7 +92,7 @@ const QueueControlTool = Tool.make("initiative_queue_control", {
         "A new id for each change. To try a failed call again, send the same id: nothing is applied twice.",
     }),
     limit: Schema.optionalKey(
-      Schema.Number.annotate({ description: "set-limit: from 1 to the user's limit." }),
+      Schema.Int.annotate({ description: "set-limit: from 1 to the user's limit." }),
     ),
     until: Schema.optionalKey(
       Schema.String.annotate({
