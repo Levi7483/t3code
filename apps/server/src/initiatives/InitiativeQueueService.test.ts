@@ -4,6 +4,7 @@ import {
   MessageId,
   NodeId,
   RunId,
+  RuntimeRequestId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
@@ -27,6 +28,7 @@ import type { PullRequestState } from "@t3tools/contracts/pullRequest";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { ServerSettingsError } from "@t3tools/contracts/settings";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
+import { idleCapacity, outOfDateWaits, taskHolds } from "@t3tools/shared/initiativeHolds";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -410,6 +412,8 @@ const makeT3 = Effect.fn("makeT3")(function* (kit: InitiativeLinearKit) {
       Effect.map(Stream.runHead(queue.subscribeList(initiativeId)), Option.getOrThrow);
     return {
       list,
+      listed: ({ initiativeId }: Pick<LinkedInitiative, "initiativeId">) =>
+        queue.listWithReasons(initiativeId),
       /** Opens the list and leaves it open. Returns what it was sent last. */
       open: Effect.fnUntraced(function* ({ initiativeId }: Pick<LinkedInitiative, "initiativeId">) {
         const sent: Array<InitiativeTaskListResult> = [];
@@ -507,8 +511,8 @@ const makeT3 = Effect.fn("makeT3")(function* (kit: InitiativeLinearKit) {
         payload: { ...task, status, completedAt, updatedAt: completedAt },
       });
     }),
-    /** Its turn fails on a usage limit. */
-    hitLimit: Effect.fn("hitLimit")(function* (title: string) {
+    /** What its turn fails on, if not a usage limit. */
+    hitLimit: Effect.fn("hitLimit")(function* (title: string, setupFailure?: string) {
       const { run } = workers.get(title)!;
       const now = yield* DateTime.now;
       yield* kit.record({
@@ -530,13 +534,21 @@ const makeT3 = Effect.fn("makeT3")(function* (kit: InitiativeLinearKit) {
           completedAt: now,
           updatedAt: now,
           type: "error",
-          failure: {
-            class: "usage_limit",
-            message: "Usage limit reached.",
-            code: null,
-            retryable: null,
-            resetAt,
-          },
+          failure:
+            setupFailure === undefined
+              ? {
+                  class: "usage_limit",
+                  message: "Usage limit reached.",
+                  code: null,
+                  retryable: null,
+                  resetAt,
+                }
+              : {
+                  class: "unknown",
+                  message: setupFailure,
+                  code: ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+                  retryable: null,
+                },
         },
       });
     }),
@@ -972,7 +984,12 @@ it.effect(
                 names[index]!,
                 result === "needs you"
                   ? message
-                  : { kind: "retry", at: isoAfter(failedAt, 300_000), message },
+                  : {
+                      kind: "retry",
+                      at: isoAfter(failedAt, 300_000),
+                      message,
+                      cause: "start-failed",
+                    },
               ];
             }),
           ),
@@ -1026,6 +1043,7 @@ it.effect("a task waits for a known usage limit, and goes on when that ends earl
         kind: "retry",
         at: resetsAt,
         message: "Codex (work) has reached its usage limit, so no worker was started yet.",
+        cause: "usage-limit",
       } satisfies InitiativeTaskWait;
       set(limited(codex, resetsAt));
       yield* t3.plan(website, [
@@ -1087,7 +1105,7 @@ it.effect("tasks share the free disk space across initiatives, and the rest wait
       const message =
         "Not enough disk space to set up this worker: 17 GiB free, 21 GiB needed, counting 3 others.";
       expect(waiting.filter((task) => task !== "has a worker")).toEqual([
-        { kind: "retry", at: expect.any(String), message },
+        { kind: "retry", at: expect.any(String), message, cause: "disk-space" },
       ]);
 
       t3.outside.freeGiB = 21 - 1 / 1024 ** 3;
@@ -1415,6 +1433,7 @@ it.effect("a save that fails starts nothing, and the task is tried again", () =>
         kind: "retry",
         at: isoAfter(t3.starts[0]!.at, 300_000),
         message: "The worker wasn't confirmed as started. Trying again is safe.",
+        cause: "start-failed",
       });
       yield* t3.sql`DROP TRIGGER refuse_worker`;
       yield* TestClock.adjust("310 seconds");
@@ -1935,6 +1954,443 @@ it.effect("in a run a task starts on what it waits for, and holds up no other me
       expect(t3.resolved.toSorted()).toEqual(["On A", "On nothing"]);
       yield* website.update("On A", { worker: ThreadId.make("A") });
       expect(yield* t3.savedBase("On A")).toEqual(NO_BASE);
+    }),
+  ),
+);
+
+/** What holds each task back, as the app and the coordinator's list show it. */
+const holdsOf = (list: InitiativeTaskListResult) => Object.fromEntries(taskHolds(list));
+
+it.effect("only what just lacks a worker is Queued, and the rest says what it waits for", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const website = yield* t3.create();
+      const s = ThreadId.make("S");
+      yield* t3.saveWorker(website.initiativeId, s, "S");
+      yield* website.create("S", { worker: s });
+      yield* website.propose([proposal("R")]);
+      yield* t3.plan(website, [
+        proposal("A", { waitsFor: ["R"] }),
+        proposal("B", { waitsFor: ["A"] }),
+        proposal("C", { waitsFor: ["B"] }),
+        proposal("D", { waitsFor: ["S"] }),
+      ]);
+      yield* website.sendBack(["R"], "Split it");
+      const server = yield* t3.serve;
+      yield* twoPasses;
+      expect(t3.started()).toEqual([]);
+      const shown = yield* server.list(website);
+      const user = { state: "blocked", more: 0, rootId: "R", remedy: "approve", by: "user" };
+      const automatic = { state: "blocked", more: 0, remedy: "wait", by: "automatic" };
+      const onS = { ...automatic, cause: "task-working", taskId: "S", rootId: "S" };
+      expect(holdsOf(shown)).toEqual({
+        A: { ...user, cause: "task-sent-back", taskId: "R" },
+        B: { ...user, cause: "task-blocked", taskId: "A" },
+        C: { ...user, cause: "task-blocked", taskId: "B" },
+        D: onS,
+      });
+      expect(idleCapacity(shown)).toEqual({
+        limit: 3,
+        running: 1,
+        free: 2,
+        actions: [{ rootId: "R", remedy: "approve", unblocks: ["A", "B", "C"] }],
+      });
+      expect(yield* server.listed(website)).toEqual(shown);
+
+      yield* website.setWorkerLimit(2);
+      yield* t3.approve(website, ["R"]);
+      yield* pass;
+      yield* t3.plan(website, ["E"]);
+      yield* pass;
+      expect(t3.started()).toEqual(["R"]);
+      const queued = { state: "queued", cause: "slot", more: 0, remedy: "wait", by: "automatic" };
+      const full = yield* server.list(website);
+      expect(holdsOf(full)).toMatchObject({
+        A: { ...automatic, cause: "task-working", taskId: "R" },
+        C: { ...automatic, cause: "task-blocked", rootId: "R" },
+        D: onS,
+        E: queued,
+      });
+      expect(idleCapacity(full)).toBeNull();
+
+      // The first in order stay blocked, and the free worker goes to the one that can start.
+      yield* t3.end("S", "completed");
+      yield* pass;
+      expect(t3.started()).toEqual(["R", "E"]);
+      expect(holdsOf(yield* server.list(website)).D).toMatchObject({
+        cause: "task-unchecked",
+        remedy: "mark-done",
+        by: "user",
+      });
+      yield* website.update("S", { resolution: "done" });
+      yield* pass;
+      expect(holdsOf(yield* server.list(website)).D).toEqual(queued);
+      yield* t3.end("R", "completed");
+      yield* pass;
+      expect(t3.started()).toEqual(["R", "E", "D"]);
+      yield* website.update("R", { resolution: "done" });
+      yield* t3.end("E", "completed");
+      yield* twoPasses;
+      expect(t3.started()).toEqual(["R", "E", "D", "A"]);
+      expect((yield* website.planned).tasks.find(({ id }) => id === "A")!.plan!.waitsFor).toEqual([
+        "R",
+      ]);
+    }),
+  ),
+);
+
+it.effect("a full disk blocks a task also while all workers are taken, and never starts it", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const website = yield* t3.create();
+      yield* website.setWorkerLimit(1);
+      yield* t3.plan(website, ["First", "A", "B"]);
+      const server = yield* t3.serve;
+      const holdOf = (id: string) => Effect.map(server.list(website), (list) => holdsOf(list)[id]);
+      yield* pass;
+      const disk = { state: "blocked", cause: "disk-space", remedy: "free-space", by: "user" };
+      const slot = { state: "queued", cause: "slot" };
+      const check = Effect.fnUntraced(function* (freeGiB: number, hold: object, starts: string) {
+        t3.outside.freeGiB = freeGiB;
+        yield* TestClock.adjust("70 seconds");
+        expect(t3.started()).toEqual(starts.split(" "));
+        expect(yield* holdOf(starts === "First" ? "A" : "B")).toMatchObject(hold);
+      });
+      yield* check(5, disk, "First");
+      yield* check(900, slot, "First");
+      t3.outside.freeGiB = 5;
+      yield* t3.end("First", "completed");
+      yield* check(5, disk, "First");
+      yield* check(900, slot, "First A");
+      yield* website.setWorkerLimit(0);
+      yield* t3.end("A", "completed");
+      yield* check(
+        900,
+        { state: "blocked", cause: "worker-limit", remedy: "raise-limit" },
+        "First A",
+      );
+      yield* website.setWorkerLimit(1);
+      yield* pass;
+      expect(t3.started()).toEqual(["First", "A", "B"]);
+    }),
+  ),
+);
+
+it.effect("no mark, reason or hold starts a task or takes away what it waits for", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const website = yield* t3.create();
+      yield* website.setWorkerLimit(1);
+      yield* website.propose([proposal("R")]);
+      yield* t3.plan(website, [
+        proposal("Marked", { waitsFor: ["R"] }),
+        proposal("Needs it", {
+          waitsFor: ["R"],
+          waitReasons: [{ taskId: taskId("R"), kind: "needs-code", why: "Uses its parser." }],
+        }),
+        "Independent",
+      ]);
+      yield* website.sendBack(["R"]);
+      yield* website.pause;
+      const server = yield* t3.serve;
+      const check = Effect.fnUntraced(function* (starts: ReadonlyArray<string>) {
+        yield* twoPasses;
+        expect(t3.started()).toEqual(starts);
+        const list = yield* server.list(website);
+        expect(Object.fromEntries(outOfDateWaits(list))).toEqual({ Marked: ["R"] });
+        expect(list.tasks.find(({ id }) => id === "Marked")!.plan).toMatchObject({
+          approval: "approved",
+          waitsFor: ["R"],
+        });
+        return list;
+      });
+      const paused = yield* check([]);
+      expect(holdsOf(paused).Independent).toMatchObject({ cause: "paused", remedy: "resume" });
+      expect(idleCapacity(paused)).toBeNull();
+      yield* website.resume;
+      yield* check(["Independent"]);
+      yield* t3.end("Independent", "completed");
+      yield* check(["Independent"]);
+      yield* t3.stop(website);
+      const stopped = yield* check(["Independent"]);
+      expect(holdsOf(stopped).Marked).toMatchObject({ cause: "task-sent-back", taskId: "R" });
+      expect(idleCapacity(stopped)).toBeNull();
+    }),
+  ),
+);
+
+it.effect("a pause during a start outlasts a restart, and resuming twice starts one worker", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const website = yield* t3.create();
+      const fetching = yield* t3.holdAt("fetch: A");
+      yield* t3.plan(website, ["A"]);
+      const first = yield* t3.serve;
+      yield* pass;
+      yield* fetching.reached;
+      yield* website.pause;
+      yield* fetching.release;
+      yield* pass;
+      yield* first.crash;
+      const second = yield* t3.serve;
+      yield* twoPasses;
+      expect(yield* t3.workersOf(website)).toEqual([]);
+      expect((yield* second.shows(website)).tasks.A).toEqual({ kind: "paused" });
+      yield* website.resume;
+      yield* website.resume;
+      yield* twoPasses;
+      expect(yield* t3.workersOf(website)).toEqual(["A"]);
+      expect(t3.started()).toEqual(["A", "A"]);
+    }),
+  ),
+);
+
+it.effect("Continue never lifts a Stop that came after the one it was pressed for", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const website = yield* t3.create();
+      const saving = yield* t3.holdAt("fetch: A");
+      yield* t3.plan(website, ["A"]);
+      const server = yield* t3.serve;
+      const stoppedAt = Effect.map(server.list(website), ({ queue }) => queue!.stopped!.at);
+      yield* pass;
+      yield* saving.reached;
+      yield* t3.stop(website);
+      yield* saving.release;
+      yield* pass;
+      const first = yield* stoppedAt;
+      yield* website.continueQueue(first);
+      yield* TestClock.adjust("1 second");
+      yield* t3.stop(website);
+      yield* Effect.flip(website.continueQueue(first));
+      yield* twoPasses;
+      const second = yield* stoppedAt;
+      expect(second).not.toBe(first);
+      yield* Effect.flip(website.continueQueue(first));
+      yield* twoPasses;
+      expect(yield* t3.workersOf(website)).toEqual([]);
+      yield* website.continueQueue(second);
+      yield* pass;
+      expect(yield* t3.workersOf(website)).toEqual(["A"]);
+    }),
+  ),
+);
+
+it.effect("a dependency removed too late, twice or during a pause gives one worker", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const website = yield* t3.create();
+      for (const id of ["R", "S"]) yield* website.create(id);
+      yield* t3.plan(website, [
+        proposal("A", { waitsFor: ["R"] }),
+        proposal("B", { waitsFor: ["S"] }),
+      ]);
+      const without = Effect.fnUntraced(function* (id: string, removed: string) {
+        const { tasks } = yield* website.planned;
+        const { fingerprint } = tasks.find((task) => task.id === id)!.plan!;
+        return {
+          id: taskId(id),
+          fingerprint: fingerprint!,
+          withoutWaitingFor: taskId(removed),
+        };
+      });
+      const click = (input: Effect.Success<ReturnType<typeof without>>) =>
+        Effect.map(website.approve([input]), ({ results }) => results[0]!.refused?.reason ?? null);
+      const lateClick = yield* without("A", "R");
+      const fetching = yield* t3.holdAt("fetch: A");
+      const server = yield* t3.serve;
+      yield* website.update("R", { resolution: "done" });
+      yield* pass;
+      yield* fetching.reached;
+      expect(yield* click(lateClick)).toBe("has-worker");
+      yield* fetching.release;
+      yield* pass;
+      expect(yield* t3.workersOf(website)).toEqual(["A"]);
+
+      yield* website.pause;
+      yield* t3.sql`UPDATE initiative_task_plans SET approved_by_run = 'run' WHERE task_id = 'B'`;
+      const pausedClick = yield* without("B", "S");
+      expect(yield* click(pausedClick)).toBeNull();
+      const saved = yield* t3.sql`
+        SELECT approved_by_run, approved_fingerprint FROM initiative_task_plans WHERE task_id = 'B'
+      `;
+      const { fingerprint } = yield* without("B", "S");
+      expect(fingerprint).not.toBe(pausedClick.fingerprint);
+      expect(saved).toEqual([{ approved_by_run: null, approved_fingerprint: fingerprint }]);
+      // The answer was lost, so the app sends it again.
+      expect(yield* click(pausedClick)).toBe("changed");
+      yield* twoPasses;
+      expect((yield* server.shows(website)).tasks.B).toEqual({ kind: "paused" });
+      yield* website.resume;
+      yield* twoPasses;
+      expect(yield* t3.workersOf(website)).toEqual(["A", "B"]);
+      expect(t3.started()).toEqual(["A", "B"]);
+    }),
+  ),
+);
+
+it.effect("the list says what each worker that others wait for needs", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettings.ServerSettingsService;
+      yield* settings.updateSettings({ autoResumeLimitedThreads: true });
+      const website = yield* t3.create();
+      const now = yield* DateTime.now;
+      const messages: Array<OrchestrationV2Run> = [];
+      const rows = [
+        ["Asks", "running", "asks", "answer"],
+        ["Works", "running", "working", "wait"],
+        ["Limited", "failed", "limited", "wait"],
+        ["Setup", "failed", "setup-failed", "retry-setup"],
+        ["Failed", "failed", "failed", "open-worker"],
+        ["Stopped", "interrupted", "stopped", "open-worker"],
+        ["Finished", "completed", "finished", "mark-done"],
+        ["Unreadable", "failed", undefined, "open-worker"],
+      ] as const;
+      for (const [id, status] of rows) {
+        const threadId = ThreadId.make(id);
+        const { thread } = yield* t3.saveWorker(website.initiativeId, threadId, id);
+        yield* website.create(id, { worker: threadId });
+        if (id === "Limited") yield* t3.hitLimit(id);
+        if (id === "Setup") {
+          yield* t3.hitLimit(id, "git worktree add failed");
+          messages.push(
+            yield* t3.createRun(thread, "queued", { id: RunId.make("held"), ordinal: 2 }),
+          );
+        }
+        if (status !== "running") yield* t3.end(id, status);
+      }
+      const nodeId = NodeId.make("question");
+      yield* t3.record({
+        type: "runtime-request.updated",
+        threadId: ThreadId.make("Asks"),
+        nodeId,
+        payload: {
+          id: RuntimeRequestId.make("question"),
+          nodeId,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: { type: "message" },
+          createdAt: now,
+          resolvedAt: null,
+        },
+      });
+      yield* t3.sql`
+        UPDATE orchestration_v2_projection_runs
+        SET payload_json = json_remove(payload_json, '$.requestedAt')
+        WHERE thread_id = 'Unreadable'
+      `;
+      yield* website.setWorkerLimit(10);
+      yield* t3.plan(website, [
+        ...rows.map(([id]) => proposal(`After ${id}`, { waitsFor: [id] })),
+        proposal("After two", { waitsFor: ["Works", "Failed"] }),
+      ]);
+      const server = yield* t3.serve;
+      yield* twoPasses;
+      const shown = yield* server.list(website);
+      const workers = new Map(shown.tasks.map(({ id, worker }) => [String(id), worker]));
+      expect(rows.map(([id]) => [id, workers.get(id)?.state])).toEqual(
+        rows.map(([id, , state]) => [id, state]),
+      );
+      const holds = holdsOf(shown);
+      expect(rows.map(([id]) => [id, holds[`After ${id}`]!.remedy])).toEqual(
+        rows.map(([id, , , remedy]) => [id, remedy]),
+      );
+      expect(holds["After two"]).toMatchObject({ cause: "task-failed", taskId: "Failed", more: 1 });
+      expect(t3.started()).toEqual([]);
+
+      const held = Effect.map(
+        server.list(website),
+        ({ tasks }) => tasks.find(({ id }) => id === "Setup")!.worker!.heldMessages,
+      );
+      expect(yield* held).toBe(1);
+      const [message] = messages;
+      const change = (payload: OrchestrationV2Run) =>
+        t3.record({
+          type: "run.updated",
+          threadId: payload.threadId,
+          runId: payload.id,
+          payload,
+        });
+      yield* change({ ...message!, queueHeld: true });
+      expect(yield* held).toBe(1);
+      yield* change({ ...message!, status: "completed", startedAt: now, completedAt: now });
+      const delivered = yield* server.list(website);
+      expect(delivered.tasks.find(({ id }) => id === "Setup")!.worker).not.toHaveProperty(
+        "heldMessages",
+      );
+
+      yield* website.update("Failed", { resolution: "done" });
+      yield* twoPasses;
+      expect(t3.started()).toEqual(["After Failed"]);
+      expect(holdsOf(yield* server.list(website))["After two"]).toMatchObject({
+        cause: "task-working",
+        taskId: "Works",
+        more: 0,
+      });
+    }),
+  ),
+);
+
+it.effect("while workers can't be counted nothing is said of them, and then the real cause", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const website = yield* t3.create();
+      yield* website.create("R");
+      yield* website.setWorkerLimit(1);
+      yield* t3.plan(website, [proposal("A", { waitsFor: ["R"] }), "B", "C"]);
+      t3.outside.uncounted.add(website.initiativeId);
+      const server = yield* t3.serve;
+      yield* pass;
+      const unread = yield* server.list(website);
+      expect(unread.queue).toEqual({ limit: 1, stopped: null });
+      expect(holdsOf(unread)).toMatchObject({
+        B: { state: "queued", cause: "unknown" },
+        C: { state: "queued", cause: "unknown" },
+      });
+      expect(idleCapacity(unread)).toBeNull();
+      t3.outside.uncounted.clear();
+      yield* TestClock.adjust("70 seconds");
+      const read = yield* server.list(website);
+      expect(read.queue).toMatchObject({ running: 1 });
+      expect(holdsOf(read)).toEqual({
+        A: expect.objectContaining({ cause: "task-unapproved", taskId: "R" }),
+        C: expect.objectContaining({ state: "queued", cause: "slot" }),
+      });
+    }),
+  ),
+);
+
+it.effect("a task whose branch is looked for says so, and starts once when that is found", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const website = yield* t3.create();
+      yield* t3.run(website);
+      yield* t3.finished(website, "P");
+      yield* t3.plan(website, ["X", proposal("On P", { waitsFor: ["P"] })]);
+      const base = on(headOf("p", 1));
+      t3.outside.bases.set("X", { signature: "1", waitsFor: [], base });
+      t3.outside.bases.set("On P", { signature: "1", waitsFor: ["P"], base });
+      const looking = [yield* t3.holdAt("base: X"), yield* t3.holdAt("base: On P")];
+      const server = yield* t3.serve;
+      yield* twoPasses;
+      const shown = yield* server.list(website);
+      const finding = {
+        state: "blocked",
+        cause: "finding-base",
+        more: 0,
+        remedy: "wait",
+        by: "automatic",
+      };
+      expect(holdsOf(shown)).toEqual({ X: finding, "On P": finding });
+      expect(shown.queue!.running).toBe(0);
+      expect(t3.started()).toEqual([]);
+      for (const { release } of looking) yield* release;
+      yield* twoPasses;
+      expect(t3.started()).toEqual(["X", "On P"]);
+      expect(t3.resolved).toEqual(["X", "On P"]);
     }),
   ),
 );

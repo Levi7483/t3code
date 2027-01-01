@@ -705,6 +705,47 @@ it.effect("T3 approves only what is inside the goal and was left to it", () =>
   ),
 );
 
+it.effect.each([false, true])(
+  "no run approves that a dependency is gone, only the user does (goal check: %s)",
+  (enabled) =>
+    withRunService((kit) =>
+      Effect.gen(function* () {
+        const server = yield* kit.serve;
+        const run = yield* kit.create(server);
+        for (const id of ["A", "Free"]) {
+          kit.outside.verdicts.set(id, { inside: true, reason: "Yes." });
+        }
+        yield* run.running({
+          supervised: true,
+          goalCheck: { enabled, modelSelection: enabled ? HAIKU : null },
+        });
+        for (const id of ["Done", "R"]) yield* run.create(id);
+        yield* run.update("Done", { resolution: "done" });
+        yield* run.propose([
+          proposal("A", { ...inside, waitsFor: ["Done", "R"] }),
+          proposal("Free", { ...inside, waitsFor: ["Done"] }),
+        ]);
+        yield* TICK;
+        expect(yield* run.approvals).toMatchObject({ A: "approved", Free: "approved" });
+
+        const without = [
+          proposal("A", { ...inside, waitsFor: ["Done"] }),
+          proposal("Free", { ...inside, waitsFor: [] }),
+        ];
+        yield* run.propose(without);
+        yield* TICK;
+        const left = { A: "changed", Free: "approved" };
+        expect(yield* run.approvals).toMatchObject(left);
+        yield* run.propose(without);
+        yield* TICK;
+        yield* server.crash;
+        yield* kit.serve;
+        yield* TICK;
+        expect(yield* run.approvals).toMatchObject(left);
+      }),
+    ),
+);
+
 it.effect("a second model that disagrees or fails leaves the task to the user", () =>
   withRunService((kit) =>
     Effect.gen(function* () {

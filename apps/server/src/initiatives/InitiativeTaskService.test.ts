@@ -26,6 +26,7 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import type { PullRequestState } from "@t3tools/contracts/pullRequest";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
+import { taskHolds } from "@t3tools/shared/initiativeHolds";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -1273,16 +1274,21 @@ it.effect(
 
 /** The initiative's coordinator and one worker, on a server where the user approves new work. */
 /** Without a run, the queue's list says what the tasks' own list does. */
-const listedTasks = Layer.effect(
-  InitiativeQueueService.InitiativeQueueService,
-  Effect.map(InitiativeTaskService.InitiativeTaskService, (tasks) =>
-    InitiativeQueueService.InitiativeQueueService.of({
-      start: () => Effect.void,
-      list: (id) => tasks.list(id, { plans: true }),
-      subscribeList: (id) => tasks.subscribeList(id, { plans: true }),
-    }),
-  ),
-);
+const listedTasks = (running?: number) =>
+  Layer.effect(
+    InitiativeQueueService.InitiativeQueueService,
+    Effect.map(InitiativeTaskService.InitiativeTaskService, (tasks) =>
+      InitiativeQueueService.InitiativeQueueService.of({
+        start: () => Effect.void,
+        list: (id) => tasks.list(id, { plans: true }),
+        listWithReasons: (id) =>
+          Effect.map(tasks.list(id, { plans: true }), (list) =>
+            running === undefined ? list : { ...list, queue: { ...list.queue!, running } },
+          ),
+        subscribeList: (id) => tasks.subscribeList(id, { plans: true }),
+      }),
+    ),
+  );
 
 const withPlanApproval = <A, E, R>(
   use: (
@@ -1296,6 +1302,8 @@ const withPlanApproval = <A, E, R>(
       readonly threads: Effect.Effect<number>;
     },
   ) => Effect.Effect<A, E, R>,
+  /** How many workers the queue counts. */
+  running?: number,
 ) =>
   Effect.gen(function* () {
     const kit = yield* useTasks;
@@ -1319,7 +1327,7 @@ const withPlanApproval = <A, E, R>(
   }).pipe(
     Effect.scoped,
     Effect.provide(
-      Layer.merge(InitiativePlanService.layer, listedTasks).pipe(
+      Layer.merge(InitiativePlanService.layer, listedTasks(running)).pipe(
         Layer.provideMerge(InitiativeRunStore.layer),
         Layer.provideMerge(server()),
         Layer.provide(Layer.succeed(InitiativePlanApproval, true)),
@@ -1481,6 +1489,72 @@ it.effect("a coordinator that proposes something invalid hears why, and nothing 
       );
       expect(yield* tasks.list(website.initiativeId, { plans: true })).toEqual(before);
     }),
+  ),
+);
+
+it.effect("the coordinator's list says of each page what the board says of the whole", () =>
+  withPlanApproval(
+    ({ website, worker, lead }) =>
+      Effect.gen(function* () {
+        const plans = yield* InitiativePlanService.InitiativePlanService;
+        const queue = yield* InitiativeQueueService.InitiativeQueueService;
+        const { initiativeId } = website;
+        yield* website.create("S", { worker: worker.id });
+        const others = Array.from({ length: 99 }, (_, index) => `Later ${index}`);
+        yield* plans.propose({
+          initiativeId,
+          tasks: ["R", ...others].map((id) => ({ id: taskId(id), title: id })),
+        });
+        const needsCode = (id: string) => [{ taskId: id, kind: "needs-code", why: "Uses it." }];
+        const waits = [
+          ["A", "R"],
+          ["B", "A", needsCode("A")],
+          ["C", "B"],
+          ["D", "S"],
+        ] as const;
+        yield* lead.call(proposeTool, {
+          tasks: waits.map(([id, on, waitReasons]) => ({
+            id,
+            title: id,
+            description: id,
+            waitsFor: [on],
+            ...(waitReasons === undefined ? {} : { waitReasons }),
+          })),
+        });
+        const { tasks } = yield* queue.listWithReasons(initiativeId);
+        yield* plans.approve({
+          initiativeId,
+          tasks: tasks.flatMap(({ id, plan }) =>
+            waits.some(([waiting]) => waiting === id)
+              ? [{ id, fingerprint: plan!.fingerprint! }]
+              : [],
+          ),
+        });
+        yield* plans.sendBack({ initiativeId, ids: [taskId("R")] });
+
+        const list = yield* queue.listWithReasons(initiativeId);
+        const holds = taskHolds(list);
+        expect(
+          waits.map(([id]) => [holds.get(taskId(id))?.state, holds.get(taskId(id))?.rootId]),
+        ).toEqual(["R", "R", "R", "S"].map((root) => ["blocked", root]));
+        const workers = { limit: 3, running: 1, free: 2 };
+        expect(yield* lead.call("initiative_task_list", {})).toMatchObject({ workers, total: 105 });
+        const last = (yield* lead.call("initiative_task_list", { offset: 100 })) as {
+          readonly tasks: ReadonlyArray<{ readonly id: InitiativeTaskId; readonly plan: object }>;
+        };
+        expect(last).toMatchObject({ workers });
+        expect(last.tasks.slice(-4)).toMatchObject(
+          waits.map(([id, on, waitReasons]) => ({
+            id,
+            plan: {
+              hold: holds.get(taskId(id)),
+              ...(waitReasons === undefined ? { mayBeOutOfDate: [on] } : { waitReasons }),
+            },
+          })),
+        );
+        expect(last.tasks.find(({ id }) => id === "B")!.plan).not.toHaveProperty("mayBeOutOfDate");
+      }),
+    1,
   ),
 );
 

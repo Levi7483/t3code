@@ -53,11 +53,12 @@ import { ComposerContextId } from "@t3tools/contracts/composerContext";
 import { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ScheduledTaskError } from "@t3tools/contracts/scheduledTask";
-import type {
-  OrchestrationV2Run,
-  OrchestrationV2ThreadProjection,
-  OrchestrationV2ShellSnapshot,
-  OrchestrationV2RuntimeRequest,
+import {
+  ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+  type OrchestrationV2Run,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ShellSnapshot,
+  type OrchestrationV2RuntimeRequest,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
@@ -4777,7 +4778,11 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
   );
 
   // A thread fed by agent messages, with helpers to end its runs as a provider would.
-  const queueTestThread = (threadId: ThreadId) =>
+  const queueTestThread = (
+    threadId: ThreadId,
+    /** Creates the thread with this first message, which waits for a worktree. */
+    firstKey?: string,
+  ) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const eventSink = yield* EventSink.EventSinkV2;
@@ -4793,7 +4798,17 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         runtimeMode: "full-access",
         interactionMode: "default",
         branch: null,
-        worktreePath: process.cwd(),
+        worktreePath: firstKey === undefined ? process.cwd() : null,
+        ...(firstKey === undefined
+          ? {}
+          : {
+              initialMessage: {
+                messageId: MessageId.make(`${threadId}:message:${firstKey}`),
+                text: firstKey,
+                attachments: [],
+                workspaceStrategy: { type: "worktree" as const, baseRef: "main" },
+              },
+            }),
       });
       const send = (key: string, createdBy: "user" | "agent", start: boolean) =>
         orchestrator.dispatch({
@@ -4982,6 +4997,67 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         assert.equal(yield* Queue.take(dispatcher.startedRunIds), held.id);
         assert.isFalse((yield* dispatcher.runFor("held")).queueHeld);
       }),
+  );
+
+  it.effect("a message that waits for a failed setup is sent once, after a retry that works", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+      const threadId = ThreadId.make("held-until-setup-retry");
+      yield* seedProject({
+        projectId: ProjectId.make(`${threadId}:project`),
+        title: "Retry setup",
+        workspaceRoot: process.cwd(),
+        defaultModelSelection: modelSelection,
+        createdAt: DateTime.formatIso(yield* DateTime.now),
+      });
+      const dispatcher = yield* queueTestThread(threadId, "setup");
+      yield* dispatcher.send("held", "user", false);
+      const setup = yield* dispatcher.runFor("setup");
+      const held = yield* dispatcher.runFor("held");
+      const prepared = { threadId, runId: setup.id };
+      yield* orchestrator.dispatch({
+        ...prepared,
+        type: "prepared-run.fail",
+        commandId: CommandId.make(`${threadId}:fail`),
+        failure: {
+          class: "validation_error",
+          message: "git worktree add failed",
+          code: ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+          retryable: true,
+        },
+      });
+      yield* dispatcher.awaitHeld("held");
+      const retry = (key: string) =>
+        orchestrator.dispatch({
+          ...prepared,
+          type: "prepared-run.retry",
+          commandId: CommandId.make(`${threadId}:retry:${key}`),
+        });
+      yield* retry("first");
+      yield* Effect.flip(retry("second"));
+      yield* orchestrator.dispatch({
+        ...prepared,
+        type: "prepared-run.release",
+        commandId: CommandId.make(`${threadId}:release`),
+      });
+      assert.equal(yield* Queue.take(dispatcher.startedRunIds), setup.id);
+      assert.include(yield* dispatcher.runFor("held"), { status: "queued", queueHeld: false });
+      yield* dispatcher.end("setup", "completed");
+      assert.equal(yield* Queue.take(dispatcher.startedRunIds), held.id);
+      // A restart after it was delivered doesn't send it again.
+      yield* recovery.recover;
+      assert.equal(yield* Queue.size(dispatcher.startedRunIds), 0);
+      const { runs, messages } = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        runs.map(({ id }) => id),
+        [setup.id, held.id],
+      );
+      assert.lengthOf(
+        messages.filter(({ text }) => text === "held"),
+        1,
+      );
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 
   it.effect("a restart during worktree setup holds the next scheduled message until Retry", () =>

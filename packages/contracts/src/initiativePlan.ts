@@ -2,7 +2,7 @@ import * as Schema from "effect/Schema";
 
 import { ForwardCompatibleNullable, IsoDateTime, PositiveInt, ThreadId } from "./baseSchemas.ts";
 import { InitiativeRunDecisionId } from "./initiativeRun.ts";
-import { INITIATIVE_TASKS_MAX, InitiativeTaskId } from "./initiativeTask.ts";
+import { INITIATIVE_TASKS_MAX, InitiativeTaskId, InitiativeWaitReason } from "./initiativeTask.ts";
 import { ModelSelection } from "./modelSelection.ts";
 
 export const INITIATIVE_WORKER_LIMIT_DEFAULT = 3;
@@ -12,6 +12,7 @@ export const INITIATIVE_SEND_BACK_NOTE_MAX_CHARS = 2_000;
 export const INITIATIVE_EXPECTED_FILES_MAX = 50;
 export const INITIATIVE_EXPECTED_FILE_MAX_CHARS = 500;
 export const INITIATIVE_GOAL_REASON_MAX_CHARS = 500;
+export const INITIATIVE_WAIT_REASON_MAX_CHARS = 500;
 
 /** Adds the task, or proposes one that exists. An absent field stays as it is. */
 export const InitiativeTaskProposal = Schema.Struct({
@@ -21,6 +22,8 @@ export const InitiativeTaskProposal = Schema.Struct({
   description: Schema.optionalKey(Schema.String),
   /** Tasks of the initiative or of the same call that must be done first. */
   waitsFor: Schema.optionalKey(Schema.Array(InitiativeTaskId)),
+  /** Each replaces the saved one for the same task. */
+  waitReasons: Schema.optionalKey(Schema.Array(InitiativeWaitReason)),
   expectedFiles: Schema.optionalKey(Schema.Array(Schema.String)),
   /** The coordinator's own when a task never had one. */
   modelSelection: Schema.optionalKey(ModelSelection),
@@ -52,6 +55,11 @@ export const InitiativePlanApproveInput = Schema.Struct({
       fingerprint: Schema.String,
       /** The task to place this one after; null for the top. */
       after: Schema.optionalKey(Schema.NullOr(InitiativeTaskId)),
+      /**
+       * Takes this task off `waitsFor` and approves the rest as shown, both or neither. Older
+       * servers ignore it and only approve: see `initiativeDependencyRemoval`.
+       */
+      withoutWaitingFor: Schema.optionalKey(InitiativeTaskId),
     }),
   ).check(Schema.isMinLength(1), Schema.isMaxLength(INITIATIVE_TASKS_MAX)),
 });

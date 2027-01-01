@@ -103,7 +103,7 @@ describe("runMigrations", () => {
       assert.isTrue(before.schema.has("fork_sql_migrations"));
       assert.isUndefined(classifyMigrations(before).reason);
       previous = yield* inventory;
-      for (let f = 183; f <= 197; f++) {
+      for (let f = 183; f <= 198; f++) {
         yield* runMigrations({ toForkMigrationInclusive: f });
         yield* check(192, f);
       }
@@ -668,6 +668,27 @@ describe("runMigrations", () => {
         },
       ]);
       assert.deepStrictEqual(yield* held, [{ ...pullRequest, earlier_heads_json: "[]" }]);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("an approval from before reasons were saved stays as it is", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toForkMigrationInclusive: 197 });
+      yield* sql`INSERT INTO initiative_task_plans ${sql.insert({
+        coordinator_thread_id: "thread-1",
+        task_id: "task-1",
+        waits_for_json: '["task-2"]',
+        approved_at: "2026-06-20T00:00:00.000Z",
+        approved_fingerprint: "fingerprint-1",
+        created_at: "2026-06-20T00:00:00.000Z",
+        updated_at: "2026-06-20T00:00:00.000Z",
+      })}`;
+      const [before] = yield* sql`SELECT * FROM initiative_task_plans`;
+      yield* runMigrations();
+      assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_task_plans`, [
+        { ...before, wait_reasons_json: null },
+      ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 });

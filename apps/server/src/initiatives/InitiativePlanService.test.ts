@@ -134,7 +134,7 @@ it.effect("a proposal saves all of its tasks at once, each with what it needs", 
       const saved = {
         A: plan({ expectedFiles: ["src/a.ts", "docs"] }),
         B: plan({ modelSelection: own }),
-        C: plan({ waitsFor: [taskId("A")] }),
+        C: plan({ waitsFor: [taskId("A")], openWaits: [taskId("A")] }),
         Existing: plan(),
       };
       expect(proposed.map(({ id }) => id)).toEqual(["A", "B", "C", "Existing"]);
@@ -150,7 +150,11 @@ it.effect("a proposal saves all of its tasks at once, each with what it needs", 
       ]);
 
       yield* website.propose([{ id: taskId("A"), waitsFor: [taskId("B")] }]);
-      expect((yield* plans(website)).A).toEqual({ ...saved.A, waitsFor: ["B"] });
+      expect((yield* plans(website)).A).toEqual({
+        ...saved.A,
+        waitsFor: ["B"],
+        openWaits: ["B"],
+      });
 
       // What it returns can be approved, also after it ended an earlier approval.
       yield* approve(website, ["A"]);
@@ -339,6 +343,7 @@ it.effect("approving takes only the tasks that are still what the user saw", () 
         kind: "retry",
         at: LATER,
         message: "Branch exists",
+        cause: "start-failed",
       });
       yield* approve(website, ["Same"]);
       expect((yield* plans(website)).Same).toEqual(after.Same);
@@ -787,7 +792,12 @@ it.effect("a queued task shows the first reason it waits for", () =>
         Hidden: waits({ kind: "issue", mark: "not-visible" }),
         "After canceled": waits({ kind: "canceled-task", taskId: taskId("Dropped too") }),
         "After open": waits({ kind: "tasks", taskIds: [taskId("Open"), taskId("Gone")] }),
-        Retry: waits({ kind: "retry", at: LATER, message: "Codex is busy" }),
+        Retry: waits({
+          kind: "retry",
+          at: LATER,
+          message: "Codex is busy",
+          cause: "start-failed",
+        }),
         "Retry over": waits(last),
         Starting: waits(),
         Ready: waits(last),
@@ -801,6 +811,136 @@ it.effect("a queued task shows the first reason it waits for", () =>
       expect(yield* shown).toEqual(expected({ kind: "queue-stopped" }));
       yield* sql`UPDATE initiative_queues SET stopped_reason = NULL, stopped_at = NULL`;
       expect(yield* shown).toEqual(expected());
+    }),
+  ),
+);
+
+const needsCode = (id: string, why = `Uses what ${id} builds.`) =>
+  ({ taskId: taskId(id), kind: "needs-code", why }) as const;
+const sameFiles = (id: string, ...files: ReadonlyArray<string>) =>
+  ({ taskId: taskId(id), kind: "same-files", files }) as const;
+
+it.effect("only the user removes a dependency, from exactly the task they were shown", () =>
+  withServer((kit) =>
+    Effect.gen(function* () {
+      const website = yield* alone(kit);
+      const others = ["R", "S"];
+      const waiting = ["A", "Batch", "Withdrawn", "Sent back", "Again", "Lost"];
+      for (const id of others) yield* website.create(id);
+      const waits = { waitsFor: others, waitReasons: [needsCode("R"), needsCode("S")] };
+      yield* website.propose(waiting.map((id) => proposal(id, waits)));
+      yield* approve(
+        website,
+        waiting.filter((id) => id !== "Sent back"),
+      );
+      /** The menu as it is open now: what it shows, and what it sends for each dependency. */
+      const open = Effect.fnUntraced(function* (id: string) {
+        const { fingerprint } = (yield* plans(website))[id]!;
+        return (other: string) => ({
+          id: taskId(id),
+          fingerprint: fingerprint!,
+          withoutWaitingFor: taskId(other),
+        });
+      });
+      const send = (...clicks: Parameters<LinkedInitiative["approve"]>[0]) =>
+        Effect.map(website.approve(clicks), ({ results }) =>
+          results.map(({ refused }) => refused?.reason ?? null),
+        );
+      const shown = Effect.fnUntraced(function* (id: string) {
+        const { approval, waitsFor, waitReasons } = (yield* plans(website))[id]!;
+        return { approval, waitsFor, waitReasons };
+      });
+      const onlyS = { approval: "approved", waitsFor: ["S"], waitReasons: [needsCode("S")] };
+      const untouched = { approval: "approved", ...waits };
+
+      // Two devices show the same task. The second one is told that it changed.
+      const onBoth = yield* open("A");
+      expect(yield* send(onBoth("R"))).toEqual([null]);
+      expect(yield* send(onBoth("S"))).toEqual(["changed"]);
+      expect(yield* send(onBoth("R"))).toEqual(["changed"]);
+      expect(yield* shown("A")).toEqual(onlyS);
+
+      const batch = yield* open("Batch");
+      expect(yield* send(batch("R"), batch("S"))).toEqual([null, "changed"]);
+      expect(yield* shown("Batch")).toEqual(onlyS);
+
+      const withdrawn = yield* open("Withdrawn");
+      yield* website.withdraw("Withdrawn");
+      expect(yield* send(withdrawn("R"))).toEqual(["changed"]);
+      expect(yield* shown("Withdrawn")).toEqual({ ...untouched, approval: "proposed" });
+      const sentBack = yield* open("Sent back");
+      yield* website.sendBack(["Sent back"]);
+      expect(yield* send(sentBack("R"))).toEqual(["changed"]);
+      expect(yield* shown("Sent back")).toEqual({ ...untouched, approval: "none" });
+
+      // R was removed and is back, so the first click is about another decision.
+      const first = (yield* open("Again"))("R");
+      expect(yield* send(first)).toEqual([null]);
+      yield* website.propose([proposal("Again", { waitsFor: others })]);
+      yield* approve(website, ["Again"]);
+      expect(yield* send(first)).toEqual(["changed"]);
+      expect((yield* shown("Again")).waitsFor).toEqual(others);
+      const second = (yield* open("Again"))("R");
+      expect(yield* send(second)).toEqual([null]);
+      expect(yield* shown("Again")).toEqual(onlyS);
+      const gone = (yield* open("Again"))("R");
+      const before = yield* kit.saved;
+      expect(yield* send(gone)).toEqual(["changed"]);
+      expect(yield* kit.saved).toEqual(before);
+
+      const lost = (yield* open("Lost"))("R");
+      yield* kit.sql`
+        CREATE TRIGGER refuse_approval BEFORE UPDATE OF approved_fingerprint
+        ON initiative_task_plans WHEN NEW.task_id = 'Lost'
+          AND NEW.approved_fingerprint IS NOT OLD.approved_fingerprint
+        BEGIN SELECT RAISE(ABORT, 'disk full'); END
+      `;
+      expect(yield* Effect.flip(website.approve([lost]))).toMatchObject({ reason: "failed" });
+      expect(yield* kit.saved).toEqual(before);
+      yield* kit.sql`DROP TRIGGER refuse_approval`;
+      expect(yield* send(lost)).toEqual([null]);
+      expect(yield* send(lost)).toEqual(["changed"]);
+      expect(yield* shown("Lost")).toEqual(onlyS);
+    }),
+  ),
+);
+
+it.effect("why a task waits is saved with the dependency, and an approval doesn't cover it", () =>
+  withServer((kit) =>
+    Effect.gen(function* () {
+      const website = yield* alone(kit);
+      for (const id of ["R", "S", "Unrelated"]) yield* website.create(id);
+      const files = sameFiles("S", "src/a.ts");
+      const waitsFor = ["R", "S"];
+      yield* website.propose([proposal("A", { waitsFor, waitReasons: [needsCode("R"), files] })]);
+      yield* approve(website, ["A"]);
+      const reasons = Effect.map(plans(website), ({ A }) => A!.waitReasons);
+      expect(yield* reasons).toEqual([needsCode("R"), files]);
+
+      const valid = needsCode("R", "Another reason.");
+      const before = yield* kit.saved;
+      for (const wrong of [
+        [valid, needsCode("R")],
+        [valid, needsCode("Unrelated")],
+        [valid, sameFiles("S", " ")],
+        [valid, needsCode("S", " \n")],
+        [valid, needsCode("S", "x".repeat(501))],
+      ]) {
+        const call = website.propose([proposal("New"), proposal("A", { waitReasons: wrong })]);
+        yield* Effect.flip(call);
+        expect(yield* kit.saved).toEqual(before);
+      }
+
+      yield* website.propose([proposal("A", { waitReasons: [needsCode("R", " Its parser. ")] })]);
+      expect(yield* reasons).toEqual([files, needsCode("R", "Its parser.")]);
+      expect((yield* approvals(website)).A).toBe("approved");
+
+      yield* website.propose([proposal("A", { waitsFor: ["S"] })]);
+      yield* website.propose([proposal("A", { waitsFor })]);
+      expect(yield* reasons).toEqual([files]);
+      yield* kit.sql`UPDATE initiative_task_plans SET wait_reasons_json = '[{' WHERE task_id = 'A'`;
+      const { waitReasons, waitsFor: kept } = (yield* plans(website)).A!;
+      expect({ waitReasons, kept }).toEqual({ waitReasons: undefined, kept: waitsFor });
     }),
   ),
 );

@@ -90,6 +90,10 @@ export class InitiativeQueueService extends Context.Service<
       initiativeId: ThreadId,
     ) => Effect.Effect<InitiativeTaskListResult, InitiativeTaskError>;
     /** The tasks with their plans, how many workers run, and why each queued task waits. */
+    readonly listWithReasons: (
+      initiativeId: ThreadId,
+    ) => Effect.Effect<InitiativeTaskListResult, InitiativeTaskError>;
+    /** `listWithReasons`, sent again whenever it changes. */
     readonly subscribeList: (
       initiativeId: ThreadId,
     ) => Stream.Stream<InitiativeTaskListResult, InitiativeTaskError>;
@@ -972,7 +976,12 @@ const make = Effect.gen(function* () {
     );
   };
 
-  return InitiativeQueueService.of({ start, list: bases.list, subscribeList });
+  return InitiativeQueueService.of({
+    start,
+    list: bases.list,
+    listWithReasons: bases.list,
+    subscribeList,
+  });
 });
 
 export const layer = Layer.effect(InitiativeQueueService, make);
