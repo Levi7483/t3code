@@ -255,8 +255,8 @@ export const InitiativeTaskPlan = Schema.Struct({
       check: ForwardCompatibleNullable(Schema.Literals(["agreed", "outside", "failed"])),
       checkNote: Schema.NullOr(Schema.String),
       /**
-       * Only the user may approve it: they withdrew it, sent it back or left it out, or a
-       * dependency was taken off it after its approval.
+       * Only the user may approve it: they withdrew it, sent it back or left it out, or it no
+       * longer waits for something that its last approval was given with.
        */
       userDecides: Schema.Boolean,
       /** It carries out an answer that the user changed. */
@@ -276,6 +276,8 @@ export const InitiativeQueue = Schema.Struct({
   running: Schema.optionalKey(Schema.Int),
   /** Starts nothing until the user continues it. */
   stopped: Schema.NullOr(Schema.Struct({ reason: Schema.String, at: IsoDateTime })),
+  /** Paused, archived or at the coordinator's first questions. Absent from older servers. */
+  halted: Schema.optionalKey(Schema.Literal(true)),
 });
 export type InitiativeQueue = typeof InitiativeQueue.Type;
 

@@ -255,7 +255,7 @@ const make = Effect.gen(function* () {
     values: Record<string, string | number | null>,
   ) {
     const now = yield* nowIso;
-    const saved = {
+    const saved: Record<string, string | number | null> = {
       model_selection_json: yield* encodeModelSelection(plan.modelSelection),
       ...values,
       updated_at: now,
@@ -264,6 +264,7 @@ const make = Effect.gen(function* () {
       INSERT INTO initiative_task_plans ${sql.insert({
         coordinator_thread_id: initiativeId,
         task_id: id,
+        wait_details_json: InitiativeTaskService.NO_WAIT_DETAILS,
         created_at: now,
         ...saved,
       })}
@@ -272,13 +273,17 @@ const make = Effect.gen(function* () {
     `;
   });
 
-  const waitValues = Effect.fnUntraced(function* (
+  /** What an approval saves of the dependencies it is given with. */
+  const approvedWaitValues = Effect.fnUntraced(function* (
     waitsFor: ReadonlyArray<InitiativeTaskId>,
-    reasons: ReadonlyArray<InitiativeWaitReason>,
+    { waitReasons = [] }: InitiativeTaskPlan,
   ) {
     return {
       waits_for_json: yield* encodeList(waitsFor),
-      wait_reasons_json: reasons.length === 0 ? null : yield* encodeReasons(reasons),
+      wait_details_json: yield* InitiativeTaskService.encodeWaitDetails({
+        reasons: waitReasons.filter(({ taskId }) => waitsFor.includes(taskId)),
+        approvedWaits: waitsFor,
+      }),
     };
   });
 
@@ -412,6 +417,12 @@ const make = Effect.gen(function* () {
       ids.add(id);
     }
 
+    // Before the text changes, which can end an approval.
+    yield* sql`
+      UPDATE initiative_task_plans
+      SET wait_details_json = ${InitiativeTaskService.keptWaitDetails(sql)}
+      WHERE coordinator_thread_id = ${initiativeId} AND task_id IN ${sql.in([...ids])}
+    `;
     const before = yield* readPlanned(initiativeId);
     for (const proposal of proposed) {
       yield* saveTask(initiativeId, before.get(proposal.id), proposal);
@@ -438,28 +449,16 @@ const make = Effect.gen(function* () {
             `"${task.title}" waits for "${unknown}", which isn't a task of this initiative.`,
           );
         }
-        const once = [...new Set(waitsFor)];
-        waits.set(id, once);
-        // Only the user takes what isn't done off an approved task, so no run may approve it. Nor
-        // once that approval has ended, which `decision` still tells.
-        if (task.plan.openWaits?.some((other) => !once.includes(other))) {
-          yield* sql`
-            UPDATE initiative_task_plans SET user_decides = 1
-            WHERE coordinator_thread_id = ${initiativeId} AND task_id = ${id}
-              AND (approved_at IS NOT NULL OR decision > 0)
-          `;
-        }
+        waits.set(id, [...new Set(waitsFor)]);
       }
-      if (waitsFor !== undefined || waitReasons !== undefined) {
-        const awaited = waits.get(id)!;
-        const reasons = yield* checkWaitReasons(
-          task.title,
-          awaited,
-          task.plan.waitReasons ?? [],
-          waitReasons ?? [],
-        );
-        Object.assign(values, yield* waitValues(awaited, reasons));
-      }
+      const awaited = waits.get(id)!;
+      const reasons = yield* checkWaitReasons(
+        task.title,
+        awaited,
+        task.plan.waitReasons ?? [],
+        waitReasons ?? [],
+      );
+      values.waits_for_json = yield* encodeList(awaited);
       if (expectedFiles !== undefined) {
         values.expected_files_json = yield* encodeList(
           yield* checkExpectedFiles(task.title, expectedFiles),
@@ -469,6 +468,19 @@ const make = Effect.gen(function* () {
         values.model_selection_json = yield* encodeModelSelection(modelSelection);
       }
       yield* savePlan(initiativeId, task, values);
+      // Nobody was shown a fingerprint of a task that this call adds.
+      const known = before.get(id)?.plan.waitsFor ?? awaited;
+      const isSameSet =
+        known.length === awaited.length && known.every((other) => awaited.includes(other));
+      // A fingerprint from before never fits again, also once the dependencies are the same again.
+      yield* sql`
+        UPDATE initiative_task_plans
+        SET wait_details_json = json_set(
+            COALESCE(wait_details_json, '{}'), '$.reasons', json(${yield* encodeReasons(reasons)})
+          ),
+          decision = decision + ${isSameSet ? 0 : 1}
+        WHERE coordinator_thread_id = ${initiativeId} AND task_id = ${id}
+      `;
     }
     const loop = findWaitLoop(waits, [...ids]);
     if (loop !== null) {
@@ -598,15 +610,15 @@ const make = Effect.gen(function* () {
             const refused = refusalOf(task, approval);
             if (task === undefined || refused !== null) return { id, refused };
             let { fingerprint } = approval;
+            const left = task.plan.waitsFor.filter((other) => other !== withoutWaitingFor);
+            const waitValues = yield* approvedWaitValues(left, task.plan);
             if (withoutWaitingFor !== undefined) {
-              const { waitsFor, waitReasons = [] } = task.plan;
-              const left = waitsFor.filter((other) => other !== withoutWaitingFor);
-              const reasons = waitReasons.filter(({ taskId }) => taskId !== withoutWaitingFor);
-              yield* savePlan(initiativeId, task, yield* waitValues(left, reasons));
+              yield* savePlan(initiativeId, task, waitValues);
               fingerprint = (yield* readPlanned(initiativeId)).get(id)!.plan.fingerprint!;
             }
             if (removals.has(id)) reduced.add(id);
             yield* savePlan(initiativeId, task, {
+              ...waitValues,
               approved_at: now,
               approved_fingerprint: fingerprint,
               approved_by_run: null,
@@ -826,11 +838,13 @@ const make = Effect.gen(function* () {
           if (task === undefined || held.has(row.id)) continue;
           const { approval, fingerprint } = task.plan;
           if (approval !== "proposed" && approval !== "changed") continue;
+          if (task.plan.run?.userDecides !== false) continue;
           if (fingerprint === null) continue;
           if (row.goalFingerprint !== goalFingerprint(fingerprint, run.goal)) continue;
           const save = (values: Record<string, string | number | null>) =>
             savePlan(initiativeId, task, values);
           const approveTask = save({
+            ...(yield* approvedWaitValues(task.plan.waitsFor, task.plan)),
             approved_at: now,
             approved_fingerprint: fingerprint,
             approved_by_run: runId,
@@ -921,6 +935,7 @@ const make = Effect.gen(function* () {
         const plan = planned.get(row.id)?.plan;
         if (plan === undefined || plan.fingerprint === null || held.has(row.id)) continue;
         if (plan.approval !== "proposed" && plan.approval !== "changed") continue;
+        if (plan.run?.userDecides !== false) continue;
         if (row.goalFingerprint !== goalFingerprint(plan.fingerprint, run.goal)) continue;
         const context = checkContext(
           row.goalFingerprint,

@@ -834,7 +834,7 @@ it.effect("only the user removes a dependency, from exactly the task they were s
     Effect.gen(function* () {
       const website = yield* alone(kit);
       const others = ["R", "S"];
-      const waiting = ["A", "Batch", "Withdrawn", "Sent back", "Again", "Lost"];
+      const waiting = ["A", "Batch", "Plain first", "Withdrawn", "Sent back", "Again", "Lost"];
       for (const id of others) yield* website.create(id);
       const waits = { waitsFor: others, waitReasons: [needsCode("R"), needsCode("S")] };
       yield* website.propose(waiting.map((id) => proposal(id, waits)));
@@ -872,6 +872,10 @@ it.effect("only the user removes a dependency, from exactly the task they were s
       const batch = yield* open("Batch");
       expect(yield* send(batch("R"), batch("S"))).toEqual([null, "changed"]);
       expect(yield* shown("Batch")).toEqual(onlyS);
+      const plainFirst = (yield* open("Plain first"))("R");
+      const { withoutWaitingFor: _, ...plain } = plainFirst;
+      expect(yield* send(plain, plainFirst)).toEqual([null, "changed"]);
+      expect(yield* shown("Plain first")).toEqual(untouched);
 
       const withdrawn = yield* open("Withdrawn");
       yield* website.withdraw("Withdrawn");
@@ -984,7 +988,7 @@ it.effect("why a task waits is saved with the dependency, and an approval doesn'
       yield* website.propose([proposal("A", { waitsFor: ["S"] })]);
       yield* website.propose([proposal("A", { waitsFor })]);
       expect(yield* reasons).toEqual([files]);
-      yield* kit.sql`UPDATE initiative_task_plans SET wait_reasons_json = '[{' WHERE task_id = 'A'`;
+      yield* kit.sql`UPDATE initiative_task_plans SET wait_details_json = '[{' WHERE task_id = 'A'`;
       const { waitReasons, waitsFor: kept } = (yield* plans(website)).A!;
       expect({ waitReasons, kept }).toEqual({ waitReasons: undefined, kept: waitsFor });
     }),

@@ -687,7 +687,7 @@ describe("runMigrations", () => {
       const [before] = yield* sql`SELECT * FROM initiative_task_plans`;
       yield* runMigrations();
       assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_task_plans`, [
-        { ...before, wait_reasons_json: null },
+        { ...before, wait_details_json: null },
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

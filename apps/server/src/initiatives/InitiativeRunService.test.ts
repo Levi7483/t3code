@@ -863,9 +863,9 @@ it.effect("what is known of an approval from before its dependencies were saved 
         proposal("Fresh", { ...inside, waitsFor }),
       ]);
       // As the version before left them.
-      yield* kit.sql`UPDATE initiative_task_plans SET wait_reasons_json = NULL, user_decides = 0`;
+      yield* kit.sql`UPDATE initiative_task_plans SET wait_details_json = NULL, user_decides = 0`;
       yield* kit.sql`
-        UPDATE initiative_task_plans SET wait_reasons_json = '[{' WHERE task_id = 'Unreadable'
+        UPDATE initiative_task_plans SET wait_details_json = '[{' WHERE task_id = 'Unreadable'
       `;
       yield* TICK;
       expect(yield* run.approvals).toMatchObject({

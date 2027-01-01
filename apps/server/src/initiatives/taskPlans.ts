@@ -23,6 +23,8 @@ export interface TaskPlanRow {
   readonly expectedFiles: ReadonlyArray<string>;
   /** Not in the fingerprint: an approval doesn't cover why a task waits. */
   readonly waitReasons: ReadonlyArray<InitiativeWaitReason>;
+  /** What it waited for when it was last approved. Null when that isn't known. */
+  readonly approvedWaits: ReadonlyArray<InitiativeTaskId> | null;
   /** Null for the coordinator's. */
   readonly modelSelection: ModelSelection | null;
   readonly proposedAt: string | null;
@@ -43,11 +45,24 @@ export interface TaskPlanRow {
   /** The pull request it updates, as saved. */
   readonly reworkPullRequest: string | null;
   readonly reworkRound: number | null;
-  /** 1 when no autonomous run may start it, as SQLite saves it. */
+  /** 1 when the user kept it from autonomous runs, as SQLite saves it. See `isLeftToUser`. */
   readonly userDecides: number;
   /** What the task's autonomous run made of it, or undefined when none had to do with it. */
   readonly run?: InitiativeTaskPlan["run"];
 }
+
+/**
+ * Whether no autonomous run may approve it: the user kept it, or it no longer waits for something
+ * that its last approval was given with, which only the user takes off.
+ */
+export const isLeftToUser = ({
+  userDecides,
+  approvedWaits,
+  waitsFor,
+}: Pick<TaskPlanRow, "userDecides" | "approvedWaits" | "waitsFor">) =>
+  userDecides === 1 ||
+  approvedWaits === null ||
+  approvedWaits.some((approved) => !waitsFor.includes(approved));
 
 export interface TaskFacts {
   readonly task: InitiativeTask;
