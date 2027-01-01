@@ -372,10 +372,11 @@ function HoldRemedy({
         .
       </T>
     ) : null,
+    toDo,
+    // Last, since it has no full stop.
     cause === "task-blocked" && at !== undefined && message !== undefined ? (
       <RetryWait at={at} message={message} />
     ) : null,
-    toDo,
   ].filter((part) => part !== null);
   return parts.length === 0 ? null : (
     <p className="wrap-anywhere">

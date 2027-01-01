@@ -554,6 +554,15 @@ describe("idleCapacity", () => {
       [task("B", after("T")), canceled("R"), proposed("R")],
       { T: [], R: [] },
     ],
+    [
+      "two canceled tasks",
+      [
+        task("B", after("T")),
+        canceled("R"),
+        task("R", {}, { resolution: { outcome: "canceled", at: AT } }),
+      ],
+      { T: [] },
+    ],
     ["two removed tasks", [task("B", after("T")), task("T", after("Gone", "Gone too"))], { T: [] }],
   ])(
     "lists all that the user has to do, and only what one action alone releases: %s",

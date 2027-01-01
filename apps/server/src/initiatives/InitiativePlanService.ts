@@ -129,9 +129,6 @@ type PlannedTask = InitiativeTask & { readonly plan: InitiativeTaskPlan };
 const encodeModelSelection = Schema.encodeEffect(Schema.fromJsonString(ModelSelection));
 const decodeModelSelection = Schema.decodeUnknownEffect(Schema.fromJsonString(ModelSelection));
 const encodeList = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
-const encodeReasons = Schema.encodeEffect(
-  Schema.fromJsonString(Schema.Array(InitiativeWaitReason)),
-);
 const encodeKey = Schema.encodeEffect(
   Schema.fromJsonString(
     Schema.Struct({ host: Schema.String, repository: Schema.String, number: Schema.Int }),
@@ -472,12 +469,18 @@ const make = Effect.gen(function* () {
       const known = before.get(id)?.plan.waitsFor ?? awaited;
       const isSameSet =
         known.length === awaited.length && known.every((other) => awaited.includes(other));
+      // Written whole: a record that can't be read says nothing of what was approved.
+      const [record] = yield* sql<{ readonly details: string | null }>`
+        SELECT wait_details_json AS details FROM initiative_task_plans
+        WHERE coordinator_thread_id = ${initiativeId} AND task_id = ${id}
+      `;
+      const details = yield* InitiativeTaskService.decodeWaitDetails(record?.details).pipe(
+        Effect.orElseSucceed(() => ({})),
+      );
       // A fingerprint from before never fits again, also once the dependencies are the same again.
       yield* sql`
         UPDATE initiative_task_plans
-        SET wait_details_json = json_set(
-            COALESCE(wait_details_json, '{}'), '$.reasons', json(${yield* encodeReasons(reasons)})
-          ),
+        SET wait_details_json = ${yield* InitiativeTaskService.encodeWaitDetails({ ...details, reasons })},
           decision = decision + ${isSameSet ? 0 : 1}
         WHERE coordinator_thread_id = ${initiativeId} AND task_id = ${id}
       `;

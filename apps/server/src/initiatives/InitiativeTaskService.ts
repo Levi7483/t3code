@@ -295,7 +295,7 @@ const WaitDetailsJson = Schema.fromJsonString(
     approvedWaits: Schema.optionalKey(Schema.Array(InitiativeTaskId)),
   }),
 );
-const decodeWaitDetails = Schema.decodeUnknownEffect(WaitDetailsJson);
+export const decodeWaitDetails = Schema.decodeUnknownEffect(WaitDetailsJson);
 export const encodeWaitDetails = Schema.encodeEffect(WaitDetailsJson);
 /** Of a task that was never approved. Every new row of `initiative_task_plans` has to say so. */
 export const NO_WAIT_DETAILS = '{"reasons":[],"approvedWaits":[]}';

@@ -417,12 +417,13 @@ export const idleCapacity = (list: InitiativeTaskListResult): IdleCapacity | nul
         needs.push({ rootId: task.id, remedy: hold.remedy });
       }
       for (const other of openWaitsOf(task.plan)) {
-        if (seen.has(other)) continue;
         const next = byId.get(other);
-        if (next === undefined) {
+        // Nothing done to a canceled task ends the wait for it.
+        if (next === undefined || isCanceled(next)) {
           needs.push({ rootId: task.id, remedy: "remove-dependency" });
           continue;
         }
+        if (seen.has(other)) continue;
         seen.add(other);
         if (!holds.has(other)) {
           const { by, remedy } = standingOf(other, waiting?.findingBase === true);

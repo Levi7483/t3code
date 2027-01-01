@@ -852,6 +852,7 @@ it.effect("what is known of an approval from before its dependencies were saved 
         "Pending without",
         "Pending with",
         "Unreadable",
+        "Half readable",
         ...["Edited", "Proposed", "Ended"].flatMap((id) => [`${id} with`, `${id} without`]),
       ];
       const fresh = ["Fresh", "Canceled", "Had a worker"];
@@ -866,6 +867,10 @@ it.effect("what is known of an approval from before its dependencies were saved 
       yield* kit.sql`UPDATE initiative_task_plans SET wait_details_json = NULL, user_decides = 0`;
       yield* kit.sql`
         UPDATE initiative_task_plans SET wait_details_json = '[{' WHERE task_id = 'Unreadable'
+      `;
+      yield* kit.sql`
+        UPDATE initiative_task_plans SET wait_details_json = '{"reasons":false,"approvedWaits":[]}'
+        WHERE task_id = 'Half readable'
       `;
       yield* TICK;
       expect(yield* run.approvals).toMatchObject({
@@ -888,7 +893,9 @@ it.effect("what is known of an approval from before its dependencies were saved 
       const worker = yield* kit.startWorker("linked", run.initiativeId);
       yield* run.update("Had a worker", { worker }, "agent");
       yield* run.update("Had a worker", { worker: null }, "agent");
+      yield* run.propose([proposal("Half readable", inside)]);
       yield* run.propose([
+        proposal("Half readable", inside),
         ...both("Edited"),
         ...both("Proposed").map((edited) => ({ ...edited, description: "More" })),
         proposal("Unreadable", inside),
@@ -902,6 +909,7 @@ it.effect("what is known of an approval from before its dependencies were saved 
         "Proposed with": "approved",
         "Proposed without": "changed",
         Unreadable: "changed",
+        "Half readable": "changed",
         Canceled: "approved",
         "Had a worker": "approved",
       });
