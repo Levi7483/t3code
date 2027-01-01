@@ -11,6 +11,7 @@ import { isOneWayDoor } from "@t3tools/contracts/initiativeRun";
 import {
   type PullRequestAction,
   type PullRequestConfirmedDecision,
+  type PullRequestDetail,
   PullRequestOperationError,
   type PullRequestStack,
 } from "@t3tools/contracts/pullRequest";
@@ -68,6 +69,26 @@ interface PullRequestName {
   readonly number: number;
   readonly url?: string | undefined;
 }
+/**
+ * Whether the host still shows what `undo` is for. A host with auto-merge that doesn't say whether
+ * it is on may have it on.
+ */
+export const isUndoLeft = (
+  undo: Undo,
+  seen: Pick<PullRequestDetail, "state" | "isDraft" | "autoMergeEnabled" | "mergeQueue">,
+  hasAutoMerge: boolean,
+) =>
+  seen.state === "open" &&
+  (undo === "draft"
+    ? seen.isDraft !== true
+    : seen.mergeQueue !== undefined || (seen.autoMergeEnabled ?? hasAutoMerge));
+
+/** What the interview says of a merge that came before the hold, by the key it is saved under. */
+export const mergedProblem = (of: Pick<Row, "host" | "repository" | "number">) => ({
+  key: `merged:${nameOf(of)}`,
+  question: `Pull request #${of.number} was merged before T3 could hold it`,
+});
+
 
 const SavedPullRequest = Schema.Struct({
   host: Schema.String,
@@ -167,6 +188,7 @@ export interface PullRequestAccess {
 export interface RunThread {
   readonly runId: InitiativeRunId;
   readonly initiativeId: ThreadId;
+  readonly hasAutoMerge: boolean;
   readonly defaultBranch: string | null;
   readonly threadId: ThreadId;
   readonly projectId: ProjectId;
@@ -1158,8 +1180,7 @@ const make = Effect.gen(function* () {
           runId: row.runId,
           source: "t3",
           kind: "problem",
-          key: `merged:${nameOf(access)}`,
-          question: `Pull request #${access.number} was merged before T3 could hold it`,
+          ...mergedProblem(access),
           reason: "A one-way door came up while T3 was merging it.",
           important: true,
           pullRequestKey: keyOf(row),
@@ -1167,10 +1188,7 @@ const make = Effect.gen(function* () {
       { discard: true },
     );
     const isLeft = (undo: Undo, seen: ProviderChangeRequestDetail) =>
-      seen.state === "open" &&
-      (undo === "draft"
-        ? seen.isDraft !== true
-        : seen.autoMergeEnabled === true || seen.mergeQueue !== undefined);
+      isUndoLeft(undo, seen, access.hasAutoMerge);
     const now = yield* read;
     if (now?.state === "merged" && lands && isTaken) yield* noteMerged;
     const undos = [

@@ -2859,6 +2859,7 @@ const make = Effect.gen(function* () {
         api.getChangeRequestStack?.({ ...ref, includeDetails: false }) ?? Effect.succeed(null)
       ).pipe(Effect.mapError(toPullRequestError("stack")), Effect.map(toStack)),
       landsLayersBelow: api.capabilities.stacks === true && api.capabilities.stackActions !== true,
+      hasAutoMerge: api.capabilities.actions.includes("disable-auto-merge"),
       undo: (action) =>
         runActionAndInvalidate({ projectId, host, repository, number, action }, { kind: "server" }),
     };

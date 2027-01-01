@@ -313,13 +313,14 @@ const make = Effect.gen(function* () {
       );
       const row = yield* find;
       if (row === undefined) return;
-      const isLeft = (undo: RunPullRequestPolicy.Undo, seen: Seen) =>
-        undo === "draft" ? seen.state === "open" && seen.isDraft !== true : mergesItself(seen);
       const undos = (["disable-auto-merge", "draft"] as const).filter((undo) =>
         undo === "draft" ? !row.userReadied : row.userMerged === null,
       );
       let seen = yield* readFresh(refOf(row));
-      const due = undos.filter((undo) => isLeft(undo, seen));
+      const hasAutoMerge = seen.capabilities.actions.includes("disable-auto-merge");
+      const isLeft = (undo: RunPullRequestPolicy.Undo) =>
+        RunPullRequestPolicy.isUndoLeft(undo, seen, hasAutoMerge);
+      const due = undos.filter(isLeft);
       for (const undo of due) {
         yield* pullRequests
           .runAction({ ...refOf(row), action: undo }, { kind: "server" })
@@ -338,7 +339,7 @@ const make = Effect.gen(function* () {
         const { key, failed } = RunPullRequestPolicy.undoProblem(undo, row);
         const id = decisionId(row.runId, { key });
         const toldFailed = saved.some((one) => one.decisionId === id && one.question === failed);
-        if (isLeft(undo, seen)) yield* policy.recordUndo(row, undo, false);
+        if (isLeft(undo)) yield* policy.recordUndo(row, undo, false);
         // A draft is only worth telling when it didn't work at first.
         else if (
           seen.state === "open" &&
@@ -347,7 +348,15 @@ const make = Effect.gen(function* () {
           yield* policy.recordUndo(row, undo, true);
         }
       }
-      const isDone = !undos.some((undo) => isLeft(undo, seen));
+      if (seen.state === "merged" && row.userMerged === null) {
+        yield* saveProblem(row.runId, {
+          ...RunPullRequestPolicy.mergedProblem(row),
+          threadId: null,
+          reason: "It rests on a one-way door, and T3 found it merged when it went to hold it.",
+          row,
+        });
+      }
+      const isDone = !undos.some(isLeft);
       yield* sql.withTransaction(
         Effect.gen(function* () {
           const now = yield* find;
