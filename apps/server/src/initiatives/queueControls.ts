@@ -173,16 +173,21 @@ export interface QueueHolder {
   readonly since?: string;
 }
 
+/** Who can clear a holder now, by the same rules that decide about the change itself. */
+const clearedWith = (facts: ControlFacts, action: "resume" | "continue"): ReadonlyArray<Who> =>
+  decideControl(facts, { action, reason: action, stoppedAt: facts.stop?.at }) === null
+    ? ["coordinator", "user"]
+    : ["user"];
+
 /** What keeps every queued task from starting, with who set it and who can clear it. */
-export const queueHolders = ({
-  halt,
-  stop,
-  userLimit,
-  controls: { hold },
-  isContinueUsed,
-  isRunWorking,
-  isAtFirstQuestions,
-}: ControlFacts): ReadonlyArray<QueueHolder> => {
+export const queueHolders = (facts: ControlFacts): ReadonlyArray<QueueHolder> => {
+  const {
+    halt,
+    stop,
+    userLimit,
+    controls: { hold },
+    isAtFirstQuestions,
+  } = facts;
   const user = { by: "user", clearedBy: ["user"] } as const;
   const holders: ReadonlyArray<QueueHolder | null> = [
     halt === "archived"
@@ -203,7 +208,7 @@ export const queueHolders = ({
       ? {
           kind: "two-failures",
           by: "t3",
-          clearedBy: isRunWorking || isContinueUsed ? ["user"] : ["coordinator", "user"],
+          clearedBy: clearedWith(facts, "continue"),
           reason: stop.reason ?? "Two workers in a row failed.",
           since: stop.at,
         }
@@ -216,7 +221,7 @@ export const queueHolders = ({
       : {
           kind: "coordinator-hold",
           by: "coordinator",
-          clearedBy: ["coordinator", "user"],
+          clearedBy: clearedWith(facts, "resume"),
           reason: `You hold the queue${hold.until === null ? "" : ` until ${hold.until}`}: ${hold.reason}`,
           since: hold.at,
         },
@@ -232,11 +237,17 @@ export const queueHolders = ({
   return holders.filter((holder) => holder !== null);
 };
 
+const isoOf = (text: string) =>
+  Option.getOrNull(Option.map(DateTime.make(text), DateTime.formatIso));
+
 /** The time as T3 saves it, or null for what isn't a time with its zone. */
-export const parseUntil = (text: string) =>
-  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/i.test(text)
-    ? Option.getOrNull(Option.map(DateTime.make(text), DateTime.formatIso))
-    : null;
+export const parseUntil = (text: string) => {
+  const day = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/i.exec(
+    text,
+  )?.[1];
+  // A day that doesn't exist, like February 29 in most years, would be read as a later one.
+  return day !== undefined && isoOf(`${day}T00:00:00Z`)?.startsWith(day) ? isoOf(text) : null;
+};
 
 /**
  * Why the coordinator may not make this change, or null when it may. It can only slow the queue

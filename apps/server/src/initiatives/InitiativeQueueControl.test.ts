@@ -253,6 +253,15 @@ describe("what the user set stays, and the coordinator hears why", () => {
     ],
     ["two failures", (website, kit) => twoFail(kit, website), [null, null, null, null]],
     [
+      "two failures and user limit 0",
+      (website, kit) =>
+        Effect.andThen(
+          twoFail(kit, website),
+          kit.sql`UPDATE initiative_queues SET worker_limit = 0`,
+        ),
+      [null, noLimit, noLimit, noLimit],
+    ],
+    [
       "two failures in a run",
       (website, kit) => Effect.andThen(openRun(website), twoFail(kit, website)),
       [null, null, null, inRun],
@@ -279,6 +288,7 @@ describe("what the user set stays, and the coordinator hears why", () => {
           const [queue] = yield* kit.sql<{ readonly at: string | null }>`
             SELECT stopped_at AS "at" FROM initiative_queues
           `;
+          const { holders } = yield* website.readQueue({});
           const result = yield* website.control({
             action,
             ...(action === "hold" ? { until: HOUR } : {}),
@@ -286,6 +296,12 @@ describe("what the user set stays, and the coordinator hears why", () => {
             ...(action === "continue" ? { stoppedAt: queue!.at ?? HOUR } : {}),
           });
           const refusal = expected[index]!;
+          // The read names the coordinator exactly where it may act.
+          const kind = { resume: "coordinator-hold", continue: "two-failures" }[action as string];
+          const holder = holders.find((found) => found.kind === kind);
+          if (holder !== undefined) {
+            expect(holder.clearedBy.includes("coordinator")).toBe(refusal === null);
+          }
           expect(result.applied).toBe(refusal === null);
           if (refusal !== null) expect(result.message).toBe(refusal);
           const [newest] = yield* website.queueHistory;
@@ -328,11 +344,12 @@ it.effect("a request that makes no sense is refused before anything else, and sa
         now,
         "1970-01-01T00:29:59Z",
         "1970-01-01T09:00:00",
+        "1970-02-29T09:00:00Z",
         "+010000-01-01",
       ];
       for (const until of ends) expect(yield* told({ action: "hold", until })).toBe(time);
       expect((yield* queueOf(website)).coordinator).toMatchObject({ limit: null, hold: null });
-      expect(yield* rows(kit)).toBe(15);
+      expect(yield* rows(kit)).toBe(16);
 
       // C2. Nothing else that is wrong lets a hold without an end through during a run.
       yield* openRun(website);
@@ -466,6 +483,7 @@ it.effect("a request id names one request, whatever became of it", () =>
         { ...hold, reason: "Another" },
         { ...tooMany, limit: 2 },
         { ...tooMany, action: "resume" as const },
+        { ...hold, stoppedAt: HOUR },
       ]) {
         expect(yield* failure(website.control(other))).toEqual({
           reason: "invalid",
@@ -672,6 +690,64 @@ it.effect("only what the user really changes lifts the hold and the limit", () =
       const shown = yield* seq;
       yield* website.lift(shown);
       expect((yield* failure(website.lift(shown))).message).toBe(outdated);
+    }),
+  ),
+);
+
+it.effect("a Stop that nothing has looked at yet outlives the user's resume", () =>
+  withInitiative((website) =>
+    Effect.gen(function* () {
+      yield* website.control({ action: "hold" });
+      const at = yield* stop(website);
+      yield* website.pause;
+      yield* website.resume;
+      expect(yield* queueOf(website)).toMatchObject({
+        stopped: { at },
+        coordinator: { hold: null },
+      });
+    }),
+  ),
+);
+
+it.effect("what the user does to one initiative gives another's coordinator nothing", () =>
+  withInitiative((website, kit) =>
+    Effect.gen(function* () {
+      const other = yield* kit.createInitiative("other", website.projectId);
+      const go = Effect.flatMap(twoFail(kit, website), (stoppedAt) =>
+        website.control({ action: "continue", stoppedAt }),
+      );
+      expect((yield* go).applied).toBe(true);
+      yield* other.control({ action: "hold" });
+      yield* other.continueQueue(yield* twoFail(kit, other));
+      expect((yield* other.queueHistory)[0]).toMatchObject({ actor: "user", action: "continue" });
+      expect((yield* go).applied).toBe(false);
+    }),
+  ),
+);
+
+it.effect("an archived initiative keeps the hold until it is back", () =>
+  withInitiative((website) =>
+    Effect.gen(function* () {
+      yield* website.control({ action: "hold" });
+      yield* website.archive;
+      const { seq } = (yield* queueOf(website)).coordinator!;
+      expect((yield* failure(website.lift(seq))).reason).toBe("wrong-status");
+      expect((yield* queueOf(website)).coordinator).toMatchObject({ seq, hold: { until: null } });
+    }),
+  ),
+);
+
+it.effect("a long queue can be read to its end", () =>
+  withInitiative((website) =>
+    Effect.gen(function* () {
+      const ids = Array.from({ length: 51 }, (_, index) => `T${index + 1}`);
+      for (const from of [0, 20, 40]) yield* approve(website, ids.slice(from, from + 20));
+      const first = yield* website.readQueue({});
+      expect(first).toMatchObject({ queuedTotal: 51, nextOffset: 50 });
+      const last = yield* website.readQueue({ offset: 50 });
+      expect(last).toMatchObject({ queuedTotal: 51 });
+      expect(last.nextOffset).toBeUndefined();
+      expect([...first.queued, ...last.queued].map(({ id }) => id)).toEqual(ids);
     }),
   ),
 );

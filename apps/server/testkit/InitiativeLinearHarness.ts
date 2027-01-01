@@ -622,6 +622,7 @@ const makeKit = (linear: FakeLinear, outside: Outside) =>
               ...input,
             }),
           ),
+        readQueue: (page: { readonly offset?: number }) => controls.read(initiativeId, page.offset),
         lift: (seq: number) => controls.lift({ initiativeId, seq }),
         queueHistory: Effect.map(controls.history(initiativeId), ({ actions }) => actions),
         /** The tasks with their plans, and the queue, as a client's list shows them. */

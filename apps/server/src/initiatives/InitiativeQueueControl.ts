@@ -74,7 +74,11 @@ export class InitiativeQueueControl extends Context.Service<
       InitiativeTaskError
     >;
     /** What holds the queue and each task in it, as the coordinator may know it. */
-    readonly read: (initiativeId: ThreadId) => Effect.Effect<
+    readonly read: (
+      initiativeId: ThreadId,
+      /** The queued task to start at. */
+      offset?: number,
+    ) => Effect.Effect<
       {
         readonly limit: {
           readonly user: number;
@@ -94,6 +98,8 @@ export class InitiativeQueueControl extends Context.Service<
             }
         >;
         readonly queuedTotal: number;
+        /** Where to read on, when there are more. */
+        readonly nextOffset?: number;
         readonly actions: InitiativeQueueHistoryResult["actions"];
         readonly note?: string;
       },
@@ -341,13 +347,14 @@ const make = Effect.gen(function* () {
   );
 
   const read: InitiativeQueueControl["Service"]["read"] = Effect.fn("InitiativeQueueControl.read")(
-    function* (initiativeId) {
+    function* (initiativeId, offset = 0) {
       // Saves a Stop that was pressed since the last look, so that it is among the holders.
       yield* tasks.transact(Effect.void);
       const facts = yield* readFacts(initiativeId);
       const list = Option.getOrThrow(yield* Stream.runHead(queue.subscribeList(initiativeId)));
       const { limit, hold } = facts.controls;
       const queued = list.tasks.filter(({ plan }) => plan?.queued || plan?.starting);
+      const end = offset + READ_TASKS;
       const running = list.queue?.running ?? null;
       return {
         limit: {
@@ -361,7 +368,7 @@ const make = Effect.gen(function* () {
         running,
         holders: queueHolders(facts),
         stoppedAt: facts.stop?.at ?? null,
-        queued: queued.slice(0, READ_TASKS).map(({ id, title, plan }) => ({
+        queued: queued.slice(offset, end).map(({ id, title, plan }) => ({
           id,
           title,
           ...(plan?.starting ? { starting: true as const } : {}),
@@ -369,6 +376,7 @@ const make = Effect.gen(function* () {
           ...(plan?.problem === undefined ? {} : { problem: plan.problem }),
         })),
         queuedTotal: queued.length,
+        ...(end < queued.length ? { nextOffset: end } : {}),
         actions: yield* readActions(initiativeId, READ_ACTIONS),
         ...(running === null
           ? {

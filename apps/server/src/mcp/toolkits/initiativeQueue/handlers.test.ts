@@ -92,7 +92,7 @@ it.effect("the coordinator reads what holds its queue, and who can clear it", ()
           {
             kind: "coordinator-hold",
             by: "coordinator",
-            clearedBy: ["coordinator", "user"],
+            clearedBy: ["user"],
             reason: "You hold the queue: Disk is low",
             since: AT,
           },

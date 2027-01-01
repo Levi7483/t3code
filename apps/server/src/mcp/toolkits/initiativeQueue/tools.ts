@@ -32,7 +32,13 @@ const QueueReadTool = Tool.make("initiative_queue_read", {
   ...shared,
   description:
     "Read this initiative's queue: the user's worker limit and yours, how many workers run, what holds the queue and who can clear it, why each approved task waits, and the latest actions. Changes nothing.",
-  parameters: Tool.EmptyParams,
+  parameters: Schema.Struct({
+    offset: Schema.optionalKey(
+      Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+        description: "Queued task to start at. Pass nextOffset to read on.",
+      }),
+    ),
+  }),
   success: Schema.Struct({
     limit: Schema.Struct({
       user: Schema.Int,
@@ -60,6 +66,7 @@ const QueueReadTool = Tool.make("initiative_queue_read", {
       }),
     ),
     queuedTotal: Schema.Int,
+    nextOffset: Schema.optionalKey(Schema.Int),
     actions: Schema.Array(InitiativeQueueAction),
     note: Schema.optionalKey(Schema.String),
   }),

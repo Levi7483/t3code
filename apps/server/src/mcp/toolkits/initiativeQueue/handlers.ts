@@ -29,8 +29,10 @@ const coordinating = Effect.gen(function* () {
 });
 
 export const layer = McpToolAccess.toLayer(InitiativeQueueToolkit, {
-  initiative_queue_read: McpToolAccess.reads(() =>
-    Effect.flatMap(coordinating, ({ queue, initiativeId }) => orFailure(queue.read(initiativeId))),
+  initiative_queue_read: McpToolAccess.reads(({ offset }) =>
+    Effect.flatMap(coordinating, ({ queue, initiativeId }) =>
+      orFailure(queue.read(initiativeId, offset)),
+    ),
   ),
   initiative_queue_control: McpToolAccess.writes(
     (request) =>
