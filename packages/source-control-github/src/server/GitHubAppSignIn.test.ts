@@ -394,6 +394,21 @@ describe("GitHub requests with the app sign-in", () => {
     }).pipe(Effect.provide(layer));
   });
 
+  it.effect("doesn't ask again with the user's own credential when it may no longer send", () => {
+    const { layer, requests } = harness({
+      signIns: { "github.com": session() },
+      handle: () => ({ status: 404, body: {} }),
+    });
+    return Effect.gen(function* () {
+      const maySend = Effect.sync(() => requests.length === 0);
+      yield* readUser.pipe(
+        Effect.provideService(GitHubRequestPolicy.MaySend, maySend),
+        Effect.exit,
+      );
+      expect(requests.map((sent) => sent.token)).toEqual(["ghu_current"]);
+    }).pipe(Effect.provide(layer));
+  });
+
   it.effect("asks again when GitHub says the resource is not accessible by integration", () => {
     const { layer, requests } = harness({
       signIns: { "github.com": session() },

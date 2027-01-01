@@ -201,6 +201,94 @@ describe("GitHubRest", () => {
     },
   );
 
+  const STACK = {
+    stackNumber: 3,
+    expectedStackHeads: [{ number: 7, headSha: "abc123" }],
+  };
+  it.effect.each([
+    { name: "a merge", action: "merge", stack: {}, sent: [] },
+    { name: "auto-merge", action: "enable-auto-merge", stack: {}, sent: [] },
+    { name: "a place in the merge queue", action: "merge", stack: {}, sent: [], queue: true },
+    { name: "a merge of a stack", action: "merge", stack: STACK, sent: [] },
+    { name: "auto-merge of a stack", action: "enable-auto-merge", stack: STACK, sent: [] },
+    {
+      name: "the merge that a stack's auto-merge falls back to",
+      action: "enable-auto-merge",
+      stack: STACK,
+      sent: ["EnablePullRequestAutoMerge"],
+    },
+  ] as const)("asks right before it sends $name whether it still may", (input) => {
+    const { action, stack, sent: allowed } = input;
+    const sent: Array<string> = [];
+    const askedAt: Array<number> = [];
+    const pullRequest = {
+      id: "PR_7",
+      headRefOid: "abc123",
+      baseRefName: "main",
+      mergeStateStatus: action === "merge" ? "CLEAN" : "BLOCKED",
+      isInMergeQueue: false,
+      isMergeQueueEnabled: "queue" in input,
+      stack: null,
+      baseRef: null,
+    };
+    const { layer, requests } = harness((request) => {
+      if (request.url.includes("/merge-async")) {
+        sent.push("merge-async");
+        return json({ status: "merged", details: {} });
+      }
+      if (request.url.includes("/stacks")) {
+        const layers = [
+          { number: 7, head: { ref: "feature", sha: "abc123" }, state: "open", draft: false },
+        ];
+        const url = "https://api.github.com/repos/acme/web/stacks/3";
+        return json([{ number: 3, url, base: { ref: "main" }, pull_requests: layers }]);
+      }
+      const { operationName } = JSON.parse(
+        request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "{}",
+      ) as { operationName: string };
+      if (/^(?:Enable|Enqueue|Merge)PullRequest/u.test(operationName)) {
+        sent.push(operationName);
+        return json({ data: null, errors: [{ message: "Pull request is already mergeable" }] });
+      }
+      const methods = { mergeCommitAllowed: true, squashMergeAllowed: true };
+      const rules = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };
+      return json({
+        data: {
+          repository: {
+            ...methods,
+            rebaseMergeAllowed: true,
+            autoMergeAllowed: true,
+            pullRequest,
+            ref: { rules, refUpdateRule: null },
+          },
+        },
+      });
+    });
+    return Effect.gen(function* () {
+      const api = yield* GitHubPullRequestApi.make.pipe(Effect.provide(GitHubAppAccess.layer));
+      yield* Effect.exit(
+        api.runPullRequestAction({
+          cwd: "/w",
+          repository: "acme/web",
+          host: "github.com",
+          number: 7,
+          action,
+          ...stack,
+          maySend: Effect.sync(() => {
+            askedAt.push(requests.length);
+            return sent.length < allowed.length;
+          }),
+        }),
+      );
+      expect(sent).toEqual(allowed);
+      // The last one asked is the one that isn't sent.
+      expect(askedAt).toHaveLength(allowed.length + 1);
+      expect(askedAt.at(-1)).toBe(requests.length);
+    }).pipe(
+      Effect.provide(Layer.mergeAll(layer, TestSourceControlHost.layer(), NodeServices.layer)),
+    );
+  });
+
   it.live("routes REST and GraphQL through gh's plain HTTP Unix socket", () =>
     Effect.gen(function* () {
       const directory = yield* Effect.acquireRelease(

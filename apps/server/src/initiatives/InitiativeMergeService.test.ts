@@ -14,6 +14,7 @@ import * as Fiber from "effect/Fiber";
 import * as Statement from "effect/sql/Statement";
 import * as TestClock from "effect/testing/TestClock";
 
+import { withHeldPullRequests } from "../../testkit/HeldPullRequestHarness.ts";
 import { fileDatabase } from "../../testkit/InitiativeLinearHarness.ts";
 import { type InitiativeRunKit, runId, withRuns } from "../../testkit/InitiativeRunHarness.ts";
 import * as service from "./InitiativeMergeService.ts";
@@ -27,6 +28,7 @@ const named = (number: number, expectedBaseBranch = "main") => ({
 });
 const first = named(1);
 const caller = { kind: "thread", threadId: ThreadId.make("team") } as const;
+const at = "2030-01-01T00:00:00Z";
 const epoch = Date.parse("2030-01-02T00:00:00Z");
 const ready = (number: number): InstructedMergeRead => ({
   number,
@@ -185,7 +187,7 @@ const setup = Effect.fn("setup")(function* (kit: InitiativeRunKit) {
     kit.runs
       .open({ runId: runId("team-run"), initiativeId, goal: "Ship it", supervised })
       .pipe(Effect.orDie, Effect.asVoid);
-  return { say, status, replyTo, startAutonomousRun };
+  return { say, status, replyTo, startAutonomousRun, initiativeId };
 });
 const fixture = Effect.fn("fixture")(function* (kit: InitiativeRunKit) {
   const messages = yield* setup(kit);
@@ -871,4 +873,58 @@ it.effect(
         expect(scans).toBe(1);
       }),
     ),
+);
+
+it.effect("a pull request held again during the last read is refused, and the others merge", () =>
+  TestClock.setTime(epoch).pipe(
+    Effect.andThen(
+      withHeldPullRequests((kit) =>
+        Effect.gen(function* () {
+          const { say, startAutonomousRun, initiativeId } = yield* setup(kit);
+          const merges = yield* service.make(kit.pullRequests, {
+            judgeMergeInstruction: () => Effect.die("The instruction is clear."),
+          });
+          yield* startAutonomousRun(false);
+          const id = runId("team-run");
+          yield* kit.runs.move({ runId: id, from: ["first-questions"], to: "running" });
+          // #1 has the work of #12, which nobody has recorded.
+          yield* kit.repository.branch("feature-12");
+          yield* kit.repository.branch("feature-1", "feature-12");
+          yield* kit.repository.branch("feature-2");
+          for (const number of [12, 1, 2]) yield* kit.hosted(number);
+          const worker = yield* kit.worker("worker", initiativeId);
+          const headSha = yield* kit.repository.headOf("feature-12");
+          const row = yield* kit.join(worker.id, 12, { headSha });
+          yield* kit.end(id);
+          yield* kit.runs.updatePullRequest(row!, { state: "released", readyAt: at });
+          yield* say("merge #1 and #2");
+          kit.host.beforeWrite = Effect.gen(function* () {
+            kit.host.beforeWrite = Effect.void;
+            const { decision } = yield* kit.decide(worker.id, { undoable: false });
+            // Answered, but not finished.
+            yield* kit.setDecision(decision.decisionId, { answer: "keep" });
+          }).pipe(Effect.orDie);
+          const merge = Effect.gen(function* () {
+            const pullRequests = yield* Effect.forEach([1, 2], (number) =>
+              Effect.map(kit.repository.headOf(`feature-${number}`), (expectedHeadSha) => ({
+                ...named(number),
+                expectedHeadSha,
+              })),
+            );
+            const { results } = yield* merges.merge(caller, { messageId: "m", pullRequests });
+            return results.map(({ status }) => status);
+          });
+          expect(yield* merge).toEqual(["refused", "merged"]);
+          expect(
+            yield* kit.sql`SELECT number, state FROM initiative_merge_instructions ORDER BY number`,
+          ).toEqual([
+            { number: 1, state: "bound" },
+            { number: 2, state: "merged" },
+          ]);
+          expect(yield* merge).toEqual(["refused", "already-used"]);
+          expect(kit.host.writes).toEqual(["merge #2"]);
+        }),
+      ),
+    ),
+  ),
 );

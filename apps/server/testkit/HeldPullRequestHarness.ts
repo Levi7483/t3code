@@ -3,6 +3,7 @@ import type { InitiativeRunId } from "@t3tools/contracts/initiativeRun";
 import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
 import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import {
+  type InstructedMergeRead,
   type ProviderChangeRequestDetail,
   PullRequestProviderError,
   type PullRequestProviderApi,
@@ -176,9 +177,13 @@ export const makeFakeHost = (kind: FakeHostKind = "github") => {
     namesStack: true,
     down: false,
     /** Goes on while the host is being read. */
-    onRead: Effect.void,
+    onRead: Effect.void as Effect.Effect<void>,
+    /** Goes on once T3 has prepared an action, just before the host gets it. */
+    beforeWrite: Effect.void as Effect.Effect<void>,
     /** Goes on while the host carries out an action. */
-    onWrite: Effect.void,
+    onWrite: Effect.void as Effect.Effect<void>,
+    /** What the host does with a text or title it got. */
+    onText: Effect.void as Effect.Effect<void>,
     /**
      * `refuses` changes nothing, and `ignores` neither but says that it did; `loses-answer` acts
      * and then fails; `hangs` never answers.
@@ -206,9 +211,28 @@ export const makeFakeHost = (kind: FakeHostKind = "github") => {
     read("getChangeRequest", () => pullRequests.get(number)!);
   const write = (name: string, { number }: { readonly number: number }) =>
     Effect.sync(() => void host.writes.push(`${name} #${number}`));
+  const readInstructed = (number: number): InstructedMergeRead => {
+    const { headSha, headBranch, baseBranch, createdAt, state } = pullRequests.get(number)!;
+    return {
+      number,
+      repository: REPOSITORY,
+      headSha: headSha!,
+      headBranch,
+      fromFork: false,
+      baseBranch,
+      defaultBranch: "main",
+      createdAt,
+      state,
+      checks: "none",
+      blocker: null,
+      stack: null,
+    };
+  };
   const base = fakePullRequestProvider(kind);
   const api: PullRequestProviderApi = {
     ...base,
+    readForInstructedMerge: ({ number }) =>
+      read("readForInstructedMerge", () => readInstructed(number)),
     capabilities: {
       ...base.capabilities,
       actions: ACTIONS,
@@ -252,6 +276,12 @@ export const makeFakeHost = (kind: FakeHostKind = "github") => {
     linkChangeRequestStack: () => Effect.succeed(null),
     runAction: (input) =>
       Effect.gen(function* () {
+        yield* host.beforeWrite;
+        // As on GitHub: both are asked right before the request.
+        const { directOnly, maySend } = input;
+        if (directOnly && !(yield* directOnly.beforeSend(readInstructed(input.number))))
+          return yield* failed("runAction");
+        if (maySend !== undefined && !(yield* maySend)) return yield* failed("runAction");
         host.readsBeforeWrite = host.reads;
         host.pinned.push(input.expectedHeadSha);
         yield* write(input.action, input);
@@ -271,8 +301,8 @@ export const makeFakeHost = (kind: FakeHostKind = "github") => {
         host.set(input.number, change[input.action] ?? {});
         if (host.action === "loses-answer") return yield* failed("runAction");
       }),
-    updateChangeRequest: (input) => write("update", input),
-    comment: (input) => write("comment", input),
+    updateChangeRequest: (input) => Effect.andThen(write("update", input), host.onText),
+    comment: (input) => Effect.andThen(write("comment", input), host.onText),
     updateComment: (input) => write("update comment", input),
     submitReview: (input) => write("review", input),
     replyToThread: (input) => write("reply", input),
@@ -323,6 +353,7 @@ const makeHeldKit = Effect.fn("makeHeldKit")(function* (
   const harness = yield* makePullRequestServiceHarness({
     projects: [project],
     providers: [host.api],
+    origin: () => `${host.host}/${REPOSITORY}`,
     initiatives: Layer.mergeAll(
       Layer.succeed(SqlClient.SqlClient, kit.sql),
       Layer.succeed(InitiativeStore.InitiativeStore, kit.store),
