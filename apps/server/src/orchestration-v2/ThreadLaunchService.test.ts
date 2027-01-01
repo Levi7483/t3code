@@ -689,14 +689,23 @@ it.effect("an agent's workers wait in line for disk space, and the user's thread
         assert.isNull(stopped.thread.worktreePath);
 
         // A failed setup gave its space back, and trying again waits before the setup script.
-        freeGiB = 5;
         yield* tracker.awaitWorkspaceRelease(second.threadId);
-        yield* launches.retryPreparation({
-          ...second,
-          commandId: CommandId.make("command:disk:retry"),
-        });
+        const retry = (name: string) =>
+          launches.retryPreparation({
+            ...second,
+            commandId: CommandId.make(`command:disk:retry:${name}`),
+          });
+        failing.add(second.threadId);
+        yield* retry("first");
+        yield* preparationSettled(second.threadId);
+        yield* tracker.awaitWorkspaceRelease(second.threadId);
+        freeGiB = 5;
+        yield* retry("second");
         yield* waits(second.threadId, "setup-script");
         const setups = fixture.setupCalls.length;
+        const waiting = yield* tracker.get(second.threadId);
+        // An older request sent again starts nothing next to the one that waits.
+        assert.isTrue((yield* retry("first")).replayed);
         freeGiB = 13;
         yield* TestClock.adjust("1 minute");
         yield* tracker.awaitWorkspaceRelease(second.threadId);
@@ -704,6 +713,7 @@ it.effect("an agent's workers wait in line for disk space, and the user's thread
         assert.equal(runs[0]?.status, "starting");
         assert.lengthOf(fixture.setupCalls, setups + 1);
         const finished = yield* tracker.get(second.threadId);
+        assert.equal(finished?.attemptId, waiting?.attemptId);
         assert.isTrue(finished?.stages.every(({ detail }) => !detail?.includes("disk space")));
       }).pipe(Effect.provide(fixture.layer));
     }),

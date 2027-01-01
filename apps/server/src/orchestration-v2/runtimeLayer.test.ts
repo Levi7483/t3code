@@ -5056,6 +5056,55 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
   );
 
   it.effect.each([
+    { trigger: "startup", how: "restarted" },
+    { trigger: "shutdown", how: "shut down" },
+  ] as const)(
+    "a $trigger during the setup of an existing worktree outside an initiative cancels the run",
+    ({ trigger, how }) =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        const threadId = ThreadId.make(`cut-existing-worktree-${trigger}`);
+        const projectId = ProjectId.make(`${threadId}:project`);
+        yield* seedProject({
+          projectId,
+          title: "Project",
+          workspaceRoot: process.cwd(),
+          defaultModelSelection: modelSelection,
+          createdAt: DateTime.formatIso(yield* DateTime.now),
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`${threadId}:create`),
+          threadId,
+          projectId,
+          title: "Own work",
+          createdBy: "user",
+          creationSource: "web",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: process.cwd(),
+          initialMessage: {
+            messageId: MessageId.make(`${threadId}:first`),
+            text: "Run the checks",
+            attachments: [],
+            workspaceStrategy: { type: "worktree", baseRef: "main" },
+          },
+        });
+        yield* recovery.reconcile(trigger);
+        const { runs, turnItems } = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(runs[0]?.status, "cancelled");
+        assert.isFalse(turnItems.some((item) => item.type === "run_interrupt_result"));
+        assert.deepEqual(
+          turnItems.flatMap((item) => (item.type === "system_notice" ? [item.message] : [])),
+          [`Cancelled because the server ${how} before the provider work completed.`],
+        );
+      }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+
+  it.effect.each([
     { workspace: "root", trigger: "startup", createdBy: "user" },
     { workspace: "root", trigger: "shutdown", createdBy: "user" },
     { workspace: "existing_worktree", trigger: "startup", createdBy: "user" },
