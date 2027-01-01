@@ -17,8 +17,9 @@ export const INITIATIVE_RUN_QUESTION_MAX_CHARS = 1_000;
 /** Of an option's label, and of its description. */
 export const INITIATIVE_RUN_OPTION_MAX_CHARS = 300;
 export const INITIATIVE_RUN_OPTIONS_MAX = 10;
-/** Of a choice, of its reason, and of its evidence. */
+/** Of a choice, of its reason, of what can't be undone, and of its evidence. */
 export const INITIATIVE_RUN_TEXT_MAX_CHARS = 2_000;
+export const INITIATIVE_RUN_GROUP_MAX_CHARS = 300;
 export const INITIATIVE_RUN_DECISIONS_MAX = 500;
 
 /** Chosen by the client that opens the run, so a repeated click opens one. */
@@ -166,16 +167,25 @@ export const isOneWayDoor = ({
   undoable,
 }: Pick<InitiativeRunDecision, "kind" | "undoable">) => kind === "decision" && undoable !== true;
 
+/** The saved `header` of a permission that is in no group. */
+export const NO_PERMISSION_GROUP = " ";
+
 /**
  * Whether a saved item is a step that awaits the user's permission. It has no kind of its own, so
- * that older clients and servers show it as left for the user. Clients go by `awaitsPermission`.
+ * that older clients and servers show it as left for the user. Its header tells it from what an
+ * older server saved as left for the user, which has none. Clients go by `awaitsPermission`.
  */
 export const isPermission = ({
   kind,
   undoable,
   choice,
-}: Pick<InitiativeRunDecision, "kind" | "undoable" | "choice">) =>
-  kind === "left-for-you" && undoable === true && choice !== null && choice.trim() !== "";
+  header,
+}: Pick<InitiativeRunDecision, "kind" | "undoable" | "choice" | "header">) =>
+  kind === "left-for-you" &&
+  undoable === true &&
+  choice !== null &&
+  choice.trim() !== "" &&
+  header !== "";
 
 const CONSEQUENCE_START = "Can't be undone later: ";
 

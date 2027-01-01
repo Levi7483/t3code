@@ -45,7 +45,7 @@ const listOf = (items: ReadonlyArray<Shown>) =>
         ...(isPermission(item)
           ? [
               `  Prepared: ${item.choice}`,
-              ...(item.header === "" ? [] : [`  Group: "${item.header}"`]),
+              ...(item.header.trim() === "" ? [] : [`  Group: "${item.header}"`]),
             ]
           : [
               `  Choice: ${item.choice ?? "not recorded"}`,

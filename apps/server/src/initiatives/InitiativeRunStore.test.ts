@@ -1195,6 +1195,7 @@ it.effect("E2: a one-way decision is saved only with what can't be undone later"
         // It can't be both.
         ["new", { ...complete, ...said }, { missing: "undoable" }],
         ["new", unsaid, { missing: "undoable" }],
+        ["new", { ...complete, reason: withStart("Small") }, { missing: "undoable" }],
         ["new", { ...unsaid, ...said }, { missing: "undoable" }],
         ["one-way", { choice: "Luxon" }, { reason: withStart("Built in"), required: true }],
         ["one-way", { reason: "Small" }, { missing: "consequence" }],
@@ -1383,6 +1384,12 @@ it.effect("a decision, or a question T3 caught, can't become a permission", () =
       expect(yield* runs.decisions(id)).toEqual(saved);
       // E10: nobody said whether it can be undone.
       expect(isAnswerRequired(saved[0]!)).toBe(true);
+      // Nor after its agent left it to the user.
+      const left = { id: asked.decisionId, kind: "left-for-you" } as const;
+      expect((yield* runs.record({ ...agent, ...left })).decision.kind).toBe("left-for-you");
+      const { question: _, ...rest } = step;
+      const again = runs.record({ ...agent, ...rest, id: asked.decisionId });
+      expect(yield* refusal(again)).toMatchObject({ reason: "invalid" });
     }),
   ),
 );

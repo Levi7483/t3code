@@ -1574,6 +1574,7 @@ const make = Effect.gen(function* () {
                     kind: decision.kind,
                     question: decision.question,
                     choice: decision.choice,
+                    reason: decision.reason,
                     undoable: decision.undoable,
                     changedTo: decision.changedTo,
                     reworkState: decision.reworkState,

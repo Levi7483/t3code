@@ -1,4 +1,4 @@
-import type { InitiativeRunError } from "@t3tools/contracts/initiativeRun";
+import { type InitiativeRunError, isPermission } from "@t3tools/contracts/initiativeRun";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 
@@ -27,7 +27,7 @@ const orFailure = <A, R>(
 
 export const layer = McpToolAccess.toLayer(InitiativeRunToolkit, {
   initiative_run_record: McpToolAccess.writes(
-    ({ none, tasks, kind, consequence, group, ...decision }) =>
+    ({ none, tasks, ...decision }) =>
       Effect.gen(function* () {
         const { thread } = yield* McpInvocationContext.McpInvocationContext;
         const runs = yield* InitiativeRunStore.InitiativeRunStore;
@@ -46,19 +46,12 @@ export const layer = McpToolAccess.toLayer(InitiativeRunToolkit, {
           }
           return { id: null, note: "Nothing was saved." };
         }
-        // The store can't save these yet, and dropping one would hide it from the user.
-        if (kind === "permission" || consequence !== undefined || group !== undefined) {
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: "This server can't save a permission, consequence or group yet.",
-          });
-        }
         const {
           outcome,
           decision: saved,
           replaced,
         } = yield* orFailure(
-          runs.record({ threadId, source: "agent", ...decision, kind, taskIds: tasks }),
+          runs.record({ threadId, source: "agent", ...decision, taskIds: tasks }),
         );
         if (outcome !== "answered") {
           return {
@@ -67,6 +60,12 @@ export const layer = McpToolAccess.toLayer(InitiativeRunToolkit, {
               replaced === null
                 ? "Saved."
                 : `Saved. This replaced your earlier choice "${replaced}". If they are two decisions, save the earlier one again with a more specific question.`,
+          };
+        }
+        if (isPermission(saved)) {
+          return {
+            id: saved.decisionId,
+            note: "The user has allowed this as it is saved, so it can't change any more. Don't do it until T3 Code tells the coordinator to.",
           };
         }
         const answer =

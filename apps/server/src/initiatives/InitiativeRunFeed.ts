@@ -299,7 +299,7 @@ const make = Effect.gen(function* () {
           source: decision.source,
           threadId: decision.threadId,
           taskIds: decision.taskIds,
-          header: decision.header,
+          header: isPermission(decision) ? decision.header.trim() : decision.header,
           question: decision.question,
           options: decision.options,
           choice: decision.choice,

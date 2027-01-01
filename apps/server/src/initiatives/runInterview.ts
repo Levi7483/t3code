@@ -129,15 +129,19 @@ export const decisionsMeant = <
   );
 
 const DECISION_FIELDS = ["question", "choice", "reason", "confidence", "undoable"] as const;
+const PERMISSION_FIELDS = ["question", "choice", "reason", "undoable"] as const;
 
 /** What an agent still has to pass before the item can be saved as this kind. */
 export const missingFields = (
-  kind: InitiativeRunDecisionKind,
+  kind: InitiativeRunDecisionKind | "permission",
   item: { readonly [Field in (typeof DECISION_FIELDS)[number]]?: unknown },
 ) =>
-  (kind === "decision" ? DECISION_FIELDS : (["question"] as const)).filter(
-    (field) => item[field] === undefined || item[field] === null,
-  );
+  (kind === "decision"
+    ? DECISION_FIELDS
+    : kind === "permission"
+      ? PERMISSION_FIELDS
+      : (["question"] as const)
+  ).filter((field) => item[field] === undefined || item[field] === null);
 
 interface PullRequestKey {
   readonly host: string;
