@@ -654,7 +654,13 @@ const make = Effect.gen(function* () {
       JOIN initiative_task_plans p
         ON p.coordinator_thread_id = t.coordinator_thread_id AND p.task_id = t.task_id
       WHERE t.coordinator_thread_id = ${found.initiativeId}
+    const branches = yield* sql<{ readonly branch: string }>`
+      SELECT DISTINCT head_branch AS "branch" FROM initiative_run_pull_requests
+      WHERE state = 'released' AND head_branch IS NOT NULL
+        AND host = ${host} AND repository = ${repository}
+    `.pipe(NodeSqliteClient.readOnly);
         AND t.worker_thread_id IN (SELECT thread_id FROM above)
+      released: new Set(branches.map(({ branch }) => branch)),
         AND (p.rework_pr_json IS NOT NULL OR p.base_pr_json IS NOT NULL)
       ORDER BY p.rework_pr_json IS NULL, t.worker_thread_id <> ${threadId}
       LIMIT 1
@@ -850,6 +856,7 @@ const make = Effect.gen(function* () {
       NodeSqliteClient.readOnly,
       Effect.map((rows) =>
         rows.some((row) => isSamePullRequest({ ...row, number }, { host, repository, number, url }))
+        released: facts.released,
           ? LEFT_DRAFT
           : null,
       ),

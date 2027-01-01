@@ -162,9 +162,9 @@ interface HeldBranch {
 
 /**
  * The rule: a held branch is in `head` if they share a commit, or an identical copy of one, with
- * any version of it that Git recorded here or T3 saved. What is already on the remote's default
- * branch or only of the branch below doesn't count, nor what was let go without any of it. If that
- * can't be told, it fails.
+ * any version of it that Git recorded here or T3 saved. What is on the remote's default branch, only
+ * of the branch below (if a run let go of that, of its approved head), or was let go without any of
+ * it doesn't count. If that can't be told, it fails.
  */
 export const containsHeld = Effect.fn("containsHeld")(function* <Held extends HeldBranch>(input: {
   readonly cwd: string;
@@ -179,6 +179,8 @@ export const containsHeld = Effect.fn("containsHeld")(function* <Held extends He
   readonly accepted: ReadonlyArray<string>;
   /** Those of them that are the heads of pull requests which this one is stacked on. */
   readonly approvedBelow?: (held: Held) => ReadonlyArray<string>;
+  /** Branches that a run let go of. Only an approved head says which of their commits count. */
+  readonly released?: ReadonlySet<string>;
   /** The branch `head` is merged into, when that isn't the default branch. */
   readonly base?: string | undefined;
   readonly headRefOf?: HeadRefOf;
@@ -258,7 +260,10 @@ export const containsHeld = Effect.fn("containsHeld")(function* <Held extends He
     held,
     Effect.fnUntraced(function* (row) {
       const own = yield* readHead(row);
-      const below = row.baseBranch === null ? undefined : fetched.get(branchRef(row.baseBranch));
+      const below =
+        row.baseBranch === null || input.released?.has(row.baseBranch)
+          ? undefined
+          : fetched.get(branchRef(row.baseBranch));
       const isInBelow = (version: string) =>
         below === undefined ? Effect.succeed(false) : git.isAncestor(version, below);
       const log = row.headBranch === null ? null : yield* git.branchLog(row.headBranch);
