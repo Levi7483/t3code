@@ -5,11 +5,15 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as CliError from "effect/cli/CliError";
+import * as Migrator from "effect/sql/Migrator";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Ref from "effect/Ref";
 import * as Logger from "effect/Logger";
 import * as Console from "effect/Console";
 import * as NodeUtil from "node:util";
+import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 import type { DatabaseMigrationProgress as Progress } from "@t3tools/contracts/server";
 import {
   databaseMigrationProgress,
@@ -18,9 +22,17 @@ import {
 import { pullRequestRow, runRow } from "../../testkit/InitiativeRunRows.ts";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 
-import { BUILD_MIGRATION_HEAD, migrationManifest, runMigrations } from "./Migrations.ts";
+import { inconsistentSchema } from "./migrationSchema.ts";
+import {
+  classifyMigrations,
+  readMigrationSnapshot,
+  BUILD_MIGRATION_HEAD,
+  forkMigrationManifest,
+  migrationManifest,
+  runMigrations,
+} from "./Migrations.ts";
 
-const v2Migrations = migrationManifest.filter(([id]) => id >= 55);
+const v2Migrations = [...migrationManifest.filter(([id]) => id >= 55), ...forkMigrationManifest];
 const newerMigrationId = BUILD_MIGRATION_HEAD + 1;
 
 const history = Effect.gen(function* () {
@@ -40,6 +52,67 @@ const v2TableCount = Effect.gen(function* () {
 });
 
 describe("runMigrations", () => {
+  it.effect("checks every schema change in the overlapping histories against SQLite", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      // Compare real migrations independently of the production query's table selection.
+      const inventory = sql<{ name: string; definition: string | null }>`
+        SELECT name, CASE WHEN type='index' THEN sql END AS definition
+        FROM sqlite_schema WHERE type='table' OR (type='index' AND sql IS NOT NULL)
+        UNION ALL
+        SELECT s.name || '.' || c.name, NULL
+        FROM sqlite_schema s, pragma_table_info(s.name) c WHERE s.type='table'
+      `.pipe(Effect.map((rows) => new Map(rows.map((row) => [row.name, row.definition]))));
+      const replacements = new Map([
+        ["idx_orch_events_command_id", "partial-command-index"],
+        ["orchestration_v2_projection_provider_threads_session_idx", "session-provider-index"],
+        ["orchestration_v2_projection_subagents_provider_thread_idx", "provider-thread-index"],
+        ["orchestration_v2_projection_runs_thread_instance_idx", "run-execution-order"],
+      ]);
+      yield* runMigrations({ toMigrationInclusive: 182 });
+      let previous = yield* inventory;
+      let before = yield* readMigrationSnapshot();
+      assert.isUndefined(classifyMigrations(before).reason);
+      const check = Effect.fn("check")(function* (u: number, f: number) {
+        const current = yield* inventory;
+        const snapshot = yield* readMigrationSnapshot();
+        const state = classifyMigrations(snapshot);
+        assert.isUndefined(state.reason);
+        assert.strictEqual(state.latest, u);
+        assert.strictEqual(state.forkLatest, f);
+        for (const [name, definition] of current) {
+          if (previous.get(name) === definition) continue;
+          const marker = previous.has(name) ? replacements.get(name) : name;
+          assert.isDefined(marker, name);
+          assert.isFalse(before.schema.has(marker), marker);
+          const missing = new Set(snapshot.schema);
+          assert.isTrue(missing.delete(marker), marker);
+          assert.strictEqual(inconsistentSchema(missing, u, f), marker);
+          replacements.delete(name);
+        }
+        previous = current;
+        before = snapshot;
+      });
+      for (let u = 183; u <= 192; u++) {
+        yield* runMigrations({ toMigrationInclusive: u });
+        yield* check(u, 0);
+      }
+      assert.isEmpty([...replacements]);
+      yield* Migrator.make({})({ table: "fork_sql_migrations", loader: Effect.succeed([]) });
+      before = yield* readMigrationSnapshot();
+      assert.isTrue(before.schema.has("fork_sql_migrations"));
+      assert.isUndefined(classifyMigrations(before).reason);
+      previous = yield* inventory;
+      for (let f = 183; f <= 197; f++) {
+        yield* runMigrations({ toForkMigrationInclusive: f });
+        yield* check(192, f);
+      }
+      yield* sql`CREATE TABLE initiative_extra (value TEXT)`;
+      yield* sql`ALTER TABLE launch_notices ADD COLUMN extra TEXT`;
+      assert.isUndefined(classifyMigrations(yield* readMigrationSnapshot()).reason);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
   it.effect("refuses to start when another migration took a V2 id", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -147,6 +220,7 @@ describe("runMigrations", () => {
       const failure = yield* Effect.flip(runMigrations());
       assert.equal(failure._tag, "MigrationError");
       assert.include(failure.message, `${newerMigrationId}_NewerV2Migration`);
+      assert.equal(CliError.getUserMessage(failure), failure.message);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
@@ -203,6 +277,77 @@ describe("runMigrations", () => {
       const details = rows.map((row) => row.detail).join("\n");
       assert.include(details, "orchestration_v2_projection_provider_threads_native_id_idx");
       assert.include(details, "<expr>=?");
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("builds the authored and resuming message indexes past a malformed user message", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 183 });
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_messages
+          (message_id, thread_id, role, streaming, created_at, updated_at, payload_json)
+        VALUES ('broken', 'thread-a', 'user', 0, '2026-01-01', '2026-01-01', 'not json')
+      `;
+
+      yield* runMigrations({ toMigrationInclusive: 186 });
+
+      const indexes = yield* sql`PRAGMA index_list(orchestration_v2_projection_messages)`;
+      assert.includeMembers(
+        indexes.map((index) => index.name),
+        [
+          "orchestration_v2_projection_messages_latest_authored_idx",
+          "orchestration_v2_projection_messages_resuming_idx",
+        ],
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect("refreshes the search text of settled messages with multiline or quoted code", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 187 });
+      const code = "Find `before\nold\\_東京\nafter`.";
+      const stale = "Find `before\nold_東京\nafter`.";
+      const quote = serializeAssistantCitation({
+        version: 1,
+        environmentId: EnvironmentId.make("environment"),
+        threadId: ThreadId.make("thread"),
+        messageId: MessageId.make("message"),
+        text: "東京",
+        start: 0,
+        end: 2,
+        prefix: "",
+        suffix: "",
+      });
+      const insert = (
+        id: string,
+        streaming: number,
+        text: string,
+        searchText: string | null,
+      ) => sql`
+        INSERT INTO orchestration_v2_projection_messages (
+          message_id, thread_id, role, streaming, created_at, updated_at, payload_json, search_text
+        ) VALUES (
+          ${id}, 'thread', 'user', ${streaming}, '2026-12-01T00:00:00.000Z',
+          '2026-12-01T00:00:00.000Z', ${JSON.stringify({ text })}, ${searchText}
+        )
+      `;
+      yield* insert("code", 0, code, stale);
+      yield* insert("quote", 0, `See \`${quote}\`.`, null);
+      yield* insert("streaming", 1, code, stale);
+
+      yield* runMigrations({ toMigrationInclusive: 188 });
+
+      const rows = yield* sql`
+        SELECT message_id, search_text, cjk_bigrams
+        FROM orchestration_v2_projection_messages ORDER BY message_id
+      `;
+      assert.deepStrictEqual(rows, [
+        { message_id: "code", search_text: null, cjk_bigrams: "東京" },
+        { message_id: "quote", search_text: "See `東京`.", cjk_bigrams: "東京" },
+        { message_id: "streaming", search_text: stale, cjk_bigrams: null },
+      ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
@@ -300,7 +445,7 @@ describe("runMigrations", () => {
       const tasks = sql`SELECT * FROM scheduled_tasks`;
       const before = [yield* threads, yield* tasks];
 
-      yield* runMigrations({ toMigrationInclusive: 183 });
+      yield* runMigrations({ toForkMigrationInclusive: 183 });
 
       assert.deepStrictEqual([yield* threads, yield* tasks], before);
       assert.deepStrictEqual(
@@ -327,7 +472,7 @@ describe("runMigrations", () => {
       const savedInitiatives = yield* initiatives;
       assert.lengthOf(savedInitiatives, 1);
 
-      yield* runMigrations({ toMigrationInclusive: 184 });
+      yield* runMigrations({ toForkMigrationInclusive: 184 });
 
       assert.deepStrictEqual([yield* threads, yield* tasks], before);
       assert.deepStrictEqual(yield* initiatives, savedInitiatives);
@@ -351,7 +496,7 @@ describe("runMigrations", () => {
       const savedTasks = yield* initiativeTasks;
       assert.lengthOf(savedTasks, 1);
 
-      yield* runMigrations({ toMigrationInclusive: 186 });
+      yield* runMigrations({ toForkMigrationInclusive: 186 });
 
       assert.deepStrictEqual([yield* threads, yield* tasks], before);
       assert.deepStrictEqual(yield* initiatives, savedInitiatives);
@@ -381,7 +526,7 @@ describe("runMigrations", () => {
       ]);
       const savedLinear = yield* linear;
 
-      yield* runMigrations({ toMigrationInclusive: 188 });
+      yield* runMigrations({ toForkMigrationInclusive: 188 });
 
       assert.deepStrictEqual([yield* threads, yield* tasks], before);
       assert.deepStrictEqual(yield* initiatives, savedInitiatives);
@@ -437,7 +582,7 @@ describe("runMigrations", () => {
       const [savedPlan] = yield* sql`SELECT * FROM initiative_task_plans`;
       const savedQueues = yield* sql`SELECT * FROM initiative_queues`;
 
-      yield* runMigrations({ toMigrationInclusive: 190 });
+      yield* runMigrations({ toForkMigrationInclusive: 190 });
 
       assert.deepStrictEqual([yield* threads, yield* tasks], before);
       assert.deepStrictEqual(yield* initiativeTasks, savedTasks);
@@ -508,7 +653,7 @@ describe("runMigrations", () => {
       );
 
       // A server that is updated while a run is going.
-      yield* runMigrations({ toMigrationInclusive: 191 });
+      yield* runMigrations({ toForkMigrationInclusive: 191 });
       const going = sql`SELECT * FROM initiative_runs WHERE run_id = 'run-3'`;
       const held = sql`SELECT * FROM initiative_run_pull_requests`;
       const [[run], [pullRequest]] = [yield* going, yield* held];

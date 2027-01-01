@@ -21,6 +21,7 @@ import type { authCommand } from "./cli/auth.ts";
 import type { browserCommand } from "./cli/browser.ts";
 import type { claudeHistoryCommand } from "./cli/claudeHistory.ts";
 import type { mcpCommand } from "./cli/connect.ts";
+import type { convertForkDbCommand } from "./cli/convertForkDb.ts";
 import type { doctorCommand } from "./cli/doctor.ts";
 import type { environmentCommand } from "./cli/environment.ts";
 import type { feedbackCommand } from "./cli/feedback.ts";
@@ -148,6 +149,7 @@ type LoadedCliSubcommand =
   | typeof servicePreflightCommand
   | typeof themeCommand
   | typeof traceCommand
+  | typeof convertForkDbCommand
   | typeof doctorCommand
   | typeof policyCommand
   | typeof triageCommand
@@ -317,6 +319,11 @@ function makeSubcommandEntries(
       load: () => import("./cli/trace.ts").then((m) => m.traceCommand),
     },
     {
+      name: "convert-fork-db",
+      description: "Back up and convert an older fork database while T3 Code is stopped.",
+      load: () => import("./cli/convertForkDb.ts").then((m) => m.convertForkDbCommand),
+    },
+    {
       name: "doctor",
       description:
         "Inspect this T3 Code data directory and repair it. Pauses and restarts the background service as needed.",
@@ -393,6 +400,8 @@ async function buildCli({
       ),
     ),
     Command.withSubcommands(subcommands),
+    // Scripts read a command's result from stdout. runServerCommand switches this back.
+    Command.provideSync(References.LogToStderr, true),
   );
 }
 

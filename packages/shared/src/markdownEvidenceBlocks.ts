@@ -294,7 +294,10 @@ export function markdownEvidenceBlocks(
     return blocks;
   }
 
-  const { chunks } = splitMarkdown(source, CHUNK_TARGET_CHARS, { math: false });
+  const split = splitMarkdown(source);
+  const chunks = split.tooLarge
+    ? [...split.pieces, { text: source.slice(split.end) }]
+    : split.pieces;
   const tailChars = options?.maxTailChars;
   const tailStart =
     tailChars !== undefined && source.length > MAX_PARSE_CHUNK_CHARS
@@ -304,12 +307,9 @@ export function markdownEvidenceBlocks(
   let offset = 0;
   let skippedPrefix = false;
 
-  for (let index = 0; index < chunks.length; index += 1) {
-    const chunk = chunks[index]!;
-    const end = offset + chunk.text.length;
-    offset = end + (index + 1 < chunks.length ? 1 : 0);
-
-    if (end <= tailStart) {
+  for (const chunk of chunks) {
+    offset += chunk.text.length;
+    if (offset <= tailStart) {
       if (skippedChunkHasHtml(chunk.text, htmlBudget)) return [null];
       skippedPrefix = true;
       continue;

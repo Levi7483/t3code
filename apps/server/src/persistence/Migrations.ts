@@ -8,6 +8,7 @@ import * as Option from "effect/Option";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Ref from "effect/Ref";
+import * as CliError from "effect/cli/CliError";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 import {
   DATABASE_MIGRATIONS_FINISHED_MESSAGE,
@@ -18,6 +19,45 @@ import {
   reconciledV2PreviewHistory,
   reconcileV2PreviewMigration,
 } from "./reconcileV2PreviewMigration.ts";
+
+import { inconsistentSchema, migrationSchemaQuery } from "./migrationSchema.ts";
+import { hostShellWord } from "../cli/invocation.ts";
+
+const forkEntries = [
+  [183, "Initiatives", () => import("./ForkMigrations/183_Initiatives.ts")],
+  [184, "InitiativeTasks", () => import("./ForkMigrations/184_InitiativeTasks.ts")],
+  [185, "InitiativeLinear", () => import("./ForkMigrations/185_InitiativeLinear.ts")],
+  [186, "InitiativeLastSeen", () => import("./ForkMigrations/186_InitiativeLastSeen.ts")],
+  [187, "InitiativePlans", () => import("./ForkMigrations/187_InitiativePlans.ts")],
+  [
+    188,
+    "InitiativeLinearSuggestions",
+    () => import("./ForkMigrations/188_InitiativeLinearSuggestions.ts"),
+  ],
+  [189, "InitiativeQueueStarts", () => import("./ForkMigrations/189_InitiativeQueueStarts.ts")],
+  [190, "InitiativeRuns", () => import("./ForkMigrations/190_InitiativeRuns.ts")],
+  [191, "InitiativeRunPicks", () => import("./ForkMigrations/191_InitiativeRunPicks.ts")],
+  [
+    192,
+    "InitiativeRunEarlierHeads",
+    () => import("./ForkMigrations/192_InitiativeRunEarlierHeads.ts"),
+  ],
+  [193, "InitiativeWorkMarks", () => import("./ForkMigrations/193_InitiativeWorkMarks.ts")],
+  [194, "InitiativeRunBoards", () => import("./ForkMigrations/194_InitiativeRunBoards.ts")],
+  [
+    195,
+    "SupervisedInitiativeRuns",
+    () => import("./ForkMigrations/195_SupervisedInitiativeRuns.ts"),
+  ],
+  [196, "InitiativeRunFinish", () => import("./ForkMigrations/196_InitiativeRunFinish.ts")],
+  [
+    197,
+    "InitiativeMergeInstructions",
+    () => import("./ForkMigrations/197_InitiativeMergeInstructions.ts"),
+  ],
+] as const;
+export const forkMigrationManifest = forkEntries.map(([id, name]) => [id, name] as const);
+const forkHead = Math.max(...forkMigrationManifest.map(([id]) => id));
 
 const migrationEntries = [
   [1, "OrchestrationEvents", () => import("./Migrations/001_OrchestrationEvents.ts")],
@@ -519,29 +559,36 @@ const migrationEntries = [
   ],
   [181, "RefreshEscapeSearchText", () => import("./Migrations/181_RefreshEscapeSearchText.ts")],
   [182, "WorkflowStepMessage", () => import("./Migrations/182_WorkflowStepMessage.ts")],
-  [183, "Initiatives", () => import("./Migrations/183_Initiatives.ts")],
-  [184, "InitiativeTasks", () => import("./Migrations/184_InitiativeTasks.ts")],
-  [185, "InitiativeLinear", () => import("./Migrations/185_InitiativeLinear.ts")],
-  [186, "InitiativeLastSeen", () => import("./Migrations/186_InitiativeLastSeen.ts")],
-  [187, "InitiativePlans", () => import("./Migrations/187_InitiativePlans.ts")],
+  [
+    183,
+    "DeletedThreadCleanupClaims",
+    () => import("./Migrations/183_DeletedThreadCleanupClaims.ts"),
+  ],
+  [
+    184,
+    "LatestAuthoredMessageIndex",
+    () => import("./Migrations/184_LatestAuthoredMessageIndex.ts"),
+  ],
+  [185, "FewerEventIndexWrites", () => import("./Migrations/185_FewerEventIndexWrites.ts")],
+  [186, "ResumingMessageIndex", () => import("./Migrations/186_ResumingMessageIndex.ts")],
+  [
+    187,
+    "RunningNativeSubagentIndex",
+    () => import("./Migrations/187_RunningNativeSubagentIndex.ts"),
+  ],
   [
     188,
-    "InitiativeLinearSuggestions",
-    () => import("./Migrations/188_InitiativeLinearSuggestions.ts"),
+    "RefreshMultilineInlineCodeSearchText",
+    () => import("./Migrations/188_RefreshMultilineInlineCodeSearchText.ts"),
   ],
-  [189, "InitiativeQueueStarts", () => import("./Migrations/189_InitiativeQueueStarts.ts")],
-  [190, "InitiativeRuns", () => import("./Migrations/190_InitiativeRuns.ts")],
-  [191, "InitiativeRunPicks", () => import("./Migrations/191_InitiativeRunPicks.ts")],
-  [192, "InitiativeRunEarlierHeads", () => import("./Migrations/192_InitiativeRunEarlierHeads.ts")],
-  [193, "InitiativeWorkMarks", () => import("./Migrations/193_InitiativeWorkMarks.ts")],
-  [194, "InitiativeRunBoards", () => import("./Migrations/194_InitiativeRunBoards.ts")],
-  [195, "SupervisedInitiativeRuns", () => import("./Migrations/195_SupervisedInitiativeRuns.ts")],
-  [196, "InitiativeRunFinish", () => import("./Migrations/196_InitiativeRunFinish.ts")],
   [
-    197,
-    "InitiativeMergeInstructions",
-    () => import("./Migrations/197_InitiativeMergeInstructions.ts"),
+    189,
+    "SharedSessionSubagentIndexes",
+    () => import("./Migrations/189_SharedSessionSubagentIndexes.ts"),
   ],
+  [190, "LaunchNotices", () => import("./Migrations/190_LaunchNotices.ts")],
+  [191, "SubagentThreadIndex", () => import("./Migrations/191_SubagentThreadIndex.ts")],
+  [192, "RunInstanceExecutionOrder", () => import("./Migrations/192_RunInstanceExecutionOrder.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -549,7 +596,7 @@ export const migrationManifest = migrationEntries.map(([id, name]) => [id, name]
 // Startup screens warn before steps that scan or rewrite every turn item, event, or message.
 const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
   60, 62, 64, 66, 68, 69, 72, 73, 81, 82, 85, 86, 88, 92, 94, 95, 99, 130, 133, 134, 139, 149, 153,
-  161, 163, 165, 168, 181,
+  161, 163, 165, 168, 181, 184, 185, 186, 188,
 ]);
 
 // The newest migration that can outlast the fixed 30-minute deadline of older service launchers on
@@ -613,9 +660,12 @@ const migrationPrefetch = Effect.fn("migrationPrefetch")(
   Effect.catch(() => Effect.undefined),
 );
 
-const makeMigrationLoader = (throughId?: number): Migrator.Loader<never> =>
+const makeMigrationLoader = (
+  entries: typeof migrationEntries | typeof forkEntries,
+  throughId?: number,
+): Migrator.Loader<never> =>
   Effect.succeed(
-    migrationEntries
+    entries
       .filter(([id]) => throughId === undefined || id <= throughId)
       .map(([id, name, load]) => [id, name, Effect.promise(load)] as const),
   );
@@ -627,7 +677,7 @@ type MigrationRow = { readonly id: number; readonly name: string };
 
 // A track switch is safe only when this build knows the recorded V2 history. Older
 // databases can have site-local migrations before V2, so those remain warnings.
-export function checkMigrationHistory(
+function checkMigrationHistory(
   recorded: ReadonlyArray<MigrationRow>,
   throughId = BUILD_MIGRATION_HEAD,
 ) {
@@ -663,18 +713,120 @@ export function checkMigrationHistory(
   return { history, latest, preview: history !== recorded };
 }
 
-export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId?: number) {
+/**
+ * Callers check the tag of Effect's error, so this extends it. The message says which build to
+ * start, so the CLI prints it without a stack trace.
+ */
+class UnsupportedMigrationHistoryError extends Migrator.MigrationError {
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
+}
+
+export interface MigrationSnapshot {
+  readonly schema: ReadonlySet<string>;
+  readonly recorded: ReadonlyArray<MigrationRow>;
+  readonly fork: ReadonlyArray<MigrationRow>;
+}
+
+export function classifyMigrations(
+  { schema, recorded, fork }: MigrationSnapshot,
+  throughId?: number,
+) {
+  const split = schema.has("fork_sql_migrations");
+  const legacy = !split && recorded.some(({ id, name }) => id === 183 && name === "Initiatives");
+  const upstream = legacy ? recorded.filter((row) => row.id <= 182) : recorded;
+  const separate = legacy ? recorded.filter((row) => row.id > 182) : fork;
+  const result = checkMigrationHistory(upstream, throughId);
+  if (result.reason !== undefined) return { reason: result.reason };
+  const { latest } = result;
+  if (
+    (legacy && latest !== 182) ||
+    (split && latest < 192) ||
+    recorded.some(
+      ({ id, name }, i) =>
+        !Number.isSafeInteger(id) ||
+        id < 1 ||
+        typeof name !== "string" ||
+        (i > 0 && recorded[i - 1]!.id >= id),
+    ) ||
+    separate.some(
+      ({ id, name }, i) =>
+        forkMigrationManifest[i]?.[0] !== id || forkMigrationManifest[i]?.[1] !== name,
+    )
+  ) {
+    return {
+      reason:
+        "The database has missing or conflicting migration records. Preserve the files and start the build that wrote this database.",
+    };
+  }
+  const forkLatest = separate.at(-1)?.id ?? 0;
+  const mismatch = inconsistentSchema(schema, latest, forkLatest);
+  if (mismatch)
+    return {
+      reason: `The database schema disagrees with its migration history at ${mismatch}. Preserve the files and restore a complete backup before restarting.`,
+    };
+  return {
+    ...result,
+    legacy,
+    forkLatest,
+    pending: result.preview || latest < BUILD_MIGRATION_HEAD || forkLatest < forkHead,
+  };
+}
+
+function legacyForkRefusal(platform: NodeJS.Platform, path?: string) {
+  const command = `t3 convert-fork-db --database ${path ? hostShellWord(platform, path) : "<absolute-path>"} --confirm`;
+  return {
+    command,
+    message: `Stop T3 Code, then run ${command}. Older fork builds require the backup to reopen this database.`,
+  };
+}
+
+export function legacyForkMessage(platform: NodeJS.Platform, path?: string) {
+  return legacyForkRefusal(platform, path).message;
+}
+
+export const readMigrationSnapshot = Effect.fn("readMigrationSnapshot")(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const tables = yield* sql`
-    SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
-  `;
-  if (tables.length === 0) return { latest: 0, preview: false };
-  const recorded = yield* sql<MigrationRow>`
-    SELECT migration_id AS id, name FROM effect_sql_migrations ORDER BY migration_id
-  `;
-  const result = checkMigrationHistory(recorded, throughId);
+  return yield* sql
+    .withTransaction(
+      Effect.gen(function* () {
+        const schema = new Set(
+          (yield* sql.unsafe<{ name: string }>(migrationSchemaQuery)).map((row) => row.name),
+        );
+        const recorded = schema.has("effect_sql_migrations")
+          ? yield* sql<MigrationRow>`
+      SELECT migration_id AS id, name FROM effect_sql_migrations ORDER BY migration_id`
+          : [];
+        const fork = schema.has("fork_sql_migrations")
+          ? yield* sql<MigrationRow>`
+      SELECT migration_id AS id, name FROM fork_sql_migrations ORDER BY migration_id`
+          : [];
+        return { schema, recorded, fork };
+      }),
+    )
+    .pipe(Effect.provideService(SqlClient.BeginTransaction, "BEGIN"));
+});
+
+export const checkMigrations = Effect.fn("checkMigrations")(function* (
+  throughId?: number,
+  filename?: string,
+) {
+  const result = classifyMigrations(yield* readMigrationSnapshot(), throughId);
   if (result.reason !== undefined) {
-    return yield* new Migrator.MigrationError({ kind: "BadState", message: result.reason });
+    return yield* new UnsupportedMigrationHistoryError({
+      kind: "BadState",
+      message: result.reason,
+    });
+  }
+  if (result.legacy) {
+    const { command, message } = legacyForkRefusal(yield* HostProcess.Platform, filename);
+    return yield* Object.assign(
+      new UnsupportedMigrationHistoryError({ kind: "BadState", message }),
+      {
+        forkDatabaseCommand: command,
+      },
+    );
   }
   const divergent = result.history.flatMap(({ id, name }) => {
     const expected = manifestNames.get(id);
@@ -685,7 +837,7 @@ export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId
       "Database migration history diverges from this build; recorded migration ids are skipped, not reconciled by name.",
     ).pipe(Effect.annotateLogs({ divergent }));
   }
-  return { latest: result.latest, preview: result.preview };
+  return result;
 });
 
 export const isDatabaseBusy = (cause: unknown) =>
@@ -696,11 +848,12 @@ export const checkDatabaseFile = Effect.fn("checkDatabaseFile")(function* (
   filename: string,
   options?: {
     readonly writerWorker?: boolean;
+    readonly sourcePath?: string;
     readonly sqliteClientLayer?: typeof NodeSqliteClient.layer;
   },
 ) {
   const clientLayer = options?.sqliteClientLayer ?? NodeSqliteClient.layer;
-  yield* checkMigrations().pipe(
+  yield* checkMigrations(undefined, options?.sourcePath ?? filename).pipe(
     Effect.provide(
       clientLayer({
         ...(options?.writerWorker === undefined ? {} : { writerWorker: options.writerWorker }),
@@ -715,35 +868,57 @@ const run = Migrator.make({});
 
 export interface RunMigrationsOptions {
   readonly toMigrationInclusive?: number | undefined;
+  readonly toForkMigrationInclusive?: number | undefined;
 }
 
 export const runMigrations = Effect.fn("runMigrations")(function* ({
   toMigrationInclusive,
+  toForkMigrationInclusive,
 }: RunMigrationsOptions = {}) {
   const progress = yield* Effect.serviceOption(DatabaseMigrationProgress.DatabaseMigrationProgress);
-  const { latest: latestRecordedId, preview } = yield* checkMigrations(toMigrationInclusive);
+  const {
+    latest: latestRecordedId,
+    preview,
+    forkLatest,
+  } = yield* checkMigrations(toMigrationInclusive);
+  const pending = [
+    ...migrationEntries
+      .filter(
+        ([id]) =>
+          id > latestRecordedId &&
+          (toMigrationInclusive === undefined || id <= toMigrationInclusive),
+      )
+      .map(([id, name]) => ({ id, name, fork: false })),
+    ...forkEntries
+      .filter(
+        ([id]) =>
+          toMigrationInclusive === undefined &&
+          id > forkLatest &&
+          (toForkMigrationInclusive === undefined || id <= toForkMigrationInclusive),
+      )
+      .map(([id, name]) => ({ id, name, fork: true })),
+  ];
   // The desktop waits past its readiness budget until the finished line follows this one.
-  if (preview || latestRecordedId < (toMigrationInclusive ?? BUILD_MIGRATION_HEAD)) {
-    yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
-  }
+  if (preview || pending.length > 0) yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
   const previewMigrations = preview ? yield* reconcileV2PreviewMigration() : [];
-  const pending = migrationEntries.filter(
-    ([id]) =>
-      id > latestRecordedId && (toMigrationInclusive === undefined || id <= toMigrationInclusive),
-  );
   // One transaction per migration: an index build on a large database can take minutes, and a
   // restart then resumes after the last finished migration instead of rolling all of them back.
   const executedMigrations: Array<readonly [id: number, name: string]> = [...previewMigrations];
   yield* Effect.gen(function* () {
     const prefetch =
-      latestRecordedId > 0 && pending.some(([id]) => id === 139 || id === 149 || id === 153)
+      latestRecordedId > 0 &&
+      pending.some(
+        ({ id, fork }) => !fork && (id === 139 || id === 149 || id === 153 || id === 185),
+      )
         ? yield* migrationPrefetch()
         : undefined;
-    for (const [index, [id, name]] of pending.entries()) {
+    for (const [index, { id, name, fork }] of pending.entries()) {
       const step = {
         current: index + 1,
         total: pending.length,
-        ...(LONG_MIGRATION_IDS.has(id) || (index === 0 && prefetch) ? { long: true } : {}),
+        ...((fork ? id === 193 : LONG_MIGRATION_IDS.has(id)) || (index === 0 && prefetch)
+          ? { long: true }
+          : {}),
       };
       if (Option.isSome(progress)) {
         yield* Ref.set(progress.value.current, step);
@@ -757,7 +932,13 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
         );
       }
       if (index === 0 && prefetch) yield* prefetch;
-      executedMigrations.push(...(yield* run({ loader: makeMigrationLoader(id) })));
+      executedMigrations.push(
+        ...(yield* run(
+          fork
+            ? { table: "fork_sql_migrations", loader: makeMigrationLoader(forkEntries, id) }
+            : { loader: makeMigrationLoader(migrationEntries, id) },
+        )),
+      );
     }
   }).pipe(
     Effect.scoped,
@@ -769,4 +950,25 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
     : Effect.log(DATABASE_MIGRATIONS_FINISHED_MESSAGE).pipe(Effect.annotateLogs({ migrations }));
 
   return executedMigrations;
+});
+
+// The intermediate split at upstream 182 is valid only inside the converter's transaction.
+export const migrateLegacyFork = Effect.fn("migrateLegacyFork")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  if (Option.isNone(yield* Effect.serviceOption(sql.transactionService)))
+    return yield* new Migrator.MigrationError({
+      kind: "BadState",
+      message: "Fork conversion requires an offline transaction.",
+    });
+  yield* run({ table: "fork_sql_migrations", loader: Effect.succeed([]) });
+  yield* sql`INSERT INTO fork_sql_migrations (migration_id,created_at,name)
+     SELECT migration_id,created_at,name FROM effect_sql_migrations WHERE migration_id>182`;
+  yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id>182`;
+  yield* run({ loader: makeMigrationLoader(migrationEntries) });
+  yield* run({ table: "fork_sql_migrations", loader: makeMigrationLoader(forkEntries) });
+  if ((yield* checkMigrations()).pending)
+    return yield* new Migrator.MigrationError({
+      kind: "Failed",
+      message: "Incomplete fork conversion.",
+    });
 });

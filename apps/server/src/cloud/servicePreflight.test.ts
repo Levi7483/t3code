@@ -1,5 +1,6 @@
 import * as NodeSqlite from "node:sqlite";
 
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { updatingTroubleshootingUrl } from "@t3tools/contracts/server";
@@ -19,6 +20,7 @@ import {
   BUILD_MIGRATION_HEAD,
   LATEST_DEADLINE_BREAKING_MIGRATION_ID,
   migrationManifest,
+  runMigrations,
 } from "../persistence/Migrations.ts";
 
 import * as ProcessRunner from "../processRunner.ts";
@@ -117,6 +119,7 @@ it.each([
       restartCommand: "t3 service restart --base-dir /home/me/.t3",
     },
     "Run `t3 service restart --base-dir /home/me/.t3`",
+    true,
   ],
   [
     "an old launcher whose service would start an old launcher again",
@@ -126,13 +129,25 @@ it.each([
       restartCommand: "t3 service restart --base-dir /home/me/.t3",
     },
     "The running t3@0.1.17-nightly.20261217.6347 service launcher cannot update safely.",
+    true,
+  ],
+  [
+    "an unverified running launcher whose installed service starts a safe one",
+    {
+      runningLauncherVersion: null,
+      nextLauncherVersion: "0.1.18-nightly.20261223.6656",
+      restartCommand: "t3 service restart",
+    },
+    "Run `t3 service restart`",
+    false,
   ],
   [
     "an unverified running launcher",
     { runningLauncherVersion: null },
     "Could not verify that the running service launcher can update safely.",
+    false,
   ],
-] as const)("blocks %s with short copy and a More info link", (_, trial, prefix) => {
+] as const)("blocks %s with short copy and a More info link", (_, trial, prefix, untilRestart) => {
   const result = runServicePreflight({
     databasePath: "/missing/statev2.sqlite",
     launcherProtocol: SERVICE_LAUNCHER_PROTOCOL,
@@ -144,6 +159,8 @@ it.each([
   if (result.status !== "blocked") return;
   const moreInfo = `More info: ${updatingTroubleshootingUrl("update-refused-old-service-launcher")}`;
   expect(result.reason.startsWith(prefix)).toBe(true);
+  // A failed probe can pass on the next try, so clients must keep offering the update.
+  expect(result.untilRestart).toBe(untilRestart);
   expect(result.reason).toContain("nothing was changed");
   expect(result.reason.endsWith(moreInfo)).toBe(true);
 });
@@ -294,10 +311,13 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
         yield* fs.makeTempDirectoryScoped({ prefix: "t3-preflight-" }),
         "state.sqlite",
       );
+      yield* runMigrations().pipe(
+        Effect.provide(NodeSqliteClient.layer({ filename: databasePath })),
+      );
       const db = new NodeSqlite.DatabaseSync(databasePath);
-      db.exec("CREATE TABLE effect_sql_migrations (migration_id INTEGER PRIMARY KEY, name TEXT)");
-      const insert = db.prepare("INSERT INTO effect_sql_migrations VALUES (?, ?)");
-      for (const [id, name] of migrationManifest) insert.run(id, name);
+      const insert = db.prepare(
+        "INSERT INTO effect_sql_migrations (migration_id,name) VALUES (?, ?)",
+      );
       const preflight = (target = databasePath) =>
         runServicePreflight({ databasePath: target, launcherProtocol: SERVICE_LAUNCHER_PROTOCOL });
 
@@ -313,20 +333,21 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
       ).toBe("ready");
 
       // Only migration 139 is too slow on a large database; the ones after it fit the deadline.
-      const largeTrial = (latest: number) => {
-        db.prepare("DELETE FROM effect_sql_migrations WHERE migration_id > ?").run(latest);
-        return runServicePreflight({
-          databasePath,
-          launcherProtocol: SERVICE_LAUNCHER_PROTOCOL,
-          trial: { ...noMemory, liveBytes: 64 * GiB },
-        }).status;
-      };
-      expect(largeTrial(LATEST_DEADLINE_BREAKING_MIGRATION_ID)).toBe("ready");
-      expect(largeTrial(LATEST_DEADLINE_BREAKING_MIGRATION_ID - 1)).toBe("blocked");
-      for (const [id, name] of migrationManifest.filter(
-        ([id]) => id >= LATEST_DEADLINE_BREAKING_MIGRATION_ID,
-      )) {
-        insert.run(id, name);
+      for (const latest of [
+        LATEST_DEADLINE_BREAKING_MIGRATION_ID,
+        LATEST_DEADLINE_BREAKING_MIGRATION_ID - 1,
+      ]) {
+        const filename = path.join(path.dirname(databasePath), `trial-${latest}.sqlite`);
+        yield* runMigrations({ toMigrationInclusive: latest }).pipe(
+          Effect.provide(NodeSqliteClient.layer({ filename })),
+        );
+        expect(
+          runServicePreflight({
+            databasePath: filename,
+            launcherProtocol: SERVICE_LAUNCHER_PROTOCOL,
+            trial: { ...noMemory, liveBytes: 64 * GiB },
+          }).status,
+        ).toBe(latest === LATEST_DEADLINE_BREAKING_MIGRATION_ID ? "ready" : "blocked");
       }
 
       db.prepare("UPDATE effect_sql_migrations SET name = ? WHERE migration_id = ?").run(

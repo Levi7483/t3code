@@ -13,10 +13,17 @@ import {
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { UsageLimitSourceId } from "@t3tools/contracts/usageLimitSourceId";
+import type { UsageLimitSourceSnapshot } from "@t3tools/contracts/providerUsageLimits";
+import * as PubSub from "effect/PubSub";
+import * as Stream from "effect/Stream";
+import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { VcsProcessExitError } from "@t3tools/contracts/vcs";
 import { applyUsageLimitsUpdate } from "@t3tools/provider-core/server/usageLimits";
+import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -126,6 +133,147 @@ function makeExecutorLayer(input: {
 }
 
 it.effect(
+  "a weekly Codex limit ends queued and retried starts until a newer matching turn succeeds",
+  () =>
+    Effect.gen(function* () {
+      const launches = yield* DelegateLaunches.DelegateLaunches;
+      const instanceId = ProviderInstanceId.make("codex");
+      const model = "gpt-test";
+      const slot = { capacity: 1, release: Effect.void };
+      const acquire = (id: string) =>
+        launches.acquire(instanceId, threadId, RunAttemptId.make(id), slot, model);
+      const granted = yield* acquire("granted");
+      const parked = yield* Deferred.make<void>();
+      const waiting = yield* launches
+        .acquire(
+          instanceId,
+          threadId,
+          RunAttemptId.make("queued"),
+          {
+            ...slot,
+            release: Deferred.succeed(parked, undefined),
+          },
+          model,
+        )
+        .pipe(Effect.flip, Effect.forkScoped);
+      yield* Deferred.await(parked);
+      assert.isUndefined(waiting.pollUnsafe());
+      const updatedAt = yield* DateTime.now;
+      const resetAt = DateTime.formatIso(DateTime.add(updatedAt, { days: 7 }));
+      const failed = {
+        id: TurnItemId.make("weekly"),
+        providerThreadId,
+        startedAt: updatedAt,
+        status: "failed",
+        updatedAt,
+        failure: {
+          class: "usage_limit",
+          code: null,
+          message: "Limit reached",
+          retryable: null,
+          resetAt,
+        },
+      } as const;
+      yield* launches.observe(instanceId, failed, { model, timedRetries: new Map() });
+      yield* TestClock.adjust(1);
+      assert.deepInclude(yield* Fiber.join(waiting), { _tag: "DelegateQuotaExceeded", resetAt });
+      assert.isFalse(yield* granted.valid);
+      assert.deepInclude(yield* Effect.flip(granted.retry), {
+        _tag: "DelegateQuotaExceeded",
+        resetAt,
+      });
+      const foreground = RunAttemptId.make("foreground");
+      const current = {
+        instanceId,
+        model,
+        startedAt: yield* DateTime.now,
+        isUsageLoginCurrent: () => true,
+      };
+      yield* launches.finish(foreground, false, current);
+      yield* launches.finish(foreground, true, { ...current, startedAt: updatedAt });
+      yield* launches.finish(foreground, true, { ...current, model: "another" });
+      yield* launches.finish(foreground, true, { ...current, isUsageLoginCurrent: () => false });
+      assert.deepInclude(yield* Effect.flip(acquire("stale-session")), { resetAt });
+      // The older foreground request cannot disprove a newer refusal, even one
+      // with a rounded-down or missing reset.
+      const rounded = DateTime.formatIso(DateTime.add(updatedAt, { days: 7, seconds: -2 }));
+      for (const reported of [rounded, null]) {
+        yield* TestClock.adjust(1);
+        const startedAt = yield* DateTime.now;
+        yield* TestClock.adjust(1);
+        yield* launches.observe(
+          instanceId,
+          {
+            ...failed,
+            updatedAt: yield* DateTime.now,
+            failure: { ...failed.failure, resetAt: reported },
+          },
+          { model, timedRetries: new Map() },
+        );
+        yield* launches.finish(foreground, true, { ...current, startedAt });
+        assert.deepInclude(yield* Effect.flip(acquire("still-limited")), { resetAt });
+      }
+      // An undated refusal also starts the brief retry backoff.
+      yield* TestClock.adjust("2 seconds");
+      yield* launches.finish(foreground, true, { ...current, startedAt: yield* DateTime.now });
+      const resumed = yield* acquire("resumed");
+      assert.isTrue(yield* resumed.valid);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        DelegateLaunches.layer.pipe(Layer.provide(ProviderInstanceRegistry.layerEmpty)),
+      ),
+    ),
+);
+
+it.effect("only the exhausted model fails fast and short account holds still expire", () =>
+  Effect.gen(function* () {
+    const launches = yield* DelegateLaunches.DelegateLaunches;
+    const instance = ProviderInstanceId.make("claude");
+    const slot = { capacity: 1, release: Effect.void };
+    const updatedAt = yield* DateTime.now;
+    const resetAt = DateTime.formatIso(DateTime.add(updatedAt, { days: 1 }));
+    const short = DateTime.formatIso(DateTime.add(updatedAt, { minutes: 1 }));
+    yield* launches.observe(
+      instance,
+      {
+        id: TurnItemId.make("model-limit"),
+        providerThreadId,
+        startedAt: updatedAt,
+        status: "failed",
+        updatedAt,
+        failure: {
+          class: "usage_limit",
+          code: null,
+          message: "Limit reached",
+          retryable: null,
+          resetAt,
+        },
+      },
+      {
+        timedRetries: new Map(),
+        modelCooldown: { model: "limited", resetAt, accountResetAt: short },
+      },
+    );
+    const acquire = (model: string) =>
+      launches.acquire(instance, threadId, RunAttemptId.make(model), slot, model);
+    assert.deepInclude(yield* Effect.flip(acquire("limited")), { resetAt });
+    const other = yield* acquire("other").pipe(
+      Effect.flatMap((grant) => grant.valid),
+      Effect.scoped,
+      Effect.forkScoped,
+    );
+    yield* TestClock.adjust("59 seconds");
+    assert.isUndefined(other.pollUnsafe());
+    yield* TestClock.adjust("1 second");
+    assert.isTrue(yield* Fiber.join(other));
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(DelegateLaunches.layer.pipe(Layer.provide(ProviderInstanceRegistry.layerEmpty))),
+  ),
+);
+
+it.effect(
   "a 429 delays only that provider and retries rotate parents at the configured capacity",
   () =>
     Effect.gen(function* () {
@@ -203,108 +351,420 @@ it.effect(
     ),
 );
 
-it.effect("a held Codex launch starts once a limits check shows spendable credits", () =>
-  Effect.gen(function* () {
-    const instanceId = ProviderInstanceId.make("codex");
-    const now = yield* DateTime.now;
-    const reset = DateTime.add(now, { hours: 2 });
-    const probed = (minutes: number, hasCredits: boolean): ServerProvider => {
-      const checkedAt = DateTime.formatIso(DateTime.add(now, { minutes }));
-      return {
-        instanceId,
-        driver: ProviderDriverKind.make("codex"),
-        enabled: true,
-        installed: true,
-        version: null,
-        status: "ready",
-        auth: { status: "authenticated" },
-        checkedAt,
-        models: [],
-        slashCommands: [],
-        skills: [],
-        usageLimits: codexRateLimitsToLimits({
-          checkedAt,
-          snapshot: {
-            limitId: "codex",
-            primary: {
-              usedPercent: 100,
-              resetsAt: DateTime.toEpochMillis(reset) / 1000,
-              windowDurationMins: 300,
-            },
-            credits: { hasCredits, unlimited: false },
-            spendControlReached: false,
-            rateLimitReachedType: "rate_limit_reached",
-          },
-        }),
-      };
-    };
-    const providers = yield* SubscriptionRef.make<ReadonlyArray<ServerProvider>>([
-      probed(0, false),
-    ]);
-    yield* Effect.gen(function* () {
-      const launches = yield* DelegateLaunches.DelegateLaunches;
-      yield* launches.observe(instanceId, {
-        id: TurnItemId.make("limited"),
-        providerThreadId,
-        startedAt: now,
-        updatedAt: now,
-        status: "failed",
-        failure: {
-          class: "usage_limit",
-          code: "usageLimitExceeded",
-          message: "Usage limit reached",
-          retryable: false,
-          resetAt: DateTime.formatIso(reset),
+const codexQuota = Effect.fn("codexQuota")(function* (
+  initial:
+    | "session"
+    | "weekly tick"
+    | "session tick"
+    | "aged"
+    | "unknown endpoint"
+    | "stale"
+    | "blocked"
+    | "unknown"
+    | "weekly" = "session",
+  aliases = false,
+  session = 7200,
+) {
+  const instanceId = ProviderInstanceId.make("codex");
+  const aliasId = ProviderInstanceId.make("alias");
+  const now = yield* DateTime.now;
+  const date = (seconds: number) => DateTime.add(now, { seconds });
+  const iso = (seconds: number) => DateTime.formatIso(date(seconds));
+  const full = (
+    seconds: number,
+    options: {
+      used?: number;
+      covered?: boolean;
+      blocked?: boolean;
+      reset?: number;
+    } = {},
+  ): ServerProvider => ({
+    instanceId,
+    driver: ProviderDriverKind.make("codex"),
+    enabled: true,
+    installed: true,
+    version: null,
+    status: "ready",
+    auth: {
+      status: "authenticated",
+      type: "chatgpt",
+      endpointUnknown: initial === "unknown endpoint",
+    },
+    checkedAt: iso(seconds),
+    models: [],
+    slashCommands: [],
+    skills: [],
+    usageLimits: codexRateLimitsToLimits({
+      checkedAt: iso(seconds),
+      snapshot: {
+        limitId: "codex",
+        primary: {
+          usedPercent: options.used ?? 100,
+          windowDurationMins: initial === "weekly" ? 10080 : 300,
+          resetsAt: DateTime.toEpochMillis(date(options.reset ?? session)) / 1000,
         },
-      });
-      const held = yield* launches
-        .acquire(instanceId, threadId, RunAttemptId.make("held"), {
-          capacity: 1,
-          release: Effect.void,
-        })
-        .pipe(
-          Effect.flatMap(({ valid }) => valid),
-          Effect.scoped,
-          Effect.forkScoped,
-        );
-      yield* TestClock.adjust("1 minute");
-      yield* SubscriptionRef.set(providers, [probed(1, false)]);
-      yield* TestClock.adjust("1 minute");
-      assert.isUndefined(held.pollUnsafe());
-
-      // A tick after the check still shows the used-up window, but says nothing about credits.
-      const covered = probed(2, true);
-      yield* SubscriptionRef.set(providers, [
-        {
-          ...covered,
-          usageLimits: applyUsageLimitsUpdate({
-            previous: covered.usageLimits,
-            checkedAt: DateTime.formatIso(DateTime.add(now, { minutes: 3 })),
-            update: {
-              windows: covered.usageLimits!.windows.map((window) => ({
-                ...window,
-                resetsAt: DateTime.formatIso(DateTime.add(reset, { minutes: 1 })),
-              })),
-            },
-          }),
+        secondary: {
+          usedPercent: 25,
+          windowDurationMins: 10080,
+          resetsAt: DateTime.toEpochMillis(date(86400)) / 1000,
         },
-      ]);
-      yield* TestClock.adjust("1 minute");
-      assert.deepEqual(held.pollUnsafe(), Exit.succeed(true));
-    }).pipe(
-      Effect.provide(
-        DelegateLaunches.layer.pipe(
-          Layer.provide(ProviderInstanceRegistry.layerEmpty),
-          Layer.provide(
-            Layer.succeed(ProviderRegistry.ProviderRegistry, {
-              ...makeProviderRegistryMock([]),
-              getProviders: SubscriptionRef.get(providers),
-              streamChanges: SubscriptionRef.changes(providers),
-            }),
+        credits: { hasCredits: options.covered ?? false, unlimited: false },
+        spendControlReached:
+          initial === "unknown" ? null : (options.blocked ?? initial === "blocked"),
+        rateLimitReachedType: "rate_limit_reached",
+      },
+    }),
+  });
+  const tick = (
+    provider: ServerProvider,
+    seconds: number,
+    kind: "weekly" | "session" = "weekly",
+    usedPercent = 26,
+    reset?: number,
+  ): ServerProvider => ({
+    ...provider,
+    usageLimits: applyUsageLimitsUpdate({
+      previous: provider.usageLimits,
+      checkedAt: iso(seconds),
+      update: {
+        windows: provider
+          .usageLimits!.windows.filter((w) => w.kind === kind)
+          .map((w) => ({
+            ...w,
+            usedPercent,
+            ...(reset !== undefined && { resetsAt: iso(reset) }),
+          })),
+      },
+    }),
+  });
+  const start =
+    initial === "weekly tick"
+      ? tick(full(-60), -1)
+      : initial === "session tick"
+        ? tick(full(-60, { used: 90 }), -1, "session", 100)
+        : initial === "aged"
+          ? tick(full(-240), -1)
+          : full(initial === "stale" ? -600 : 0);
+  const ids = aliases ? [instanceId, aliasId] : [instanceId];
+  const providers = yield* SubscriptionRef.make<ReadonlyArray<ServerProvider>>(
+    ids.map((id) => ({ ...start, instanceId: id })),
+  );
+  const instances = ids.map(
+    (id) =>
+      ({
+        instanceId: id,
+        driverKind: start.driver,
+        auth: { credentialBinding: { owner: "t3", key: "shared" } },
+        snapshot: {
+          getSnapshot: SubscriptionRef.get(providers).pipe(
+            Effect.map((rows) => rows.find((p) => p.instanceId === id)!),
           ),
-        ),
-      ),
+        },
+      }) as ProviderInstance,
+  );
+  const layer = DelegateLaunches.layer.pipe(
+    Layer.provide(
+      Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+        getInstance: (id) => Effect.succeed(instances.find((i) => i.instanceId === id)),
+        listInstances: Effect.succeed(instances),
+        listUnavailable: Effect.succeed([]),
+        streamChanges: Stream.empty,
+        subscribeChanges: Effect.never,
+      }),
+    ),
+    Layer.provide(
+      Layer.succeed(ProviderRegistry.ProviderRegistry, {
+        ...makeProviderRegistryMock([]),
+        getProviders: SubscriptionRef.get(providers),
+        streamChanges: SubscriptionRef.changes(providers),
+      }),
+    ),
+  );
+  const launches = Context.get(yield* Layer.build(layer), DelegateLaunches.DelegateLaunches);
+  const publish = (report: ServerProvider, id = instanceId) =>
+    SubscriptionRef.update(providers, (rows) =>
+      rows.map((p) => (p.instanceId === id ? { ...report, instanceId: id } : p)),
     );
+  const refuse = (seconds: number, reset: number | null = session) =>
+    launches.observe(instanceId, {
+      id: TurnItemId.make(`limited-${seconds}`),
+      providerThreadId,
+      startedAt: now,
+      updatedAt: date(seconds),
+      status: "failed",
+      failure: {
+        class: "usage_limit",
+        code: "usageLimitExceeded",
+        message: "Usage limit reached",
+        retryable: false,
+        resetAt: reset === null ? null : iso(reset),
+      },
+    });
+  const acquire = (
+    id: string,
+    release: Effect.Effect<unknown> = Effect.void,
+    initialLaunch = true,
+  ) =>
+    launches.acquire(instanceId, threadId, RunAttemptId.make(id), {
+      initialLaunch,
+      capacity: 1,
+      release,
+    });
+  const launch = Effect.fn("launch")(function* (id = "held") {
+    const queued = yield* Deferred.make<void>();
+    const job = yield* acquire(id, Deferred.succeed(queued, undefined)).pipe(
+      Effect.flatMap(({ valid }) => valid),
+      Effect.scoped,
+      Effect.forkScoped,
+    );
+    yield* Deferred.await(queued);
+    return job;
+  });
+  const checkBlocks = (waiting: boolean) =>
+    Effect.gen(function* () {
+      yield* Effect.yieldNow;
+      yield* TestClock.adjust(0);
+      assert.deepEqual(yield* launches.quotaBlocks, waiting ? ids.map((id) => [id, null]) : []);
+    });
+  return {
+    full,
+    tick,
+    start,
+    publish,
+    refuse,
+    acquire,
+    launch,
+    checkBlocks,
+    aliasId,
+    session,
+    iso,
+  };
+});
+
+it.effect.each([
+  { minutesToReset: 4, probe: "covered" },
+  { minutesToReset: 120, probe: "covered" },
+  { minutesToReset: 120, probe: "empty" },
+  { minutesToReset: 120, probe: "tick only" },
+  { minutesToReset: 120, probe: "after tick" },
+  { minutesToReset: 120, probe: "repeated failure" },
+  { minutesToReset: 120, probe: "revoked" },
+  { minutesToReset: 120, probe: "blocked" },
+  { minutesToReset: 120, probe: "unknown" },
+  { minutesToReset: 120, probe: "weekly" },
+  { minutesToReset: 120, probe: "later turn" },
+  { minutesToReset: 120, probe: "retry" },
+  { minutesToReset: 120, probe: "stale" },
+] as const)(
+  "a held Codex launch follows the credit probe ($probe, $minutesToReset minutes to reset)",
+  ({ minutesToReset, probe }) =>
+    Effect.gen(function* () {
+      const initial =
+        probe === "blocked" || probe === "unknown" || probe === "weekly" || probe === "stale"
+          ? probe
+          : probe === "tick only" || probe === "after tick"
+            ? "session tick"
+            : "session";
+      const { full, tick, publish, refuse, acquire, launch, session, iso, checkBlocks } =
+        yield* codexQuota(initial, false, minutesToReset * 60);
+      const refused = { _tag: "DelegateQuotaExceeded" as const, resetAt: iso(session) };
+      const granted = probe === "retry" ? yield* acquire("granted") : undefined;
+      yield* refuse(0);
+      if (granted) {
+        assert.isFalse(yield* granted.valid);
+        assert.deepInclude(yield* Effect.flip(granted.retry), refused);
+        return;
+      }
+      if (probe === "after tick" || probe === "revoked") {
+        yield* TestClock.adjust("5 seconds");
+        yield* publish(full(5, { blocked: probe === "revoked" }));
+        yield* TestClock.adjust("5 seconds");
+      }
+      if (probe === "repeated failure") {
+        yield* TestClock.adjust("239 seconds");
+        yield* publish(full(239));
+        yield* TestClock.adjust("1 second");
+        yield* refuse(240);
+      }
+      if (
+        probe !== "after tick" &&
+        probe !== "repeated failure" &&
+        probe !== "empty" &&
+        probe !== "covered"
+      ) {
+        assert.deepInclude(
+          yield* Effect.flip(acquire("denied", Effect.void, probe !== "later turn")),
+          refused,
+        );
+        return;
+      }
+      const job = yield* launch();
+      if (probe === "repeated failure") {
+        yield* TestClock.adjust(60_000 - 1);
+        yield* checkBlocks(true);
+        assert.isUndefined(job.pollUnsafe());
+        yield* TestClock.adjust(2);
+        yield* checkBlocks(false);
+        assert.deepInclude(yield* Effect.flip(Fiber.join(job)), refused);
+        assert.deepInclude(yield* Effect.flip(acquire("late")), refused);
+        return;
+      }
+      if (probe === "after tick") {
+        yield* TestClock.adjust("30 seconds");
+        assert.isUndefined(job.pollUnsafe());
+        yield* TestClock.adjust("20 seconds");
+        yield* publish(full(60, { covered: true }));
+        yield* TestClock.adjust(1);
+      } else {
+        yield* TestClock.adjust("1 minute");
+        yield* publish(full(60));
+        yield* TestClock.adjust("1 minute");
+        assert.isUndefined(job.pollUnsafe());
+        if (probe === "empty") {
+          yield* publish(full(0, { covered: true }));
+          yield* TestClock.adjust(3 * 60_000 - 1);
+          assert.isUndefined(job.pollUnsafe());
+          yield* TestClock.adjust(1);
+          assert.deepInclude(yield* Effect.flip(Fiber.join(job)), refused);
+          return;
+        }
+        // The tick still shows a used-up window but says nothing about credits.
+        yield* publish(tick(full(120, { covered: true }), 180, "session", 100, session + 60));
+        yield* TestClock.adjust("1 minute");
+      }
+      assert.deepEqual(job.pollUnsafe(), Exit.succeed(true));
+    }).pipe(Effect.scoped),
+);
+
+it.effect.each([
+  { initial: "session", weekly: false, repeat: false },
+  { initial: "session", weekly: true, repeat: false },
+  { initial: "session", weekly: true, repeat: true },
+  { initial: "session", weekly: false, repeat: true },
+  { initial: "weekly tick", weekly: false, repeat: false },
+  { initial: "session tick", weekly: false, repeat: true },
+  { initial: "session tick", weekly: true, repeat: true },
+  { initial: "session tick", weekly: false, repeat: false },
+  { initial: "weekly tick", weekly: true, repeat: true },
+] as const)(
+  "a held Codex launch uses the full report ($initial, weekly update $weekly, repeated failure $repeat)",
+  ({ initial, weekly, repeat }) =>
+    Effect.gen(function* () {
+      const { full, tick, start, publish, refuse, launch, checkBlocks } =
+        yield* codexQuota(initial);
+      yield* refuse(0);
+      yield* checkBlocks(initial !== "session tick");
+      yield* TestClock.adjust("5 seconds");
+      let report = start;
+      if (initial === "session tick") {
+        report = full(5);
+        yield* publish(report);
+      }
+      yield* TestClock.adjust("5 seconds");
+      const job = yield* launch();
+      yield* TestClock.adjust("5 seconds");
+      yield* checkBlocks(true);
+      assert.isUndefined(job.pollUnsafe());
+      if (weekly) {
+        report = tick(report, 15, "weekly", 27);
+        yield* publish(report);
+      }
+      yield* TestClock.adjust("5 seconds");
+      yield* checkBlocks(true);
+      assert.isUndefined(job.pollUnsafe());
+      if (repeat) yield* refuse(20);
+      if (initial === "weekly tick" && weekly) yield* publish(tick(report, 21, "weekly", 28));
+      yield* TestClock.adjust("20 seconds");
+      yield* checkBlocks(true);
+      assert.isUndefined(job.pollUnsafe());
+      yield* TestClock.adjust("20 seconds");
+      yield* publish(full(60, { covered: true }));
+      yield* TestClock.adjust(1);
+      yield* checkBlocks(false);
+      assert.deepEqual(job.pollUnsafe(), Exit.succeed(true));
+    }).pipe(Effect.scoped),
+);
+
+it.effect.each([
+  "unknown endpoint",
+  "tick alone",
+  "aged",
+  "empty",
+  "unavailable",
+  "alias empty",
+  "alias denial",
+  "earlier report",
+  "later report",
+  "earlier session",
+  "later session",
+  "earlier refusal",
+  "later refusal",
+  "undated refusal",
+  "earlier weekly",
+  "same weekly",
+  "later weekly",
+])("a held Codex launch loses its wait and releases worker capacity (%s)", (kind) =>
+  Effect.gen(function* () {
+    const { full, tick, start, publish, refuse, launch, checkBlocks, session, aliasId } =
+      yield* codexQuota(
+        kind === "aged" || kind === "unknown endpoint"
+          ? kind
+          : kind === "tick alone"
+            ? "session tick"
+            : "session",
+        kind.startsWith("alias"),
+      );
+    yield* refuse(0);
+    const waiting = kind !== "unknown endpoint" && kind !== "tick alone";
+    yield* checkBlocks(waiting);
+    const job = yield* launch();
+    yield* TestClock.adjust("10 seconds");
+    if (waiting) assert.isUndefined(job.pollUnsafe());
+    const changed =
+      session + (kind.startsWith("earlier") ? -60 : kind.startsWith("later") ? 60 : 0);
+    if (kind.endsWith("refusal")) {
+      yield* refuse(10, kind === "undated refusal" ? null : changed);
+      yield* refuse(0);
+    } else if (kind.endsWith("weekly") || kind.endsWith("session")) {
+      yield* publish(
+        tick(start, 10, kind.endsWith("session") ? "session" : "weekly", 100, changed),
+      );
+    } else if (kind.endsWith("report")) {
+      yield* publish(full(10, { reset: changed }));
+    } else if (kind === "aged") {
+      yield* publish(full(10));
+      yield* TestClock.adjust(50_000 - 1);
+      yield* checkBlocks(true);
+      assert.isUndefined(job.pollUnsafe());
+    } else if (waiting) {
+      const next = full(10, { blocked: kind === "alias denial" });
+      const limits = next.usageLimits!;
+      if (kind === "alias denial") yield* publish(next, aliasId);
+      else
+        yield* publish(
+          {
+            ...next,
+            usageLimits:
+              kind === "unavailable"
+                ? { ...limits, unavailable: { reason: "probeFailed" } }
+                : { ...limits, windows: [] },
+          },
+          kind === "alias empty" ? aliasId : undefined,
+        );
+    }
+    yield* TestClock.adjust(2);
+    yield* checkBlocks(false);
+    assert.isDefined(job.pollUnsafe());
+    assert.deepInclude(yield* Effect.flip(Fiber.join(job)), { _tag: "DelegateQuotaExceeded" });
+    if (kind.startsWith("alias")) {
+      yield* publish(tick(start, 11));
+      yield* TestClock.adjust("2 seconds");
+      yield* refuse(12);
+      yield* checkBlocks(false);
+      assert.deepInclude(yield* Effect.flip(Fiber.join(yield* launch("late"))), {
+        _tag: "DelegateQuotaExceeded",
+      });
+    }
   }).pipe(Effect.scoped),
 );
 
@@ -488,7 +948,10 @@ it.effect("a steer never reads every run of the thread", () =>
   }),
 );
 
-it.effect("keeps requeueing a failed claim while the database is locked", () =>
+it.effect.each([
+  ["locked", new SqlError.LockTimeoutError({ cause: null })],
+  ["full", SqlError.classifySqliteError({ errcode: 13, errno: 13 })],
+] as const)("keeps requeueing a failed claim while the database is %s", ([state, reason]) =>
   Effect.gen(function* () {
     const outbox = yield* EffectOutbox.EffectOutboxV2;
     const effectId = "effect:worker-requeue-lock-timeout";
@@ -516,9 +979,7 @@ it.effect("keeps requeueing a failed claim while the database is locked", () =>
               return yield* new EffectOutbox.EffectOutboxError({
                 operation: "retry",
                 effectId,
-                cause: new SqlError.SqlError({
-                  reason: new SqlError.LockTimeoutError({ cause: null }),
-                }),
+                cause: new SqlError.SqlError({ reason }),
               });
             }
             const result = yield* outbox.retry(input);
@@ -535,7 +996,7 @@ it.effect("keeps requeueing a failed claim while the database is locked", () =>
             new EffectWorker.OrchestrationEffectExecutionError({
               effectId,
               effectType: "provider-runtime.continue",
-              cause: "simulated database is locked",
+              cause: `simulated database is ${state}`,
             }),
           ),
       }),
@@ -690,4 +1151,286 @@ it.effect("terminalizes a process-bound claim when success settlement fails", ()
       assert.include(stored.value.lastError ?? "", "simulated success settlement failure");
     }
   }).pipe(Effect.provide(Layer.fresh(layerPersistence))),
+);
+
+it.effect("an endpoint without usage windows holds the refused model to its reset", () =>
+  Effect.gen(function* () {
+    const now = yield* DateTime.now;
+    const checkedAt = DateTime.formatIso(now);
+    const provider = (id: string, auth: ServerProvider["auth"]): ServerProvider => ({
+      instanceId: ProviderInstanceId.make(id),
+      driver: ProviderDriverKind.make("codex"),
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth,
+      checkedAt,
+      models: [],
+      slashCommands: [],
+      skills: [],
+      usageLimits: { checkedAt, windows: [], unavailable: { reason: "unsupported" } },
+    });
+    const origin = "http://127.0.0.1:8317";
+    const endpoint = provider("endpoint", { status: "unknown", endpoint: origin });
+    const cooling = provider("cooling", { status: "unknown", endpoint: origin });
+    const direct = provider("direct", { status: "authenticated", email: "user@example.test" });
+    const layerReports = Layer.effect(
+      ProviderRegistry.ProviderRegistry,
+      Effect.map(ProviderRegistry.ProviderRegistry, (empty) =>
+        ProviderRegistry.ProviderRegistry.of({
+          ...empty,
+          getProviders: Effect.succeed([endpoint, cooling, direct]),
+        }),
+      ),
+    ).pipe(Layer.provide(ProviderRegistry.layerEmpty));
+    yield* Effect.gen(function* () {
+      const launches = yield* DelegateLaunches.DelegateLaunches;
+      const started: string[] = [];
+      for (const [{ instanceId }, reset] of [
+        [endpoint, { days: 3 }],
+        [cooling, { minutes: 1 }],
+        [direct, { days: 3 }],
+      ] as const) {
+        yield* launches.observe(
+          instanceId,
+          {
+            id: TurnItemId.make(instanceId),
+            providerThreadId,
+            startedAt: now,
+            updatedAt: now,
+            status: "failed",
+            failure: {
+              class: "usage_limit",
+              code: "usageLimitExceeded",
+              message: "You've hit your usage limit.",
+              retryable: false,
+              resetAt: DateTime.formatIso(DateTime.add(now, reset)),
+            },
+          },
+          { timedRetries: new Map(), model: "other" },
+        );
+        const acquire = (model: string) =>
+          launches.acquire(
+            instanceId,
+            threadId,
+            RunAttemptId.make(`${instanceId}:${model}`),
+            { capacity: 4, release: Effect.void },
+            model,
+          );
+        const admission = acquire("other");
+        if (instanceId !== cooling.instanceId) {
+          assert.deepInclude(yield* Effect.flip(admission), {
+            _tag: "DelegateQuotaExceeded",
+            resetAt: DateTime.formatIso(DateTime.add(now, reset)),
+          });
+          if (instanceId === direct.instanceId) continue;
+        }
+        yield* (instanceId === endpoint.instanceId ? acquire("unlimited") : admission).pipe(
+          Effect.flatMap((grant) => grant.valid),
+          Effect.scoped,
+          Effect.flatMap((valid) => Effect.sync(() => valid && started.push(instanceId))),
+          Effect.forkScoped,
+        );
+      }
+      yield* TestClock.adjust(60_000 - 1);
+      assert.deepEqual(started, ["endpoint"]);
+      yield* TestClock.adjust(1);
+      assert.deepEqual(started, ["endpoint", "cooling"]);
+
+      // A success from before a second refusal cannot clear the route's original deadline.
+      const startedAt = yield* DateTime.now;
+      yield* TestClock.adjust(1);
+      yield* launches.observe(
+        endpoint.instanceId,
+        {
+          id: TurnItemId.make("undated"),
+          providerThreadId,
+          startedAt,
+          updatedAt: yield* DateTime.now,
+          status: "failed",
+          failure: {
+            class: "usage_limit",
+            code: null,
+            message: "Limit reached",
+            retryable: false,
+            resetAt: null,
+          },
+        },
+        { timedRetries: new Map(), model: "other" },
+      );
+      yield* launches.finish(RunAttemptId.make("earlier"), true, {
+        instanceId: endpoint.instanceId,
+        model: "other",
+        startedAt,
+        isUsageLoginCurrent: () => true,
+      });
+      yield* TestClock.adjust("2 seconds");
+      const attempt = launches.acquire(
+        endpoint.instanceId,
+        threadId,
+        RunAttemptId.make("retry"),
+        { capacity: 4, release: Effect.void },
+        "other",
+      );
+      assert.deepInclude(yield* Effect.flip(attempt), {
+        resetAt: DateTime.formatIso(DateTime.add(now, { days: 3 })),
+      });
+    }).pipe(
+      Effect.provide(
+        DelegateLaunches.layer.pipe(
+          Layer.provide(Layer.merge(ProviderInstanceRegistry.layerEmpty, layerReports)),
+        ),
+      ),
+    );
+  }),
+);
+
+it.effect("a hub refill releases a held model before the reset it reported", () =>
+  Effect.gen(function* () {
+    const instanceId = ProviderInstanceId.make("codex-hub");
+    const endpoint = "http://hub.test";
+    const driver = ProviderDriverKind.make("codex");
+    const provider: ServerProvider = {
+      instanceId,
+      driver,
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated", type: "customEndpoint", endpoint },
+      checkedAt: DateTime.formatIso(yield* DateTime.now),
+      models: [],
+      slashCommands: [],
+      skills: [],
+    };
+    const hubChanges = yield* PubSub.unbounded<ReadonlyArray<UsageLimitSourceSnapshot>>();
+    const hub = (usedPercent: number, resetsAt: DateTime.Utc, model = "gpt-a") =>
+      Effect.gen(function* () {
+        const checkedAt = DateTime.formatIso(yield* DateTime.now);
+        yield* PubSub.publish(hubChanges, [
+          {
+            id: UsageLimitSourceId.make("hub"),
+            kind: "cliproxy",
+            label: "hub",
+            origin: endpoint,
+            checkedAt,
+            accounts: [
+              {
+                id: "pooled",
+                // A Codex-compatible hub can route this model to a Claude account.
+                driver: ProviderDriverKind.make("claudeAgent"),
+                models: [model],
+                usageLimits: {
+                  checkedAt,
+                  windows: [
+                    {
+                      id: "seven_day",
+                      kind: "weekly",
+                      label: "Weekly",
+                      usedPercent,
+                      resetsAt: DateTime.formatIso(resetsAt),
+                    },
+                    {
+                      id: "monthly_spend",
+                      kind: "monthly",
+                      label: "Extra usage",
+                      usedPercent: 100,
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ]);
+        yield* TestClock.adjust(1);
+      });
+    const layer = DelegateLaunches.layer.pipe(
+      Layer.provide(
+        Layer.merge(
+          Layer.merge(
+            ProviderInstanceRegistry.layerEmpty,
+            Layer.effect(
+              ProviderRegistry.ProviderRegistry,
+              Effect.map(ProviderRegistry.ProviderRegistry, (empty) =>
+                ProviderRegistry.ProviderRegistry.of({
+                  ...empty,
+                  getProviders: Effect.succeed([provider]),
+                }),
+              ),
+            ).pipe(Layer.provide(ProviderRegistry.layerEmpty)),
+          ),
+          Layer.succeed(
+            UsageLimitSources.UsageLimitSources,
+            UsageLimitSources.UsageLimitSources.of({
+              current: Effect.succeed([]),
+              streamChanges: Stream.fromPubSub(hubChanges),
+              refresh: Effect.void,
+              consumeResetCredit: () => Effect.die("unused"),
+            }),
+          ),
+        ),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const launches = yield* DelegateLaunches.DelegateLaunches;
+      const failedAt = yield* DateTime.now;
+      const reset = DateTime.add(failedAt, { minutes: 3 });
+      yield* launches.observe(
+        instanceId,
+        {
+          id: TurnItemId.make("hub-usage-limit"),
+          providerThreadId,
+          startedAt: failedAt,
+          updatedAt: failedAt,
+          status: "failed",
+          failure: {
+            class: "usage_limit",
+            code: "usageLimitExceeded",
+            message: "You've hit your usage limit.",
+            retryable: false,
+            resetAt: DateTime.formatIso(reset),
+          },
+        },
+        { timedRetries: new Map(), model: "gpt-a" },
+      );
+      yield* TestClock.adjust(1);
+      const delegate = yield* launches
+        .acquire(
+          instanceId,
+          threadId,
+          RunAttemptId.make("hub-delegate"),
+          { capacity: 1, release: Effect.void },
+          "gpt-a",
+        )
+        .pipe(
+          Effect.flatMap((admission) => admission.valid),
+          Effect.scoped,
+          Effect.forkScoped,
+        );
+      yield* hub(0, reset, "gpt-b");
+      assert.isUndefined(delegate.pollUnsafe());
+      const other = yield* launches
+        .acquire(
+          instanceId,
+          threadId,
+          RunAttemptId.make("other-route"),
+          { capacity: 1, release: Effect.void },
+          "gpt-b",
+        )
+        .pipe(
+          Effect.flatMap((grant) => grant.valid),
+          Effect.scoped,
+          Effect.forkScoped,
+        );
+      yield* TestClock.adjust("2 seconds");
+      assert.isTrue(yield* Fiber.join(other));
+      yield* hub(100, reset);
+      assert.isUndefined(delegate.pollUnsafe());
+      yield* hub(0, reset);
+      yield* TestClock.adjust("2 seconds");
+      assert.isDefined(delegate.pollUnsafe());
+      assert.isTrue(yield* Fiber.join(delegate));
+    }).pipe(Effect.provide(layer));
+  }),
 );
