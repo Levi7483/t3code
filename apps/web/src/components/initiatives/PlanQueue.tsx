@@ -13,7 +13,13 @@ import { PlanOverlap, PlanTaskTitle, UnsavedLine } from "./PlanTaskInfo";
 import { TaskHoldInfo } from "./TaskHold";
 import { usePlanActions } from "./usePlanActions";
 
-function Section({ title, children }: { readonly title: string; readonly children: ReactNode }) {
+export function PlanSection({
+  title,
+  children,
+}: {
+  readonly title: string;
+  readonly children: ReactNode;
+}) {
   const headingId = useId();
   return (
     <section>
@@ -98,7 +104,7 @@ export function PlanQueue({
   return (
     <>
       {problems.length === 0 ? null : (
-        <Section title={gt`Could not start (${{ count: problems.length }})`}>
+        <PlanSection title={gt`Could not start (${{ count: problems.length }})`}>
           {problems.map((task) => {
             const { id, title, plan } = task;
             const { version, unsaved } = approvable(task);
@@ -132,15 +138,17 @@ export function PlanQueue({
               </li>
             );
           })}
-        </Section>
+        </PlanSection>
       )}
       {queued.length === 0 ? null : (
-        <Section title={gt`Queued (${{ count: queued.length }})`}>{waitingTasks(queued)}</Section>
+        <PlanSection title={gt`Queued (${{ count: queued.length }})`}>
+          {waitingTasks(queued)}
+        </PlanSection>
       )}
       {blocked.length === 0 ? null : (
-        <Section title={gt`Blocked (${{ count: blocked.length }})`}>
+        <PlanSection title={gt`Blocked (${{ count: blocked.length }})`}>
           {waitingTasks(blocked)}
-        </Section>
+        </PlanSection>
       )}
     </>
   );

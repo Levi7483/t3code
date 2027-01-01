@@ -1565,17 +1565,21 @@ it.effect("a coordinator sees where each of its proposals stands, and no tool de
       const sql = yield* SqlClient.SqlClient;
       const { initiativeId } = website;
       const waitsFor = [taskId("Proposed")];
-      const ids = ["Proposed", "Waiting", "Changed", "Stuck", "Sent back", "On hold"].map(taskId);
+      const afterHold = [taskId("On hold")];
+      const ids = ["Proposed", "Waiting", "Changed", "Stuck", "Sent back", "On hold", "Behind"].map(
+        taskId,
+      );
       yield* plans.propose({
         initiativeId,
         tasks: ids.map((id) => ({
           id,
           title: id,
           ...(id === "Waiting" ? { waitsFor, expectedFiles: ["src"] } : {}),
+          ...(id === "Behind" ? { waitsFor: afterHold } : {}),
         })),
       });
       const shown = (yield* tasks.list(initiativeId, { plans: true })).tasks;
-      const approved = ["Waiting", "Changed", "Stuck"];
+      const approved = ["Waiting", "Changed", "Stuck", "Behind"];
       yield* plans.approve({
         initiativeId,
         tasks: shown.flatMap(({ id, plan }) =>
@@ -1586,7 +1590,12 @@ it.effect("a coordinator sees where each of its proposals stands, and no tool de
       yield* sql`UPDATE initiative_task_plans SET problem = 'No such model.' WHERE task_id = 'Stuck'`;
       yield* TestClock.setTime(1_000);
       yield* plans.sendBack({ initiativeId, ids: [taskId("Sent back")], note: "Split it" });
-      yield* plans.sendBack({ initiativeId, ids: [taskId("On hold")], note: "Not yet", hold: true });
+      yield* plans.sendBack({
+        initiativeId,
+        ids: [taskId("On hold")],
+        note: "Not yet",
+        hold: true,
+      });
       yield* website.create("Later");
 
       const nothing = { waitsFor: [], queued: false };
@@ -1619,6 +1628,14 @@ it.effect("a coordinator sees where each of its proposals stands, and no tool de
           approval: "none",
           onHold: { at: "1970-01-01T00:00:01.000Z", note: "Not yet" },
         },
+        Behind: {
+          approval: "approved",
+          waitsFor: afterHold,
+          queued: true,
+          waiting: { kind: "tasks", taskIds: afterHold },
+          mayBeOutOfDate: afterHold,
+          hold: { ...onUser, cause: "task-on-hold", taskId: "On hold", rootId: "On hold" },
+        },
         Later: { ...nothing, approval: "none" },
       };
       const listed = (agent: Agent) =>
@@ -1645,8 +1662,23 @@ it.effect("a coordinator sees where each of its proposals stands, and no tool de
       yield* lead.call("initiative_task_create", { ...decision, title: "New" });
       const after = (yield* tasks.list(initiativeId, { plans: true })).tasks;
       expect(after.filter(({ plan }) => plan?.approval === "approved").map(({ id }) => id)).toEqual(
-        ["Waiting", "Stuck"],
+        ["Waiting", "Stuck", "Behind"],
       );
+
+      // The cause goes with the hold: the task is only not approved then, and queued once it is.
+      const causeBehind = Effect.map(
+        listed(lead),
+        (list) => list["Behind"] as { readonly hold?: { readonly cause: string } } | undefined,
+      ).pipe(Effect.map((plan) => plan?.hold?.cause));
+      yield* plans.takeOffHold({ initiativeId, id: taskId("On hold") });
+      expect(yield* causeBehind).toBe("task-unapproved");
+      const again = (yield* tasks.list(initiativeId, { plans: true })).tasks;
+      const lifted = again.find(({ id }) => id === "On hold")!.plan!.fingerprint!;
+      yield* plans.approve({
+        initiativeId,
+        tasks: [{ id: taskId("On hold"), fingerprint: lifted }],
+      });
+      expect(yield* causeBehind).toBe("task-queued");
     }),
   ),
 );

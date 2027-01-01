@@ -59,7 +59,7 @@ export interface PlanApprovable {
   readonly unsaved: UnsavedPlace | null;
 }
 
-type PlanRequest = "approve" | "withdraw" | "sendBack";
+type PlanRequest = "approve" | "withdraw" | "sendBack" | "hold" | "takeOffHold";
 
 /** What was asked last about a task's place in the plan. */
 type AskedTask =
@@ -292,19 +292,19 @@ function approvalNow(
 }
 
 /**
- * Closes the form once all are sent back, and otherwise leaves it as the user had it. Outside the
+ * Closes the form once all are sent back or on hold, and otherwise leaves it as the user had it. Outside the
  * hook, as React Compiler skips one with `try`/`finally`.
  */
 async function sendFormBack(
   key: string,
-  { initiativeId, ids }: InitiativePlanSendBackInput,
+  { initiativeId, ids, hold }: InitiativePlanSendBackInput,
   form: Pick<SendBackForm, "ids" | "note">,
   request: () => Promise<AtomCommandResult<unknown, unknown>>,
 ) {
   setPlanState(key, { form: { ids, note: form.note, sending: true } });
   let isSent = false;
   try {
-    isSent = await decide(key, initiativeId, "sendBack", ids, request);
+    isSent = await decide(key, initiativeId, hold ? "hold" : "sendBack", ids, request);
   } finally {
     setPlanState(key, { form: isSent ? null : { ...form, sending: false } });
   }
@@ -348,6 +348,7 @@ export function usePlanActions(threadRef: ScopedThreadRef) {
   const approveTasks = useAtomCommand(serverEnvironment.approveInitiativePlan, options);
   const withdrawTask = useAtomCommand(serverEnvironment.withdrawInitiativePlan, options);
   const sendTasksBack = useAtomCommand(serverEnvironment.sendBackInitiativePlan, options);
+  const takeTaskOffHold = useAtomCommand(serverEnvironment.takeOffInitiativeHold, options);
 
   const free = (ids: ReadonlyArray<InitiativeTaskId>) => {
     const readNow = appAtomRegistry.get(initiativeTaskReadAtom(key));
@@ -430,13 +431,25 @@ export function usePlanActions(threadRef: ScopedThreadRef) {
         withdrawTask({ environmentId, input: { initiativeId, id } }),
       );
     },
-    sendBack: async (chosen: ReadonlyArray<InitiativeTaskId>, text: string) => {
+    /** With `hold`, the coordinator isn't told. Only for `useInitiativeHoldsSupported`. */
+    sendBack: async (chosen: ReadonlyArray<InitiativeTaskId>, text: string, hold: boolean) => {
       const ids = free(chosen);
       if (planState(key).form?.sending === true || ids.length === 0) return;
       const note = text.trim();
-      const input = { initiativeId, ids, ...(note === "" ? {} : { note }) };
+      const input = {
+        initiativeId,
+        ids,
+        ...(note === "" ? {} : { note }),
+        ...(hold ? { hold } : {}),
+      };
       await sendFormBack(key, input, { ids: chosen, note: text }, () =>
         sendTasksBack({ environmentId, input }),
+      );
+    },
+    takeOffHold: async (id: InitiativeTaskId) => {
+      if (free([id]).length === 0) return;
+      await decide(key, initiativeId, "takeOffHold", [id], () =>
+        takeTaskOffHold({ environmentId, input: { initiativeId, id } }),
       );
     },
     /** Shows what is chosen to send back, or null to stop choosing. */

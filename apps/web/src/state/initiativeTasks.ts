@@ -52,6 +52,17 @@ const initiativePlanSupportedAtom = Atom.family((environmentId: EnvironmentId) =
 export const useInitiativePlanSupported = (environmentId: EnvironmentId): boolean =>
   useAtomValue(initiativePlanSupportedAtom(environmentId));
 
+const initiativeHoldsSupportedAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get) => {
+    const config = get(environmentPresentations.serverConfigsAtom).get(environmentId);
+    return config?.environment.capabilities.initiativeTaskHolds === true;
+  }),
+);
+
+/** Whether tasks can be put on hold here. Another server would tell the coordinator about it. */
+export const useInitiativeHoldsSupported = (environmentId: EnvironmentId): boolean =>
+  useAtomValue(initiativeHoldsSupportedAtom(environmentId));
+
 const canRemoveDependenciesAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make((get) => {
     const config = get(environmentPresentations.serverConfigsAtom).get(environmentId);

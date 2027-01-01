@@ -16,15 +16,17 @@ import {
 } from "~/state/initiativeTasks";
 import { Button } from "../ui/button";
 import { ApproveButton } from "./ApproveButton";
+import { HoldNote } from "./PlanOnHold";
 import { factsLayout, PlanFacts, PlanOverlap, PlanRefusal } from "./PlanTaskInfo";
 import { TaskHoldInfo } from "./TaskHold";
 import { type PlanVersion, usePlanActions } from "./usePlanActions";
 
 function placeOf(row: InitiativeTaskRow) {
-  const { awaiting, problems, queued } = initiativePlanGroups([row.task]);
+  const { awaiting, problems, queued, onHold } = initiativePlanGroups([row.task]);
   if (awaiting.length > 0) return "awaiting";
   if (problems.length > 0) return "problem";
   if (queued.length > 0) return "queued";
+  if (onHold.length > 0) return "on-hold";
   return canApproveUnproposed(row) ? "unproposed" : null;
 }
 
@@ -75,6 +77,13 @@ export function PlanPageInfo({
         </p>
       ) : place === "problem" ? (
         <p className="text-warning-foreground wrap-anywhere">{plan.problem}</p>
+      ) : place === "on-hold" ? (
+        <>
+          <p>
+            <T>On hold</T>
+          </p>
+          <HoldNote task={task} />
+        </>
       ) : place === "queued" && hold !== undefined ? (
         <TaskHoldInfo
           threadRef={threadRef}
@@ -105,7 +114,7 @@ export function PlanPageInfo({
   );
 }
 
-/** Approves or withdraws the open task. */
+/** Approves or withdraws the open task, or takes it off hold. */
 export function PlanPageActions({
   threadRef,
   row,
@@ -118,7 +127,7 @@ export function PlanPageActions({
   /** Of the task as the page shows it, null while it can't be approved. */
   readonly version: PlanVersion | null;
 }) {
-  const { busy, approve, withdraw } = usePlanActions(threadRef);
+  const { busy, approve, withdraw, takeOffHold } = usePlanActions(threadRef);
   const { id, plan } = row.task;
   // Keyed, so that focus on one of them never passes to the other.
   return (
@@ -146,6 +155,17 @@ export function PlanPageActions({
           onClick={() => void withdraw(id)}
         >
           <T context="verb, takes a task out of the queue">Withdraw</T>
+        </Button>
+      ) : null}
+      {place === "on-hold" ? (
+        <Button
+          key="take-off-hold"
+          size="sm"
+          variant="outline"
+          disabled={busy.includes(id)}
+          onClick={() => void takeOffHold(id)}
+        >
+          <T>Take off hold</T>
         </Button>
       ) : null}
     </>

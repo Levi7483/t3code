@@ -410,6 +410,7 @@ export function InitiativeBoard({
     (versions: ReadonlyArray<PlanVersion>) => void plan.approve(versions),
   );
   const withdraw = useStableCallback((id: InitiativeTaskId) => void plan.withdraw(id));
+  const takeOffHold = useStableCallback((id: InitiativeTaskId) => void plan.takeOffHold(id));
   const decide = useStableCallback(changes.decide);
   const openTask = useStableCallback((id: InitiativeTaskId) => tasks.show({ task: id }, selected));
   const isOpen = tasks.open !== null;
@@ -651,6 +652,7 @@ export function InitiativeBoard({
                   onMove={moveInMenu}
                   onApprove={approve}
                   onWithdraw={withdraw}
+                  onTakeOffHold={takeOffHold}
                 />
               ),
             )}

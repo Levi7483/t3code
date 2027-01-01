@@ -183,6 +183,7 @@ export function TaskColumn({
   onMove,
   onApprove,
   onWithdraw,
+  onTakeOffHold,
 }: TaskColumnProps) {
   const gt = useGT();
   const m = useMessages();
@@ -254,6 +255,7 @@ export function TaskColumn({
         onMove={onMove}
         onApprove={onApprove}
         onWithdraw={onWithdraw}
+        onTakeOffHold={onTakeOffHold}
       />
     );
   };

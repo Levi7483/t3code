@@ -61,9 +61,13 @@ export function initiativePlanGroups(
   const queued: Array<InitiativeTask> = [];
   /** Something else than a free worker has to come first. */
   const blocked: Array<InitiativeTask> = [];
+  /** Put on hold by the user. */
+  const onHold: Array<InitiativeTask> = [];
   for (const task of tasks) {
     if (awaitsApproval(task)) awaiting.push(task);
-    else if (
+    else if (task.plan?.onHold !== undefined && !hasLiveWorker(task) && !isFinished(task)) {
+      onHold.push(task);
+    } else if (
       (task.plan?.queued === true || task.plan?.starting === true) &&
       !hasLiveWorker(task) &&
       !isFinished(task)
@@ -72,7 +76,7 @@ export function initiativePlanGroups(
       (task.plan.problem !== undefined ? problems : isBlocked ? blocked : queued).push(task);
     }
   }
-  return { awaiting, problems, queued, blocked };
+  return { awaiting, problems, queued, blocked, onHold };
 }
 
 /**

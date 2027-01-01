@@ -821,6 +821,8 @@ export function installFakeEnvironment(
     readonly initiativePlanApproval?: boolean;
     /** An approval can take a dependency off the task. */
     readonly initiativeDependencyRemoval?: boolean;
+    /** The user can put proposed tasks on hold. */
+    readonly initiativeTaskHolds?: boolean;
     /** Initiatives can follow a Linear project. */
     readonly initiativeLinear?: boolean;
     /** Coordinators can suggest Linear updates. */
@@ -845,6 +847,7 @@ export function installFakeEnvironment(
     ...(options?.initiativeUsage ? { initiativeUsage: true } : {}),
     ...(options?.initiativePlanApproval ? { initiativePlanApproval: true } : {}),
     ...(options?.initiativeDependencyRemoval ? { initiativeDependencyRemoval: true } : {}),
+    ...(options?.initiativeTaskHolds ? { initiativeTaskHolds: true } : {}),
     ...(options?.initiativeLinear ? { initiativeLinear: true } : {}),
     ...(options?.initiativeLinearSuggestions ? { initiativeLinearSuggestions: true } : {}),
     ...(options?.initiativeRuns ? { initiativeRuns: true } : {}),

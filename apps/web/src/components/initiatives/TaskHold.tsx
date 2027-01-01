@@ -94,6 +94,7 @@ const PREREQUISITES: Record<PrerequisiteCause, string | null> = {
   "task-open": msg("It isn't done yet."),
   "task-problem": msg("Its worker could not be started."),
   "task-sent-back": msg("You sent it back."),
+  "task-on-hold": msg("You put it on hold."),
   "task-changed": msg("It changed since you approved it."),
   "task-unapproved": msg("It isn't approved."),
   "task-queued": msg("It is in the queue."),

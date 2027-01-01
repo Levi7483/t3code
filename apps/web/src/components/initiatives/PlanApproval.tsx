@@ -7,7 +7,11 @@ import { T, useGT, useLocale } from "gt-react";
 import { type ReactNode, type RefCallback, useId, useRef, useState } from "react";
 
 import { cn } from "~/lib/utils";
-import { useInitiativeOverlaps, useShownTaskDetails } from "~/state/initiativeTasks";
+import {
+  useInitiativeHoldsSupported,
+  useInitiativeOverlaps,
+  useShownTaskDetails,
+} from "~/state/initiativeTasks";
 import { LandedClickGuard, useLandedClicks } from "../chat/LandedClickGuard";
 import { Button } from "../ui/button";
 import { Textarea } from "../ui/textarea";
@@ -52,6 +56,7 @@ export function PlanApproval({
   const headingRef = useRef<HTMLHeadingElement>(null);
   const key = threadKey(threadRef);
   const plan = usePlanActions(threadRef);
+  const canHold = useInitiativeHoldsSupported(threadRef.environmentId);
   const [opened, setOpened] = useState<ReadonlyArray<InitiativeTaskId>>([]);
   const [startedChoosing, setStartedChoosing] = useState(false);
   const { awaiting } = initiativePlanGroups(tasks);
@@ -158,16 +163,17 @@ export function PlanApproval({
             note={form.note}
             sending={form.sending}
             autoFocus={startedChoosing}
+            canHold={canHold}
             onNote={(note) => plan.setForm({ ids: form.ids, note })}
             onCancel={() => {
               focusHeading();
               setStartedChoosing(false);
               plan.setForm(null);
             }}
-            onSend={() => {
+            onSend={(hold) => {
               focusHeading();
               setStartedChoosing(false);
-              void plan.sendBack(chosenIds, form.note);
+              void plan.sendBack(chosenIds, form.note, hold);
             }}
           />
         )}
@@ -219,6 +225,7 @@ function SendBackForm({
   note,
   sending,
   autoFocus,
+  canHold,
   onNote,
   onCancel,
   onSend,
@@ -227,9 +234,11 @@ function SendBackForm({
   readonly note: string;
   readonly sending: boolean;
   readonly autoFocus: boolean;
+  readonly canHold: boolean;
   readonly onNote: (note: string) => void;
   readonly onCancel: () => void;
-  readonly onSend: () => void;
+  /** With `hold`, the tasks wait for the user and nobody is told. */
+  readonly onSend: (hold: boolean) => void;
 }) {
   const gt = useGT();
   const locale = useLocale();
@@ -237,16 +246,17 @@ function SendBackForm({
   const length = note.trim().length;
   const tooLong = length > INITIATIVE_SEND_BACK_NOTE_MAX_CHARS;
   const max = INITIATIVE_SEND_BACK_NOTE_MAX_CHARS.toLocaleString(locale);
+  const canSend = count > 0 && !tooLong && !sending;
   return (
     <form
       className="flex flex-col gap-2 rounded-md bg-muted/50 p-2 text-xs"
       onSubmit={(event) => {
         event.preventDefault();
-        if (count > 0 && !tooLong && !sending) onSend();
+        if (canSend) onSend(false);
       }}
     >
       <label className="flex flex-col gap-1">
-        <T>Note for the coordinator (optional)</T>
+        <T>Note (optional)</T>
         <Textarea
           size="sm"
           rows={2}
@@ -266,13 +276,15 @@ function SendBackForm({
         <Button size="xs" variant="ghost-muted" disabled={sending} onClick={onCancel}>
           <T>Cancel</T>
         </Button>
-        <Button
-          type="submit"
-          size="xs"
-          variant="outline"
-          disabled={count === 0 || tooLong || sending}
-        >
-          {gt({ context: "verb, declines this many tasks" })`Send back (${{ count }})`}
+        {canHold ? (
+          <Button size="xs" variant="outline" disabled={!canSend} onClick={() => onSend(true)}>
+            {gt({ context: "verb, sets this many tasks aside" })`Put on hold (${{ count }})`}
+          </Button>
+        ) : null}
+        <Button type="submit" size="xs" variant="outline" disabled={!canSend}>
+          {gt({
+            context: "verb, sends this many tasks back to be changed",
+          })`Ask for changes (${{ count }})`}
         </Button>
       </div>
     </form>
