@@ -902,6 +902,12 @@ it.effect("E7: Finish needs only the one-way answer, and allows nothing by itsel
       const { fingerprint, keepAllCount } = yield* run.interview;
       expect(keepAllCount).toBe(1);
       yield* service.keepAll({ ...run.ref, fingerprint });
+      // Only an optional choice touches #2, and until Finish it stays a draft all the same.
+      const coordinatorAgent = { kind: "thread", threadId: run.initiativeId } as const;
+      for (const action of ["ready", "merge"] as const) {
+        const attempt = kit.pullRequests.runAction({ ...kit.ref(2), action }, coordinatorAgent);
+        expect(yield* Effect.isFailure(attempt)).toBe(true);
+      }
       expect(writes()).toEqual([]);
       yield* run.finish;
       expect(writes()).toEqual(["ready #1", "ready #2"]);
