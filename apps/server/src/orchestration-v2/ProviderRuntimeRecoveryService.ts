@@ -1068,7 +1068,8 @@ export const make = Effect.gen(function* () {
         const setupCut =
           status !== "interrupted" || membership?.role !== "worker"
             ? "restart"
-            : membership.halt !== null
+            : membership.halt !== null ||
+                (trigger === "startup" && initiatives.archiveUndoneAtStart(membership.initiativeId))
               ? "halted"
               : (yield* restartStopRequested(
                     projections.getThreadRecords,

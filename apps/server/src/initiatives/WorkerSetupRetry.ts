@@ -4,7 +4,6 @@ import * as NodeOS from "node:os";
 import {
   CommandId,
   type NodeId,
-  type RunId,
   type ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts/baseSchemas";
@@ -18,6 +17,7 @@ import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -120,7 +120,8 @@ export const setupFailureKey = (message: string) =>
       message
         .replace(TEMP_PATHS, "<temp>")
         .replace(/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi, "<uuid>")
-        .replace(/\bt3([/-])[0-9a-f]{8}\b/gi, "t3$1<branch>")
+        // A generated branch name after its prefix, or without one. Alone, only digits are a number.
+        .replace(/(?<=[/-])[0-9a-f]{8}\b|\b(?!\d+\b)[0-9a-f]{8}\b/gi, "<branch>")
         .replace(/\s+/g, " ")
         .trim(),
     )
@@ -291,7 +292,8 @@ const make = Effect.gen(function* () {
         instanceId: run.providerInstanceId,
       });
       if (!isEnabled) return yield* refuse(PROVIDER_OFF);
-      return { runId: run.id, failure };
+      // The run ends again with each try, so its end tells the tries apart.
+      return { runId: run.id, endedAt: run.completedAt, failure };
     },
     Effect.catchDefect((cause) => Effect.fail(unchecked(cause))),
     Effect.mapError(asRetryError),
@@ -316,15 +318,21 @@ const make = Effect.gen(function* () {
   const dispatchRetry = Effect.fn("WorkerSetupRetry.dispatchRetry")(function* (
     input: WorkerSetup & { readonly reason: string },
     commandId: CommandId,
-    runId: RunId,
+    first: Effect.Success<ReturnType<typeof check>>,
   ) {
+    const { runId } = first;
     const settled = yield* Ref.make<Result.Result<SetupFailure, WorkerSetupRetryError>>(
       Result.fail(unchecked()),
     );
     const holds = check(input).pipe(
-      Effect.flatMap((found) =>
-        found.runId === runId ? Effect.succeed(found.failure) : Effect.fail(unchecked()),
-      ),
+      Effect.flatMap(({ runId: latest, endedAt, failure }) => {
+        if (latest !== runId) return Effect.fail(unchecked());
+        return Equal.equals(endedAt, first.endedAt)
+          ? Effect.succeed(failure)
+          : refuse(
+              `It was retried in the meantime, and that try ended with: ${sentence(failure.message)} If it should be retried after that too, ask again.`,
+            );
+      }),
       Effect.result,
       Effect.tap((result) => Ref.set(settled, result)),
       Effect.map(Result.isSuccess),
@@ -376,10 +384,11 @@ const make = Effect.gen(function* () {
               .update(`${coordinatorThreadId}\0${clientRequestId}`)
               .digest("hex");
       const commandId = CommandId.make(`command:initiative-worker-setup-retry:${request}`);
+      yield* checkCaller(coordinatorThreadId).pipe(Effect.mapError(asRetryError));
       const before = yield* answered(commandId, worker);
       if (before !== undefined) return before;
       const dispatched = yield* check(input).pipe(
-        Effect.flatMap(({ runId }) => dispatchRetry(input, commandId, runId)),
+        Effect.flatMap((first) => dispatchRetry(input, commandId, first)),
         Effect.result,
       );
       if (Result.isFailure(dispatched)) {

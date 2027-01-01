@@ -51,6 +51,11 @@ export class InitiativeStore extends Context.Service<
     readonly membershipOf: (
       threadId: ThreadId,
     ) => Effect.Effect<InitiativeMembership | null, InitiativeError>;
+    /**
+     * Whether the last server died while it archived this initiative, which this start undid. For
+     * recovery, whose setups were being ended by that archive.
+     */
+    readonly archiveUndoneAtStart: (initiativeId: ThreadId) => boolean;
     /** Whether a supervised run is on, in which only the user answers this thread's questions. */
     readonly isSupervised: (threadId: ThreadId) => Effect.Effect<boolean, InitiativeError>;
     /**
@@ -159,9 +164,11 @@ const make = Effect.gen(function* () {
   const notifyChanged = PubSub.publish(changes, undefined).pipe(Effect.asVoid);
 
   // Only an archive that a crash cut short is still marked when the server starts.
-  yield* sql`
+  const undone = yield* sql<Pick<StoredInitiative, "id">>`
     UPDATE initiatives SET archive_started_at = NULL WHERE archive_started_at IS NOT NULL
+    RETURNING coordinator_thread_id AS "id"
   `.pipe(Effect.orDie);
+  const undoneArchives = new Set(undone.map(({ id }) => id));
 
   const now = Effect.map(DateTime.now, DateTime.formatIso);
   // A name of only dots, which the encoding keeps, would be another folder.
@@ -503,6 +510,7 @@ const make = Effect.gen(function* () {
   return InitiativeStore.of({
     planApproval,
     membershipOf,
+    archiveUndoneAtStart: (initiativeId) => undoneArchives.has(initiativeId),
     isSupervised,
     contextFor,
     list,

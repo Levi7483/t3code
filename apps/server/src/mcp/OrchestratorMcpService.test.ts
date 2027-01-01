@@ -2951,6 +2951,11 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
               "release",
               "the child's workspace names only the parent's commit, so other repositories fall back to their default branch",
             );
+            assert.notInclude(
+              JSON.stringify(workspaceStrategy),
+              "-0-g",
+              "only a coordinator's workers keep the commit with the branch",
+            );
           }).pipe(
             Effect.provide(
               layerOrchestratorMcp({

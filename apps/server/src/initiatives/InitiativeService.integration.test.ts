@@ -11103,6 +11103,16 @@ const useRetries = Effect.fn("useRetries")(function* (t3: Server, id: ThreadId) 
       Stream.take(1),
       Stream.runDrain,
     );
+  /** Waits until each failure has settled its task, which it does after the run has failed. */
+  const failuresHeard = t3.eventSink.stream({ afterSequence: 0 }).pipe(
+    Stream.filter(({ event }) => event.type === "subagent.updated"),
+    Stream.mapEffect(() => t3.tasks(id)),
+    Stream.filter((all) =>
+      all.every(({ status, delivery }) => status === "failed" && delivery === "claimed"),
+    ),
+    Stream.take(1),
+    Stream.runDrain,
+  );
   const nameOnTask = (title: string, worker: ThreadId) =>
     Effect.as(tasks.create({ initiativeId: id, id: taskId(title), title, worker }), worker);
   const start = Effect.fn("start")(function* (
@@ -11112,7 +11122,6 @@ const useRetries = Effect.fn("useRetries")(function* (t3: Server, id: ThreadId) 
     const { workerThreadId } = yield* t3.startWorker(id, title, input);
     return yield* nameOnTask(title, workerThreadId);
   });
-  let buttons = 0;
   return {
     git,
     launch,
@@ -11124,6 +11133,7 @@ const useRetries = Effect.fn("useRetries")(function* (t3: Server, id: ThreadId) 
     hold,
     holdLock,
     firstRunIs,
+    failuresHeard,
     nameOnTask,
     start,
     startFailed: Effect.fn("startFailed")(function* (title: string, detail = "no space left") {
@@ -11145,7 +11155,9 @@ const useRetries = Effect.fn("useRetries")(function* (t3: Server, id: ThreadId) 
     /** The Retry button in the worker's thread. */
     press: Effect.fn("press")(function* (worker: ThreadId) {
       const { runs } = yield* t3.orchestrator.getThreadProjection(worker);
-      const commandId = CommandId.make(`button:${worker}:${++buttons}`);
+      // Each press is a command of its own, also after a restart.
+      const pressed = yield* t3.eventSink.latestSequence({ threadId: worker });
+      const commandId = CommandId.make(`button:${worker}:${pressed}`);
       yield* launch.retryPreparation({ commandId, threadId: worker, runId: runs[0]!.id });
     }),
     notices: (worker: ThreadId) =>
@@ -11451,9 +11463,9 @@ it.effect.each([
     said: "The initiative was paused or archived when the server restarted during worktree setup.",
   },
   {
-    // One that a crash cuts short is undone when the server starts.
+    // The next start undoes it, so only what recovery saves can still tell.
     ending: "An archive",
-    said: "The initiative was paused or archived when the server shut down during worktree setup.",
+    said: "The initiative was paused or archived when the server restarted during worktree setup.",
   },
   {
     ending: "A Stop on the coordinator",
@@ -11463,10 +11475,18 @@ it.effect.each([
   scenario(
     Effect.gen(function* () {
       const install = yield* makeInstall();
-      const id = yield* Effect.gen(function* () {
+      // T3 Code carries a first setup on once an archive is undone, so this one is a later one.
+      const isArchive = ending === "An archive";
+      const { id, failed } = yield* Effect.gen(function* () {
+        if (isArchive) {
+          const { t3, id, worker, told } = yield* useFailedSetup(install);
+          yield* t3.finish(told);
+          yield* t3.checkpointSaved(told);
+          return { id, failed: worker };
+        }
         const t3 = yield* useServer(install.turns);
         yield* t3.addProject(install.checkout);
-        return (yield* t3.createIdle("Todo cleanup")).turn.threadId;
+        return { id: (yield* t3.createIdle("Todo cleanup")).turn.threadId, failed: undefined };
       }).pipe(Effect.provide(install.server({ restarted: false })));
 
       const worker = yield* Effect.gen(function* () {
@@ -11475,16 +11495,15 @@ it.effect.each([
         const store = yield* InitiativeStore.InitiativeStore;
         const held = yield* setups.hold;
         setups.worktrees.push(held.step);
-        const worker = yield* setups.start("Fix time zones");
+        const worker = failed ?? (yield* setups.start("Fix time zones"));
+        if (failed !== undefined) yield* setups.press(failed);
         yield* held.reached;
         yield* t3.send(worker, "Also the docs", "agent", "queue_after_active");
         // It was saved, and the server died before it reached the worker.
         if (ending === "A pause") yield* store.setPaused(id, true);
-        else if (ending === "An archive") yield* store.setArchiving(id, true);
+        else if (isArchive) yield* store.setArchiving(id, true);
         else yield* t3.stop(id);
         expect(yield* t3.runStatuses(worker)).toEqual(["preparing", "queued"]);
-        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
-        if (ending === "An archive") yield* recovery.reconcile("shutdown");
         return worker;
       }).pipe(Effect.provide(install.server({ restarted: false, stalled: true })));
 
@@ -11493,7 +11512,7 @@ it.effect.each([
         const setups = yield* useRetries(t3, id);
         if (ending === "A pause") yield* t3.initiatives.changeStatus({ id, action: "resume" });
         yield* t3.send(id, "Retry it");
-        yield* t3.turnOf(id, 2);
+        yield* t3.turnOf(id, isArchive ? 3 : 2);
         expect(yield* setups.retry(worker)).toBe(`Not retried. ${said} ${ONLY_USER_RETRIES}`);
         const { runs } = yield* t3.orchestrator.getThreadProjection(worker);
         expect(runs.map(({ status, queueHeld }) => [status, queueHeld === true])).toEqual([
@@ -11502,6 +11521,44 @@ it.effect.each([
         ]);
         expect(setups.begun.worktrees).toBe(0);
         yield* setups.press(worker);
+        yield* t3.turnOf(worker, 1);
+      }).pipe(Effect.provide(install.server({ restarted: true })));
+    }),
+  ),
+);
+
+it.effect("an undone archive doesn't refuse the retry of a setup that a later quit cut off", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      const { id, worker } = yield* Effect.gen(function* () {
+        const { t3, id, worker, told } = yield* useFailedSetup(install);
+        yield* t3.finish(told);
+        yield* t3.checkpointSaved(told);
+        // The server dies with the archive begun.
+        yield* (yield* InitiativeStore.InitiativeStore).setArchiving(id, true);
+        return { id, worker };
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        const setups = yield* useRetries(t3, id);
+        const held = yield* setups.hold;
+        setups.worktrees.push(held.step);
+        yield* setups.press(worker);
+        yield* held.reached;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        vi.spyOn(outbox, "claimNext").mockReturnValue(Effect.succeedNone);
+        const recovery = yield* ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService;
+        yield* recovery.reconcile("shutdown");
+        // A restart names what it settles by the time, so no two of them may share one.
+        yield* TestClock.adjust("1 second");
+      }).pipe(Effect.provide(install.server({ restarted: true })));
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        const setups = yield* useRetries(t3, id);
+        yield* t3.send(id, "Retry it");
+        yield* t3.turnOf(id, 3);
+        expect(yield* setups.retry(worker)).toBe(RETRY_ACCEPTED);
         yield* t3.turnOf(worker, 1);
       }).pipe(Effect.provide(install.server({ restarted: true })));
     }),
@@ -11591,12 +11648,12 @@ it.effect("the same failure isn't retried twice, and another one is", () =>
         );
         setups.worktrees.push(setups.fails(second));
         yield* failAgain(accepted);
-        const saved = t3.eventSink.latestSequence({ threadId: worker });
-        const before = yield* saved;
+        yield* setups.failuresHeard;
+        const before = yield* setups.state(worker);
         expect(yield* setups.retry(worker)).toBe(
           `Not retried. It was already retried after this same failure: ${noWorktree(second)}. ${USER_MAY_RETRY}`,
         );
-        expect(yield* saved).toBe(before);
+        expect(yield* setups.state(worker)).toEqual(before);
 
         setups.exits.push(Effect.succeed(1), Effect.succeed(127), Effect.succeed(127));
         yield* failAgain(setups.press(worker));
@@ -11611,6 +11668,217 @@ it.effect("the same failure isn't retried twice, and another one is", () =>
       }).pipe(Effect.provide(install.server({ restarted: false })));
     }),
   ),
+);
+
+it("two failures are the same when only the name that T3 Code made up for a branch differs", () => {
+  const key = (detail: string) => WorkerSetupRetry.setupFailureKey(noWorktree(detail));
+  for (const named of [
+    (name: string) => `t3/${name} is locked`,
+    (name: string) => `team/${name} is locked`,
+    (name: string) => `'refs/heads/team/web/${name}' is locked`,
+    (name: string) => `/worktrees/repo/team-${name} is locked`,
+    (name: string) => `branch '${name}' is locked`,
+  ]) {
+    expect(key(named("9f596029")), named("…")).toBe(key(named("0a1b2c3d")));
+  }
+  for (const [one, other] of [
+    [scriptFailed(1), scriptFailed(127)],
+    ["10485760 bytes are free", "20971520 bytes are free"],
+    ["line 12 of setup/20270101", "line 13 of setup/20270101"],
+    ["exited with 0xc0000005", "exited with 0xc0000409"],
+    ["team/9f596029 is locked", "web/9f596029 is locked"],
+  ] as const) {
+    expect(key(one), one).not.toBe(key(other));
+  }
+});
+
+it.effect("a retried setup that fails again wakes the coordinator once", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      yield* Effect.gen(function* () {
+        const { t3, id, setups, worker, told } = yield* useFailedSetup(install);
+        setups.worktrees.push(setups.fails("the disk is read-only"));
+        expect(yield* setups.retry(worker)).toBe(RETRY_ACCEPTED);
+        yield* setups.firstRunIs(worker, "failed");
+        yield* t3.finish(told);
+        const again = yield* t3.turnOf(id, 3);
+        expect(again.turn.message.text).toContain("the disk is read-only");
+        yield* t3.finish(again);
+        yield* t3.checkpointSaved(again);
+        yield* t3.effects.drain();
+        expect(t3.turnCounts(id, worker)).toEqual([3, 0]);
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect("a stopped coordinator isn't told about a request that was accepted before", () =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      yield* Effect.gen(function* () {
+        const { t3, id, setups, worker, told } = yield* useFailedSetup(install);
+        expect(yield* setups.retry(worker, "A")).toBe(RETRY_ACCEPTED);
+        yield* t3.finish(yield* t3.turnOf(worker, 1), "Fixed.");
+        yield* setups.firstRunIs(worker, "completed");
+        yield* t3.stop(id);
+        yield* t3.runEnds(told, "interrupted");
+        expect(yield* setups.retry(worker, "A")).toBe("Not retried. Your turn was stopped.");
+        yield* t3.send(id, "Go on");
+        yield* t3.turnOf(id, 3);
+        expect(yield* setups.retry(worker, "A")).toBe(
+          "This request was already accepted, so nothing new was started. The worker's run is now completed.",
+        );
+        expect(setups.begun).toEqual({ worktrees: 2, scripts: 1 });
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect.each(["another request", "the button"] as const)(
+  "a retry is refused when %s retried the setup after its first check",
+  (by) =>
+    scenario(
+      Effect.gen(function* () {
+        const install = yield* makeInstall();
+        yield* Effect.gen(function* () {
+          const { setups, t3, worker } = yield* useFailedSetup(install);
+          const checked = yield* setups.hold;
+          const { retryPreparation } = setups.launch;
+          vi.spyOn(setups.launch, "retryPreparation").mockImplementationOnce((input) =>
+            Effect.andThen(checked.step, retryPreparation(input)),
+          );
+          const retrying = yield* Effect.forkScoped(setups.retry(worker, "A"));
+          yield* checked.reached;
+          yield* TestClock.adjust("1 second");
+          setups.worktrees.push(setups.fails("the disk is read-only"));
+          if (by === "the button") yield* setups.press(worker);
+          else expect(yield* setups.retry(worker, "B")).toBe(RETRY_ACCEPTED);
+          yield* setups.firstRunIs(worker, "failed");
+          yield* setups.failuresHeard;
+          const before = yield* setups.state(worker);
+          yield* checked.release;
+          expect(yield* Fiber.join(retrying)).toBe(
+            `Not retried. It was retried in the meantime, and that try ended with: ${noWorktree("the disk is read-only")}. If it should be retried after that too, ask again.`,
+          );
+          expect(yield* setups.state(worker)).toEqual(before);
+          expect(yield* setups.retry(worker, "C")).toBe(RETRY_ACCEPTED);
+          yield* t3.turnOf(worker, 1);
+        }).pipe(Effect.provide(install.server({ restarted: false })));
+      }),
+    ),
+);
+
+it.effect.each([
+  "its delegation is asked for again",
+  "the user stops and retries it before it starts",
+  "the setup before it is still ending",
+] as const)("a retried setup runs once when %s", (meanwhile) =>
+  scenario(
+    Effect.gen(function* () {
+      const install = yield* makeInstall();
+      yield* Effect.gen(function* () {
+        const t3 = yield* useServer(install.turns);
+        const lead = yield* startCoordinator(t3, install.checkout);
+        const setups = yield* useRetries(t3, lead.turn.threadId);
+        const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+        const delegate = t3.agents.delegateTask(scopeOf(lead), {
+          clientRequestId: "one",
+          task: "Fix time zones",
+          mode: "async",
+        });
+        /** Holds the next command of this type once it is saved. */
+        const holdAfter = Effect.fn("holdAfter")(function* (type: string) {
+          const saved = yield* setups.hold;
+          const { dispatch } = t3.threads;
+          let isHeld = false;
+          vi.spyOn(t3.threads, "dispatch").mockImplementation((command) => {
+            if (command.type !== type || isHeld) return dispatch(command);
+            isHeld = true;
+            return Effect.tap(dispatch(command), () => saved.step);
+          });
+          return saved;
+        });
+        const isEnding = meanwhile === "the setup before it is still ending";
+        const ending = isEnding ? yield* holdAfter("prepared-run.fail") : undefined;
+        setups.worktrees.push(setups.fails("no space left"));
+        const { childThreadId } = yield* delegate;
+        const worker = yield* setups.nameOnTask("Fix time zones", childThreadId!);
+        yield* setups.firstRunIs(worker, "failed");
+        const first = yield* setups.hold;
+        const second = yield* setups.hold;
+        setups.worktrees.push(first.step, second.step);
+        // Every setup of a worker holds its workspace, also one that hasn't reached Git yet.
+        const holds = vi.spyOn(tracker, "holdWorkspace");
+        if (ending !== undefined) {
+          yield* ending.reached;
+          const said = yield* setups.retry(worker);
+          const early = holds.mock.calls.length;
+          yield* ending.release;
+          expect([said, early]).toEqual([RETRY_ACCEPTED, 0]);
+          yield* first.reached;
+        } else if (meanwhile === "its delegation is asked for again") {
+          expect(yield* setups.retry(worker)).toBe(RETRY_ACCEPTED);
+          yield* first.reached;
+          expect((yield* delegate).childThreadId).toBe(worker);
+        } else {
+          const saved = yield* holdAfter("prepared-run.retry");
+          const retrying = yield* Effect.forkScoped(setups.retry(worker));
+          yield* saved.reached;
+          yield* t3.stop(worker);
+          yield* setups.firstRunIs(worker, "interrupted");
+          yield* setups.press(worker);
+          yield* first.reached;
+          yield* saved.release;
+          yield* Fiber.join(retrying);
+        }
+        expect(holds).toHaveBeenCalledTimes(1);
+        yield* first.release;
+        yield* second.release;
+        yield* t3.turnOf(worker, 1);
+        yield* tracker.awaitWorkspaceRelease(worker);
+        yield* t3.effects.drain();
+        expect(setups.begun).toEqual({ worktrees: 2, scripts: 1 });
+        expect(t3.turnCounts(worker)).toEqual([1]);
+      }).pipe(Effect.provide(install.server({ restarted: false })));
+    }),
+  ),
+);
+
+it.effect(
+  "a retried worker starts from its first commit after the coordinator's branch moved",
+  () =>
+    scenario(
+      Effect.gen(function* () {
+        const install = yield* makeInstall();
+        yield* Effect.gen(function* () {
+          const t3 = yield* useServer(install.turns);
+          const lead = yield* startCoordinator(t3, install.checkout);
+          const setups = yield* useRetries(t3, lead.turn.threadId);
+          const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+          const { thread } = yield* t3.orchestrator.getThreadProjection(lead.turn.threadId);
+          expect(thread.branch).toBe("main");
+          const base = yield* t3.git(install.checkout, "rev-parse", "HEAD");
+          setups.worktrees.push(setups.fails("no space left"));
+          const { childThreadId } = yield* t3.agents.delegateTask(scopeOf(lead), {
+            task: "Fix time zones",
+            mode: "async",
+            isolation: "worktree",
+          });
+          const worker = yield* setups.nameOnTask("Fix time zones", childThreadId!);
+          yield* setups.firstRunIs(worker, "failed");
+          expect((yield* tracker.get(worker))?.baseRef).toBe("main");
+          const later =
+            "-c user.name=Test -c user.email=test@example.com commit --allow-empty -m Later";
+          yield* t3.git(install.checkout, ...later.split(" "));
+          expect(yield* setups.retry(worker)).toBe(RETRY_ACCEPTED);
+          const { turn } = yield* t3.turnOf(worker, 1);
+          expect(yield* t3.git(turn.runtimePolicy.cwd!, "rev-parse", "HEAD")).toBe(base);
+          expect((yield* tracker.get(worker))?.baseRef).toBe("main");
+        }).pipe(Effect.provide(install.server({ restarted: false })));
+      }),
+    ),
 );
 
 it.effect("a setup is retried three times at most, and one request counts once", () =>

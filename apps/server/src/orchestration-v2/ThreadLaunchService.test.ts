@@ -1,4 +1,5 @@
 import { assert, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import {
   CommandId,
@@ -718,6 +719,64 @@ it.effect("an agent's workers wait in line for disk space, and the user's thread
       }).pipe(Effect.provide(fixture.layer));
     }),
   ),
+);
+
+it.effect.each(["while that is at work", "before that is at work"] as const)(
+  "a launch sent again after its setup was retried sets the thread up once, %s",
+  (when) =>
+    withGitRepo("launch-again-", ({ repo }) =>
+      Effect.gen(function* () {
+        const atWork = yield* Deferred.make<void>();
+        const finish = yield* Deferred.make<void>();
+        let begun = 0;
+        const fixture = makeLaunchFixture({
+          workspaceRoot: repo,
+          runSetup: () =>
+            Effect.gen(function* () {
+              begun += 1;
+              if (begun > 1) {
+                yield* Deferred.succeed(atWork, undefined);
+                yield* Deferred.await(finish);
+              }
+              return yield* Effect.die(new Error("The setup script broke."));
+            }),
+        });
+        yield* Effect.gen(function* () {
+          const launches = yield* ThreadLaunch.ThreadLaunchService;
+          const threads = yield* ThreadManagement.ThreadManagementService;
+          const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+          // Every setup holds the workspace, also one that hasn't reached its script.
+          const holds = vi.spyOn(tracker, "holdWorkspace");
+          const launch = launches.launch(
+            launchInput({
+              command: "command:again",
+              message: "Start",
+              workspace: { type: "worktree", baseRef: "main" },
+            }),
+          );
+          const { threadId } = yield* launch;
+          const { runs } = yield* preparationSettled(threadId);
+          yield* tracker.awaitWorkspaceRelease(threadId);
+          const { dispatch } = threads;
+          vi.spyOn(threads, "dispatch").mockImplementation((command) =>
+            command.type === "prepared-run.retry" && when === "before that is at work"
+              ? Effect.tap(dispatch(command), () => Effect.orDie(launch))
+              : dispatch(command),
+          );
+          yield* launches.retryPreparation({
+            threadId,
+            runId: runs[0]!.id,
+            commandId: CommandId.make("command:again:retry"),
+          });
+          yield* Deferred.await(atWork);
+          yield* launch;
+          yield* Deferred.succeed(finish, undefined);
+          yield* tracker.awaitWorkspaceRelease(threadId);
+          const settled = yield* threads.getThreadProjection(threadId);
+          assert.deepEqual([settled.runs[0]?.status, holds.mock.calls.length], ["failed", 2]);
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+    ),
 );
 
 it.effect(
