@@ -23,12 +23,10 @@ const RetrySetupTool = Tool.make("initiative_worker_retry_setup", {
     WorkerSetupRetry.WorkerSetupRetry,
   ],
   description:
-    "Retry the worktree setup of one of this initiative's workers after it failed or a server restart cut it off. The same worker goes on with its task and queued messages; no second worker starts. First make sure the cause is gone: each failure can be retried once, and a setup at most 3 times. Setups that the user stopped or cancelled, or that a pause ended, are refused. Repeat the same clientRequestId only if you didn't get an answer.",
+    "Retry the worktree setup of one of this initiative's workers after it failed or a server restart cut it off. The same worker goes on with its task and queued messages; no second worker starts. `worker` is its childThreadId. `reason` says why it can work now, in at most 500 characters; the user sees it in the worker's thread. First make sure the cause is gone: each failure can be retried once, and a setup at most 3 times. Setups that the user stopped or cancelled, or that a pause ended, are refused. Repeat the same clientRequestId only if you didn't get an answer.",
   parameters: Schema.Struct({
-    worker: ThreadId.annotate({ description: "childThreadId from delegate_task." }),
-    reason: TrimmedNonEmptyString.check(Schema.isMaxLength(500)).annotate({
-      description: "Why it can work now. Shown to the user in the worker's thread.",
-    }),
+    worker: ThreadId,
+    reason: TrimmedNonEmptyString.check(Schema.isMaxLength(500)),
     clientRequestId: Schema.optionalKey(OrchestratorMcpClientRequestId),
   }),
   success: Schema.Struct({
