@@ -893,6 +893,8 @@ const withInstructed = <A, E, R>(
     readonly claims: Effect.Effect<ReadonlyArray<unknown>>;
     /** The user finished the interview, so #12 is released and ready again. */
     readonly finish: Effect.Effect<void>;
+    /** The user finished the interview and answered nothing in it. */
+    readonly finishUnanswered: Effect.Effect<void>;
   }) => Effect.Effect<A, E, R>,
   /** Go on right before the last look at a merge, and right after, when it is about to be claimed. */
   claiming: {
@@ -982,6 +984,9 @@ const withInstructed = <A, E, R>(
               const held = (yield* kit.row(id, 12))!;
               yield* kit.runs.updatePullRequest(held, { state: "released", readyAt: at });
             }).pipe(Effect.orDie),
+            finishUnanswered: kit.runs
+              .move({ runId: id, from: ["ended"], to: "finished" })
+              .pipe(Effect.orDie, Effect.asVoid),
             claims:
               kit.sql`SELECT number, state FROM initiative_merge_instructions ORDER BY number`.pipe(
                 Effect.orDie,
@@ -1097,7 +1102,7 @@ it.effect.each([
   ({ change, statuses, writes, second }) => {
     let isOver = false;
     return withInstructed(
-      ({ host, merge, claims }) =>
+      ({ host, merge, claims, finishUnanswered }) =>
         Effect.gen(function* () {
           expect((yield* merge).map(({ status }) => status)).toEqual(statuses);
           expect(host.writes).toEqual(writes);
@@ -1105,6 +1110,10 @@ it.effect.each([
             { number: 1, state: "bound" },
             { number: 2, state: second },
           ]);
+          if (change === "a pause") return;
+          // It needs no answer, so it holds nothing once the interview is finished.
+          yield* finishUnanswered;
+          expect((yield* merge).map(({ status }) => status)).toEqual(["merged", "already-used"]);
         }),
       {
         isApart: true,
