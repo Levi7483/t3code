@@ -492,6 +492,14 @@ describe("idleCapacity", () => {
     task("S", {}, worker({ state: "working" })),
   ];
 
+  it("names every step with its own remedy when a task needs several", () => {
+    const stopped = task("S", {}, worker({ state: "stopped" }));
+    expect(idleCapacity(list([task("A", after("R", "S")), sentBack, stopped]))?.actions).toEqual([
+      { rootId: "R", remedy: "approve", unblocks: [] },
+      { rootId: "S", remedy: "open-worker", unblocks: [] },
+    ]);
+  });
+
   it("says what the user can do, and what that lets start in turn", () => {
     expect(idleCapacity(list(chain))).toEqual({
       limit: 3,
@@ -515,11 +523,11 @@ describe("idleCapacity", () => {
       openWaits: ["Q", ...others].map(id),
     });
   it.each<readonly [string, ReadonlyArray<InitiativeTask>, object]>([
-    ["two approvals", [task("A", after("R", "S")), proposed("R"), proposed("S")], { R: [] }],
+    ["two approvals", [task("A", after("R", "S")), proposed("R"), proposed("S")], { R: [], S: [] }],
     [
       "two approvals, one further on",
       [task("B", after("A")), task("A", after("S")), proposed("S", "R"), proposed("R")],
-      { S: [] },
+      { S: [], R: [] },
     ],
     [
       "an approval and a worker",
@@ -538,21 +546,24 @@ describe("idleCapacity", () => {
         task("A", { approval: "changed", waitsFor: [id("R")], openWaits: [id("R")] }),
         proposed("R"),
       ],
-      { A: [] },
+      { A: [], R: [] },
     ],
     ["a canceled task", [task("B", after("T")), canceled()], { T: ["B"] }],
     [
       "a canceled task and an approval",
       [task("B", after("T")), canceled("R"), proposed("R")],
-      { T: [] },
+      { T: [], R: [] },
     ],
     ["two removed tasks", [task("B", after("T")), task("T", after("Gone", "Gone too"))], { T: [] }],
-  ])("lists only what one action alone releases: %s", (_, tasks, expected) => {
-    const actions = idleCapacity(list(tasks))!.actions;
-    expect(Object.fromEntries(actions.map(({ rootId, unblocks }) => [rootId, unblocks]))).toEqual(
-      expected,
-    );
-  });
+  ])(
+    "lists all that the user has to do, and only what one action alone releases: %s",
+    (_, tasks, expected) => {
+      const actions = idleCapacity(list(tasks))!.actions;
+      expect(Object.fromEntries(actions.map(({ rootId, unblocks }) => [rootId, unblocks]))).toEqual(
+        expected,
+      );
+    },
+  );
 
   it.each([
     ["the server says it is halted", list(chain, { halted: true })],
