@@ -137,6 +137,21 @@ describe("TanStackSourcePullRequestProvider.getChangeRequest", () => {
   );
 });
 
+describe("TanStackSourcePullRequestProvider.runAction", () => {
+  // The fake API dies on a write, so one that is sent fails this.
+  it.effect("asks after its last read whether a merge still may be sent", () =>
+    Effect.gen(function* () {
+      const input = { host: HOST, repository: "acme/web", number: 42, cwd: "/repo" };
+      for (const action of ["merge", "enable-auto-merge"] as const) {
+        const refused = yield* Effect.flip(
+          (yield* provider).runAction({ ...input, action, maySend: Effect.succeed(false) }),
+        );
+        assert.include(refused.detail, "may no longer");
+      }
+    }),
+  );
+});
+
 describe("TanStackSourcePullRequestProvider.listChangeRequests", () => {
   it.effect("lists closed pull requests without the merged ones", () =>
     Effect.gen(function* () {

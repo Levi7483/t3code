@@ -404,8 +404,22 @@ export interface InstructedMergeRead {
 export interface DirectMerge {
   readonly expectedBaseBranch: string;
   readonly beforeSend: (current: InstructedMergeRead) => Effect.Effect<boolean>;
-  readonly onRefusal: (reason: "changed" | "declined") => void;
+  /** `held`: a run came to hold it after `beforeSend`, and nothing was sent. */
+  readonly onRefusal: (reason: "changed" | "declined" | "held") => void;
 }
+
+/** Goes right before a request that merges or arms a merge, after all else that it waits for. */
+export const ensureMaySend = <E>(
+  { maySend }: { readonly maySend?: Effect.Effect<boolean> },
+  refused: (detail: string) => E,
+): Effect.Effect<void, E> =>
+  maySend === undefined
+    ? Effect.void
+    : Effect.flatMap(maySend, (isAllowed) =>
+        isAllowed
+          ? Effect.void
+          : Effect.fail(refused("Nothing was merged. This may no longer be sent.")),
+      );
 
 export interface PullRequestProviderApi {
   readonly readForInstructedMerge?: (

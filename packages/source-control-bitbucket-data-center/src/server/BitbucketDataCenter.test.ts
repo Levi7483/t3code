@@ -224,6 +224,27 @@ describe("Bitbucket Data Center driver", () => {
     }),
   );
 
+  it.effect("asks before each try of a merge whether it still may", () =>
+    withDriver(
+      ({ method }) =>
+        method === "GET"
+          ? { body: pullRequest() }
+          : { status: 409, body: problem("pull.PullRequestOutOfDateException") },
+      Effect.fnUntraced(function* ({ pullRequests }, sent) {
+        const posts = () => sent.filter(({ method }) => method === "POST").length;
+        for (const action of ["merge", "enable-auto-merge"] as const) {
+          const before = posts();
+          const maySend = Effect.sync(() => posts() === before);
+          const refused = yield* Effect.flip(
+            pullRequests!.runAction({ ...REPOSITORY, number: 7, action, maySend }),
+          );
+          expect(refused.detail).toContain("may no longer");
+          expect(posts()).toBe(before + 1);
+        }
+      }),
+    ),
+  );
+
   it.effect("reads an unchanged pull request again with two requests", () =>
     withDriver(
       ({ path }) => {

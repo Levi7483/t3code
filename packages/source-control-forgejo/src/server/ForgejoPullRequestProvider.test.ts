@@ -80,6 +80,7 @@ const fastForwardOnlyProvider = (
   mergeSettings: object = fastForwardOnlySettings,
   timeline: ReadonlyArray<{ type: string } | null> = [],
   pullFields: object = {},
+  onRead: (path: string) => void = () => {},
 ) =>
   ForgejoPullRequestProvider.make.pipe(
     Effect.provide(
@@ -96,6 +97,7 @@ const fastForwardOnlyProvider = (
             writes.push({ path: input.path, body: input.body, method: "DELETE" });
             return reply("");
           }
+          onRead(path!);
           switch (path) {
             case "user":
               return reply({ login: "maria" });
@@ -183,6 +185,29 @@ it.effect("schedules a squash merge for when checks succeed", () =>
       },
     ]);
   }),
+);
+
+it.effect.each(["merge", "enable-auto-merge"] as const)(
+  "asks after its last read whether it still may: %s",
+  (action) =>
+    Effect.gen(function* () {
+      for (const isHeld of [false, true]) {
+        const writes: Array<{ path: string; body: unknown }> = [];
+        let mayGoOn = true;
+        const provider = yield* fastForwardOnlyProvider(writes, {}, [], {}, () => {
+          mayGoOn = !isHeld;
+        });
+        const maySend = Effect.sync(() => mayGoOn);
+        const exit = yield* Effect.exit(
+          provider.runAction({ ...fastForwardOnly, action, maySend }),
+        );
+        assert.strictEqual(exit._tag, isHeld ? "Failure" : "Success");
+        assert.deepStrictEqual(
+          writes.map(({ path }) => path),
+          isHeld ? [] : ["repos/maria/project/pulls/3/merge"],
+        );
+      }
+    }),
 );
 
 it.effect("reads auto-merge state from the latest timeline schedule event", () =>

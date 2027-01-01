@@ -651,4 +651,30 @@ layer("AzureDevOpsPullRequestCli.layer", (it) => {
       );
     }),
   );
+
+  it.effect.each([
+    { action: "merge", mergeMethod: "rebase" },
+    { action: "enable-auto-merge", mergeMethod: "rebase" },
+    { action: "merge", mergeMethod: "squash" },
+  ] as const)("asks after its last read whether $action by $mergeMethod may be sent", (input) =>
+    Effect.gen(function* () {
+      const sent: string[] = [];
+      mockedExecute.mockImplementation(({ args }) =>
+        Effect.sync(() => {
+          if (args.includes("completed") || args.includes("--auto-complete")) sent.push("update");
+          const file = args.includes("--in-file") ? args[args.indexOf("--in-file") + 1] : undefined;
+          if (file !== undefined && NodeFS.readFileSync(file, "utf8").includes("completed"))
+            sent.push("invoke");
+          return output(json(pullRequestRow));
+        }),
+      );
+      const cli = yield* AzureDevOpsPullRequestCli.AzureDevOpsPullRequestCli;
+      const maySend = Effect.succeed(false);
+      const exit = yield* Effect.exit(
+        cli.runPullRequestAction({ cwd: "/w", number: 42, ...input, maySend }),
+      );
+      expect(exit._tag).toBe("Failure");
+      expect(sent).toEqual([]);
+    }),
+  );
 });

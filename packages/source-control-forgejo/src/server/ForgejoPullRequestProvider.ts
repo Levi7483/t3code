@@ -14,6 +14,7 @@ import { decodeJsonResult } from "@t3tools/shared/schemaJson";
 import * as ForgejoCli from "./ForgejoCli.ts";
 import { parseDiffFileRevisions } from "@t3tools/source-control-core/server/diffFileRevisions";
 import {
+  ensureMaySend,
   PullRequestProviderError,
   type ProviderChangeRequestDetail,
   type ProviderChangeRequestSummary,
@@ -341,10 +342,12 @@ export const make = Effect.gen(function* () {
       readonly number: number;
       readonly mergeMethod?: PullRequestMergeMethod | undefined;
       readonly expectedHeadSha?: string | undefined;
+      readonly maySend?: Effect.Effect<boolean>;
     },
     whenChecksSucceed: boolean,
   ) {
     const deleteBranch = (yield* getRepo(input)).default_delete_branch_after_merge ?? false;
+    yield* ensureMaySend(input, (detail) => failure("runAction", detail));
     yield* write({
       ...input,
       path: `${pullPath(input)}/merge`,
