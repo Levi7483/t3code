@@ -3,7 +3,7 @@ import type { FailedSetup } from "@t3tools/client-runtime/initiative-task-list";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { RunId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import { T, useGT, useMessages } from "gt-react";
+import { part, plural, T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
 import { threadEnvironment } from "~/state/threads";
@@ -14,10 +14,27 @@ import { showInitiativeFailure } from "./showInitiativeFailure";
 /** How long the worker's new state may take to arrive and replace this button. */
 const RETRIED_MS = 2_000;
 
-/** Why a worker's workspace could not be set up. */
+/** Why a worker's workspace could not be set up, and how many messages wait for that. */
 export function SetupProblem({ failedSetup }: { readonly failedSetup: FailedSetup | null }) {
+  const gt = useGT();
   const reason = failedSetup?.reason ?? null;
-  return reason === null ? null : <p className="text-warning-foreground wrap-anywhere">{reason}</p>;
+  const count = failedSetup?.heldMessages ?? 0;
+  return (
+    <>
+      {reason === null ? null : <p className="text-warning-foreground wrap-anywhere">{reason}</p>}
+      {count === 0 ? null : (
+        <p>
+          {gt`${plural(
+            { count },
+            {
+              one: part`${{ count }} message waits. It is sent once setup works.`,
+              other: part`${{ count }} messages wait. They are sent once setup works.`,
+            },
+          )}`}
+        </p>
+      )}
+    </>
+  );
 }
 
 /** Sets up a worker's workspace again, and then starts it. */

@@ -325,6 +325,7 @@ const layerIdleQueue = Layer.unwrap(
         InitiativeQueueService.InitiativeQueueService.of({
           start: () => Effect.void,
           list: (id) => tasks.list(id, { plans: true }),
+          listWithReasons: (id) => tasks.list(id, { plans: true }),
           subscribeList: (id) => tasks.subscribeList(id, { plans: true }),
         }),
       ),

@@ -670,6 +670,27 @@ describe("runMigrations", () => {
       assert.deepStrictEqual(yield* held, [{ ...pullRequest, earlier_heads_json: "[]" }]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
+
+  it.effect("an approval from before reasons were saved stays as it is", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toForkMigrationInclusive: 197 });
+      yield* sql`INSERT INTO initiative_task_plans ${sql.insert({
+        coordinator_thread_id: "thread-1",
+        task_id: "task-1",
+        waits_for_json: '["task-2"]',
+        approved_at: "2026-06-20T00:00:00.000Z",
+        approved_fingerprint: "fingerprint-1",
+        created_at: "2026-06-20T00:00:00.000Z",
+        updated_at: "2026-06-20T00:00:00.000Z",
+      })}`;
+      const [before] = yield* sql`SELECT * FROM initiative_task_plans`;
+      yield* runMigrations();
+      assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_task_plans`, [
+        { ...before, wait_details_json: null },
+      ]);
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
 });
 
 // The npm launcher reads the highest migration id from these file names.

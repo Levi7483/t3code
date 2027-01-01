@@ -11,12 +11,14 @@ import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  boardColumnOf,
   initiativeBoard,
   initiativeBoardApproval,
   initiativeBoardColumns,
   initiativeBoardDrop,
   initiativeBoardPlace,
   initiativeNeedsYou,
+  isNotHeld,
   keepBoardRows,
   unreadNeedsYou,
 } from "./initiativeBoard.ts";
@@ -103,16 +105,23 @@ describe("initiativeBoard", () => {
     row("working-2", "working"),
     row("todo-3", "todo"),
     row("queued-1", "queued"),
+    row("blocked-1", "blocked", planned({})),
+    row("changed-1", "blocked", planned({ approval: "changed", queued: false })),
     row("not-started", "needs-you", notStarted),
     row("not-restarted", "needs-you", { ...notStarted, ...workedBy("gone", { gone: "deleted" }) }),
   ];
   const show = ({
     todo = [],
     queued = [],
+    blocked = [],
     approving = [],
-  }: Partial<Record<"todo" | "queued" | "approving", ReadonlyArray<string>>> = {}) => {
+  }: Partial<Record<"todo" | "queued" | "blocked" | "approving", ReadonlyArray<string>>> = {}) => {
     const { columns, canceled, idle, unknown, checking } = initiativeBoard(rows, {
-      held: { todo: todo.map(taskId), queued: queued.map(taskId) },
+      held: {
+        todo: todo.map(taskId),
+        queued: queued.map(taskId),
+        blocked: blocked.map(taskId),
+      },
       approving: approving.map(taskId),
     });
     return {
@@ -126,6 +135,7 @@ describe("initiativeBoard", () => {
   const board = {
     todo: "todo-2 todo-1 todo-3",
     queued: "queued-1",
+    blocked: "blocked-1 changed-1",
     working: "working-1 working-2",
     "needs-you": "needs-1 not-started not-restarted",
     "in-review": "review-1",
@@ -139,22 +149,24 @@ describe("initiativeBoard", () => {
   it("puts each task in one place, in the saved order, and never guesses a column", () => {
     expect(show()).toEqual(board);
     expect(initiativeBoard(rows)).toEqual(
-      initiativeBoard(rows, { held: { todo: [], queued: [] }, approving: [] }),
+      initiativeBoard(rows, { held: { todo: [], queued: [], blocked: [] }, approving: [] }),
     );
   });
 
-  it("keeps To do and Queued as they were at pick-up, also the tasks that left them or were removed", () => {
+  it("keeps To do, Queued and Blocked as they were at pick-up, also the tasks that left them or were removed", () => {
     expect(
       show({
         todo: ["todo-3", "working-1", "todo-2", "removed", "done-2", "todo-1", "queued-1"],
-        queued: ["not-started", "working-2", "gone"],
+        queued: ["not-started", "working-2", "gone", "blocked-1"],
+        blocked: ["not-restarted", "changed-1", "gone"],
       }),
     ).toEqual({
       ...board,
       todo: "todo-3 working-1 todo-2 done-2 todo-1 queued-1",
-      queued: "not-started working-2",
+      queued: "not-started working-2 blocked-1",
+      blocked: "not-restarted changed-1",
       working: "",
-      "needs-you": "needs-1 not-restarted",
+      "needs-you": "needs-1",
       done: "done-1",
     });
   });
@@ -168,12 +180,36 @@ describe("initiativeBoard", () => {
       todo: "todo-1 todo-2",
       queued: "todo-3 queued-1",
     });
+    expect(show({ approving: ["changed-1"] })).toEqual({
+      ...board,
+      queued: "queued-1 changed-1",
+      blocked: "blocked-1",
+    });
   });
 
   it("has a Queued column only where tasks are approved", () => {
     const columns = ["todo", "working", "needs-you", "in-review", "done"];
     expect(initiativeBoardColumns(false)).toEqual(columns);
     expect(initiativeBoardColumns(true)).toEqual(columns.toSpliced(1, 0, "queued"));
+  });
+
+  it("has a Blocked column behind Queued only while something is in it", () => {
+    expect(initiativeBoardColumns(true, true).slice(0, 4)).toEqual([
+      "todo",
+      "queued",
+      "blocked",
+      "working",
+    ]);
+  });
+
+  it("a blocked task counts as queued or to do for what changed, as older apps know no Blocked", () => {
+    expect(rows.slice(14, 16).map(boardColumnOf)).toEqual(["queued", "todo"]);
+  });
+
+  it("a card that a drag keeps in Blocked is not under Needs you too", () => {
+    const entry = { row: rows.find(({ task }) => task.id === "not-started") };
+    const held = { todo: [], queued: [], blocked: [taskId("not-started")] };
+    expect(isNotHeld(held)(entry as Parameters<ReturnType<typeof isNotHeld>>[0])).toBe(false);
   });
 });
 
@@ -618,6 +654,8 @@ describe("a board that changes while it is open", () => {
       row("queued", "queued", issue("WEB-3")),
       row("started", "working", issue("WEB-4")),
       row("split", "todo", issue("WEB-4")),
+      row("held-up", "todo", issue("WEB-5")),
+      row("blocked", "blocked", issue("WEB-5")),
       row("unreadable", "todo", badAddress),
       row("readable", "todo", issue("BAD-1")),
     ];
@@ -625,7 +663,7 @@ describe("a board that changes while it is open", () => {
     expect(ids(columns.todo)).toBe("first other plain alike split unreadable readable");
     expect(ids(columns.queued)).toBe("queued");
     // Holding the first card for a drag must not bring out its copy.
-    const held = { todo: columns.todo.map(({ task }) => task.id), queued: [] };
+    const held = { todo: columns.todo.map(({ task }) => task.id), queued: [], blocked: [] };
     expect(ids(initiativeBoard(rows, { held }).columns.todo)).toBe(ids(columns.todo));
   });
 

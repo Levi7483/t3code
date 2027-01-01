@@ -5,7 +5,6 @@ import {
   type InitiativeQueue,
   type InitiativeTask,
   type InitiativeTaskId,
-  type InitiativeTaskLinearMark,
   type InitiativeTaskWait,
   isOwnWorkMerged,
 } from "@t3tools/contracts/initiativeTask";
@@ -15,6 +14,7 @@ import {
   resolveProjectProviderInstanceEnabled,
   type ServerSettings,
 } from "@t3tools/contracts/settings";
+import { pathSegments, type TaskHold } from "@t3tools/shared/initiativeHolds";
 import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 
 import type { InitiativeTaskRow } from "./initiativeTaskList.ts";
@@ -50,12 +50,18 @@ export const canApproveUnproposed = ({ task: { plan }, stage }: InitiativeTaskRo
   stage === "todo" && plan?.approval === "none" && plan.fingerprint !== null;
 
 /** Where each task of the plan stands, in the saved order. A task is in one group at most. */
-export function initiativePlanGroups(tasks: ReadonlyArray<InitiativeTask>) {
+export function initiativePlanGroups(
+  tasks: ReadonlyArray<InitiativeTask>,
+  /** See `taskHolds`. */
+  holds: ReadonlyMap<InitiativeTaskId, TaskHold> = new Map(),
+) {
   const awaiting: Array<InitiativeTask> = [];
   /** Only a person can fix why these could not start. */
   const problems: Array<InitiativeTask> = [];
   /** Also those being started. */
   const queued: Array<InitiativeTask> = [];
+  /** Something else than a free worker has to come first. */
+  const blocked: Array<InitiativeTask> = [];
   for (const task of tasks) {
     if (awaitsApproval(task)) awaiting.push(task);
     else if (
@@ -63,20 +69,11 @@ export function initiativePlanGroups(tasks: ReadonlyArray<InitiativeTask>) {
       !hasLiveWorker(task) &&
       !isFinished(task)
     ) {
-      (task.plan.problem === undefined ? queued : problems).push(task);
+      const isBlocked = holds.get(task.id)?.state === "blocked";
+      (task.plan.problem !== undefined ? problems : isBlocked ? blocked : queued).push(task);
     }
   }
-  return { awaiting, problems, queued };
-}
-
-/** The path's segments. None for the whole project. */
-function pathSegments(path: string): ReadonlyArray<string> {
-  const segments = path
-    .trim()
-    .split("/")
-    .filter((segment) => segment !== "" && segment !== ".");
-  const last = segments.at(-1);
-  return last === "*" || last === "**" ? segments.slice(0, -1) : segments;
+  return { awaiting, problems, queued, blocked };
 }
 
 /**
@@ -155,63 +152,6 @@ export function overlappingTasks(
       return others.length === 0 ? [] : [[id, others]];
     }),
   );
-}
-
-/** Why a queued task has not started, with the titles of the tasks it names. */
-type InitiativePlanWait =
-  | { readonly kind: "tasks"; readonly titles: ReadonlyArray<string> }
-  | {
-      readonly kind: "base";
-      readonly reason: Extract<InitiativeTaskWait, { readonly kind: "base" }>["reason"];
-      readonly titles: ReadonlyArray<string>;
-    }
-  /** What it waits for is no longer in the initiative. */
-  | { readonly kind: "missing-task" }
-  | { readonly kind: "canceled-task"; readonly title: string }
-  | { readonly kind: "issue"; readonly mark: InitiativeTaskLinearMark }
-  | { readonly kind: "retry"; readonly at: string; readonly message: string }
-  | { readonly kind: "held"; readonly until?: string }
-  | {
-      readonly kind:
-        | "archived"
-        | "paused"
-        | "queue-stopped"
-        | "first-questions"
-        | "slot"
-        | "never-ran"
-        | "shared-folder"
-        | "unknown";
-    };
-
-export function planWait(
-  task: InitiativeTask,
-  tasks: ReadonlyArray<InitiativeTask>,
-): InitiativePlanWait {
-  const waiting = task.plan?.waiting;
-  if (waiting === undefined) return { kind: "unknown" };
-  const titleOf = (id: InitiativeTaskId) => tasks.find((entry) => entry.id === id)?.title;
-  switch (waiting.kind) {
-    case "tasks": {
-      const titles = waiting.taskIds.flatMap((id) => titleOf(id) ?? []);
-      return titles.length === 0 ? { kind: "missing-task" } : { kind: "tasks", titles };
-    }
-    case "base": {
-      const titles = waiting.taskIds.flatMap((id) => titleOf(id) ?? []);
-      return titles.length === 0
-        ? { kind: "missing-task" }
-        : { kind: "base", reason: waiting.reason, titles };
-    }
-    case "canceled-task": {
-      const title = titleOf(waiting.taskId);
-      return title === undefined ? { kind: "missing-task" } : { kind: "canceled-task", title };
-    }
-    case "issue":
-    case "retry":
-    case "held":
-      return waiting;
-    default:
-      return { kind: waiting.kind };
-  }
 }
 
 /** Whether the provider lists the model and each option, so that the server won't refuse them. */
@@ -338,6 +278,11 @@ export function waitOnceApproved(input: {
   if (input.runState === "first-questions") return { kind: "first-questions" };
   if (mayStack) return "unsure";
   if (input.isSavingLimit) return "unsure";
+  // A free worker would not change it: without room, the server starts none.
+  for (const { task } of rows) {
+    const waiting = task.plan?.waiting;
+    if (waiting?.kind === "retry" && waiting.cause === "disk-space") return waiting;
+  }
   const { running } = queue;
   const limit = queueLimitInEffect(queue);
   if (limit === 0 || (running !== undefined && running >= limit)) return { kind: "slot" };
@@ -350,6 +295,7 @@ export function waitOnceApproved(input: {
       plan?.problem === undefined &&
       (plan?.waiting === undefined ||
         plan.waiting.kind === "slot" ||
+        plan.waiting.kind === "finding-base" ||
         plan.waiting.kind === "retry"),
   ).length;
   const hasFreeWorker = startFirst < limit - running;

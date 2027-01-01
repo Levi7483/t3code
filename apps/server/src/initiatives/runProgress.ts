@@ -11,7 +11,7 @@ import { hasLiveWorker } from "./taskPlans.ts";
 type Listed = Pick<InitiativeTask, "id" | "title" | "worker" | "resolution" | "plan">;
 
 const STOPPED = ["failed", "interrupted", "cancelled", "rolled_back"];
-const PASSING_WAITS = ["slot", "shared-folder", "retry"];
+const PASSING_WAITS = ["slot", "finding-base", "shared-folder", "retry"];
 /** Ends by itself. A hold without an end doesn't, and nobody may be there to end it. */
 const isPassing = (wait: NonNullable<InitiativeTaskPlan["waiting"]>) =>
   PASSING_WAITS.includes(wait.kind) || (wait.kind === "held" && wait.until !== undefined);

@@ -42,7 +42,7 @@ The coordinator proposes tasks, and nothing starts until you approve them, excep
 
 To remove the banner above the message box in all your initiatives, select **Hide** on it. The tasks still wait in the **Tasks** tab and on the board. To bring it back, select **Show approval banner** in the **Tasks** tab, or turn on **Approval banner** under **Settings → Chat**. The coordinator's questions, workers' approval requests and autonomous mode still show above the message box; when a worker asks a question, only a notice with its name shows there, and you answer in the panel.
 
-- **Approve** one task, or select **Approve all**. The tasks become **Queued**. You approve exactly what is on your screen: if a task changed in the meantime, it shows the new text and waits for your approval again.
+- **Approve** one task, or select **Approve all**. The tasks become **Queued**, or [**Blocked**](#blocked-tasks) while something else has to come first. You approve exactly what is on your screen: if a task changed in the meantime, it shows the new text and waits for your approval again.
 - **Send back** declines a proposal. You can add a note that tells the coordinator what to change.
 - **Withdraw** takes a task out of the queue, as long as its worker hasn't started.
 
@@ -72,10 +72,18 @@ The coordinator can slow its own queue down, for example while you're low on dis
 
 The coordinator can't undo what you set: a pause, a Stop, an archive or your limit. It can continue the queue by itself only after two workers in a row failed, and only once. After that, only you can until you select **Continue** yourself.
 
+#### Blocked tasks
+
+An approved task is **Blocked** when a free worker alone wouldn't start it. It says what it waits for and what ends that. **Automatic** means that it starts without you. **Needs you** means that you have to do something first. If the other task is blocked too, it also names the task where the chain starts, which is the one to look at. Select a name to open that task.
+
+If workers are free but no approved task can start, the board says so above the columns, with what you can do and which tasks wait behind it.
+
+To stop waiting for another task, open the blocked task's menu and select **Start without waiting for** that task. This also approves the task as you see it. It still waits for its other tasks and for a free worker. **This dependency may be out of date** means that the two tasks don't expect to change the same files, and the coordinator gave no other reason to wait. T3 Code removes nothing by itself.
+
 If something goes wrong:
 
 - **A task could not start**, for example because its provider is signed out. The task says why. Fix the cause, then select **Try again**. T3 Code never switches to another model. Usage limits that reset and failed downloads from `origin` are tried again by themselves.
-- **A worker's workspace could not be set up.** Select **Try again** on its task.
+- **A worker's workspace could not be set up.** Select **Try again** on its task. Messages to the worker wait, and are sent once setup works.
 - **The queue stopped.** This happens when two workers in a row fail right after they start, when you stop the coordinator, or when you archive the initiative. The **Tasks** tab and the board say why. Select **Continue** to let queued tasks start again.
 
 When you update from a version without approvals, running workers carry on and count as workers at once. No task is approved, so nothing starts until you approve it.
@@ -88,9 +96,10 @@ A task also counts as done once its worker is settled, which includes having all
 
 ## Board
 
-The board shows the same tasks in columns: **To do**, **Queued**, **Working**, **Needs you**, **In review** and **Done**. Open it from the top of the **Overview** panel, from the **Initiatives** page, or with **Open initiative board** in the command palette while you are in the coordinator's chat.
+The board shows the same tasks in columns: **To do**, **Queued**, **Blocked**, **Working**, **Needs you**, **In review** and **Done**. **Blocked** shows only while it has a task. Open it from the top of the **Overview** panel, from the **Initiatives** page, or with **Open initiative board** in the command palette while you are in the coordinator's chat.
 
-- Drag a card from **To do** to **Queued** to approve it at that place, and back to withdraw it. Before you let go, **Queued** says whether it would start now or what it would wait for. Drag inside either column to change the order of the work. The other columns fill by themselves as workers, pull requests and linked Linear issues change, so you can't drag a card there. A card's menu can move it too, and marks its task done or cancels it.
+- Drag a card from **To do** to **Queued** to approve it at that place, and back to withdraw it. Before you let go, **Queued** says whether it would start now or what it would wait for. Drag inside **To do**, **Queued** or **Blocked** to change the order of the work. The other columns fill by themselves as workers, pull requests and linked Linear issues change, so you can't drag a card there. A card's menu can move it too, and marks its task done or cancels it.
+- **Queued** holds approved tasks that wait only for a free worker. **Blocked** holds approved tasks that something else holds back, such as another task, a usage limit or a full disk, and tasks that changed since you approved them. See [Blocked tasks](#blocked-tasks).
 - Select a card's title to open its task beside the board, where you can edit it, mark it done or cancel it. **New task** adds one. What you type is also there in the **Tasks** tab until you save it. Back closes the task first, and then leaves the board.
 - **Needs you** holds everything that waits for you, longest wait first: tasks, workers without a task, and the coordinator. Answer questions and approvals there without opening a thread. **Explain** on a question opens the explanation beside the board, and the question stays there to answer. No other question can be answered next to it until you close it or select **Answer** on another card. Back closes it.
 - **In review** holds only work with an open pull request that still waits for a review or checks. Other stopped work is listed above the columns with the reason: it's ready to merge, it has no open pull request, or its pull request can't be read. Select a title to open the task.

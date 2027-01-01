@@ -23,7 +23,11 @@ import {
 } from "@t3tools/client-runtime/initiative-board";
 import type { InitiativeReview } from "@t3tools/client-runtime/initiative-overview";
 import { toServerClock } from "@t3tools/client-runtime/clock";
-import { canStartOn, waitOnceApproved } from "@t3tools/client-runtime/initiative-plan";
+import {
+  awaitsApproval,
+  canStartOn,
+  waitOnceApproved,
+} from "@t3tools/client-runtime/initiative-plan";
 import type {
   InitiativeQueueDrop,
   InitiativeTaskRow,
@@ -38,6 +42,7 @@ import type {
   InitiativeTask,
   InitiativeTaskId,
 } from "@t3tools/contracts/initiativeTask";
+import { taskHolds } from "@t3tools/shared/initiativeHolds";
 import { useNavigate } from "@tanstack/react-router";
 import { msg, part, plural, T, useGT, useMessages } from "gt-react";
 import { GripVerticalIcon, PlusIcon } from "lucide-react";
@@ -52,7 +57,12 @@ import { useProject } from "~/state/entities";
 import type { FoundExplanation } from "~/state/questionExplanations";
 import { initiativeNeedsYouAtom } from "~/state/initiativeBoard";
 import { useInitiativeRunStatus } from "~/state/initiativeRuns";
-import { initiativeQueueAtom, useInitiativePlanSupported } from "~/state/initiativeTasks";
+import {
+  initiativeQueueAtom,
+  useIdleCapacity,
+  useInitiativeHolds,
+  useInitiativePlanSupported,
+} from "~/state/initiativeTasks";
 import { useManagedPolicy } from "~/state/managedPolicy";
 import { type EnvironmentQueryView, useEnvironmentQuery } from "~/state/query";
 import { providersIgnoringCheckedAtAtom, serverEnvironment } from "~/state/server";
@@ -79,8 +89,9 @@ import { STAGE_LABELS } from "./InitiativeTaskInfo";
 import { NeedsYouColumn } from "./NeedsYouColumn";
 import { openInitiativeChat } from "./openInitiative";
 import { PanelMessage, RetryLine } from "./PanelMessage";
-import { PlanWait, UnsavedLine } from "./PlanTaskInfo";
+import { UnsavedLine } from "./PlanTaskInfo";
 import { QueueStopped } from "./QueueStopped";
+import { IdleWorkers, TaskHoldInfo } from "./TaskHold";
 import type { BoardTasks } from "./useBoardTasks";
 import { useDisconnected } from "./useDisconnected";
 import { useInitiativeTaskChanges } from "./useInitiativeTaskChanges";
@@ -104,7 +115,9 @@ interface Drag {
   readonly title: string;
   /** Where the card was when it was pressed, which is what a drop goes by. */
   readonly home: SortedColumn;
-  /** To do and Queued at pick-up, so nothing moves away from under the dragged card. */
+  /** Whether a drop on Queued approves it. Not for one that is approved already. */
+  readonly approves: boolean;
+  /** The columns with an order of their own at pick-up, so nothing moves away from under the dragged card. */
   readonly held: HeldTasks;
   /** What a drop on Queued approves: the version that was drawn when the card was pressed. */
   readonly version: PlanVersion | null;
@@ -176,7 +189,9 @@ export function InitiativeBoard({
   const held = drag?.held;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- dnd-kit reports no end of a drag when the board goes during it
   useEffect(() => () => onHold(undefined), [onHold]);
-  const pressed = useRef<Pick<Drag, "id" | "home" | "version" | "unsaved"> | null>(null);
+  const pressed = useRef<Pick<Drag, "id" | "home" | "approves" | "version" | "unsaved"> | null>(
+    null,
+  );
   const [{ moveByOne, findTarget, start }] = useState(createBoardDrag);
   const needsYouCount = needsYou?.entries.filter(isNotHeld(held)).length ?? 0;
   const [doneHint, setDoneHint] = useState(false);
@@ -189,13 +204,15 @@ export function InitiativeBoard({
   // Once its stage has moved on, a task is where that says.
   const approving = changes.approving.filter((id) => {
     const stage = byId.get(id)?.stage;
-    return stage === "todo" || stage === "queued";
+    return stage === "todo" || stage === "queued" || stage === "blocked";
   });
   const { columns, canceled, idle, unknown, checking } = initiativeBoard(ordered, {
     held,
     approving,
   });
-  const boardColumns = initiativeBoardColumns(hasPlan);
+  // Neither comes nor goes during a drag, which would move the columns under the card.
+  const hasBlocked = (held?.blocked ?? columns.blocked).length > 0;
+  const boardColumns = initiativeBoardColumns(hasPlan, hasBlocked);
 
   const summary = useBoardSummary(threadRef, ordered, { canChange });
   const columnsRef = useRef<HTMLDivElement>(null);
@@ -212,13 +229,18 @@ export function InitiativeBoard({
   const order = ordered.map(idOf);
   /** The columns as they are now, whatever the drag holds. */
   const now = drag === null ? columns : initiativeBoard(ordered, { approving }).columns;
-  const idsNow = { todo: now.todo.map(idOf), queued: now.queued.map(idOf) };
+  const idsNow = {
+    todo: now.todo.map(idOf),
+    queued: now.queued.map(idOf),
+    blocked: now.blocked.map(idOf),
+  };
   const move = (id: InitiativeTaskId, after: InitiativeTaskId | null) => {
     setOwnMoves(ownMoves + 1);
     changes.move(id, after);
   };
   const moveInMenu = useStableCallback<Parameters<BoardCardActions["onMove"]>, void>((id, to) => {
-    const columnIds = idsNow.queued.includes(id) ? idsNow.queued : idsNow.todo;
+    const columnIds =
+      [idsNow.queued, idsNow.blocked].find((ids) => ids.includes(id)) ?? idsNow.todo;
     const place = columnIds.indexOf(id);
     const overId = columnIds[to === "top" ? 0 : to === "up" ? place - 1 : place + 1];
     if (overId === undefined) return;
@@ -232,7 +254,7 @@ export function InitiativeBoard({
     collisions: ReadonlyArray<Collision> | null,
   ): Drop => {
     if (drag === null || over === null || plan.busy.includes(drag.id)) return { kind: "nothing" };
-    const { id, home, version } = drag;
+    const { id, home, approves, version } = drag;
     const task = byId.get(id)?.task;
     const isHome = idsNow[home].includes(id);
     const column = columnOfDropId(over.id);
@@ -248,11 +270,17 @@ export function InitiativeBoard({
       });
       return place === null ? { kind: "nothing" } : { kind: "move", ...place };
     }
-    if (home === "queued") {
-      // The server says why it can't, except that it would end the approval of a changed task.
-      const isWithdrawal = column === "todo" && (isHome || task === undefined || hasWorker(task));
+    if (column === "todo" && home !== "todo") {
+      // The server says why it can't, except that it would end the approval of a task that changed
+      // while the user held it.
+      const isWithdrawal =
+        task === undefined ||
+        hasWorker(task) ||
+        idsNow.queued.includes(id) ||
+        (idsNow.blocked.includes(id) && (task.plan?.queued === true || approves));
       return { kind: isWithdrawal ? "withdraw" : "nothing" };
     }
+    if (!approves) return { kind: "nothing" };
     const gap = queueGapOf(collisions);
     if (gap === null) return { kind: "nothing" };
     if (version === null) {
@@ -270,9 +298,14 @@ export function InitiativeBoard({
   const press = (id: InitiativeTaskId) => {
     const task = byId.get(id)?.task;
     const drawn = hasPlan && task !== undefined ? plan.approvable(task) : null;
+    const home =
+      (["queued", "blocked"] as const).find((column) =>
+        columns[column].some((row) => row.task.id === id),
+      ) ?? "todo";
     pressed.current = {
       id,
-      home: columns.queued.some((row) => row.task.id === id) ? "queued" : "todo",
+      home,
+      approves: home === "todo" || (home === "blocked" && task?.plan?.approval === "changed"),
       version: drawn?.version ?? null,
       unsaved: drawn?.unsaved ?? null,
     };
@@ -281,12 +314,16 @@ export function InitiativeBoard({
   /** Whether the last drop did something. Set before dnd-kit announces the drop. */
   const landed = useRef(false);
   const draggedRow = drag === null ? undefined : byId.get(drag.id);
+  const isApprovable =
+    draggedRow?.stage === "todo" ||
+    (draggedRow?.stage === "blocked" && awaitsApproval(draggedRow.task));
   const canLand =
     drag !== null &&
-    drag.home === "todo" &&
+    drag.approves &&
     drag.version !== null &&
     canChange &&
-    draggedRow?.stage === "todo" &&
+    draggedRow !== undefined &&
+    isApprovable &&
     draggedRow.task.plan?.starting === false &&
     initiativeBoardPlace({ order, columnIds: idsNow.queued, heldIds, id: drag.id, gap: 0 }) !==
       null;
@@ -296,13 +333,33 @@ export function InitiativeBoard({
     if (drag.unsaved !== null) return <UnsavedLine place={drag.unsaved} />;
     const task = draggedRow?.task;
     if (drag.version === null || queue === null || task?.plan === undefined) return null;
-    if (draggedRow?.stage !== "todo" || task.plan.starting) return null;
+    if (draggedRow === undefined || !isApprovable || task.plan.starting) return null;
     if (!canLand) return m(NOT_SENT.reordered);
-    const above = new Set(heldIds.slice(0, gap));
+    const place = initiativeBoardPlace({
+      order,
+      columnIds: idsNow.queued,
+      heldIds,
+      id: drag.id,
+      gap,
+    });
+    const others = order.filter((id) => id !== drag.id);
+    const after = place?.after;
+    const above = new Set(
+      others.slice(
+        0,
+        after === undefined
+          ? order.indexOf(drag.id)
+          : after === null
+            ? 0
+            : others.indexOf(after) + 1,
+      ),
+    );
     const wait = waitOnceApproved({
       row: draggedRow,
       rows: ordered,
-      above: now.queued.flatMap((row) => (above.has(row.task.id) ? [row.task] : [])),
+      above: [...now.queued, ...now.blocked].flatMap(({ task }) =>
+        above.has(task.id) ? [task] : [],
+      ),
       queue: { ...queue, limit: workerLimit.limit },
       paused: initiative.status === "paused",
       isSavingLimit: workerLimit.isSaving,
@@ -327,9 +384,27 @@ export function InitiativeBoard({
     const { problem: _, ...planned } = task.plan;
     const approved: InitiativeTask = {
       ...task,
-      plan: { ...planned, approval: "approved", queued: true, waiting: wait },
+      plan: {
+        ...planned,
+        approval: "approved",
+        queued: true,
+        waiting: wait,
+        ...(wait.kind === "tasks" ? { openWaits: wait.taskIds } : {}),
+      },
     };
-    return <PlanWait threadRef={threadRef} task={approved} tasks={orderedTasks} />;
+    const hold = taskHolds({
+      tasks: orderedTasks.map((other) => (other.id === approved.id ? approved : other)),
+      queue: { ...queue, limit: workerLimit.limit },
+    }).get(approved.id);
+    return hold === undefined ? null : (
+      <TaskHoldInfo
+        threadRef={threadRef}
+        task={approved}
+        hold={hold}
+        titles={titles}
+        onOpen={undefined}
+      />
+    );
   };
   const approve = useStableCallback(
     (versions: ReadonlyArray<PlanVersion>) => void plan.approve(versions),
@@ -360,6 +435,9 @@ export function InitiativeBoard({
   const shownColumns = boardColumns.filter(
     (column) => !isEmpty || (column === "needs-you" && needsYouCount > 0),
   );
+  const idleCapacity = useIdleCapacity(threadKey(threadRef));
+  const idleWorkers = initiative.status === "active" ? idleCapacity : null;
+  const titles = new Map(orderedTasks.map(({ id, title }) => [id, title]));
   const aboveTask = JSON.stringify([
     initiative.status,
     initiativeQuery.error,
@@ -371,12 +449,13 @@ export function InitiativeBoard({
     familyRead !== "pending" && (needsYou?.workersWithoutTask ?? 0) > 0,
     summaryMoves,
     queue?.stopped?.at,
+    idleWorkers,
   ]);
   // The open task takes some or all of the columns' width, and an explanation some.
-  const layoutAbove = `${isOpen}:${explanation !== null}:${aboveTask}`;
+  const layoutAbove = `${hasBlocked}:${isOpen}:${explanation !== null}:${aboveTask}`;
   const takesDrops = drag?.byPointer === true;
   const boardPlan = hasPlan
-    ? { tasks: orderedTasks, approving, approvable: plan.approvable, refused: plan.refused }
+    ? { titles, approving, approvable: plan.approvable, refused: plan.refused }
     : null;
   const countOf = (column: InitiativeBoardColumn) =>
     column === "needs-you" ? needsYouCount : columns[column].length;
@@ -404,6 +483,8 @@ export function InitiativeBoard({
         onOpen={openTask}
         workersWithoutTask={needsYou?.workersWithoutTask ?? 0}
         queue={queue}
+        idleWorkers={idleWorkers}
+        titles={titles}
         canChange={canChange}
       />
       {isEmpty ? null : (
@@ -460,9 +541,13 @@ export function InitiativeBoard({
             const id = active.id as InitiativeTaskId;
             const byPointer = activatorEvent.type !== "keydown";
             // The keyboard reports no press of its own, and an earlier one can be out of date.
-            const { home, version, unsaved } =
+            const { home, approves, version, unsaved } =
               byPointer && pressed.current?.id === id ? pressed.current : press(id);
-            const shown = { todo: columns.todo.map(idOf), queued: columns.queued.map(idOf) };
+            const shown = {
+              todo: columns.todo.map(idOf),
+              queued: columns.queued.map(idOf),
+              blocked: columns.blocked.map(idOf),
+            };
             setDoneHint(false);
             start(
               home,
@@ -473,6 +558,7 @@ export function InitiativeBoard({
               id,
               title: nameOf(id),
               home,
+              approves,
               held: shown,
               version,
               unsaved,
@@ -539,7 +625,9 @@ export function InitiativeBoard({
                   changing={plan.busy}
                   selected={selected === column}
                   takesDrops={takesDrops}
-                  outlinesDrop={column === "todo" && drag?.home === "queued" && canChange}
+                  outlinesDrop={
+                    column === "todo" && drag !== null && drag.home !== "todo" && canChange
+                  }
                   isDragging={drag !== null}
                   plan={boardPlan}
                   gapsOf={column === "queued" && canLand ? heldIds : null}
@@ -551,7 +639,7 @@ export function InitiativeBoard({
                       >
                         <T>Use Mark done in the card's menu.</T>
                       </p>
-                    ) : column === "queued" && drag?.home === "todo" ? (
+                    ) : column === "queued" && drag?.approves === true ? (
                       <QueuedHint describe={describeGap} />
                     ) : null
                   }
@@ -706,6 +794,8 @@ function BoardStrip({
   onOpen,
   workersWithoutTask,
   queue,
+  idleWorkers,
+  titles,
   canChange,
 }: {
   readonly threadRef: ScopedThreadRef;
@@ -722,12 +812,16 @@ function BoardStrip({
   readonly onOpen: (id: InitiativeTaskId) => void;
   readonly workersWithoutTask: number;
   readonly queue: InitiativeQueue | null;
+  /** Null unless workers are free and no approved task can start. */
+  readonly idleWorkers: ReturnType<typeof useIdleCapacity>;
+  readonly titles: ReadonlyMap<InitiativeTaskId, string>;
   readonly canChange: boolean;
 }) {
   const gt = useGT();
   const navigate = useNavigate();
   const { environmentId, threadId } = threadRef;
   const disconnected = useDisconnected(environmentId);
+  const holds = useInitiativeHolds(threadKey(threadRef));
   const failed = queries.filter(({ error }) => error !== null);
   const readWorkers = () => threadFamilies.refresh(appAtomRegistry, environmentId, threadId);
   const tryAgain = <T>Try again</T>;
@@ -753,6 +847,16 @@ function BoardStrip({
     ) : null,
     queue === null || queue.stopped === null ? null : (
       <QueueStopped key="queue" threadRef={threadRef} queue={queue} canChange={canChange} />
+    ),
+    idleWorkers === null ? null : (
+      <IdleWorkers
+        key="idle-workers"
+        environmentId={environmentId}
+        idle={idleWorkers}
+        holds={holds}
+        titles={titles}
+        onOpen={onOpen}
+      />
     ),
     ...[...new Set(failed.map(({ error }) => error))].map((error) => {
       const alike = failed.filter((query) => query.error === error);

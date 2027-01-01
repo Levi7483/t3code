@@ -7,6 +7,7 @@ import {
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import { taskHolds } from "@t3tools/shared/initiativeHolds";
 import { expect, it } from "vite-plus/test";
 
 import {
@@ -14,7 +15,6 @@ import {
   canStartOn,
   initiativePlanGroups,
   overlappingTasks,
-  planWait,
   waitOnceApproved,
 } from "./initiativePlan.ts";
 import type { InitiativeTaskRow } from "./initiativeTaskList.ts";
@@ -155,36 +155,24 @@ it("each group keeps the saved order", () => {
   expect(ids(groups.queued)).toEqual(["queued-z", "starting", "queued-a"]);
 });
 
-it("why a queued task has not started reaches the app as the server says it", () => {
-  for (const kind of ["never-ran", "shared-folder", "slot"] as const) {
-    expect(planWait(task("a", { plan: plan({ ...approved, waiting: { kind } }) }), [])).toEqual({
-      kind,
-    });
-  }
-});
-
-it("a task that waits for a branch names the tasks whose work is missing", () => {
-  const [a, b] = [task("a"), task("b")];
-  const wait = (taskIds: ReadonlyArray<string>) =>
-    planWait(
-      task("c", {
-        plan: plan({
-          ...approved,
-          waiting: {
-            kind: "base",
-            reason: "not-in-line",
-            taskIds: taskIds.map((id) => InitiativeTaskId.make(id)),
-          },
-        }),
-      }),
-      [a, b],
-    );
-  expect(wait(["b", "gone", "a"])).toEqual({
-    kind: "base",
-    reason: "not-in-line",
-    titles: ["Task b", "Task a"],
+it("a queued task is in the group of blocked ones when something else than a worker holds it", () => {
+  const wait = (kind: "slot" | "paused") => plan({ ...approved, waiting: { kind } });
+  const tasks = [
+    task("paused", { plan: wait("paused") }),
+    task("slot", { plan: wait("slot") }),
+    task("problem", { plan: plan(problem) }),
+    task("changed", { plan: plan({ approval: "changed" }) }),
+  ];
+  const holds = taskHolds({ tasks, queue: { limit: 3, stopped: null } });
+  const groups = Object.entries(initiativePlanGroups(tasks, holds));
+  expect(
+    Object.fromEntries(groups.map(([name, group]) => [name, group.map(({ id }) => id)])),
+  ).toEqual({
+    awaiting: ["changed"],
+    problems: ["problem"],
+    queued: ["slot"],
+    blocked: ["paused"],
   });
-  expect(wait(["gone"])).toEqual({ kind: "missing-task" });
 });
 
 const overlaps = (tasks: ReadonlyArray<InitiativeTask>) =>
@@ -502,6 +490,7 @@ const queueOf = (running: number | undefined, limit = 3) => ({
   stopped: null,
   ...(running === undefined ? {} : { running }),
 });
+const diskFull = { kind: "retry", at, message: "Full.", cause: "disk-space" } as const;
 const suggested = rowOf("b", { plan: plan({ approval: "proposed" }) });
 /** A queue that the coordinator holds or limits, with one of the user's three workers busy. */
 const controlled = (limit: number | null, until?: string | null) => ({
@@ -517,6 +506,11 @@ it.each<[string, ReturnType<typeof waitOnceApproved>, Partial<Approval>]>([
   ["no worker is free", { kind: "slot" }, { queue: queueOf(3) }],
   ["more run than the limit", { kind: "slot" }, { queue: queueOf(4) }],
   ["the limit is 0", { kind: "slot" }, { queue: queueOf(0, 0) }],
+  [
+    "the disk is full, which a free worker would not change",
+    diskFull,
+    { queue: queueOf(3), rows: [rowOf("c", { plan: plan({ ...approved, waiting: diskFull }) })] },
+  ],
   ["the limit is 0, nobody knows how many run", { kind: "slot" }, { queue: queueOf(undefined, 0) }],
   ["nobody knows how many run", "unsure", { queue: queueOf(undefined) }],
   ["the coordinator lets one run", { kind: "slot" }, { queue: controlled(1) }],

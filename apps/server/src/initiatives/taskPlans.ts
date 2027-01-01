@@ -6,6 +6,7 @@ import {
   type InitiativeTaskOutcome,
   type InitiativeTaskPlan,
   type InitiativeTaskWait,
+  type InitiativeWaitReason,
   isOwnWorkMerged,
 } from "@t3tools/contracts/initiativeTask";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -20,6 +21,10 @@ import type { SetupSpace } from "../project/SetupDiskSpace.ts";
 export interface TaskPlanRow {
   readonly waitsFor: ReadonlyArray<InitiativeTaskId>;
   readonly expectedFiles: ReadonlyArray<string>;
+  /** Not in the fingerprint: an approval doesn't cover why a task waits. */
+  readonly waitReasons: ReadonlyArray<InitiativeWaitReason>;
+  /** What it waited for when it was last approved. Null when that isn't known. */
+  readonly approvedWaits: ReadonlyArray<InitiativeTaskId> | null;
   /** Null for the coordinator's. */
   readonly modelSelection: ModelSelection | null;
   readonly proposedAt: string | null;
@@ -40,11 +45,24 @@ export interface TaskPlanRow {
   /** The pull request it updates, as saved. */
   readonly reworkPullRequest: string | null;
   readonly reworkRound: number | null;
-  /** 1 when no autonomous run may start it, as SQLite saves it. */
+  /** 1 when the user kept it from autonomous runs, as SQLite saves it. See `isLeftToUser`. */
   readonly userDecides: number;
   /** What the task's autonomous run made of it, or undefined when none had to do with it. */
   readonly run?: InitiativeTaskPlan["run"];
 }
+
+/**
+ * Whether no autonomous run may approve it: the user kept it, or it no longer waits for something
+ * that its last approval was given with, which only the user takes off.
+ */
+export const isLeftToUser = ({
+  userDecides,
+  approvedWaits,
+  waitsFor,
+}: Pick<TaskPlanRow, "userDecides" | "approvedWaits" | "waitsFor">) =>
+  userDecides === 1 ||
+  approvedWaits === null ||
+  approvedWaits.some((approved) => !waitsFor.includes(approved));
 
 export interface TaskFacts {
   readonly task: InitiativeTask;
@@ -225,6 +243,28 @@ export const planTasks = ({
     tasks.map(({ task, outcomeForWaiting }) => [task.id, outcomeForWaiting]),
   );
 
+  const isOpen = (id: InitiativeTaskId) => outcomes.get(id) !== "done";
+
+  /** What holds a task back apart from the tasks it waits for and where it starts. */
+  const otherWaitOf = (row: TaskPlanRow): InitiativeTaskWait | null => {
+    if (row.retryAt !== null && row.retryAt > now) {
+      return {
+        kind: "retry",
+        at: row.retryAt,
+        message: row.problem ?? "",
+        cause: "start-failed",
+      };
+    }
+    if (initiative.archived) return { kind: "archived" };
+    if (initiative.paused) return { kind: "paused" };
+    if (initiative.queueStopped) return { kind: "queue-stopped" };
+    if (initiative.hold !== null) {
+      const { until } = initiative.hold;
+      return { kind: "held", ...(until === null ? {} : { until }) };
+    }
+    return initiative.firstQuestions ? { kind: "first-questions" } : null;
+  };
+
   const waitOf = (task: InitiativeTask, row: TaskPlanRow): InitiativeTaskWait | null => {
     const mark = task.linear?.mark ?? null;
     if (mark !== null) return { kind: "issue", mark };
@@ -237,33 +277,23 @@ export const planTasks = ({
     }
     const base = bases?.get(task.id);
     const looking = typeof base === "object" && base.kind === "looking" ? base : null;
+    const other = otherWaitOf(row);
     if (base === undefined || looking !== null) {
-      const taskIds = row.waitsFor.filter((id) => outcomes.get(id) !== "done");
-      if (taskIds.length > 0) return { kind: "tasks", taskIds };
+      const taskIds = row.waitsFor.filter(isOpen);
+      if (taskIds.length > 0) {
+        return {
+          kind: "tasks",
+          taskIds,
+          ...(looking === null || other !== null ? {} : { findingBase: true }),
+        };
+      }
     } else if (base !== "ready" && base.kind !== "looking") {
       return base;
     }
-    if (row.retryAt !== null && row.retryAt > now) {
-      return {
-        kind: "retry",
-        at: row.retryAt,
-        message: row.problem ?? "",
-      };
-    }
-    if (initiative.archived) return { kind: "archived" };
-    if (initiative.paused) return { kind: "paused" };
-    if (initiative.queueStopped) return { kind: "queue-stopped" };
-    if (initiative.hold !== null) {
-      const { until } = initiative.hold;
-      return { kind: "held", ...(until === null ? {} : { until }) };
-    }
-    if (initiative.firstQuestions) return { kind: "first-questions" };
-    if (looking !== null) {
-      return looking.waitsFor.length === 0
-        ? { kind: "slot" }
-        : { kind: "tasks", taskIds: looking.waitsFor };
-    }
-    return null;
+    if (other !== null || looking === null) return other;
+    return looking.waitsFor.length === 0
+      ? { kind: "finding-base" }
+      : { kind: "tasks", taskIds: looking.waitsFor, findingBase: true };
   };
 
   return new Map(
@@ -280,6 +310,12 @@ export const planTasks = ({
         approval,
         fingerprint: shownFingerprint(planned),
         waitsFor: row?.waitsFor ?? [],
+        ...(row === undefined || row.waitsFor.length === 0
+          ? {}
+          : { openWaits: row.waitsFor.filter(isOpen) }),
+        ...(row === undefined || row.waitReasons.length === 0
+          ? {}
+          : { waitReasons: row.waitReasons }),
         expectedFiles: row?.expectedFiles ?? [],
         modelSelection,
         queued,
@@ -324,10 +360,11 @@ export const startBlocker = (
   if (plan.waiting !== undefined) return plan.waiting;
   if (!hasRun) return { kind: "never-ran" };
   const limit = limitOf(plan.modelSelection);
-  if (limit !== null) return { kind: "retry", ...limit };
+  if (limit !== null) return { kind: "retry", ...limit, cause: "usage-limit" };
   if (folderInUse) return { kind: "shared-folder" };
-  if (room <= 0) return { kind: "slot" };
-  return setupSpace.setups > 0 ? null : { kind: "retry", ...setupSpace.wait };
+  // Before the slots, since a free one wouldn't help.
+  if (setupSpace.setups <= 0) return { kind: "retry", ...setupSpace.wait, cause: "disk-space" };
+  return room <= 0 ? { kind: "slot" } : null;
 };
 
 /** How a worker's first turn ended. */

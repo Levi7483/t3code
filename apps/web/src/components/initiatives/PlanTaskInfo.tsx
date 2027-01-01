@@ -1,5 +1,4 @@
 import { useAtomValue } from "@effect/atom-react";
-import { planWait } from "@t3tools/client-runtime/initiative-plan";
 import { chosenTraitsLabel } from "@t3tools/client-runtime/model-traits";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -7,24 +6,20 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type {
   InitiativeTask,
   InitiativeTaskId,
-  InitiativeTaskLinearMark,
   InitiativeTaskPlan,
 } from "@t3tools/contracts/initiativeTask";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { formatModelSlugName } from "@t3tools/shared/model";
-import { msg, part, plural, T, useGT, useMessages } from "gt-react";
+import { part, plural, T, useGT, useMessages } from "gt-react";
 import { type RefCallback, useEffect, useRef } from "react";
 
 import { cn } from "~/lib/utils";
-import { useClientSettings } from "~/hooks/useSettings";
-import { useNowMinute } from "~/hooks/useNowMinute";
-import { initiativeQueueAtom } from "~/state/initiativeTasks";
 import { providersIgnoringCheckedAtAtom } from "~/state/server";
 import { textDirection } from "~/textDirection";
-import { formatDateTimeTimestamp } from "~/timestampFormat";
 import { getTriggerDisplayModelName } from "../chat/providerIconUtils";
 import type { UnsavedPlace } from "./initiativeTaskDrafts";
-import { addRefusalLine, useWorkerLimit } from "./usePlanActions";
+import { ExplainedWaits, useExplainedWaits } from "./TaskHold";
+import { addRefusalLine } from "./usePlanActions";
 
 const FILES_SHOWN = 3;
 const NAMES_SHOWN = 2;
@@ -103,6 +98,8 @@ export const factsLayout = (
     plan.expectedFiles,
     plan.run,
     titlesOf(titles, plan.waitsFor),
+    plan.openWaits,
+    plan.waitReasons,
     titlesOf(titles, overlaps),
   ];
 
@@ -176,22 +173,32 @@ function PlanRun({ run, all }: { readonly run: InitiativeTaskPlan["run"]; readon
 
 /** What a task runs with, what it expects to change, and how that fits with the other tasks. */
 export function PlanFacts({
-  environmentId,
+  threadRef,
+  id,
   plan,
   titles,
   overlaps,
   all,
+  onOpen,
 }: {
-  readonly environmentId: EnvironmentId;
+  readonly threadRef: ScopedThreadRef;
+  readonly id: InitiativeTaskId;
   readonly plan: InitiativeTaskPlan;
   readonly titles: TaskTitles;
   readonly overlaps: ReadonlyArray<InitiativeTaskId>;
-  /** Names every file and task. */
+  /** Names every file and task, and says why it waits for each. */
   readonly all: boolean;
+  readonly onOpen: ((id: InitiativeTaskId) => void) | undefined;
 }) {
   const gt = useGT();
   const files = shorten(plan.expectedFiles, all ? plan.expectedFiles.length : FILES_SHOWN);
-  const waitsFor = titlesOf(titles, plan.waitsFor);
+  const explained = useExplainedWaits(threadRef, id, plan, titles);
+  const waitsFor = titlesOf(
+    titles,
+    all
+      ? plan.waitsFor.filter((other) => !explained.some((wait) => wait.id === other))
+      : plan.waitsFor,
+  );
   const after = shorten(waitsFor, all ? waitsFor.length : NAMES_SHOWN);
   return (
     <>
@@ -201,7 +208,7 @@ export function PlanFacts({
         </p>
       ) : null}
       <p className="wrap-anywhere">
-        <PlanModel environmentId={environmentId} selection={plan.modelSelection} />
+        <PlanModel environmentId={threadRef.environmentId} selection={plan.modelSelection} />
         {files.names === "" ? null : (
           <>
             <span aria-hidden> · </span>
@@ -230,131 +237,11 @@ export function PlanFacts({
           )}`}
         </p>
       )}
+      {all ? <ExplainedWaits waits={explained} titles={titles} onOpen={onOpen} /> : null}
       <PlanOverlap titles={titles} overlaps={overlaps} all={all} />
       <PlanRun run={plan.run} all={all} />
     </>
   );
-}
-
-const ISSUE_WAITS: Record<InitiativeTaskLinearMark, string> = {
-  moved: msg("Its Linear issue is in another project now"),
-  archived: msg("Its Linear issue was archived"),
-  deleted: msg("Its Linear issue was deleted"),
-  "not-visible": msg("Its Linear issue can't be found"),
-};
-
-const PLAIN_WAITS = {
-  "missing-task": msg("A task it waits for is no longer in this initiative"),
-  paused: msg("Starts after you resume the initiative"),
-  archived: msg("Nothing starts until you unarchive the initiative"),
-  "queue-stopped": msg("The queue stopped"),
-  "first-questions": msg("Starts once the coordinator's first questions are over"),
-  "never-ran": msg("Starts after the coordinator has run at least once"),
-  "shared-folder": msg("Waits until no other worker uses the project folder"),
-  unknown: msg("Waiting to start"),
-};
-
-function RetryWait({ at, message }: { readonly at: string; readonly message: string }) {
-  const gt = useGT();
-  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
-  const now = useNowMinute();
-  return (
-    <>
-      <span>{message}</span>{" "}
-      <span>
-        {Date.parse(at) <= Date.parse(`${now}Z`)
-          ? gt`Trying again soon`
-          : gt`Tries again at ${{ time: formatDateTimeTimestamp(at, timestampFormat) }}`}
-      </span>
-    </>
-  );
-}
-
-function HeldWait({ until }: { readonly until: string | undefined }) {
-  const gt = useGT();
-  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
-  return until === undefined
-    ? gt`The coordinator is holding new tasks`
-    : gt`The coordinator is holding new tasks until ${{ time: formatDateTimeTimestamp(until, timestampFormat) }}`;
-}
-
-function SlotWait({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
-  const queue = useAtomValue(initiativeQueueAtom(threadKey(threadRef)));
-  const { limit } = useWorkerLimit(threadRef, queue?.limit ?? 0);
-  return queue !== null && limit === 0 ? (
-    <T>Nothing starts while the worker limit is 0</T>
-  ) : (
-    <T>Waits for a free worker</T>
-  );
-}
-
-/** Why a queued task has not started, or that it is starting. */
-export function PlanWait({
-  threadRef,
-  task,
-  tasks,
-}: {
-  readonly threadRef: ScopedThreadRef;
-  readonly task: InitiativeTask;
-  readonly tasks: ReadonlyArray<InitiativeTask>;
-}) {
-  const gt = useGT();
-  const m = useMessages();
-  if (task.plan?.starting === true) return <T>Starting…</T>;
-  const wait = planWait(task, tasks);
-  switch (wait.kind) {
-    case "tasks": {
-      const { names, count } = shorten(wait.titles, NAMES_SHOWN);
-      return gt`${plural(
-        { count },
-        {
-          "=0": part`Waits for ${{ tasks: names }}`,
-          one: part`Waits for ${{ tasks: names }} and ${{ count }} more`,
-          other: part`Waits for ${{ tasks: names }} and ${{ count }} more`,
-        },
-      )}`;
-    }
-    case "base": {
-      const task = wait.titles[0]!;
-      switch (wait.reason) {
-        case "several":
-          return gt`The pull requests of ${{ task }} don't build on each other`;
-        case "no-pull-request":
-          return gt`Waits for a pull request from ${{ task }}`;
-        case "not-pushed":
-          return gt`Waits until everything from ${{ task }} is pushed`;
-        case "closed":
-          return gt`The pull request of ${{ task }} is no longer open`;
-        case "no-branch":
-          return gt`The branch of ${{ task }} isn't in this repository`;
-        case "unread":
-          return gt`T3 Code can't read the work of ${{ task }} yet`;
-        case "not-in-line": {
-          const { names, count } = shorten(wait.titles, NAMES_SHOWN);
-          return gt`${plural(
-            { count },
-            {
-              "=0": part`Waits until one branch has the work of ${{ tasks: names }}`,
-              one: part`Waits until one branch has the work of ${{ tasks: names }} and ${{ count }} more`,
-              other: part`Waits until one branch has the work of ${{ tasks: names }} and ${{ count }} more`,
-            },
-          )}`;
-        }
-      }
-    }
-    case "canceled-task":
-      return gt`Waits for ${{ task: wait.title }}, which was canceled`;
-    case "issue":
-      return m(ISSUE_WAITS[wait.mark]);
-    case "retry":
-      return <RetryWait at={wait.at} message={wait.message} />;
-    case "held":
-      return <HeldWait until={wait.until} />;
-    case "slot":
-      return <SlotWait threadRef={threadRef} />;
-    default:
-      return m(PLAIN_WAITS[wait.kind]);
-  }
 }
 
 /** Why a task was refused last. */
