@@ -1942,7 +1942,7 @@ it.effect("two initiatives in one project never see each other, nor does an ordi
           worker: yield* (yield* agentOf(release.worker)).tools,
           ordinary: yield* stranger.tools,
         }).toEqual({
-          coordinator: memoryTools,
+          coordinator: [...memoryTools, "initiative_worker_retry_setup"],
           worker: [...memoryTools, "initiative_phase"],
           ordinary: [],
         });

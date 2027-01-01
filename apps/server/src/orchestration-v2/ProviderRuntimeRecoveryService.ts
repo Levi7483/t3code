@@ -154,10 +154,10 @@ function nonterminalRuns(projection: ProjectionStore.ProjectionRuntimeRecoverySt
   });
 }
 
-/** A new worktree is left out: its message must wait for the worktree, so its setup is retried. */
 const isWorktreeSetup = (run: OrchestrationV2ThreadProjection["runs"][number]) =>
   run.status === "preparing" && run.workspacePreparation?.type === "worktree";
 
+/** A new worktree is left out: its message must wait for the worktree, so its setup is retried. */
 function preparesExistingWorkspace(run: OrchestrationV2ThreadProjection["runs"][number]): boolean {
   return (
     run.status === "preparing" &&
