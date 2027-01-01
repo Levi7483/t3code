@@ -56,6 +56,9 @@ const FRAMEWORK = "Which framework should the site use?";
 const COLORS = "Which colors should the header have?";
 const HOSTING = "Where should the site be hosted?";
 
+/** Needs an answer though it is easy to undo, so the user keeps it instead of approving it. */
+const ASKED = { reworkState: "ready" } as const;
+
 async function openInterview(id: string, options: ServeInterviewOptions, path = "/interview") {
   await using stack = new AsyncDisposableStack();
   const server = stack.use(serveInterview(id, options));
@@ -156,7 +159,7 @@ it("numbers what needs an answer, and marks one-way doors as the user's to appro
   const small = "Which date format?";
   await using opened = await openInterview("interview-numbers", {
     decisions: [
-      decision(twoWay, []),
+      decision(twoWay, [], ASKED),
       decision(small, [], { important: false }),
       decision(unknown, [], { undoable: null }),
       decision(oneWay, [], { important: false, undoable: false }),
@@ -271,7 +274,11 @@ async function explain(server: ReturnType<typeof serveInterview>, question: stri
 const interviewPath = (id: string) => `/initiatives/${ENVIRONMENT_ID}/${id}/interview`;
 const topOf = (question: string) => card(question).element().getBoundingClientRect().top;
 const explained = (question: string, index: number) =>
-  decision(question, [], { choice: `Choice ${index}`, reason: "It is the simplest. ".repeat(20) });
+  decision(question, [], {
+    ...ASKED,
+    choice: `Choice ${index}`,
+    reason: "It is the simplest. ".repeat(20),
+  });
 
 it("explains a decision beside the interview, which keeps its place and what was typed", async () => {
   const domain = "Buy the domain";
@@ -375,8 +382,8 @@ it("goes one question at a time to a summary, and an answer leads to the next op
     decisions: [
       // Small, but hard to undo, so it needs an answer as well.
       decision(FRAMEWORK, [], { undoable: false, important: false }),
-      decision(COLORS, [11, 12]),
-      decision(HOSTING, []),
+      decision(COLORS, [11, 12], ASKED),
+      decision(HOSTING, [], ASKED),
       decision("A small choice", [], { important: false }),
       decision("A worker failed", [], { kind: "problem", choice: null }),
       decision("Buy the domain", [], { kind: "left-for-you", choice: null }),
@@ -560,7 +567,7 @@ it("one at a time, whatever changes the question settles the explanation too", a
   await button(HOSTING, "Cancel").click();
 
   await explain(opened.server, HOSTING);
-  opened.server.setDecision(HOSTING, { important: false });
+  opened.server.setDecision(HOSTING, { reworkState: null });
   await expect
     .element(page.getByRole("region", { name: "Overview of the interview" }))
     .toBeVisible();
@@ -659,7 +666,7 @@ it.each([
   const answeredAt = "2026-03-17T20:00:00.000Z";
   const release = Deferred.makeUnsafe<void>();
   await using opened = await openInterview(`interview-steps-lead-${clicks.length}-${isTouched}`, {
-    decisions: [decision(FRAMEWORK, [], asked), decision(COLORS, [])],
+    decisions: [decision(FRAMEWORK, [], { ...ASKED, ...asked }), decision(COLORS, [], ASKED)],
     pullRequests: [heldPullRequest(11)],
     // The page isn't told before the reply.
     reply: () => Effect.as(Deferred.await(release), { answeredAt }),
@@ -1346,7 +1353,7 @@ it("doesn't finish over an answer that was typed and not saved", async () => {
 
 it("keeps saved answers and what was typed when the user comes back later", async () => {
   await using opened = await openInterview("interview-return", {
-    decisions: [decision("Kept question?", [11]), decision("Typed question?", [11])],
+    decisions: [decision("Kept question?", [11], ASKED), decision("Typed question?", [11], ASKED)],
     pullRequests: [heldPullRequest(11)],
   });
   await button("Kept question?", "Keep").click();
@@ -1489,7 +1496,7 @@ it("lets you read a closed interview before choosing to answer", async () => {
 it("can be closed from the board and reopened", async () => {
   await using opened = await openInterview(
     "interview-close",
-    { decisions: [decision(FRAMEWORK, [11])], pullRequests: [heldPullRequest(11)] },
+    { decisions: [decision(FRAMEWORK, [11], ASKED)], pullRequests: [heldPullRequest(11)] },
     "",
   );
   const run = page.getByRole("region", { name: "Autonomous run" });
@@ -1582,7 +1589,7 @@ it("works with the keyboard alone, and keeps the focus on the page after finishi
 it.for([0, 60])("fits a narrow window with %i decisions", async (count) => {
   await using _ = await openInterview(`interview-narrow-${count}`, {
     decisions: Array.from({ length: count }, (_, index) =>
-      decision(`Question ${index} ${"unbroken".repeat(12)}`, [11]),
+      decision(`Question ${index} ${"unbroken".repeat(12)}`, [11], ASKED),
     ),
     pullRequests: count === 0 ? [] : [heldPullRequest(11)],
   });

@@ -46,6 +46,7 @@ import { Fact, UserText } from "./DecisionOutcome";
 import { useHasPendingSave, useNewestInterview } from "./decisionSaves";
 import { FinishDialog } from "./FinishDialog";
 import { AnswerSummary, InterviewStepNav } from "./InterviewSteps";
+import { PermissionList } from "./PermissionList";
 import { ReworkList } from "./ReworkList";
 import { RunPullRequests } from "./RunPullRequests";
 import { type InterviewActions, useInterviewActions } from "./useInterviewActions";
@@ -282,17 +283,27 @@ function Interview({
               </ul>
             </Section>
           )}
-          {sections.important.length === 0 ? null : (
-            <Section title={<T>Decisions</T>} hidden={hidesAll(sections.important)}>
-              {cards(sections.important, stepping.actions)}
+          {sections.needed.length === 0 ? null : (
+            <Section title={<T>Decisions</T>} hidden={hidesAll(sections.needed)}>
+              {cards(sections.needed, stepping.actions)}
             </Section>
           )}
-          {sections.small.length === 0 ? null : (
-            <Section
-              title={<T>Small choices, not counted because they need no answer</T>}
-              hidden={isHiddenAt("summary")}
-            >
-              {cards(sections.small, stepping.actions)}
+          {sections.optional.length === 0 ? null : (
+            <Section title={<T>Optional decisions</T>} hidden={isHiddenAt("summary")}>
+              <p className="text-sm text-muted-foreground">
+                <T>These can still be changed later at little cost, so they need no answer.</T>
+              </p>
+              {cards(sections.optional, stepping.actions)}
+            </Section>
+          )}
+          {sections.permissions.length === 0 ? null : (
+            <Section title={<T>Actions awaiting permission</T>} hidden={isHiddenAt("summary")}>
+              <PermissionList
+                threadRef={threadRef}
+                permissions={sections.permissions}
+                pullRequests={pullRequests}
+                actions={answering}
+              />
             </Section>
           )}
           {sections.leftForYou.length === 0 ? null : (
