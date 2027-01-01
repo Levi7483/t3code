@@ -47,6 +47,7 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as SetupDiskSpaceMock from "../../testkit/SetupDiskSpaceMock.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -177,6 +178,7 @@ const makeServiceKit = Effect.fn("makeServiceKit")(function* (kit: HeldPullReque
         }),
       }),
       ProviderRegistryMock.layer([]),
+      SetupDiskSpaceMock.layerRoomy,
       Layer.succeed(InitiativeStackBase.InitiativeStackBase, {
         bases: () => Effect.succeed(new Map()),
         resolve: () => Effect.die("Unused in these tests."),

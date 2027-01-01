@@ -15,6 +15,8 @@ import type {
   OrchestrationV2Run,
 } from "@t3tools/contracts/orchestrationV2";
 
+import type { SetupSpace } from "../project/SetupDiskSpace.ts";
+
 export interface TaskPlanRow {
   readonly waitsFor: ReadonlyArray<InitiativeTaskId>;
   readonly expectedFiles: ReadonlyArray<string>;
@@ -289,6 +291,9 @@ export const planTasks = ({
   );
 };
 
+/** For tasks that need no worktree, and where the disk doesn't matter. */
+export const UNLIMITED_SPACE: SetupSpace = { setups: Infinity, wait: { at: "", message: "" } };
+
 export interface QueueFacts {
   /** The coordinator has run. */
   readonly hasRun: boolean;
@@ -300,12 +305,14 @@ export interface QueueFacts {
   readonly limitOf: (
     selection: ModelSelection,
   ) => { readonly at: string; readonly message: string } | null;
+  /** How many more worktrees fit on the disk, and what a task that has to wait says. */
+  readonly setupSpace: SetupSpace;
 }
 
 /** Why the queue can't start this task now, or null when it can. */
 export const startBlocker = (
   plan: InitiativeTaskPlan,
-  { hasRun, folderInUse, room, limitOf }: QueueFacts,
+  { hasRun, folderInUse, room, limitOf, setupSpace }: QueueFacts,
 ): InitiativeTaskWait | "not-startable" | null => {
   if (!plan.queued || plan.starting || plan.problem !== undefined) return "not-startable";
   if (plan.waiting !== undefined) return plan.waiting;
@@ -313,7 +320,8 @@ export const startBlocker = (
   const limit = limitOf(plan.modelSelection);
   if (limit !== null) return { kind: "retry", ...limit };
   if (folderInUse) return { kind: "shared-folder" };
-  return room > 0 ? null : { kind: "slot" };
+  if (room <= 0) return { kind: "slot" };
+  return setupSpace.setups > 0 ? null : { kind: "retry", ...setupSpace.wait };
 };
 
 /** How a worker's first turn ended. */

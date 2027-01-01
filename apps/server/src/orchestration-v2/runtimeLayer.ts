@@ -41,6 +41,7 @@ import * as RunMessages from "../initiatives/runMessages.ts";
 import * as InitiativeWorkerStart from "../initiatives/InitiativeWorkerStart.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
+import * as SetupDiskSpace from "../project/SetupDiskSpace.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ThreadWorkspaceService from "../project/ThreadWorkspaceService.ts";
 import * as BackgroundCompactionService from "./BackgroundCompactionService.ts";
@@ -335,6 +336,7 @@ const layerThreadLaunchProvided = ThreadLaunchService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
       layerProjectSetupScriptRunner,
+      SetupDiskSpace.layer,
       layerManagedProjectFoldersProvided,
       layerThreadManagementProvided,
       layerCommandReceiptStoreProvided,
@@ -466,6 +468,7 @@ const layerInitiativeStackBaseProvided = InitiativeStackBase.layer.pipe(
 const layerInitiativeQueueServiceProvided = InitiativeQueueService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
+      SetupDiskSpace.layer,
       layerInitiativeStackBaseProvided,
       layerInitiativeRunStoreProvided,
       layerRunMessagesProvided,

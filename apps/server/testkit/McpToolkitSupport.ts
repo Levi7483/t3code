@@ -73,6 +73,7 @@ import * as LayoutCommandApprovals from "../src/workspace/LayoutCommandApprovals
 import * as TaskFolders from "../src/workspace/TaskFolders.ts";
 import * as TaskFolderStore from "../src/workspace/TaskFolderStore.ts";
 import * as WorkspacePaths from "../src/workspace/WorkspacePaths.ts";
+import * as SetupDiskSpaceMock from "./SetupDiskSpaceMock.ts";
 import * as ProviderReplayHarness from "./ProviderReplayHarness.ts";
 import { makeProviderSession, makeProviderThread } from "./PersistenceFixtures.ts";
 
@@ -153,7 +154,10 @@ const layerProjectOrchestration = Layer.mergeAll(
   Layer.provideMerge(ManagedProjectFolders.layer.pipe(Layer.provideMerge(layerWorkspaceServices))),
 );
 
-const layerLaunch = ThreadLaunch.layer.pipe(Layer.provideMerge(layerProjectOrchestration));
+const layerLaunch = ThreadLaunch.layer.pipe(
+  Layer.provideMerge(SetupDiskSpaceMock.layerRoomy),
+  Layer.provideMerge(layerProjectOrchestration),
+);
 
 /**
  * Real supporting service graph for MCP orchestrator / project / thread toolkits over an
