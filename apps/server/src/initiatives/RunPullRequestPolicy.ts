@@ -40,12 +40,19 @@ import { containsHeld, HeldCommitsError } from "./heldCommits.ts";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import {
   approveDoors,
+  type Door,
   doorKey,
   readDoors,
   readInterviewFacts,
   readOpenDoors,
 } from "./interviewFacts.ts";
-import { isBlocking, needsAnswer, touchedBy as touchedByDecision } from "./runInterview.ts";
+import {
+  decisionVersion,
+  isBlocking,
+  isOpenDoor,
+  needsAnswer,
+  touchedBy as touchedByDecision,
+} from "./runInterview.ts";
 
 type HeldAction = InitiativeHeldPullRequestInput["action"];
 type Row = InitiativeRunStore.StoredRunPullRequest;
@@ -268,7 +275,12 @@ const GO_ON = " Don't try another way, such as gh or git push. Go on with other 
 const RUN_UNREAD =
   "T3 couldn't check whether this belongs to an autonomous run, so nothing was changed. Try again.";
 
-/** How often one write is checked again in full while what runs hold keeps changing. */
+const MORE_COMMITS =
+  "Nothing was changed. The pull request got new commits while T3 checked it. Try again.";
+const HALF_DONE =
+  "An earlier step of this, such as a rebase, may have gone through, but the pull request wasn't merged.";
+
+/** How often one write is checked in full while what runs hold keeps changing. */
 const LOOKS = 3;
 
 const LEFT_DRAFT =
@@ -338,7 +350,7 @@ interface Landing {
 }
 
 const isShown = (
-  { decision, version }: Effect.Success<ReturnType<typeof readDoors>>[number],
+  { decision, version }: Door,
   confirmed: ReadonlyArray<PullRequestConfirmedDecision> | undefined,
 ) => confirmed?.some((shown) => shown.id === decision.decisionId && shown.version === version);
 const holdOf = ({ runId, number }: Row) => `${runId} ${number}`;
@@ -350,6 +362,9 @@ const heldBy = (landing: Landing) => {
   return landing.unreadable ? "unreadable" : "none";
 };
 
+/** Whether the user's click counts for this answered one-way door of these rows. */
+type Covers = (decision: Door["decision"], rows: ReadonlyArray<Row>) => boolean;
+
 /** What one look says about a write. */
 interface Checked {
   /** Why it may not go on. */
@@ -357,10 +372,22 @@ interface Checked {
   /** The held pull requests that it would touch. */
   readonly rows: ReadonlyArray<Row>;
   /** What the user approves with it. */
-  readonly approved: Effect.Success<ReturnType<typeof readDoors>>;
+  readonly approved: ReadonlyArray<Door>;
+  /** All that its click counts for, by `doorKey`. */
+  readonly covered: ReadonlyArray<string>;
+  /** Something couldn't be read, which only the user can accept, and only at the first look. */
+  readonly unreadable: boolean;
   readonly changes: ReadonlyArray<{ readonly row: Row; readonly marks: Marks }>;
   readonly seen: ProviderChangeRequestDetail | null;
   readonly checkedHead: string | undefined;
+}
+
+/** How far a write got. */
+interface Write {
+  /** Whether a request was let go, so that the host may have it. */
+  isSent: boolean;
+  /** Why the last one wasn't: something was saved since the check, or its claim is gone. */
+  stopped: "changed" | "declined" | null;
 }
 
 /** Whether the action happened, by what the host says after it failed. */
@@ -413,6 +440,13 @@ export class RunPullRequestPolicy extends Context.Service<
       void,
       InitiativeRunError | SqlError.SqlError | Schema.SchemaError
     >;
+    /**
+     * Saves what answers one-way doors. While they are still open, they end the clicks from before
+     * them, so nothing has to be remembered of that.
+     */
+    readonly answering: <A, E, R>(
+      save: Effect.Effect<A, E, R>,
+    ) => Effect.Effect<A, E | InitiativeRunError | SqlError.SqlError | Schema.SchemaError, R>;
     /** Keeps T3's own writes that could land or show this pull request waiting until it is done. */
     readonly exclusively: <A, E, R>(
       pullRequest: PullRequestName,
@@ -420,8 +454,9 @@ export class RunPullRequestPolicy extends Context.Service<
     ) => Effect.Effect<A, E, R>;
     /**
      * Runs `send` unless a run forbids it. `send` pins the head that was checked, if one was, and
-     * runs `maySend` right before each request that can't be taken back. What a one-way door
-     * that came up meanwhile would have stopped is undone afterwards.
+     * runs `maySend` as the last step before each request that can't be taken back. When something
+     * was saved since the check, nothing is sent and `send` runs again after a new check. What came
+     * up during the request is undone afterwards.
      */
     readonly authorize: <A, E, R>(
       input: {
@@ -434,6 +469,8 @@ export class RunPullRequestPolicy extends Context.Service<
         /** The layers that a merge of a native stack names. */
         readonly stackNumbers?: ReadonlyArray<number> | undefined;
         readonly operation: string;
+        /** Uses up what allows this write, in one transaction with the last comparison. */
+        readonly claim?: Effect.Effect<boolean> | undefined;
       },
       send: (
         checkedHead: string | undefined,
@@ -520,11 +557,10 @@ const make = Effect.gen(function* () {
 
   /** Held while the user's marks and what was read of a pull request are compared and saved. */
   const marksLock = yield* Semaphore.make(1);
-  const acting = new Map<string, number>();
+  /** What each click under way counts for, by the pull requests that it marked. */
+  const acting = new Map<string, ReadonlyArray<ReadonlySet<string>>>();
   const changedAt = new Map<string, number>();
   const mergeClicks = new Map<string, number>();
-  /** What was held when the user last clicked, by `doorKey`. Anything later ends that click. */
-  const covers = new Map<string, ReadonlySet<string>>();
   const keyOf = ({ runId, host, repository, number, url }: Row) => ({
     runId,
     host,
@@ -579,19 +615,18 @@ const make = Effect.gen(function* () {
     if (released.length > 0) return released;
     return pullRequests.filter((row) => {
       if (row.state !== "held" || (!row.userReadied && row.userMerged === null)) return false;
-      const covered = covers.get(nameOf(row));
-      return doors.some((decision) => {
-        const isCovered = covered?.has(doorKey(decision));
-        // A click under way is about to answer what it covers. After a restart only what is
-        // unanswered is known to be later.
-        const ends = needsAnswer(decision, run.round)
-          ? !(isCovered && acting.has(nameOf(row)))
-          : isCovered === false;
-        return ends && touchedByDecision(decision, [row]).length > 0;
-      });
+      const clicks = acting.get(nameOf(row));
+      return doors.some(
+        (decision) =>
+          needsAnswer(decision, run.round) &&
+          // A click under way is about to answer what it covers.
+          !clicks?.every((covered) => covered.has(doorKey(decision))) &&
+          touchedByDecision(decision, [row]).length > 0,
+      );
     });
   });
-  const syncHolds: RunPullRequestPolicy["Service"]["syncHolds"] = Effect.gen(function* () {
+  /** Needs `marksLock`. */
+  const syncLocked = Effect.gen(function* () {
     const initiatives = yield* sql<{ readonly id: ThreadId }>`
       SELECT coordinator_thread_id AS "id" FROM initiative_runs r
       WHERE state <> 'finished'
@@ -629,7 +664,11 @@ const make = Effect.gen(function* () {
         }),
       );
     }
-  }).pipe(marksLock.withPermits(1));
+  });
+  const syncHolds = marksLock.withPermits(1)(syncLocked);
+  // The lock comes before the database's writer, as everywhere.
+  const answering: RunPullRequestPolicy["Service"]["answering"] = (save) =>
+    syncLocked.pipe(Effect.andThen(save), sql.withTransaction, marksLock.withPermits(1));
 
   /** The branches that only one of a run's workers or their helpers works on. */
   const readRunBranches = Effect.fnUntraced(function* (access: PullRequestAccess) {
@@ -719,13 +758,68 @@ const make = Effect.gen(function* () {
       })
       .pipe(Effect.retry({ times: 3 }));
 
+  /** Whether it is of the same repository. */
+  const isBeside =
+    ({ host, repository, number, url }: PullRequestAccess) =>
+    (row: Row) =>
+      isSamePullRequest({ ...row, number }, { host, repository, number, url });
   /** What runs hold in the repository. */
-  const readHeld = ({ host, repository, number, url }: PullRequestAccess) =>
-    Effect.map(runs.held(), (rows) =>
-      rows.filter((row) =>
-        isSamePullRequest({ ...row, number }, { host, repository, number, url }),
-      ),
-    );
+  const readHeld = (access: PullRequestAccess) =>
+    Effect.map(runs.held(), (rows) => rows.filter(isBeside(access)));
+
+  /**
+   * All that is saved of what a check goes by, without what polling changes. Too much in here only
+   * costs another check, and too little lets a write go through that should have been stopped.
+   */
+  const readFacts = Effect.fnUntraced(
+    function* (access: PullRequestAccess, caller: PullRequestCaller) {
+      const called = caller.kind === "thread" ? yield* runs.forThread(caller.threadId) : null;
+      const saved: Array<unknown> = [called?.run.state];
+      const doors = [];
+      const open = yield* sql<{ readonly id: ThreadId }>`
+        SELECT coordinator_thread_id AS "id" FROM initiative_runs
+        WHERE state <> 'finished' ORDER BY run_id
+      `;
+      for (const { id } of open) {
+        const run = (yield* runs.current(id))!;
+        const { decisions, pullRequests } = yield* readInterviewFacts(sql, runs, run);
+        const rows = pullRequests.filter(isBeside(access));
+        if (rows.length === 0) continue;
+        saved.push(run.runId, run.state, run.round, run.defaultBranch);
+        for (const row of rows) {
+          const { number, state, releasedAt, headBranch, baseBranch, headSha } = row;
+          saved.push(number, state, releasedAt, row.readyAt !== null, headBranch, baseBranch);
+          saved.push(headSha, row.earlierHeads, row.belowNumbers);
+          // The user's own click changes these.
+          if (caller.kind !== "user") saved.push(row.userReadied, row.notDraft);
+        }
+        for (const decision of decisions) {
+          if (!isOneWayDoor(decision)) continue;
+          const touched = touchedByDecision(decision, rows).map(({ number }) => number);
+          if (touched.length === 0) continue;
+          const { decisionId, answer, answeredAt } = decision;
+          doors.push({
+            decisionId,
+            key: doorKey(decision),
+            version: decisionVersion(decision),
+            isOpen: isOpenDoor(decision, run.round),
+            touched,
+            answer,
+            answeredAt,
+          });
+        }
+      }
+      const threads = open.length === 0 ? [] : yield* readRunThreads(sql);
+      const branches = threads
+        .filter(({ ownsBranch }) => ownsBranch)
+        .map(({ threadId, projectId, branch }) => ({ threadId, projectId, branch }));
+      return { saved, doors, branches };
+    },
+    (effect) => sql.withTransaction(effect).pipe(NodeSqliteClient.readOnly),
+    Effect.catchCause((cause) =>
+      Effect.as(Effect.logWarning("could not read what autonomous runs hold", cause), null),
+    ),
+  );
 
   /**
    * What a run holds of what the action touches. With `stopEarly` it ends at the first that it
@@ -967,26 +1061,27 @@ const make = Effect.gen(function* () {
   /** The one-way doors that the user approves with these, or why that isn't possible. */
   const passDoors = (
     rows: ReadonlyArray<Row>,
-    /** What was held when the user clicked. */
-    covered: ReadonlySet<string>,
+    covers: Covers,
     confirmed?: ReadonlyArray<PullRequestConfirmedDecision>,
-  ): Effect.Effect<Pick<Checked, "approved" | "refusal">> =>
+  ): Effect.Effect<Pick<Checked, "approved" | "covered" | "refusal">> =>
     readDoors(sql, runs, rows).pipe(
       Effect.map((doors) => {
+        const covered = doors.map(({ decision }) => doorKey(decision));
         const approved = doors.filter(({ isOpen }) => isOpen);
         const unseen = approved.filter((door) => !isShown(door, confirmed));
         const later = doors.filter(
-          ({ decision, isOpen }) => !isOpen && !covered.has(doorKey(decision)),
+          (door) => !door.isOpen && !covers(door.decision, rows) && !isShown(door, confirmed),
         );
         const listed = (some: typeof doors) =>
           listOf(some.map(({ decision }) => `"${decision.question}"`));
         if (unseen.length === 0) {
           const refusal = `Nothing was changed. ${listed(later)} came up meanwhile, and this waits for it. Finish the interview first.`;
-          return { approved, refusal: later.length === 0 ? null : refusal };
+          return { approved, covered, refusal: later.length === 0 ? null : refusal };
         }
         const names = listed(unseen);
         return {
           approved: [],
+          covered: [],
           refusal: `Nothing was changed. This would approve ${names}, which you haven't answered yet. ${
             confirmed === undefined
               ? "Use the button in an up-to-date app, which shows what you approve, or answer in the interview first."
@@ -999,6 +1094,7 @@ const make = Effect.gen(function* () {
           Effect.logWarning("could not read an autonomous run's one-way doors", { error }),
           {
             approved: [],
+            covered: [],
             refusal: RUN_UNREAD,
           },
         ),
@@ -1007,65 +1103,76 @@ const make = Effect.gen(function* () {
 
   /**
    * Saves what the user wants before `send` can change anything, since T3 may stop before the
-   * host answers. The earlier marks come back only when the host says that nothing happened.
+   * host answers. The earlier marks come back only when nothing was sent, or when the host says
+   * that nothing happened.
    */
   const noting = <A, E, R>(
     {
       access,
       operation,
       action,
-      seen,
-      changes,
+      checked: { seen, changes },
       covered,
+      write,
+      isCurrent,
     }: {
       readonly access: PullRequestAccess;
-      readonly covered: ReadonlySet<string>;
       readonly operation: string;
       readonly action: HeldAction;
-      readonly seen: ProviderChangeRequestDetail | null;
-      readonly changes: ReadonlyArray<{ readonly row: Row; readonly marks: Marks }>;
+      readonly checked: Checked;
+      readonly covered: ReadonlySet<string>;
+      readonly write: Write;
+      readonly isCurrent: Effect.Effect<boolean>;
     },
     send: Effect.Effect<A, E, R>,
   ): Effect.Effect<A, E | PullRequestOperationError, R> => {
     if (changes.length === 0) return send;
     const rows = changes.map(({ row }) => row);
-    const count = (change: number) => {
-      for (const name of rows.map(nameOf)) {
-        const left = (acting.get(name) ?? 0) + change;
-        if (left > 0) acting.set(name, left);
-        else acting.delete(name);
+    const refuse = (detail: string, cause?: unknown) =>
+      new PullRequestOperationError({
+        operation,
+        detail,
+        ...(cause === undefined ? {} : { cause }),
+      });
+    const clicksBefore = rows.map((row) => [nameOf(row), mergeClicks.get(nameOf(row))] as const);
+    const begin = Effect.gen(function* () {
+      if (!(yield* isCurrent)) {
+        write.stopped = "changed";
+        return yield* refuse(RUN_UNREAD);
       }
-    };
-    const clicksBefore = rows.map((row) => {
-      const name = nameOf(row);
-      return { name, clicked: mergeClicks.get(name), covered: covers.get(name) };
-    });
-    const begin = saveMarks(changes).pipe(
-      Effect.andThen(
+      yield* saveMarks(changes);
+    }).pipe(
+      sql.withTransaction,
+      Effect.tap(() =>
         Effect.sync(() => {
-          count(1);
           for (const { row, marks } of changes) {
-            covers.set(nameOf(row), covered);
+            acting.set(nameOf(row), [...(acting.get(nameOf(row)) ?? []), covered]);
             if (marks.userMerged != null) mergeClicks.set(nameOf(row), access.number);
           }
         }),
       ),
       marksLock.withPermits(1),
-      Effect.mapError(
-        (cause) =>
-          new PullRequestOperationError({
-            operation,
-            detail: "T3 couldn't save your choice, so nothing was changed. Try again.",
-            cause,
-          }),
+      Effect.mapError((cause) =>
+        cause._tag === "PullRequestOperationError"
+          ? cause
+          : refuse("T3 couldn't save your choice, so nothing was changed. Try again.", cause),
       ),
     );
+    const end = Effect.sync(() => {
+      for (const name of rows.map(nameOf)) {
+        const left = (acting.get(name) ?? []).filter((click) => click !== covered);
+        if (left.length > 0) acting.set(name, left);
+        else acting.delete(name);
+      }
+    });
     const putBack = Effect.gen(function* () {
-      const now = yield* access.read.pipe(
-        Effect.timeout("30 seconds"),
-        Effect.orElseSucceed(() => null),
-      );
-      if (now !== null && happened(action, seen, now)) return;
+      if (write.isSent || write.stopped === null) {
+        const now = yield* access.read.pipe(
+          Effect.timeout("30 seconds"),
+          Effect.orElseSucceed(() => null),
+        );
+        if (now !== null && happened(action, seen, now)) return;
+      }
       yield* sql
         .withTransaction(
           Effect.gen(function* () {
@@ -1083,18 +1190,16 @@ const make = Effect.gen(function* () {
           }),
         )
         .pipe(marksLock.withPermits(1));
-      for (const { name, clicked, covered } of clicksBefore) {
+      for (const [name, clicked] of clicksBefore) {
         if (clicked === undefined) mergeClicks.delete(name);
         else mergeClicks.set(name, clicked);
-        if (covered === undefined) covers.delete(name);
-        else covers.set(name, covered);
       }
     });
     const finish = (exit: Exit.Exit<A, E>) =>
       (Exit.isFailure(exit) && !lostContact(exit.cause) ? putBack : Effect.void).pipe(
         Effect.ignoreCause({ log: true }),
         Effect.andThen(noteChanged(rows)),
-        Effect.andThen(Effect.sync(() => count(-1))),
+        Effect.andThen(end),
       );
     return Effect.uninterruptibleMask((restore) =>
       Effect.andThen(begin, restore(send).pipe(Effect.onExit(finish))),
@@ -1140,19 +1245,6 @@ const make = Effect.gen(function* () {
       );
     },
     Effect.ignoreCause({ log: true }),
-  );
-
-  /** What is held in the repository, and for the user also what it waits for. */
-  const readHolds = Effect.fnUntraced(
-    function* (access: PullRequestAccess, caller: PullRequestCaller) {
-      yield* syncHolds;
-      const held = yield* readHeld(access);
-      const doors = caller.kind === "user" ? yield* readDoors(sql, runs, held) : [];
-      return [...held.map(holdOf), ...doors.map(({ decision }) => doorKey(decision))];
-    },
-    Effect.catch((error) =>
-      Effect.as(Effect.logWarning("could not read what autonomous runs hold", { error }), null),
-    ),
   );
 
   const recordUndo: RunPullRequestPolicy["Service"]["recordUndo"] = (
@@ -1243,8 +1335,9 @@ const make = Effect.gen(function* () {
   });
 
   /**
-   * The one way for a write that can show or land held work. It is checked before, and again when
-   * what runs hold has grown: right before the host gets it, and once the host is done with it.
+   * The one way for a write that can show or land held work. A full check decides whether it may
+   * go on. Right before the host gets it, and once the host is done with it, what is saved is only
+   * compared with what it was before that check. Anything else needs a check again.
    */
   const guarded = Effect.fnUntraced(
     function* <A, E, R>(
@@ -1253,79 +1346,136 @@ const make = Effect.gen(function* () {
         readonly caller: PullRequestCaller;
         readonly operation: string;
         readonly action: HeldAction;
+        readonly claim?: Effect.Effect<boolean> | undefined;
         /** What the host may have done once it got this. */
         readonly effects: ReadonlyArray<HeldAction>;
-        /** Gets what was held when the user clicked. */
-        readonly check: (covered: ReadonlySet<string>) => Effect.Effect<Checked>;
+        readonly check: (covers: Covers) => Effect.Effect<Checked>;
       },
       send: (
         checkedHead: string | undefined,
         maySend: Effect.Effect<boolean>,
       ) => Effect.Effect<A, E, R>,
     ) {
-      const { access, caller, operation, action } = input;
+      const { access, caller, operation, action, claim } = input;
       const refuse = (detail: string) => new PullRequestOperationError({ operation, detail });
-      const read = readHolds(access, caller);
-      const before = yield* read;
-      const covered = new Set(before);
-      const check = input.check(covered);
-      const first = yield* check;
+      const read = readFacts(access, caller);
+      const look = syncHolds.pipe(Effect.ignoreCause({ log: true }), Effect.andThen(read));
+      type Facts = Effect.Success<typeof read>;
+      /** From before the last full check, so that what changed during it is noticed too. */
+      let known = yield* look;
+      const first = yield* input.check((decision, rows) =>
+        (known?.doors ?? []).some(
+          ({ key, isOpen, touched }) =>
+            !isOpen &&
+            key === doorKey(decision) &&
+            rows.some(({ number }) => touched.includes(number)),
+        ),
+      );
       if (first.refusal !== null) return yield* refuse(first.refusal);
-      for (const { decision } of first.approved) covered.add(doorKey(decision));
-      const asked = new Set([...covered, ...first.rows.map(holdOf)]);
-      /** What the last full look knew. Nothing slow comes between comparing it and the request. */
-      let known = before === null ? null : asked;
-      /** What it would be refused for now, or null. */
-      const recheck = Effect.gen(function* () {
-        let rows = first.rows;
-        for (let looks = 0; ; looks += 1) {
-          const now = yield* read;
-          if (now?.every((hold) => known?.has(hold))) return null;
-          // The user may go on after confirming, also when T3 can't read what is held.
-          if (now === null && looks > 0 && caller.kind === "user") return null;
-          if (looks === LOOKS) return { refusal: RUN_UNREAD, rows };
-          const again = yield* check;
-          rows = again.rows;
-          const unasked = rows.filter((row) => !asked.has(holdOf(row)));
+      // What the user agreed to stays what it was at the click.
+      const covered = new Set(first.covered);
+      const approved = new Set<string>(first.approved.map(({ decision }) => decision.decisionId));
+      const asked = new Set(first.rows.map(holdOf));
+      const isSame = (one: Facts, other: Facts) => {
+        const branch = first.seen?.headBranch;
+        const textOf = ({ saved, doors, branches }: NonNullable<Facts>) =>
+          JSON.stringify([
+            saved,
+            // Its own approval is no change.
+            doors.map(({ answer, answeredAt, isOpen, ...door }) =>
+              approved.has(door.decisionId) && answer !== "change"
+                ? door
+                : { ...door, isOpen, answer, answeredAt },
+            ),
+            branches.filter((own) => branch === undefined || own.branch === branch),
+          ]);
+        return one !== null && other !== null && textOf(one) === textOf(other);
+      };
+      const isCurrent = Effect.map(read, (now) => isSame(known, now));
+      const checkAgain = Effect.map(
+        input.check((decision) => covered.has(doorKey(decision))),
+        (again): Checked => {
+          const unasked = again.rows.filter((row) => !asked.has(holdOf(row)));
           const refusal =
-            again.refusal ??
-            (unasked.length === 0
-              ? null
-              : `Nothing was changed. ${namesOf(unasked)} came to wait for an interview meanwhile. Try again.`);
-          if (refusal !== null) return { refusal, rows };
-          known = new Set([...asked, ...(now ?? [])]);
+            unasked.length > 0
+              ? `Nothing was changed. ${namesOf(unasked)} came to wait for an interview meanwhile. Try again.`
+              : again.unreadable
+                ? RUN_UNREAD
+                : null;
+          return { ...again, refusal: again.refusal ?? refusal };
+        },
+      );
+      const write: Write = { isSent: false, stopped: null };
+      // Local and quick, as it runs while the host's request waits for nothing else.
+      const compare: Effect.Effect<Write["stopped"]> = Effect.gen(function* () {
+        if (!(yield* isCurrent)) return "changed";
+        return claim === undefined || write.isSent || (yield* claim) ? null : "declined";
+      });
+      const maySend = Effect.gen(function* () {
+        if (write.stopped !== null) return false;
+        write.stopped = yield* claim === undefined
+          ? compare
+          : sql
+              .withTransaction(compare)
+              .pipe(
+                Effect.catch((error) =>
+                  Effect.as(
+                    Effect.logWarning("could not claim a merge", { error }),
+                    "declined" as const,
+                  ),
+                ),
+              );
+        write.isSent ||= write.stopped === null;
+        return write.stopped === null;
+      }).pipe(Effect.uninterruptible);
+      const attempt = (checked: Checked) => {
+        write.stopped = null;
+        return noting(
+          { access, operation, action, checked, covered, write, isCurrent },
+          send(checked.checkedHead ?? first.checkedHead, maySend).pipe(
+            Effect.tap(() =>
+              checked.approved.length === 0
+                ? Effect.void
+                : answering(approveDoors(sql, runs, checked.approved)).pipe(
+                    Effect.ignoreCause({ log: true }),
+                  ),
+            ),
+          ),
+        );
+      };
+      /** What it would be refused for now that the host got it, or null. */
+      const recheck = Effect.gen(function* () {
+        const found = new Map(first.rows.map((row) => [holdOf(row), row]));
+        for (let looks = 0; ; looks += 1) {
+          const now = yield* look;
+          if (isSame(known, now)) return null;
+          const again =
+            now === null || looks === LOOKS ? { refusal: RUN_UNREAD, rows: [] } : yield* checkAgain;
+          for (const row of again.rows) found.set(holdOf(row), row);
+          if (again.refusal !== null) {
+            return { refusal: again.refusal, rows: [...found.values()] };
+          }
+          known = now;
         }
       });
-      let isSent = false;
-      let stopped: string | null = null;
-      const maySend = recheck.pipe(
-        Effect.timeoutOrElse({
-          duration: "30 seconds",
-          orElse: () => Effect.succeed({ refusal: RUN_UNREAD }),
-        }),
-        Effect.map((found) => {
-          stopped = found?.refusal ?? null;
-          isSent = isSent || stopped === null;
-          return stopped === null;
-        }),
-      );
       return yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
-          const exit = yield* restore(
-            noting(
-              { access, operation, action, covered, seen: first.seen, changes: first.changes },
-              send(first.checkedHead, maySend).pipe(
-                Effect.tap(() =>
-                  first.approved.length === 0
-                    ? Effect.void
-                    : approveDoors(sql, runs, first.approved).pipe(
-                        Effect.ignoreCause({ log: true }),
-                      ),
-                ),
-              ),
-            ),
-          ).pipe(Effect.exit);
-          const found = isSent || Exit.isSuccess(exit) ? yield* recheck : null;
+          let exit = yield* Effect.exit(restore(attempt(first)));
+          for (
+            let looks = 1;
+            write.stopped === "changed" && !write.isSent && Exit.isFailure(exit);
+            looks += 1
+          ) {
+            if (looks === LOOKS) return yield* refuse(RUN_UNREAD);
+            known = yield* restore(look);
+            const again = yield* restore(checkAgain);
+            if (again.refusal !== null) return yield* refuse(again.refusal);
+            const head = first.seen?.headSha;
+            if (head != null && again.seen != null && again.seen.headSha !== head)
+              return yield* refuse(MORE_COMMITS);
+            exit = yield* Effect.exit(restore(attempt(again)));
+          }
+          const found = write.isSent || Exit.isSuccess(exit) ? yield* recheck : null;
           const undone =
             found === null
               ? null
@@ -1339,10 +1489,12 @@ const make = Effect.gen(function* () {
                     Effect.as(Effect.logWarning(cause), "T3 couldn't tell whether it undid this."),
                   ),
                 );
-          if (found !== null && undone !== null) {
-            return yield* refuse(found.refusal.replace(/^Nothing was (?:changed|sent)\./u, undone));
+          const isHalfDone = write.stopped !== null && write.isSent && Exit.isFailure(exit);
+          const done = undone ?? (isHalfDone ? HALF_DONE : null);
+          if (found !== null && done !== null) {
+            return yield* refuse(found.refusal.replace(/^Nothing was (?:changed|sent)\./u, done));
           }
-          if (stopped !== null && Exit.isFailure(exit)) return yield* refuse(stopped);
+          if (isHalfDone) return yield* refuse(`${HALF_DONE} Look at it, then try again.`);
           return yield* exit;
         }),
       );
@@ -1360,7 +1512,7 @@ const make = Effect.gen(function* () {
         if (input.action === "draft" && caller.kind === "server") return yield* sent;
         return yield* sent.pipe(Effect.tap(() => forgetMarks(access, input.action, stackNumbers)));
       }
-      const check = Effect.fnUntraced(function* (covered: ReadonlySet<string>) {
+      const check = Effect.fnUntraced(function* (covers: Covers) {
         const landing = yield* landingOf(access, {
           action,
           stackNumbers,
@@ -1369,8 +1521,8 @@ const make = Effect.gen(function* () {
         const detail = yield* refusalOf({ access, action, caller, confirmHeld }, landing);
         const doors =
           detail === null && caller.kind === "user"
-            ? yield* passDoors(landing.lands, covered, confirmedDecisions)
-            : { approved: [], refusal: detail };
+            ? yield* passDoors(landing.lands, covers, confirmedDecisions)
+            : { approved: [], covered: [], refusal: detail };
         const marks: Marks =
           action === "ready"
             ? { userReadied: true }
@@ -1382,6 +1534,7 @@ const make = Effect.gen(function* () {
           changes: caller.kind === "user" ? changed.map((row) => ({ row, marks })) : [],
           seen: landing.seen,
           checkedHead: landing.checkedHead,
+          unreadable: landing.unreadable,
         };
       });
       return yield* guarded({ ...input, action, effects: [action], check }, send);
@@ -1423,7 +1576,7 @@ const make = Effect.gen(function* () {
           (yield* access.read.pipe(Effect.orElseSucceed(() => null)))?.isDraft === false;
         return isReadyAlready;
       });
-      const check = Effect.fnUntraced(function* (covered: ReadonlySet<string>) {
+      const check = Effect.fnUntraced(function* (covers: Covers) {
         const merged =
           merge === undefined
             ? null
@@ -1436,9 +1589,11 @@ const make = Effect.gen(function* () {
         const checked = {
           rows: [...(merged === null ? [] : touchedBy(merged)), ...(readied?.self ?? [])],
           approved: [],
+          covered: [],
           changes: [],
           seen: merged?.seen ?? null,
           checkedHead: undefined,
+          unreadable: merged?.unreadable === true || readied?.unreadable === true,
         };
         if (caller.kind === "user") {
           const isReady = readied !== null && readied.self.length > 0 && (yield* isReadyNow);
@@ -1454,8 +1609,8 @@ const make = Effect.gen(function* () {
             }),
           );
           // Text can't show what it would approve.
-          const { refusal } = yield* passDoors(rows, covered);
-          return { ...checked, rows: [...(merged?.into ?? []), ...rows], changes, refusal };
+          const passed = yield* passDoors(rows, covers);
+          return { ...checked, ...passed, rows: [...(merged?.into ?? []), ...rows], changes };
         }
         const refusalFor = (action: HeldAction, landing: Landing) =>
           refusalOf({ access, action, caller, confirmHeld: false }, landing);
@@ -1604,6 +1759,7 @@ const make = Effect.gen(function* () {
 
   return RunPullRequestPolicy.of({
     syncHolds,
+    answering,
     exclusively,
     authorize,
     check,

@@ -637,7 +637,7 @@ export const make = Effect.fn("InitiativeMergeService.make")(function* (
             : "The host cannot verify a pinned merge. Review it in the app.",
         );
       let claimed = false;
-      let refusal: "changed" | "declined" | "held" | undefined;
+      let refusal: "changed" | "declined" | undefined;
       let stopped = false;
       const beforeSend = Effect.fn("InitiativeMergeService.beforeSend")(
         function* (last: Read) {
@@ -661,35 +661,37 @@ export const make = Effect.fn("InitiativeMergeService.make")(function* (
           )
             return false;
           const current = (yield* blockers(thread))(item);
-          if (current.reason || !Equal.equals(current.parents, policy(item).parents)) return false;
-          return yield* sql.withTransaction(
-            Effect.gen(function* () {
-              const when = yield* Clock.currentTimeMillis;
-              if (when < h.time || when - h.time > 86400000 || !h.runId) return false;
-              // Messages are immutable events. A new user event can edit or withdraw this grant.
-              const [current] = yield* sql<{
-                status: string;
-              }>`SELECT status FROM orchestration_v2_projection_runs
+          return !current.reason && Equal.equals(current.parents, policy(item).parents);
+        },
+        Effect.orElseSucceed(() => false),
+        Effect.tap((isReady) =>
+          Effect.sync(() => {
+            stopped = !isReady;
+          }),
+        ),
+      );
+      // Runs in the transaction of the last comparison, so nothing can come between.
+      const claim = Effect.gen(function* () {
+        const when = yield* Clock.currentTimeMillis;
+        if (when < h.time || when - h.time > 86400000 || !h.runId) return false;
+        // Messages are immutable events. A new user event can edit or withdraw this grant.
+        const [current] = yield* sql<{
+          status: string;
+        }>`SELECT status FROM orchestration_v2_projection_runs
                 WHERE thread_id=${thread} AND run_id=${h.runId}
                 AND EXISTS (SELECT 1 FROM orchestration_events WHERE sequence=${h.original})
                 AND NOT EXISTS (SELECT 1 FROM orchestration_events WHERE aggregate_kind='thread'
                   AND stream_id=${thread} AND event_type='message.updated' AND sequence>${h.sequence}
                   AND application_event_version=2 AND json_extract(payload_json,'$.role')='user')`;
-              if (!eligibleRun(current?.status)) return false;
-              const claim =
-                yield* sql`UPDATE OR IGNORE initiative_merge_instructions SET state='claimed',updated=${when} WHERE thread=${thread} AND message=${message} AND number=${number} AND state='bound' AND checked=${h.checked} AND head=${row.head} RETURNING number`;
-              return claim.length === 1;
-            }),
-          );
-        },
-        Effect.tap((won) =>
-          Effect.sync(() => {
-            claimed ||= won;
-          }),
-        ),
+        if (!eligibleRun(current?.status)) return false;
+        const won =
+          yield* sql`UPDATE OR IGNORE initiative_merge_instructions SET state='claimed',updated=${when} WHERE thread=${thread} AND message=${message} AND number=${number} AND state='bound' AND checked=${h.checked} AND head=${row.head} RETURNING number`;
+        return won.length === 1;
+      }).pipe(
         Effect.orElseSucceed(() => false),
         Effect.tap((won) =>
           Effect.sync(() => {
+            claimed = won;
             stopped = !won;
           }),
         ),
@@ -698,6 +700,7 @@ export const make = Effect.fn("InitiativeMergeService.make")(function* (
         .runAction(action, caller, {
           expectedBaseBranch: row.target,
           beforeSend,
+          claim,
           onRefusal: (reason) => {
             refusal = reason;
           },
@@ -706,15 +709,6 @@ export const make = Effect.fn("InitiativeMergeService.make")(function* (
       if (refusal === "changed") {
         yield* invalidate(number, stale);
         return refused(stale);
-      }
-      if (claimed && refusal === "held" && Result.isFailure(sent)) {
-        // Nothing was sent, so the instruction still counts once the interview is finished.
-        yield* sql`UPDATE initiative_merge_instructions SET state='bound' WHERE thread=${thread} AND message=${message} AND number=${number} AND state='claimed'`;
-        return refused(
-          sent.failure._tag === "PullRequestOperationError"
-            ? sent.failure.detail
-            : "An autonomous run came to hold this pull request.",
-        );
       }
       if (claimed && refusal === "declined") {
         yield* sql`UPDATE initiative_merge_instructions SET state='declined' WHERE thread=${thread} AND message=${message} AND number=${number} AND state='claimed'`;

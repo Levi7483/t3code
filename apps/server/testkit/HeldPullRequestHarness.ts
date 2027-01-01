@@ -9,6 +9,7 @@ import {
   type PullRequestProviderApi,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
 import { fakePullRequestProvider } from "@t3tools/source-control-testing/fakeSourceControlDriver";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -302,15 +303,18 @@ export const makeFakeHost = (kind: FakeHostKind = "github") => {
     runAction: (input) =>
       Effect.gen(function* () {
         yield* host.beforeWrite;
-        // As on GitHub: both are asked right before the request.
-        const { directOnly, maySend } = input;
+        const { directOnly } = input;
         if (directOnly && !(yield* directOnly.beforeSend(readInstructed(input.number))))
           return yield* failed("runAction");
-        if (maySend !== undefined && !(yield* maySend)) return yield* failed("runAction");
+        const ask = WriteGate.askBefore("request").pipe(
+          WriteGate.gated,
+          Effect.mapError(() => failed("runAction")),
+        );
+        yield* ask;
         if (host.onRebased !== null) {
           yield* write("rebase", input);
           yield* host.onRebased;
-          if (maySend !== undefined && !(yield* maySend)) return yield* failed("runAction");
+          yield* ask;
         }
         host.readsBeforeWrite = host.reads;
         host.pinned.push(input.expectedHeadSha);

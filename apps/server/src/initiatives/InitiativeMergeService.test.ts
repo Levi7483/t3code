@@ -99,7 +99,8 @@ const open = Effect.fn("open")(function* (kit: InitiativeRunKit, f: ReturnType<t
             operation: "runAction",
             detail: "Missing merge permission.",
           });
-        if (!guard || !(yield* guard.beforeSend(f.rows[input.number]!))) return yield* failure;
+        if (!guard || !(yield* guard.beforeSend(f.rows[input.number]!)) || !(yield* guard.claim))
+          return yield* failure;
         f.sent.push(input.number);
         yield* f.after;
         if (f.lost) return yield* failure;
@@ -893,7 +894,7 @@ const withInstructed = <A, E, R>(
     /** The user finished the interview, so #12 is released and ready again. */
     readonly finish: Effect.Effect<void>;
   }) => Effect.Effect<A, E, R>,
-  /** Go on right before a merge is claimed, and right after. */
+  /** Go on right before the last look at a merge, and right after, when it is about to be claimed. */
   claiming: {
     readonly before?: (decide: Effect.Effect<void>) => Effect.Effect<void>;
     readonly after?: (decide: Effect.Effect<void>) => Effect.Effect<void>;
@@ -998,7 +999,7 @@ it.effect("a pull request held again during the last read is refused, and the ot
 );
 
 it.effect.each(["before", "after"] as const)(
-  "a hold that comes just %s the claim sends nothing and leaves the instruction unused",
+  "a hold that comes just %s the last look sends nothing and leaves the instruction unused",
   (moment) => {
     let decided = false;
     const once = (decide: Effect.Effect<void>) =>
