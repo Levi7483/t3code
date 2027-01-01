@@ -125,7 +125,13 @@ export const layer = Layer.effect(
           onPreflightFailed: (failure) =>
             Ref.set(preflightErrorRef, Option.some(failure.reason)).pipe(Effect.as(false)),
           onStartupFailure: (failure) =>
-            failure.kind === "incompatible-database" ? recordRefusal(failure.reason) : Effect.void,
+            failure.kind === "incompatible-database"
+              ? recordRefusal(
+                  failure.forkDatabaseRefusal
+                    ? `${failure.reason}\n\n${failure.output}`
+                    : failure.reason,
+                )
+              : Effect.void,
           onStateDirOwned: () =>
             recordRefusal(
               "Another T3 Code server is using this distro's T3 home, or an older background service is set up for it. Stop that server or pair with it, or try `t3 update` in the distro. If the older launcher cannot update, run `t3 service uninstall` and optionally reinstall with `t3 service install` from a current CLI in the distro. Use `npx t3@latest` if `t3` is missing or outdated, and pass `--base-dir` with the service's T3 home to each command.",

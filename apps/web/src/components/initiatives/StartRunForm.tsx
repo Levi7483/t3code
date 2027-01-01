@@ -28,7 +28,7 @@ import { providersIgnoringCheckedAtAtom } from "~/state/server";
 import { textDirection } from "~/textDirection";
 import { useTextGenerationTargets } from "~/textGenerators";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
-import { toDateTimeLocalValue } from "../settings/scheduledTasksSettings.logic";
+import { toDateTimeLocalValue } from "@t3tools/client-runtime/scheduled-task-time-zone";
 import { SETTINGS_PICKER_TRIGGER_CLASSNAME } from "../settings/settingsLayout";
 import { Alert, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";

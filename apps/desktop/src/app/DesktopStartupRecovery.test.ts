@@ -37,10 +37,16 @@ it("does not offer a downgrade after a startup failure", () => {
   ).toEqual({ _tag: "Releases" });
 });
 
-it.effect.each([false, true])("shows a refusal after a crash (started: %s)", (started) =>
+it.effect.each([
+  { started: false, offline: false },
+  { started: true, offline: false },
+  { started: true, offline: true },
+])("shows a refusal after a crash (started: $started, offline: $offline)", ({ started, offline }) =>
   Effect.scoped(
     Effect.gen(function* () {
       const checked = yield* Deferred.make<void>();
+      const copied = yield* Deferred.make<string>();
+      let navigate: ((event: { preventDefault: () => void }, url: string) => void) | undefined;
       const mainSeen = yield* Deferred.make<void>();
       const closed = yield* Deferred.make<void>();
       const loaded = yield* Queue.unbounded<string>();
@@ -56,7 +62,12 @@ it.effect.each([false, true])("shows a refusal after a crash (started: %s)", (st
           return Promise.resolve();
         },
         once: () => {},
-        webContents: { setWindowOpenHandler: () => {}, on: () => {} },
+        webContents: {
+          setWindowOpenHandler: () => {},
+          on: (_event: string, listener: typeof navigate) => {
+            navigate = listener;
+          },
+        },
       } as unknown as Electron.BrowserWindow;
       const state = yield* DesktopState.DesktopState;
       if (started) yield* SubscriptionRef.set(state.primaryBackendStartup, { _tag: "Ready" });
@@ -70,10 +81,9 @@ it.effect.each([false, true])("shows a refusal after a crash (started: %s)", (st
             Layer.succeed(ElectronApp.ElectronApp, {
               on: () => Effect.void,
             } as unknown as ElectronApp.ElectronApp["Service"]),
-            Layer.succeed(
-              ElectronShell.ElectronShell,
-              {} as ElectronShell.ElectronShell["Service"],
-            ),
+            Layer.succeed(ElectronShell.ElectronShell, {
+              copyText: (text: string) => Deferred.succeed(copied, text).pipe(Effect.asVoid),
+            } as ElectronShell.ElectronShell["Service"]),
             Layer.succeed(ElectronTheme.ElectronTheme, {
               shouldUseDarkColors: Effect.succeed(false),
             } as ElectronTheme.ElectronTheme["Service"]),
@@ -101,14 +111,28 @@ it.effect.each([false, true])("shows a refusal after a crash (started: %s)", (st
       });
       yield* Deferred.await(checked);
       if (!started) expect(yield* Queue.take(loaded)).toContain("Failure details");
+      const command = String.raw`t3 convert-fork-db --database "C:\Demo & Co\statev2.sqlite" --confirm`;
+      const reason = "Stop T3 Code before running this command.";
       yield* SubscriptionRef.set(state.primaryBackendStartup, {
         _tag: "Failing",
-        reason: "Server refused startup",
         kind: "incompatible-database",
-        output: "Conflicting migration",
+        ...(offline
+          ? { forkDatabaseRefusal: true, reason, output: command }
+          : { reason: "Server refused startup", output: "Conflicting migration" }),
       });
       const html = yield* Queue.take(loaded);
-      expect(html).toContain("Conflicting migration");
+      if (offline) {
+        expect(html).toContain(reason);
+        expect(html).toContain(
+          "<pre>t3 convert-fork-db --database &quot;C:\\Demo &amp; Co\\statev2.sqlite&quot; --confirm</pre>",
+        );
+        expect(html).not.toContain("Open releases");
+        navigate!({ preventDefault: () => {} }, "https://startup-recovery.invalid/copy");
+        expect(yield* Deferred.await(copied)).toContain(`${reason}\n\n${command}`);
+      } else {
+        expect(html).toContain("Conflicting migration");
+        expect(html).toContain("Open releases");
+      }
       expect(html).not.toContain("tries again");
       yield* SubscriptionRef.set(state.primaryBackendStartup, { _tag: "Ready" });
       yield* Deferred.await(closed);

@@ -6,17 +6,12 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
+import * as CliError from "effect/cli/CliError";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
-import {
-  BUILD_MIGRATION_HEAD,
-  checkMigrations,
-  checkDatabaseFile,
-  isDatabaseBusy,
-  runMigrations,
-} from "./Migrations.ts";
+import { checkMigrations, checkDatabaseFile, isDatabaseBusy, runMigrations } from "./Migrations.ts";
 import { missingDatabaseError } from "./databaseMigrationHead.ts";
 import { initializeV2Database } from "./initializeV2Database.ts";
 import * as ServerConfig from "../config.ts";
@@ -35,6 +30,10 @@ export class ServerOwnsDatabaseError extends Schema.TaggedError<ServerOwnsDataba
 ) {
   override get message(): string {
     return `Another T3 Code process, usually a running server, owns ${this.stateDir}, and this CLI would change its database schema. Use the \`t3\` that matches the running server, or stop that server, then retry. The database was not changed.`;
+  }
+
+  override get [CliError.userMessage]() {
+    return this.message;
   }
 }
 
@@ -103,13 +102,13 @@ const makeLayerSetup = <E, R>(
       openStartedAtMs = undefined;
       // CLI and server write from separate processes; wait rather than fail with SQLITE_BUSY.
       yield* sql`PRAGMA busy_timeout = 5000;`;
-      const { latest } = yield* checkMigrations();
+      const { pending } = yield* checkMigrations();
       yield* sql`PRAGMA foreign_keys = ON;`;
       // FULL fsyncs every event commit; NORMAL syncs only at WAL checkpoints.
       // App crashes lose nothing; OS crashes or power loss can roll back post-checkpoint commits without corruption.
       yield* sql`PRAGMA synchronous = NORMAL;`;
       if (cli) {
-        if (latest < BUILD_MIGRATION_HEAD) {
+        if (pending) {
           yield* sql`PRAGMA temp_store = FILE;`;
           yield* migrate;
         } else {
@@ -128,7 +127,7 @@ const makeLayerSetup = <E, R>(
         yield* sql`PRAGMA checkpoint_fullfsync = ON;`;
         // PASSIVE checkpoints retain peak WAL size until the last connection closes.
         yield* sql.unsafe(`PRAGMA journal_size_limit = ${WAL_SIZE_LIMIT_BYTES};`);
-        if (latest < BUILD_MIGRATION_HEAD) {
+        if (pending) {
           // Index builds sort the entire history. Let SQLite spill to disk on the writer worker.
           yield* sql`PRAGMA temp_store = FILE;`;
           yield* migrate;
@@ -143,7 +142,7 @@ const makeLayerSetup = <E, R>(
         }
       }
       lastSetup.durationMs = Math.max(0, (yield* Clock.currentTimeMillis) - startedAtMs);
-      lastSetup.migrated = latest < BUILD_MIGRATION_HEAD;
+      lastSetup.migrated = pending;
     }).pipe(Effect.withSpan("Sqlite.setup")),
   );
 
@@ -174,11 +173,15 @@ const makeLayerFromPath = <E, R>(
     if (resolved === undefined) {
       const error = missingDatabaseError(dbPath);
       if (error) return yield* error;
-    } else if (yield* fs.exists(`${resolved}-wal`)) {
-      yield* checkDatabaseFile(dbPath, { sqliteClientLayer }).pipe(
+    } else {
+      yield* checkDatabaseFile(dbPath, { sqliteClientLayer, sourcePath: resolved }).pipe(
         // On contention the worker waits up to five seconds without blocking the event loop.
         Effect.catchIf(isDatabaseBusy, () =>
-          checkDatabaseFile(dbPath, { writerWorker: true, sqliteClientLayer }),
+          checkDatabaseFile(dbPath, {
+            writerWorker: true,
+            sqliteClientLayer,
+            sourcePath: resolved,
+          }),
         ),
         Effect.mapError(openError),
       );
@@ -208,10 +211,7 @@ const makeLayerFromPath = <E, R>(
 
 export const layerFromPath = makeLayerFromPath(() => layerSetup);
 
-export const layerMemory = Layer.provideMerge(
-  layerSetup,
-  NodeSqliteClient.layer({ filename: ":memory:" }),
-);
+export const layerMemory = NodeSqliteClient.layerMemory(layerSetup);
 
 const makeLayerConfig = <E, R>(
   fromPath: (dbPath: string) => Layer.Layer<SqlClient.SqlClient, E, R>,

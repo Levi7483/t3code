@@ -936,7 +936,6 @@ function ScheduledTasksTab({
             template={{
               projectId,
               threadId,
-              savedThreadId: threadId,
               threadMode: "continue",
             }}
             onClose={() => setEditor(null)}

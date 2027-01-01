@@ -64,18 +64,25 @@ function labelForKind(kind: ServerProviderUsageWindow["kind"]): string {
 }
 
 /** Codex must say that spending is open: ticks report spend control as null, meaning unknown. */
-function codexContinuesOnCredits(snapshot: CodexRateLimitSnapshot): boolean {
+function codexContinuesOnCredits(snapshot: CodexRateLimitSnapshot): boolean | undefined {
   const { credits, individualLimit } = snapshot;
-  return (
-    // A model-specific snapshot says nothing about the main allowance.
-    (!snapshot.limitId || snapshot.limitId === "codex") &&
-    credits != null &&
-    // Codex can report usable credits while hiding their balance.
-    (credits.unlimited || (credits.hasCredits && !(Number(credits.balance ?? NaN) <= 0))) &&
-    snapshot.spendControlReached === false &&
-    !snapshot.rateLimitReachedType?.startsWith("workspace_") &&
-    !(individualLimit && individualLimit.remainingPercent <= 0)
-  );
+  if (
+    (snapshot.limitId && snapshot.limitId !== "codex") ||
+    credits == null ||
+    snapshot.spendControlReached !== false ||
+    snapshot.rateLimitReachedType?.startsWith("workspace_") ||
+    (individualLimit && individualLimit.remainingPercent <= 0)
+  )
+    return undefined;
+  // Codex can report usable credits while hiding their balance.
+  return credits.unlimited || (credits.hasCredits && !(Number(credits.balance ?? NaN) <= 0));
+}
+
+// Keep the probe's evidence off the wire. An empty credit balance can justify waiting for
+// a refill, never starting work. A streamed tick cannot supply this evidence.
+const emptyCreditSessions = new WeakMap<ServerProviderUsageLimits["windows"], number>();
+export function codexCreditSessionReset(limits: ServerProviderUsageLimits) {
+  return emptyCreditSessions.get(limits.windows);
 }
 
 /** primary/secondary are positions; without windowDurationMins, paid plans use 5-hour/weekly windows and Free/Go use monthly. */
@@ -146,13 +153,20 @@ export function codexRateLimitsToLimits(input: {
 }): ServerProviderUsageLimits {
   const resetCredits = codexResetCreditsToContract(input.resetCredits);
   const snapshot = input.rateLimitsByLimitId?.codex ?? input.snapshot;
-  const windows = codexRateLimitsToWindows(snapshot);
+  const limits = makeUsageLimits({
+    checkedAt: input.checkedAt,
+    windows: codexRateLimitsToWindows(snapshot),
+  });
+  const covered = codexContinuesOnCredits(snapshot);
+  if (covered === false) {
+    const depleted = limits.windows.filter((window) => window.usedPercent >= 100);
+    const session = depleted[0];
+    if (depleted.length === 1 && session?.windowDurationMins === SESSION_MINS && session.resetsAt)
+      emptyCreditSessions.set(limits.windows, Date.parse(session.resetsAt));
+  }
   return {
-    ...makeUsageLimits({
-      checkedAt: input.checkedAt,
-      windows,
-    }),
-    ...(codexContinuesOnCredits(snapshot) ? { continuesOnCredits: true } : {}),
+    ...limits,
+    ...(covered ? { continuesOnCredits: true } : {}),
     ...(resetCredits ? { resetCredits } : {}),
   };
 }

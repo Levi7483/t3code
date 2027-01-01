@@ -21,7 +21,7 @@ import {
   OrchestratorMcpFailure,
   OrchestratorMcpThreadInterruptResult,
   OrchestratorMcpThreadSendResult,
-  OrchestratorMcpThreadReadResult,
+  OrchestratorMcpThreadReadPage,
 } from "@t3tools/contracts/orchestratorMcp";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
@@ -71,6 +71,7 @@ import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMoc
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
+import { threadReadPageFor } from "./OrchestratorMcpService.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 
 /** A task delegated here always has a local child thread. */
@@ -92,7 +93,7 @@ const delegatedResult = "Delegated API boundary inspected.";
 const cancellationPrompt = "Remain active until the parent cancels this delegated task.";
 const queuedFollowupPrompt = "Complete the queued follow-up and return the final result.";
 const queuedFollowupResult = "Queued delegated follow-up completed.";
-const decodeThreadRead = Schema.decodeUnknownEffect(OrchestratorMcpThreadReadResult);
+const decodeThreadRead = Schema.decodeUnknownEffect(OrchestratorMcpThreadReadPage);
 const longFollowupResult = "Long delegated follow-up line. ".repeat(1_500);
 
 const decodeDelegateTaskResult = Schema.decodeUnknownEffect(OrchestratorMcpDelegateTaskResult);
@@ -459,6 +460,26 @@ describe("orchestrator MCP toolkit", () => {
           ),
         ).toBe(true);
 
+        const beforeSelfRead = threadRecordReads.length;
+        yield* invoke("t3_thread_read", { threadId: parentThreadId, limit: 1 });
+        expect(
+          threadRecordReads
+            .slice(beforeSelfRead)
+            .some(({ fields }) => fields.includes("subagents")),
+        ).toBe(false);
+
+        const beforeProgress = threadRecordReads.length;
+        const progress = yield* invoke("t3_thread_read", {
+          threadId: delegated.childThreadId,
+          limit: 1,
+        });
+        const progressPage = yield* decodeThreadRead(progress.structuredContent);
+        expect(progressPage.items.map((item) => item.runId)).toEqual([runningFollowup.runId]);
+        expect(
+          threadRecordReads
+            .slice(beforeProgress)
+            .some(({ fields }) => fields.includes("turnItems")),
+        ).toBe(false);
         const recordReadCountBefore = threadRecordReads.length;
         const pendingStatusCall = yield* invoke("task_status", {
           taskId: delegated.taskId,
@@ -698,7 +719,13 @@ describe("orchestrator MCP toolkit", () => {
           maxCharsPerItem: 50_000,
         });
         expect(peek.isError).not.toBe(true);
-        expect(peek.structuredContent).toEqual(parentlessRead.structuredContent);
+        expect(yield* decodeThreadRead(peek.structuredContent)).toEqual(
+          threadReadPageFor(
+            invocation,
+            {},
+            yield* decodeThreadRead(parentlessRead.structuredContent),
+          ),
+        );
         const afterParentlessRead = yield* orchestrator.getThreadProjection(parentThreadId);
         expect(
           afterParentlessRead.subagents.find((task) => task.id === queuedFollowup.taskId)
@@ -721,7 +748,10 @@ describe("orchestrator MCP toolkit", () => {
             textOffset: result.length,
           });
         } else {
-          expect(read.structuredContent).toEqual(parentlessRead.structuredContent);
+          const parentlessPage = yield* decodeThreadRead(parentlessRead.structuredContent);
+          expect(firstPage.items.map((item) => [item.itemId, item.text])).toEqual(
+            parentlessPage.items.map((item) => [item.itemId, item.text]),
+          );
         }
         let text = finalItem!.text ?? "";
         let nextTextOffset = finalItem?.nextTextOffset ?? null;
