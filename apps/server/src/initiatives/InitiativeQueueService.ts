@@ -818,7 +818,10 @@ const make = Effect.gen(function* () {
       const lookUpAt = yield* lookUpAwaited(list);
       const nowMs = yield* Clock.currentTimeMillis;
       const recheckAt = nowMs + RECHECK_MS;
-      let next = Math.min(lookUpAt, sendAt, lookAt);
+      // From the hold itself, since a task can show another reason to wait, like an unread base.
+      const holdEnd = list.queue?.coordinator?.hold?.until ?? null;
+      const holdEndsAt = holdEnd === null ? Infinity : Date.parse(holdEnd);
+      let next = Math.min(lookUpAt, sendAt, lookAt, holdEndsAt);
       const ready = {
         hasRun: true,
         folderInUse: false,

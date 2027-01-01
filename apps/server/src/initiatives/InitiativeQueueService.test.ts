@@ -3286,8 +3286,6 @@ it.effect("a coordinator's hold outlasts a restart and ends at its time without 
       yield* TestClock.adjust("169 seconds");
       expect(t3.started()).toEqual([]);
       expect((yield* second.shows(website)).tasks.A).toEqual({ kind: "held", until });
-      yield* TestClock.adjust("11 seconds");
-      expect(t3.started()).toEqual([]);
       yield* pass;
       expect(t3.started()).toEqual(["A"]);
     }),
