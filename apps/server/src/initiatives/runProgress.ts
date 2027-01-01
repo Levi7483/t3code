@@ -5,12 +5,19 @@ import type {
   InitiativeTaskPlan,
 } from "@t3tools/contracts/initiativeTask";
 
-import { hasLiveWorker, type TaskFacts } from "./taskPlans.ts";
+import type { StackTask } from "./InitiativeTaskService.ts";
+import { hasLiveWorker } from "./taskPlans.ts";
 
 type Listed = Pick<InitiativeTask, "id" | "title" | "worker" | "resolution" | "plan">;
 
 const STOPPED = ["failed", "interrupted", "cancelled", "rolled_back"];
 const PASSING_WAITS = ["slot", "shared-folder", "retry"];
+
+/** Whether a task without a worker can go on once the user decides about it or fixes something. */
+const awaitsUser = (plan: InitiativeTaskPlan) =>
+  plan.queued
+    ? plan.problem !== undefined || plan.waiting?.kind === "issue"
+    : plan.approval === "proposed" || plan.approval === "changed";
 
 const waitText = (plan: InitiativeTaskPlan, titleOf: (id: InitiativeTaskId) => string) => {
   if (plan.problem !== undefined) return plan.problem;
@@ -35,7 +42,7 @@ export const queueProgress = (
     tasks,
     queue,
   }: { readonly tasks: ReadonlyArray<Listed> } & Pick<InitiativeTaskListResult, "queue">,
-  facts: ReadonlyArray<Pick<TaskFacts, "task" | "outcome" | "lastTurn">>,
+  facts: ReadonlyArray<Pick<StackTask, "task" | "outcome" | "lastTurn" | "userDecides">>,
 ) => {
   const byId = new Map(tasks.map((task) => [task.id, task]));
   const titleOf = (id: InitiativeTaskId) => `"${byId.get(id)?.title ?? "a removed task"}"`;
@@ -81,6 +88,18 @@ export const queueProgress = (
     /** Tasks that the user keeps from starting, with a Stop or a limit of none. */
     isHeld: queued.length > 0 && (queue?.stopped != null || queue?.limit === 0),
     isGoing: going.size > 0,
+    /** Something waits for the user, other than what they kept to themselves. */
+    awaitsUser: facts.some(({ task: { id }, outcome, userDecides }) => {
+      const task = byId.get(id);
+      return (
+        outcome === null &&
+        task?.plan !== undefined &&
+        !task.plan.starting &&
+        !hasLiveWorker(task) &&
+        (task.plan.queued || !userDecides) &&
+        awaitsUser(task.plan)
+      );
+    }),
     stuck,
   };
 };

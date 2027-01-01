@@ -428,7 +428,7 @@ it.effect("tasks created in one sample can be told apart, so each can get its ow
       {
         model: "claude-sonnet-5-5",
         keepUserInstructions: false,
-        initiative: { role: "coordinator", planApproval: true, memory: "", runGoal: null },
+        initiative: { role: "coordinator", planApproval: true, memory: "", run: null },
       },
     );
     assert.notInclude(JSON.stringify(base.nativeTools), '"Agent"');

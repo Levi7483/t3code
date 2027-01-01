@@ -5,13 +5,14 @@ import type { HeldTasks, InitiativeBoardColumn } from "@t3tools/client-runtime/i
 import type { InitiativeTaskRow } from "@t3tools/client-runtime/initiative-task-list";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { InitiativeTask, InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
-import { useGT, useMessages } from "gt-react";
-import { GripVerticalIcon } from "lucide-react";
+import { part, plural, useGT, useMessages } from "gt-react";
+import { ChevronDownIcon, GripVerticalIcon } from "lucide-react";
 import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from "react";
 
 import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
 import { LandedClickGuard, useLandedClicks } from "../chat/LandedClickGuard";
+import { Button } from "../ui/button";
 import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
 import { BoardCard, type BoardCardActions } from "./BoardCard";
 import { columnDropId, isSortedColumn, useQueueGap } from "./boardDrag";
@@ -100,6 +101,10 @@ export interface BoardPlan extends Pick<
   readonly approving: ReadonlyArray<InitiativeTaskId>;
 }
 
+/** How many of the latest completions show before the older ones are expanded. */
+const RECENT_DONE_COUNT = 5;
+
+const NO_ROWS: ReadonlyArray<InitiativeTaskRow> = [];
 const NO_IDS: ReadonlyArray<InitiativeTaskId> = [];
 
 /**
@@ -157,7 +162,7 @@ interface TaskColumnProps extends BoardCardActions {
 export function TaskColumn({
   threadRef,
   column,
-  rows,
+  rows: allRows,
   canceled,
   canChange,
   changing,
@@ -180,6 +185,10 @@ export function TaskColumn({
   const gt = useGT();
   const m = useMessages();
   const [limit, setLimit] = useState(TASKS_PAGE_COUNT);
+  const rows = column === "done" ? allRows.slice(0, RECENT_DONE_COUNT) : allRows;
+  const older = column === "done" ? allRows.slice(RECENT_DONE_COUNT) : NO_ROWS;
+  const [olderLimit, setOlderLimit] = useState(TASKS_PAGE_COUNT);
+  const [olderExpanded, setOlderExpanded] = useState(false);
   const [canceledLimit, setCanceledLimit] = useState(TASKS_PAGE_COUNT);
   const [canceledExpanded, setCanceledExpanded] = useState(false);
   const dropped = column === "queued" ? (plan?.approving ?? NO_IDS) : NO_IDS;
@@ -191,14 +200,22 @@ export function TaskColumn({
     if (rows.length > limit && more > 0) setLimit(Math.min(rows.length, limit + more));
   }
   const shown = rows.filter(({ task }, index) => index < limit || task.id === returnedTo);
+  const shownOlder = olderExpanded
+    ? older.filter(({ task }, index) => index < olderLimit || task.id === returnedTo)
+    : NO_ROWS;
   const shownCanceled = canceledExpanded ? canceled.slice(0, canceledLimit) : [];
-  const workerName = useTaskWorkerNames(threadRef.environmentId, [...shown, ...shownCanceled]);
+  const workerName = useTaskWorkerNames(threadRef.environmentId, [
+    ...shown,
+    ...shownOlder,
+    ...shownCanceled,
+  ]);
   const shownIds = shown.map(({ task }) => task.id);
   const listRef = useRef<HTMLUListElement>(null);
   const heights = usePlanHeights(listRef, `${plan !== null}:${shownIds.join()}`);
   const clicks = useLandedClicks([
     `above:${layoutAbove}`,
     `cards:${shownIds.join()}`,
+    `older:${older.length > 0}:${shownOlder.map(({ task }) => task.id).join()}`,
     `canceled:${canceled.length > 0}:${shownCanceled.map(({ task }) => task.id).join()}`,
     ...(heights === null ? [] : [`heights:${heights}`]),
   ]);
@@ -293,7 +310,7 @@ export function TaskColumn({
   return (
     <BoardColumnFrame
       column={column}
-      count={rows.length}
+      count={allRows.length}
       selected={selected}
       takesDrops={takesDrops}
       outlinesDrop={outlinesDrop}
@@ -317,6 +334,47 @@ export function TaskColumn({
           setLimit(limit + TASKS_PAGE_COUNT);
         }}
       />
+      {older.length === 0 ? null : (
+        <>
+          <Button
+            size="xs"
+            variant="ghost-muted"
+            aria-expanded={olderExpanded}
+            onClick={() => {
+              clicks.reset();
+              setOlderExpanded(!olderExpanded);
+            }}
+          >
+            <ChevronDownIcon className={olderExpanded ? "rotate-180" : undefined} />
+            {olderExpanded
+              ? gt`Hide older completions`
+              : gt`${plural(
+                  { count: older.length },
+                  {
+                    one: part`Show ${{ count: older.length }} older completion`,
+                    other: part`Show ${{ count: older.length }} older completions`,
+                  },
+                )}`}
+          </Button>
+          {shownOlder.length === 0 ? null : (
+            <ul aria-label={gt`Older completions`} className="flex flex-col gap-2">
+              {shownOlder.map((row, index) => (
+                <li key={row.task.id} data-board-card className={BOARD_CARD_CLASS}>
+                  {card(row, index)}
+                </li>
+              ))}
+            </ul>
+          )}
+          <ShowMoreButton
+            hidden={olderExpanded ? older.length - shownOlder.length : 0}
+            page={TASKS_PAGE_COUNT}
+            onShow={() => {
+              clicks.reset();
+              setOlderLimit(olderLimit + TASKS_PAGE_COUNT);
+            }}
+          />
+        </>
+      )}
       {canceled.length === 0 ? null : (
         <section className="flex flex-col gap-2">
           <h3>

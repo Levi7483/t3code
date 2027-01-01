@@ -30,6 +30,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
+import { hasOpenRequest } from "./openRequests.ts";
 import { type AwaitedPullRequest, type AwaitedTask, baseOf, type StackBase } from "./stackBase.ts";
 
 const REMOTE = "origin";
@@ -231,28 +232,6 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const taskFolders = yield* TaskFolders.TaskFolders;
 
-  /** In one of these threads, the user is asked something and can still answer. */
-  const hasOpenRequest = (threadId: ThreadId) =>
-    Effect.map(
-      sql`
-        WITH RECURSIVE family(thread_id) AS (
-          SELECT ${threadId}
-          UNION
-          SELECT task.child_thread_id FROM family
-          JOIN orchestration_v2_projection_subagents task ON task.thread_id = family.thread_id
-          WHERE task.origin = 'app_owned' AND task.child_thread_id IS NOT NULL
-        )
-        SELECT 1 FROM family
-        JOIN orchestration_v2_projection_threads t ON t.thread_id = family.thread_id
-        JOIN orchestration_v2_projection_runtime_requests request
-          ON request.thread_id = family.thread_id
-        WHERE request.status = 'pending' AND request.kind <> 'auth_refresh'
-          AND t.archived_at IS NULL AND t.deleted_at IS NULL
-        LIMIT 1
-      `,
-      (rows) => rows.length > 0,
-    );
-
   const workerState = Effect.fnUntraced(function* (
     worker: InitiativeTaskWorker | null,
     lastTurn: InitiativeTaskService.StackTask["lastTurn"],
@@ -266,7 +245,7 @@ const make = Effect.gen(function* () {
       });
       if (live.length > 0) return "active" as const;
     } else if (
-      (yield* hasOpenRequest(threadId)) ||
+      (yield* hasOpenRequest(sql, threadId)) ||
       !(yield* hasThreadStopped(reads, threadId, "worker"))
     ) {
       return "active" as const;

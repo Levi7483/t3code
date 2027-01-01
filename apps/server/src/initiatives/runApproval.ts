@@ -3,6 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import type { InitiativeRunDecisionId } from "@t3tools/contracts/initiativeRun";
 import type { InitiativeTask, InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { GoalFitBoard } from "@t3tools/provider-core/server/textGeneration";
 
 import type { StoredDecision, StoredRunPullRequest } from "./InitiativeRunStore.ts";
 import { hasLiveWorker, type TaskFacts } from "./taskPlans.ts";
@@ -18,7 +19,15 @@ export const goalFingerprint = (taskFingerprint: string, goal: string) =>
 export const checkContext = (
   fingerprint: string,
   { instanceId, model, options = [] }: ModelSelection,
-) => hashOf([fingerprint, instanceId, model, options.map(({ id, value }) => [id, value])]);
+  board: GoalFitBoard | null,
+) =>
+  hashOf([
+    fingerprint,
+    instanceId,
+    model,
+    options.map(({ id, value }) => [id, value]),
+    ...(board === null ? [] : [board]),
+  ]);
 
 interface ReworkFacts extends Pick<TaskFacts, "outcome"> {
   readonly task: Pick<InitiativeTask, "id" | "title" | "worker">;

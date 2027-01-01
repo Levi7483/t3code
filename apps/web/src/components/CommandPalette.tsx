@@ -2156,7 +2156,7 @@ function OpenCommandPaletteDialog(props: {
       actionItems.push({
         kind: "action",
         value: "action:autonomous-mode",
-        searchTerms: ["autonomous mode", "run", "goal", "unattended", "overnight"],
+        searchTerms: ["autonomous mode", "run", "goal", "unattended", "overnight", "supervised"],
         title: gt`Turn on autonomous mode`,
         icon: <TargetIcon className={ITEM_ICON_CLASS} />,
         run: async () => {

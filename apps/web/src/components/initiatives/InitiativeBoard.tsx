@@ -21,6 +21,7 @@ import {
   initiativeBoardPlace,
   isNotHeld,
 } from "@t3tools/client-runtime/initiative-board";
+import type { InitiativeReview } from "@t3tools/client-runtime/initiative-overview";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { canStartOn, waitOnceApproved } from "@t3tools/client-runtime/initiative-plan";
 import type {
@@ -38,7 +39,7 @@ import type {
   InitiativeTaskId,
 } from "@t3tools/contracts/initiativeTask";
 import { useNavigate } from "@tanstack/react-router";
-import { part, plural, T, useGT, useMessages } from "gt-react";
+import { msg, part, plural, T, useGT, useMessages } from "gt-react";
 import { GripVerticalIcon, PlusIcon } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -190,7 +191,10 @@ export function InitiativeBoard({
     const stage = byId.get(id)?.stage;
     return stage === "todo" || stage === "queued";
   });
-  const { columns, canceled, unknown, checking } = initiativeBoard(ordered, { held, approving });
+  const { columns, canceled, idle, unknown, checking } = initiativeBoard(ordered, {
+    held,
+    approving,
+  });
   const boardColumns = initiativeBoardColumns(hasPlan);
 
   const summary = useBoardSummary(threadRef, ordered, { canChange });
@@ -363,6 +367,7 @@ export function InitiativeBoard({
     workersError,
     checking > 0,
     unknown.length,
+    idle.map(({ task, review }) => [task.id, review]),
     familyRead !== "pending" && (needsYou?.workersWithoutTask ?? 0) > 0,
     summaryMoves,
     queue?.stopped?.at,
@@ -395,6 +400,8 @@ export function InitiativeBoard({
         workersError={workersError}
         checking={checking}
         unknown={unknown}
+        idle={idle}
+        onOpen={openTask}
         workersWithoutTask={needsYou?.workersWithoutTask ?? 0}
         queue={queue}
         canChange={canChange}
@@ -637,6 +644,55 @@ function QueuedHint({ describe }: { readonly describe: (gap: number) => ReactNod
 
 const NO_ROWS: ReadonlyArray<InitiativeTaskRow> = [];
 
+const REVIEW_LABELS: Record<Exclude<InitiativeReview, "awaiting">, string> = {
+  ready: msg("Ready to merge"),
+  unknown: msg("Pull request status unknown"),
+  none: msg("No open pull request"),
+};
+
+/** Work that stopped without anything for a reviewer or a check to do, and why it is here. */
+function IdleTasks({
+  rows,
+  onOpen,
+}: {
+  readonly rows: ReadonlyArray<InitiativeTaskRow>;
+  readonly onOpen: (id: InitiativeTaskId) => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const label = gt`${plural(
+    { count: rows.length },
+    {
+      one: part`${{ count: rows.length }} stopped task without a review under way`,
+      other: part`${{ count: rows.length }} stopped tasks without a review under way`,
+    },
+  )}`;
+  return (
+    <section aria-label={label} className="text-sm">
+      <p>{label}</p>
+      <ul className="max-h-24 overflow-y-auto">
+        {rows.map(({ task: { id, title }, review }) => (
+          <li key={id} className="flex min-w-0 items-baseline gap-1.5">
+            <InlineButton
+              tone="muted"
+              className="min-w-0 shrink"
+              data-task-title={id}
+              onClick={() => onOpen(id)}
+            >
+              <span className="truncate" dir={textDirection(title)}>
+                {title}
+              </span>
+            </InlineButton>
+            <span className="shrink-0 text-xs text-secondary-label">
+              {m(REVIEW_LABELS[review === null || review === "awaiting" ? "none" : review])}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 /** What the columns can't say: the state of the initiative, and what is missing from them. */
 function BoardStrip({
   threadRef,
@@ -646,6 +702,8 @@ function BoardStrip({
   workersError,
   checking,
   unknown,
+  idle,
+  onOpen,
   workersWithoutTask,
   queue,
   canChange,
@@ -659,6 +717,9 @@ function BoardStrip({
   readonly workersError: string | null;
   readonly checking: number;
   readonly unknown: ReadonlyArray<InitiativeTaskRow>;
+  /** Stopped work that no column is for. */
+  readonly idle: ReadonlyArray<InitiativeTaskRow>;
+  readonly onOpen: (id: InitiativeTaskId) => void;
   readonly workersWithoutTask: number;
   readonly queue: InitiativeQueue | null;
   readonly canChange: boolean;
@@ -747,6 +808,7 @@ function BoardStrip({
         </ul>
       </div>
     ),
+    idle.length === 0 ? null : <IdleTasks key="idle" rows={idle} onOpen={onOpen} />,
     unlinked === 0 ? null : (
       <div key="unlinked" className="text-sm">
         {/* The chat of an archived initiative can't be opened. */}

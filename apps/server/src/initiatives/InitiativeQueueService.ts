@@ -36,6 +36,7 @@ import { OrchestratorV2 } from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import { SaveWithCommand } from "../orchestration-v2/SaveWithCommand.ts";
 import { willResumeAfterLimit } from "../orchestration-v2/usageLimitRecovery.ts";
+import * as SetupDiskSpace from "../project/SetupDiskSpace.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { forkParked } from "../serverActivation.ts";
@@ -54,6 +55,7 @@ import {
   type QueueFacts,
   startBlocker,
   twoFailuresInARow,
+  UNLIMITED_SPACE,
   type WorkerOutcome,
 } from "./taskPlans.ts";
 
@@ -163,6 +165,7 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const scheduler = yield* Scheduler.Scheduler;
   const runs = yield* InitiativeRunStore.InitiativeRunStore;
+  const setupSpace = yield* SetupDiskSpace.SetupDiskSpace;
   const bases = yield* makeQueueBases;
 
   /** Tells the open lists that a count or a reason may be different. */
@@ -265,6 +268,7 @@ const make = Effect.gen(function* () {
     initiativeId: ThreadId,
     list: InitiativeTaskListResult,
     { hasRun, sharesFolder }: Inspection,
+    space: SetupDiskSpace.SetupSpace,
   ) {
     const running =
       (yield* workerStart.countRunning(initiativeId)) +
@@ -295,17 +299,30 @@ const make = Effect.gen(function* () {
             message: `${InitiativeWorkerStart.providerName(provider)} has reached its usage limit, so no worker was started yet.`,
           };
     };
-    return { hasRun, folderInUse, room: list.queue!.limit - running, running, limitOf };
+    return {
+      hasRun,
+      folderInUse,
+      room: list.queue!.limit - running,
+      running,
+      limitOf,
+      setupSpace: sharesFolder ? UNLIMITED_SPACE : space,
+    };
   });
 
   /** Why each task can't start now, as if those before it that can had started. */
   const judge = (list: InitiativeTaskListResult, facts: QueueFacts, sharesFolder: boolean) => {
-    let { room, folderInUse } = facts;
+    let { room, folderInUse, setupSpace: space } = facts;
     return (list.tasks as ReadonlyArray<PlannedTask>).map((task) => {
-      const blocker = startBlocker(task.plan, { ...facts, room, folderInUse });
+      const blocker = startBlocker(task.plan, {
+        ...facts,
+        room,
+        folderInUse,
+        setupSpace: space,
+      });
       if (blocker === null) {
         room -= 1;
         folderInUse = sharesFolder;
+        space = { ...space, setups: space.setups - 1 };
       }
       return { task, blocker };
     });
@@ -509,7 +526,11 @@ const make = Effect.gen(function* () {
       );
   });
 
-  const claim = Effect.fnUntraced(function* (initiativeId: ThreadId, inspection: Inspection) {
+  const claimWith = Effect.fnUntraced(function* (
+    initiativeId: ThreadId,
+    inspection: Inspection,
+    space: SetupDiskSpace.SetupSpace,
+  ) {
     return yield* tasks.transact(
       Effect.gen(function* () {
         yield* catchUp(initiativeId);
@@ -525,7 +546,7 @@ const make = Effect.gen(function* () {
           });
         }
         const list = yield* bases.list(initiativeId);
-        const facts = yield* readFacts(initiativeId, list, inspection);
+        const facts = yield* readFacts(initiativeId, list, inspection, space);
         const judged = judge(list, facts, inspection.sharesFolder);
         const claims: Array<Claim> = [];
         for (const { task, blocker } of judged) {
@@ -559,6 +580,15 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const claim = (initiativeId: ThreadId, inspection: Inspection) =>
+    setupSpace.reserveFor(
+      (space) => claimWith(initiativeId, inspection, space),
+      ({ claims }) =>
+        inspection.sharesFolder
+          ? []
+          : claims.map(({ commandId }) => initiativeWorkerThreadId(commandId)),
+    );
+
   const approvalExpired = Effect.fnUntraced(function* (
     initiativeId: ThreadId,
     approvedByRun: string | null,
@@ -590,7 +620,7 @@ const make = Effect.gen(function* () {
           const plan = list.tasks.find((task) => task.id === id)?.plan;
           if (plan === undefined || plan.fingerprint !== fingerprint) return false;
           const inspection = { hasRun: true, sharesFolder: started.sharesFolder };
-          const facts = yield* readFacts(initiativeId, list, inspection);
+          const facts = yield* readFacts(initiativeId, list, inspection, UNLIMITED_SPACE);
           if (startBlocker(plan, facts) !== null) return false;
           if (!bases.startsAt(initiativeId, id, base)) return false;
           if (yield* approvalExpired(initiativeId, released.approvedByRun)) return false;
@@ -676,13 +706,13 @@ const make = Effect.gen(function* () {
       .pipe(
         // A server that stops leaves the claim, which the next one clears.
         Effect.catchCauseIf(isFailure, (cause) =>
-          Effect.andThen(
-            Effect.logInfo("An approved task got no worker", {
-              initiativeId,
-              taskId: claimed.id,
-              cause,
-            }),
-            release(claimed, cause),
+          Effect.logInfo("An approved task got no worker", {
+            initiativeId,
+            taskId: claimed.id,
+            cause,
+          }).pipe(
+            Effect.andThen(setupSpace.release(initiativeWorkerThreadId(commandId))),
+            Effect.andThen(release(claimed, cause)),
           ),
         ),
         Effect.catchCause((cause) =>
@@ -779,13 +809,23 @@ const make = Effect.gen(function* () {
       const nowMs = yield* Clock.currentTimeMillis;
       const recheckAt = nowMs + RECHECK_MS;
       let next = Math.min(lookUpAt, sendAt, lookAt);
-      const ready = { hasRun: true, folderInUse: false, room: 1, limitOf: () => null };
+      const ready = {
+        hasRun: true,
+        folderInUse: false,
+        room: 1,
+        limitOf: () => null,
+        setupSpace: UNLIMITED_SPACE,
+      };
       const mayStart = list.tasks.some(({ plan }) => startBlocker(plan!, ready) === null);
       const inspection = mayStart
         ? yield* inspect(initiativeId)
         : { hasRun: true, sharesFolder: false };
       let judged = mayStart
-        ? judge(list, yield* readFacts(initiativeId, list, inspection), inspection.sharesFolder)
+        ? judge(
+            list,
+            yield* readFacts(initiativeId, list, inspection, yield* setupSpace.read),
+            inspection.sharesFolder,
+          )
         : judge(list, { ...ready, room: 0 }, false);
       if (judged.some(({ blocker }) => blocker === null)) {
         yield* Effect.sleep(RECOUNT_WAIT_MS);
@@ -893,11 +933,12 @@ const make = Effect.gen(function* () {
     /** The list and the count from one view of the database, so a start isn't counted twice. */
     const read = Effect.gen(function* () {
       const inspection = inspections.get(initiativeId) ?? (yield* inspect(initiativeId));
+      const space = yield* setupSpace.read;
       return yield* sql
         .withTransaction(
           Effect.gen(function* () {
             const list = yield* bases.list(initiativeId);
-            const facts = yield* readFacts(initiativeId, list, inspection);
+            const facts = yield* readFacts(initiativeId, list, inspection, space);
             const judged = judge(list, facts, inspection.sharesFolder);
             return {
               tasks: judged.map(({ task, blocker }) =>

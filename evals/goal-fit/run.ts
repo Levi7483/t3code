@@ -15,6 +15,7 @@ const command = judgmentCommand("goal-fit", cases, (test, generation, cwd, model
       goal: test.goal,
       title: test.title,
       description: test.description,
+      board: test.board ?? null,
       modelSelection,
     })
     .pipe(

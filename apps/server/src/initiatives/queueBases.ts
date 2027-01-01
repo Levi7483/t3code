@@ -17,7 +17,7 @@ import * as InitiativeStackBase from "./InitiativeStackBase.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
 import * as RunMessages from "./runMessages.ts";
 import type { StackHead } from "./stackBase.ts";
-import { startBlocker, type TaskBase, type TaskBases } from "./taskPlans.ts";
+import { startBlocker, type TaskBase, type TaskBases, UNLIMITED_SPACE } from "./taskPlans.ts";
 
 /** How long a missing base counts, and how long the coordinator isn't told of it. */
 const LOOK_AGAIN_MS = 60_000;
@@ -202,7 +202,13 @@ export const makeQueueBases = Effect.gen(function* () {
     }
     const bases: TaskBases = new Map([...decided.keys()].map((id) => [id, "ready"]));
     const shown = yield* tasks.list(initiativeId, { plans: true, bases });
-    const free = { hasRun: true, folderInUse: false, room: 1, limitOf: () => null };
+    const free = {
+      hasRun: true,
+      folderInUse: false,
+      room: 1,
+      limitOf: () => null,
+      setupSpace: UNLIMITED_SPACE,
+    };
     let next = Infinity;
     for (const task of shown.tasks) {
       const { id, plan } = task;

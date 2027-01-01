@@ -35,7 +35,7 @@ export type InitiativeWorkerReason =
   | { readonly pullRequest: number }
   | null;
 
-interface InitiativeWorkerRow {
+export interface InitiativeWorkerRow {
   readonly shell: OrchestrationV2ThreadShell;
   readonly reason: InitiativeWorkerReason;
   /** What a thread below the worker waits on you for. */
@@ -82,6 +82,116 @@ export type ReadBranchPullRequestState = (
 
 const UNKNOWN_STATE: ReadBranchPullRequestState = () => null;
 
+interface WorkerPullRequest {
+  readonly number: number;
+  /** Null while unknown. */
+  readonly state: PullRequestState | null;
+  readonly stacked: boolean;
+  /** Approved, with no check left to pass, and nothing known that prevents the merge. */
+  readonly ready: boolean;
+  readonly mergedAt: string | null;
+}
+
+/** The pull requests that say where a worker stands: those it links, and else its branch's. */
+function workerPullRequests(
+  thread: EnvironmentThreadShell,
+  branchPullRequestState: ReadBranchPullRequestState,
+): ReadonlyArray<WorkerPullRequest> {
+  const linked = visibleThreadPullRequests(thread.pullRequests);
+  const branch = thread.branchPullRequest;
+  const branchKey = branch ? legacyThreadPullRequestKey(branch) : null;
+  const isOnBranch = (link: (typeof linked)[number]) =>
+    branchKey !== null && threadPullRequestKeysEqual(link, branchKey);
+  const all = linked.map((link): WorkerPullRequest => {
+    const {
+      state = null,
+      reviewDecision,
+      checksState,
+      isDraft,
+      mergeability,
+      mergedAt = null,
+    } = link.snapshot ?? {};
+    return {
+      number: link.number,
+      state,
+      stacked: isOnlyInStack(link, thread.branch) && !isOnBranch(link),
+      // An older server leaves the checks out, which is not the same as having none.
+      ready:
+        reviewDecision === "approved" &&
+        (checksState === "passing" || checksState === null) &&
+        isDraft !== true &&
+        mergeability !== "conflicting",
+      mergedAt,
+    };
+  });
+  const isUnderWay = ({ state, stacked }: WorkerPullRequest) =>
+    (state ?? "open") === "open" && !stacked;
+  if (!branch || all.some(isUnderWay) || linked.some(isOnBranch)) return all;
+  const state = branchPullRequestState(branch);
+  return [...all, { number: branch.number, state, stacked: false, ready: false, mergedAt: null }];
+}
+
+/** The task's own saved pull requests that its worker's thread does not have, dismissed or not. */
+function savedPullRequests(
+  thread: EnvironmentThreadShell,
+  taskWorker: InitiativeTaskWorker | undefined,
+): InitiativeTaskWorker["pullRequests"] {
+  if (!taskWorker?.pullRequests.length) return [];
+  const known = new Set(thread.pullRequests.map(threadPullRequestKeyOf));
+  if (thread.branchPullRequest) {
+    known.add(threadPullRequestKeyOf(legacyThreadPullRequestKey(thread.branchPullRequest)));
+  }
+  return taskWorker.pullRequests.filter(
+    (pr) => !pr.stacked && !known.has(threadPullRequestKeyOf(legacyThreadPullRequestKey(pr))),
+  );
+}
+
+/**
+ * What the pull requests of finished work wait for: a review or checks, a merge once none is left
+ * to pass, or nothing. `unknown` when none is known to be waiting and one could not be read.
+ */
+export type InitiativeReview = "awaiting" | "ready" | "unknown" | "none";
+
+export function initiativeReview(
+  pullRequests: ReadonlyArray<Pick<WorkerPullRequest, "state"> & { readonly ready?: boolean }>,
+): InitiativeReview {
+  const open = pullRequests.filter(({ state }) => state === "open");
+  if (open.some(({ ready }) => ready !== true)) return "awaiting";
+  if (pullRequests.some(({ state }) => state === null)) return "unknown";
+  return open.length > 0 ? "ready" : "none";
+}
+
+export function initiativeWorkerReview(
+  shell: OrchestrationV2ThreadShell,
+  branchPullRequestState: ReadBranchPullRequestState,
+  taskWorker: InitiativeTaskWorker,
+): InitiativeReview {
+  const thread = presentThreadShell(ANY_ENVIRONMENT, shell);
+  return initiativeReview(
+    ownPullRequests<Pick<WorkerPullRequest, "state" | "stacked"> & { readonly ready?: boolean }>([
+      ...workerPullRequests(thread, branchPullRequestState),
+      ...savedPullRequests(thread, taskWorker).map(({ state }) => ({ state, stacked: false })),
+    ]),
+  );
+}
+
+/** When a worker that is done became so: settled, or its last pull request merged. Null if unknown. */
+export function initiativeWorkerCompletedAt(shell: OrchestrationV2ThreadShell): string | null {
+  const thread = presentThreadShell(ANY_ENVIRONMENT, shell);
+  const own = ownPullRequests(workerPullRequests(thread, UNKNOWN_STATE));
+  const merges = own.map(({ state, mergedAt }) =>
+    state === "merged" && mergedAt !== null ? Date.parse(mergedAt) : Number.NaN,
+  );
+  const settledAt =
+    thread.settledOverride === "settled" && thread.settledAt !== null
+      ? Date.parse(thread.settledAt)
+      : Number.NaN;
+  const times = [settledAt, merges.length === 0 ? Number.NaN : Math.max(...merges)].filter(
+    (time) => !Number.isNaN(time),
+  );
+  return times.length === 0 ? null : DateTime.formatIso(DateTime.makeUnsafe(Math.min(...times)));
+}
+
 /** The one group a worker is in: the first that fits, in the order checked here. */
 export function initiativeWorkerPlacement(
   shell: OrchestrationV2ThreadShell,
@@ -113,36 +223,13 @@ export function initiativeWorkerPlacement(
   }
   if (shell.settledOverride === "settled") return { group: "resolved", reason: null };
   if (status === "failed" || status === "limited") return { group: "waiting", reason: status };
-  const linked = visibleThreadPullRequests(thread.pullRequests);
   // One found a moment ago, or that could not be read, has no state; it is almost always open.
-  const branch = thread.branchPullRequest;
-  const branchKey = branch ? legacyThreadPullRequestKey(branch) : null;
-  const isOnBranch = (link: (typeof linked)[number]) =>
-    branchKey !== null && threadPullRequestKeysEqual(link, branchKey);
-  const all: Array<{ number: number; state: PullRequestState; stacked: boolean }> = linked.map(
-    (link) => ({
-      number: link.number,
-      state: link.snapshot?.state ?? "open",
-      stacked: isOnlyInStack(link, thread.branch) && !isOnBranch(link),
-    }),
-  );
-  if (
-    branch &&
-    !all.some(({ state, stacked }) => state === "open" && !stacked) &&
-    !linked.some(isOnBranch)
-  ) {
-    const state = branchPullRequestState(branch) ?? "open";
-    all.push({ number: branch.number, state, stacked: false });
-  }
+  const all = workerPullRequests(thread, branchPullRequestState).map((pr) => ({
+    ...pr,
+    state: pr.state ?? "open",
+  }));
   // A thread link supersedes the task snapshot for the same PR, including a dismissed link.
-  let saved: InitiativeTaskWorker["pullRequests"] = [];
-  if (shell.status === "interrupted" && taskWorker?.pullRequests.length) {
-    const known = new Set(thread.pullRequests.map(threadPullRequestKeyOf));
-    if (branchKey) known.add(threadPullRequestKeyOf(branchKey));
-    saved = taskWorker.pullRequests.filter(
-      (pr) => !pr.stacked && !known.has(threadPullRequestKeyOf(legacyThreadPullRequestKey(pr))),
-    );
-  }
+  const saved = shell.status === "interrupted" ? savedPullRequests(thread, taskWorker) : [];
   const pullRequests = saved.length > 0 ? all.filter((pr) => !pr.stacked) : ownPullRequests(all);
   const open = pullRequests.find(({ state }) => state === "open");
   if (open !== undefined) return { group: "ready", reason: { pullRequest: open.number } };
@@ -219,4 +306,40 @@ export function groupInitiativeWorkers(
       workers.sort((left, right) => workerAskedAtMs(left) - workerAskedAtMs(right));
     return workers.length === 0 ? [] : [{ group, workers }];
   });
+}
+
+/** The pull requests a worker links as its own work, by identity. */
+const ownPullRequestKeys = (shell: OrchestrationV2ThreadShell) =>
+  visibleThreadPullRequests(shell.pullRequests ?? [])
+    .filter((link) => !isOnlyInStack(link, shell.branch))
+    .map(threadPullRequestKeyOf);
+
+const completedAtMs = ({ latestRunCompletedAt }: OrchestrationV2ThreadShell) =>
+  latestRunCompletedAt == null ? null : DateTime.toEpochMillis(latestRunCompletedAt);
+
+/**
+ * Whether `next` was started after `failed` had ended, in the same role on the same pull requests,
+ * and completed. Titles prove nothing, and reviewers that ran side by side don't replace each other.
+ */
+export function replacesFailedWorker(failed: InitiativeWorkerRow, next: InitiativeWorkerRow) {
+  const endedAt = completedAtMs(failed.shell);
+  const { role } = failed.shell.lineage;
+  if (
+    (failed.reason !== "failed" && failed.reason !== "limited") ||
+    failed.shell.hasActionableProposedPlan ||
+    endedAt === null ||
+    role === undefined ||
+    next.shell.lineage.role !== role ||
+    next.shell.status !== "completed" ||
+    next.shell.lastTurnFailed === true ||
+    next.reason === "approval" ||
+    next.reason === "answer" ||
+    isLiveSubagentShell(next.shell) ||
+    DateTime.toEpochMillis(next.shell.createdAt) < endedAt
+  ) {
+    return false;
+  }
+  const keys = ownPullRequestKeys(failed.shell);
+  const nextKeys = new Set(ownPullRequestKeys(next.shell));
+  return keys.length > 0 && keys.every((key) => nextKeys.has(key));
 }

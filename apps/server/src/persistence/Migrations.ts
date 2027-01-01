@@ -534,6 +534,8 @@ const migrationEntries = [
   [191, "InitiativeRunPicks", () => import("./Migrations/191_InitiativeRunPicks.ts")],
   [192, "InitiativeRunEarlierHeads", () => import("./Migrations/192_InitiativeRunEarlierHeads.ts")],
   [193, "InitiativeWorkMarks", () => import("./Migrations/193_InitiativeWorkMarks.ts")],
+  [194, "InitiativeRunBoards", () => import("./Migrations/194_InitiativeRunBoards.ts")],
+  [195, "SupervisedInitiativeRuns", () => import("./Migrations/195_SupervisedInitiativeRuns.ts")],
   [
     198,
     "InitiativeMergeInstructions",

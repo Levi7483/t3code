@@ -18,6 +18,8 @@ import {
   INITIATIVE_TASK_DESCRIPTION_MAX_CHARS,
   INITIATIVE_TASK_TITLE_MAX_CHARS,
   INITIATIVE_TASKS_MAX,
+  initiativeIssueAddress,
+  isSameInitiativeIssue,
 } from "@t3tools/contracts/initiativeTask";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
@@ -112,6 +114,8 @@ export interface StackTask extends TaskFacts {
   /** The pull request it updates, as saved. */
   readonly reworkPullRequest: string | null;
   readonly reworkRound: number | null;
+  /** No autonomous run may start it: the user kept it, dropped it or sent it back. */
+  readonly userDecides: boolean;
 }
 
 export class InitiativeTaskService extends Context.Service<
@@ -324,15 +328,6 @@ const checkDescription = Effect.fnUntraced(function* (description: string) {
   return description;
 });
 
-/** Without the title that Linear puts after `/<workspace>/issue/<KEY>`, which can change. */
-const issueAddress = ({ tracker, url }: InitiativeTaskIssue) => {
-  const { host, pathname } = new URL(url);
-  const address = `${host}${pathname.replace(/\/+$/, "")}`.toLowerCase();
-  return tracker === "linear"
-    ? address.replace(/^([^/]+\/[^/]+\/issue\/[^/]+)\/.*$/, "$1")
-    : address;
-};
-
 const fingerprintOfTask = (
   {
     createdAt,
@@ -349,7 +344,10 @@ const fingerprintOfTask = (
     createdAt,
     title,
     description,
-    issue: issue === null ? null : [issue.tracker, issue.key.toLowerCase(), issueAddress(issue)],
+    issue:
+      issue === null
+        ? null
+        : [issue.tracker, issue.key.toLowerCase(), initiativeIssueAddress(issue)],
     waitsFor: row?.waitsFor ?? [],
     modelSelection,
     decision: row?.decision ?? 0,
@@ -357,17 +355,11 @@ const fingerprintOfTask = (
     reworkPullRequest: row?.reworkPullRequest ?? null,
   });
 
-export const isSameIssue = (left: InitiativeTaskIssue, right: InitiativeTaskIssue) =>
-  left.tracker === right.tracker &&
-  ((left.externalId !== undefined && left.externalId === right.externalId) ||
-    (left.key.toLowerCase() === right.key.toLowerCase() &&
-      issueAddress(left) === issueAddress(right)));
-
 /** Whether a task now names another issue, also when only the permanent id says so. */
 const changesIssue = (from: InitiativeTaskIssue | null, to: InitiativeTaskIssue | null) =>
   from === null || to === null
     ? from !== to
-    : from.externalId !== to.externalId || !isSameIssue(from, to);
+    : from.externalId !== to.externalId || !isSameInitiativeIssue(from, to);
 
 export const linearMark = (issue: {
   readonly presence: LinearPresence;
@@ -918,7 +910,7 @@ const make = Effect.gen(function* () {
     const issue =
       current?.externalId !== undefined &&
       input.externalId === undefined &&
-      isSameIssue(current, input)
+      isSameInitiativeIssue(current, input)
         ? { ...input, externalId: current.externalId }
         : input;
     const others = yield* sql<{ readonly title: string; readonly issue: string }>`
@@ -927,7 +919,7 @@ const make = Effect.gen(function* () {
         AND issue_json IS NOT NULL
     `;
     for (const other of others) {
-      if (isSameIssue(yield* decodeIssue(other.issue), issue)) {
+      if (isSameInitiativeIssue(yield* decodeIssue(other.issue), issue)) {
         return yield* refuse("invalid", `${issue.key} is already on the task "${other.title}".`);
       }
     }
@@ -1031,6 +1023,7 @@ const make = Effect.gen(function* () {
             reworkDecisionId: entry.row?.reworkDecisionId ?? null,
             reworkPullRequest: entry.row?.reworkPullRequest ?? null,
             reworkRound: entry.row?.reworkRound ?? null,
+            userDecides: entry.row?.userDecides === 1,
           }));
         }),
       );

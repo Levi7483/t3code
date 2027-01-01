@@ -99,7 +99,6 @@ function ExplainQuestion({
   const start = useQuestionExplanationStarts((starts) => starts[key]);
   const { openExplanation } = useSideChat({
     threadRef,
-    readSettings: () => ({ runtimeMode: "approval-required", modelSelection: undefined }),
     onError: (error) => setQuestionExplanationStart(key, { error }),
   });
   const explanation = findQuestionExplanation(sideChats, digest);
