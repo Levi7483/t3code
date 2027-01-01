@@ -1,10 +1,18 @@
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
-import { InitiativeRunDecisionId, InitiativeRunId } from "@t3tools/contracts/initiativeRun";
+import {
+  InitiativeRunDecisionId,
+  InitiativeRunId,
+  isAnswerRequired,
+  isPermission,
+  splitConsequence,
+  withConsequence,
+} from "@t3tools/contracts/initiativeRun";
 import { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import { describe, expect, it } from "@effect/vitest";
 
 import {
   decisionId,
+  decisionVersion,
   finishBlocker,
   interviewFingerprint,
   isBlocking,
@@ -17,6 +25,7 @@ import {
   reviewCovers,
   settleAnswer,
 } from "./runInterview.ts";
+import { reviewBrief } from "./runReviewer.ts";
 
 const thread = (id: string) => ThreadId.make(id);
 
@@ -428,6 +437,8 @@ describe("what a decision holds back", () => {
     ["reworked and kept", { round: 0, reworkState: "done" }, false],
     ["kept after all", { round: 0, reworkState: "kept" }, false],
     ["that is only a problem", { kind: "problem" }, false],
+    ["that is an action awaiting permission", { kind: "left-for-you" }, false],
+    ["that is an allowed action", { kind: "left-for-you", answer: "keep" }, false],
     ["without a pick", { pullRequests: [], pick: { undecided: [key(1)] } }, true],
   ])("a decision %s", (_, more, holds) => {
     expect(isBlocking(decided(more), 1)).toBe(holds);
@@ -535,6 +546,12 @@ describe("what Finish needs", () => {
     ["nothing to answer", {}, null],
     ["every answer", { decisions: [{ answer: "keep" }, { answer: "change" }] }, null],
     ["a small choice left alone", { decisions: [{ important: false }] }, null],
+    ["an important choice that can be undone left alone", { decisions: [{}] }, null],
+    [
+      "an action awaiting permission, and an allowed one",
+      { decisions: [{ kind: "left-for-you" }, { kind: "left-for-you", answer: "keep" }] },
+      null,
+    ],
     [
       "small choices that are hard to undo, or may be",
       { decisions: [false, null].map((undoable) => ({ important: false, undoable })) },
@@ -551,10 +568,14 @@ describe("what Finish needs", () => {
       { decisions: [{ answer: "keep", pick: { undecided: [key(1)] } }] },
       null,
     ],
-    ["one missing answer", { decisions: [{}] }, "1 decision still needs your answer."],
+    [
+      "one missing answer",
+      { decisions: [{ undoable: false }, {}, { kind: "left-for-you" }] },
+      "1 decision still needs your answer.",
+    ],
     [
       "two missing answers",
-      { decisions: [{}, { kind: "fundamental" }] },
+      { decisions: [{ undoable: null }, { kind: "fundamental" }] },
       "2 decisions still need your answer.",
     ],
     [
@@ -592,6 +613,15 @@ describe("what Finish needs", () => {
     ["an answer to give", [waiting, {}], [1], true],
     ["an answer that was given but not finished", [waiting, { answer: "keep" }], [1], true],
     ["a pull request that nothing holds", [waiting], [1, 2], true],
+    ["an action nobody allowed", [waiting, { kind: "left-for-you" }], [1], false],
+    // Finishing is what tells the coordinator of it.
+    ["an allowed action", [waiting, { kind: "left-for-you", answer: "keep" }], [1], true],
+    [
+      "an action an earlier interview allowed",
+      [waiting, { kind: "left-for-you", answer: "keep", round: 0 }],
+      [1],
+      false,
+    ],
   ])("while rework goes on, an interview with %s", (_, decisions, prs, ready) => {
     const facts = [decisions.map(decided), prs.map((number) => held(number))] as const;
     expect(isInterviewReady({ state: "rework", round: 1 }, ...facts)).toBe(ready);
@@ -602,15 +632,16 @@ describe("what Finish needs", () => {
   it("asks for another check when the work or its decisions changed, and not otherwise", () => {
     const decision = (id: string, source: "agent" | "reviewer" = "agent") => ({
       decisionId: InitiativeRunDecisionId.make(id),
-      kind: "decision" as const,
+      kind: "decision" as "decision" | "left-for-you",
       source,
+      header: "",
       question: "Dates?",
       options: [],
       choice: "Temporal",
       reason: null,
       evidence: null,
       confidence: null,
-      undoable: null,
+      undoable: null as boolean | null,
     });
     const now = reviewCovers([held(1), held(2)], [decision("a"), decision("b")]);
     // Its agent changed it after the check.
@@ -622,6 +653,19 @@ describe("what Finish needs", () => {
     const pushed = [held(1), { ...held(2), headSha: "new" }];
     expect(reviewCovers(pushed, [decision("a"), decision("b")])).not.toBe(now);
     expect(reviewCovers([held(1), held(2)], [decision("a")])).not.toBe(now);
+
+    // The value is stored, so what was checked before an update has to keep the one it got.
+    const left = { ...decision("b"), kind: "left-for-you" as const, choice: null };
+    const checked = [decision("a"), left];
+    const stored = "a1f22485cb34d978fec5be119d751e0c";
+    expect(reviewCovers([held(1)], checked)).toBe(stored);
+    const permission = { ...decision("c"), kind: "left-for-you" as const, undoable: true };
+    const withPermission = reviewCovers([held(1)], [...checked, permission]);
+    expect(withPermission).not.toBe(stored);
+    for (const changed of [{ choice: "Luxon" }, { header: "Skills" }, { reason: "New" }]) {
+      const after = reviewCovers([held(1)], [...checked, { ...permission, ...changed }]);
+      expect([stored, withPermission]).not.toContain(after);
+    }
   });
 });
 
@@ -676,4 +720,143 @@ it("tells apart what a user saw, also when only a decision's pull requests chang
     interviewFingerprint(4, [{ ...decision([1]), taskIds: [InitiativeTaskId.make("new")] }]),
   ).not.toBe(seen);
   expect(interviewFingerprint(5, [decision([1])])).not.toBe(seen);
+});
+
+it("only a prepared step that can be undone awaits a permission", () => {
+  const kinds = ["decision", "problem", "left-for-you", "fundamental", null] as const;
+  const found = kinds.flatMap((kind) =>
+    [true, false, null].flatMap((undoable) =>
+      ["A patch", " ", null].flatMap((choice) =>
+        isPermission({ kind, undoable, choice }) ? [[kind, undoable, choice]] : [],
+      ),
+    ),
+  );
+  expect(found).toEqual([["left-for-you", true, "A patch"]]);
+});
+
+it.each<
+  readonly [
+    kind: "decision" | "fundamental" | "problem" | "left-for-you" | null,
+    undoable: boolean | null,
+    required: string,
+  ]
+>([
+  // By rework: none, waiting, ready, done, kept.
+  ["decision", true, "- - + - -"],
+  ["decision", false, "+ + + + +"],
+  ["decision", null, "+ + + + +"],
+  ["fundamental", true, "+ + + + +"],
+  ["fundamental", false, "+ + + + +"],
+  ["fundamental", null, "+ + + + +"],
+  ["left-for-you", true, "- - - - -"],
+  ["left-for-you", false, "- - - - -"],
+  ["left-for-you", null, "- - - - -"],
+  ["problem", true, "- - - - -"],
+  ["problem", false, "- - - - -"],
+  ["problem", null, "- - - - -"],
+  [null, true, "- - - - -"],
+  [null, false, "- - - - -"],
+  [null, null, "- - - - -"],
+])("an item of kind %s with undoable %s needs an answer: %s", (kind, undoable, required) => {
+  const reworks = [null, "waiting", "ready", "done", "kept"] as const;
+  // What an agent calls important changes nothing.
+  for (const important of [true, false]) {
+    const shown = reworks.map((reworkState) => {
+      const item = { kind, undoable, important, reworkState };
+      return isAnswerRequired(item) ? "+" : "-";
+    });
+    expect(shown.join(" ")).toBe(required);
+  }
+});
+
+it("keeps what can't be undone as the first paragraph of the reason", () => {
+  const saved = withConsequence(" Customers keep\n\nthe mail. ", "It is due.\n\nToday.");
+  expect(saved).toBe("Can't be undone later: Customers keep the mail.\n\nIt is due.\n\nToday.");
+  expect(splitConsequence(saved)).toEqual({
+    consequence: "Customers keep the mail.",
+    reason: "It is due.\n\nToday.",
+  });
+  // Another one replaces it, and none takes it away.
+  expect(withConsequence("No refund.", saved)).toBe(
+    "Can't be undone later: No refund.\n\nIt is due.\n\nToday.",
+  );
+  expect(withConsequence(null, saved)).toBe("It is due.\n\nToday.");
+  expect(splitConsequence("Can't be undone later: No refund.")).toEqual({
+    consequence: "No refund.",
+    reason: null,
+  });
+  for (const plain of [null, "It is due.", "Why?\n\nCan't be undone later: No.", "Can't be undone later: "]) {
+    expect(splitConsequence(plain)).toEqual({ consequence: null, reason: plain });
+  }
+});
+
+it("is another version once anything changed that the user goes by when they allow or approve", () => {
+  const seen = {
+    round: 1,
+    kind: "left-for-you" as const,
+    header: "Skills",
+    question: "Install the skill",
+    choice: "./fleet link",
+    reason: "It is ready.",
+    undoable: true as boolean | null,
+    changedTo: null as string | null,
+    reworkState: null,
+  };
+  const changes: ReadonlyArray<Partial<typeof seen>> = [
+    { round: 2 },
+    { header: "Other" },
+    { question: "Sync the skill" },
+    { choice: "./fleet sync" },
+    { reason: "Can't be undone later: Others get it.\n\nIt is ready." },
+    { undoable: null },
+    { changedTo: "Later" },
+  ];
+  const versions = [seen, ...changes.map((change) => ({ ...seen, ...change }))].map(
+    decisionVersion,
+  );
+  expect(new Set(versions).size).toBe(8);
+  expect(decisionVersion({ ...seen })).toBe(versions[0]);
+});
+
+it("shows the independent check what was called reversible, and every permission with its group", () => {
+  const row = {
+    kind: "decision" as "decision" | "left-for-you",
+    header: "",
+    choice: "A" as string | null,
+    reason: null,
+    evidence: null,
+    confidence: null,
+    undoable: true as boolean | null,
+  };
+  const item = (id: string, more: Partial<typeof row>) => ({
+    ...row,
+    ...more,
+    decisionId: InitiativeRunDecisionId.make(id),
+    question: `About ${id}?`,
+  });
+  const permission = { kind: "left-for-you", choice: "A patch" } as const;
+  const brief = reviewBrief(
+    { goal: "Ship it", supervised: false },
+    {
+      pullRequests: [],
+      decisions: [
+        item("easy", {}),
+        item("hard", { undoable: false }),
+        item("unknown", { undoable: null }),
+        item("grouped", { ...permission, header: "Skills" }),
+        item("alone", permission),
+        item("password", { kind: "left-for-you", choice: null, undoable: null }),
+      ],
+    },
+  );
+  const lines = (id: string) =>
+    brief.slice(brief.indexOf(`- ${id}: About ${id}?`)).split("\n- ")[0]!;
+  expect(lines("easy")).toContain("Saved as: can be undone");
+  expect(lines("hard")).toContain("Saved as: can't be undone");
+  expect(lines("unknown")).toContain("Saved as: not said whether it can be undone");
+  expect(lines("grouped")).toContain('Group: "Skills"');
+  expect(lines("grouped")).toContain("Prepared: A patch");
+  expect(lines("alone")).not.toContain("Group:");
+  expect(brief).not.toContain("About password?");
+  expect(brief.indexOf("About hard?")).toBeLessThan(brief.indexOf("About grouped?"));
 });
