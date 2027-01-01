@@ -83,7 +83,7 @@ export class InitiativeQueueControl extends Context.Service<
           readonly coordinator: number | null;
           readonly inEffect: number;
         };
-        /** Null when it could not be read. */
+        /** Without those that are being started. Null when it could not be read. */
         readonly running: number | null;
         readonly holders: ReadonlyArray<QueueHolder>;
         /** Names the stop that holds the queue, for `continue`. */
@@ -347,7 +347,10 @@ const make = Effect.gen(function* () {
       const { limit, hold } = facts.controls;
       const queued = list.tasks.filter(({ plan }) => plan?.queued || plan?.starting);
       const end = offset + READ_TASKS;
-      const running = list.queue?.running ?? null;
+      const occupied = list.queue?.running ?? null;
+      // The list counts a worker that is being started too, as it takes a place.
+      const starting = queued.filter(({ plan }) => plan?.starting).length;
+      const running = occupied === null ? null : occupied - starting;
       return {
         limit: {
           user: facts.userLimit,

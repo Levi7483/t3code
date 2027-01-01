@@ -68,6 +68,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as SetupDiskSpaceMock from "../../testkit/SetupDiskSpaceMock.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as InitiativeQueueControl from "./InitiativeQueueControl.ts";
 import * as InitiativeQueueService from "./InitiativeQueueService.ts";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import * as InitiativeStackBase from "./InitiativeStackBase.ts";
@@ -414,6 +415,23 @@ const makeT3 = Effect.fn("makeT3")(function* (kit: InitiativeLinearKit) {
       list,
       listed: ({ initiativeId }: Pick<LinkedInitiative, "initiativeId">) =>
         queue.listWithReasons(initiativeId),
+      /** What the coordinator reads of it. */
+      read: ({ initiativeId }: Pick<LinkedInitiative, "initiativeId">) =>
+        Effect.flatMap(InitiativeQueueControl.InitiativeQueueControl, ({ read }) =>
+          read(initiativeId),
+        ).pipe(
+          Effect.provide(
+            InitiativeQueueControl.layer.pipe(
+              Layer.provide(
+                Layer.mergeAll(
+                  Layer.succeed(InitiativeQueueService.InitiativeQueueService, queue),
+                  Layer.succeed(InitiativeWorkerStart.InitiativeWorkerStart, workerStart),
+                  Layer.succeedContext(runStore),
+                ),
+              ),
+            ),
+          ),
+        ),
       /** Opens the list and leaves it open. Returns what it was sent last. */
       open: Effect.fnUntraced(function* ({ initiativeId }: Pick<LinkedInitiative, "initiativeId">) {
         const sent: Array<InitiativeTaskListResult> = [];
@@ -3262,6 +3280,12 @@ it.effect("a limit set while two workers are fetched lets one start, and the oth
         running: 0,
         message: "At most 1 run at once. The user's limit stays 3.",
       });
+      const read = yield* server.read(website);
+      expect([read.running, ...read.queued.map(({ starting }) => starting)]).toEqual([
+        0,
+        true,
+        true,
+      ]);
       for (const { release } of fetching) yield* release;
       yield* TestClock.adjust("1 milli");
       expect((yield* t3.workersOf(website)).length).toBeLessThanOrEqual(1);
