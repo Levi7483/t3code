@@ -178,6 +178,8 @@ export const makeFakeHost = (kind: FakeHostKind = "github") => {
     down: false,
     /** Goes on while the host is being read. */
     onRead: Effect.void as Effect.Effect<void>,
+    /** Goes on while T3 asks what it may do, which is after its first look and before its last. */
+    onPermissions: Effect.void as Effect.Effect<void>,
     /** Goes on once T3 has prepared an action, just before the host gets it. */
     beforeWrite: Effect.void as Effect.Effect<void>,
     /** Goes on while the host carries out an action. */
@@ -244,7 +246,11 @@ export const makeFakeHost = (kind: FakeHostKind = "github") => {
       stackAutoMerge: true,
       labels: true,
     },
-    getViewerPermissions: () => Effect.succeed(hostedPullRequest(kind, 1).viewerPermissions),
+    getViewerPermissions: () =>
+      Effect.as(
+        Effect.suspend(() => host.onPermissions),
+        hostedPullRequest(kind, 1).viewerPermissions,
+      ),
     listChangeRequests: () =>
       read("listChangeRequests", () => ({
         items: [...pullRequests.values()].filter(({ state }) => state === "open"),
@@ -303,9 +309,9 @@ export const makeFakeHost = (kind: FakeHostKind = "github") => {
       }),
     updateChangeRequest: (input) => Effect.andThen(write("update", input), host.onText),
     comment: (input) => Effect.andThen(write("comment", input), host.onText),
-    updateComment: (input) => write("update comment", input),
-    submitReview: (input) => write("review", input),
-    replyToThread: (input) => write("reply", input),
+    updateComment: (input) => Effect.andThen(write("update comment", input), host.onText),
+    submitReview: (input) => Effect.andThen(write("review", input), host.onText),
+    replyToThread: (input) => Effect.andThen(write("reply", input), host.onText),
     setLabels: (input) => write("label", input),
   };
   return Object.assign(host, { api });

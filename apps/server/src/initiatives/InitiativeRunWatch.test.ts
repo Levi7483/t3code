@@ -675,7 +675,7 @@ const withLetGo = <A, E, R>(
       readonly runId: InitiativeRunId;
       readonly agent: PullRequestCaller;
       /** An agent saves a decision that only #12 and what stands on it rest on. */
-      readonly decide: (undoable?: boolean) => Effect.Effect<void>;
+      readonly newDoor: (undoable?: boolean) => Effect.Effect<void>;
       /** Waits until it holds, or for so long that it won't any more. */
       readonly until: (holds: Effect.Effect<boolean>) => Effect.Effect<void>;
       readonly letGo: (number: number) => Effect.Effect<void>;
@@ -706,7 +706,7 @@ const withLetGo = <A, E, R>(
           ...kit,
           runId,
           agent: { kind: "thread", threadId: worker.id },
-          decide: (undoable = false) =>
+          newDoor: (undoable = false) =>
             kit
               .decide(worker.id, { question: "Delete the old data?", undoable })
               .pipe(Effect.orDie, Effect.asVoid),
@@ -732,18 +732,18 @@ const once =
 it.effect("a new one-way door holds a stack again at once, and nothing else", () =>
   withLetGo((kit) =>
     Effect.gen(function* () {
-      const { host, runId, row, decide, until } = kit;
+      const { host, runId, row, newDoor, until } = kit;
       // Stacked on #12, and let go as well.
       host.set(13, { baseBranch: "feature-12" });
       yield* kit.join((yield* row(runId, 12))!.threadId!, 13);
       yield* kit.letGo(13);
       for (const number of [12, 13, 14]) host.set(number, { autoMergeEnabled: true });
       yield* kit.watch.start();
-      yield* decide(true);
+      yield* newDoor(true);
       yield* kit.pass(runId);
       expect(host.writes).toEqual([]);
 
-      yield* decide();
+      yield* newDoor();
       const isOver = (number: number) =>
         Effect.map(
           row(runId, number),
@@ -778,9 +778,9 @@ it.effect("a new one-way door holds a stack again at once, and nothing else", ()
 it.effect("pulling back is tried again each minute and after a restart, and the user is told", () =>
   withLetGo((kit) =>
     Effect.gen(function* () {
-      const { host, runId, decide, questions, pass } = kit;
+      const { host, runId, newDoor, questions, pass } = kit;
       host.set(12, { autoMergeEnabled: true });
-      yield* decide();
+      yield* newDoor();
       host.action = "refuses";
       yield* pass(runId);
       const failed = [
@@ -826,7 +826,7 @@ it.effect.each(
         )(
           Effect.gen(function* () {
             host.action = action;
-            yield* kit.decide();
+            yield* kit.newDoor();
             if (!("answer" in moment)) return;
             const { decisionId } = (yield* kit.runs.decisions(runId)).at(-1)!;
             yield* kit.runs.updateDecision(runId, decisionId, { answer: "keep" });
@@ -860,7 +860,7 @@ it.effect("the user is told when auto-merge stays on for a pull request that isn
         "onWrite",
       )(
         Effect.andThen(
-          kit.decide(),
+          kit.newDoor(),
           Effect.sync(() => void (host.onWrite = Effect.sync(() => host.refusing.add(13)))),
         ),
       );
@@ -875,6 +875,130 @@ it.effect("the user is told when auto-merge stays on for a pull request that isn
   ),
 );
 
+it.effect("a place in the merge queue that outlasts its undo is no undo", () =>
+  withLetGo((kit) =>
+    Effect.gen(function* () {
+      const { host, runId, agent, pullRequests, ref, row } = kit;
+      const mergeQueue = { state: "queued", position: 1 } as const;
+      once(
+        host,
+        "onWrite",
+      )(
+        Effect.andThen(
+          kit.newDoor(),
+          Effect.sync(() => host.set(12, { mergeQueue })),
+        ),
+      );
+      const enable = pullRequests.runAction({ ...ref(12), action: "enable-auto-merge" }, agent);
+      expect(yield* Effect.flip(enable)).toMatchObject({
+        detail: expect.stringContaining("T3 couldn't undo this."),
+      });
+      const leftOn = ["T3 couldn't turn off auto-merge for pull request #12"];
+      expect(yield* kit.questions(runId)).toEqual(leftOn);
+      host.writes.splice(0);
+      yield* kit.pass(runId);
+      yield* kit.pass(runId);
+      const off = "disable-auto-merge #12";
+      expect(host.writes).toEqual([off, "draft #12", off]);
+      expect(yield* kit.questions(runId)).toEqual(leftOn);
+      expect((yield* row(runId, 12))!.releasedAt).not.toBeNull();
+
+      const { mergeQueue: _, ...left } = host.pullRequests.get(12)!;
+      host.pullRequests.set(12, left);
+      yield* kit.pass(runId);
+      expect(yield* kit.questions(runId)).toEqual([
+        "T3 turned off auto-merge for pull request #12",
+      ]);
+      expect((yield* row(runId, 12))!.releasedAt).toBeNull();
+    }),
+  ),
+);
+
+it.effect("an undo whose answer is lost is no failure", () =>
+  withLetGo((kit) =>
+    Effect.gen(function* () {
+      const { host, runId, agent, pullRequests, ref } = kit;
+      host.action = "loses-answer";
+      once(host, "onWrite")(kit.newDoor());
+      const enable = pullRequests.runAction({ ...ref(13), action: "enable-auto-merge" }, agent);
+      expect(yield* Effect.flip(enable)).toMatchObject({
+        detail: expect.stringContaining("T3 undid this."),
+      });
+      host.set(12, { autoMergeEnabled: true });
+      yield* kit.pass(runId);
+      expect(host.pullRequests.get(12)).toMatchObject({ isDraft: true, autoMergeEnabled: false });
+      expect(yield* kit.questions(runId)).toEqual([
+        "T3 turned off auto-merge for pull request #12",
+      ]);
+    }),
+  ),
+);
+
+it.effect.each(["merge commit", "squash"] as const)(
+  "a merge outside the run that landed held work meanwhile is told: %s",
+  (method) =>
+    withLetGo((kit) =>
+      Effect.gen(function* () {
+        const { host, runId, agent, pullRequests, ref, repository } = kit;
+        once(
+          host,
+          "onWrite",
+        )(
+          Effect.gen(function* () {
+            yield* kit.newDoor();
+            if (method === "merge commit") yield* repository.merge("main", "feature-13");
+            else {
+              yield* repository.inClone("checkout", "--quiet", "main");
+              yield* repository.inClone("merge", "--quiet", "--squash", "feature-13");
+              yield* repository.inClone("commit", "--quiet", "-m", "Squashed");
+              yield* repository.push("main");
+            }
+            // Others go on, and the host deletes the branch.
+            yield* repository.commit("main");
+            yield* repository.push(":feature-13");
+          }).pipe(Effect.orDie),
+        );
+        yield* pullRequests.runAction({ ...ref(13), action: "merge" }, agent);
+        expect(host.writes).toEqual(["merge #13"]);
+        expect(yield* kit.questions(runId)).toEqual([
+          "Pull request #13 was merged before T3 could hold it",
+        ]);
+      }),
+    ),
+);
+
+it.effect("a merge outside the run that landed nothing held isn't told", () =>
+  withLetGo((kit) =>
+    Effect.gen(function* () {
+      const { host, runId, agent, pullRequests, ref, repository } = kit;
+      yield* repository.branch("feature-15");
+      yield* kit.hosted(15);
+      once(
+        host,
+        "onWrite",
+      )(Effect.andThen(kit.newDoor(), repository.merge("main", "feature-15")).pipe(Effect.orDie));
+      yield* pullRequests.runAction({ ...ref(15), action: "merge" }, agent);
+      expect(yield* kit.questions(runId)).toEqual([]);
+    }),
+  ),
+);
+
+it.effect("one that another worker takes over while T3 looks rests on its decisions too", () =>
+  withLetGo((kit) =>
+    Effect.gen(function* () {
+      const { host, runId, pullRequests, ref, row } = kit;
+      yield* kit.newDoor();
+      const { threadId } = (yield* row(runId, 12))!;
+      const other = { kind: "thread", threadId: (yield* row(runId, 14))!.threadId! } as const;
+      once(host, "onRead")(kit.join(threadId!, 14).pipe(Effect.orDie, Effect.asVoid));
+      const merge = pullRequests.runAction({ ...ref(14), action: "merge" }, other);
+      expect(yield* Effect.exit(merge)).toMatchObject({ _tag: "Failure" });
+      expect(host.writes).toEqual([]);
+      expect(yield* row(runId, 14)).toMatchObject({ state: "held" });
+    }),
+  ),
+);
+
 it.effect("an interrupted request is checked again as well", () =>
   withLetGo((kit) =>
     Effect.gen(function* () {
@@ -885,7 +1009,7 @@ it.effect("an interrupted request is checked again as well", () =>
         "onWrite",
       )(
         kit
-          .decide()
+          .newDoor()
           .pipe(
             Effect.andThen(Effect.sync(() => host.set(13, { autoMergeEnabled: true }))),
             Effect.andThen(Deferred.succeed(applied, undefined)),
@@ -910,7 +1034,7 @@ it.effect(
         host.set(13, { baseBranch: "feature-12" });
         yield* kit.join((yield* row(runId, 12))!.threadId!, 13);
         yield* kit.letGo(13);
-        once(host, "onWrite")(kit.decide());
+        once(host, "onWrite")(kit.newDoor());
         yield* pullRequests.runAction({ ...ref(12), action: "merge" }, agent);
         yield* kit.pass(runId);
         yield* kit.pass(runId);
@@ -927,7 +1051,7 @@ it.effect("T3's own draft can't undo what the user confirmed while it was under 
   withLetGo((kit) =>
     Effect.gen(function* () {
       const { host, runId, pullRequests, ref } = kit;
-      yield* kit.decide();
+      yield* kit.newDoor();
       const reached = Deferred.makeUnsafe<void>();
       const goOn = Deferred.makeUnsafe<void>();
       once(
@@ -941,7 +1065,7 @@ it.effect("T3's own draft can't undo what the user confirmed while it was under 
       const preview = yield* pullRequests.heldPullRequest({ ...ref(12), action: "ready" });
       expect(preview).not.toBeNull();
       const confirmedDecisions = preview!.initiatives
-        .flatMap(({ oneWayDoors }) => oneWayDoors)
+        .flatMap(({ oneWayDoors = [] }) => oneWayDoors)
         .map(({ id, version }) => ({ id, version }));
       const ready = yield* Effect.forkChild(
         pullRequests.runAction(
@@ -985,33 +1109,47 @@ it.effect("a write that nothing holds asks the host no more than before", () =>
 );
 
 it.effect.each([
-  { name: "a command in a comment", text: { body: "/merge" }, sent: "comment #12" },
-  { name: "a title without its draft mark", text: { title: "Dates" }, sent: "update #12" },
-] as const)("$name is refused once it is held again, or else undone", ({ text, sent }) =>
+  { name: "a command in a comment", by: "comment", sent: "comment #12" },
+  { name: "a command in an edited comment", by: "updateComment", sent: "update comment #12" },
+  { name: "a command in a reply", by: "reply", sent: "reply #12" },
+  { name: "a command in a review", by: "review", sent: "review #12" },
+  { name: "a title without its draft mark", by: "title", sent: "update #12" },
+] as const)("$name is refused once it is held again, or else undone", ({ by, sent }) =>
   Effect.forEach(["refused", "undone"] as const, (outcome) =>
     withLetGo(
       (kit) =>
         Effect.gen(function* () {
           const { host, runId, agent, pullRequests, ref } = kit;
-          const isMerge = "body" in text;
+          const isMerge = by !== "title";
+          const body = "/merge";
           host.set(12, { isDraft: !isMerge });
-          if (outcome === "refused") yield* kit.decide();
+          if (outcome === "refused") yield* kit.newDoor();
           else {
             once(
               host,
               "onText",
             )(
               Effect.andThen(
-                kit.decide(),
+                kit.newDoor(),
                 Effect.sync(() =>
                   host.set(12, isMerge ? { autoMergeEnabled: true } : { isDraft: false }),
                 ),
               ),
             );
           }
-          const write = isMerge
-            ? pullRequests.comment({ ...ref(12), ...text }, agent)
-            : pullRequests.update({ ...ref(12), ...text }, agent);
+          const write = {
+            comment: pullRequests.comment({ ...ref(12), body }, agent),
+            updateComment: pullRequests.updateComment(
+              { ...ref(12), commentId: "1", kind: "issue-comment", body },
+              agent,
+            ),
+            reply: pullRequests.respondToThread({ ...ref(12), threadId: "1", body }, agent),
+            review: pullRequests.submitReview(
+              { ...ref(12), verdict: "comment", body, comments: [] },
+              agent,
+            ),
+            title: pullRequests.update({ ...ref(12), title: "Dates" }, agent),
+          }[by];
           expect(yield* Effect.exit(write)).toMatchObject({ _tag: "Failure" });
           const undo = isMerge ? "disable-auto-merge #12" : "draft #12";
           expect(host.writes).toEqual(outcome === "refused" ? [] : [sent, undo]);
@@ -1031,7 +1169,7 @@ it.effect("a title edit of one that is still ready on the host is no permission"
     (kit) =>
       Effect.gen(function* () {
         const { host, runId, pullRequests, ref } = kit;
-        yield* kit.decide();
+        yield* kit.newDoor();
         yield* pullRequests.update({ ...ref(12), title: "Dates" }, { kind: "user" });
         expect(yield* kit.row(runId, 12)).toMatchObject({ state: "held", userReadied: false });
         yield* kit.pass(runId);
@@ -1066,7 +1204,7 @@ it.effect("what shares commits with one that is held again waits too, unless it 
       yield* kit.pass(runId);
       for (const number of [11, 17]) yield* kit.letGo(number);
       // It comes while T3 looks at #13.
-      once(host, "onRead")(kit.decide());
+      once(host, "onRead")(kit.newDoor());
       for (const number of [13, 17, 12]) {
         expect(yield* merge(number)).toContain("finished its interview");
       }

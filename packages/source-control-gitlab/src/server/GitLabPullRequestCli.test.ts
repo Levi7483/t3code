@@ -571,9 +571,13 @@ layer("GitLabPullRequestCli.layer", (it) => {
       }),
   );
 
-  it.effect.each(["merge", "enable-auto-merge"] as const)(
-    "asks right before it sends %s whether it still may",
-    (action) =>
+  it.effect.each([
+    { action: "merge", mergeMethod: undefined, rebased: [] },
+    { action: "enable-auto-merge", mergeMethod: undefined, rebased: [] },
+    { action: "merge", mergeMethod: "rebase", rebased: ["rebase"] },
+  ] as const)(
+    "asks right before it sends $action whether it still may, also after a $mergeMethod",
+    ({ action, mergeMethod, rebased }) =>
       Effect.gen(function* () {
         const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;
         const refs = { base_sha: "base", head_sha: "head", start_sha: "start" };
@@ -588,6 +592,7 @@ layer("GitLabPullRequestCli.layer", (it) => {
             repository: "acme/web",
             number: 7,
             action,
+            ...(mergeMethod === undefined ? {} : { mergeMethod }),
             maySend: Effect.sync(() => {
               sentBefore = sent();
               return false;
@@ -599,7 +604,7 @@ layer("GitLabPullRequestCli.layer", (it) => {
           failure: { _tag: "GitLabMutationRefusedError" },
         });
         // It had read the head that it would merge by then, and sends nothing after.
-        expect(sentBefore).toEqual(["projects/acme%2Fweb/merge_requests/7"]);
+        expect(sentBefore).toEqual([...rebased, "projects/acme%2Fweb/merge_requests/7"]);
         expect(sent()).toEqual(sentBefore);
       }),
   );

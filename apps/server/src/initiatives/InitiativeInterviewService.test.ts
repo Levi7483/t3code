@@ -896,7 +896,14 @@ it.effect("what a later one-way door holds again waits for its answer and the ne
   ),
 );
 
-it.effect.each(["before", "during", "lost answer", "after", "once saved"] as const)(
+it.effect.each([
+  "before the last look",
+  "just after the last look",
+  "during",
+  "lost answer",
+  "after",
+  "once saved",
+] as const)(
   "a one-way door that comes while T3 marks it ready makes it a held draft: %s",
   (moment) => {
     let decided = false;
@@ -911,7 +918,7 @@ it.effect.each(["before", "during", "lost answer", "after", "once saved"] as con
           expect(row).toMatchObject({ state: "held", readyAt: null, readyError: null });
           expect(host.pullRequests.get(1)).toMatchObject({ isDraft: true });
           expect(writes().filter((write) => write.endsWith("#1"))).toEqual(
-            moment === "before" ? [] : ["ready #1", "draft #1"],
+            moment === "before the last look" ? [] : ["ready #1", "draft #1"],
           );
           yield* watch.check(run.runId);
           expect(writes()).toEqual([]);
@@ -926,13 +933,36 @@ it.effect.each(["before", "during", "lost answer", "after", "once saved"] as con
               return run.decide("a", "Delete it?", ONE_WAY);
             }).pipe(Effect.orDie, Effect.asVoid);
           const isReadied = () => host.writes.includes("ready #1");
-          if (moment === "before") host.beforeWrite = decide(() => true);
+          if (moment === "before the last look") host.onPermissions = decide(() => true);
+          if (moment === "just after the last look") host.beforeWrite = decide(() => true);
           if (moment === "during" || moment === "lost answer") host.onWrite = decide(isReadied);
           if (moment === "lost answer") host.action = "loses-answer";
           if (moment === "after") host.onRead = decide(isReadied);
         }),
     );
   },
+);
+
+it.effect("a click that the host may never have got approves nothing by itself", () =>
+  withInterview((kit) =>
+    Effect.gen(function* () {
+      const { host, runs, writes } = kit;
+      const run = yield* kit.start({ a: { number: 1 } });
+      yield* run.end;
+      yield* run.interview;
+      // T3 stopped between saving the click and sending it, and can't reach the host now.
+      const [row] = yield* runs.pullRequests(run.runId);
+      yield* runs.updatePullRequest(row!, { userReadied: true });
+      host.down = true;
+      yield* run.finish;
+      expect(writes()).toEqual([]);
+      expect((yield* runs.pullRequests(run.runId))[0]).toMatchObject({
+        state: "released",
+        readyAt: null,
+        readyError: expect.any(String),
+      });
+    }),
+  ),
 );
 
 it.effect("a one-way door leaves alone what it doesn't touch, and a two-way door everything", () =>
@@ -980,20 +1010,22 @@ it.effect.each(["ready", "enable-auto-merge"] as const)(
           yield* watch.check(run.runId);
           writes();
           const preview = yield* pullRequests.heldPullRequest({ ...ref(1), action });
-          const doors = preview!.initiatives.flatMap(({ oneWayDoors }) => oneWayDoors);
+          const doors = preview!.initiatives.flatMap(({ oneWayDoors = [] }) => oneWayDoors);
           expect(doors.map(({ id }) => id)).toEqual([shown]);
           const confirmed = {
             ...ref(1),
             action,
-            confirmHeld: true,
+            confirmHeld: true as const,
             confirmedDecisions: doors.map(({ id, version }) => ({ id, version })),
           };
-          if (another) {
-            host.onWrite = Effect.suspend(() => {
-              host.onWrite = Effect.void;
-              return run.decide("a", "Drop the table?", ONE_WAY).pipe(Effect.orDie, Effect.asVoid);
-            });
-          }
+          // Another look at what is held comes before the host is done.
+          host.onWrite = Effect.suspend(() => {
+            host.onWrite = Effect.void;
+            return Effect.andThen(
+              another ? run.decide("a", "Drop the table?", ONE_WAY) : Effect.void,
+              kit.policy.syncHolds,
+            ).pipe(Effect.orDie);
+          });
           const click = pullRequests.runAction(confirmed, { kind: "user" });
           expect(yield* Effect.isSuccess(click)).toBe(!another);
           yield* watch.check(run.runId);
