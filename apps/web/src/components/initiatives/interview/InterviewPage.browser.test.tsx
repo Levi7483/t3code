@@ -30,6 +30,7 @@ import {
   decision,
   heldPullRequest,
   keyOf,
+  permission,
   refusedInterview,
   serveInterview,
   type ServeInterviewOptions,
@@ -1605,4 +1606,168 @@ it.for([0, 60])("fits a narrow window with %i decisions", async (count) => {
   for (const article of page.getByRole("article").elements()) {
     expect(article.scrollWidth).toBeLessThanOrEqual(article.clientWidth);
   }
+});
+
+const region = (name: string) => page.getByRole("region", { name });
+const WAITING = "Actions awaiting permission";
+
+it("needs no answer for a choice that can be undone, and takes one until Finish", async () => {
+  await using opened = await openInterview("interview-optional", {
+    decisions: [decision(FRAMEWORK, [], { confidence: "low" }), decision(COLORS, [])],
+  });
+  const optional = region("Optional decisions");
+  await expect.element(optional.getByRole("article").first()).toBeVisible();
+  expect(optional.getByRole("article").elements()).toHaveLength(2);
+  await expect.element(optional.getByText(/need no answer/)).toBeVisible();
+  await expect.element(page.getByText(/^Question \d/)).not.toBeInTheDocument();
+  await expect.element(page.getByText("Nothing needs your answer.")).toBeVisible();
+  await button(COLORS, "Change").click();
+  await page.getByLabelText("What do you want instead?").fill("Green");
+  await button(COLORS, "Save answer").click();
+  await expect.element(card(COLORS).getByText("Green")).toBeVisible();
+  await finish().click();
+  await dialog().getByRole("button", { name: "Finish interview" }).click();
+  await expect.element(page.getByText("You finished this interview.")).toBeVisible();
+  // The one that was skipped isn't called kept.
+  await expect.element(card(FRAMEWORK).getByText("You kept this.")).not.toBeInTheDocument();
+  expect(opened.server.calls).toMatchObject([
+    { method: WS_METHODS.initiativeRunAnswer, input: { decisionId: COLORS, answer: "change" } },
+    { method: WS_METHODS.initiativeRunFinish },
+  ]);
+});
+
+it("says first what can't be undone about a one-way door, and only once", async () => {
+  await using _ = await openInterview("interview-consequence", {
+    decisions: [
+      decision(HOSTING, [], {
+        undoable: false,
+        reason: "Can't be undone later: The old address is lost.\n\nIt is cheaper.",
+      }),
+    ],
+  });
+  await expect.element(card(HOSTING).getByText("The old address is lost.")).toBeVisible();
+  const text = card(HOSTING).element().textContent;
+  const order = [
+    "Can't be undone later",
+    "The old address is lost.",
+    "The agent chose",
+    "It is cheaper.",
+  ];
+  const places = order.map((entry) => text.indexOf(entry));
+  expect(places).toEqual(places.toSorted((left, right) => left - right));
+  expect(places).not.toContain(-1);
+  expect(text.split("Can't be undone later")).toHaveLength(2);
+});
+
+it("lists an action awaiting permission with what is prepared, and allows only the one meant", async () => {
+  const install = "Install the skill on this machine";
+  const sync = "Sync the skill to the other machines";
+  await using opened = await openInterview("interview-permissions", {
+    decisions: [
+      permission(install, { choice: "./fleet link", reason: "It is outside the worktree." }),
+      permission(sync, { choice: "./fleet sync" }),
+      decision("Enter the password", [], { kind: "left-for-you", choice: null }),
+    ],
+  });
+  const waiting = region(WAITING);
+  await expect.element(waiting.getByText("./fleet link")).toBeVisible();
+  await expect.element(waiting.getByText("It is outside the worktree.")).toBeVisible();
+  expect(waiting.getByRole("article").elements()).toHaveLength(2);
+  expect(region("Left for you").getByRole("article").elements()).toHaveLength(1);
+  await expect.element(page.getByText(/^Question \d/)).not.toBeInTheDocument();
+  await expect.element(finish()).toBeEnabled();
+  await expect.element(page.getByRole("button", { name: /^Allow all/ })).not.toBeInTheDocument();
+
+  await button(install, "Allow").click();
+  await expect.element(button(install, "Allow")).toHaveAttribute("aria-pressed", "true");
+  await expect.element(button(sync, "Allow")).toHaveAttribute("aria-pressed", "false");
+  const sent = { decisionId: install, choice: "./fleet link", version: "1" };
+  expect(opened.server.calls).toMatchObject([{ input: { ...sent, answer: "keep" } }]);
+  await button(install, "Take back").click();
+  await expect.element(button(install, "Allow")).toHaveAttribute("aria-pressed", "false");
+  await expect.element(button(install, "Allow")).toHaveFocus();
+  expect(opened.server.calls).toMatchObject([{}, { input: { ...sent, answer: null } }]);
+});
+
+it("allows a whole group at once, except what changed meanwhile", async () => {
+  const [hook, rule, skill, alone] = ["Add the hook", "Edit the rule", "Edit the skill", "Move it"];
+  const refused = "The agent changed this decision. Look at it again.";
+  const grouped = { header: "Agent setup" };
+  await using opened = await openInterview("interview-permission-group", {
+    decisions: [
+      permission(hook!, grouped),
+      permission(alone!),
+      permission(rule!, grouped),
+      permission(skill!, grouped),
+    ],
+    reply: (save, index) =>
+      index === 1
+        ? Effect.suspend(() => {
+            opened.server.setDecision(rule!, { choice: "Another patch", version: "2" });
+            return refusedInterview("changed", refused);
+          })
+        : save,
+  });
+  const group = page.getByRole("group", { name: "Agent setup" });
+  await expect.element(group.getByRole("article").first()).toBeVisible();
+  expect(group.getByRole("article").elements()).toHaveLength(3);
+  await group.getByRole("button", { name: "Allow all 3" }).click();
+  await expect.element(button(skill!, "Allow")).toHaveAttribute("aria-pressed", "true");
+  await expect.element(button(hook!, "Allow")).toHaveAttribute("aria-pressed", "true");
+  await expect.element(card(rule!).getByRole("alert")).toHaveTextContent(refused);
+  await expect.element(button(rule!, "Allow")).toHaveAttribute("aria-pressed", "false");
+  await expect.element(button(alone!, "Allow")).toHaveAttribute("aria-pressed", "false");
+  expect(opened.server.calls).toMatchObject(
+    [hook, rule, skill].map((decisionId) => ({
+      input: { decisionId, answer: "keep", choice: `A patch for ${decisionId}`, version: "1" },
+    })),
+  );
+  expect(opened.server.calls).toHaveLength(3);
+  // The one button that is left says the same.
+  await expect.element(group.getByRole("button", { name: /^Allow all/ })).not.toBeInTheDocument();
+  await button(hook!, "Take back").click();
+  await expect.element(button(hook!, "Allow")).toHaveAttribute("aria-pressed", "false");
+  await expect.element(group.getByRole("button", { name: "Allow the other 2" })).toBeVisible();
+});
+
+it("finishes with only the one-way answer, and says before which actions stay undone", async () => {
+  const actions = ["Edit the rule", "Edit the skill", "Move the notes"];
+  await using opened = await openInterview("interview-mixed", {
+    decisions: [
+      decision(HOSTING, [11], { undoable: false }),
+      decision(COLORS, [12]),
+      ...actions.map((question) => permission(question)),
+    ],
+    pullRequests: [heldPullRequest(11), heldPullRequest(12)],
+  });
+  await expect.element(card(HOSTING).getByText("1/1")).toBeVisible();
+  await expect.element(finish()).toBeDisabled();
+  await button(HOSTING, "Approve").click();
+  await finish().click();
+  const undone = dialog().getByRole("group", { name: "Not allowed, so these stay undone:" });
+  for (const action of actions) await expect.element(undone.getByText(action)).toBeVisible();
+  for (const number of ["#11", "#12"]) {
+    await expect.element(dialog().getByRole("link", { name: number })).toBeVisible();
+  }
+  await expect
+    .element(dialog().getByRole("group", { name: /^You allowed/ }))
+    .not.toBeInTheDocument();
+  await dialog().getByRole("button", { name: "Back to the interview" }).click();
+  await button(actions[0]!, "Allow").click();
+  await finish().click();
+  const allowed = dialog().getByRole("group", { name: /^You allowed these/ });
+  await expect.element(allowed.getByText(actions[0]!)).toBeVisible();
+  await expect.element(undone.getByText(actions[0]!)).not.toBeInTheDocument();
+  await expect.element(undone.getByText(actions[1]!)).toBeVisible();
+  await dialog().getByRole("button", { name: "Finish interview" }).click();
+  await expect.element(card(actions[0]!).getByText("You allowed this.")).toBeVisible();
+  await expect.element(card(actions[1]!).getByText("Not allowed.")).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Allow", exact: true }))
+    .not.toBeInTheDocument();
+  expect(opened.server.calls).toMatchObject([
+    { input: { decisionId: HOSTING, answer: "keep" } },
+    { input: { decisionId: actions[0], answer: "keep" } },
+    { method: WS_METHODS.initiativeRunFinish },
+  ]);
 });
