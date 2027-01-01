@@ -5146,7 +5146,8 @@ it.effect("the app is told what a click would land, and whose decisions are open
       const ofCleanup = {
         initiativeId: cleanup.initiativeId,
         name: "cleanup",
-        unanswered: ["Which library?", "Small, for good?"],
+        // The others can be undone, so they need no answer.
+        unanswered: ["Small, for good?"],
         oneWayDoors: [
           expect.objectContaining({ question: "Small, for good?", choice: "Temporal" }),
         ],
