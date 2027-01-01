@@ -204,10 +204,13 @@ export const ProviderRuntimeModeLimit = Schema.Struct({
 export type ProviderRuntimeModeLimit = typeof ProviderRuntimeModeLimit.Type;
 
 export const ProviderRuntimeModeLimitsInput = Schema.Struct({
+  explanationProjectId: Schema.optionalKey(ProjectId),
   instanceId: ProviderInstanceId,
   cwd: TrimmedNonEmptyString,
 });
 export const ProviderRuntimeModeLimitsResult = Schema.Struct({
+  /** An applied ceiling is not an explicit choice to approve edits. */
+  defaultRuntimeModeClamped: Schema.optionalKey(Schema.Boolean),
   limits: ForwardCompatibleArray(ProviderRuntimeModeLimit),
 });
 export type ProviderRuntimeModeLimitsResult = typeof ProviderRuntimeModeLimitsResult.Type;

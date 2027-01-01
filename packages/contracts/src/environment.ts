@@ -117,6 +117,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
    * thread it belongs to.
    */
   workerSideChats: Schema.optionalKey(Schema.Boolean),
+  /** Checks expectedUnusedSideChatMode under the thread lock. */
+  guardedSideChatMode: Schema.optionalKey(Schema.Boolean),
   vcsBranchStatus: Schema.optionalKey(Schema.Boolean),
   /** Every protocol-2 server sends this; older mobile builds still read it. */
   inlineMessageContext: Schema.optionalKey(Schema.Boolean),

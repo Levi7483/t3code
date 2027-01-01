@@ -3967,6 +3967,8 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("thread.runtime-mode.set"),
+    /** Apply only to an empty side chat still at the mode the caller observed. */
+    expectedUnusedSideChatMode: Schema.optional(RuntimeMode),
     commandId: CommandId,
     threadId: ThreadId,
     runtimeMode: RuntimeMode,

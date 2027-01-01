@@ -5807,7 +5807,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: `Thread ${command.threadId} branch changed before the metadata update could be applied.`,
       });
     }
-    if (command.type === "thread.metadata.update" && command.expectedEmpty === true) {
+    const initializingSideChat =
+      command.type === "thread.runtime-mode.set" &&
+      command.expectedUnusedSideChatMode !== undefined;
+    if (
+      initializingSideChat &&
+      (!thread.lineage.sideChat ||
+        thread.archivedAt !== null ||
+        thread.runtimeMode !== command.expectedUnusedSideChatMode)
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "The side chat changed before its permission mode could be set.",
+      });
+    }
+    if (
+      initializingSideChat ||
+      (command.type === "thread.metadata.update" && command.expectedEmpty === true)
+    ) {
       const runCount = yield* projectionStore
         .getRunCount(command.threadId)
         .pipe(mapDispatchError(command));

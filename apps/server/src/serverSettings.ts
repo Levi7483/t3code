@@ -3,6 +3,7 @@ import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
 import { PROVIDER_DISPLAY_NAMES } from "@t3tools/contracts/model";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { isRuntimeModeAbove } from "@t3tools/contracts/providerPolicy";
 import { ProjectScript } from "@t3tools/contracts/project";
 import {
   type ProviderInstanceConfig,
@@ -407,6 +408,7 @@ export class ServerSettingsService extends Context.Service<
     readonly managedPolicy?: ManagedPolicySummary | undefined;
 
     readonly getSettings: Effect.Effect<ServerSettings, ServerSettingsError>;
+    readonly defaultRuntimeModeClamped?: (projectId: ProjectId) => Effect.Effect<boolean>;
 
     readonly updateSettings: (
       patch: ServerSettingsPatch,
@@ -2007,6 +2009,19 @@ const make = Effect.gen(function* () {
     start,
     ready: Deferred.await(startedDeferred),
     getSettings: getMaterializedSettings,
+    defaultRuntimeModeClamped: Effect.fn("ServerSettings.defaultRuntimeModeClamped")(function* (
+      projectId: ProjectId,
+    ) {
+      const ceiling = managedPolicy?.limits?.maxRuntimeMode;
+      // Locked defaults are validated against the ceiling when loading the policy.
+      if (ceiling === undefined || managed.lockedPaths.includes("defaultRuntimeMode")) return false;
+      const settings = yield* getSettingsFromCache.pipe(Effect.orElseSucceed(() => null));
+      if (!settings) return true;
+      const chosen =
+        settings.projectSettingsOverrides[projectId]?.defaultRuntimeMode ??
+        settings.defaultRuntimeMode;
+      return isRuntimeModeAbove(chosen, ceiling);
+    }),
     updateSettings: (patch, guard) =>
       updateAndPersistSettings(
         patch,
