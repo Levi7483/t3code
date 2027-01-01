@@ -456,6 +456,8 @@ export const InitiativeHeldPullRequestResult = Schema.NullOr(
               kind: InitiativeRunDecision.fields.kind,
               question: InitiativeRunDecision.fields.question,
               choice: InitiativeRunDecision.fields.choice,
+              /** Starts with what can't be undone later. Older servers don't say. */
+              reason: Schema.optionalKey(InitiativeRunDecision.fields.reason),
               undoable: InitiativeRunDecision.fields.undoable,
               changedTo: InitiativeRunDecision.fields.changedTo,
               reworkState: InitiativeRunDecision.fields.reworkState,
