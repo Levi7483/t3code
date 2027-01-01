@@ -4,13 +4,21 @@ import {
   type InitiativeTaskId,
   type InitiativeTaskWorker,
   isOwnWorkMerged,
+  ownPullRequests,
 } from "@t3tools/contracts/initiativeTask";
 import {
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 
-import type { groupInitiativeWorkers, ReadBranchPullRequestState } from "./initiativeOverview.ts";
+import {
+  type groupInitiativeWorkers,
+  type InitiativeReview,
+  initiativeReview,
+  initiativeWorkerCompletedAt,
+  initiativeWorkerReview,
+  type ReadBranchPullRequestState,
+} from "./initiativeOverview.ts";
 import {
   type InitiativeTaskStage,
   initiativeTaskStage,
@@ -39,6 +47,10 @@ export interface InitiativeTaskRow {
    * archived or deleted.
    */
   readonly heldByFailure: boolean;
+  /** What work in the `in-review` stage waits for. Null in every other stage. */
+  readonly review: InitiativeReview | null;
+  /** When a done task became so, as an ISO time. Null while open, or if nothing recorded it. */
+  readonly completedAt: string | null;
 }
 
 /** Merged pull requests finish the task of a worker that is gone, whatever came after them. */
@@ -101,6 +113,20 @@ export function initiativeTaskRows(input: {
       );
     const stage = stageOf(task) ?? (input.workersPending ? "loading" : "unknown");
     const { linear: _, ...withoutIssue } = task;
+    const review = (): InitiativeReview => {
+      if (task.worker === null) return "none";
+      if (task.worker.gone === null && worker !== undefined) {
+        return initiativeWorkerReview(worker.shell, readState, task.worker);
+      }
+      return initiativeReview(
+        ownPullRequests(task.worker.pullRequests).map((pullRequest) => ({
+          state:
+            pullRequest.state === "merged"
+              ? "merged"
+              : (readState(pullRequest) ?? pullRequest.state),
+        })),
+      );
+    };
     return {
       task,
       stage,
@@ -125,6 +151,12 @@ export function initiativeTaskRows(input: {
         (task.worker.gone === null
           ? worker?.shell.status === "failed" || worker?.shell.lastTurnFailed === true
           : isGoneAfterFailure(task.worker)),
+      review: stage === "in-review" ? review() : null,
+      completedAt:
+        stage !== "done"
+          ? null
+          : (task.resolution?.at ??
+            (worker === undefined ? null : initiativeWorkerCompletedAt(worker.shell))),
     };
   });
 }
