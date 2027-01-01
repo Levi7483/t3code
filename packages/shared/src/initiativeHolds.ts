@@ -106,8 +106,8 @@ export interface IdleCapacity {
   readonly running: number;
   readonly free: number;
   /**
-   * What the user can do, and the tasks that this alone lets start in the end, those nearest to the
-   * root first. None when each of them needs something else of the user too.
+   * Everything the user has to do, each with the tasks that it alone lets start in the end, those
+   * nearest to the root first. None when each of them needs something else of the user too.
    */
   readonly actions: ReadonlyArray<{
     readonly rootId: InitiativeTaskId;
@@ -405,25 +405,28 @@ export const idleCapacity = (list: InitiativeTaskListResult): IdleCapacity | nul
       ? 0
       : 1 + depthOf(hold.taskId);
   };
-  /** The task behind each thing the user has to do before this one can start, once for each. */
+  /** Each thing the user has to do before this task can start, with the task it is done to. */
   const needsOf = (id: InitiativeTaskId) => {
-    const needs: Array<InitiativeTaskId> = [];
+    const needs: Array<{ readonly rootId: InitiativeTaskId; readonly remedy: TaskHoldRemedy }> = [];
     const seen = new Set([id]);
     const visit = (task: InitiativeTask) => {
       if (task.plan === undefined) return;
       const waiting = task.plan.waiting?.kind === "tasks" ? task.plan.waiting : null;
-      if (waiting === null && holds.get(task.id)?.by === "user") needs.push(task.id);
+      const hold = holds.get(task.id);
+      if (waiting === null && hold?.by === "user") {
+        needs.push({ rootId: task.id, remedy: hold.remedy });
+      }
       for (const other of openWaitsOf(task.plan)) {
         if (seen.has(other)) continue;
         const next = byId.get(other);
         if (next === undefined) {
-          needs.push(task.id);
+          needs.push({ rootId: task.id, remedy: "remove-dependency" });
           continue;
         }
         seen.add(other);
         if (!holds.has(other)) {
           const { by, remedy } = standingOf(other, waiting?.findingBase === true);
-          if (by === "user") needs.push(other);
+          if (by === "user") needs.push({ rootId: other, remedy });
           // With a worker, what it waited for no longer matters.
           if (remedy !== "approve" && remedy !== "fix-problem") continue;
         }
@@ -440,11 +443,16 @@ export const idleCapacity = (list: InitiativeTaskListResult): IdleCapacity | nul
   for (const { id } of list.tasks) {
     const hold = holds.get(id);
     if (hold === undefined || hold.by !== "user") continue;
-    const rootId = hold.rootId ?? id;
-    const action = actions.get(rootId) ?? { remedy: hold.remedy, unblocks: [] };
-    const [need, ...others] = rootId === id ? [] : needsOf(id);
-    if (need === rootId && others.length === 0) action.unblocks.push(id);
-    actions.set(rootId, action);
+    const { rootId = id, remedy } = hold;
+    const needs = needsOf(id);
+    for (const need of [{ rootId, remedy }, ...needs]) {
+      if (!actions.has(need.rootId)) {
+        actions.set(need.rootId, { remedy: need.remedy, unblocks: [] });
+      }
+    }
+    if (rootId !== id && needs.length === 1 && needs[0]!.rootId === rootId) {
+      actions.get(rootId)!.unblocks.push(id);
+    }
   }
   return {
     limit,
