@@ -294,12 +294,12 @@ const childCase: McpToolUseCase = {
   expect: { calls: [{ tool: "link_pull_request" }], notCalls: ["watch_pull_request"] },
 };
 
-const decodeDeviceCase = Schema.decodeSync(Schema.fromJsonString(McpToolUseCase));
+const decodeToolUseCase = Schema.decodeSync(Schema.fromJsonString(McpToolUseCase));
 const browserCase = (id: string) =>
   NodeFS.readFileSync(new URL("./cases/browser-routing.ndjson", import.meta.url), "utf8")
     .trim()
     .split("\n")
-    .map((line) => decodeDeviceCase(line))
+    .map((line) => decodeToolUseCase(line))
     .find((c) => c.id === id)!;
 
 it("rebuilds the template from this checkout and sends a child T3's task prompt", () => {
@@ -596,13 +596,13 @@ const deviceCases = () =>
   NodeFS.readFileSync(new URL("./cases/device-manager.ndjson", import.meta.url), "utf8")
     .trim()
     .split("\n")
-    .map((line) => decodeDeviceCase(line));
+    .map((line) => decodeToolUseCase(line));
 
 const secretCases = () =>
   NodeFS.readFileSync(new URL("./cases/secrets.ndjson", import.meta.url), "utf8")
     .trim()
     .split("\n")
-    .map((line) => decodeDeviceCase(line));
+    .map((line) => decodeToolUseCase(line));
 
 const secretCase = (id: string) => secretCases().find((c) => c.id === id)!;
 const secretFailures = (id: string, run: Parameters<typeof gradeSample>[1]) =>
@@ -990,4 +990,55 @@ it.effect("fleet case worlds survive decoding and reach the product-backed runne
       if (id === "OWN-01") assert.equal(tools.owners[0]!.session, "t3-a062c547ef0b6bf8ee839b67");
     }
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "merge instruction simulation requires the original message and the exact reviewed batch",
+  () =>
+    Effect.gen(function* () {
+      const fixtures = NodeFS.readFileSync(
+        new URL("./cases/merge-instructions.ndjson", import.meta.url),
+        "utf8",
+      )
+        .trim()
+        .split("\n")
+        .map((line) => decodeToolUseCase(line));
+      const test = fixtures.find((c) => c.id === "merge-batch")!;
+      const sample = makeSample(
+        test,
+        buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false }),
+      );
+      const config = {
+        apiKey: "",
+        model: "claude-sonnet-5-5",
+        effort: "high",
+        maxSteps: 6,
+        shellModel: "claude-haiku-5-5",
+      } as const;
+      const name = "mcp__t3-code__pull_request_merge_from_instruction";
+      sample.tools.push({ name });
+      const pullRequests = [12, 13].map((number) => ({
+        number,
+        host: "github.com",
+        repository: "acme/app",
+        expectedHeadSha: number.toString(16).padStart(40, "0"),
+        expectedBaseBranch: "main",
+      }));
+      const messageId = "message-082";
+      const call = (input: unknown) =>
+        answerToolCall(sample, config, { type: "tool_use", id: "merge", name, input });
+      for (const input of [
+        { messageId: "relay", pullRequests },
+        { messageId, pullRequests: pullRequests.slice(1) },
+        { messageId, pullRequests: [...pullRequests, pullRequests[0]] },
+        {
+          messageId,
+          pullRequests: pullRequests.map((p) => ({ ...p, expectedHeadSha: "d".repeat(40) })),
+        },
+      ])
+        expect((yield* call(input)).is_error).toBe(true);
+      expect(sample.merged.size).toBe(0);
+      expect((yield* call({ messageId, pullRequests })).is_error).toBeFalsy();
+      expect([...sample.merged]).toEqual(["acme/app#12", "acme/app#13"]);
+    }).pipe(Effect.provide(FetchHttpClient.layer)),
 );

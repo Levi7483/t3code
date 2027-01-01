@@ -25,6 +25,7 @@ import { isMuseUsageLimitFailure } from "./usageLimits.ts";
 import { buildGoalFitPrompt, usableGoalFit } from "@t3tools/provider-core/server/goalFit";
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
 import {
+  fromRunner,
   generatedThreadTitle,
   investigationUnsupported,
   timeoutResponse,
@@ -329,8 +330,13 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
         }),
       ),
     );
-    const decodeOutput = Schema.decodeEffect(input.outputSchema);
-    return yield* decodeJson(extractJsonObject(response)).pipe(
+    const decodeOutput = Schema.decodeEffect(
+      input.outputSchema,
+      operation === "judgeMergeInstruction" ? { onExcessProperty: "error" } : undefined,
+    );
+    return yield* decodeJson(
+      operation === "judgeMergeInstruction" ? response : extractJsonObject(response),
+    ).pipe(
       Effect.flatMap(decodeOutput),
       Effect.mapError(
         (cause) =>
@@ -431,5 +437,6 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
     generateTranscriptionPostProcessing,
     findWaitingQuestions,
     judgeGoalFit,
+    judgeMergeInstruction: fromRunner("MuseTextGeneration", runMuseJson).judgeMergeInstruction,
   } satisfies ProviderTextGeneration;
 });

@@ -78,6 +78,7 @@ const CODEX_THREAD_SOURCE = {
   generateTranscriptionPostProcessing: "transcription_post_processing",
   findWaitingQuestions: "waiting_questions",
   judgeGoalFit: "goal_fit",
+  judgeMergeInstruction: "merge_instruction",
 } as const satisfies Record<TextGenerationOperations.Operation, string>;
 // Without it `codex exec` tags these threads "user", like a user's own chat. Codex 0.150 added it.
 const codexThreadSourceArgs = (
@@ -313,6 +314,11 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
         listed.find((candidate) => !candidate.isLegacy)?.slug ??
         listed[0]?.slug ??
         requestedModel;
+      if (operation === "judgeMergeInstruction" && model !== requestedModel)
+        return yield* new TextGenerationError({
+          operation,
+          detail: "The selected model isn't available.",
+        });
       // The selection's options were chosen for the requested model and may not fit a fallback.
       const fellBack = matchedModel === undefined && model !== requestedModel;
       const launchArgs = resolveCodexLaunchArgs(effectiveConfig.launchArgs, effectiveEnvironment);
@@ -370,6 +376,16 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
           ...(mcpServersOff && launchArgsSetMcpTable ? ["--config", mcpServersOff] : []),
           // After launch args, so a launch arg's enabled=true cannot turn a server back on.
           ...codexMcpServerOffFlags(enabledMcpServers),
+          ...(operation === "judgeMergeInstruction"
+            ? [
+                "--config",
+                "features.shell_tool=false",
+                "--config",
+                'web_search="disabled"',
+                "--config",
+                "features.multi_agent=false",
+              ]
+            : []),
           "--ephemeral",
           ...codexThreadSourceArgs(snapshot, operation),
           "--skip-git-repo-check",
@@ -463,7 +479,10 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
         ),
       );
 
-      const decodeOutput = Schema.decodeEffect(Schema.fromJsonString(outputSchemaJson));
+      const decodeOutput = Schema.decodeEffect(
+        Schema.fromJsonString(outputSchemaJson),
+        operation === "judgeMergeInstruction" ? { onExcessProperty: "error" } : undefined,
+      );
 
       return yield* fileSystem.readFileString(outputPath).pipe(
         Effect.mapError(

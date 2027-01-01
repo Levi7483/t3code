@@ -47,6 +47,10 @@ export const GitHubCredentialRepository = Context.Reference<{
   defaultValue: () => null,
 });
 
+export const SingleAttempt = Context.Reference<boolean>("github/SingleAttempt", {
+  defaultValue: () => false,
+});
+
 export class GitHubApiRequestError extends Schema.TaggedError<GitHubApiRequestError>()(
   "GitHubApiRequestError",
   { host: Schema.String, operation: Schema.String, cause: Schema.Defect() },
@@ -586,7 +590,7 @@ export const make = Effect.gen(function* () {
                   ),
               }),
             );
-            if (held.fromApp && refusedToApp(answer)) {
+            if (held.fromApp && refusedToApp(answer) && !(yield* SingleAttempt)) {
               const personal = yield* Effect.option(
                 personalCredential(host, (yield* GitHubCredentialRepository)?.repository ?? null),
               );

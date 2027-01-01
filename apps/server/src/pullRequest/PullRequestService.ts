@@ -92,6 +92,7 @@ import {
 import type { ThreadPullRequestKey } from "@t3tools/contracts/threadPullRequest";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { foldPullRequestCompletionSearch } from "@t3tools/shared/pullRequestComposerTrigger";
+import * as RepositoryOrigin from "../initiatives/RepositoryOrigin.ts";
 import * as RunPullRequestPolicy from "../initiatives/RunPullRequestPolicy.ts";
 import { mergeListSlices, parseResumePoint } from "../sourceControl/mergedListPage.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
@@ -104,6 +105,8 @@ import * as SourceControlProviderRegistry from "../sourceControl/SourceControlPr
 import type { SourceControlProviderContext } from "@t3tools/source-control-core/server/SourceControlProvider";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import {
+  type DirectMerge,
+  type InstructedMergeRead,
   type ProviderArtifacts,
   type ProviderChangeRequest,
   type ProviderChangeRequestDetail,
@@ -337,9 +340,13 @@ export class PullRequestService extends Context.Service<
     readonly changeBreakdown: (
       input: PullRequestRef,
     ) => Effect.Effect<PullRequestChangeBreakdown, PullRequestError>;
+    readonly readForInstructedMerge: (
+      input: PullRequestRef,
+    ) => Effect.Effect<InstructedMergeRead, PullRequestError>;
     readonly runAction: (
       input: PullRequestActionInput,
       caller: PullRequestCaller,
+      directOnly?: DirectMerge,
     ) => Effect.Effect<PullRequestSummary | undefined, PullRequestError>;
     /** Tails of the failing checks' logs, or only the named check's. */
     readonly checkLogs: (
@@ -353,6 +360,7 @@ export class PullRequestService extends Context.Service<
     readonly checkAction: (
       input: PullRequestActionInput,
       caller: PullRequestCaller,
+      source?: "origin",
     ) => Effect.Effect<void, PullRequestError>;
     /** What an autonomous run holds of what the action would touch. Null when that is nothing. */
     readonly heldPullRequest: (
@@ -834,6 +842,11 @@ function withRateLimitBackoff(
     ...(api.getFileRevisions === undefined
       ? {}
       : { getFileRevisions: wrap("getFileRevisions", api.getFileRevisions) }),
+    ...(api.readForInstructedMerge
+      ? {
+          readForInstructedMerge: interactive("readForInstructedMerge", api.readForInstructedMerge),
+        }
+      : {}),
     runAction: interactive("runAction", api.runAction),
     ...(api.getCheckLogs === undefined
       ? {}
@@ -1022,6 +1035,7 @@ const make = Effect.gen(function* () {
   const filesViewedStore = yield* PullRequestFilesViewed.PullRequestFilesViewedRepository;
   const readCache = yield* PullRequestReadCache.PullRequestReadCache;
   const clock = yield* Clock.Clock;
+  const origins = yield* RepositoryOrigin.RepositoryOrigin;
   const runPolicy = yield* RunPullRequestPolicy.RunPullRequestPolicy;
 
   /**
@@ -2459,8 +2473,8 @@ const make = Effect.gen(function* () {
     ...(changeRequest.mergeQueue === undefined ? {} : { mergeQueue: changeRequest.mergeQueue }),
   });
 
-  const summaryUncached: PullRequestService["Service"]["summary"] = (input) =>
-    requireProject(input).pipe(
+  const summaryUncached = (input: PullRequestRef, selected?: SupportedProject) =>
+    (selected ? Effect.succeed(selected) : requireProject(input)).pipe(
       Effect.flatMap((project) => {
         const providerInput = {
           cwd: project.project.workspaceRoot,
@@ -2845,8 +2859,8 @@ const make = Effect.gen(function* () {
 
   const checkAction: PullRequestService["Service"]["checkAction"] = Effect.fn(
     "PullRequestService.checkAction",
-  )(function* (input, caller) {
-    const project = yield* requireProject(input);
+  )(function* (input, caller, source) {
+    const project = yield* source === "origin" ? requireOrigin(input) : requireProject(input);
     yield* runPolicy.check({
       access: policyAccess(project, input.number),
       action: input.action,
@@ -2859,12 +2873,73 @@ const make = Effect.gen(function* () {
     readonly repository: string;
     readonly summary: PullRequestSummary | undefined;
   };
+  const requireOrigin = Effect.fn("PullRequestService.requireOrigin")(function* (
+    input: PullRequestRef,
+  ) {
+    const unsupported = new PullRequestOperationError({
+      operation: "resolveRepository",
+      detail:
+        "Only the selected project's github.com origin supports this merge. Review the pull request in the app.",
+    });
+    const { host, repository } = input;
+    if (host !== "github.com") return yield* unsupported;
+    const selected = yield* projects
+      .getShell(input.projectId)
+      .pipe(Effect.mapError(() => unsupported));
+    if (Option.isNone(selected)) return yield* unsupported;
+    const project = selected.value;
+    const origin = yield* origins
+      .keyOf(project.workspaceRoot)
+      .pipe(Effect.mapError(() => unsupported));
+    if (origin !== host + "/" + repository.toLowerCase()) return yield* unsupported;
+    const kind = sourceControlDefinitions.findByPublicHost(host)?.kind;
+    if (!kind) return yield* unsupported;
+    const api = yield* registry.get(kind);
+    if (!api?.readForInstructedMerge || api.servesHost?.(host) === false) return yield* unsupported;
+    return yield* withCredentialScope({
+      cursorKey: listCursorKey(host, repository),
+      project,
+      api: withRateLimitBackoff(api, host, rateLimits),
+      kind,
+      repository,
+      host,
+      remote: sourceControlDefinitions.repositoryKeyFromRemote("https://" + origin),
+      repositoryKey: null,
+    });
+  });
+  const readForInstructedMerge = Effect.fn("PullRequestService.readForInstructedMerge")(function* (
+    input: PullRequestRef,
+  ) {
+    const project = yield* requireOrigin(input);
+    return yield* project.api.readForInstructedMerge!({
+      cwd: project.project.workspaceRoot,
+      repository: project.repository,
+      host: project.host,
+      number: input.number,
+    }).pipe(Effect.mapError(toPullRequestError("detail")));
+  });
+
   const runAction = (
     input: PullRequestActionInput,
     caller: PullRequestCaller,
+    directOnly?: DirectMerge,
+    selected?: SupportedProject,
   ): Effect.Effect<ActionOutcome, PullRequestError> =>
-    requireProject(input).pipe(
+    (selected ? Effect.succeed(selected) : requireProject(input)).pipe(
       Effect.flatMap((project): Effect.Effect<ActionOutcome, PullRequestError> => {
+        if (
+          directOnly &&
+          (!selected ||
+            input.action !== "merge" ||
+            caller.kind !== "thread" ||
+            !input.expectedHeadSha)
+        )
+          return Effect.fail(
+            new PullRequestOperationError({
+              operation: "runAction",
+              detail: "Only a thread may request a pinned merge.",
+            }),
+          );
         if (input.action === "delete-branch" && project.api.capabilities.deleteBranch !== true) {
           return Effect.fail(
             new PullRequestOperationError({
@@ -3001,6 +3076,7 @@ const make = Effect.gen(function* () {
                       host: project.host,
                       number: input.number,
                       action: input.action,
+                      ...(directOnly ? { directOnly } : {}),
                       ...(removeAgentCreditsOnMerge ? { removeAgentCreditsOnMerge: true } : {}),
                       ...(input.stackNumber === undefined
                         ? {}
@@ -5319,11 +5395,18 @@ const make = Effect.gen(function* () {
 
   const runActionAndInvalidate: PullRequestService["Service"]["runAction"] = Effect.fn(
     "PullRequestService.runActionAndInvalidate",
-  )(function* (input, caller) {
-    const { project, ref } = yield* resolveCanonicalRef(input);
+  )(function* (input, caller, directOnly) {
+    const { project, ref } = directOnly
+      ? { project: yield* requireOrigin(input), ref: input }
+      : yield* resolveCanonicalRef(input);
     yield* invalidateRefCache(ref);
     // A refusal (e.g. a merge conflict) means readers hold stale state, so refresh them too.
-    const { repository, summary } = yield* runAction(input, caller).pipe(
+    const { repository, summary } = yield* runAction(
+      input,
+      caller,
+      directOnly,
+      directOnly ? project : undefined,
+    ).pipe(
       Effect.ensuring(invalidateRefCache(ref)),
       Effect.tapError(() =>
         invalidateRefAndEmit(ref, "mutation", {
@@ -5344,7 +5427,7 @@ const make = Effect.gen(function* () {
       const confirmed =
         merged?.mergedAt != null
           ? merged
-          : yield* summaryUncached({ ...input, repository }).pipe(
+          : yield* summaryUncached({ ...input, repository }, directOnly ? project : undefined).pipe(
               Effect.map((reread) => (reread.state === "merged" ? reread : merged)),
               Effect.catch((error) =>
                 Effect.logWarning("failed to confirm pull request merge", { error }).pipe(
@@ -5571,6 +5654,7 @@ const make = Effect.gen(function* () {
     changeBreakdown: credentialCached((input) =>
       Cache.get(changeBreakdownCache, refCacheKey(input)),
     ),
+    readForInstructedMerge,
     runAction: runActionAndInvalidate,
     heldPullRequest,
     checkAction,

@@ -983,6 +983,49 @@ const MergePullRequestTool = Tool.make("pull_request_merge", {
   .annotate(Tool.OpenWorld, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWithoutForge);
 
+const InstructedMergeTarget = Schema.Struct({
+  host: TrimmedNonEmptyString,
+  repository: TrimmedNonEmptyString,
+  number: PositiveInt,
+  expectedHeadSha: Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/)),
+  expectedBaseBranch: TrimmedNonEmptyString,
+});
+const MergeFromInstructionTool = Tool.make("pull_request_merge_from_instruction", {
+  description:
+    "Coordinator only. Merge the PRs the user requested here. Cite their original messageId from t3_thread_read and each reviewed headSha and baseBranch from pull_request_read. Check every result.",
+  parameters: Schema.Struct({
+    messageId: TrimmedNonEmptyString,
+    pullRequests: Schema.Array(InstructedMergeTarget).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(50),
+    ),
+  }),
+  success: Schema.Struct({
+    messageId: Schema.String,
+    results: Schema.Array(
+      Schema.Struct({
+        ...InstructedMergeTarget.fields,
+        status: Schema.Literals(["merged", "refused", "skipped", "already-used", "unknown"]),
+        reason: Schema.String,
+        checks: Schema.optional(
+          Schema.Literals(["none", "passing", "pending", "failing", "unknown"]),
+        ),
+      }),
+    ),
+  }),
+  failure: PullRequestToolError,
+  dependencies: forgeDependencies,
+})
+  .annotate(Tool.Title, "Merge pull requests from a user instruction")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(
+    McpSchema.EnabledWhen,
+    () => McpInvocationContext.onlyForCoordinator() && McpInvocationContext.hiddenWithoutForge(),
+  );
+
 export const CheckLogsResult = Schema.Struct({
   ...PullRequestIdentity,
   checks: Schema.Array(
@@ -1065,6 +1108,7 @@ export const PullRequestsToolkit = Toolkit.make(
   RespondToPullRequestTool,
   ReviewPullRequestTool,
   MergePullRequestTool,
+  MergeFromInstructionTool,
   CheckLogsTool,
   RerunChecksTool,
 );

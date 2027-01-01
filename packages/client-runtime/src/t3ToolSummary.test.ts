@@ -53,3 +53,21 @@ describe("summarizeT3ToolCalls", () => {
     });
   });
 });
+
+it("merge instruction summaries never count refused or missing outcomes as merged", () => {
+  const call = (statuses: string[]) =>
+    completed(
+      { messageId: "user", pullRequests: [{}, {}] },
+      { results: statuses.map((status) => ({ status })) },
+    );
+  for (const statuses of [["refused", "unknown"], ["merged", "skipped"], []])
+    expect(summarizeT3ToolCalls("merge-pr", [call(statuses)]).label).toBe(
+      "Tried to merge 2 pull requests",
+    );
+  expect(summarizeT3ToolCalls("merge-pr", [call(["merged", "merged"])]).label).toBe(
+    "Merged 2 pull requests",
+  );
+  expect(summarizeT3ToolCalls("merge-pr", [completed({}, { state: "merged" })]).label).toBe(
+    "Merged 1 pull request",
+  );
+});

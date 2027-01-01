@@ -46,6 +46,8 @@ import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceService from "../device/DeviceService.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
+import * as InitiativeMergeService from "../initiatives/InitiativeMergeService.ts";
+import * as RepositoryOrigin from "../initiatives/RepositoryOrigin.ts";
 import * as InitiativeRuns from "../initiatives/InitiativeRuns.ts";
 import * as InitiativeStore from "../initiatives/InitiativeStore.ts";
 import * as MilestoneEvents from "../milestones/MilestoneEvents.ts";
@@ -1836,7 +1838,9 @@ export const layerTools = Layer.mergeAll(
   layerInitiativeLinearToolkit,
   layerPreviewControlsRegistration,
   layerWorktreeToolkitRegistration,
-  layerPullRequestsToolkit,
+  layerPullRequestsToolkit.pipe(
+    Layer.provide(InitiativeMergeService.layer.pipe(Layer.provide(RepositoryOrigin.layer))),
+  ),
   layerIssuesToolkit,
   layerDeviceToolkit,
   layerHtmlToolkit,

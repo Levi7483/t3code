@@ -177,7 +177,35 @@ export interface GoalFitResult {
   reason: string;
 }
 
+export interface MergeInstructionInput {
+  cwd: string;
+  modelSelection: ModelSelection;
+  projectId?: ProjectId;
+  instruction: string;
+  previous: string;
+  context: readonly string[];
+  automatic: boolean;
+  later: readonly string[];
+  pullRequests: ReadonlyArray<{
+    host: string;
+    repository: string;
+    number: number;
+    expectedBaseBranch: string;
+    expectedHeadSha: string;
+  }>;
+}
+
 export interface ProviderTextGeneration {
+  readonly judgeMergeInstruction: (input: MergeInstructionInput) => Effect.Effect<
+    {
+      readonly decisions: ReadonlyArray<{
+        readonly number: number;
+        readonly verdict: "yes" | "no" | "unsure";
+      }>;
+    },
+    TextGenerationError
+  >;
+
   readonly generateTranscriptionPostProcessing: (
     input: TranscriptionPostProcessingInput,
   ) => Effect.Effect<TranscriptionPostProcessingResult, TextGenerationError>;

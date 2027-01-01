@@ -52,6 +52,7 @@ import {
 import { taskPlanRow } from "../../../../testkit/InitiativeRunRows.ts";
 import { layerRunPullRequestPolicy } from "../../../../testkit/PullRequestServiceHarness.ts";
 import * as GitManager from "../../../git/GitManager.ts";
+import * as InitiativeMergeService from "../../../initiatives/InitiativeMergeService.ts";
 import * as RunPullRequestPolicy from "../../../initiatives/RunPullRequestPolicy.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as PullRequestSyncReactor from "../../../orchestration-v2/PullRequestSyncReactor.ts";
@@ -224,6 +225,9 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
       return { sequence: 1, storedEvents: [] };
     });
   const layerDependencies = Layer.mergeAll(
+    Layer.succeed(InitiativeMergeService.InitiativeMergeService, {
+      merge: () => Effect.die("unexpected instructed merge"),
+    }),
     Layer.succeed(RunPullRequestPolicy.RunPullRequestPolicy, policy),
     Layer.succeed(
       PullRequestSyncReactor.PullRequestSyncReactor,

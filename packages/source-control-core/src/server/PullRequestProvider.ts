@@ -383,7 +383,32 @@ export interface ProviderArtifacts {
   readonly hasNextPage: boolean;
 }
 
+export interface InstructedMergeRead {
+  repository: string;
+  number: number;
+  headSha: string;
+  headBranch: string;
+  fromFork: boolean;
+  baseBranch: string;
+  defaultBranch: string;
+  createdAt: string;
+  state: PullRequestState;
+  checks: "none" | "passing" | "pending" | "failing" | "unknown";
+  blocker: string | null;
+  stack: { number: number; below: readonly number[] } | null;
+}
+
+export interface DirectMerge {
+  readonly expectedBaseBranch: string;
+  readonly beforeSend: (current: InstructedMergeRead) => Effect.Effect<boolean>;
+  readonly onRefusal: (reason: "changed" | "declined") => void;
+}
+
 export interface PullRequestProviderApi {
+  readonly readForInstructedMerge?: (
+    input: ProviderRepositoryRef & { number: number },
+  ) => Effect.Effect<InstructedMergeRead, PullRequestProviderError>;
+
   readonly withVerifiedCredential?: <A, E, R>(
     /** `repository` lets a host pick the credential that can reach it. */
     input: { readonly cwd: string; readonly host: string; readonly repository?: string },
@@ -660,6 +685,7 @@ export interface PullRequestProviderApi {
     input: ProviderRepositoryRef & {
       readonly number: number;
       readonly action: PullRequestAction;
+      readonly directOnly?: DirectMerge;
       readonly stackNumber?: number;
       readonly expectedStackHeads?: ReadonlyArray<PullRequestStackHead>;
       /** Hosts that can pin a merge to a head commit do; the caller has already checked it. */

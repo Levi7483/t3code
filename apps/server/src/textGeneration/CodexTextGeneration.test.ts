@@ -253,6 +253,40 @@ it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
       ),
   );
 
+  it.effect("merge instruction refuses a Codex model substitution", () =>
+    withFakeCodexEnv(
+      {
+        models: ["other"],
+        defaultModel: "other",
+        output: JSON.stringify({ decisions: [{ number: 1, verdict: "yes" }] }),
+      },
+      (service) =>
+        Effect.gen(function* () {
+          const rejected = yield* Effect.flip(
+            service.judgeMergeInstruction({
+              cwd: process.cwd(),
+              modelSelection: createModelSelection(ProviderInstanceId.make("codex"), "missing"),
+              instruction: "merge them",
+              previous: "",
+              context: ["#1"],
+              automatic: false,
+              later: [],
+              pullRequests: [
+                {
+                  host: "github.com",
+                  repository: "acme/web",
+                  number: 1,
+                  expectedHeadSha: "a".repeat(40),
+                  expectedBaseBranch: "main",
+                },
+              ],
+            }),
+          );
+          expect(rejected.detail).toMatch(/model/i);
+        }),
+    ),
+  );
+
   it.effect("preserves custom PR instructions while allowing checkout inspection", () =>
     withFakeCodexEnv(
       {

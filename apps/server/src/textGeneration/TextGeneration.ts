@@ -7,7 +7,10 @@ import { TextGenerationError } from "@t3tools/contracts/git";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { isProviderAvailable, isProviderTextGenerationCapable } from "@t3tools/contracts/server";
-import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
+import {
+  resolveProjectProviderInstanceEnabled,
+  resolveTextGenerationSelectionEnabled,
+} from "@t3tools/contracts/settings";
 import * as DateTime from "effect/DateTime";
 import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 import { fallbackTextGenerationModelSelection } from "@t3tools/shared/serverSettings";
@@ -53,7 +56,8 @@ type TextGenerationOp =
   | "generateReviewGuide"
   | "generateTranscriptionPostProcessing"
   | "findWaitingQuestions"
-  | "judgeGoalFit";
+  | "judgeGoalFit"
+  | "judgeMergeInstruction";
 
 const resolveInstance = (
   registry: ProviderInstanceRegistry.ProviderInstanceRegistry["Service"],
@@ -92,6 +96,19 @@ export const make = Effect.gen(function* () {
     const textGenerator = yield* textGenerators.runner(selection.instanceId);
     const rejectedId = selection.instanceId;
     if (textGenerator !== undefined && operation !== "generateReviewGuide") {
+      if (
+        operation === "judgeMergeInstruction" &&
+        !(yield* serverSettings.getSettings.pipe(
+          Effect.map((settings) =>
+            resolveTextGenerationSelectionEnabled(settings, projectId ?? null, rejectedId),
+          ),
+          Effect.orElseSucceed(() => false),
+        ))
+      )
+        return yield* new TextGenerationError({
+          operation,
+          detail: "The selected text generator is unavailable.",
+        });
       return yield* invoke(
         TextGenerationOperations.fromRunner("TextGenerator", textGenerator),
         selection,
@@ -122,7 +139,7 @@ export const make = Effect.gen(function* () {
           (selected.status === "error" &&
             (!selected.installed || selected.auth.status === "unauthenticated"))));
     // The user chose who checks the coordinator, so another model's answer wouldn't be that check.
-    if (operation === "judgeGoalFit") {
+    if (operation === "judgeGoalFit" || operation === "judgeMergeInstruction") {
       const isUsable =
         selected !== undefined &&
         isProviderAvailable(selected) &&
@@ -261,6 +278,11 @@ export const make = Effect.gen(function* () {
         input.modelSelection,
         input.projectId,
         (service, modelSelection) => service.findWaitingQuestions({ ...input, modelSelection }),
+      );
+    }),
+    judgeMergeInstruction: Effect.fn("TextGeneration.judgeMergeInstruction")(function (input) {
+      return generate("judgeMergeInstruction", input.modelSelection, input.projectId, (service) =>
+        service.judgeMergeInstruction(input),
       );
     }),
     judgeGoalFit: Effect.fn("TextGeneration.judgeGoalFit")(function (input) {

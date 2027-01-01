@@ -399,6 +399,8 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
       ),
     findWaitingQuestions: (value) =>
       protect("findWaitingQuestions", nativeGeneration.findWaitingQuestions(value)),
+    judgeMergeInstruction: (value) =>
+      protect("judgeMergeInstruction", nativeGeneration.judgeMergeInstruction(value)),
     judgeGoalFit: (value) => protect("judgeGoalFit", nativeGeneration.judgeGoalFit(value)),
   };
   return {

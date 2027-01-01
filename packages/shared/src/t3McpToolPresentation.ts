@@ -226,6 +226,11 @@ const T3_MCP_TOOL_DEFINITIONS = {
     "merge-pr",
     "pull-request",
   ),
+  pull_request_merge_from_instruction: tool(
+    ["Merge", "Merging", "Checked", "pull requests"],
+    "merge-pr",
+    "pull-request",
+  ),
   orchestrator_capabilities: tool(
     ["Get", "Getting", "Got", "orchestration capabilities"],
     "capabilities",

@@ -2046,6 +2046,9 @@
     ]
   ],
   "a9da49acd7d1e1d6": [["status", "select", { "completed": "Solicitó bifurcar este hilo", "declined": "Se rechazó bifurcar este hilo", "failed": "No se pudo bifurcar este hilo", "inProgress": "Bifurcando este hilo", "other": "Bifurcando este hilo", "stopped": "Se dejó de bifurcar este hilo" }]],
+  "2e02c973ce180469": [
+    ["status", "select", { "completed": "Comprobó las pull requests", "declined": "Se rechazó fusionar las pull requests", "failed": "No se pudieron fusionar las pull requests", "inProgress": "Fusionando pull requests", "other": "Fusionando pull requests", "stopped": "Se dejó de fusionar las pull requests" }]
+  ],
   "2d72420ac8793d3f": [
     [
       "status",
@@ -2381,6 +2384,7 @@
   "1650099f658e2d29": "Responder en una pull request",
   "39521aab44a1af98": "Revisar una pull request",
   "38fde2d59c82c5f1": "Fusionar una pull request",
+  "149ec3ab001bd12b": "Fusionar pull requests",
   "22f467e9b33118ac": "Leer registros de CI",
   "19a158e0e79f75a5": "Volver a ejecutar CI",
   "c0ccdf04ac123a4d": "Listar issues",

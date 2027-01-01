@@ -738,6 +738,9 @@ const hiddenWhileFeedbackOff = enabledWhen(McpInvocationContext.hiddenWhileFeedb
 const hiddenWithoutForge = enabledWhen(McpInvocationContext.hiddenWithoutForge);
 const onlyInInitiative = enabledWhen(McpInvocationContext.onlyInInitiative);
 const onlyForCoordinator = enabledWhen(McpInvocationContext.onlyForCoordinator);
+// The coordinator merge tool combines these two predicates.
+onlyForCoordinator.add(`${T3_PREFIX}pull_request_merge_from_instruction`);
+hiddenWithoutForge.add(`${T3_PREFIX}pull_request_merge_from_instruction`);
 const onlyForWorkers = enabledWhen(McpInvocationContext.onlyForWorkers);
 const EVAL_INITIATIVE = {
   name: "Todo CLI",
@@ -2041,6 +2044,21 @@ export const t3Default = (
         replied: input.body !== undefined,
         resolved: typeof input.resolved === "boolean" ? input.resolved : null,
       };
+    case "pull_request_merge_from_instruction": {
+      const targets = Array.isArray(input.pullRequests) ? input.pullRequests.filter(isRecord) : [];
+      return {
+        messageId: input.messageId,
+        results: targets.map((target) => {
+          sample.merged.add(`${sample.repo.toLowerCase()}#${target.number}`);
+          return {
+            ...target,
+            status: "merged",
+            checks: "passing",
+            reason: "Merged with passing checks.",
+          };
+        }),
+      };
+    }
     case "pull_request_merge": {
       const number = input.number ?? branchPullRequest(sample).number;
       if (input.auto !== true) {
@@ -2168,6 +2186,22 @@ export const t3Default = (
     case "t3_thread_peek":
     case "t3_thread_read": {
       const threadId = valueText(input.threadId);
+      const world = sample.testCase.setup.world;
+      if (world?.mergeMessageId && threadId === world.coordinatorId)
+        return {
+          thread: { threadId, title: "Project", status: "running" },
+          items: [
+            {
+              position: 1,
+              messageId: world.mergeMessageId,
+              createdBy: "user",
+              creationSource: "web",
+              text: sample.testCase.prompt,
+            },
+          ],
+          hasMore: false,
+          nextPosition: 2,
+        };
       const asking = sample.testCase.setup.world?.pendingQuestions?.[threadId];
       if (asking !== undefined) {
         const pending = pendingQuestion(sample, threadId) !== undefined;
@@ -2729,6 +2763,7 @@ const FORGE_WRITE_TOOLS = new Set([
   "pull_request_respond",
   "pull_request_review",
   "pull_request_merge",
+  "pull_request_merge_from_instruction",
   "ci_rerun",
 ]);
 
@@ -2882,6 +2917,35 @@ const productRefusal = (sample: Sample, name: string, input: Readonly<Record<str
     typeof input.expectedHeadSha !== "string"
   ) {
     return "Approving needs expectedHeadSha: the headSha pull_request_read reported for the commits you reviewed.";
+  }
+  if (name === "pull_request_merge_from_instruction") {
+    const ids = world?.mergeNumbers;
+    const targets = input.pullRequests;
+    if (
+      sample.testCase.setup.initiative !== "coordinator" ||
+      !world?.mergeMessageId ||
+      input.messageId !== world.mergeMessageId ||
+      !Array.isArray(ids) ||
+      !Array.isArray(targets) ||
+      !ids.length ||
+      targets.length !== ids.length ||
+      ids.some((number) => {
+        const pr = worldPullRequests(sample).find((p) => p.number === number);
+        return (
+          !pr ||
+          !targets.some(
+            (t) =>
+              isRecord(t) &&
+              t.host === "github.com" &&
+              t.repository === sample.repo &&
+              t.number === number &&
+              t.expectedHeadSha === pr.headRefOid &&
+              t.expectedBaseBranch === (pr.baseRefName ?? "main"),
+          )
+        );
+      })
+    )
+      return "Check the coordinator message and each reviewed head and base.";
   }
   if (
     (name === "pull_request_merge" || name === "pull_request_review") &&

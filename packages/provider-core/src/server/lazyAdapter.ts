@@ -233,6 +233,10 @@ export const makeLazyProviderTextGeneration = Effect.fn("ProviderTextGeneration.
         Effect.flatMap(resolve("findWaitingQuestions"), (service) =>
           service.findWaitingQuestions(input),
         ),
+      judgeMergeInstruction: (input) =>
+        Effect.flatMap(resolve("judgeMergeInstruction"), (service) =>
+          service.judgeMergeInstruction(input),
+        ),
       judgeGoalFit: (input) =>
         Effect.flatMap(resolve("judgeGoalFit"), (service) => service.judgeGoalFit(input)),
     } satisfies ProviderTextGeneration;

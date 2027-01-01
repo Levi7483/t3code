@@ -5129,6 +5129,9 @@
     ]
   ],
   "a9da49acd7d1e1d6": [["status", "select", { "completed": "Fork de ce fil demandé", "declined": "Refus de forker ce fil", "failed": "Impossible de forker ce fil", "inProgress": "Fork de ce fil", "other": "Fork de ce fil", "stopped": "Arrêt du fork de ce fil" }]],
+  "2e02c973ce180469": [
+    ["status", "select", { "completed": "Pull requests vérifiées", "declined": "Refus de fusionner les pull requests", "failed": "Impossible de fusionner les pull requests", "inProgress": "Fusion des pull requests", "other": "Fusion des pull requests", "stopped": "Arrêt de la fusion des pull requests" }]
+  ],
   "2d72420ac8793d3f": [
     [
       "status",
@@ -5487,6 +5490,7 @@
   "1650099f658e2d29": "Répondre sur une pull request",
   "39521aab44a1af98": "Relire une pull request",
   "38fde2d59c82c5f1": "Fusionner une pull request",
+  "149ec3ab001bd12b": "Fusionner des pull requests",
   "22f467e9b33118ac": "Lire les journaux CI",
   "19a158e0e79f75a5": "Relancer la CI",
   "c0ccdf04ac123a4d": "Lister les tickets",
