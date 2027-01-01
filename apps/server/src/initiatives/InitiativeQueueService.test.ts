@@ -3256,7 +3256,12 @@ it.effect("a limit set while two workers are fetched lets one start, and the oth
       const server = yield* t3.serve;
       yield* pass;
       for (const { reached } of fetching) yield* reached;
-      yield* website.control({ action: "set-limit", limit: 1 });
+      // Neither counts as running yet, as one of them won't start.
+      expect(yield* website.control({ action: "set-limit", limit: 1 })).toEqual({
+        applied: true,
+        running: 0,
+        message: "At most 1 run at once. The user's limit stays 3.",
+      });
       for (const { release } of fetching) yield* release;
       yield* TestClock.adjust("1 milli");
       expect((yield* t3.workersOf(website)).length).toBeLessThanOrEqual(1);
@@ -3311,10 +3316,36 @@ it.effect("a base that became readable during a hold is found once the hold ends
       yield* pass;
       t3.outside.bases.set("On A", { ...known, base: on(headOf("a", 1)) });
       yield* TestClock.adjust("160 seconds");
+      expect(t3.started()).toEqual([]);
       // Another reason hides the hold here, and must not make the queue miss its end.
       expect((yield* server.shows(website)).tasks["On A"]).toEqual(unread);
       expect(t3.resolved).toEqual(["On A"]);
       yield* TestClock.adjust("30 seconds");
+      expect(t3.resolved).toEqual(["On A", "On A"]);
+      expect(t3.started()).toEqual(["On A"]);
+    }),
+  ),
+);
+
+it.effect("a hold shorter than the wait between two looks doesn't delay a base's next one", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const website = yield* t3.create();
+      yield* t3.run(website);
+      yield* t3.finished(website, "A");
+      yield* t3.plan(website, [proposal("On A", { waitsFor: ["A"] })]);
+      const known = { signature: "1", waitsFor: ["A"] };
+      const unread = { kind: "base", taskIds: [taskId("A")], reason: "unread" } as const;
+      t3.outside.bases.set("On A", { ...known, base: { kind: "wait", wait: unread } });
+      yield* t3.serve;
+      yield* pass;
+      const until = isoAfter(yield* DateTime.now, 30_000);
+      yield* website.control({ action: "hold", until });
+      t3.outside.bases.set("On A", { ...known, base: on(headOf("a", 1)) });
+      yield* TestClock.adjust("29 seconds");
+      expect(t3.resolved).toEqual(["On A"]);
+      expect(t3.started()).toEqual([]);
+      yield* TestClock.adjust("12 seconds");
       expect(t3.resolved).toEqual(["On A", "On A"]);
       expect(t3.started()).toEqual(["On A"]);
     }),

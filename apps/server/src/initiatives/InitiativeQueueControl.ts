@@ -50,7 +50,7 @@ export const QueueControlResult = Schema.Struct({
   /** False when it was refused, and then nothing changed. */
   applied: Schema.Boolean,
   message: Schema.String,
-  /** Workers that run or are being started. No control stops them. */
+  /** Workers that run, which no control stops. One that is being started may still be held back. */
   running: Schema.Int,
 });
 
@@ -191,14 +191,6 @@ const make = Effect.gen(function* () {
     return facts;
   });
 
-  const countRunning = Effect.fnUntraced(function* (initiativeId: ThreadId) {
-    const [starting] = yield* sql<{ readonly count: number }>`
-      SELECT COUNT(*) AS "count" FROM initiative_task_plans
-      WHERE coordinator_thread_id = ${initiativeId} AND start_command_id IS NOT NULL
-    `;
-    return (yield* workerStart.countRunning(initiativeId)) + starting!.count;
-  });
-
   /** What the coordinator is told once its change is saved. */
   const appliedMessage = (
     action: ControlRequest["action"],
@@ -210,7 +202,7 @@ const make = Effect.gen(function* () {
       limit: facts.userLimit,
       coordinator: { seq: 0, limit, hold },
     });
-    const goOn = running === 0 ? [] : [`${running} running or starting now, which go on.`];
+    const goOn = running === 0 ? [] : [`${running} already running, and no control stops those.`];
     const done = {
       hold: [
         hold?.until == null
@@ -271,7 +263,7 @@ const make = Effect.gen(function* () {
           }
           const facts = yield* readFacts(initiativeId);
           const refusal = decideControl(facts, request);
-          const running = yield* countRunning(initiativeId);
+          const running = yield* workerStart.countRunning(initiativeId);
           yield* sql`INSERT INTO initiative_queue_actions ${sql.insert({
             coordinator_thread_id: initiativeId,
             request_id: requestId,

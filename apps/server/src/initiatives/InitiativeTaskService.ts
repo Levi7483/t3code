@@ -909,7 +909,7 @@ const make = Effect.gen(function* () {
     };
     return {
       limit,
-      stopped: reason === null || at === null ? null : { reason, at },
+      stopped: at === null ? null : { reason: reason ?? "The queue was stopped.", at },
       ...(coordinator === undefined ? {} : { coordinator }),
     };
   });

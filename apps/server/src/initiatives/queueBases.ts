@@ -103,6 +103,8 @@ export const makeQueueBases = Effect.gen(function* () {
   const messages = yield* RunMessages.RunMessages;
   const looks = new Map<ThreadId, Map<InitiativeTaskId, Look>>();
   const looking = new Set<string>();
+  /** The initiatives that their coordinator held at the last look. */
+  const held = new Set<ThreadId>();
 
   const lookOf = (initiativeId: ThreadId, id: InitiativeTaskId) => looks.get(initiativeId)?.get(id);
 
@@ -209,13 +211,18 @@ export const makeQueueBases = Effect.gen(function* () {
       limitOf: () => null,
       setupSpace: UNLIMITED_SPACE,
     };
+    // What was found before or during a hold can be old at its end, and nothing may wait for that.
+    const isHeld = shown.queue?.coordinator?.hold != null;
+    const hasHoldEnded = !isHeld && held.delete(initiativeId);
+    if (isHeld) held.add(initiativeId);
     let next = Infinity;
     for (const task of shown.tasks) {
       const { id, plan } = task;
       if (!decided.has(id) || startBlocker(plan!, free) !== null) continue;
       const last = known.get(id);
       const lookAt =
-        last?.signature === decided.get(id)!.signature
+        last?.signature === decided.get(id)!.signature &&
+        !(hasHoldEnded && last.base.kind === "wait")
           ? last.at + (last.base.kind === "wait" ? LOOK_AGAIN_MS : FOUND_MS)
           : 0;
       if (lookAt > nowMs) {

@@ -425,6 +425,30 @@ it.effect.each([
   ),
 );
 
+it.effect("of two Stops on an empty queue, the one pressed under a hold counts", () =>
+  withInitiative((website) =>
+    Effect.gen(function* () {
+      yield* website.control({ action: "hold", until: HOUR });
+      yield* stop(website);
+      yield* TestClock.adjust("2 hours");
+      yield* stop(website);
+      yield* approve(website, ["A"]);
+      expect(yield* waits(website)).toEqual({ A: { kind: "queue-stopped" } });
+    }),
+  ),
+);
+
+it.effect("a stop saved without a reason still holds the queue", () =>
+  withInitiative((website, kit) =>
+    Effect.gen(function* () {
+      yield* approve(website, ["A"]);
+      const at = yield* saveStop(kit, website, null);
+      expect(yield* waits(website)).toEqual({ A: { kind: "queue-stopped" } });
+      expect((yield* queueOf(website)).stopped).toEqual({ reason: "The queue was stopped.", at });
+    }),
+  ),
+);
+
 // C3, and E8 after a restart.
 it.effect("a request sent again after a restart gets its first answer and changes nothing", () =>
   Effect.gen(function* () {
@@ -616,10 +640,10 @@ it.effect("the answer says what goes on and what still holds the queue", () =>
       expect(yield* website.control({ action: "hold", until: HOUR })).toEqual({
         applied: true,
         running: 1,
-        message: `No new worker starts until ${HOUR}. 1 running or starting now, which go on. Still holding the queue: ${failed}`,
+        message: `No new worker starts until ${HOUR}. 1 already running, and no control stops those. Still holding the queue: ${failed}`,
       });
       expect((yield* website.control({ action: "set-limit", limit: 2 })).message).toBe(
-        `At most 2 run at once. The user's limit stays 3. 1 running or starting now, which go on. Still holding the queue: ${failed} You hold the queue until ${HOUR}: The disk is almost full`,
+        `At most 2 run at once. The user's limit stays 3. 1 already running, and no control stops those. Still holding the queue: ${failed} You hold the queue until ${HOUR}: The disk is almost full`,
       );
       expect((yield* website.control({ action: "continue", stoppedAt })).message).toBe(
         `The queue goes on. If two workers in a row fail again, only the user can continue it. Still holding the queue: You hold the queue until ${HOUR}: The disk is almost full`,
