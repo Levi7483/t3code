@@ -775,6 +775,19 @@ it.effect("a new one-way door holds a stack again at once, and nothing else", ()
   ),
 );
 
+it.effect("a question that nobody called a one-way or two-way door holds again as well", () =>
+  withLetGo((kit) =>
+    Effect.gen(function* () {
+      const { threadId } = (yield* kit.row(kit.runId, 12))!;
+      yield* kit.runs.record({ threadId, source: "question", question: "Delete the old data?" });
+      expect(yield* kit.runs.decisions(kit.runId)).toMatchObject([{ undoable: null }]);
+      yield* kit.pass(kit.runId);
+      expect(yield* kit.row(kit.runId, 12)).toMatchObject({ state: "held" });
+      expect(kit.host.writes).toEqual(["draft #12"]);
+    }),
+  ),
+);
+
 it.effect("pulling back is tried again each minute and after a restart, and the user is told", () =>
   withLetGo((kit) =>
     Effect.gen(function* () {
@@ -808,6 +821,13 @@ const MOMENTS = [
   { moment: "before T3 sends it", at: "beforeWrite", action: "works", sent: false },
   { moment: "while the host carries it out", at: "onWrite", action: "works", sent: true },
   { moment: "and the host's answer is lost", at: "onWrite", action: "loses-answer", sent: true },
+  {
+    moment: "and the host can't be read then",
+    at: "onWrite",
+    action: "works",
+    sent: true,
+    down: true,
+  },
   { moment: "and is answered at once", at: "onWrite", action: "works", sent: true, answer: true },
 ] as const;
 
@@ -827,6 +847,7 @@ it.effect.each(
           Effect.gen(function* () {
             host.action = action;
             yield* kit.newDoor();
+            host.down = "down" in moment;
             if (!("answer" in moment)) return;
             const { decisionId } = (yield* kit.runs.decisions(runId)).at(-1)!;
             yield* kit.runs.updateDecision(runId, decisionId, { answer: "keep" });
@@ -844,6 +865,7 @@ it.effect.each(
           sent ? [`enable-auto-merge #${number}`, `disable-auto-merge #${number}`] : [],
         );
         host.action = "works";
+        host.down = false;
         yield* kit.pass(runId);
         expect(host.writes).toEqual(["draft #12"]);
         expect(yield* kit.row(runId, 12)).toMatchObject({ state: "held", readyAt: null });
@@ -1328,16 +1350,23 @@ it.effect("what shares commits with one that is held again waits too, unless it 
       yield* repository.merge("feature-12", "feature-11");
       yield* repository.branch("feature-16", "feature-11");
       yield* repository.branch("feature-17", "feature-12");
-      for (const number of [11, 12, 16, 17]) yield* kit.hosted(number, { isDraft: false });
+      // #15 is approved with a commit that was written here on the branch of #12, and isn't below it.
+      const { checkout, git } = repository;
+      yield* git(checkout, "checkout", "--quiet", "-b", "feature-12");
+      yield* repository.addFile(checkout);
+      yield* git(checkout, "push", "--quiet", "origin", "feature-12:feature-15");
+      yield* git(checkout, "checkout", "--quiet", "main");
+      for (const number of [11, 12, 15, 16, 17]) yield* kit.hosted(number, { isDraft: false });
       const other = (yield* row(runId, 14))!.threadId!;
-      for (const number of [11, 17]) yield* kit.join(other, number);
+      for (const number of [11, 15, 17]) yield* kit.join(other, number);
       yield* kit.pass(runId);
-      for (const number of [11, 17]) yield* kit.letGo(number);
+      for (const number of [11, 15, 17]) yield* kit.letGo(number);
       // It comes while T3 looks at #13.
       once(host, "onRead")(kit.newDoor());
       for (const number of [13, 17, 12]) {
         expect(yield* merge(number)).toContain("finished its interview");
       }
+      expect(yield* merge(15)).toContain("also land #12");
       const approved = (yield* row(runId, 11))!;
       yield* kit.sql`UPDATE initiative_run_pull_requests SET ready_at = NULL,
         ready_error = 'HTTP 504' WHERE number = 11`;
