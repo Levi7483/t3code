@@ -52,10 +52,12 @@ export class InitiativeStore extends Context.Service<
       threadId: ThreadId,
     ) => Effect.Effect<InitiativeMembership | null, InitiativeError>;
     /**
-     * Whether the last server died while it archived this initiative, which this start undid. For
-     * recovery, whose setups were being ended by that archive.
+     * Whether the last server died while it archived this initiative. This server undoes that, so
+     * only recovery asks, whose setups that archive was ending.
      */
-    readonly archiveUndoneAtStart: (initiativeId: ThreadId) => boolean;
+    readonly wasBeingArchived: (initiativeId: ThreadId) => boolean;
+    /** Forgets those archives, once recovery has saved how the work they were ending ended. */
+    readonly finishUndoingArchives: Effect.Effect<void, InitiativeError>;
     /** Whether a supervised run is on, in which only the user answers this thread's questions. */
     readonly isSupervised: (threadId: ThreadId) => Effect.Effect<boolean, InitiativeError>;
     /**
@@ -133,13 +135,10 @@ const notFound = () =>
   new InitiativeError({ reason: "not-found", message: "Initiative not found." });
 
 const haltOf = (
-  row: Pick<StoredInitiative, "pausedAt" | "archiveStartedAt" | "archivedAt">,
+  row: Pick<StoredInitiative, "pausedAt" | "archivedAt">,
+  isArchiving: boolean,
 ): InitiativeHalt | null =>
-  row.archivedAt !== null || row.archiveStartedAt !== null
-    ? "archived"
-    : row.pausedAt !== null
-      ? "paused"
-      : null;
+  row.archivedAt !== null || isArchiving ? "archived" : row.pausedAt !== null ? "paused" : null;
 
 const toInitiative = (row: StoredInitiative): Initiative => ({
   id: ThreadId.make(row.id),
@@ -163,12 +162,13 @@ const make = Effect.gen(function* () {
   const changes = yield* PubSub.sliding<void>(1);
   const notifyChanged = PubSub.publish(changes, undefined).pipe(Effect.asVoid);
 
-  // Only an archive that a crash cut short is still marked when the server starts.
-  const undone = yield* sql<Pick<StoredInitiative, "id">>`
-    UPDATE initiatives SET archive_started_at = NULL WHERE archive_started_at IS NOT NULL
-    RETURNING coordinator_thread_id AS "id"
+  // Only an archive that a crash cut short is still marked when the server starts. It no longer
+  // counts here, and stays marked until recovery is done, in case this server dies before that.
+  const cut = yield* sql<Pick<StoredInitiative, "id" | "archiveStartedAt">>`
+    SELECT coordinator_thread_id AS "id", archive_started_at AS "archiveStartedAt"
+    FROM initiatives WHERE archive_started_at IS NOT NULL
   `.pipe(Effect.orDie);
-  const undoneArchives = new Set(undone.map(({ id }) => id));
+  const cutArchives = new Map(cut.map((row) => [row.id, row.archiveStartedAt]));
 
   const now = Effect.map(DateTime.now, DateTime.formatIso);
   // A name of only dots, which the encoding keeps, would be another folder.
@@ -238,7 +238,10 @@ const make = Effect.gen(function* () {
     return {
       initiativeId,
       role: initiativeId === threadId ? "coordinator" : "worker",
-      halt: haltOf(row),
+      halt: haltOf(
+        row,
+        row.archiveStartedAt !== null && row.archiveStartedAt !== cutArchives.get(row.id),
+      ),
     };
   });
 
@@ -358,6 +361,19 @@ const make = Effect.gen(function* () {
   )(function* (id, archiving) {
     yield* update(id, { archive_started_at: archiving ? yield* now : null });
   });
+
+  const finishUndoingArchives: InitiativeStore["Service"]["finishUndoingArchives"] = Effect.suspend(
+    () =>
+      cutArchives.size === 0
+        ? Effect.void
+        : sql`
+            UPDATE initiatives SET archive_started_at = NULL
+            WHERE coordinator_thread_id IN ${sql.in([...cutArchives.keys()])}
+          `.pipe(
+            Effect.mapError(saveFailed),
+            Effect.andThen(Effect.sync(() => cutArchives.clear())),
+          ),
+  );
 
   /** Reads and replaces MEMORY.md with no other write between the two. */
   const changeMemory = Effect.fn("InitiativeStore.changeMemory")(function* (
@@ -510,7 +526,8 @@ const make = Effect.gen(function* () {
   return InitiativeStore.of({
     planApproval,
     membershipOf,
-    archiveUndoneAtStart: (initiativeId) => undoneArchives.has(initiativeId),
+    wasBeingArchived: (initiativeId) => cutArchives.has(initiativeId),
+    finishUndoingArchives,
     isSupervised,
     contextFor,
     list,

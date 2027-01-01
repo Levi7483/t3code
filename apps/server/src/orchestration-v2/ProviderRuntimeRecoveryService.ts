@@ -1068,8 +1068,7 @@ export const make = Effect.gen(function* () {
         const setupCut =
           status !== "interrupted" || membership?.role !== "worker"
             ? "restart"
-            : membership.halt !== null ||
-                (trigger === "startup" && initiatives.archiveUndoneAtStart(membership.initiativeId))
+            : membership.halt !== null || initiatives.wasBeingArchived(membership.initiativeId)
               ? "halted"
               : (yield* restartStopRequested(
                     projections.getThreadRecords,
@@ -1754,7 +1753,13 @@ export const make = Effect.gen(function* () {
   );
 
   const recover = Effect.gen(function* () {
-    return (yield* reconcile("startup")) satisfies ProviderRuntimeRecoverySummary;
+    const summary = yield* reconcile("startup");
+    yield* initiatives.finishUndoingArchives.pipe(
+      Effect.mapError(
+        (cause) => new ProviderRuntimeRecoveryError({ operation: "reconcile", cause }),
+      ),
+    );
+    return summary satisfies ProviderRuntimeRecoverySummary;
   });
 
   return ProviderRuntimeRecoveryService.of({ reconcile, prepareForShutdown, recover });

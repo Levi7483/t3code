@@ -4,6 +4,7 @@ import type { CommandId, RunId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts/orchestrationV2";
 import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import type * as Effect from "effect/Effect";
 
 /** What a retry followed. Two failures with one key are the same failure. */
@@ -34,6 +35,25 @@ const SIGNAL = "coordinator-retry:";
 export const setupRetryNoticeId = (runId: RunId, commandId: CommandId, failureKey: string) => {
   const request = NodeCrypto.createHash("sha256").update(commandId).digest("hex").slice(0, 12);
   return derive.runSignalTurnItem({ runId, signal: `${SIGNAL}${failureKey}:${request}` });
+};
+
+/**
+ * Whether the coordinator asked for the setup that is under way. Every retry cancels the ending
+ * before it, and the coordinator's leaves its notice at that same time.
+ */
+export const isCoordinatorsRetry = (
+  runId: RunId,
+  turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
+) => {
+  const prefix = derive.runSignalTurnItem({ runId, signal: SIGNAL });
+  const retriedAt = Math.max(
+    ...turnItems.flatMap(({ status, updatedAt }) =>
+      status === "cancelled" ? [DateTime.toEpochMillis(updatedAt)] : [],
+    ),
+  );
+  return turnItems.some(
+    ({ id, updatedAt }) => id.startsWith(prefix) && DateTime.toEpochMillis(updatedAt) >= retriedAt,
+  );
 };
 
 /** What each of the coordinator's retries of this run followed. */

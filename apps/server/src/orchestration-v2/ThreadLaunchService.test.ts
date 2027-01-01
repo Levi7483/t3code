@@ -755,7 +755,8 @@ it.effect.each(["while that is at work", "before that is at work"] as const)(
             }),
           );
           const { threadId } = yield* launch;
-          const { runs } = yield* preparationSettled(threadId);
+          const { runs, thread } = yield* preparationSettled(threadId);
+          assert.isNotNull(thread.worktreePath);
           yield* tracker.awaitWorkspaceRelease(threadId);
           const { dispatch } = threads;
           vi.spyOn(threads, "dispatch").mockImplementation((command) =>
@@ -774,6 +775,7 @@ it.effect.each(["while that is at work", "before that is at work"] as const)(
           yield* tracker.awaitWorkspaceRelease(threadId);
           const settled = yield* threads.getThreadProjection(threadId);
           assert.deepEqual([settled.runs[0]?.status, holds.mock.calls.length], ["failed", 2]);
+          assert.equal(settled.thread.worktreePath, thread.worktreePath);
         }).pipe(Effect.provide(fixture.layer));
       }),
     ),

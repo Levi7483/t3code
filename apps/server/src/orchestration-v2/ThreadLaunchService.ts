@@ -77,6 +77,7 @@ import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { isCoordinatorsRetry } from "./CoordinatorSetupRetryDispatch.ts";
 import { isServerStartedWorker, parsePinnedBase } from "./InitiativeWorkerStartDispatch.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
@@ -379,11 +380,14 @@ function failureDetail(error: unknown): string {
 }
 
 /** The commit that a worker of an initiative starts from, also when its setup is tried again. */
-const serverPinnedBase = (input: SetupInput, threadId: ThreadId, baseRef: string) =>
-  isServerStartedWorker(threadId) || input.delegated ? parsePinnedBase(baseRef) : null;
+const serverPinnedBase = (
+  input: Pick<SetupInput, "delegated">,
+  threadId: ThreadId,
+  baseRef: string,
+) => (isServerStartedWorker(threadId) || input.delegated ? parsePinnedBase(baseRef) : null);
 
 /** The base as the setup card names it: `main`, not the full ref and commit saved for a worker. */
-const shownBaseRef = (input: SetupInput, threadId: ThreadId, baseRef: string) =>
+const shownBaseRef = (input: Pick<SetupInput, "delegated">, threadId: ThreadId, baseRef: string) =>
   serverPinnedBase(input, threadId, baseRef)?.refName.replace(/^refs\/(?:heads|remotes)\//, "") ??
   baseRef;
 
@@ -1962,7 +1966,10 @@ const make = Effect.gen(function* () {
         committedThread.worktreePath === null;
       const shouldSchedule = runId !== null || Option.isNone(launchReceipt) || resumesEmptyWorktree;
       const reservation = runId ?? input.commandId;
-      if (shouldSchedule && (yield* reservePreparation(reservation))) {
+      if (runId !== null && messageWasAlreadyAccepted) {
+        // What the thread has by now decides, not this request.
+        yield* prepareRun({ commandId: input.commandId, threadId, runId });
+      } else if (shouldSchedule && (yield* reservePreparation(reservation))) {
         yield* Effect.gen(function* () {
           // An overlapping retry may have bound a worktree and released the reservation
           // since `committedThread` was read; only a read under the reservation is current.
@@ -1987,26 +1994,16 @@ const make = Effect.gen(function* () {
             return yield* releasePreparation(reservation);
           }
           const boundWorktreePath = current?.thread.worktreePath ?? null;
-          // A retry prepares the workspace the accepted launch asked for, not the
-          // retry's own strategy, whose defaults may resolve differently.
-          const accepted = current?.runs.find((run) => run.id === runId)?.workspacePreparation;
-          const retryStrategy =
-            Option.isSome(launchReceipt) && accepted?.type === "root"
-              ? accepted
-              : workspaceStrategy;
           const preparationStrategy: ThreadLaunchWorkspaceStrategy =
             Option.isSome(launchReceipt) &&
-            (accepted?.type === "worktree" || accepted?.type === "existing_worktree")
-              ? accepted
-              : Option.isSome(launchReceipt) &&
-                  retryStrategy.type === "root" &&
-                  boundWorktreePath !== null
-                ? {
-                    type: "existing_worktree",
-                    worktreePath: boundWorktreePath,
-                    branch: retryStrategy.branch,
-                  }
-                : retryStrategy;
+            workspaceStrategy.type === "root" &&
+            boundWorktreePath !== null
+              ? {
+                  type: "existing_worktree",
+                  worktreePath: boundWorktreePath,
+                  branch: workspaceStrategy.branch,
+                }
+              : workspaceStrategy;
           // The thread's link decides, as it does when preparation is retried: a request
           // that reuses a thread names none.
           const { linkOrigin: _requestLinkOrigin, ...preparation } = input;
@@ -2030,12 +2027,11 @@ const make = Effect.gen(function* () {
                   current.thread,
                   acceptedMessages.find((message) => message.id === acceptedRun.userMessageId),
                 );
-          // An earlier attempt's commands are already recorded, so a repeated launch needs its
-          // own ids to bind a new worktree and to settle its run.
-          const commandId =
-            resumesEmptyWorktree || messageWasAlreadyAccepted
-              ? CommandId.make(`${input.commandId}:resume:${yield* randomUuidV4}`)
-              : input.commandId;
+          // The earlier attempt's workspace commands are already recorded, so a resumed
+          // setup needs its own ids to bind the new worktree.
+          const commandId = resumesEmptyWorktree
+            ? CommandId.make(`${input.commandId}:resume:${yield* randomUuidV4}`)
+            : input.commandId;
           yield* schedulePreparation(
             {
               ...preparation,
@@ -2133,12 +2129,39 @@ const make = Effect.gen(function* () {
     }).pipe(Effect.uninterruptible);
   }, Effect.scoped);
 
+  /**
+   * A coordinator's retry starts its worker from the commit that was saved for it. Whatever else
+   * sets up a delegated worker takes the branch as it is by then.
+   */
+  const workspaceFor = Effect.fn("ThreadLaunchService.workspaceFor")(function* (
+    thread: OrchestrationV2ThreadProjection["thread"],
+    runId: RunId,
+    requested: ThreadLaunchWorkspaceStrategy,
+  ) {
+    const delegated = isDelegatedAppThread(thread);
+    if (
+      requested.type !== "worktree" ||
+      isServerStartedWorker(thread.id) ||
+      serverPinnedBase({ delegated }, thread.id, requested.baseRef) === null
+    ) {
+      return requested;
+    }
+    const { turnItems } = yield* threads.getThreadRecords(thread.id, ["turnItems"], {
+      turnItemRunIds: [runId],
+      turnItemTypes: ["error", "run_interrupt_result", "system_notice"],
+    });
+    return isCoordinatorsRetry(runId, turnItems)
+      ? requested
+      : { ...requested, baseRef: shownBaseRef({ delegated }, thread.id, requested.baseRef) };
+  });
+
   const scheduleRunPreparation = Effect.fn("ThreadLaunchService.scheduleRunPreparation")(function* (
     input: ThreadLaunchPreparationInput,
     thread: OrchestrationV2ThreadProjection["thread"],
     run: OrchestrationV2ThreadProjection["runs"][number],
-    workspacePreparation: ThreadLaunchWorkspaceStrategy,
+    requested: ThreadLaunchWorkspaceStrategy,
   ) {
+    const workspacePreparation = yield* workspaceFor(thread, run.id, requested);
     const { messages } = yield* threads.getThreadRecords(input.threadId, ["messages"], {
       messageIds: [run.userMessageId],
     });
