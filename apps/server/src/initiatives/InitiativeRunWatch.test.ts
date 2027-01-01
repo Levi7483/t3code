@@ -3,6 +3,8 @@ import { CommandId, type ThreadId, TurnItemId } from "@t3tools/contracts/baseSch
 import type { InitiativeRunId } from "@t3tools/contracts/initiativeRun";
 import type { PullRequestAction } from "@t3tools/contracts/pullRequest";
 import type { ThreadPullRequestLinkSource } from "@t3tools/contracts/threadPullRequest";
+import { driver as gitLabDriver } from "@t3tools/source-control-gitlab/server/driver";
+import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -10,6 +12,9 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import {
@@ -23,7 +28,9 @@ import { follow } from "../../testkit/InitiativeRunHarness.ts";
 import { makeTurnItem, turnItemUpdatedEvent } from "../../testkit/PersistenceFixtures.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as ProcessRunner from "../processRunner.ts";
 import type { PullRequestCaller } from "../pullRequest/PullRequestCaller.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import * as InitiativeRunWatch from "./InitiativeRunWatch.ts";
 import * as RunPullRequestPolicy from "./RunPullRequestPolicy.ts";
@@ -1563,6 +1570,132 @@ it.effect.each([
       "gitlab",
     ),
   ),
+);
+
+/** What T3 writes on #12 goes out by the real GitLab code, as far as starting `glab`. */
+const withGlab = Effect.fn("withGlab")(function* (
+  { host }: Pick<HeldKit, "host">,
+  /** Goes on once `glab` runs for a path, until it is done. */
+  onGlab: (path: string) => Effect.Effect<void>,
+) {
+  const posts: Array<string> = [];
+  const queued = Deferred.makeUnsafe<void>();
+  const merge = {
+    iid: 12,
+    title: "t",
+    web_url: "https://gitlab.com/acme/web/-/merge_requests/12",
+    source_branch: "feature-12",
+    target_branch: "main",
+    created_at: "2026-07-01T00:00:00Z",
+    updated_at: "2026-07-01T00:00:00Z",
+    diff_refs: { base_sha: "base", head_sha: "head", start_sha: "start" },
+  };
+  const spawner = ChildProcessSpawner.make((command) =>
+    Effect.sync(() => {
+      const { args } = command as unknown as { readonly args: ReadonlyArray<string> };
+      const path = args[1]!.split("/").at(-1)!;
+      if (args.includes("POST")) posts.push(path);
+      const code = Effect.as(onGlab(path), ChildProcessSpawner.ExitCode(0));
+      return ChildProcessSpawner.makeHandle({
+        pid: ChildProcessSpawner.ProcessId(1),
+        exitCode: code,
+        exitStatus: Effect.map(code, (code) => ({ _tag: "Exited", code })),
+        isRunning: Effect.succeed(false),
+        kill: () => Effect.void,
+        unref: Effect.succeed(Effect.void),
+        stdin: Sink.drain,
+        stdout: Stream.encodeText(Stream.make(JSON.stringify(merge))),
+        stderr: Stream.empty,
+        all: Stream.empty,
+        getInputFd: () => Sink.drain,
+        getOutputFd: () => Stream.empty,
+      });
+    }),
+  );
+  const runner = yield* ProcessRunner.make().pipe(
+    Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+  );
+  const { run } = yield* VcsProcess.make.pipe(
+    Effect.provideService(ProcessRunner.ProcessRunner, runner),
+  );
+  const gitLab = yield* gitLabDriver.make.pipe(
+    Effect.provide(
+      TestSourceControlHost.layer({
+        process: {
+          run: (input) =>
+            Effect.andThen(
+              input.args.includes("POST") ? Deferred.succeed(queued, undefined) : Effect.void,
+              run(input),
+            ),
+        },
+      }),
+    ),
+  );
+  const { comment, submitReview } = gitLab.pullRequests!;
+  Object.assign(host.api, { comment, submitReview });
+  return { posts, queued, run };
+});
+
+it.effect("a merge command in a comment that waits for its turn isn't sent once it is held", () =>
+  withLetGo(
+    (kit) =>
+      Effect.gen(function* () {
+        const { runId, agent, pullRequests, ref } = kit;
+        const finish = Deferred.makeUnsafe<void>();
+        const { posts, queued, run } = yield* withGlab(kit, (path) =>
+          path === "slow" ? Deferred.await(finish) : Effect.void,
+        );
+        const others = yield* Effect.forkChild(
+          Effect.all(
+            Array.from({ length: 4 }, () =>
+              run({ operation: "test", command: "glab", args: ["api", "slow"], cwd: "/" }),
+            ),
+            { concurrency: "unbounded" },
+          ),
+          { startImmediately: true },
+        );
+        const comment = pullRequests.comment({ ...ref(12), body: "/merge" }, agent);
+        const waiting = yield* Effect.forkChild(Effect.exit(comment));
+        yield* Deferred.await(queued);
+        yield* kit.newDoor();
+        yield* kit.policy.syncHolds;
+        expect(yield* kit.row(runId, 12)).toMatchObject({ state: "held" });
+        expect(posts).toEqual([]);
+        yield* Deferred.succeed(finish, undefined);
+        yield* Fiber.join(others);
+        const exit = yield* Fiber.join(waiting);
+        expect(posts).toEqual([]);
+        expect(String(exit)).toContain('"/merge" would change its draft state or merge it');
+      }),
+    "gitlab",
+  ),
+);
+
+it.effect(
+  "a merge command in a review isn't sent after a comment of it during which it is held",
+  () =>
+    withLetGo(
+      (kit) =>
+        Effect.gen(function* () {
+          const { agent, pullRequests, ref } = kit;
+          const { posts } = yield* withGlab(kit, (path) =>
+            path === "discussions" ? kit.newDoor() : Effect.void,
+          );
+          const review = pullRequests.submitReview(
+            {
+              ...ref(12),
+              verdict: "comment",
+              body: "/merge",
+              comments: [{ path: "a.ts", position: { kind: "added", newLine: 1 }, body: "nit" }],
+            },
+            agent,
+          );
+          const exit = yield* Effect.exit(review);
+          expect(posts).toEqual(["discussions"]);
+          expect(String(exit)).toContain("Part of this may have been posted");
+        }),
+      "gitlab",
+    ),
 );
 
 it.effect("a title edit of one that is still ready on the host is no permission", () =>

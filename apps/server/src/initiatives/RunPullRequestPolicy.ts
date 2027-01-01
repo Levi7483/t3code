@@ -19,6 +19,7 @@ import type { SourceControlProviderKind } from "@t3tools/contracts/sourceControl
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import type { ProviderChangeRequestDetail } from "@t3tools/source-control-core/server/PullRequestProvider";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -279,6 +280,8 @@ const MORE_COMMITS =
   "Nothing was changed. The pull request got new commits while T3 checked it. Try again.";
 const HALF_DONE =
   "An earlier step of this, such as a rebase, may have gone through, but the pull request wasn't merged.";
+
+const HALF_POSTED = "Part of this may have been posted, but the rest wasn't sent.";
 
 /** How often one write is checked in full while what runs hold keeps changing. */
 const LOOKS = 3;
@@ -1490,11 +1493,12 @@ const make = Effect.gen(function* () {
                   ),
                 );
           const isHalfDone = write.stopped !== null && write.isSent && Exit.isFailure(exit);
-          const done = undone ?? (isHalfDone ? HALF_DONE : null);
-          if (found !== null && done !== null) {
+          const halfDone = operation === "runAction" ? HALF_DONE : HALF_POSTED;
+          const done = [undone ?? [], isHalfDone ? halfDone : []].flat().join(" ");
+          if (found !== null && done !== "") {
             return yield* refuse(found.refusal.replace(/^Nothing was (?:changed|sent)\./u, done));
           }
-          if (isHalfDone) return yield* refuse(`${HALF_DONE} Look at it, then try again.`);
+          if (isHalfDone) return yield* refuse(`${halfDone} Look at it, then try again.`);
           return yield* exit;
         }),
       );
@@ -1650,13 +1654,9 @@ const make = Effect.gen(function* () {
           ],
           check,
         },
+        // Hosts that act on text ask right before each post of it.
         (_, maySend) =>
-          // Its own reason is the one that the caller gets.
-          Effect.filterOrFail(
-            maySend,
-            (isAllowed) => isAllowed,
-            () => new PullRequestOperationError({ operation, detail: RUN_UNREAD }),
-          ).pipe(Effect.andThen(send)),
+          Effect.provideService(send, WriteGate.WriteGate, { ask: maySend, at: null }),
       );
     },
   );

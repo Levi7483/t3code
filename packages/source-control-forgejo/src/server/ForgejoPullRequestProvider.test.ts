@@ -90,7 +90,7 @@ const fastForwardOnlyProvider = (
           const [path, query] = input.path.split("?");
           const reply = (value: unknown) =>
             Effect.succeed(TestSourceControlHost.processOutput(JSON.stringify(value)));
-          if (input.method === "POST") {
+          if (input.method === "POST" || input.method === "PATCH") {
             return WriteGate.askBefore("request").pipe(
               Effect.mapError(
                 ({ detail }) => new ForgejoCli.ForgejoCliError({ command: "fj", cwd: "/", detail }),
@@ -218,6 +218,18 @@ it.effect.each(["merge", "enable-auto-merge"] as const)(
         );
       }
     }),
+);
+
+it.effect("doesn't send a title once it may no longer go out", () =>
+  Effect.gen(function* () {
+    const writes: Array<{ path: string; body: unknown }> = [];
+    const provider = yield* fastForwardOnlyProvider(writes);
+    const edit = provider.updateChangeRequest!({ ...fastForwardOnly, title: "Dates" });
+    const gate = { ask: Effect.succeed(false), at: null };
+    const exit = yield* Effect.exit(Effect.provideService(edit, WriteGate.WriteGate, gate));
+    assert.strictEqual(exit._tag, "Failure");
+    assert.deepStrictEqual(writes, []);
+  }),
 );
 
 it.effect("reads auto-merge state from the latest timeline schedule event", () =>

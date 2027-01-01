@@ -226,6 +226,12 @@ export const makeFakeHost = (kind: FakeHostKind = "github") => {
     read("getChangeRequest", () => pullRequests.get(number)!);
   const write = (name: string, { number }: { readonly number: number }) =>
     Effect.sync(() => void host.writes.push(`${name} #${number}`));
+  const ask = WriteGate.askBefore("request").pipe(
+    WriteGate.gated,
+    Effect.mapError(() => failed("runAction")),
+  );
+  const writeText = (name: string, input: { readonly number: number }) =>
+    ask.pipe(Effect.andThen(write(name, input)), Effect.andThen(Effect.suspend(() => host.onText)));
   const readInstructed = (number: number): InstructedMergeRead => {
     const { headSha, headBranch, baseBranch, createdAt, state } = pullRequests.get(number)!;
     return {
@@ -306,10 +312,6 @@ export const makeFakeHost = (kind: FakeHostKind = "github") => {
         const { directOnly } = input;
         if (directOnly && !(yield* directOnly.beforeSend(readInstructed(input.number))))
           return yield* failed("runAction");
-        const ask = WriteGate.askBefore("request").pipe(
-          WriteGate.gated,
-          Effect.mapError(() => failed("runAction")),
-        );
         yield* ask;
         if (host.onRebased !== null) {
           yield* write("rebase", input);
@@ -335,11 +337,11 @@ export const makeFakeHost = (kind: FakeHostKind = "github") => {
         host.set(input.number, change[input.action] ?? {});
         if (host.action === "loses-answer") return yield* failed("runAction");
       }),
-    updateChangeRequest: (input) => Effect.andThen(write("update", input), host.onText),
-    comment: (input) => Effect.andThen(write("comment", input), host.onText),
-    updateComment: (input) => Effect.andThen(write("update comment", input), host.onText),
-    submitReview: (input) => Effect.andThen(write("review", input), host.onText),
-    replyToThread: (input) => Effect.andThen(write("reply", input), host.onText),
+    updateChangeRequest: (input) => writeText("update", input),
+    comment: (input) => writeText("comment", input),
+    updateComment: (input) => writeText("update comment", input),
+    submitReview: (input) => writeText("review", input),
+    replyToThread: (input) => writeText("reply", input),
     setLabels: (input) => write("label", input),
   };
   return Object.assign(host, { api });

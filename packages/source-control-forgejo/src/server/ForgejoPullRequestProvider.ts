@@ -792,7 +792,7 @@ export const make = Effect.gen(function* () {
           ...(input.title === undefined ? {} : { title: input.title }),
           ...(input.body === undefined ? {} : { body: input.body }),
         },
-      }),
+      }).pipe(WriteGate.gated),
     comment: (input) =>
       write({
         ...input,
