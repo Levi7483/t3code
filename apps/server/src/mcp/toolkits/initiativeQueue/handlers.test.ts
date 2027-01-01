@@ -98,7 +98,13 @@ it.effect("the coordinator reads what holds its queue, and who can clear it", ()
           },
         ],
         stoppedAt: AT,
-        queued: [{ id: "Parser", title: "Parser", waiting: { kind: "queue-stopped" } }],
+        queued: [
+          {
+            id: "Parser",
+            title: "Parser",
+            hold: { state: "blocked", cause: "queue-stopped", remedy: "continue", by: "user" },
+          },
+        ],
         queuedTotal: 1,
         actions: [
           { ...action, action: "continue", refusal },

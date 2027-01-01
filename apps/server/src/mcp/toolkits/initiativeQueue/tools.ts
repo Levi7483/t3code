@@ -1,10 +1,11 @@
 import { IsoDateTime } from "@t3tools/contracts/baseSchemas";
 import { InitiativeQueueAction } from "@t3tools/contracts/initiativeQueue";
-import { InitiativeTaskId, InitiativeTaskWait } from "@t3tools/contracts/initiativeTask";
+import { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import {
   OrchestratorMcpClientRequestId,
   OrchestratorMcpFailure,
 } from "@t3tools/contracts/orchestratorMcp";
+import { TaskHold } from "@t3tools/shared/initiativeHolds";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
@@ -61,7 +62,7 @@ const QueueReadTool = Tool.make("initiative_queue_read", {
         id: InitiativeTaskId,
         title: Schema.String,
         starting: Schema.optionalKey(Schema.Literal(true)),
-        waiting: Schema.optionalKey(InitiativeTaskWait),
+        hold: Schema.optionalKey(TaskHold),
         problem: Schema.optionalKey(Schema.String),
       }),
     ),

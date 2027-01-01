@@ -126,6 +126,16 @@ describe("taskHolds", () => {
       { ...user, cause: "queue-stopped", remedy: "continue" },
     ],
     [
+      "the coordinator until a time",
+      queued({ kind: "held", until: AT }),
+      { state: "blocked", cause: "coordinator-hold", ...automatic, at: AT },
+    ],
+    [
+      "the coordinator without an end",
+      queued({ kind: "held" }),
+      { ...user, cause: "coordinator-hold", remedy: "lift-hold" },
+    ],
+    [
       "first questions",
       queued({ kind: "first-questions" }),
       { ...user, cause: "first-questions", remedy: "answer-coordinator" },
@@ -511,6 +521,34 @@ describe("idleCapacity", () => {
     expect(idleCapacity(list(changed))?.actions).toEqual([
       { rootId: "A", remedy: "approve", unblocks: ["B"] },
     ]);
+  });
+
+  const controls = (limit: number | null, until?: string | null) => ({
+    coordinator: {
+      seq: 1,
+      limit: limit === null ? null : { value: limit, reason: "Disk is low", at: AT },
+      hold: until === undefined ? null : { reason: "Disk is low", at: AT, until },
+    },
+  });
+
+  it("counts the workers that the coordinator lets run", () => {
+    expect(idleCapacity(list(chain, controls(2)))).toMatchObject({ limit: 2, running: 1, free: 1 });
+    expect(idleCapacity(list(chain, controls(1)))).toBeNull();
+    expect(idleCapacity(list(chain, { ...controls(2), limit: 1 }))).toBeNull();
+  });
+
+  it("names the coordinator's hold beside what else a task needs, unless it ends by itself", () => {
+    const actionsOf = (until: string | null) => {
+      const held = queued({ kind: "held", ...(until === null ? {} : { until }) });
+      const tasks = [task("X", held), task("Y", after("X")), task("A", after("R")), sentBack];
+      return idleCapacity(list(tasks, controls(null, until)))?.actions;
+    };
+    expect(actionsOf(null)).toEqual([
+      { rootId: "X", remedy: "lift-hold", unblocks: ["Y"] },
+      { rootId: "R", remedy: "approve", unblocks: [] },
+      { rootId: "A", remedy: "lift-hold", unblocks: [] },
+    ]);
+    expect(actionsOf(AT)).toEqual([{ rootId: "R", remedy: "approve", unblocks: ["A"] }]);
   });
 
   const working = task("W", {}, worker({ state: "working" }));

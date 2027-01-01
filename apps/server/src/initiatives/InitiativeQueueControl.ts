@@ -10,16 +10,14 @@ import {
   type InitiativeTask,
   InitiativeTaskError,
   type InitiativeTaskPlan,
-  type InitiativeTaskWait,
 } from "@t3tools/contracts/initiativeTask";
+import { type TaskHold, taskHolds } from "@t3tools/shared/initiativeHolds";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 
@@ -94,7 +92,8 @@ export class InitiativeQueueControl extends Context.Service<
           Pick<InitiativeTask, "id" | "title"> &
             Pick<InitiativeTaskPlan, "problem"> & {
               readonly starting?: true;
-              readonly waiting?: InitiativeTaskWait;
+              /** Why it hasn't started, as its card on the board says it. */
+              readonly hold?: TaskHold;
             }
         >;
         readonly queuedTotal: number;
@@ -351,7 +350,8 @@ const make = Effect.gen(function* () {
       // Saves a Stop that was pressed since the last look, so that it is among the holders.
       yield* tasks.transact(Effect.void);
       const facts = yield* readFacts(initiativeId);
-      const list = Option.getOrThrow(yield* Stream.runHead(queue.subscribeList(initiativeId)));
+      const list = yield* queue.listWithReasons(initiativeId);
+      const holds = taskHolds(list);
       const { limit, hold } = facts.controls;
       const queued = list.tasks.filter(({ plan }) => plan?.queued || plan?.starting);
       const end = offset + READ_TASKS;
@@ -368,19 +368,22 @@ const make = Effect.gen(function* () {
         running,
         holders: queueHolders(facts),
         stoppedAt: facts.stop?.at ?? null,
-        queued: queued.slice(offset, end).map(({ id, title, plan }) => ({
-          id,
-          title,
-          ...(plan?.starting ? { starting: true as const } : {}),
-          ...(plan?.waiting === undefined ? {} : { waiting: plan.waiting }),
-          ...(plan?.problem === undefined ? {} : { problem: plan.problem }),
-        })),
+        queued: queued.slice(offset, end).map(({ id, title, plan }) => {
+          const taskHold = holds.get(id);
+          return {
+            id,
+            title,
+            ...(plan?.starting ? { starting: true as const } : {}),
+            ...(taskHold === undefined ? {} : { hold: taskHold }),
+            ...(plan?.problem === undefined ? {} : { problem: plan.problem }),
+          };
+        }),
         queuedTotal: queued.length,
         ...(end < queued.length ? { nextOffset: end } : {}),
         actions: yield* readActions(initiativeId, READ_ACTIONS),
         ...(running === null
           ? {
-              note: "T3 Code couldn't read how many workers run, so a task shown without a reason may still wait for one. Read again before you say why it waits.",
+              note: "T3 Code couldn't read how many workers run, so a task whose cause is unknown may still wait for one. Read again before you say why it waits.",
             }
           : {}),
       };

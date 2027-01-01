@@ -1,3 +1,4 @@
+import { queueLimitInEffect } from "@t3tools/contracts/initiativeQueue";
 import {
   type InitiativeTask,
   InitiativeTaskId,
@@ -25,8 +26,7 @@ export const TaskHoldCause = Schema.Literals([
   "paused",
   "archived",
   "queue-stopped",
-  /** The coordinator holds the queue. */
-  "held",
+  "coordinator-hold",
   "first-questions",
   "never-ran",
   "shared-folder",
@@ -78,6 +78,8 @@ export const TaskHoldRemedy = Schema.Literals([
   "resume",
   "restore",
   "continue",
+  /** The coordinator can end its hold too. */
+  "lift-hold",
   "answer-coordinator",
   "message-coordinator",
   "check-issue",
@@ -97,7 +99,7 @@ export const TaskHold = Schema.Struct({
   rootId: Schema.optionalKey(InitiativeTaskId),
   remedy: TaskHoldRemedy,
   by: Schema.Literals(["automatic", "user"]),
-  /** When it is tried again. */
+  /** When it is tried again, or when the coordinator's hold ends. */
   at: Schema.optionalKey(Schema.String),
   message: Schema.optionalKey(Schema.String),
 });
@@ -235,7 +237,9 @@ const otherHold = (
     case "queue-stopped":
       return { ...blocked, ...user("queue-stopped", "continue") };
     case "held":
-      return { ...blocked, ...automatic("held") };
+      return waiting.until === undefined
+        ? { ...blocked, ...user("coordinator-hold", "lift-hold") }
+        : { ...blocked, ...automatic("coordinator-hold"), at: waiting.until };
     case "first-questions":
       return { ...blocked, ...user("first-questions", "answer-coordinator") };
     case "never-ran":
@@ -302,7 +306,10 @@ const readHolds = ({ tasks, queue }: InitiativeTaskListResult) => {
       return { state: "blocked", more: 0, ...user("changed", "approve") };
     }
     if (!queued || problem !== undefined) return null;
-    if (waiting?.kind !== "tasks") return otherHold(task, waiting, queue?.limit ?? Infinity);
+    if (waiting?.kind !== "tasks") {
+      const limit = queue === undefined ? Infinity : queueLimitInEffect(queue);
+      return otherHold(task, waiting, limit);
+    }
     const findingBase = waiting.findingBase === true;
     const standings = waiting.taskIds
       .filter((id) => openWaits?.includes(id) ?? true)
@@ -393,7 +400,9 @@ export const outOfDateWaits = ({
 export const idleCapacity = (list: InitiativeTaskListResult): IdleCapacity | null => {
   const { queue } = list;
   if (queue?.running === undefined || queue.stopped !== null || queue.halted === true) return null;
-  const { limit, running } = queue;
+  const { running, coordinator } = queue;
+  const limit = queueLimitInEffect(queue);
+  const isHeldOpen = coordinator != null && coordinator.hold?.until === null;
   const free = limit - running;
   const { byId, holds, standingOf } = readHolds(list);
   const isSilent = [...holds.values()].some(
@@ -439,6 +448,10 @@ export const idleCapacity = (list: InitiativeTaskListResult): IdleCapacity | nul
       }
     };
     visit(byId.get(id)!);
+    // It shows only on tasks that wait for nothing else, and holds back the others just as well.
+    if (isHeldOpen && !needs.some(({ remedy }) => remedy === "lift-hold")) {
+      needs.push({ rootId: id, remedy: "lift-hold" });
+    }
     return needs;
   };
   const actions = new Map<

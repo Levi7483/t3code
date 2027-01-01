@@ -1720,6 +1720,16 @@ it("a card that waits for approval says so, and is approved from its button or m
     .toMatchTextContent(CHANGED_MESSAGE);
 });
 
+/** The coordinator's own limit of one worker, with a hold if `until` is given. */
+const heldBack = (until?: string | null): InitiativeQueue["coordinator"] => {
+  const at = "2026-03-17T19:12:28.000Z";
+  return {
+    seq: 1,
+    limit: { value: 1, reason: "Usage is running low", at },
+    hold: until === undefined ? null : { reason: FULL_DISK, at, until },
+  };
+};
+
 it("the header says how many workers run, and opens the limit", async () => {
   await using opened = await openBoard("header-plan", { tasks: planTasks() });
   const { server } = opened;
@@ -1729,7 +1739,11 @@ it("the header says how many workers run, and opens the limit", async () => {
     ["1 of 1 worker running", { limit: 1, running: 1 }],
     ["Nothing new starts", { limit: 0, running: 0 }],
     ["2 running · Nothing new starts", { limit: 0, running: 2 }],
-    ["0 of 3 workers running", { limit: 3, running: 0 }],
+    ["0 of 1 worker running", { limit: 3, running: 0, coordinator: heldBack() }],
+    [
+      "0 of 3 workers running",
+      { limit: 3, running: 0, coordinator: { seq: 2, limit: null, hold: null } },
+    ],
   ];
   await shows({ "To do": TODO, Queued: QUEUED });
   await expect.element(button("Workers at once: 3")).toBeVisible();
@@ -2201,6 +2215,20 @@ it("each blocked card says what holds it, what ends that, and whether it needs t
         "Send the coordinator a message.",
       ],
     ],
+    [
+      "held",
+      { kind: "held" },
+      [
+        "Needs you",
+        "The coordinator is holding new tasks",
+        "Select Lift in the Tasks tab to end the coordinator's hold.",
+      ],
+    ],
+    [
+      "held-until",
+      { kind: "held", until: AT },
+      ["Automatic", "The coordinator is holding new tasks until "],
+    ],
     ["folder", { kind: "shared-folder" }, ["Automatic", "Waits until no other worker uses"]],
     ["finding", { kind: "finding-base" }, ["Automatic", "Finding the branch to start from"]],
     [
@@ -2245,6 +2273,37 @@ it("each blocked card says what holds it, what ends that, and whether it needs t
   );
   // All three run, so nothing is idle.
   await expect.element(main().getByText(/Free workers/)).not.toBeInTheDocument();
+});
+
+it("free workers are counted by the coordinator's limit, and its hold needs the user unless it has an end", async () => {
+  const until = "2099-01-01T00:00:00.000Z";
+  await using opened = await openBoard("held-board", {
+    queue: { limit: 3, running: 0, coordinator: heldBack(null) },
+    tasks: [
+      plannedTask("csv", CSV, { ...queued, waiting: { kind: "held" } }),
+      plannedTask("speed", SPEED, queuedAfter("notes")),
+      plannedTask("notes", NOTES),
+    ],
+  });
+  const { server } = opened;
+  await shows({ "To do": [NOTES], Blocked: [CSV, SPEED] });
+  const idle = main().getByRole("region", { name: "Free workers", exact: true });
+  await expect.element(idle).toMatchTextContent(/^Free workers: 1 of 1\. /);
+  await expect
+    .element(idle)
+    .toMatchTextContent("Select Lift in the Tasks tab to end the coordinator's hold.");
+  await expect.element(idle).toMatchTextContent(`${NOTES} Approve it.`);
+
+  server.setQueue({ coordinator: heldBack(until) });
+  server.setTasks((tasks) =>
+    tasks.map((entry) =>
+      entry.id === "csv"
+        ? { ...entry, plan: { ...entry.plan!, waiting: { kind: "held", until } } }
+        : entry,
+    ),
+  );
+  await expect.element(card("Blocked", CSV)).toMatchTextContent(/Automatic.*new tasks until /);
+  await expect.element(idle).not.toMatchTextContent("Select Lift");
 });
 
 it("a dependency says why it exists, and that it may be out of date", async () => {
