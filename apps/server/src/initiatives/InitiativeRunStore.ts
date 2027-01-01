@@ -292,8 +292,13 @@ interface UpdatePullRequestValues {
   readonly headBranch?: string | null | undefined;
   readonly baseBranch?: string | undefined;
   readonly headSha?: string | undefined;
-  /** Only a held one is released, and nothing holds it again. */
-  readonly state?: "released" | undefined;
+  /** A released one is held again when a one-way door comes up after all. */
+  readonly state?: "released" | "held" | undefined;
+  /**
+   * When the interview let go of it. On a held one it says that T3 still has to return it to draft
+   * and turn off auto-merge.
+   */
+  readonly releasedAt?: string | null | undefined;
   readonly notDraft?: boolean | undefined;
   readonly userReadied?: boolean | undefined;
   readonly userMerged?: InitiativeRunUserMerged | null | undefined;
@@ -1320,7 +1325,9 @@ const make = Effect.gen(function* () {
           ...given(values),
           ...(state === "released" && existing.state === "held"
             ? { state, releasedAt: yield* now }
-            : {}),
+            : state === "held" && existing.state === "released"
+              ? { state }
+              : {}),
         });
         yield* noteChange(runId, saved, yield* restack(key));
         const [updated] = yield* readPullRequests(isPullRequest(key));

@@ -301,6 +301,75 @@ const make = Effect.gen(function* () {
     (effect) => sql.withTransaction(effect),
   );
 
+  /** Returns one that is held again to draft and turns off auto-merge, except for what the user confirmed. */
+  const pullBack = Effect.fn("InitiativeRunWatch.pullBack")(
+    function* (held: Row) {
+      const find = Effect.map(runs.pullRequests(held.runId), (rows) =>
+        rows.find(
+          (row) =>
+            RunPullRequestPolicy.nameOf(row) === RunPullRequestPolicy.nameOf(held) &&
+            RunPullRequestPolicy.isPullBackDue(row),
+        ),
+      );
+      const row = yield* find;
+      if (row === undefined) return;
+      const isLeft = (undo: RunPullRequestPolicy.Undo, seen: Seen) =>
+        undo === "draft" ? seen.state === "open" && seen.isDraft !== true : mergesItself(seen);
+      const undos = (["disable-auto-merge", "draft"] as const).filter((undo) =>
+        undo === "draft" ? !row.userReadied : row.userMerged === null,
+      );
+      let seen = yield* readFresh(refOf(row));
+      const due = undos.filter((undo) => isLeft(undo, seen));
+      for (const undo of due) {
+        yield* pullRequests
+          .runAction({ ...refOf(row), action: undo }, { kind: "server" })
+          .pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("could not pull back a held pull request", { undo, error }),
+            ),
+          );
+      }
+      // What counts is what the host shows now, as the answer of an undo may be lost.
+      if (due.length > 0) {
+        seen = yield* readFresh(refOf(row)).pipe(Effect.orElseSucceed(() => seen));
+      }
+      const saved = yield* runs.decisions(row.runId);
+      for (const undo of undos) {
+        const { key, failed } = RunPullRequestPolicy.undoProblem(undo, row);
+        const id = decisionId(row.runId, { key });
+        const toldFailed = saved.some((one) => one.decisionId === id && one.question === failed);
+        if (isLeft(undo, seen)) yield* policy.recordUndo(row, undo, false);
+        // A draft is only worth telling when it didn't work at first.
+        else if (
+          seen.state === "open" &&
+          (toldFailed || (undo === "disable-auto-merge" && due.includes(undo)))
+        ) {
+          yield* policy.recordUndo(row, undo, true);
+        }
+      }
+      const isDone = !undos.some((undo) => isLeft(undo, seen));
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const now = yield* find;
+          if (
+            now?.releasedAt !== row.releasedAt ||
+            now.userReadied !== row.userReadied ||
+            now.userMerged !== row.userMerged
+          ) {
+            return;
+          }
+          yield* runs.updatePullRequest(now, {
+            seenState: seen.state,
+            seenDraft: seen.isDraft ?? now.seenDraft,
+            seenAt: DateTime.formatIso(yield* DateTime.now),
+            ...(isDone ? { releasedAt: null } : {}),
+          });
+        }),
+      );
+    },
+    (effect, held) => policy.exclusively(held, effect).pipe(Effect.ignoreCause({ log: true })),
+  );
+
   /** Saves what the host says of a held pull request, and what nobody allowed. */
   const settle = Effect.fnUntraced(function* (
     threads: ReadonlyArray<RunThread>,
@@ -309,10 +378,10 @@ const make = Effect.gen(function* () {
   ) {
     const { runId } = before;
     const name = RunPullRequestPolicy.nameOf(before);
-    const leftOnId = decisionId(runId, { key: RunPullRequestPolicy.autoMergeKey(before) });
+    const leftOn = RunPullRequestPolicy.undoProblem("disable-auto-merge", before);
+    const leftOnId = decisionId(runId, leftOn);
     const isLeftOn = (yield* runs.decisions(runId)).some(
-      ({ decisionId: id, question }) =>
-        id === leftOnId && question === RunPullRequestPolicy.autoMergeLeftOn(before),
+      ({ decisionId: id, question }) => id === leftOnId && question === leftOn.failed,
     );
     if (read.seen.headSha != null) hostHeads.set(`${runId} ${name}`, read.seen.headSha);
     const isNew = before.seenAt === null;
@@ -347,24 +416,18 @@ const make = Effect.gen(function* () {
     // T3 undoes only what was set before the run had it, not what an agent did since.
     const isAgents = matching("merge", threads, before.number).length > 0;
     const wasLeftOn = mergesItself(seen) && isUnmerged && (isLeftOn || (isNew && !isAgents));
-    const isOutdated =
-      mergesItself(seen) &&
-      saved !== undefined &&
-      (yield* policy.hasOutdatedAutoMerge(saved)) &&
-      (yield* policy.unlessChanged(before, read.observedAt, Effect.void));
-    if (wasLeftOn || isOutdated) {
-      const isOff = yield* turnOffAutoMerge(before, refOf(before)).pipe(
+    if (wasLeftOn) {
+      yield* turnOffAutoMerge(before, refOf(before)).pipe(
         Effect.provideService(PullRequestService.PullRequestService, pullRequests),
         Effect.provideService(RunPullRequestPolicy.RunPullRequestPolicy, policy),
       );
-      if (isOutdated && isOff) yield* policy.recordAutoMergeOff(saved);
     }
 
     const save = Effect.gen(function* () {
       const row = (yield* runs.pullRequests(runId)).find(
         (saved) => RunPullRequestPolicy.nameOf(saved) === name,
       );
-      if (row?.state !== "held") return;
+      if (row?.state !== "held" || RunPullRequestPolicy.isPullBackDue(row)) return;
       const now = yield* Clock.currentTimeMillis;
       const isOpen = seen.state === "open";
       const isArmed = mergesItself(seen);
@@ -397,7 +460,7 @@ const make = Effect.gen(function* () {
       if (seen.state === "merged" && row.userMerged === null) {
         yield* problem("merged", `Pull request #${row.number} was merged outside T3`, "merge");
       }
-      if (isArmed && !wasLeftOn && !isOutdated && row.userMerged === null) {
+      if (isArmed && !wasLeftOn && row.userMerged === null) {
         yield* problem(
           "auto-merge",
           `Auto-merge was turned on for pull request #${row.number} outside T3`,
@@ -571,6 +634,7 @@ const make = Effect.gen(function* () {
   ) {
     for (const row of yield* runs.pullRequests(runId)) {
       if (row.state !== "held" || row.seenState === "merged") continue;
+      if (RunPullRequestPolicy.isPullBackDue(row)) continue;
       if (!isDue && (yield* isUnchanged(row))) continue;
       yield* readNow(row).pipe(
         Effect.flatMap((read) => settle(threads, row, read)),
@@ -751,6 +815,12 @@ const make = Effect.gen(function* () {
       yield* readOpened(threads).pipe(
         Effect.flatMap((opened) => joinOpened(threads, opened)),
         Effect.ignoreCause({ log: true }),
+      );
+      yield* policy.syncHolds.pipe(Effect.ignoreCause({ log: true }));
+      yield* Effect.forEach(
+        (yield* runs.pullRequests(runId)).filter(RunPullRequestPolicy.isPullBackDue),
+        pullBack,
+        { discard: true },
       );
       const checkedAt = looks.get(runId)?.at;
       const now = yield* Clock.currentTimeMillis;
@@ -970,6 +1040,27 @@ const make = Effect.gen(function* () {
           react(event).pipe(Effect.ignoreCause({ log: true })),
         ).pipe(Effect.ignoreCause({ log: true })),
       );
+      const changes = yield* runs.changes;
+      const pullBacks = yield* KeyedLock.makeRunner<string>();
+      /** Each is tried once at once. The look each minute tries again. */
+      let tried: ReadonlySet<string> = new Set();
+      const pullBackNew = Effect.gen(function* () {
+        yield* policy.syncHolds;
+        const due = new Map(
+          (yield* runs.held())
+            .filter(RunPullRequestPolicy.isPullBackDue)
+            .map((row) => [
+              `${row.runId} ${RunPullRequestPolicy.nameOf(row)} ${row.releasedAt}`,
+              row,
+            ]),
+        );
+        const before = tried;
+        tried = new Set(due.keys());
+        for (const [name, row] of due) {
+          if (!before.has(name)) yield* pullBacks.run(name, pullBack(row));
+        }
+      }).pipe(Effect.ignoreCause({ log: true }));
+      yield* forkParked(Stream.runForEach(changes, () => pullBackNew));
       yield* forkParked(checkAll.pipe(Effect.andThen(Effect.sleep("1 minute")), Effect.forever));
     },
   );
