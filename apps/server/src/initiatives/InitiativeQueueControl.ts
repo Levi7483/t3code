@@ -6,17 +6,24 @@ import {
   type InitiativeQueueLiftInput,
   queueLimitInEffect,
 } from "@t3tools/contracts/initiativeQueue";
-import { InitiativeTaskError } from "@t3tools/contracts/initiativeTask";
+import {
+  type InitiativeTask,
+  InitiativeTaskError,
+  type InitiativeTaskPlan,
+  type InitiativeTaskWait,
+} from "@t3tools/contracts/initiativeTask";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 
-import { TWO_FAILURES } from "./InitiativeQueueService.ts";
+import { InitiativeQueueService, TWO_FAILURES } from "./InitiativeQueueService.ts";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
 import * as InitiativeTaskService from "./InitiativeTaskService.ts";
@@ -28,6 +35,7 @@ import {
   decideControl,
   liftStop,
   parseUntil,
+  type QueueHolder,
   queueHolders,
   readControls,
   recordUserAction,
@@ -36,8 +44,11 @@ import { stopCause } from "./queueStop.ts";
 import { isRunWorking } from "./runEnd.ts";
 
 const HISTORY_ACTIONS = 50;
+/** What the coordinator reads at once, to keep a read of a long queue small. */
+const READ_ACTIONS = 10;
+const READ_TASKS = 50;
 
-const QueueControlResult = Schema.Struct({
+export const QueueControlResult = Schema.Struct({
   /** False when it was refused, and then nothing changed. */
   applied: Schema.Boolean,
   message: Schema.String,
@@ -60,6 +71,32 @@ export class InitiativeQueueControl extends Context.Service<
       input: ControlRequest & { readonly initiativeId: ThreadId; readonly requestId: string },
     ) => Effect.Effect<
       typeof QueueControlResult.Type & { readonly replayed?: true },
+      InitiativeTaskError
+    >;
+    /** What holds the queue and each task in it, as the coordinator may know it. */
+    readonly read: (initiativeId: ThreadId) => Effect.Effect<
+      {
+        readonly limit: {
+          readonly user: number;
+          readonly coordinator: number | null;
+          readonly inEffect: number;
+        };
+        /** Null when it could not be read. */
+        readonly running: number | null;
+        readonly holders: ReadonlyArray<QueueHolder>;
+        /** Names the stop that holds the queue, for `continue`. */
+        readonly stoppedAt: string | null;
+        readonly queued: ReadonlyArray<
+          Pick<InitiativeTask, "id" | "title"> &
+            Pick<InitiativeTaskPlan, "problem"> & {
+              readonly starting?: true;
+              readonly waiting?: InitiativeTaskWait;
+            }
+        >;
+        readonly queuedTotal: number;
+        readonly actions: InitiativeQueueHistoryResult["actions"];
+        readonly note?: string;
+      },
       InitiativeTaskError
     >;
     /** Ends the coordinator's hold and limit for the user, if they are still what the user saw. */
@@ -99,6 +136,7 @@ const make = Effect.gen(function* () {
   const tasks = yield* InitiativeTaskService.InitiativeTaskService;
   const runs = yield* InitiativeRunStore.InitiativeRunStore;
   const workerStart = yield* InitiativeWorkerStart.InitiativeWorkerStart;
+  const queue = yield* InitiativeQueueService;
 
   const readFacts = Effect.fnUntraced(function* (initiativeId: ThreadId) {
     const [row] = yield* sql<{
@@ -285,19 +323,64 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const history: InitiativeQueueControl["Service"]["history"] = Effect.fn(
-    "InitiativeQueueControl.history",
-  )(function* (initiativeId) {
-    const actions = yield* sql<InitiativeQueueAction>`
+  const readActions = (initiativeId: ThreadId, count: number) =>
+    sql<InitiativeQueueAction>`
       SELECT seq, actor, action, worker_limit AS "limit", hold_until AS "until", reason, refusal,
         created_at AS "at"
       FROM initiative_queue_actions WHERE coordinator_thread_id = ${initiativeId}
-      ORDER BY seq DESC LIMIT ${HISTORY_ACTIONS}
-    `.pipe(NodeSqliteClient.readOnly, orFailed("Could not read the queue's history."));
-    return { actions };
-  });
+      ORDER BY seq DESC LIMIT ${count}
+    `.pipe(NodeSqliteClient.readOnly);
 
-  return InitiativeQueueControl.of({ control, lift, history });
+  const history: InitiativeQueueControl["Service"]["history"] = Effect.fn(
+    "InitiativeQueueControl.history",
+  )((initiativeId) =>
+    readActions(initiativeId, HISTORY_ACTIONS).pipe(
+      Effect.map((actions) => ({ actions })),
+      orFailed("Could not read the queue's history."),
+    ),
+  );
+
+  const read: InitiativeQueueControl["Service"]["read"] = Effect.fn("InitiativeQueueControl.read")(
+    function* (initiativeId) {
+      // Saves a Stop that was pressed since the last look, so that it is among the holders.
+      yield* tasks.transact(Effect.void);
+      const facts = yield* readFacts(initiativeId);
+      const list = Option.getOrThrow(yield* Stream.runHead(queue.subscribeList(initiativeId)));
+      const { limit, hold } = facts.controls;
+      const queued = list.tasks.filter(({ plan }) => plan?.queued || plan?.starting);
+      const running = list.queue?.running ?? null;
+      return {
+        limit: {
+          user: facts.userLimit,
+          coordinator: limit?.value ?? null,
+          inEffect: queueLimitInEffect({
+            limit: facts.userLimit,
+            coordinator: { seq: 0, limit, hold },
+          }),
+        },
+        running,
+        holders: queueHolders(facts),
+        stoppedAt: facts.stop?.at ?? null,
+        queued: queued.slice(0, READ_TASKS).map(({ id, title, plan }) => ({
+          id,
+          title,
+          ...(plan?.starting ? { starting: true as const } : {}),
+          ...(plan?.waiting === undefined ? {} : { waiting: plan.waiting }),
+          ...(plan?.problem === undefined ? {} : { problem: plan.problem }),
+        })),
+        queuedTotal: queued.length,
+        actions: yield* readActions(initiativeId, READ_ACTIONS),
+        ...(running === null
+          ? {
+              note: "T3 Code couldn't read how many workers run, so a task shown without a reason may still wait for one. Read again before you say why it waits.",
+            }
+          : {}),
+      };
+    },
+    orFailed("Could not read the queue. Try again."),
+  );
+
+  return InitiativeQueueControl.of({ control, read, lift, history });
 });
 
 export const layer = Layer.effect(InitiativeQueueControl, make);

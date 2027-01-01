@@ -157,6 +157,22 @@ export interface ControlFacts {
   readonly now: string;
 }
 
+type Who = "user" | "coordinator" | "t3";
+export interface QueueHolder {
+  readonly kind:
+    | "archived"
+    | "paused"
+    | "stopped"
+    | "two-failures"
+    | "limit-0"
+    | "coordinator-hold"
+    | "first-questions";
+  readonly by: Who;
+  readonly clearedBy: ReadonlyArray<Who>;
+  readonly reason: string;
+  readonly since?: string;
+}
+
 /** What keeps every queued task from starting, with who set it and who can clear it. */
 export const queueHolders = ({
   halt,
@@ -166,60 +182,54 @@ export const queueHolders = ({
   isContinueUsed,
   isRunWorking,
   isAtFirstQuestions,
-}: ControlFacts) => {
+}: ControlFacts): ReadonlyArray<QueueHolder> => {
   const user = { by: "user", clearedBy: ["user"] } as const;
-  return [
-    ...(halt === "archived"
-      ? [{ kind: "archived", ...user, reason: "The initiative is archived." } as const]
-      : []),
-    ...(halt === "paused"
-      ? [{ kind: "paused", ...user, reason: "The user paused this initiative." } as const]
-      : []),
-    ...(stop === null
-      ? []
-      : stop.kind === "user"
-        ? [
-            {
-              kind: "stopped",
-              ...user,
-              reason: stop.reason ?? "The queue was stopped.",
-              since: stop.at,
-            } as const,
-          ]
-        : [
-            {
-              kind: "two-failures",
-              by: "t3",
-              clearedBy: isRunWorking || isContinueUsed ? ["user"] : ["coordinator", "user"],
-              reason: stop.reason ?? "Two workers in a row failed.",
-              since: stop.at,
-            } as const,
-          ]),
-    ...(userLimit === 0
-      ? [{ kind: "limit-0", ...user, reason: "The user set the worker limit to 0." } as const]
-      : []),
-    ...(hold === null
-      ? []
-      : [
-          {
-            kind: "coordinator-hold",
-            by: "coordinator",
-            clearedBy: ["coordinator", "user"],
-            reason: `You hold the queue${hold.until === null ? "" : ` until ${hold.until}`}: ${hold.reason}`,
-            since: hold.at,
-          } as const,
-        ]),
-    ...(isAtFirstQuestions
-      ? [
-          {
-            kind: "first-questions",
-            by: "t3",
-            clearedBy: ["t3"],
-            reason: "The autonomous run is still at its first questions.",
-          } as const,
-        ]
-      : []),
+  const holders: ReadonlyArray<QueueHolder | null> = [
+    halt === "archived"
+      ? { kind: "archived", ...user, reason: "The initiative is archived." }
+      : null,
+    halt === "paused"
+      ? { kind: "paused", ...user, reason: "The user paused this initiative." }
+      : null,
+    stop?.kind === "user"
+      ? {
+          kind: "stopped",
+          ...user,
+          reason: stop.reason ?? "The queue was stopped.",
+          since: stop.at,
+        }
+      : null,
+    stop?.kind === "two-failures"
+      ? {
+          kind: "two-failures",
+          by: "t3",
+          clearedBy: isRunWorking || isContinueUsed ? ["user"] : ["coordinator", "user"],
+          reason: stop.reason ?? "Two workers in a row failed.",
+          since: stop.at,
+        }
+      : null,
+    userLimit === 0
+      ? { kind: "limit-0", ...user, reason: "The user set the worker limit to 0." }
+      : null,
+    hold === null
+      ? null
+      : {
+          kind: "coordinator-hold",
+          by: "coordinator",
+          clearedBy: ["coordinator", "user"],
+          reason: `You hold the queue${hold.until === null ? "" : ` until ${hold.until}`}: ${hold.reason}`,
+          since: hold.at,
+        },
+    isAtFirstQuestions
+      ? {
+          kind: "first-questions",
+          by: "t3",
+          clearedBy: ["t3"],
+          reason: "The autonomous run is still at its first questions.",
+        }
+      : null,
   ];
+  return holders.filter((holder) => holder !== null);
 };
 
 /** The time as T3 saves it, or null for what isn't a time with its zone. */

@@ -464,7 +464,7 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
   );
 
   // Only a user's click may approve, send back or reorder, or change the queue or its limit.
-  it.effect("with plan approval on, the only new tool proposes tasks for the user to approve", () =>
+  it.effect("with plan approval on, the only new tools propose tasks and slow the queue down", () =>
     Effect.gen(function* () {
       const definitions = Effect.map(
         McpServer.McpServer,
@@ -487,6 +487,8 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
       );
       const different = [...on].filter(([name, definition]) => off.get(name) !== definition);
       expect(different.map(([name]) => name).toSorted()).toEqual([
+        "initiative_queue_control",
+        "initiative_queue_read",
         "initiative_task_create",
         "initiative_task_list",
         "initiative_task_propose",

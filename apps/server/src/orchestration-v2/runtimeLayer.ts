@@ -30,6 +30,7 @@ import * as InitiativeLinearSuggestionPoster from "../initiatives/InitiativeLine
 import * as InitiativeLinearSuggestions from "../initiatives/InitiativeLinearSuggestions.ts";
 import * as InitiativeUsageService from "../initiatives/InitiativeUsageService.ts";
 import * as InitiativePlanService from "../initiatives/InitiativePlanService.ts";
+import * as InitiativeQueueControl from "../initiatives/InitiativeQueueControl.ts";
 import * as InitiativeQueueService from "../initiatives/InitiativeQueueService.ts";
 import * as InitiativeRunFeed from "../initiatives/InitiativeRunFeed.ts";
 import * as InitiativeRunStore from "../initiatives/InitiativeRunStore.ts";
@@ -482,6 +483,16 @@ const layerInitiativeQueueServiceProvided = InitiativeQueueService.layer.pipe(
     ).pipe(Layer.provideMerge(ProjectionStore.layer)),
   ),
 );
+const layerInitiativeQueueControlProvided = InitiativeQueueControl.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      layerInitiativeQueueServiceProvided,
+      layerInitiativeRunStoreProvided,
+      layerInitiativeTaskServiceProvided,
+      layerInitiativeWorkerStartProvided,
+    ),
+  ),
+);
 const layerScheduledTaskProvided = ScheduledTaskService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -624,6 +635,7 @@ export const layerProduction = Layer.mergeAll(
   layerInitiativeRunFeedProvided,
   layerInitiativeSentBackNotifierProvided,
   layerInitiativeQueueServiceProvided,
+  layerInitiativeQueueControlProvided,
   layerRunMessagesProvided,
   layerWorkflowsProvided,
   layerThreadWorkspaceServiceProvided,
