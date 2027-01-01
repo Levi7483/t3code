@@ -2039,6 +2039,41 @@ it.effect("only what just lacks a worker is Queued, and the rest says what it wa
   ),
 );
 
+it.effect("nothing is said of free workers while halted, nor that one approval does for two", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const website = yield* t3.create();
+      yield* website.propose([proposal("R"), proposal("S")]);
+      yield* t3.plan(website, [proposal("A", { waitsFor: ["R", "S"] })]);
+      yield* website.pause;
+      const server = yield* t3.serve;
+      yield* pass;
+      const idle = Effect.map(server.list(website), idleCapacity);
+      expect(holdsOf(yield* server.list(website)).A).toMatchObject({ taskId: "R", more: 1 });
+      expect(yield* idle).toBeNull();
+      yield* website.resume;
+      yield* pass;
+      const actions = [{ rootId: "R", remedy: "approve", unblocks: [] as ReadonlyArray<string> }];
+      expect(yield* idle).toMatchObject({ free: 3, actions });
+      yield* website.update("S", { resolution: "done" });
+      yield* pass;
+      expect(yield* idle).toMatchObject({ actions: [{ ...actions[0], unblocks: ["A"] }] });
+
+      const asking = yield* t3.create("asking");
+      yield* t3.runs.open({
+        runId: InitiativeRunId.make("asking"),
+        initiativeId: asking.initiativeId,
+        goal: "Ship it",
+      });
+      yield* asking.propose([proposal("P")]);
+      yield* t3.plan(asking, [proposal("B", { waitsFor: ["P"] })]);
+      yield* pass;
+      expect(idleCapacity(yield* server.list(asking))).toBeNull();
+      expect(t3.started()).toEqual([]);
+    }),
+  ),
+);
+
 it.effect("a full disk blocks a task also while all workers are taken, and never starts it", () =>
   withQueue((t3) =>
     Effect.gen(function* () {

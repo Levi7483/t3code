@@ -406,6 +406,9 @@ describe("outOfDateWaits", () => {
     Object.fromEntries(outOfDateWaits(list([prerequisite, task("A", { ...after("P"), ...plan })])));
   const files = (...expectedFiles: ReadonlyArray<string>): Plan => ({ expectedFiles });
   const marked = { A: ["P"] };
+  const canceledIssue = {
+    linear: { state: { name: "Canceled", type: "canceled" }, mark: null, outcome: "canceled" },
+  } as const;
 
   it.each<readonly [string, InitiativeTask, Plan, object]>([
     ["no reason or files", task("P"), {}, marked],
@@ -451,6 +454,13 @@ describe("outOfDateWaits", () => {
       queued({ kind: "canceled-task", taskId: id("P") }),
       {},
     ],
+    ["one whose Linear issue is canceled", task("P", {}, canceledIssue), {}, {}],
+    [
+      "one whose Linear issue is canceled, which its worker has yet to follow",
+      task("P", {}, { ...worker({ state: "stopped" }), ...canceledIssue }),
+      {},
+      marked,
+    ],
   ])("%s", (_, prerequisite, plan, expected) => {
     expect(marks(prerequisite, plan)).toEqual(expected);
   });
@@ -495,12 +505,63 @@ describe("idleCapacity", () => {
     ]);
   });
 
+  const working = task("W", {}, worker({ state: "working" }));
+  const proposed = (name: string, ...names: ReadonlyArray<string>) =>
+    task(name, { approval: "proposed", waitsFor: names.map(id), openWaits: names.map(id) });
+  const canceled = (...others: ReadonlyArray<string>) =>
+    task("T", {
+      ...queued({ kind: "canceled-task", taskId: id("Q") }),
+      waitsFor: ["Q", ...others].map(id),
+      openWaits: ["Q", ...others].map(id),
+    });
+  it.each<readonly [string, ReadonlyArray<InitiativeTask>, object]>([
+    ["two approvals", [task("A", after("R", "S")), proposed("R"), proposed("S")], { R: [] }],
+    [
+      "two approvals, one further on",
+      [task("B", after("A")), task("A", after("S")), proposed("S", "R"), proposed("R")],
+      { S: [] },
+    ],
+    [
+      "an approval and a worker",
+      [task("A", after("R", "W")), proposed("R"), working],
+      { R: ["A"] },
+    ],
+    [
+      "one approval, by two ways",
+      [task("A", after("R", "B")), task("B", after("R")), proposed("R")],
+      { R: ["A", "B"] },
+    ],
+    [
+      "a new approval, and another for what that waits for",
+      [
+        task("B", after("A")),
+        task("A", { approval: "changed", waitsFor: [id("R")], openWaits: [id("R")] }),
+        proposed("R"),
+      ],
+      { A: [] },
+    ],
+    ["a canceled task", [task("B", after("T")), canceled()], { T: ["B"] }],
+    [
+      "a canceled task and an approval",
+      [task("B", after("T")), canceled("R"), proposed("R")],
+      { T: [] },
+    ],
+    ["two removed tasks", [task("B", after("T")), task("T", after("Gone", "Gone too"))], { T: [] }],
+  ])("lists only what one action alone releases: %s", (_, tasks, expected) => {
+    const actions = idleCapacity(list(tasks))!.actions;
+    expect(Object.fromEntries(actions.map(({ rootId, unblocks }) => [rootId, unblocks]))).toEqual(
+      expected,
+    );
+  });
+
   it.each([
+    ["the server says it is halted", list(chain, { halted: true })],
     ["no worker is free", list(chain, { running: 3 })],
     ["more run than may", list(chain, { limit: 1, running: 2 })],
     ["the server doesn't say how many run", { tasks: chain, queue: { limit: 3, stopped: null } }],
     ["the queue stands still", list(chain, { stopped: { reason: "Stop.", at: AT } })],
     ["it is paused", list([...chain, task("X", queued({ kind: "paused" }))])],
+    ["first questions are open", list([...chain, task("X", queued({ kind: "first-questions" }))])],
     ["something may start", list([...chain, task("X", queued())])],
     ["something starts", list([...chain, task("X", { ...queued(), starting: true })])],
     ["nothing is approved", list([sentBack])],

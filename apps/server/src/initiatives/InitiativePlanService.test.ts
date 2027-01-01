@@ -14,6 +14,7 @@ import type {
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { PullRequestState } from "@t3tools/contracts/pullRequest";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
+import { outOfDateWaits } from "@t3tools/shared/initiativeHolds";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
@@ -735,6 +736,8 @@ it.effect("a queued task shows the first reason it waits for", () =>
         linear.issue(index + 1);
         yield* website.create(id, { issue: issue(`ENG-${index + 1}`) });
       }
+      linear.issue(6, { state: canceled });
+      yield* website.create("Dropped issue", { issue: issue("ENG-6") });
       yield* website.link(WEBSITE);
       const everyTask = ["Open", "Gone", "Dropped too", "Dropped"];
       yield* website.propose([
@@ -746,7 +749,10 @@ it.effect("a queued task shows the first reason it waits for", () =>
         proposal("Starting", { waitsFor: everyTask }),
         proposal("Ready", { waitsFor: ["Done"] }),
         proposal("Not approved", { waitsFor: everyTask }),
+        proposal("After issue", { waitsFor: ["Dropped issue", "Open"] }),
       ]);
+      const marks = Object.fromEntries(outOfDateWaits(yield* website.planned));
+      expect(marks["After issue"]).toEqual(["Open"]);
       const others = ["After canceled", "After open", "Retry", "Retry over", "Starting", "Ready"];
       const queued = [...withIssue, ...others];
       yield* approve(website, queued);
@@ -803,11 +809,14 @@ it.effect("a queued task shows the first reason it waits for", () =>
         Ready: waits(last),
         "Not approved": [false, undefined, undefined],
       });
-      expect((yield* website.planned).queue).toEqual({ limit: 3, stopped });
+      const queue = Effect.map(website.planned, (list) => list.queue);
+      expect(yield* queue).toEqual({ limit: 3, stopped, halted: true });
       expect(yield* shown).toEqual(expected({ kind: "archived" }));
       yield* website.unarchive;
+      expect(yield* queue).toEqual({ limit: 3, stopped, halted: true });
       expect(yield* shown).toEqual(expected({ kind: "paused" }));
       yield* website.resume;
+      expect(yield* queue).toEqual({ limit: 3, stopped });
       expect(yield* shown).toEqual(expected({ kind: "queue-stopped" }));
       yield* sql`UPDATE initiative_queues SET stopped_reason = NULL, stopped_at = NULL`;
       expect(yield* shown).toEqual(expected());
@@ -901,6 +910,43 @@ it.effect("only the user removes a dependency, from exactly the task they were s
       expect(yield* send(lost)).toEqual([null]);
       expect(yield* send(lost)).toEqual(["changed"]);
       expect(yield* shown("Lost")).toEqual(onlyS);
+    }),
+  ),
+);
+
+it.effect("a menu from before a dependency went and came back removes nothing", () =>
+  withServer((kit) =>
+    Effect.gen(function* () {
+      const website = yield* alone(kit);
+      yield* website.create("R");
+      const ids = ["Changed", "Proposed"];
+      const waits = { waitsFor: ["R"] };
+      yield* website.propose(ids.map((id) => proposal(id, waits)));
+      yield* approve(website, ["Changed"]);
+      yield* website.propose([proposal("Changed", { description: "More" })]);
+      const shown = yield* plans(website);
+      expect(shown.Changed!.approval).toBe("changed");
+      yield* website.propose(ids.map((id) => proposal(id, { waitsFor: [] })));
+      yield* website.propose(ids.map((id) => proposal(id, waits)));
+      yield* approve(website, ids);
+
+      const before = yield* kit.saved;
+      const { results } = yield* website.approve(
+        ids.map((id) => ({
+          id: taskId(id),
+          fingerprint: shown[id]!.fingerprint!,
+          withoutWaitingFor: taskId("R"),
+        })),
+      );
+      expect(results.map(({ refused }) => refused?.reason)).toEqual(["changed", "changed"]);
+      expect(yield* kit.saved).toEqual(before);
+
+      // The same dependencies again are no change.
+      yield* website.propose(ids.map((id) => proposal(id, { waitsFor: ["R", "R"] })));
+      expect(yield* approvals(website)).toMatchObject({
+        Changed: "approved",
+        Proposed: "approved",
+      });
     }),
   ),
 );
