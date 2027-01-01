@@ -33,6 +33,8 @@ export const InitiativeTaskProposal = Schema.Struct({
   reworksPullRequest: Schema.optionalKey(
     Schema.Struct({ repository: Schema.String, number: PositiveInt }),
   ),
+  /** The user brought up a task that they had put on hold. */
+  userRaised: Schema.optionalKey(Schema.Boolean),
 });
 export type InitiativeTaskProposal = typeof InitiativeTaskProposal.Type;
 
@@ -100,8 +102,16 @@ export const InitiativePlanSendBackInput = Schema.Struct({
   ),
   /** Unchecked here so the server can refuse it with a message. */
   note: Schema.optionalKey(Schema.String),
+  /** Puts them on hold without telling the coordinator. Otherwise it is asked for changes. */
+  hold: Schema.optionalKey(Schema.Boolean),
 });
 export type InitiativePlanSendBackInput = typeof InitiativePlanSendBackInput.Type;
+
+export const InitiativePlanTakeOffHoldInput = Schema.Struct({
+  initiativeId: ThreadId,
+  id: InitiativeTaskId,
+});
+export type InitiativePlanTakeOffHoldInput = typeof InitiativePlanTakeOffHoldInput.Type;
 
 export const InitiativePlanSetWorkerLimitInput = Schema.Struct({
   initiativeId: ThreadId,

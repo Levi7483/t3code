@@ -60,6 +60,7 @@ const APPROVAL_RULES = {
   tasks: [
     "- Keep the initiative's task list current; the user follows the work there. Propose each separate piece of work as one task, all in one call, later stages included. The description is all the worker gets, so make it a complete brief. Use `waitsFor` for work that needs another task finished first, and `expectedFiles` for what each will change. Workers must not change the same files at once: split the work differently, or make one task wait. If an open task already covers the work, use that one. A question you answer yourself needs no task.",
     "- If the user sends a task back, change what the note asks for and propose it again with the same id.",
+    "- A task with `onHold` was put on hold by the user. Leave it alone: don't propose it again, also not under a new id, and don't ask about it. Once the user brings it up here, propose it again with the same id and `userRaised` true.",
   ],
   turnEnd: [
     "- After proposing, say in a sentence or two what waits for the user's approval and end your turn. When a worker finishes, tell the user its result.",

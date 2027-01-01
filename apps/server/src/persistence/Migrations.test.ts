@@ -103,7 +103,7 @@ describe("runMigrations", () => {
       assert.isTrue(before.schema.has("fork_sql_migrations"));
       assert.isUndefined(classifyMigrations(before).reason);
       previous = yield* inventory;
-      for (let f = 183; f <= 197; f++) {
+      for (const [f] of forkMigrationManifest) {
         yield* runMigrations({ toForkMigrationInclusive: f });
         yield* check(192, f);
       }

@@ -55,6 +55,8 @@ const forkEntries = [
     "InitiativeMergeInstructions",
     () => import("./ForkMigrations/197_InitiativeMergeInstructions.ts"),
   ],
+  // 198 and 199 belong to branches that aren't merged yet.
+  [200, "InitiativeTaskHolds", () => import("./ForkMigrations/200_InitiativeTaskHolds.ts")],
 ] as const;
 export const forkMigrationManifest = forkEntries.map(([id, name]) => [id, name] as const);
 const forkHead = Math.max(...forkMigrationManifest.map(([id]) => id));

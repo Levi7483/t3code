@@ -78,6 +78,9 @@ export const queueProgress = (
       );
     }
     if (task.plan?.queued === true) return say(waitText(task.plan, titleOf));
+    if (task.plan?.onHold !== undefined) {
+      return say("the user put it on hold, so leave it alone until they bring it up");
+    }
     return say(
       task.plan?.approval === "none"
         ? "it hasn't been proposed"
@@ -88,8 +91,11 @@ export const queueProgress = (
     /** Tasks that the user keeps from starting, with a Stop or a limit of none. */
     isHeld: queued.length > 0 && (queue?.stopped != null || queue?.limit === 0),
     isGoing: going.size > 0,
-    /** Something waits for the user, other than what they kept to themselves. */
-    awaitsUser: facts.some(({ task: { id }, outcome, userDecides }) => {
+    /**
+     * Something waits for the user, other than what they kept to themselves. Putting it on hold
+     * doesn't end a supervised run, as the coordinator would be told of that.
+     */
+    keepsOpen: facts.some(({ task: { id }, outcome, userDecides }) => {
       const task = byId.get(id);
       return (
         outcome === null &&
@@ -97,7 +103,7 @@ export const queueProgress = (
         !task.plan.starting &&
         !hasLiveWorker(task) &&
         (task.plan.queued || !userDecides) &&
-        awaitsUser(task.plan)
+        (task.plan.onHold !== undefined || awaitsUser(task.plan))
       );
     }),
     stuck,

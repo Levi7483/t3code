@@ -2418,6 +2418,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:initiative-plan:send-back",
       tag: WS_METHODS.initiativePlanSendBack,
     }),
+    takeOffInitiativeHold: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiative-plan:take-off-hold",
+      tag: WS_METHODS.initiativePlanTakeOffHold,
+    }),
     setInitiativeWorkerLimit: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:initiative-plan:set-worker-limit",
       tag: WS_METHODS.initiativePlanSetWorkerLimit,

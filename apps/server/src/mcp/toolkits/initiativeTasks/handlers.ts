@@ -130,6 +130,7 @@ const agentPlan = (plan: InitiativeTaskPlan) => ({
   ...(plan.waiting === undefined ? {} : { waiting: plan.waiting }),
   ...(plan.problem === undefined ? {} : { problem: plan.problem }),
   ...(plan.sentBack === undefined ? {} : { sentBack: plan.sentBack }),
+  ...(plan.onHold === undefined ? {} : { onHold: plan.onHold }),
   ...(plan.run === undefined ? {} : { run: plan.run }),
 });
 

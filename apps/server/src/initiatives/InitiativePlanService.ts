@@ -12,6 +12,7 @@ import {
   type InitiativePlanRefusal,
   type InitiativePlanSendBackInput,
   type InitiativePlanSetWorkerLimitInput,
+  type InitiativePlanTakeOffHoldInput,
   type InitiativePlanWithdrawInput,
   type InitiativeTaskProposal,
 } from "@t3tools/contracts/initiativePlan";
@@ -54,8 +55,13 @@ export class InitiativePlanService extends Context.Service<
     readonly withdraw: (
       input: InitiativePlanWithdrawInput,
     ) => Effect.Effect<void, InitiativeTaskError>;
+    /** Declines proposals: asks the coordinator for changes, or puts them on hold in silence. */
     readonly sendBack: (
       input: InitiativePlanSendBackInput,
+    ) => Effect.Effect<void, InitiativeTaskError>;
+    /** Has the task wait for approval again, as before the hold. */
+    readonly takeOffHold: (
+      input: InitiativePlanTakeOffHoldInput,
     ) => Effect.Effect<void, InitiativeTaskError>;
     readonly setWorkerLimit: (
       input: InitiativePlanSetWorkerLimitInput,
@@ -341,6 +347,42 @@ const make = Effect.gen(function* () {
     return { ...values, rework_pr_json: yield* encodeKey({ host, repository, number }) };
   });
 
+  /** Refuses tasks that the user put on hold and hasn't brought up again in the coordinator's chat. */
+  const requireRaised = Effect.fnUntraced(function* (
+    initiativeId: ThreadId,
+    proposed: ReadonlyArray<InitiativeTaskProposal>,
+    saved: ReadonlyMap<InitiativeTaskId, PlannedTask>,
+  ) {
+    const held = proposed.flatMap(({ id, userRaised = false }) => {
+      const task = saved.get(id);
+      const since = task?.plan.onHold?.at;
+      return task === undefined || since === undefined ? [] : [{ task, since, userRaised }];
+    });
+    if (held.length === 0) return;
+    // Schedules, guests, agents and T3 itself can also write messages that count as the user's.
+    const [last] = yield* sql<{ readonly at: string | null }>`
+      SELECT MAX(created_at) AS "at" FROM orchestration_v2_projection_messages
+      WHERE thread_id = ${initiativeId} AND role = 'user'
+        AND payload_json ->> '$.createdBy' = 'user'
+        AND payload_json ->> '$.creationSource' IN ('web', 'mobile')
+        AND payload_json ->> '$.context.guest' IS NULL
+        AND payload_json ->> '$.scheduledTaskId' IS NULL
+        AND payload_json ->> '$.senderThreadId' IS NULL
+        AND payload_json ->> '$.linkedSender' IS NULL
+        AND payload_json ->> '$.notification' IS NULL
+        AND payload_json ->> '$.delegatedCompletion' IS NULL
+        AND payload_json ->> '$.workflowScript' IS NULL
+    `;
+    const writtenAt = last?.at ?? "";
+    const refused = held.filter(({ since, userRaised }) => !userRaised || writtenAt <= since);
+    if (refused.length === 0) return;
+    const names = refused.map(({ task }) => `"${task.title}" (${task.id})`).join(", ");
+    return yield* refuse(
+      "wrong-status",
+      `The user put these tasks on hold: ${names}. Nothing was saved. Leave them alone and propose the other tasks without them. Once the user has written here after the hold and brought one up, propose it again with userRaised set to true.`,
+    );
+  });
+
   const saveProposal = Effect.fnUntraced(function* (
     initiativeId: ThreadId,
     proposed: ReadonlyArray<InitiativeTaskProposal>,
@@ -355,6 +397,7 @@ const make = Effect.gen(function* () {
     }
 
     const before = yield* readPlanned(initiativeId);
+    yield* requireRaised(initiativeId, proposed, before);
     for (const proposal of proposed) {
       yield* saveTask(initiativeId, before.get(proposal.id), proposal);
     }
@@ -367,6 +410,8 @@ const make = Effect.gen(function* () {
       const values: Record<string, string | number | null> = {
         sent_back_at: null,
         sent_back_note: null,
+        // No run approves it by itself after that, as after a send-back.
+        ...(task.plan.onHold === undefined ? {} : { on_hold_at: null, user_decides: 1 }),
         ...(yield* reworkValues(initiativeId, task.title, proposal)),
       };
       if (waitsFor !== undefined) {
@@ -513,6 +558,8 @@ const make = Effect.gen(function* () {
               approved_fingerprint: fingerprint,
               approved_by_run: null,
               user_decides: 0,
+              // Otherwise withdrawing it would leave it neither proposed nor on hold.
+              ...(task.plan.onHold === undefined ? {} : { proposed_at: now, on_hold_at: null }),
               sent_back_at: null,
               sent_back_note: null,
               problem: null,
@@ -547,10 +594,12 @@ const make = Effect.gen(function* () {
 
   const sendBack: InitiativePlanService["Service"]["sendBack"] = Effect.fn(
     "InitiativePlanService.sendBack",
-  )(function* ({ initiativeId, ids, note = "" }) {
+  )(function* ({ initiativeId, ids, note = "", hold = false }) {
     yield* changing(
       initiativeId,
-      "T3 Code couldn't send the tasks back. Nothing was changed. Try again.",
+      hold
+        ? "T3 Code couldn't put the tasks on hold. Nothing was changed. Try again."
+        : "T3 Code couldn't send the tasks back. Nothing was changed. Try again.",
       Effect.gen(function* () {
         const trimmed = note.trim();
         if (trimmed.length > INITIATIVE_SEND_BACK_NOTE_MAX_CHARS) {
@@ -570,11 +619,38 @@ const make = Effect.gen(function* () {
           }
           yield* saveEnd(initiativeId, id, {
             proposed_at: null,
-            sent_back_at: now,
             sent_back_note: trimmed,
-            user_decides: 1,
+            // The coordinator is told of every `sent_back_at`.
+            ...(hold
+              ? { on_hold_at: now, sent_back_at: null }
+              : { sent_back_at: now, user_decides: 1 }),
           });
         }
+      }),
+    );
+  });
+
+  const takeOffHold: InitiativePlanService["Service"]["takeOffHold"] = Effect.fn(
+    "InitiativePlanService.takeOffHold",
+  )(function* ({ initiativeId, id }) {
+    yield* changing(
+      initiativeId,
+      "T3 Code couldn't take the task off hold. Try again.",
+      Effect.gen(function* () {
+        const task = (yield* readPlanned(initiativeId)).get(id);
+        if (task === undefined) return yield* refuse("not-found", "Task not found.");
+        // Another window may have taken it off already.
+        if (task.plan.onHold === undefined) return;
+        const now = yield* nowIso;
+        yield* sql`
+          UPDATE initiative_task_plans SET ${sql.update({
+            proposed_at: now,
+            on_hold_at: null,
+            sent_back_note: null,
+            updated_at: now,
+          })}
+          WHERE coordinator_thread_id = ${initiativeId} AND task_id = ${id}
+        `;
       }),
     );
   });
@@ -913,6 +989,7 @@ const make = Effect.gen(function* () {
     approve,
     withdraw,
     sendBack,
+    takeOffHold,
     setWorkerLimit,
     continueQueue,
   });

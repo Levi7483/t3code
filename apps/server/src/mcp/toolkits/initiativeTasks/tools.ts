@@ -69,6 +69,7 @@ const PlannedAgentTask = Schema.Struct({
       waiting: Schema.optionalKey(InitiativeTaskWait),
       problem: InitiativeTaskPlan.fields.problem,
       sentBack: InitiativeTaskPlan.fields.sentBack,
+      onHold: InitiativeTaskPlan.fields.onHold,
       run: InitiativeTaskPlan.fields.run,
     }),
   ),
@@ -244,6 +245,12 @@ const TaskProposeTool = Tool.make("initiative_task_propose", {
             description: "The run's pull request this rework updates. Leave out to open a new one.",
           }),
         ),
+        userRaised: Schema.optionalKey(
+          Schema.Boolean.annotate({
+            description:
+              "Only for a task the user put on hold: true if they have brought it up here since.",
+          }),
+        ),
       }),
     ).check(Schema.isMinLength(1), Schema.isMaxLength(20)),
   }),
@@ -273,7 +280,7 @@ const TaskProposeTool = Tool.make("initiative_task_propose", {
 export const InitiativePlannedTaskToolkit = Toolkit.make(
   taskListTool(
     PlannedAgentTask,
-    "List this initiative's tasks in order, each with its worker, that worker's pull requests, and where it stands: its approval, what it waits for, why it hasn't started, and any note from the user sending it back. Descriptions are left out; read one with initiative_task_read.",
+    "List this initiative's tasks in order, each with its worker, that worker's pull requests, and where it stands: its approval, what it waits for, why it hasn't started, and any note from the user sending it back or putting it on hold. Descriptions are left out; read one with initiative_task_read.",
   ).addDependency(InitiativeQueueService.InitiativeQueueService),
   TaskReadTool,
   taskCreateTool(

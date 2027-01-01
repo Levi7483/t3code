@@ -20,7 +20,11 @@ import { runServicePreflight } from "../cloud/servicePreflight.ts";
 import { SERVICE_LAUNCHER_PROTOCOL } from "../cloud/serviceProtocol.ts";
 import * as ServerConfig from "../config.ts";
 import { initializeV2Database } from "../persistence/initializeV2Database.ts";
-import { migrationManifest, runMigrations } from "../persistence/Migrations.ts";
+import {
+  forkMigrationManifest,
+  migrationManifest,
+  runMigrations,
+} from "../persistence/Migrations.ts";
 import { migrationSchemaQuery } from "../persistence/migrationSchema.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
@@ -91,7 +95,7 @@ const finished = (filename: string) => {
       .prepare("SELECT migration_id FROM fork_sql_migrations ORDER BY migration_id")
       .all()
       .map((row) => row.migration_id),
-  ).toEqual(Array.from({ length: 15 }, (_, i) => 183 + i));
+  ).toEqual(forkMigrationManifest.map(([id]) => id));
   expect(db.prepare("PRAGMA integrity_check").all()).toEqual([{ integrity_check: "ok" }]);
   expect(db.prepare("SELECT * FROM launch_notices").all()).toEqual([]);
   expect(db.prepare("SELECT * FROM initiative_merge_instructions").all()).toEqual([]);

@@ -265,7 +265,7 @@ const make = Effect.gen(function* () {
       AND t.task_id NOT IN (
         SELECT task_id FROM initiative_task_plans
         WHERE coordinator_thread_id = ${initiativeId}
-          AND (proposed_at IS NOT NULL OR approved_at IS NOT NULL)
+          AND (proposed_at IS NOT NULL OR approved_at IS NOT NULL OR on_hold_at IS NOT NULL)
         UNION ALL
         SELECT waits_for.value
         FROM initiative_task_plans plan, json_each(plan.waits_for_json) waits_for
