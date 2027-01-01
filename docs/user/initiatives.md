@@ -43,7 +43,10 @@ The coordinator proposes tasks, and nothing starts until you approve them, excep
 To remove the banner above the message box in all your initiatives, select **Hide** on it. The tasks still wait in the **Tasks** tab and on the board. To bring it back, select **Show approval banner** in the **Tasks** tab, or turn on **Approval banner** under **Settings → Chat**. The coordinator's questions, workers' approval requests and autonomous mode still show above the message box; when a worker asks a question, only a notice with its name shows there, and you answer in the panel.
 
 - **Approve** one task, or select **Approve all**. The tasks become **Queued**, or [**Blocked**](#blocked-tasks) while something else has to come first. You approve exactly what is on your screen: if a task changed in the meantime, it shows the new text and waits for your approval again.
-- **Send back** declines a proposal. You can add a note that tells the coordinator what to change.
+- **Send back** declines a proposal. Choose the tasks, add a note if you want, then select one of these:
+  - **Ask for changes** sends the note to the coordinator, which changes the tasks and proposes them again.
+  - **Put on hold** sets the tasks aside. The coordinator gets no message, and the note stays on the task for you. It can see in its task list that the task is on hold, and it can't propose it again until you bring it up in its chat.
+- **Take off hold** lets a task wait for your approval again. Tasks on hold are under **On hold** in the **Tasks** tab and in **To do** on the board. You can also approve one directly.
 - **Withdraw** takes a task out of the queue, as long as its worker hasn't started.
 
 You can also approve a task that nobody proposed, such as one you added or one from Linear, from its menu, its page, or by dragging it to **Queued** on the board. If an agent or Linear changes an approved task, it needs approval again. Your own edits don't.
@@ -123,7 +126,7 @@ Turn on **Ask me when a question comes up** before you select **Turn on**. T3 Co
 
 - Work starts at once, without a separate time for first questions. Questions appear where they do outside autonomous mode, under **Needs you** on the board and in the initiative's chat.
 - Only the work that needs your answer waits. Other tasks that belong to the goal go on and start by themselves, and the waiting work goes on when you answer.
-- The run stays on while a question, a permission request or a proposed task waits for you. It still ends at the end time, when workers keep failing, or when you turn it off.
+- The run stays on while a question, a permission request or a proposed task waits for you, or while a task is on hold. It still ends at the end time, when workers keep failing, or when you turn it off.
 - Agents still make choices that are easy to undo by themselves. You go through those at the end, and the pull requests stay drafts until then.
 
 To change this during a run, turn autonomous mode off, then on again with the other choice. If you turn the setting off, agents also decide the questions that are still open. A worker that is in the middle of a turn follows the new choice from its next turn.
