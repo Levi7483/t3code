@@ -20,7 +20,11 @@ import { runServicePreflight } from "../cloud/servicePreflight.ts";
 import { SERVICE_LAUNCHER_PROTOCOL } from "../cloud/serviceProtocol.ts";
 import * as ServerConfig from "../config.ts";
 import { initializeV2Database } from "../persistence/initializeV2Database.ts";
-import { migrationManifest, runMigrations } from "../persistence/Migrations.ts";
+import {
+  forkMigrationManifest,
+  migrationManifest,
+  runMigrations,
+} from "../persistence/Migrations.ts";
 import { migrationSchemaQuery } from "../persistence/migrationSchema.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
@@ -91,7 +95,7 @@ const finished = (filename: string) => {
       .prepare("SELECT migration_id FROM fork_sql_migrations ORDER BY migration_id")
       .all()
       .map((row) => row.migration_id),
-  ).toEqual(Array.from({ length: 15 }, (_, i) => 183 + i));
+  ).toEqual(forkMigrationManifest.map(([id]) => id));
   expect(db.prepare("PRAGMA integrity_check").all()).toEqual([{ integrity_check: "ok" }]);
   expect(db.prepare("SELECT * FROM launch_notices").all()).toEqual([]);
   expect(db.prepare("SELECT * FROM initiative_merge_instructions").all()).toEqual([]);
@@ -248,7 +252,7 @@ it.effect.each([
   "DELETE FROM fork_sql_migrations",
   "DELETE FROM fork_sql_migrations WHERE migration_id=191",
   "UPDATE fork_sql_migrations SET name='Unknown' WHERE migration_id=197",
-  "INSERT INTO fork_sql_migrations (migration_id,name) VALUES (198,'Future')",
+  "INSERT INTO fork_sql_migrations (migration_id,name) SELECT MAX(migration_id)+1,'Future' FROM fork_sql_migrations",
   "DROP TABLE fork_sql_migrations",
   "ALTER TABLE fork_sql_migrations DROP COLUMN created_at",
   "ALTER TABLE fork_sql_migrations RENAME TO previous; CREATE TABLE fork_sql_migrations AS SELECT * FROM previous UNION ALL SELECT * FROM previous WHERE migration_id=195",
