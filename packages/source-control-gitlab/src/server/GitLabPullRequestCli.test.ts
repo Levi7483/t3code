@@ -571,6 +571,44 @@ layer("GitLabPullRequestCli.layer", (it) => {
       }),
   );
 
+  it.effect.each([
+    { action: "merge", mergeMethod: undefined, rebased: [] },
+    { action: "enable-auto-merge", mergeMethod: undefined, rebased: [] },
+    { action: "merge", mergeMethod: "rebase", rebased: ["rebase"] },
+  ] as const)(
+    "asks right before it sends $action whether it still may, also after a $mergeMethod",
+    ({ action, mergeMethod, rebased }) =>
+      Effect.gen(function* () {
+        const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;
+        const refs = { base_sha: "base", head_sha: "head", start_sha: "start" };
+        mockedExecute.mockReturnValue(
+          Effect.succeed(output(mergeRequestJson({ diff_refs: refs }))),
+        );
+        const sent = () => mockedExecute.mock.calls.map(([{ args }]) => args[1]);
+        let sentBefore: ReadonlyArray<string | undefined> = [];
+        const attempt = yield* Effect.result(
+          cli.runMergeRequestAction({
+            cwd: "/w",
+            repository: "acme/web",
+            number: 7,
+            action,
+            ...(mergeMethod === undefined ? {} : { mergeMethod }),
+            maySend: Effect.sync(() => {
+              sentBefore = sent();
+              return false;
+            }),
+          }),
+        );
+        expect(attempt).toMatchObject({
+          _tag: "Failure",
+          failure: { _tag: "GitLabMutationRefusedError" },
+        });
+        // It had read the head that it would merge by then, and sends nothing after.
+        expect(sentBefore).toEqual([...rebased, "projects/acme%2Fweb/merge_requests/7"]);
+        expect(sent()).toEqual(sentBefore);
+      }),
+  );
+
   it.effect("merges pinned to the head the caller reviewed, not the one it reads", () =>
     Effect.gen(function* () {
       const cli = yield* GitLabPullRequestCli.GitLabPullRequestCli;

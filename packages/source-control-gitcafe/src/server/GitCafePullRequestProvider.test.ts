@@ -979,6 +979,24 @@ describe("GitCafePullRequestProvider", () => {
     }).pipe(Effect.provide(server.layer));
   });
 
+  it.effect("asks after its last read whether a merge still may be sent", () => {
+    const server = fakeGitCafe(stack([{ number: 7, headOid }]));
+    return Effect.gen(function* () {
+      const provider = yield* GitCafePullRequestProvider.make;
+      const ofStack = { stackNumber: 3, expectedStackHeads: [{ number: 7, headSha: headOid }] };
+      for (const input of [{}, ofStack]) {
+        server.sent.length = 0;
+        const maySend = Effect.sync(() => server.sent.length === 0);
+        const refused = yield* Effect.flip(
+          provider.runAction({ ...target, ...input, action: "merge", maySend }),
+        );
+        assert.include(refused.detail, "may no longer");
+        assert.isAbove(server.sent.length, 0);
+        assert.deepStrictEqual(server.writes(), []);
+      }
+    }).pipe(Effect.provide(server.layer));
+  });
+
   it.effect("fences a native merge on the target branch's current commit", () => {
     const branchOid = "fedcba9876543210fedcba9876543210fedcba98";
     const server = fakeGitCafe({

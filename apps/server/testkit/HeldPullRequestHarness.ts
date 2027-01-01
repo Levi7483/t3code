@@ -3,6 +3,7 @@ import type { InitiativeRunId } from "@t3tools/contracts/initiativeRun";
 import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
 import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import {
+  type InstructedMergeRead,
   type ProviderChangeRequestDetail,
   PullRequestProviderError,
   type PullRequestProviderApi,
@@ -175,10 +176,20 @@ export const makeFakeHost = (kind: FakeHostKind = "github") => {
     /** Whether a merge has to name the stack, instead of always landing what is below. */
     namesStack: true,
     down: false,
+    /** How many of the next reads fail. */
+    failingReads: 0,
     /** Goes on while the host is being read. */
-    onRead: Effect.void,
+    onRead: Effect.void as Effect.Effect<void>,
+    /** Goes on while T3 asks what it may do, which is after its first look and before its last. */
+    onPermissions: Effect.void as Effect.Effect<void>,
+    /** Goes on once T3 has prepared an action, just before the host gets it. */
+    beforeWrite: Effect.void as Effect.Effect<void>,
+    /** Goes on once the host has rebased, where that takes a request of its own before the merge. */
+    onRebased: null as Effect.Effect<void> | null,
     /** Goes on while the host carries out an action. */
-    onWrite: Effect.void,
+    onWrite: Effect.void as Effect.Effect<void>,
+    /** What the host does with a text or title it got. */
+    onText: Effect.void as Effect.Effect<void>,
     /**
      * `refuses` changes nothing, and `ignores` neither but says that it did; `loses-answer` acts
      * and then fails; `hangs` never answers.
@@ -191,6 +202,10 @@ export const makeFakeHost = (kind: FakeHostKind = "github") => {
     pinned: [] as Array<string | undefined>,
     /** Whether a short read leaves auto-merge out, as some hosts do. */
     summaryHidesAutoMerge: false,
+    /** Whether a full read leaves it out too, as Forgejo's does when it can't read it. */
+    detailHidesAutoMerge: false,
+    /** Whether the host has auto-merge at all. */
+    hasAutoMerge: true,
     set: (number: number, change: Partial<ProviderChangeRequestDetail>) => {
       const known = pullRequests.get(number) ?? hostedPullRequest(kind, number);
       pullRequests.set(number, { ...known, ...change });
@@ -200,18 +215,43 @@ export const makeFakeHost = (kind: FakeHostKind = "github") => {
   const read = <A>(operation: string, answer: () => A) =>
     Effect.suspend(() => {
       host.reads += 1;
-      return host.down ? Effect.fail(failed(operation)) : Effect.as(host.onRead, answer());
+      const isFailing = host.failingReads > 0;
+      if (isFailing) host.failingReads -= 1;
+      return host.down || isFailing
+        ? Effect.fail(failed(operation))
+        : Effect.as(host.onRead, answer());
     });
   const readPullRequest = ({ number }: { readonly number: number }) =>
     read("getChangeRequest", () => pullRequests.get(number)!);
   const write = (name: string, { number }: { readonly number: number }) =>
     Effect.sync(() => void host.writes.push(`${name} #${number}`));
+  const readInstructed = (number: number): InstructedMergeRead => {
+    const { headSha, headBranch, baseBranch, createdAt, state } = pullRequests.get(number)!;
+    return {
+      number,
+      repository: REPOSITORY,
+      headSha: headSha!,
+      headBranch,
+      fromFork: false,
+      baseBranch,
+      defaultBranch: "main",
+      createdAt,
+      state,
+      checks: "none",
+      blocker: null,
+      stack: null,
+    };
+  };
   const base = fakePullRequestProvider(kind);
   const api: PullRequestProviderApi = {
     ...base,
+    readForInstructedMerge: ({ number }) =>
+      read("readForInstructedMerge", () => readInstructed(number)),
     capabilities: {
       ...base.capabilities,
-      actions: ACTIONS,
+      get actions() {
+        return ACTIONS.filter((action) => host.hasAutoMerge || !action.endsWith("auto-merge"));
+      },
       mergeMethods: ["merge", "squash", "rebase"],
       stacks: true,
       get stackActions() {
@@ -220,14 +260,23 @@ export const makeFakeHost = (kind: FakeHostKind = "github") => {
       stackAutoMerge: true,
       labels: true,
     },
-    getViewerPermissions: () => Effect.succeed(hostedPullRequest(kind, 1).viewerPermissions),
+    getViewerPermissions: () =>
+      Effect.as(
+        Effect.suspend(() => host.onPermissions),
+        hostedPullRequest(kind, 1).viewerPermissions,
+      ),
     listChangeRequests: () =>
       read("listChangeRequests", () => ({
         items: [...pullRequests.values()].filter(({ state }) => state === "open"),
         truncated: false,
         continues: false,
       })),
-    getChangeRequest: readPullRequest,
+    getChangeRequest: (input) =>
+      Effect.map(readPullRequest(input), ({ autoMergeEnabled, ...detail }) =>
+        host.detailHidesAutoMerge || autoMergeEnabled === undefined
+          ? detail
+          : { ...detail, autoMergeEnabled },
+      ),
     getChangeRequestSummary: (input) =>
       Effect.map(readPullRequest(input), ({ headSha, autoMergeEnabled, ...summary }) => ({
         ...summary,
@@ -252,6 +301,17 @@ export const makeFakeHost = (kind: FakeHostKind = "github") => {
     linkChangeRequestStack: () => Effect.succeed(null),
     runAction: (input) =>
       Effect.gen(function* () {
+        yield* host.beforeWrite;
+        // As on GitHub: both are asked right before the request.
+        const { directOnly, maySend } = input;
+        if (directOnly && !(yield* directOnly.beforeSend(readInstructed(input.number))))
+          return yield* failed("runAction");
+        if (maySend !== undefined && !(yield* maySend)) return yield* failed("runAction");
+        if (host.onRebased !== null) {
+          yield* write("rebase", input);
+          yield* host.onRebased;
+          if (maySend !== undefined && !(yield* maySend)) return yield* failed("runAction");
+        }
         host.readsBeforeWrite = host.reads;
         host.pinned.push(input.expectedHeadSha);
         yield* write(input.action, input);
@@ -271,11 +331,11 @@ export const makeFakeHost = (kind: FakeHostKind = "github") => {
         host.set(input.number, change[input.action] ?? {});
         if (host.action === "loses-answer") return yield* failed("runAction");
       }),
-    updateChangeRequest: (input) => write("update", input),
-    comment: (input) => write("comment", input),
-    updateComment: (input) => write("update comment", input),
-    submitReview: (input) => write("review", input),
-    replyToThread: (input) => write("reply", input),
+    updateChangeRequest: (input) => Effect.andThen(write("update", input), host.onText),
+    comment: (input) => Effect.andThen(write("comment", input), host.onText),
+    updateComment: (input) => Effect.andThen(write("update comment", input), host.onText),
+    submitReview: (input) => Effect.andThen(write("review", input), host.onText),
+    replyToThread: (input) => Effect.andThen(write("reply", input), host.onText),
     setLabels: (input) => write("label", input),
   };
   return Object.assign(host, { api });
@@ -323,6 +383,7 @@ const makeHeldKit = Effect.fn("makeHeldKit")(function* (
   const harness = yield* makePullRequestServiceHarness({
     projects: [project],
     providers: [host.api],
+    origin: () => `${host.host}/${REPOSITORY}`,
     initiatives: Layer.mergeAll(
       Layer.succeed(SqlClient.SqlClient, kit.sql),
       Layer.succeed(InitiativeStore.InitiativeStore, kit.store),

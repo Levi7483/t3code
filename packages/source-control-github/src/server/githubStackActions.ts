@@ -120,6 +120,7 @@ export const runGitHubStackAction = Effect.fn("runGitHubStackAction")(function* 
   expectedStackHeads?: ReadonlyArray<PullRequestStackHead>;
   action: PullRequestAction;
   guard?: Effect.Effect<void, E>;
+  maySend?: Effect.Effect<boolean>;
   resolveMergeMethod: (
     branch: string,
   ) => Effect.Effect<Exclude<PullRequestMergeMethod, "fast-forward">, E>;
@@ -260,7 +261,10 @@ export const runGitHubStackAction = Effect.fn("runGitHubStackAction")(function* 
         sha: target.headSha,
       },
     })
-    .pipe(Effect.provideService(GitHubRequestPolicy.SingleAttempt, input.guard !== undefined));
+    .pipe(
+      Effect.provideService(GitHubRequestPolicy.SingleAttempt, input.guard !== undefined),
+      Effect.provideService(GitHubRequestPolicy.MaySend, input.maySend ?? Effect.succeed(true)),
+    );
   let result = yield* decode(request.body);
   const deadline = (yield* Clock.currentTimeMillis) + 5 * 60_000;
   for (

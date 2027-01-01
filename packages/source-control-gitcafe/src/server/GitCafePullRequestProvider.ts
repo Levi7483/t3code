@@ -11,6 +11,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import {
+  ensureMaySend,
   gitHubActionsJobId,
   PullRequestProviderError,
   tailLogLines,
@@ -633,6 +634,7 @@ export const make = Effect.gen(function* () {
         "The stack changed since it was read. Refresh it and try again.",
       );
     const base = yield* repositoryPath(operation, input);
+    if (land) yield* ensureMaySend(input, (detail) => failure(operation, detail));
     const outcome = yield* read(
       operation,
       input,
@@ -779,6 +781,7 @@ export const make = Effect.gen(function* () {
         "GitCafe has not reported the pull request's head and base yet. Refresh and try again.",
       );
     const path = yield* pullPath("merge", input);
+    yield* ensureMaySend(input, (detail) => failure("merge", detail));
     const outcome = yield* read(
       "merge",
       input,

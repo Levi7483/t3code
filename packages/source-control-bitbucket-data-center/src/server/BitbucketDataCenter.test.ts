@@ -7,7 +7,9 @@ import * as SourceControlRateLimit from "@t3tools/source-control-core/server/Sou
 import type { SourceControlDriverInstance } from "@t3tools/source-control-core/server/driver";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
 import * as Digest from "effect/crypto/Digest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Layer from "effect/Layer";
@@ -27,7 +29,13 @@ interface Sent {
   readonly authorization: string | undefined;
   readonly body: Record<string, unknown> | null;
 }
-type Reply = { readonly status?: number; readonly body?: unknown; readonly headers?: HeadersInit };
+type Reply = {
+  readonly status?: number;
+  readonly body?: unknown;
+  readonly headers?: HeadersInit;
+  /** What the answer waits for. */
+  readonly after?: Effect.Effect<void>;
+};
 
 const withDriver = <A, E>(
   reply: (request: Sent) => Reply,
@@ -35,7 +43,7 @@ const withDriver = <A, E>(
 ) => {
   const sent: Array<Sent> = [];
   const http = HttpClient.make((request) =>
-    Effect.sync(() => {
+    Effect.gen(function* () {
       const url = new URL(request.url);
       const entry: Sent = {
         method: request.method,
@@ -48,7 +56,8 @@ const withDriver = <A, E>(
             : null,
       };
       sent.push(entry);
-      const { status = 200, body, headers } = reply(entry);
+      const { status = 200, body, headers, after } = reply(entry);
+      if (after !== undefined) yield* after;
       return HttpClientResponse.fromWeb(
         request,
         new Response(body === undefined ? null : JSON.stringify(body), {
@@ -222,6 +231,65 @@ describe("Bitbucket Data Center driver", () => {
       const refused = yield* Effect.flip(merge({ fromRef: pushed }));
       expect(refused.detail).toContain("New commits");
     }),
+  );
+
+  it.effect("asks before each try of a merge whether it still may", () =>
+    withDriver(
+      ({ method }) =>
+        method === "GET"
+          ? { body: pullRequest() }
+          : { status: 409, body: problem("pull.PullRequestOutOfDateException") },
+      Effect.fnUntraced(function* ({ pullRequests }, sent) {
+        const posts = () => sent.filter(({ method }) => method === "POST").length;
+        for (const action of ["merge", "enable-auto-merge"] as const) {
+          const before = posts();
+          const maySend = Effect.sync(() => posts() === before);
+          const refused = yield* Effect.flip(
+            pullRequests!.runAction({ ...REPOSITORY, number: 7, action, maySend }),
+          );
+          expect(refused.detail).toContain("may no longer");
+          expect(posts()).toBe(before + 1);
+        }
+      }),
+    ),
+  );
+
+  it.effect.each(["merge", "enable-auto-merge"] as const)(
+    "doesn't send %s that was stopped while it waited for its turn",
+    (action) =>
+      Effect.gen(function* () {
+        const released = yield* Deferred.make<void>();
+        yield* withDriver(
+          ({ path }) => ({
+            body: pullRequest(),
+            ...(path.includes("/pull-requests/8") ? { after: Deferred.await(released) } : {}),
+          }),
+          Effect.fnUntraced(function* ({ pullRequests }, sent) {
+            const settle = Effect.repeat(Effect.yieldNow, { times: 500 });
+            let isAllowed = true;
+            const click = yield* pullRequests!
+              .runAction({
+                ...REPOSITORY,
+                number: 7,
+                action,
+                maySend: Effect.sync(() => isAllowed),
+              })
+              .pipe(Effect.flip, Effect.forkChild({ startImmediately: true }));
+            // These take every turn, so the merge waits for one once it has read its version.
+            for (let busy = 0; busy < 4; busy += 1) {
+              yield* pullRequests!
+                .getChangeRequest({ ...REPOSITORY, number: 8 })
+                .pipe(Effect.forkChild({ startImmediately: true }));
+            }
+            yield* settle;
+            expect(sent.filter(({ path }) => path.includes("/pull-requests/8"))).toHaveLength(4);
+            isAllowed = false;
+            yield* Deferred.succeed(released, undefined);
+            expect((yield* Fiber.join(click)).detail).toContain("may no longer");
+            expect(sent.filter(({ method }) => method !== "GET")).toEqual([]);
+          }),
+        );
+      }),
   );
 
   it.effect("reads an unchanged pull request again with two requests", () =>

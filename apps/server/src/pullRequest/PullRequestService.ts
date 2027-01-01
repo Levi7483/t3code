@@ -430,6 +430,12 @@ const VERDICT_LABELS: Record<PullRequestReviewVerdict, string> = {
   "request-changes": "request changes on",
 };
 
+/** The policy knows why, and that is what the caller gets. */
+const NO_LONGER_ALLOWED = new PullRequestOperationError({
+  operation: "runAction",
+  detail: "Nothing was changed. This is no longer allowed.",
+});
+
 const ACTION_ACCESS_REFUSALS: Record<PullRequestAction, string> = {
   merge: "You need write access on this repository to merge.",
   ready:
@@ -2853,6 +2859,9 @@ const make = Effect.gen(function* () {
         api.getChangeRequestStack?.({ ...ref, includeDetails: false }) ?? Effect.succeed(null)
       ).pipe(Effect.mapError(toPullRequestError("stack")), Effect.map(toStack)),
       landsLayersBelow: api.capabilities.stacks === true && api.capabilities.stackActions !== true,
+      hasAutoMerge: api.capabilities.actions.includes("disable-auto-merge"),
+      undo: (action) =>
+        runActionAndInvalidate({ projectId, host, repository, number, action }, { kind: "server" }),
     };
   };
 
@@ -3004,7 +3013,7 @@ const make = Effect.gen(function* () {
             }),
           );
         }
-        const act = (checkedHead: string | undefined) =>
+        const act = (checkedHead: string | undefined, maySend: Effect.Effect<boolean>) =>
           viewerPermissionsOf(project, input, "runAction", input.action === "update-branch").pipe(
             Effect.flatMap((viewer): Effect.Effect<ActionOutcome, PullRequestError> => {
               const stackRebase =
@@ -3074,6 +3083,16 @@ const make = Effect.gen(function* () {
                   expectedHeadSha,
                   removeAgentCreditsOnMerge,
                 })),
+                Effect.tap(() =>
+                  // A merge that was told to go on asks once it is claimed.
+                  directOnly
+                    ? Effect.void
+                    : Effect.filterOrFail(
+                        maySend,
+                        (isAllowed) => isAllowed,
+                        () => NO_LONGER_ALLOWED,
+                      ),
+                ),
                 Effect.flatMap(({ expectedHeadSha, removeAgentCreditsOnMerge }) =>
                   project.api
                     .runAction({
@@ -3083,6 +3102,15 @@ const make = Effect.gen(function* () {
                       number: input.number,
                       action: input.action,
                       ...(directOnly ? { directOnly } : {}),
+                      ...(input.action === "merge" || input.action === "enable-auto-merge"
+                        ? {
+                            maySend: Effect.tap(maySend, (isAllowed) =>
+                              Effect.sync(() => {
+                                if (!isAllowed) directOnly?.onRefusal("held");
+                              }),
+                            ),
+                          }
+                        : {}),
                       ...(removeAgentCreditsOnMerge ? { removeAgentCreditsOnMerge: true } : {}),
                       ...(input.stackNumber === undefined
                         ? {}

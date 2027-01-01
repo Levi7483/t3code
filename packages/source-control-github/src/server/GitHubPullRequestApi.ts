@@ -989,6 +989,7 @@ export class GitHubPullRequestApi extends Context.Service<
     ) => Effect.Effect<InstructedMergeRead, GitHubPullRequestApiError>;
     readonly runPullRequestAction: (input: {
       readonly directOnly?: DirectMerge;
+      readonly maySend?: Effect.Effect<boolean>;
       readonly cwd: string;
       readonly repository: string;
       readonly host: string;
@@ -3859,6 +3860,14 @@ export const make = Effect.gen(function* () {
 
     runPullRequestAction: Effect.fn("GitHubPullRequestApi.runPullRequestAction")(function (input) {
       const direct = input.directOnly;
+      /** What the guard of an instructed merge read last. */
+      let instructed: InstructedMergeRead | undefined;
+      // The claim comes first, so that nothing slow is left between the last look and the request.
+      const maySend = Effect.gen(function* () {
+        if (direct && !(instructed && (yield* direct.beforeSend(instructed)))) return false;
+        return input.maySend === undefined || (yield* input.maySend);
+      });
+      const ifAllowed = Effect.provideService(GitHubRequestPolicy.MaySend, maySend);
       const guard = Effect.gen(function* () {
         if (!direct) return;
         const current = yield* readForInstructedMerge(input);
@@ -3877,14 +3886,14 @@ export const make = Effect.gen(function* () {
           current.baseBranch !== current.defaultBranch ||
           current.stack?.number !== input.stackNumber ||
           current.stack?.below.length ||
-          (current.checks !== "none" && current.checks !== "passing") ||
-          !(yield* direct.beforeSend(current))
+          (current.checks !== "none" && current.checks !== "passing")
         )
           return yield* readError(
             input.cwd,
             "runPullRequestAction",
             new Error("The merge is no longer authorized."),
           );
+        instructed = current;
       });
       if (input.action === "delete-branch") {
         return Effect.gen(function* () {
@@ -3984,6 +3993,7 @@ export const make = Effect.gen(function* () {
             ...input,
             action,
             stackNumber,
+            maySend,
             ...(direct ? { guard } : {}),
             resolveMergeMethod: (branch) =>
               readBranchMergeCapabilities({ ...target, allowReserve: true }, branch).pipe(
@@ -4025,7 +4035,7 @@ export const make = Effect.gen(function* () {
                       },
                     })
                     .pipe(Effect.map((result) => result.enablePullRequestAutoMerge?.pullRequest)),
-                ).pipe(graphql(target)),
+                ).pipe(graphql(target), ifAllowed),
               ),
             );
           }),
@@ -4258,6 +4268,7 @@ export const make = Effect.gen(function* () {
               Effect.map((result) => result.enqueuePullRequest?.mergeQueueEntry?.pullRequest),
               actionSummary,
               graphql(target),
+              ifAllowed,
             );
         }
         const capabilities = yield* readPullRequestMergeCapabilities(
@@ -4321,7 +4332,11 @@ export const make = Effect.gen(function* () {
                 ? client.MergePullRequestLegacy({ input: merge })
                 : client.MergePullRequest({ input: merge })
               ).pipe(Effect.map((result) => result.mergePullRequest?.pullRequest)),
-        ).pipe(graphql(target), Effect.provideService(GitHubRequestPolicy.SingleAttempt, !!direct));
+        ).pipe(
+          graphql(target),
+          Effect.provideService(GitHubRequestPolicy.SingleAttempt, !!direct),
+          ifAllowed,
+        );
       });
     }),
 

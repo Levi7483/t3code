@@ -12,6 +12,7 @@ import {
   sortChecks,
 } from "@t3tools/source-control-core/server/pullRequestChecks";
 import {
+  ensureMaySend,
   PullRequestProviderError,
   type ProviderChangeRequest,
   type ProviderRepositoryRef,
@@ -573,14 +574,18 @@ export const make = Effect.gen(function* () {
       withVersion(
         target,
         ({ version }) =>
-          api.json(
-            {
-              operation: "runAction",
-              method: "POST",
-              path: `${target.path}/${route}`,
-              body: { version, ...body },
-            },
-            PullRequest,
+          ensureMaySend(input, (detail) => failure("runAction", "failed", detail)).pipe(
+            Effect.andThen(
+              api.json(
+                {
+                  operation: "runAction",
+                  method: "POST",
+                  path: `${target.path}/${route}`,
+                  body: { version, ...body },
+                },
+                PullRequest,
+              ),
+            ),
           ),
         input.expectedHeadSha,
       );

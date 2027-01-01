@@ -121,6 +121,9 @@ it.effect.each(["merge"] as const)(
         url: `https://${selectedHost}/acme/web/-/merge_requests/7`,
         mutatedHosts: [selectedHost],
       });
+      const maySend = Effect.succeed(false);
+      yield* Effect.flip(provider.runAction({ ...reference, action, maySend }));
+      expect(mergedHosts).toHaveLength(1);
     }).pipe(Effect.provide(NodeCrypto.layerDigest)),
 );
 

@@ -637,6 +637,7 @@ export class GitLabPullRequestCli extends Context.Service<
       readonly repository: string;
       readonly number: number;
       readonly action: PullRequestAction;
+      readonly maySend?: Effect.Effect<boolean>;
       readonly mergeMethod?: PullRequestMergeMethod;
       readonly mergeTrainsEnabled?: boolean;
       readonly removeAgentCreditsOnMerge?: boolean;
@@ -3105,6 +3106,14 @@ export const make = Effect.gen(function* () {
               if (!flags.includes("--squash")) flags.push("--squash");
               flags.push("--squash-message", squash);
             }
+          }
+          if (input.maySend !== undefined && !(yield* input.maySend)) {
+            return yield* new GitLabMutationRefusedError({
+              command: "glab",
+              cwd: input.cwd,
+              operation: "runMergeRequestAction",
+              reasons: ["this may no longer be sent"],
+            });
           }
         }
         const executed = executeMr(subcommand!, ...flags);

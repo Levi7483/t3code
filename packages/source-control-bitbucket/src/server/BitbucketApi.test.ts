@@ -4,7 +4,9 @@ import { assert, it, vi } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -18,9 +20,11 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import type * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
 
 import * as BitbucketApi from "./BitbucketApi.ts";
+import * as BitbucketPullRequestApi from "./BitbucketPullRequestApi.ts";
 
 type HostGit = SourceControlHost.SourceControlHost["Service"]["git"];
 
@@ -1071,6 +1075,42 @@ it.effect.each([false, true])(
       );
     }).pipe(Effect.provide(layer));
   },
+);
+
+it.effect("doesn't send a merge that was stopped while it waited for its turn", () =>
+  Effect.gen(function* () {
+    const released = yield* Deferred.make<void>();
+    const { execute, layer } = makeLayer({
+      response: () => Response.json(bitbucketPullRequest),
+      answer: (response) => Effect.as(Deferred.await(released), response),
+    });
+    yield* Effect.gen(function* () {
+      const bitbucket = yield* BitbucketApi.BitbucketApi;
+      const pullRequests = yield* BitbucketPullRequestApi.make;
+      // These take every turn.
+      for (let busy = 0; busy < 4; busy += 1) {
+        yield* bitbucket
+          .request({ method: "GET", url: "/user" })
+          .pipe(Effect.forkChild({ startImmediately: true }));
+      }
+      let isAllowed = true;
+      const ask = Effect.sync(() => isAllowed);
+      const act = (action: "merge" | "close") =>
+        pullRequests
+          .runAction({ repository: "pingdotgg/t3code", number: 42, action })
+          .pipe(Effect.provideService(WriteGate.WriteGate, { ask, at: null }), Effect.exit);
+      const merge = yield* act("merge").pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Effect.repeat(Effect.yieldNow, { times: 500 });
+      assert.strictEqual(execute.mock.calls.length, 4);
+      isAllowed = false;
+      yield* Deferred.succeed(released, undefined);
+      assert.include(String(yield* Fiber.join(merge)), "may no longer be sent");
+      assert.strictEqual(execute.mock.calls.length, 4);
+      // Declining lands nothing.
+      yield* act("close");
+      assert.match(execute.mock.calls[4]![0].url, /decline$/u);
+    }).pipe(Effect.provide(layer));
+  }),
 );
 
 it.effect("pauses background reads after an authenticated 429 until retry-after passes", () => {

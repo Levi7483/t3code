@@ -146,7 +146,7 @@ Each decision that needs your answer shows its number and the total. **One-way d
 - When you finish, the coordinator is told to do exactly the steps you allowed. The others stay undone, and you can finish without allowing any.
 - T3 Code refuses to list a step here when the agent says it can't be undone or can't tell. That is a one-way door with its own answer.
 
-If you mark a pull request ready or merge it yourself before you finish, T3 Code lists the one-way doors it rests on, and going on approves them. A one-way door that comes up after you finished the interview doesn't hold back a pull request that was already marked ready.
+If you mark a pull request ready or merge it yourself before you finish, T3 Code lists the one-way doors it rests on, and going on approves them. If a new one-way door affects a pull request after you finish, T3 Code returns it and the pull requests stacked on it to draft and turns off auto-merge. Answer the question and choose **Finish interview** again to release them. T3 Code can't undo a merge that the host already has by then.
 
 - Pull requests that no changed answer affects are marked ready. T3 Code doesn't merge them.
 - Pull requests that a changed answer affects, and those stacked on them, stay drafts. The coordinator proposes the rework, and it starts only once you approve it. A short interview about it follows.

@@ -6,6 +6,7 @@ import {
 } from "@t3tools/contracts/pullRequest";
 import { normalizeHost } from "@t3tools/source-control-core/server/pullRequestUtils";
 import {
+  ensureMaySend,
   PullRequestProviderError,
   tailLogLines,
   type ProviderChangeRequestDetail,
@@ -376,6 +377,7 @@ export const make = Effect.gen(function* () {
         "TanStack Source has not reported the pull request's head yet.",
       );
     const path = yield* pullPath("merge", input);
+    yield* ensureMaySend(input, (detail) => failure("merge", detail));
     yield* send("merge", input, {
       method: "PUT",
       path: `${path}/merge`,
@@ -847,6 +849,7 @@ export const make = Effect.gen(function* () {
           return;
         }
         case "enable-auto-merge":
+          yield* ensureMaySend(input, (detail) => failure(input.action, detail));
           yield* send(input.action, input, {
             method: "PUT",
             path: `${path}/auto-merge`,
