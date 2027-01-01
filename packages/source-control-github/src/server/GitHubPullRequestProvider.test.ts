@@ -133,31 +133,6 @@ it.effect.each([
   }),
 );
 
-it.effect("passes on whether an action may still be sent", () =>
-  Effect.gen(function* () {
-    let isAllowed: boolean | undefined;
-    const provider = yield* make.pipe(
-      Effect.provide(
-        mockApi({
-          runPullRequestAction: ({ maySend }) =>
-            Effect.gen(function* () {
-              isAllowed = yield* maySend ?? Effect.succeed(true);
-            }),
-        }),
-      ),
-    );
-    yield* provider.runAction({
-      cwd: "/w",
-      repository: "acme/web",
-      host: "github.com",
-      number: 7,
-      action: "merge",
-      maySend: Effect.succeed(false),
-    });
-    expect(isAllowed).toBe(false);
-  }),
-);
-
 describe("gitHubViewerPermissions", () => {
   it("offers everything to a viewer who can write to the repository", () => {
     expect(

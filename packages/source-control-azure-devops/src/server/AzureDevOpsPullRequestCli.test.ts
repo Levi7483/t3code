@@ -7,6 +7,7 @@ import { afterEach, assert, expect, it, vi } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 
 import * as AzureDevOpsCli from "./AzureDevOpsCli.ts";
 import * as AzureDevOpsPullRequestCli from "./AzureDevOpsPullRequestCli.ts";
@@ -656,25 +657,27 @@ layer("AzureDevOpsPullRequestCli.layer", (it) => {
     { action: "merge", mergeMethod: "rebase" },
     { action: "enable-auto-merge", mergeMethod: "rebase" },
     { action: "merge", mergeMethod: "squash" },
-  ] as const)("asks after its last read whether $action by $mergeMethod may be sent", (input) =>
+  ] as const)("marks only what writes for $action by $mergeMethod", (input) =>
     Effect.gen(function* () {
-      const sent: string[] = [];
+      const marked: string[] = [];
       mockedExecute.mockImplementation(({ args }) =>
-        Effect.sync(() => {
-          if (args.includes("completed") || args.includes("--auto-complete")) sent.push("update");
-          const file = args.includes("--in-file") ? args[args.indexOf("--in-file") + 1] : undefined;
-          if (file !== undefined && NodeFS.readFileSync(file, "utf8").includes("completed"))
-            sent.push("invoke");
+        Effect.gen(function* () {
+          const { at } = yield* WriteGate.WriteGate;
+          const isWrite = args.includes("update") || args.includes("PATCH");
+          expect(at).toBe(isWrite ? "request" : null);
+          if (isWrite) marked.push(args.includes("PATCH") ? "invoke" : "update");
           return output(json(pullRequestRow));
         }),
       );
       const cli = yield* AzureDevOpsPullRequestCli.AzureDevOpsPullRequestCli;
-      const maySend = Effect.succeed(false);
-      const exit = yield* Effect.exit(
-        cli.runPullRequestAction({ cwd: "/w", number: 42, ...input, maySend }),
+      yield* cli.runPullRequestAction({ cwd: "/w", number: 42, ...input });
+      expect(marked).toEqual(
+        input.mergeMethod === "squash"
+          ? ["update"]
+          : input.action === "merge"
+            ? ["invoke"]
+            : ["invoke", "update"],
       );
-      expect(exit._tag).toBe("Failure");
-      expect(sent).toEqual([]);
     }),
   );
 });

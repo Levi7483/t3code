@@ -11,7 +11,6 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import {
-  ensureMaySend,
   gitHubActionsJobId,
   PullRequestProviderError,
   tailLogLines,
@@ -20,6 +19,7 @@ import {
   type ProviderRepositoryRef,
   type PullRequestProviderApi,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 
 import * as GitCafeApi from "./GitCafeApi.ts";
 import * as GitCafeHosts from "./gitCafeHosts.ts";
@@ -634,7 +634,6 @@ export const make = Effect.gen(function* () {
         "The stack changed since it was read. Refresh it and try again.",
       );
     const base = yield* repositoryPath(operation, input);
-    if (land) yield* ensureMaySend(input, (detail) => failure(operation, detail));
     const outcome = yield* read(
       operation,
       input,
@@ -651,7 +650,7 @@ export const make = Effect.gen(function* () {
           : { expectedRevision: stack.revision, requestId: yield* randomUuidV4 },
       },
       StackOutcome,
-    );
+    ).pipe(WriteGate.gated);
     if (FAILED_STACK_STATES.has(outcome.state))
       return yield* failure(operation, `GitCafe's stack operation ${outcome.state}.`);
   });
@@ -781,7 +780,6 @@ export const make = Effect.gen(function* () {
         "GitCafe has not reported the pull request's head and base yet. Refresh and try again.",
       );
     const path = yield* pullPath("merge", input);
-    yield* ensureMaySend(input, (detail) => failure("merge", detail));
     const outcome = yield* read(
       "merge",
       input,
@@ -797,7 +795,7 @@ export const make = Effect.gen(function* () {
         },
       },
       MergeOutcome,
-    );
+    ).pipe(WriteGate.gated);
     if (outcome.state === "failed")
       return yield* failure("merge", outcome.reason ?? "GitCafe could not merge the pull request.");
   });

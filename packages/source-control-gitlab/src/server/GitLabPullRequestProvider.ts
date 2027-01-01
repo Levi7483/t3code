@@ -752,7 +752,6 @@ export const make = Effect.gen(function* () {
           repository: input.repository,
           number: input.number,
           action: input.action,
-          ...(input.maySend ? { maySend: input.maySend } : {}),
           ...(mergeTrainsEnabled ? { mergeTrainsEnabled: true } : {}),
           ...(input.mergeMethod === undefined ? {} : { mergeMethod: input.mergeMethod }),
           ...(input.removeAgentCreditsOnMerge === true ? { removeAgentCreditsOnMerge: true } : {}),

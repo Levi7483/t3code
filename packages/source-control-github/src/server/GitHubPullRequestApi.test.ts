@@ -164,17 +164,8 @@ const mockedStackMemberships = vi.fn<(call: ApiCall) => ApiAnswer>(() =>
 const mockApi = Layer.succeed(
   GitHubRest.GitHubRest,
   GitHubRest.GitHubRest.of({
-    rest: Effect.fnUntraced(function* (input) {
-      if (input.path === "meta") return yield* mockedMeta(input.host);
-      if (!(yield* yield* GitHubRequestPolicy.MaySend)) {
-        return yield* new GitHubRequestPolicy.GitHubApiRequestError({
-          host: input.host,
-          operation: input.operation,
-          cause: new Error("This request may no longer be sent."),
-        });
-      }
-      return yield* mockedExecute({ kind: "rest", ...input });
-    }),
+    rest: (input) =>
+      input.path === "meta" ? mockedMeta(input.host) : mockedExecute({ kind: "rest", ...input }),
     credential: (host) => mockedCredential(host),
     appCredential: () => Effect.succeedNone,
     withRepositoryAccount: (_input, effect) => effect,

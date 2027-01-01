@@ -404,22 +404,8 @@ export interface InstructedMergeRead {
 export interface DirectMerge {
   readonly expectedBaseBranch: string;
   readonly beforeSend: (current: InstructedMergeRead) => Effect.Effect<boolean>;
-  /** `held`: a run came to hold it after `beforeSend`, and nothing was sent. */
-  readonly onRefusal: (reason: "changed" | "declined" | "held") => void;
+  readonly onRefusal: (reason: "changed" | "declined") => void;
 }
-
-/** Goes right before a request that merges or arms a merge, after all else that it waits for. */
-export const ensureMaySend = <E>(
-  { maySend }: { readonly maySend?: Effect.Effect<boolean> },
-  refused: (detail: string) => E,
-): Effect.Effect<void, E> =>
-  maySend === undefined
-    ? Effect.void
-    : Effect.flatMap(maySend, (isAllowed) =>
-        isAllowed
-          ? Effect.void
-          : Effect.fail(refused("Nothing was merged. This may no longer be sent.")),
-      );
 
 export interface PullRequestProviderApi {
   readonly readForInstructedMerge?: (
@@ -703,8 +689,6 @@ export interface PullRequestProviderApi {
       readonly number: number;
       readonly action: PullRequestAction;
       readonly directOnly?: DirectMerge;
-      /** Asked right before each request that merges or arms a merge. None is sent once it is false. */
-      readonly maySend?: Effect.Effect<boolean>;
       readonly stackNumber?: number;
       readonly expectedStackHeads?: ReadonlyArray<PullRequestStackHead>;
       /** Hosts that can pin a merge to a head commit do; the caller has already checked it. */

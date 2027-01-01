@@ -3,6 +3,7 @@ import type {
   PullRequestMergeMethod,
   PullRequestStackHead,
 } from "@t3tools/contracts/pullRequest";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 import * as Effect from "effect/Effect";
 import * as Clock from "effect/Clock";
 import * as GraphQLClient from "effect/graphql/GraphQLClient";
@@ -120,7 +121,6 @@ export const runGitHubStackAction = Effect.fn("runGitHubStackAction")(function* 
   expectedStackHeads?: ReadonlyArray<PullRequestStackHead>;
   action: PullRequestAction;
   guard?: Effect.Effect<void, E>;
-  maySend?: Effect.Effect<boolean>;
   resolveMergeMethod: (
     branch: string,
   ) => Effect.Effect<Exclude<PullRequestMergeMethod, "fast-forward">, E>;
@@ -263,7 +263,7 @@ export const runGitHubStackAction = Effect.fn("runGitHubStackAction")(function* 
     })
     .pipe(
       Effect.provideService(GitHubRequestPolicy.SingleAttempt, input.guard !== undefined),
-      Effect.provideService(GitHubRequestPolicy.MaySend, input.maySend ?? Effect.succeed(true)),
+      WriteGate.gated,
     );
   let result = yield* decode(request.body);
   const deadline = (yield* Clock.currentTimeMillis) + 5 * 60_000;

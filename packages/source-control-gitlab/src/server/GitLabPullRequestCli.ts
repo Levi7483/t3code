@@ -111,6 +111,7 @@ import {
   type ProviderRepositoryRef,
   tailLogLines,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 
 export class GitLabMergeRequestReadError extends Schema.TaggedError<GitLabMergeRequestReadError>()(
   "GitLabMergeRequestReadError",
@@ -637,7 +638,6 @@ export class GitLabPullRequestCli extends Context.Service<
       readonly repository: string;
       readonly number: number;
       readonly action: PullRequestAction;
-      readonly maySend?: Effect.Effect<boolean>;
       readonly mergeMethod?: PullRequestMergeMethod;
       readonly mergeTrainsEnabled?: boolean;
       readonly removeAgentCreditsOnMerge?: boolean;
@@ -3073,7 +3073,7 @@ export const make = Effect.gen(function* () {
               }
             }
             // A rebase changes the source SHA, so wait for it before reading the merge guard.
-            yield* executeMr("rebase");
+            yield* WriteGate.gated(executeMr("rebase"));
           }
           const refs = yield* getDiffRefs(input);
           // After a rebase, the head checked above is replaced by its rebased commits.
@@ -3107,16 +3107,8 @@ export const make = Effect.gen(function* () {
               flags.push("--squash-message", squash);
             }
           }
-          if (input.maySend !== undefined && !(yield* input.maySend)) {
-            return yield* new GitLabMutationRefusedError({
-              command: "glab",
-              cwd: input.cwd,
-              operation: "runMergeRequestAction",
-              reasons: ["this may no longer be sent"],
-            });
-          }
         }
-        const executed = executeMr(subcommand!, ...flags);
+        const executed = WriteGate.gated(executeMr(subcommand!, ...flags));
         yield* input.action === "merge" && input.mergeTrainsEnabled !== true
           ? executed.pipe(
               Effect.catchTags({

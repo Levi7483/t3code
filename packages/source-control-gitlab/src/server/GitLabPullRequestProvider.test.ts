@@ -7,6 +7,7 @@ import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 
 import * as GitLabCli from "./GitLabCli.ts";
 import * as GitLabPullRequestCli from "./GitLabPullRequestCli.ts";
@@ -24,7 +25,8 @@ it.effect.each(["merge"] as const)(
         Effect.provide(
           TestSourceControlHost.layer({
             process: {
-              run: (input) => {
+              run: Effect.fnUntraced(function* (input) {
+                yield* WriteGate.askBefore("process").pipe(Effect.orDie);
                 // glab prefers a remote named `gitlab` to `origin`. The checkout's
                 // selected repository must still own every request and mutation.
                 const host = input.env?.GITLAB_HOST ?? otherHost;
@@ -73,10 +75,8 @@ it.effect.each(["merge"] as const)(
                         : path?.includes("/labels?") || path?.includes("/users?")
                           ? []
                           : { merge_method: "merge", squash_option: "default_off" };
-                return Effect.succeed(
-                  TestSourceControlHost.processOutput(JSON.stringify(response)),
-                );
-              },
+                return TestSourceControlHost.processOutput(JSON.stringify(response));
+              }),
             },
           }).pipe(Layer.merge(FileSystem.layerNoop({}))),
         ),
@@ -121,8 +121,10 @@ it.effect.each(["merge"] as const)(
         url: `https://${selectedHost}/acme/web/-/merge_requests/7`,
         mutatedHosts: [selectedHost],
       });
-      const maySend = Effect.succeed(false);
-      yield* Effect.flip(provider.runAction({ ...reference, action, maySend }));
+      const gate = { ask: Effect.succeed(false), at: null };
+      yield* provider
+        .runAction({ ...reference, action })
+        .pipe(Effect.provideService(WriteGate.WriteGate, gate), Effect.exit);
       expect(mergedHosts).toHaveLength(1);
     }).pipe(Effect.provide(NodeCrypto.layerDigest)),
 );
