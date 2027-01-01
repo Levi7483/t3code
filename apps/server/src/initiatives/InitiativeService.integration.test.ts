@@ -25,6 +25,7 @@ import { InitiativeError, type InitiativeChangeStatusInput } from "@t3tools/cont
 import { IssueTrackerKind } from "@t3tools/contracts/issue";
 import type { ManagedPolicyDocument } from "@t3tools/contracts/managedPolicy";
 import type {
+  OrchestrationV2AppThread,
   OrchestrationV2DomainEvent,
   OrchestrationV2Run,
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
@@ -11072,6 +11073,27 @@ const useRetries = Effect.fn("useRetries")(function* (t3: Server, id: ThreadId) 
       release: Deferred.succeed(released, undefined),
     };
   });
+  /** Keeps a thread's lock. `asks` starts a command and waits until it needs that lock, or ends. */
+  const holdLock = Effect.fn("holdLock")(function* (held: ThreadId) {
+    const { step, reached, release } = yield* hold;
+    yield* Effect.forkScoped(t3.threadLocks.withLock(held, step));
+    yield* reached;
+    const asks = Effect.fn("asks")(function* <A, E>(command: Effect.Effect<A, E>) {
+      const waiting = yield* Deferred.make<void>();
+      const { withLock } = t3.threadLocks;
+      using _locks = vi
+        .spyOn(t3.threadLocks, "withLock")
+        .mockImplementation(<X, E2, R>(key: ThreadId, effect: Effect.Effect<X, E2, R>) =>
+          key === held
+            ? Effect.andThen(Deferred.succeed(waiting, undefined), withLock(key, effect))
+            : withLock(key, effect),
+        );
+      const asking = yield* Effect.forkScoped(command);
+      yield* Effect.raceFirst(Deferred.await(waiting), Fiber.await(asking));
+      return asking;
+    });
+    return { asks, release };
+  });
   /** Waits until the worker's first run is in this state now, not whether it ever was. */
   const firstRunIs = (worker: ThreadId, status: OrchestrationV2Run["status"]) =>
     t3.eventSink.stream({ afterSequence: 0 }).pipe(
@@ -11100,6 +11122,7 @@ const useRetries = Effect.fn("useRetries")(function* (t3: Server, id: ThreadId) 
     begun,
     fails,
     hold,
+    holdLock,
     firstRunIs,
     nameOnTask,
     start,
@@ -11742,6 +11765,22 @@ const arrangeRefusal = Effect.fn("arrangeRefusal")(function* (
   const ofTask = { initiativeId: id, id: taskId("Fix time zones") };
   const commandId = CommandId.make("arrange");
   const changed: { worker?: ThreadId; caller?: StartedTurn } = {};
+  const changeCaller = Effect.fn("changeCaller")(function* (
+    change: Partial<Pick<OrchestrationV2AppThread, "linkOrigin" | "runtimeMode">>,
+  ) {
+    const { thread } = yield* t3.orchestrator.getThreadProjection(id);
+    yield* t3.eventSink.write({
+      events: [
+        {
+          id: EventId.make("arrange"),
+          type: "thread.metadata-updated",
+          threadId: id,
+          occurredAt: yield* DateTime.now,
+          payload: { ...thread, ...change },
+        },
+      ],
+    });
+  });
   switch (when) {
     case "the initiative is paused":
       yield* store.setPaused(id, true);
@@ -11754,6 +11793,8 @@ const arrangeRefusal = Effect.fn("arrangeRefusal")(function* (
       setups.worktrees.push(setups.fails("no space left"));
       const { workerThreadId } = yield* t3.startWorker(threadId, "Redo the header");
       yield* setups.firstRunIs(workerThreadId, "failed");
+      // Its access is above the caller's too, which would say what that thread runs in.
+      yield* changeCaller({ runtimeMode: "approval-required" });
       changed.worker = workerThreadId;
       break;
     }
@@ -11761,25 +11802,11 @@ const arrangeRefusal = Effect.fn("arrangeRefusal")(function* (
       changed.caller = yield* t3.turnOf(yield* setups.start("Add --json"), 1);
       break;
     case "a linked environment asks for it":
-    case "the worker has more access": {
-      const { thread } = yield* t3.orchestrator.getThreadProjection(id);
-      const change =
-        when === "the worker has more access"
-          ? { runtimeMode: "approval-required" as const }
-          : { linkOrigin: { sessionId: "link", label: "Laptop" } };
-      yield* t3.eventSink.write({
-        events: [
-          {
-            id: EventId.make("arrange"),
-            type: "thread.metadata-updated",
-            threadId: id,
-            occurredAt: yield* DateTime.now,
-            payload: { ...thread, ...change },
-          },
-        ],
-      });
+      yield* changeCaller({ linkOrigin: { sessionId: "link", label: "Laptop" } });
       break;
-    }
+    case "the worker has more access":
+      yield* changeCaller({ runtimeMode: "approval-required" });
+      break;
     case "its rework isn't approved": {
       const run = yield* useRun(t3, install.checkout, yield* makeHost(), id);
       yield* run.connect;
@@ -11867,23 +11894,12 @@ it.effect("a provider switched off after the first check still refuses the retry
     Effect.gen(function* () {
       const install = yield* makeInstall();
       yield* Effect.gen(function* () {
-        const { t3, setups, worker } = yield* useFailedSetup(install);
+        const { setups, worker } = yield* useFailedSetup(install);
         const settings = yield* ServerSettings.ServerSettingsService;
         const before = yield* setups.state(worker);
         // Once the lock has the worker, all that is left to run is what it protects.
-        const held = yield* setups.hold;
-        yield* Effect.forkScoped(t3.threadLocks.withLock(worker, held.step));
-        yield* held.reached;
-        const waiting = yield* Deferred.make<void>();
-        const { withLock } = t3.threadLocks;
-        vi.spyOn(t3.threadLocks, "withLock").mockImplementation(
-          <A, E, R>(key: ThreadId, effect: Effect.Effect<A, E, R>) =>
-            key === worker
-              ? Effect.andThen(Deferred.succeed(waiting, undefined), withLock(key, effect))
-              : withLock(key, effect),
-        );
-        const retrying = yield* Effect.forkScoped(setups.retry(worker));
-        yield* Effect.raceFirst(Deferred.await(waiting), Fiber.await(retrying));
+        const held = yield* setups.holdLock(worker);
+        const retrying = yield* held.asks(setups.retry(worker));
         yield* settings.updateSettings({
           providerInstances: { [claude]: { driver: claude, enabled: false } },
         });
@@ -11895,6 +11911,40 @@ it.effect("a provider switched off after the first check still refuses the retry
       }).pipe(Effect.provide(install.server({ restarted: false })));
     }),
   ),
+);
+
+it.effect.each(["a Stop on the coordinator", "nothing"] as const)(
+  "a retry waits for the coordinator's other commands, here behind %s",
+  (ahead) =>
+    scenario(
+      Effect.gen(function* () {
+        const install = yield* makeInstall();
+        yield* Effect.gen(function* () {
+          const { t3, id, setups, worker } = yield* useFailedSetup(install);
+          yield* t3.effects.drain();
+          const saved = Effect.all([
+            setups.state(worker),
+            t3.eventSink.latestSequence({ threadId: id }),
+          ]);
+          const before = yield* saved;
+          const held = yield* setups.holdLock(id);
+          const isStopped = ahead !== "nothing";
+          if (isStopped) yield* held.asks(t3.stop(id));
+          const retrying = yield* held.asks(setups.retry(worker));
+          expect(yield* saved).toEqual(before);
+          yield* held.release;
+          expect(yield* Fiber.join(retrying)).toBe(
+            isStopped ? "Not retried. Your turn was stopped." : RETRY_ACCEPTED,
+          );
+          if (!isStopped) yield* t3.turnOf(worker, 1);
+          yield* t3.effects.drain();
+          expect(setups.begun).toEqual(
+            isStopped ? { worktrees: 1, scripts: 0 } : { worktrees: 2, scripts: 1 },
+          );
+          expect(yield* setups.notices(worker)).toHaveLength(isStopped ? 0 : 1);
+        }).pipe(Effect.provide(install.server({ restarted: false })));
+      }),
+    ),
 );
 
 it.effect("a removed queued message doesn't hide the failed setup", () =>
