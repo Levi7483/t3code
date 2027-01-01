@@ -18,6 +18,7 @@ import {
   INITIATIVE_TASK_DESCRIPTION_MAX_CHARS,
   INITIATIVE_TASK_TITLE_MAX_CHARS,
   INITIATIVE_TASKS_MAX,
+  InitiativeWaitReason,
   initiativeIssueAddress,
   isSameInitiativeIssue,
 } from "@t3tools/contracts/initiativeTask";
@@ -57,6 +58,7 @@ import type { StackHead } from "./stackBase.ts";
 import {
   approvalOf,
   fingerprintOf,
+  isLeftToUser,
   needsFingerprint,
   type PlannedTask,
   planTasks,
@@ -114,7 +116,7 @@ export interface StackTask extends TaskFacts {
   /** The pull request it updates, as saved. */
   readonly reworkPullRequest: string | null;
   readonly reworkRound: number | null;
-  /** No autonomous run may start it: the user kept it, dropped it or sent it back. */
+  /** No autonomous run may approve it, by `isLeftToUser`. */
   readonly userDecides: boolean;
 }
 
@@ -206,6 +208,7 @@ interface StoredPlan {
   readonly id: string;
   readonly waitsFor: string;
   readonly expectedFiles: string;
+  readonly waitDetails: string | null;
   readonly modelSelection: string | null;
   readonly proposedAt: string | null;
   readonly approvedAt: string | null;
@@ -230,7 +233,8 @@ interface StoredPlan {
 }
 
 const runInfoOf = (
-  row: Omit<StoredPlan, "id">,
+  row: Omit<StoredPlan, "id" | "waitsFor" | "waitDetails">,
+  decoded: Pick<TaskPlanRow, "waitsFor" | "approvedWaits">,
 ): { readonly run: NonNullable<InitiativeTaskPlan["run"]> } | undefined =>
   row.approvedByRun === null && row.goalFit === null && row.reworkDecisionId === null
     ? undefined
@@ -241,7 +245,7 @@ const runInfoOf = (
           reason: row.goalReason,
           check: row.checkState,
           checkNote: row.checkNote,
-          userDecides: row.userDecides === 1,
+          userDecides: isLeftToUser({ ...row, ...decoded }),
           reworks: row.reworkDecisionId !== null,
         },
       };
@@ -285,6 +289,17 @@ const isInitiativeTaskError = Schema.is(InitiativeTaskError);
 const decodeWaitsFor = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Array(InitiativeTaskId)),
 );
+const WaitDetailsJson = Schema.fromJsonString(
+  Schema.Struct({
+    reasons: Schema.Array(InitiativeWaitReason),
+    /** What the task waited for when it was last approved. Absent when that isn't known. */
+    approvedWaits: Schema.optionalKey(Schema.Array(InitiativeTaskId)),
+  }),
+);
+export const decodeWaitDetails = Schema.decodeUnknownEffect(WaitDetailsJson);
+export const encodeWaitDetails = Schema.encodeEffect(WaitDetailsJson);
+/** Of a task that was never approved. Every new row of `initiative_task_plans` has to say so. */
+export const NO_WAIT_DETAILS = '{"reasons":[],"approvedWaits":[]}';
 const decodeExpectedFiles = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Array(Schema.String)),
 );
@@ -415,11 +430,25 @@ export const isLinearIssueOf = (sql: SqlClient.SqlClient) => sql`
 `;
 
 /**
+ * `wait_details_json`, or what a row from before that column still proves of its approval. Save it
+ * in every statement that ends an approval or raises `decision`, since that proof goes with it.
+ */
+export const keptWaitDetails = (sql: SqlClient.SqlClient) => sql`
+  CASE
+    WHEN json_valid(wait_details_json) THEN wait_details_json
+    WHEN approved_at IS NOT NULL AND approved_fingerprint IS NOT NULL
+      THEN json_object('reasons', json('[]'), 'approvedWaits', json(waits_for_json))
+    WHEN approved_at IS NULL AND decision = 0 THEN ${NO_WAIT_DETAILS}
+  END
+`;
+
+/**
  * What else to set in `initiative_task_plans` when a proposal or an approval ends. The model of a
  * task that was approved without a proposal is the coordinator's again.
  */
 export const endDecision = (sql: SqlClient.SqlClient) => sql`
   decision = decision + 1,
+  wait_details_json = ${keptWaitDetails(sql)},
   model_selection_json = CASE
     WHEN proposed_at IS NOT NULL OR approved_at IS NULL THEN model_selection_json
   END
@@ -486,6 +515,7 @@ const make = Effect.gen(function* () {
     yield* sql`
       UPDATE initiative_task_plans
       SET approved_fingerprint = NULL, approved_by_run = NULL, decision = decision + 1,
+        wait_details_json = ${keptWaitDetails(sql)},
         updated_at = ${DateTime.formatIso(yield* DateTime.now)}
       WHERE coordinator_thread_id = ${initiativeId} AND task_id = ${id}
         AND approved_fingerprint IS NOT NULL
@@ -505,6 +535,7 @@ const make = Effect.gen(function* () {
         coordinator_thread_id: initiativeId,
         task_id: id,
         decision: 1,
+        wait_details_json: NO_WAIT_DETAILS,
         created_at: now,
         updated_at: now,
       })}
@@ -791,6 +822,7 @@ const make = Effect.gen(function* () {
     const coordinators = yield* decodeModelSelection(initiative.modelSelection);
     const stored = yield* sql<StoredPlan>`
       SELECT task_id AS "id", waits_for_json AS "waitsFor", expected_files_json AS "expectedFiles",
+        ${keptWaitDetails(sql)} AS "waitDetails",
         model_selection_json AS "modelSelection", proposed_at AS "proposedAt",
         approved_at AS "approvedAt", approved_fingerprint AS "approvedFingerprint", decision,
         sent_back_at AS "sentBackAt", sent_back_note AS "sentBackNote",
@@ -810,16 +842,23 @@ const make = Effect.gen(function* () {
         ${id === undefined ? sql`` : sql`AND task_id = ${id}`}
     `;
     const rows = new Map(
-      yield* Effect.forEach(stored, ({ id: taskId, ...row }) =>
+      yield* Effect.forEach(stored, ({ id: taskId, waitDetails, ...row }) =>
         Effect.all({
           waitsFor: decodeWaitsFor(row.waitsFor),
           expectedFiles: decodeExpectedFiles(row.expectedFiles),
+          // Unreadable ones don't take the list with them, and only the user approves without them.
+          details: Effect.orElseSucceed(decodeWaitDetails(waitDetails), () => null),
           modelSelection:
             row.modelSelection === null
               ? Effect.succeed(null)
               : decodeModelSelection(row.modelSelection),
         }).pipe(
-          Effect.map((decoded) => [taskId, { ...row, ...decoded, ...runInfoOf(row) }] as const),
+          Effect.map(({ details, ...decoded }) => {
+            const waitReasons = details?.reasons ?? [];
+            const approvedWaits = details?.approvedWaits ?? null;
+            const read = { ...decoded, waitReasons, approvedWaits };
+            return [taskId, { ...row, ...read, ...runInfoOf(row, read) }] as const;
+          }),
         ),
       ),
     );
@@ -989,6 +1028,8 @@ const make = Effect.gen(function* () {
           if (!options?.plans) return { tasks: yield* readTasks(initiativeId) };
           const tasks = yield* readPlanned(initiativeId, initiative);
           const queue = yield* readQueue(initiativeId);
+          const isHalted =
+            initiative.archived === 1 || initiative.paused === 1 || initiative.firstQuestions === 1;
           const plans = planTasks({
             tasks,
             initiative: {
@@ -1003,7 +1044,7 @@ const make = Effect.gen(function* () {
           });
           return {
             tasks: tasks.map(({ task }) => ({ ...task, plan: plans.get(task.id)! })),
-            queue,
+            queue: { ...queue, ...(isHalted ? { halted: true as const } : {}) },
           };
         }),
       );
@@ -1025,7 +1066,7 @@ const make = Effect.gen(function* () {
             reworkDecisionId: entry.row?.reworkDecisionId ?? null,
             reworkPullRequest: entry.row?.reworkPullRequest ?? null,
             reworkRound: entry.row?.reworkRound ?? null,
-            userDecides: entry.row?.userDecides === 1,
+            userDecides: entry.row !== undefined && isLeftToUser(entry.row),
           }));
         }),
       );

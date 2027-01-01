@@ -223,6 +223,7 @@ export function InitiativeTaskPage({
   isChanging,
   onDecide,
   onBack,
+  onOpenTask,
   hasPanel = true,
 }: {
   readonly threadRef: ScopedThreadRef;
@@ -231,6 +232,8 @@ export function InitiativeTaskPage({
   readonly isChanging: boolean;
   readonly onDecide: (decision: InitiativeTaskDecision) => void;
   readonly onBack: () => void;
+  /** Opens another task instead. */
+  readonly onOpenTask: (id: InitiativeTaskId) => void;
   /** Whether the coordinator's right panel is on screen, to open links in. */
   readonly hasPanel?: boolean;
 }) {
@@ -397,7 +400,7 @@ export function InitiativeTaskPage({
                 />
               </div>
             ) : null}
-            <PlanPageInfo threadRef={threadRef} row={row} page={planPage} />
+            <PlanPageInfo threadRef={threadRef} row={row} page={planPage} onOpenTask={onOpenTask} />
           </div>
         }
         actions={

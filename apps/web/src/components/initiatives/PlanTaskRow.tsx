@@ -119,11 +119,13 @@ export function PlanTaskRow({
       >
         {plan === undefined ? null : (
           <PlanFacts
-            environmentId={threadRef.environmentId}
+            threadRef={threadRef}
+            id={id}
             plan={plan}
             titles={titles}
             overlaps={overlaps}
             all={opened}
+            onOpen={onOpenTask}
           />
         )}
         {approve === null || approve.unsaved === null ? null : (

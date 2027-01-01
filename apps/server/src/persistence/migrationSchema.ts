@@ -161,6 +161,7 @@ const fork = [
     ),
     "initiative_merge_claim",
   ],
+  [198, ...columns("initiative_task_plans", `wait_details_json`)],
   [200, ...columns("initiative_task_plans", "on_hold_at")],
 ] as const;
 

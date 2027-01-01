@@ -279,6 +279,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   initiativeTasks: Schema.optionalKey(Schema.Boolean),
   /** Server saves which of an initiative's tasks the user approved, and starts those itself. */
   initiativePlanApproval: Schema.optionalKey(Schema.Boolean),
+  /** Server takes `withoutWaitingFor` with an approval; older servers ignore it and only approve. */
+  initiativeDependencyRemoval: Schema.optionalKey(Schema.Boolean),
   /** Without it, the server would take a hold for a request for changes. */
   initiativeTaskHolds: Schema.optionalKey(Schema.Boolean),
   /** Server links initiatives to Linear projects; older servers answer the calls with a defect. */

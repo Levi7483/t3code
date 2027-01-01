@@ -4,12 +4,13 @@ import type { InitiativeTask } from "@t3tools/contracts/initiativeTask";
 import { T, useGT } from "gt-react";
 import { type ReactNode, useId } from "react";
 
-import { useInitiativeOverlaps } from "~/state/initiativeTasks";
+import { useInitiativeHolds, useInitiativeOverlaps } from "~/state/initiativeTasks";
 import { Button } from "../ui/button";
 import { ApproveButton } from "./ApproveButton";
 import { TaskStage } from "./InitiativeTaskInfo";
 import type { PlanSectionProps } from "./PlanApproval";
-import { PlanOverlap, PlanTaskTitle, PlanWait, UnsavedLine } from "./PlanTaskInfo";
+import { PlanOverlap, PlanTaskTitle, UnsavedLine } from "./PlanTaskInfo";
+import { TaskHoldInfo } from "./TaskHold";
 import { usePlanActions } from "./usePlanActions";
 
 function Section({ title, children }: { readonly title: string; readonly children: ReactNode }) {
@@ -24,7 +25,7 @@ function Section({ title, children }: { readonly title: string; readonly childre
   );
 }
 
-/** The approved tasks that could not start, then those that will. Its host guards landed clicks. */
+/** The approved tasks that could not start, then the others. Its host guards landed clicks. */
 export function PlanQueue({
   threadRef,
   tasks,
@@ -35,11 +36,12 @@ export function PlanQueue({
 }: PlanSectionProps) {
   const gt = useGT();
   const { busy, approvable, approve, withdraw } = usePlanActions(threadRef);
-  const { problems, queued } = initiativePlanGroups(tasks);
+  const key = threadKey(threadRef);
+  const holds = useInitiativeHolds(key);
+  const { problems, queued, blocked } = initiativePlanGroups(tasks, holds);
   const titles = new Map(tasks.map(({ id, title }) => [id, title]));
-  const overlaps = useInitiativeOverlaps(threadKey(threadRef));
+  const overlaps = useInitiativeOverlaps(key);
   const problemIds = problems.map(({ id }) => id);
-  const queuedIds = queued.map(({ id }) => id);
   const taskTitle = (task: InitiativeTask) => (
     <PlanTaskTitle
       task={task}
@@ -62,6 +64,37 @@ export function PlanQueue({
         <T context="verb, takes a task out of the queue">Withdraw</T>
       </Button>
     ) : null;
+  const waitingTasks = (group: ReadonlyArray<InitiativeTask>) => {
+    const ids = group.map(({ id }) => id);
+    return group.map((task) => {
+      const hold = holds.get(task.id);
+      return (
+        <li
+          key={task.id}
+          data-plan-part={task.id}
+          className="rounded-md px-1 py-1 hover:bg-accent/50"
+        >
+          <div className="flex min-w-0 items-start gap-1.5">
+            {taskTitle(task)}
+            {withdrawButton(task)}
+            {renderMenu?.(task, ids)}
+          </div>
+          <div className="flex flex-col gap-0.5 px-1 pb-0.5 text-xs text-secondary-label">
+            {hold === undefined ? null : (
+              <TaskHoldInfo
+                threadRef={threadRef}
+                task={task}
+                hold={hold}
+                titles={titles}
+                onOpen={onOpenTask}
+              />
+            )}
+            {overlap(task)}
+          </div>
+        </li>
+      );
+    });
+  };
   return (
     <>
       {problems.length === 0 ? null : (
@@ -102,26 +135,11 @@ export function PlanQueue({
         </Section>
       )}
       {queued.length === 0 ? null : (
-        <Section title={gt`Queued (${{ count: queued.length }})`}>
-          {queued.map((task) => (
-            <li
-              key={task.id}
-              data-plan-part={task.id}
-              className="rounded-md px-1 py-1 hover:bg-accent/50"
-            >
-              <div className="flex min-w-0 items-start gap-1.5">
-                {taskTitle(task)}
-                {withdrawButton(task)}
-                {renderMenu?.(task, queuedIds)}
-              </div>
-              <div className="flex flex-col gap-0.5 px-1 pb-0.5 text-xs text-secondary-label">
-                <p className="wrap-anywhere">
-                  <PlanWait threadRef={threadRef} task={task} tasks={tasks} />
-                </p>
-                {overlap(task)}
-              </div>
-            </li>
-          ))}
+        <Section title={gt`Queued (${{ count: queued.length }})`}>{waitingTasks(queued)}</Section>
+      )}
+      {blocked.length === 0 ? null : (
+        <Section title={gt`Blocked (${{ count: blocked.length }})`}>
+          {waitingTasks(blocked)}
         </Section>
       )}
     </>

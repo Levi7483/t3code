@@ -11,7 +11,7 @@ import { hasLiveWorker } from "./taskPlans.ts";
 type Listed = Pick<InitiativeTask, "id" | "title" | "worker" | "resolution" | "plan">;
 
 const STOPPED = ["failed", "interrupted", "cancelled", "rolled_back"];
-const PASSING_WAITS = ["slot", "shared-folder", "retry"];
+const PASSING_WAITS = ["slot", "finding-base", "shared-folder", "retry"];
 
 /** Whether a task without a worker can go on once the user decides about it or fixes something. */
 const awaitsUser = (plan: InitiativeTaskPlan) =>

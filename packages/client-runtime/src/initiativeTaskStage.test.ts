@@ -4,6 +4,7 @@ import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestratio
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { PullRequestState } from "@t3tools/contracts/pullRequest";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
+import type { TaskHold } from "@t3tools/shared/initiativeHolds";
 import { expect, it } from "vite-plus/test";
 
 import { initiativeTaskStage } from "./initiativeTaskStage.ts";
@@ -324,6 +325,14 @@ const plan = (fields: Partial<InitiativeTaskPlan>): InitiativeTaskPlan => ({
 const approved = { approval: "approved", queued: true } as const;
 const noWorker: Task = { ...task(), worker: null };
 type Stage = ReturnType<typeof initiativeTaskStage>;
+/** What the queue says of it: see `taskHolds`. */
+const heldBack = {
+  state: "blocked",
+  cause: "disk-space",
+  remedy: "free-space",
+  by: "user",
+  more: 0,
+} as const;
 
 /**
  * Queued and problem are the same as unapproved where an approval changes nothing. A task without a
@@ -381,8 +390,9 @@ it.each<
 ])(
   "approval: %s",
   (_name, given, workerShell, unapproved, queued, problem, withoutPlan = unapproved) => {
-    const stage = (fields: Partial<InitiativeTaskPlan>) =>
-      initiativeTaskStage({ ...given, plan: plan(fields) }, workerShell);
+    const stage = (fields: Partial<InitiativeTaskPlan>, hold?: TaskHold) =>
+      initiativeTaskStage({ ...given, plan: plan(fields) }, workerShell, null, undefined, hold);
+    const blocked = queued === "queued" ? "blocked" : queued;
     expect({
       withoutPlan: initiativeTaskStage(given, workerShell),
       none: stage({}),
@@ -391,6 +401,9 @@ it.each<
       queued: stage(approved),
       starting: stage({ ...approved, starting: true }),
       problem: stage({ ...approved, problem: "Codex is signed out." }),
+      waitsForWorker: stage(approved, { ...heldBack, state: "queued", cause: "slot" }),
+      heldBack: stage(approved, heldBack),
+      changedAndHeldBack: stage({ approval: "changed" }, { ...heldBack, cause: "changed" }),
     }).toEqual({
       withoutPlan,
       none: unapproved,
@@ -399,6 +412,9 @@ it.each<
       queued,
       starting: queued,
       problem,
+      waitsForWorker: queued,
+      heldBack: blocked,
+      changedAndHeldBack: blocked,
     });
   },
 );

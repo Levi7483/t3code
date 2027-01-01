@@ -95,6 +95,25 @@ export const InitiativeTaskWorker = Schema.Struct({
   unfinished: Schema.Boolean,
   /** So settling it doesn't finish its task. Absent from older servers, where it does. */
   lastTurnFailed: Schema.optional(Schema.Literal(true)),
+  /**
+   * What it does now, or how its last turn ended. Only given for a worker that failed or that an
+   * unfinished task waits for, and only when it could be read.
+   */
+  state: ForwardCompatibleOptional(
+    Schema.Literals([
+      "working",
+      /** The user is asked something, by it or by a thread it delegated to. */
+      "asks",
+      /** It hit its usage limit, and T3 resumes it when that ends. */
+      "limited",
+      "setup-failed",
+      "failed",
+      "stopped",
+      "finished",
+    ]),
+  ),
+  /** How many messages wait behind its failed setup. Absent when there are none. */
+  heldMessages: Schema.optionalKey(Schema.Int),
   pullRequests: Schema.Array(InitiativeTaskPullRequest),
 });
 export type InitiativeTaskWorker = typeof InitiativeTaskWorker.Type;
@@ -133,7 +152,12 @@ export const InitiativeTaskWait = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("issue"), mark: InitiativeTaskLinearMark }),
   Schema.Struct({ kind: Schema.Literal("canceled-task"), taskId: InitiativeTaskId }),
   /** Not done yet, or no longer in the initiative. */
-  Schema.Struct({ kind: Schema.Literal("tasks"), taskIds: Schema.Array(InitiativeTaskId) }),
+  Schema.Struct({
+    kind: Schema.Literal("tasks"),
+    taskIds: Schema.Array(InitiativeTaskId),
+    /** T3 is still finding out whether it can start on their branches before they are done. */
+    findingBase: Schema.optionalKey(Schema.Literal(true)),
+  }),
   /** What they did so far can't be built on: no one branch to start from has all of it. */
   Schema.Struct({
     kind: Schema.Literal("base"),
@@ -152,7 +176,15 @@ export const InitiativeTaskWait = Schema.Union([
       "unread",
     ]),
   }),
-  Schema.Struct({ kind: Schema.Literal("retry"), at: IsoDateTime, message: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal("retry"),
+    at: IsoDateTime,
+    message: Schema.String,
+    /** Absent from older servers. */
+    cause: ForwardCompatibleOptional(
+      Schema.Literals(["usage-limit", "disk-space", "start-failed"]),
+    ),
+  }),
   Schema.Struct({
     kind: Schema.Literals([
       "archived",
@@ -160,6 +192,9 @@ export const InitiativeTaskWait = Schema.Union([
       "queue-stopped",
       /** The coordinator may still ask what the autonomous run rests on. */
       "first-questions",
+      /** T3 is still finding the branch to start from. */
+      "finding-base",
+      /** A free worker, and nothing else. Older servers also send it for `finding-base`. */
       "slot",
       /** The coordinator has never run. */
       "never-ran",
@@ -170,12 +205,31 @@ export const InitiativeTaskWait = Schema.Union([
 ]);
 export type InitiativeTaskWait = typeof InitiativeTaskWait.Type;
 
+/** Why the coordinator has a task wait for `taskId`. It decides nothing about starts. */
+export const InitiativeWaitReason = Schema.Union([
+  Schema.Struct({
+    taskId: InitiativeTaskId,
+    kind: Schema.Literal("needs-code"),
+    why: Schema.String,
+  }),
+  Schema.Struct({
+    taskId: InitiativeTaskId,
+    kind: Schema.Literal("same-files"),
+    files: Schema.Array(Schema.String),
+  }),
+]);
+export type InitiativeWaitReason = typeof InitiativeWaitReason.Type;
+
 /** What was proposed and approved for a task, and where it stands in the queue. */
 export const InitiativeTaskPlan = Schema.Struct({
   approval: InitiativeTaskApproval,
   /** Names exactly what an approval covers. Null while the task has a worker or is finished. */
   fingerprint: Schema.NullOr(Schema.String),
   waitsFor: Schema.Array(InitiativeTaskId),
+  /** Those of `waitsFor` that aren't done, by what the queue goes by. Absent from older servers. */
+  openWaits: Schema.optionalKey(Schema.Array(InitiativeTaskId)),
+  /** Why it waits for those of `waitsFor` that the coordinator gave a reason for. */
+  waitReasons: ForwardCompatibleOptional(Schema.Array(InitiativeWaitReason)),
   /** The files or folders the coordinator expects to change; T3 does not check them. */
   expectedFiles: Schema.Array(Schema.String),
   /** The coordinator's own until the task is proposed or approved. */
@@ -202,7 +256,10 @@ export const InitiativeTaskPlan = Schema.Struct({
       /** The second model's view, when the user asked for one. */
       check: ForwardCompatibleNullable(Schema.Literals(["agreed", "outside", "failed"])),
       checkNote: Schema.NullOr(Schema.String),
-      /** The user kept the decision, by withdrawing, sending back or leaving out the task. */
+      /**
+       * Only the user may approve it: they withdrew it, sent it back or left it out, or it no
+       * longer waits for something that its last approval was given with.
+       */
       userDecides: Schema.Boolean,
       /** It carries out an answer that the user changed. */
       reworks: Schema.Boolean,
@@ -221,6 +278,8 @@ export const InitiativeQueue = Schema.Struct({
   running: Schema.optionalKey(Schema.Int),
   /** Starts nothing until the user continues it. */
   stopped: Schema.NullOr(Schema.Struct({ reason: Schema.String, at: IsoDateTime })),
+  /** Paused, archived or at the coordinator's first questions. Absent from older servers. */
+  halted: Schema.optionalKey(Schema.Literal(true)),
 });
 export type InitiativeQueue = typeof InitiativeQueue.Type;
 

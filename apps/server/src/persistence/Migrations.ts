@@ -55,7 +55,8 @@ const forkEntries = [
     "InitiativeMergeInstructions",
     () => import("./ForkMigrations/197_InitiativeMergeInstructions.ts"),
   ],
-  // 198 and 199 belong to branches that aren't merged yet.
+  [198, "InitiativeWaitDetails", () => import("./ForkMigrations/198_InitiativeWaitDetails.ts")],
+  // 199 belongs to a branch that isn't merged yet.
   [200, "InitiativeTaskHolds", () => import("./ForkMigrations/200_InitiativeTaskHolds.ts")],
 ] as const;
 export const forkMigrationManifest = forkEntries.map(([id, name]) => [id, name] as const);

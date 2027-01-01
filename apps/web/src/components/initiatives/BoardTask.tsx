@@ -16,7 +16,7 @@ import { usePanelFocus } from "./usePanelFocus";
 /** The open task, or the form for a new one, with the pages of the Tasks tab. */
 export function BoardTask({
   threadRef,
-  tasks: { open, close, noteLostFocus },
+  tasks: { open, show, close, noteLostFocus },
   row,
   canChange,
   changing,
@@ -61,6 +61,7 @@ export function BoardTask({
             canChange={canChange}
             isChanging={changing.includes(row.task.id)}
             onDecide={(decision) => onDecide(row.task.id, decision)}
+            onOpenTask={(id) => show({ task: id })}
             onBack={close}
             hasPanel={false}
           />

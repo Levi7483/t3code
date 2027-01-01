@@ -18,6 +18,7 @@ import type {
   InitiativeTaskId,
   InitiativeTaskListResult,
 } from "@t3tools/contracts/initiativeTask";
+import { idleCapacity, outOfDateWaits, taskHolds } from "@t3tools/shared/initiativeHolds";
 import * as Equal from "effect/Equal";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
@@ -50,6 +51,20 @@ const initiativePlanSupportedAtom = Atom.family((environmentId: EnvironmentId) =
 /** Whether the user approves an initiative's tasks here before their workers start. */
 export const useInitiativePlanSupported = (environmentId: EnvironmentId): boolean =>
   useAtomValue(initiativePlanSupportedAtom(environmentId));
+
+const canRemoveDependenciesAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get) => {
+    const config = get(environmentPresentations.serverConfigsAtom).get(environmentId);
+    return (
+      config?.environment.capabilities.initiativeDependencyRemoval === true &&
+      get(serverEnvironment.approveInitiativePlan.permissionAtom(environmentId))
+    );
+  }),
+);
+
+/** Whether the user can start a task here without one that it waits for. */
+export const useCanRemoveDependencies = (environmentId: EnvironmentId): boolean =>
+  useAtomValue(canRemoveDependenciesAtom(environmentId));
 
 /** The server's list as it was last read, with what went wrong. Refreshing it reads it again. */
 export const initiativeTaskQueryAtom = (key: string) => {
@@ -88,6 +103,29 @@ export const initiativeTasksAtom = Atom.family((key: string) =>
 export const initiativeQueueAtom = Atom.family((key: string) =>
   Atom.make((get): InitiativeQueue | null => get(initiativeTaskListAtom(key))?.queue ?? null),
 );
+
+const NO_TASKS: InitiativeTaskListResult = { tasks: [] };
+
+/** By value, so that a list that changes nothing of it renders nothing. */
+const fromTaskList = <A>(read: (list: InitiativeTaskListResult) => A) =>
+  Atom.family((key: string) =>
+    Atom.make((get) => read(get(initiativeTaskListAtom(key)) ?? NO_TASKS)).pipe(
+      Atom.withEquality<A>(Equal.equals),
+    ),
+  );
+
+const initiativeHoldsAtom = fromTaskList(taskHolds);
+const outOfDateWaitsAtom = fromTaskList(outOfDateWaits);
+const idleCapacityAtom = fromTaskList(idleCapacity);
+
+/** What holds each approved task back. The same wherever tasks show. */
+export const useInitiativeHolds = (key: string) => useAtomValue(initiativeHoldsAtom(key));
+
+/** What each task may no longer have to wait for. */
+export const useOutOfDateWaits = (key: string) => useAtomValue(outOfDateWaitsAtom(key));
+
+/** What keeps free workers idle, null when nothing does. Doesn't know whether the initiative runs. */
+export const useIdleCapacity = (key: string) => useAtomValue(idleCapacityAtom(key));
 
 /** The workers that tasks name, null while unknown or where the user approves no plan. */
 export const plannedWorkerIdsAtom = Atom.family((key: string) => {
@@ -172,6 +210,7 @@ const taskRows = (
       threadFamilyRead(get(threadFamilies.familyAtom(environmentId, threadId))) === "pending",
     readPullRequestState: (pullRequest) =>
       get(branchPullRequestStateAtom(environmentId, pullRequest)),
+    holds: get(initiativeHoldsAtom(key)),
   });
 };
 
