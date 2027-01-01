@@ -10,6 +10,7 @@ import {
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
+import type { TaskHold } from "@t3tools/shared/initiativeHolds";
 
 import {
   type groupInitiativeWorkers,
@@ -47,6 +48,8 @@ export interface InitiativeTaskRow {
    * archived or deleted.
    */
   readonly heldByFailure: boolean;
+  /** Its worker looks finished, but other tasks wait until someone marks it done. */
+  readonly needsMarkDone: boolean;
   /** What work in the `in-review` stage waits for. Null in every other stage. */
   readonly review: InitiativeReview | null;
   /** When a done task became so, as an ISO time. Null while open, or if nothing recorded it. */
@@ -62,6 +65,8 @@ export interface FailedSetup {
   readonly runId: RunId;
   /** What went wrong, as the worker's thread says it. */
   readonly reason: string | null;
+  /** How many messages wait for it, where the server says so and any do. */
+  readonly heldMessages?: number;
 }
 
 /** A run that failed before it had a workspace. A new message would skip its setup. */
@@ -92,6 +97,8 @@ export function initiativeTaskRows(input: {
   readonly workers: ReadonlyMap<ThreadId, InitiativeWorker>;
   readonly workersPending: boolean;
   readonly readPullRequestState: ReadBranchPullRequestState;
+  /** See `taskHolds`. */
+  readonly holds?: ReadonlyMap<InitiativeTaskId, TaskHold>;
 }): ReadonlyArray<InitiativeTaskRow> {
   // The lookup is keyed by every field it gets, and a task's pull request also has a saved state.
   const readState: ReadBranchPullRequestState = ({ projectId, repository, number, url }) =>
@@ -110,6 +117,7 @@ export function initiativeTaskRows(input: {
         worker?.pendingSubagentRequest,
         // Nothing it could answer changes the stage of a settled worker that is gone.
         task.worker !== null && task.worker.gone !== null && settled ? undefined : readState,
+        input.holds?.get(of.id),
       );
     const stage = stageOf(task) ?? (input.workersPending ? "loading" : "unknown");
     const { linear: _, ...withoutIssue } = task;
@@ -127,6 +135,16 @@ export function initiativeTaskRows(input: {
         })),
       );
     };
+    const failedSetup =
+      stage !== "needs-you" || worker === undefined ? null : failedSetupOf(worker.shell);
+    const heldMessages = task.worker?.heldMessages ?? 0;
+    const heldByFailure =
+      task.resolution === null &&
+      stage !== "canceled" &&
+      task.worker !== null &&
+      (task.worker.gone === null
+        ? worker?.shell.status === "failed" || worker?.shell.lastTurnFailed === true
+        : isGoneAfterFailure(task.worker));
     return {
       task,
       stage,
@@ -143,14 +161,12 @@ export function initiativeTaskRows(input: {
       canAnswer: stage === "needs-you" && worker !== undefined && workerAsksHere(worker),
       workerTitle: worker === undefined ? null : formatSubagentDisplayTitle(worker.shell.title),
       failedSetup:
-        stage !== "needs-you" || worker === undefined ? null : failedSetupOf(worker.shell),
-      heldByFailure:
-        task.resolution === null &&
-        stage !== "canceled" &&
-        task.worker !== null &&
-        (task.worker.gone === null
-          ? worker?.shell.status === "failed" || worker?.shell.lastTurnFailed === true
-          : isGoneAfterFailure(task.worker)),
+        failedSetup === null || heldMessages === 0 ? failedSetup : { ...failedSetup, heldMessages },
+      heldByFailure,
+      // Settling the worker of a changed answer isn't enough either.
+      needsMarkDone:
+        heldByFailure ||
+        (stage === "done" && task.resolution === null && task.plan?.run?.reworks === true),
       review: stage === "in-review" ? review() : null,
       completedAt:
         stage !== "done"

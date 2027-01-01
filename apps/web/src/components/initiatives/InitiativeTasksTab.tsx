@@ -19,6 +19,7 @@ import { useWaitingLinearSuggestions } from "~/state/initiatives";
 import {
   initiativeQueueAtom,
   initiativeTaskRowsAtom,
+  useInitiativeHolds,
   useInitiativeOverlaps,
   useInitiativePlanSupported,
 } from "~/state/initiativeTasks";
@@ -45,7 +46,7 @@ import { factsLayout } from "./PlanTaskInfo";
 import { QueueStopped } from "./QueueStopped";
 import { type InitiativeTaskDecision, useInitiativeTaskChanges } from "./useInitiativeTaskChanges";
 import { useMovesBy } from "./useMovesBy";
-import { useForgetDecided, usePlanActions } from "./usePlanActions";
+import { type PlanVersion, useForgetDecided, usePlanActions } from "./usePlanActions";
 import { usePlanHeights } from "./usePlanHeights";
 import { useScrollJumps } from "./useScrollJumps";
 import { WorkerLimit } from "./WorkerLimit";
@@ -126,8 +127,9 @@ function LoadedTasks({
   const queue = useAtomValue(initiativeQueueAtom(threadKey(threadRef)));
   const plan = usePlanActions(threadRef);
   useForgetDecided(threadRef);
-  const { awaiting, problems, queued } = initiativePlanGroups(tasks);
-  const planned = [...awaiting, ...problems, ...queued];
+  const holds = useInitiativeHolds(threadKey(threadRef));
+  const { awaiting, problems, queued, blocked } = initiativePlanGroups(tasks, holds);
+  const planned = [...awaiting, ...problems, ...queued, ...blocked];
   const plannedIds = new Set(planned.map(({ id }) => id));
   const listed = ordered.filter(({ task }) => !plannedIds.has(task.id));
   const open = listed.filter(({ finished }) => !finished);
@@ -188,7 +190,7 @@ function LoadedTasks({
       pageRow?.task.id,
       queue === null,
       queue?.stopped == null,
-      ...[awaiting, problems, queued].map((group) => group.map(({ id }) => id)),
+      ...[awaiting, problems, queued, blocked].map((group) => group.map(({ id }) => id)),
     ]),
   );
   const noticeMoves = useMovesBy(useInitiativeNotice(threadRef), viewRef);
@@ -248,7 +250,11 @@ function LoadedTasks({
     tasks,
     canChange,
     onOpenTask: openTask,
-    renderMenu: ({ id }: InitiativeTask, sectionIds: ReadonlyArray<InitiativeTaskId>) => {
+    renderMenu: (
+      { id }: InitiativeTask,
+      sectionIds: ReadonlyArray<InitiativeTaskId>,
+      version: PlanVersion | null,
+    ) => {
       const row = byId.get(id);
       if (!canChange || row === undefined) return null;
       if (plan.busy.includes(id)) return <Spinner size="sm" />;
@@ -263,6 +269,11 @@ function LoadedTasks({
               const overId = sectionIds[to === "top" ? 0 : to === "up" ? place - 1 : place + 1];
               if (overId !== undefined) move(id, overId, sectionIds);
             },
+          }}
+          startWithout={{
+            threadRef,
+            version,
+            onApprove: (chosen) => void plan.approve([chosen]),
           }}
           onDecide={decide}
         />
@@ -318,6 +329,7 @@ function LoadedTasks({
               canChange={canChange}
               isChanging={plan.busy.includes(pageRow.task.id)}
               onDecide={(decision) => decide(pageRow.task.id, decision)}
+              onOpenTask={openTask}
               onBack={() => change(() => ({ page: { kind: "list", from: pageRow.task.id } }))}
             />
           ) : (

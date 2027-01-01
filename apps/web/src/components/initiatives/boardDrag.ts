@@ -20,10 +20,10 @@ export const columnOfDropId = (id: string | number) =>
   INITIATIVE_BOARD_COLUMNS.find((column) => columnDropId(column) === id);
 
 /** The columns whose cards have an order of their own. Each is the id of its `SortableContext`. */
-export type SortedColumn = Extract<InitiativeBoardColumn, "todo" | "queued">;
+export type SortedColumn = Extract<InitiativeBoardColumn, "todo" | "queued" | "blocked">;
 
 export const isSortedColumn = (column: InitiativeBoardColumn): column is SortedColumn =>
-  column === "todo" || column === "queued";
+  column === "todo" || column === "queued" || column === "blocked";
 
 /** How many of the cards held in Queued are above the pointer. Null unless one would land there. */
 export function queueGapOf(collisions: ReadonlyArray<Collision> | null): number | null {
@@ -68,7 +68,7 @@ export function createBoardDrag() {
 
   /**
    * The column under the pointer. In the card's own column, the card under the pointer or nearest
-   * to it. From To do to Queued also the gap between two cards.
+   * to it. From another column to Queued also the gap between two cards.
    */
   const findTarget: CollisionDetection = (args) => {
     const { active, droppableContainers, droppableRects, pointerCoordinates } = args;
@@ -88,7 +88,7 @@ export function createBoardDrag() {
           ? []
           : [{ id: entry.id, rect }];
       });
-    if (home === "todo" && column.id === columnDropId("queued")) {
+    if (home !== "queued" && column.id === columnDropId("queued")) {
       const cards = cardsOf("queued").sort((left, right) => left.rect.top - right.rect.top);
       const below = cards.find(({ rect }) => rect.top + rect.height / 2 > y);
       const last = cards.at(-1);

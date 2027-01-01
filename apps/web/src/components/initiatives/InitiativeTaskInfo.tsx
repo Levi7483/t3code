@@ -25,6 +25,7 @@ import { InlineButton } from "../ui/button";
 export const STAGE_LABELS: Record<Exclude<InitiativeTaskRowStage, "loading">, string | Msg> = {
   todo: msg({ context: "stage of an initiative's task" })`To do`,
   queued: msg({ context: "stage of an initiative's task" })`Queued`,
+  blocked: msg({ context: "stage of an initiative's task" })`Blocked`,
   working: msg({ context: "stage of an initiative's task" })`Working`,
   "needs-you": msg({ context: "stage of an initiative's task" })`Needs you`,
   "in-review": msg({ context: "stage of an initiative's task" })`In review`,

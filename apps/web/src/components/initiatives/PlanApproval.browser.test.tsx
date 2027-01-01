@@ -7,7 +7,11 @@ import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { InitiativeError } from "@t3tools/contracts/initiative";
-import type { InitiativeTaskError, InitiativeTaskPlan } from "@t3tools/contracts/initiativeTask";
+import {
+  type InitiativeTaskError,
+  InitiativeTaskId,
+  type InitiativeTaskPlan,
+} from "@t3tools/contracts/initiativeTask";
 import { ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
@@ -1497,6 +1501,43 @@ it("with its description open, a task is approved only as the title and the desc
   await vi.waitFor(() => expect(server.calls).toEqual([approval(["csv", "csv-3"])]));
 });
 
+it("with its description open, a task is started without a dependency only as the two agree", async () => {
+  await using opened = await openPlan("agreeing-without", "Tasks", {
+    tasks: [
+      plannedTask("notes", NOTES),
+      plannedTask("csv", CSV, {
+        ...proposed,
+        approval: "changed",
+        waitsFor: [InitiativeTaskId.make("notes")],
+        openWaits: [InitiativeTaskId.make("notes")],
+      }),
+    ],
+    descriptions: { csv: null },
+  });
+  const { panel, server } = opened;
+  await toggleDescription(rowOf(panel, CSV));
+  server.setDetails("csv", { description: "As CSV", fingerprint: "csv-1" });
+  await expect.element(panel.getByText("As CSV")).toBeVisible();
+  server.change("csv", { fingerprint: "csv-2" }, { title: `${CSV} and import` });
+  const menu = panel.getByRole("button", { name: `Actions for ${CSV} and import` });
+  const start = page.getByRole("menuitem", { name: `Start without waiting for ${NOTES}` });
+  await menu.click();
+  await expect.element(start).toHaveAttribute("aria-disabled", "true");
+  await userEvent.keyboard("{Escape}");
+  server.setDetails("csv", { description: "As TSV", fingerprint: "csv-2" });
+  await expect.element(panel.getByText("As TSV")).toBeVisible();
+  await menu.click();
+  await start.click();
+  await vi.waitFor(() =>
+    expect(server.calls).toEqual([
+      {
+        method: "initiativePlan.approve",
+        input: { tasks: [{ id: "csv", fingerprint: "csv-2", withoutWaitingFor: "notes" }] },
+      },
+    ]),
+  );
+});
+
 it("tasks nobody proposed are approved from their menu and page, and withdrawn until they start", async () => {
   await using opened = await openPlan("by-hand", "Tasks", {
     tasks: [
@@ -1999,18 +2040,18 @@ it("every queued task says what it waits for", async () => {
     [
       "Two tasks",
       { kind: "tasks", taskIds: [csvId, speedId] },
-      /Waits for Add CSV export, Speed up search/,
+      /Waits for Add CSV export and 1 more/,
     ],
     [
       "Known and missing task",
       { kind: "tasks", taskIds: [taskId("gone"), csvId] },
-      /Waits for Add CSV/,
+      /no longer in this initiative. It waits for 1 more/,
     ],
     ["Missing task", { kind: "tasks", taskIds: [taskId("gone")] }, /gone|no longer|deleted/i],
     [
       "Canceled task",
       { kind: "canceled-task", taskId: speedId },
-      /Waits for Speed up search, which was canceled/,
+      /Waits for Speed up search.*It was canceled/,
     ],
     ["Moved issue", { kind: "issue", mark: "moved" }, /Its Linear issue is in another project now/],
     ["Archived issue", { kind: "issue", mark: "archived" }, /Its Linear issue was archived/],
@@ -2053,10 +2094,14 @@ it("every queued task says what it waits for", async () => {
     ],
   });
   const { panel } = opened;
-  await expect.element(heading(panel, "Queued", rows.length)).toBeVisible();
+  // Those for a worker and without a known reason. Something else holds each of the others.
+  await expect.element(heading(panel, "Queued", 2)).toBeVisible();
+  await expect.element(heading(panel, "Blocked", rows.length - 2)).toBeVisible();
   for (const [title, , says] of rows) {
     await expect.element(rowOf(panel, title)).toMatchTextContent(says);
   }
+  await rowOf(panel, "One task").getByRole("button", { name: CSV, exact: true }).click();
+  await expect.element(panel.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(CSV);
 });
 
 it("a changed task waits for approval again, and one that could not start can be tried again", async () => {
@@ -2256,7 +2301,7 @@ it("a worker of no task is marked as not in the plan, unless it is settled", asy
 it("a move goes past the next task on screen, also when tasks of other groups lie between", async () => {
   await using opened = await openPlan("moving-groups", "Tasks", {
     tasks: [
-      plannedTask("csv", CSV, queued),
+      plannedTask("csv", CSV, { ...queued, waiting: { kind: "shared-folder" } }),
       plannedTask("speed", SPEED),
       // Higher than the row it moves past.
       plannedTask("notes", NOTES, {

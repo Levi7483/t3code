@@ -223,6 +223,7 @@ export function InitiativeTaskPage({
   isChanging,
   onDecide,
   onBack,
+  onOpenTask,
   hasPanel = true,
 }: {
   readonly threadRef: ScopedThreadRef;
@@ -231,12 +232,14 @@ export function InitiativeTaskPage({
   readonly isChanging: boolean;
   readonly onDecide: (decision: InitiativeTaskDecision) => void;
   readonly onBack: () => void;
+  /** Opens another task instead. */
+  readonly onOpenTask: (id: InitiativeTaskId) => void;
   /** Whether the coordinator's right panel is on screen, to open links in. */
   readonly hasPanel?: boolean;
 }) {
   const gt = useGT();
   const { environmentId, threadId: initiativeId } = threadRef;
-  const { task, finished, doneBy, heldByFailure } = row;
+  const { task, finished, doneBy, needsMarkDone } = row;
   const { id, issue } = task;
   const { edits, changeEdit } = useInitiativeTaskDrafts(threadRef);
   const edit = edits.get(id);
@@ -397,7 +400,7 @@ export function InitiativeTaskPage({
                 />
               </div>
             ) : null}
-            <PlanPageInfo threadRef={threadRef} row={row} page={planPage} />
+            <PlanPageInfo threadRef={threadRef} row={row} page={planPage} onOpenTask={onOpenTask} />
           </div>
         }
         actions={
@@ -430,7 +433,7 @@ export function InitiativeTaskPage({
             </>
           ) : (
             <>
-              {heldByFailure ? (
+              {needsMarkDone ? (
                 <Button
                   size="sm"
                   variant="outline"

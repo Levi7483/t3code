@@ -346,11 +346,13 @@ export function StartRunForm({
                         {unsaved === null ? null : <UnsavedLine place={unsaved} />}
                         {task.plan === undefined ? null : (
                           <PlanFacts
-                            environmentId={environmentId}
+                            threadRef={threadRef}
+                            id={task.id}
                             plan={task.plan}
                             titles={titles}
                             overlaps={[]}
                             all={false}
+                            onOpen={undefined}
                           />
                         )}
                       </div>

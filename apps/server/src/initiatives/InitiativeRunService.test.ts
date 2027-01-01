@@ -300,6 +300,16 @@ const makeServiceKit = Effect.fn("makeServiceKit")(function* (kit: HeldPullReque
       approvals: Effect.map(initiative.planned, ({ tasks }) =>
         Object.fromEntries(tasks.map(({ id, plan }) => [id, plan!.approval])),
       ),
+      /** The user approves these as they are now. */
+      approveAll: Effect.fn("approveAll")(function* (ids: ReadonlyArray<string>) {
+        const { tasks } = yield* initiative.planned;
+        const { results } = yield* initiative.approve(
+          tasks.flatMap(({ id, plan }) =>
+            ids.includes(id) ? [{ id, fingerprint: plan!.fingerprint! }] : [],
+          ),
+        );
+        expect(results.map(({ refused }) => refused)).toEqual(ids.map(() => null));
+      }),
       /** A task with a worker that works on it. */
       busy: Effect.fn("busy")(function* (title: string) {
         const worker = yield* startWorker(`${title}-worker`, initiativeId);
@@ -701,6 +711,225 @@ it.effect("T3 approves only what is inside the goal and was left to it", () =>
       yield* TestClock.adjust("5 minutes");
       expect((yield* run.told()).filter((text) => text === ENDED)).toHaveLength(1);
       expect(Object.values(yield* run.approvals)).not.toContain("approved");
+    }),
+  ),
+);
+
+it.effect.each([false, true])(
+  "no run approves that a dependency is gone, only the user does (goal check: %s)",
+  (enabled) =>
+    withRunService((kit) =>
+      Effect.gen(function* () {
+        const server = yield* kit.serve;
+        const run = yield* kit.create(server);
+        const ids = ["A", "Drops done", "Reopened"];
+        for (const id of ids) kit.outside.verdicts.set(id, { inside: true, reason: "Yes." });
+        yield* run.running({
+          supervised: true,
+          goalCheck: { enabled, modelSelection: enabled ? HAIKU : null },
+        });
+        for (const id of ["Done", "R", "Later open"]) yield* run.create(id);
+        yield* run.update("Done", { resolution: "done" });
+        const waits = [["Done", "R"], ["Done"], ["Later open"]];
+        const all = ids.map((id, index) => proposal(id, { ...inside, waitsFor: waits[index]! }));
+        yield* run.propose(all);
+        yield* TICK;
+        const approved = { A: "approved", "Drops done": "approved", Reopened: "approved" };
+        expect(yield* run.approvals).toMatchObject(approved);
+
+        const without = [
+          proposal("A", { ...inside, waitsFor: ["Done"] }),
+          proposal("Drops done", inside),
+          proposal("Reopened", inside),
+        ];
+        // Done only until the approved task no longer waits for it.
+        yield* run.update("Later open", { resolution: "done" }, "agent");
+        yield* run.propose(without);
+        yield* run.update("Later open", { resolution: null }, "agent");
+        yield* TICK;
+        const left = { A: "changed", "Drops done": "changed", Reopened: "changed" };
+        expect(yield* run.approvals).toMatchObject(left);
+        yield* run.propose(without);
+        yield* TICK;
+        yield* server.crash;
+        yield* kit.serve;
+        yield* TICK;
+        expect(yield* run.approvals).toMatchObject(left);
+
+        yield* run.propose(all);
+        yield* TICK;
+        expect(yield* run.approvals).toMatchObject(approved);
+      }),
+    ),
+);
+
+it.effect("ending an approval first doesn't let a run approve that a dependency is gone", () =>
+  withRunService((kit) =>
+    Effect.gen(function* () {
+      const server = yield* kit.serve;
+      const run = yield* kit.create(server);
+      yield* run.running({ supervised: true });
+      for (const id of ["Done", "R"]) yield* run.create(id);
+      const ids = ["Outside", "Reopened", "Keeps", "Drops done"];
+      const waitsFor = ["Done", "R"];
+      yield* run.propose(ids.map((id) => proposal(id, { ...inside, waitsFor })));
+      // Nobody ever approved these, so there is nothing that only the user may take back.
+      const fresh = ["Never approved", "Never proposed"];
+      yield* run.create("Never proposed");
+      yield* run.propose([proposal("Never approved", { waitsFor })]);
+      yield* TICK;
+      const all = (approval: string) => Object.fromEntries(ids.map((id) => [id, approval]));
+      expect(yield* run.approvals).toMatchObject({
+        ...all("approved"),
+        "Never approved": "proposed",
+      });
+
+      yield* run.propose([{ id: taskId("Outside"), insideGoal: false }]);
+      for (const id of [...ids.slice(1), ...fresh]) {
+        yield* run.update(id, { resolution: "canceled" }, "agent");
+        yield* run.update(id, { resolution: null }, "agent");
+      }
+      yield* TICK;
+      expect(yield* run.approvals).toMatchObject({ ...all("none"), Outside: "proposed" });
+      yield* run.update("Done", { resolution: "done" });
+
+      yield* run.propose([
+        proposal("Outside", { ...inside, waitsFor: ["Done"] }),
+        proposal("Reopened", { ...inside, waitsFor: ["Done"] }),
+        proposal("Keeps", { ...inside, waitsFor: [...waitsFor, "Outside"] }),
+        proposal("Drops done", { ...inside, waitsFor: ["R"] }),
+        ...fresh.map((id) => proposal(id, { ...inside, waitsFor: ["Done"] })),
+      ]);
+      yield* TICK;
+      expect(yield* run.approvals).toMatchObject({
+        Outside: "proposed",
+        Reopened: "proposed",
+        Keeps: "approved",
+        "Drops done": "proposed",
+        "Never approved": "approved",
+        "Never proposed": "approved",
+      });
+    }),
+  ),
+);
+
+it.effect("what the user kept to themselves stays theirs, whatever the task waits for", () =>
+  withRunService((kit) =>
+    Effect.gen(function* () {
+      const server = yield* kit.serve;
+      const run = yield* kit.create(server);
+      yield* run.create("R");
+      const ids = ["Unticked", "Withdrawn", "Sent back", "Canceled"];
+      const all = ids.map((id) => proposal(id, { ...inside, waitsFor: ["R"] }));
+      yield* run.propose(all);
+      yield* run.approveAll(ids);
+      yield* run.propose([proposal("Unticked", { ...inside, description: "More" })]);
+      yield* run.running({ leave: [taskId("Unticked")] });
+      yield* run.withdraw("Withdrawn");
+      yield* run.propose([proposal("Sent back", { description: "More", waitsFor: ["R"] })]);
+      yield* run.sendBack(["Sent back"]);
+      yield* run.update("Canceled", { resolution: "canceled" }, "user");
+      yield* run.update("Canceled", { resolution: null }, "agent");
+      for (const proposals of [all, ids.map((id) => proposal(id, inside)), all]) {
+        yield* run.propose(proposals);
+        yield* TICK;
+        expect(Object.values(yield* run.approvals)).not.toContain("approved");
+      }
+    }),
+  ),
+);
+
+it.effect("what is known of an approval from before its dependencies were saved still counts", () =>
+  withRunService((kit) =>
+    Effect.gen(function* () {
+      const server = yield* kit.serve;
+      const run = yield* kit.create(server);
+      yield* run.running({ supervised: true });
+      yield* run.create("R");
+      const waitsFor = ["R"];
+      const approved = [
+        "Survives",
+        "Pending without",
+        "Pending with",
+        "Unreadable",
+        "Half readable",
+        "Reopened before",
+        "Proposed again",
+        ...["Edited", "Proposed", "Ended"].flatMap((id) => [`${id} with`, `${id} without`]),
+      ];
+      const fresh = ["Fresh", "Canceled", "Had a worker"];
+      yield* run.propose([...approved, ...fresh].map((id) => proposal(id, { waitsFor })));
+      yield* run.approveAll(approved);
+      yield* run.propose([
+        proposal("Pending without", inside),
+        proposal("Pending with", { ...inside, description: "More", waitsFor }),
+        proposal("Fresh", { ...inside, waitsFor }),
+      ]);
+      yield* run.update("Reopened before", { resolution: "canceled" }, "agent");
+      yield* run.update("Reopened before", { resolution: null }, "agent");
+      // As the version before left them.
+      yield* kit.sql`UPDATE initiative_task_plans SET wait_details_json = NULL, user_decides = 0`;
+      yield* kit.sql`
+        UPDATE initiative_task_plans SET wait_details_json = '[{' WHERE task_id = 'Unreadable'
+      `;
+      yield* kit.sql`
+        UPDATE initiative_task_plans SET wait_details_json = '{"reasons":false,"approvedWaits":[]}'
+        WHERE task_id = 'Half readable'
+      `;
+      yield* TICK;
+      expect(yield* run.approvals).toMatchObject({
+        Survives: "approved",
+        Unreadable: "approved",
+        "Pending without": "changed",
+        "Pending with": "changed",
+        Fresh: "approved",
+      });
+
+      const both = (id: string) => [
+        proposal(`${id} with`, { ...inside, waitsFor }),
+        proposal(`${id} without`, inside),
+      ];
+      for (const id of ["Edited with", "Edited without"]) {
+        yield* run.update(id, { description: "More" }, "agent");
+      }
+      yield* run.update("Canceled", { resolution: "canceled" }, "agent");
+      yield* run.update("Canceled", { resolution: null }, "agent");
+      const worker = yield* kit.startWorker("linked", run.initiativeId);
+      yield* run.update("Had a worker", { worker }, "agent");
+      yield* run.update("Had a worker", { worker: null }, "agent");
+      yield* run.propose([proposal("Half readable", inside)]);
+      yield* run.propose([
+        proposal("Half readable", inside),
+        proposal("Reopened before", inside),
+        proposal("Proposed again", { ...inside, waitsFor }),
+        ...both("Edited"),
+        ...both("Proposed").map((edited) => ({ ...edited, description: "More" })),
+        proposal("Unreadable", inside),
+        proposal("Canceled", inside),
+        proposal("Had a worker", inside),
+      ]);
+      yield* TICK;
+      expect(yield* run.approvals).toMatchObject({
+        "Edited with": "approved",
+        "Edited without": "changed",
+        "Proposed with": "approved",
+        "Proposed without": "changed",
+        Unreadable: "changed",
+        "Half readable": "changed",
+        "Reopened before": "proposed",
+        Canceled: "approved",
+        "Had a worker": "approved",
+      });
+
+      yield* server.stop(run.ref);
+      yield* run.running({ supervised: true });
+      yield* run.propose([...both("Ended"), proposal("Proposed again", { ...inside, waitsFor })]);
+      yield* TICK;
+      expect(yield* run.approvals).toMatchObject({
+        "Proposed again": "approved",
+        "Ended with": "approved",
+        "Ended without": "proposed",
+      });
     }),
   ),
 );

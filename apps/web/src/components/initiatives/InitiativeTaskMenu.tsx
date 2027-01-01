@@ -6,6 +6,7 @@ import { useState } from "react";
 
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
+import { type StartWithout, StartWithoutItems } from "./TaskHold";
 import type { InitiativeTaskDecision } from "./useInitiativeTaskChanges";
 import type { PlanVersion } from "./usePlanActions";
 
@@ -13,9 +14,10 @@ export type InitiativeTaskMenuMove = "top" | "up" | "down";
 
 /** What can be done with a task without opening it. */
 export function InitiativeTaskMenu({
-  row: { task, finished, doneBy, heldByFailure },
+  row: { task, finished, doneBy, needsMarkDone },
   moves,
   approve,
+  startWithout,
   onWithdraw,
   onDecide,
 }: {
@@ -34,6 +36,8 @@ export function InitiativeTaskMenu({
         readonly onApprove: (version: PlanVersion) => void;
       }
     | undefined;
+  /** Undefined where the user approves no tasks. */
+  readonly startWithout?: StartWithout | undefined;
   /** Undefined for a task that can't be taken out of the queue. */
   readonly onWithdraw?: ((id: InitiativeTaskId) => void) | undefined;
   readonly onDecide: (id: InitiativeTaskId, decision: InitiativeTaskDecision) => void;
@@ -45,7 +49,7 @@ export function InitiativeTaskMenu({
   return (
     <Menu
       onOpenChange={(open) => {
-        if (open) setVersion(approve?.version ?? null);
+        if (open) setVersion(approve?.version ?? startWithout?.version ?? null);
       }}
     >
       <MenuTrigger
@@ -68,6 +72,9 @@ export function InitiativeTaskMenu({
                 </MenuItem>
                 <MenuSeparator />
               </>
+            )}
+            {startWithout === undefined ? null : (
+              <StartWithoutItems task={task} chosen={version} startWithout={startWithout} />
             )}
             {onWithdraw === undefined ? null : (
               <>
@@ -100,7 +107,7 @@ export function InitiativeTaskMenu({
           </>
         ) : (
           <>
-            {heldByFailure ? (
+            {needsMarkDone ? (
               <MenuItem onClick={() => onDecide(id, { resolution: "done" })}>
                 <T>Mark done</T>
               </MenuItem>

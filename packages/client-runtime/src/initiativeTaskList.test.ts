@@ -1,6 +1,9 @@
 import { ProjectId, RunId, RuntimeRequestId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { type InitiativeTask, InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
-import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import {
+  ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+  type OrchestrationV2ThreadShell,
+} from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { PullRequestState } from "@t3tools/contracts/pullRequest";
 import type { ThreadLinkedPullRequest } from "@t3tools/contracts/threadPullRequest";
@@ -282,6 +285,50 @@ describe("initiativeTaskRows", () => {
     expect(shown).toEqual(
       cases.map(([name, , expected]) => [name, expected === "?" ? unknown : expected]),
     );
+  });
+
+  it("a failed setup says how many messages wait for it", () => {
+    const failed = {
+      status: "failed",
+      lastError: "No space.",
+      lastErrorCode: ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+    } as const;
+    const broken = ["with", "without"].map((id) => shell(id, failed));
+    const groups = groupInitiativeWorkers(broken, new Map());
+    const rows = initiativeTaskRows({
+      tasks: [
+        task("with", workedBy("with", { state: "setup-failed", heldMessages: 2 })),
+        task("without", workedBy("without", { state: "setup-failed" })),
+      ],
+      workers: new Map(
+        groups.flatMap(({ workers }) => workers.map((worker) => [worker.shell.id, worker])),
+      ),
+      workersPending: false,
+      readPullRequestState: () => null,
+    });
+    expect(rows.map(({ failedSetup }) => failedSetup)).toEqual([
+      { runId: "run-with", reason: "No space.", heldMessages: 2 },
+      { runId: "run-without", reason: "No space." },
+    ]);
+  });
+
+  it("a changed answer whose worker was settled can still be marked done", () => {
+    const plan = (reworks: boolean) => ({ run: { runId: null, reworks } }) as never;
+    const rows = initiativeTaskRows({
+      tasks: [
+        task("rework", { ...archived(kept), plan: plan(true) }),
+        task("marked", { ...archived(kept), plan: plan(true), ...resolved("done") }),
+        task("ordinary", { ...archived(kept), plan: plan(false) }),
+      ],
+      workers: new Map(),
+      workersPending: false,
+      readPullRequestState: () => null,
+    });
+    expect(rows.map(({ finished, needsMarkDone }) => [finished, needsMarkDone])).toEqual([
+      [true, true],
+      [true, false],
+      [true, false],
+    ]);
   });
 
   it("looks up only what an archived or deleted worker left unmerged and undecided", () => {

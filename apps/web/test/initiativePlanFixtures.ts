@@ -70,6 +70,16 @@ export const plannedTask = (
 });
 export const proposed = { approval: "proposed" } as const;
 export const queued = { approval: "approved", queued: true } as const;
+/** Approved, and the server says that these tasks aren't done. */
+export const queuedAfter = (...ids: ReadonlyArray<string>) => {
+  const taskIds = ids.map((id) => taskId(id));
+  return {
+    ...queued,
+    waitsFor: taskIds,
+    openWaits: taskIds,
+    waiting: { kind: "tasks", taskIds },
+  } as const;
+};
 
 export const refusedChange = (message: string) =>
   Effect.fail(new InitiativeTaskError({ reason: "failed", message }));
@@ -154,6 +164,8 @@ export interface ServePlanOptions {
   readonly queue?: Partial<InitiativeQueue>;
   /** Whether the server announces plan approval. It sends the plan and the queue either way. */
   readonly announced?: boolean;
+  /** False for a server that can't take a dependency off a task. */
+  readonly removesDependencies?: boolean;
   /** Whether the server suggests Linear updates. None wait until `setWaitingSuggestions`. */
   readonly suggestions?: boolean;
   /** Whether initiatives can run on their own. */
@@ -223,6 +235,7 @@ export function servePlan(id: string, options: ServePlanOptions) {
         initiatives: true,
         initiativeTasks: true,
         initiativePlanApproval: options.announced ?? true,
+        initiativeDependencyRemoval: options.removesDependencies ?? true,
         initiativeLinear: options.suggestions ?? false,
         initiativeLinearSuggestions: options.suggestions ?? false,
         initiativeRuns: options.runs ?? false,
@@ -319,7 +332,7 @@ export function servePlan(id: string, options: ServePlanOptions) {
   };
   answer(WS_METHODS.initiativePlanApprove, ({ tasks }: InitiativePlanApproveInput) => ({
     results: tasks.map((sent) => {
-      const { id: task, after } = sent;
+      const { id: task, after, withoutWaitingFor } = sent;
       const saved = list.update((same) => same).tasks;
       const refused = refusalOf(saved, sent);
       if (refused !== null) return { id: task, refused };
@@ -327,7 +340,21 @@ export function servePlan(id: string, options: ServePlanOptions) {
         entries.map((entry) => {
           if (entry.id !== task) return entry;
           const { problem: _, ...plan } = entry.plan!;
-          return { ...entry, plan: { ...plan, ...queued } };
+          if (withoutWaitingFor === undefined) return { ...entry, plan: { ...plan, ...queued } };
+          const { waiting: _wait, openWaits = [], ...rest } = plan;
+          const isKept = (other: InitiativeTaskId) => other !== withoutWaitingFor;
+          const left = openWaits.filter(isKept);
+          return {
+            ...entry,
+            plan: {
+              ...rest,
+              ...queued,
+              fingerprint: `${task}-without-${withoutWaitingFor}`,
+              waitsFor: plan.waitsFor.filter(isKept),
+              openWaits: left,
+              ...(left.length === 0 ? {} : { waiting: { kind: "tasks", taskIds: left } }),
+            },
+          };
         }),
       );
       if (after !== undefined) place(task, after);
