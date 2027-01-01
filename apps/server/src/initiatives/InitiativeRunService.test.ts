@@ -643,6 +643,38 @@ it.effect("a run doesn't end while a check, a pause or the user's own limit hold
   ),
 );
 
+it.effect("a run waits for a hold that ends by itself, and asks about one that doesn't", () =>
+  withRunService((kit) =>
+    Effect.gen(function* () {
+      const server = yield* kit.serve;
+      const run = yield* kit.create(server);
+      // Without an end, a hold can only be older than the run.
+      yield* run.control({ action: "hold" });
+      yield* run.running();
+      yield* run.propose([proposal("Fits", inside)]);
+      yield* kit.beginTurn(run.initiativeId);
+      yield* kit.endTurn(run.initiativeId);
+      yield* TestClock.adjust("2 minutes");
+      expect(yield* run.told()).toEqual([ON, IDLE]);
+      const [asked] = yield* kit.sql<{ readonly text: string }>`
+        SELECT json_extract(payload_json, '$.text') AS "text"
+        FROM orchestration_v2_projection_messages
+        WHERE thread_id = ${run.initiativeId}
+          AND json_extract(payload_json, '$.notification.summary') = ${IDLE}
+      `;
+      expect(asked?.text).toContain('- "Fits": the coordinator holds the queue');
+
+      const until = DateTime.formatIso(DateTime.add(yield* DateTime.now, { hours: 2 }));
+      yield* run.control({ action: "hold", until });
+      yield* kit.beginTurn(run.initiativeId);
+      yield* kit.endTurn(run.initiativeId);
+      yield* TestClock.adjust("1 hour");
+      expect(yield* run.told()).toEqual([ON, IDLE]);
+      expect(yield* run.state).toBe("running");
+    }),
+  ),
+);
+
 it.effect("T3 approves only what is inside the goal and was left to it", () =>
   withRunService((kit) =>
     Effect.gen(function* () {

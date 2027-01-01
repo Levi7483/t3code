@@ -12,6 +12,9 @@ type Listed = Pick<InitiativeTask, "id" | "title" | "worker" | "resolution" | "p
 
 const STOPPED = ["failed", "interrupted", "cancelled", "rolled_back"];
 const PASSING_WAITS = ["slot", "shared-folder", "retry"];
+/** Ends by itself. A hold without an end doesn't, and nobody may be there to end it. */
+const isPassing = (wait: NonNullable<InitiativeTaskPlan["waiting"]>) =>
+  PASSING_WAITS.includes(wait.kind) || (wait.kind === "held" && wait.until !== undefined);
 
 /** Whether a task without a worker can go on once the user decides about it or fixes something. */
 const awaitsUser = (plan: InitiativeTaskPlan) =>
@@ -31,6 +34,8 @@ const waitText = (plan: InitiativeTaskPlan, titleOf: (id: InitiativeTaskId) => s
       return `T3 can't find one branch with the work of ${wait.taskIds.map(titleOf).join(", ")}`;
     case "issue":
       return "its Linear issue has to be checked by the user";
+    case "held":
+      return `the coordinator holds the queue${wait.until === undefined ? "" : ` until ${wait.until}`}`;
     default:
       return "it can't start";
   }
@@ -52,7 +57,7 @@ export const queueProgress = (
       plan?.starting === true ||
       (plan?.queued === true &&
         plan.problem === undefined &&
-        (plan.waiting === undefined || PASSING_WAITS.includes(plan.waiting.kind)))
+        (plan.waiting === undefined || isPassing(plan.waiting)))
         ? [id]
         : [],
     ),
