@@ -14,6 +14,7 @@ import * as Layer from "effect/Layer";
 
 import { taskId } from "../../testkit/InitiativeLinearHarness.ts";
 import {
+  ABOUT_IN_EVIDENCE,
   complete,
   follow,
   type InitiativeRunKit,
@@ -359,7 +360,7 @@ it.effect("the interview has the run's decisions with their pull requests and re
         taskIds: ["dates"],
         header: "Dates",
         options,
-        evidence: null,
+        evidence: ABOUT_IN_EVIDENCE,
         answer: null,
         answerText: null,
         answeredAt: null,

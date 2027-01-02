@@ -412,6 +412,10 @@ describe("questionExplanationMessage", () => {
     expect(interview).not.toContain("in that thread");
     expect(interview).not.toContain("stays open in the main thread");
     expect(interview).toContain("The agent chose: Server");
+    // It is judged like the card, and looks further than the card.
+    expect(interview).toContain("- **Change size:** none, small, medium or large");
+    expect(interview).toContain("### Another option: <name>");
+    expect(inThread).not.toMatch(/Change size|Another option/);
     // The explanations that users already have are found by this id.
     expect(questionExplanationDigest(decision!)).toBe("f40468d5de98145d");
   });

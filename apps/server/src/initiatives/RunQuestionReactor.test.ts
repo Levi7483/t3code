@@ -464,6 +464,7 @@ it.effect.each([
           threadId: worker.id,
           source: "agent",
           question,
+          context: "The export needs a format.",
           choice: "JSON",
           reason: "Easy to read",
           confidence: "high",
@@ -496,6 +497,7 @@ it.effect("two questions in the same words stay apart in their answer and in the
       const decided = {
         threadId: worker.id,
         source: "agent",
+        context: "The export needs a format.",
         choice: "JSON",
         reason: "Easy to read",
         confidence: "high",

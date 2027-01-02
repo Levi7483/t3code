@@ -4,8 +4,10 @@ import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 
 import {
+  about,
   complete,
   type InitiativeRunKit,
+  judged,
   projectId,
   withRuns,
 } from "../../../../testkit/InitiativeRunHarness.ts";
@@ -14,6 +16,8 @@ import * as InitiativeRunHandlers from "./handlers.ts";
 import { InitiativeRunToolkit } from "./tools.ts";
 
 const TOOL = "initiative_run_record";
+/** As the tool takes it. Its context is saved in the evidence. */
+const input = { ...complete, ...about };
 const invalid = (message: unknown) => ({ code: "invalid_request", message });
 const NO_RUN = invalid("No autonomous run is open here. Ask the user as usual.");
 
@@ -47,12 +51,12 @@ it.effect("only agents of an initiative with an open run can save a decision", (
 
       const lead = yield* agentOf(release.initiativeId);
       expect(yield* lead.tools).toEqual([TOOL]);
-      expect(yield* lead.call(TOOL, complete)).toEqual(NO_RUN);
+      expect(yield* lead.call(TOOL, input)).toEqual(NO_RUN);
       expect(yield* lead.call(TOOL, { none: true })).toEqual(NO_RUN);
 
       for (const { id: threadId } of [cleanup.thread, worker, helper]) {
         const agent = yield* agentOf(threadId);
-        const saved = yield* agent.call(TOOL, complete);
+        const saved = yield* agent.call(TOOL, input);
         const [decision] = (yield* kit.runs.decisions(cleanup.runId)).slice(-1);
         expect(decision).toMatchObject({ ...complete, threadId, source: "agent" });
         expect(saved).toEqual({ id: decision?.decisionId, note: "Saved." });
@@ -60,7 +64,7 @@ it.effect("only agents of an initiative with an open run can save a decision", (
 
       const stranger = yield* agentOf(ordinary.id);
       expect(yield* stranger.tools).toEqual([]);
-      expect(yield* stranger.call(TOOL, complete)).toBe(`Tool '${TOOL}' not found`);
+      expect(yield* stranger.call(TOOL, input)).toBe(`Tool '${TOOL}' not found`);
       // Hiding a tool is not what protects the run: the handler refuses these callers too.
       const linked = {
         thread: undefined,
@@ -72,7 +76,7 @@ it.effect("only agents of an initiative with an open run can save a decision", (
           InitiativeRunHandlers.layer,
           caller,
           TOOL,
-          complete,
+          input,
         );
       expect(yield* attempt(McpToolServer.threadCaller(ordinary.id))).toMatchObject(NO_RUN);
       expect(yield* attempt(linked)).toMatchObject({ code: "capability_denied" });
@@ -97,22 +101,22 @@ it.effect("an agent hears what was saved, what the user answered, and what to tr
       yield* kit.startTurn(thread);
       const session = Effect.fn("session")(function* (threadId: ThreadId) {
         const agent = yield* agentOf(threadId);
-        return (input: object) =>
-          Effect.map(agent.call(TOOL, input), (result) => result as { readonly id: string });
+        return (item: object) =>
+          Effect.map(agent.call(TOOL, item), (result) => result as { readonly id: string });
       });
       const save = yield* session(initiativeId);
       const decisions = kit.runs.decisions(runId);
 
-      const first = yield* save(complete);
+      const first = yield* save(input);
       expect(first).toEqual({ id: expect.any(String), note: "Saved." });
       // The question makes a retry safe, also in a later session. A key can't make it another one.
-      expect(yield* (yield* session(initiativeId))(complete)).toEqual(first);
-      yield* Effect.exit(save({ ...complete, clientRequestId: "1" }));
+      expect(yield* (yield* session(initiativeId))(input)).toEqual(first);
+      yield* Effect.exit(save({ ...input, clientRequestId: "1" }));
       expect(yield* decisions).toMatchObject([{ decisionId: first.id }]);
-      const forDates = yield* save({ ...complete, tasks: ["dates"] });
+      const forDates = yield* save({ ...input, tasks: ["dates"] });
       expect(forDates).toEqual({ id: expect.any(String), note: "Saved." });
       expect(forDates.id).not.toBe(first.id);
-      expect(yield* save({ ...complete, choice: "Luxon" })).toMatchObject(
+      expect(yield* save({ ...input, choice: "Luxon" })).toMatchObject(
         invalid("You saved this question for different tasks. Pass the id or the tasks."),
       );
       expect(yield* save({ id: first.id, choice: "Luxon" })).toEqual({
@@ -144,7 +148,7 @@ it.effect("an agent hears what was saved, what the user answered, and what to tr
       }
       expect(yield* decisions).toMatchObject(saved);
 
-      const other = { ...complete, question: "Which test runner?" };
+      const other = { ...input, question: "Which test runner?" };
       yield* sql`ALTER TABLE initiative_run_decisions RENAME TO moved_away`;
       expect(yield* save(other)).toEqual({
         code: "orchestration_error",
@@ -163,15 +167,16 @@ it.effect("an agent saves what can't be undone, and steps that await the user's 
       const { initiativeId, runId, thread } = yield* kit.openRun("cleanup");
       yield* kit.startTurn(thread);
       const agent = yield* agentOf(initiativeId);
-      const save = (input: object) =>
-        Effect.map(agent.call(TOOL, input), (result) => result as { readonly id: string });
-      const oneWay = { ...complete, question: "Sync it?", undoable: false };
+      const save = (item: object) =>
+        Effect.map(agent.call(TOOL, item), (result) => result as { readonly id: string });
+      const oneWay = { ...input, question: "Sync it?", undoable: false };
       expect(yield* save(oneWay)).toEqual(invalid(expect.stringContaining("consequence")));
       expect(yield* save({ ...oneWay, consequence: "Others get it." })).toMatchObject({
         note: "Saved.",
       });
       const step = {
         kind: "permission",
+        context: "The new skill is ready.",
         question: "Install the skill",
         choice: "link.sh",
         reason: "Outside my worktree",
@@ -189,6 +194,37 @@ it.effect("an agent saves what can't be undone, and steps that await the user's 
         id,
         note: "The user has allowed this as it is saved, so it can't change any more. Don't do it until T3 Code tells the coordinator to.",
       });
+    }),
+  ),
+);
+
+it.effect("an agent hears everything that keeps the user from deciding by the card alone", () =>
+  withTool((kit, agentOf) =>
+    Effect.gen(function* () {
+      const { initiativeId, runId, thread } = yield* kit.openRun("cleanup");
+      yield* kit.startTurn(thread);
+      const agent = yield* agentOf(initiativeId);
+      const options = [
+        judged("Temporal", { change: "none" }),
+        judged("Luxon", { recommended: true }),
+      ];
+      expect(yield* agent.call(TOOL, { ...complete, options: [judged("Luxon")] })).toEqual(
+        invalid(
+          'Missing: context. Pass 2-4 options. If there is no real alternative, leave options out and say why in context. Set recommended to true for exactly one option. choice has to be the label of one of the options, word for word: "Luxon". Put the rest in reason.',
+        ),
+      );
+      const { risks: _, ...unjudged } = options[1]!;
+      const incomplete = { ...input, options: [options[0], unjudged] };
+      expect(JSON.stringify(yield* agent.call(TOOL, incomplete))).toContain("risks");
+      expect(yield* kit.runs.decisions(runId)).toEqual([]);
+      const said = { evidence: "Ran it", gaps: "Old browsers", options };
+      expect(yield* agent.call(TOOL, { ...input, ...said })).toMatchObject({ note: "Saved." });
+      expect(yield* kit.runs.decisions(runId)).toMatchObject([
+        {
+          options,
+          evidence: `What this is about: ${about.context}\n\nNot known or not checked: Old browsers\n\nRan it`,
+        },
+      ]);
     }),
   ),
 );

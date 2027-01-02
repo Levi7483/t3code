@@ -18,7 +18,10 @@ import * as TestClock from "effect/testing/TestClock";
 import { fileDatabase, taskId } from "../../testkit/InitiativeLinearHarness.ts";
 import { decisionRow, taskPlanRow } from "../../testkit/InitiativeRunRows.ts";
 import {
+  about,
+  ABOUT_IN_EVIDENCE,
   complete,
+  judged,
   follow,
   type InitiativeRunKit,
   projectId,
@@ -851,7 +854,7 @@ it.effect("saving a decision again changes what was passed, until the user answe
         question: byText.decision.question,
         choice: "Luxon",
         decisionId: decision.decisionId,
-        evidence: "Ran it",
+        evidence: `${ABOUT_IN_EVIDENCE}\n\nRan it`,
         round: 2,
         createdAt: at(0),
         updatedAt: at(1),
@@ -907,7 +910,7 @@ it.effect("an unanswered item that changes belongs to the round it changed in", 
       const { initiativeId: threadId, runId: id } = yield* kit.openRun("cleanup");
       const question = "Which?";
       const sources = [
-        { ...complete, threadId, source: "agent" },
+        { ...complete, ...about, threadId, source: "agent" },
         { threadId, source: "question", request, question },
         { threadId: null, runId: id, source: "t3", kind: "problem", key: "bypassed", question },
       ] as const;
@@ -1071,7 +1074,7 @@ it.effect("an agent can turn what is left for the user into a decision, but not 
     Effect.gen(function* () {
       const { runs } = kit;
       const { initiativeId, runId: id } = yield* kit.openRun("cleanup");
-      const agent = { threadId: initiativeId, source: "agent" } as const;
+      const agent = { threadId: initiativeId, source: "agent", ...about } as const;
       const gone = "Nobody can bring it back.";
       const others = {
         reason: "New",
@@ -1173,7 +1176,7 @@ it.effect("E2: a one-way decision is saved only with what can't be undone later"
     Effect.gen(function* () {
       const { runs, setDecision } = kit;
       const { initiativeId: threadId, runId: id } = yield* kit.openRun("cleanup");
-      const agent = { threadId, source: "agent" } as const;
+      const agent = { threadId, source: "agent", ...about } as const;
       const { undoable: _, ...unsaid } = complete;
       const said = { consequence: CONSEQUENCE };
       type Input = Parameters<typeof runs.record>[0];
@@ -1262,7 +1265,7 @@ it.effect("E3 and E6: only a prepared step that can be undone is saved as a perm
     Effect.gen(function* () {
       const { runs } = kit;
       const { initiativeId: threadId, runId: id } = yield* kit.openRun("cleanup");
-      const agent = { threadId, source: "agent" } as const;
+      const agent = { threadId, source: "agent", ...about } as const;
       const { undoable: _, ...unsaid } = step;
       const oneWay = expect.stringMatching(/decision with undoable false and consequence/u);
       for (const [input, message] of [
@@ -1337,7 +1340,7 @@ it.effect("what is left for the user never becomes a permission by itself", () =
     Effect.gen(function* () {
       const { runs } = kit;
       const { initiativeId: threadId, runId: id } = yield* kit.openRun("cleanup");
-      const agent = { threadId, source: "agent" } as const;
+      const agent = { threadId, source: "agent", ...about } as const;
       // As an agent could save it before there were permissions, and still can.
       const { decision } = yield* runs.record({ ...agent, ...step, kind: "left-for-you" });
       yield* runs.record({
@@ -1363,7 +1366,7 @@ it.effect("a decision, or a question T3 caught, can't become a permission", () =
     Effect.gen(function* () {
       const { runs } = kit;
       const { initiativeId: threadId, runId: id } = yield* kit.openRun("cleanup");
-      const agent = { threadId, source: "agent" } as const;
+      const agent = { threadId, source: "agent", ...about } as const;
       const question = "May I install the skill?";
       const caught = { threadId, source: "question", request, question } as const;
       const asked = (yield* runs.record(caught)).decision;
@@ -1401,6 +1404,7 @@ it.effect("E9: only the independent check can weaken what it found", () =>
       const { lead, single, reviewer, runId: id } = yield* withTeam(kit);
       const found = (yield* runs.record({
         ...complete,
+        ...about,
         threadId: reviewer,
         source: "agent",
         undoable: false,
@@ -1417,6 +1421,7 @@ it.effect("E9: only the independent check can weaken what it found", () =>
         { question: "Which color?" },
         { choice: "Luxon" },
         { consequence: "Nothing much." },
+        { options: [judged(complete.choice, { recommended: true }), judged("Luxon")] },
         { reason: "Fine", consequence: "Nothing much." },
       ];
       for (const threadId of [lead, single]) {
@@ -1436,7 +1441,7 @@ it.effect("E9: only the independent check can weaken what it found", () =>
       const same = { choice: complete.choice, undoable: false, taskIds: [taskId("dates")] };
       expect((yield* change(lead, { ...same, evidence: "Checked" })).decision).toEqual({
         ...found,
-        evidence: "Checked",
+        evidence: `${ABOUT_IN_EVIDENCE}\n\nChecked`,
         updatedAt: expect.any(String),
       });
       expect((yield* change(reviewer, { undoable: true })).decision).toMatchObject({
@@ -1447,12 +1452,174 @@ it.effect("E9: only the independent check can weaken what it found", () =>
   ),
 );
 
+it.effect("E6: options are saved only when the user can choose among them", () =>
+  withRuns((kit) =>
+    Effect.gen(function* () {
+      const { runs, decide } = kit;
+      const { initiativeId: threadId, runId: id } = yield* kit.openRun("cleanup");
+      const temporal = judged("Temporal", { change: "none" });
+      const luxon = judged("Luxon", { recommended: true });
+      const two = [temporal, luxon];
+      const counts = "Pass 2-4 options.";
+      const recommends = "Set recommended to true for exactly one option.";
+      const notListed = "choice has to be the label of one of the options";
+      const cases: ReadonlyArray<
+        readonly [
+          name: string,
+          input: Parameters<typeof decide>[1],
+          refusals: ReadonlyArray<string>,
+        ]
+      > = [
+        ["two", { options: two }, []],
+        ["none", { options: [] }, []],
+        ["one", { options: [{ ...temporal, recommended: true }] }, [counts]],
+        ["four", { options: [...two, judged("A"), judged("B")] }, []],
+        ["five", { options: [...two, judged("A"), judged("B"), judged("C")] }, [counts]],
+        ["none recommended", { options: [temporal, judged("Luxon")] }, [recommends]],
+        ["two recommended", { options: [{ ...temporal, recommended: true }, luxon] }, [recommends]],
+        ["recommended by name", { options: [temporal, judged("Luxon (Recommended)")] }, []],
+        ["the same twice", { options: [...two, judged("luxon")] }, ["its own label"]],
+        ["another choice", { options: two, choice: "Moment" }, [notListed]],
+        ["a longer choice", { options: two, choice: "Temporal, for now" }, [notListed]],
+        ["the choice in capitals", { options: two, choice: "TEMPORAL" }, []],
+        ...(["rationale", "pros", "cons", "risks", "assumptions"] as const).map(
+          (field) =>
+            [
+              `no ${field}`,
+              { options: [temporal, { ...luxon, [field]: " " }] },
+              [`Option "Luxon" has no ${field}.`],
+            ] as const,
+        ),
+        [
+          "older ones without details",
+          { options: [{ label: "Temporal", description: "" }, luxon] },
+          ['Option "Temporal" has no change, verdict, rationale, pros, cons, risks, assumptions.'],
+        ],
+        // All at once, so that the next try can be the last.
+        [
+          "everything wrong",
+          { context: "", reason: " ", options: [{ ...temporal, cons: "" }], choice: "Moment" },
+          [
+            "Missing: context, reason.",
+            counts,
+            'Option "Temporal" has no cons.',
+            recommends,
+            notListed,
+          ],
+        ],
+      ];
+      for (const [name, input, refusals] of cases) {
+        const before = yield* runs.decisions(id);
+        const saving = decide(threadId, { question: `${name}?`, ...input });
+        if (refusals.length === 0) {
+          expect((yield* saving).decision.options).toEqual(input!.options);
+          continue;
+        }
+        const { reason, message } = yield* refusal(saving);
+        expect([name, reason]).toEqual([name, "invalid"]);
+        for (const part of refusals)
+          expect([name, message]).toEqual([name, expect.stringContaining(part)]);
+        // And nothing that isn't wrong.
+        const others = [counts, recommends, notListed, "Missing:"].filter(
+          (part) => !refusals.some((refused) => refused.startsWith(part)),
+        );
+        for (const part of others)
+          expect([name, message]).not.toEqual([name, expect.stringContaining(part)]);
+        expect(yield* runs.decisions(id)).toEqual(before);
+      }
+
+      const agent = { threadId, source: "agent" } as const;
+      const { decision } = yield* decide(threadId, {
+        options: two,
+        evidence: "Ran it",
+        gaps: "Size",
+      });
+      const again = { ...agent, id: decision.decisionId };
+      expect((yield* refusal(runs.record({ ...again, choice: "Moment" }))).message).toContain(
+        notListed,
+      );
+      expect((yield* runs.record({ ...again, choice: "Luxon" })).decision).toMatchObject({
+        choice: "Luxon",
+        options: two,
+      });
+      // Each of these three stays until it is passed itself.
+      const parts = (context: string, gaps: string | null, evidence: string) =>
+        [
+          `What this is about: ${context}`,
+          ...(gaps === null ? [] : [`Not known or not checked: ${gaps}`]),
+          evidence,
+        ].join("\n\n");
+      for (const [input, evidence] of [
+        [{}, parts(about.context, "Size", "Ran it")],
+        [{ context: "New." }, parts("New.", "Size", "Ran it")],
+        [{ evidence: "Read it" }, parts("New.", "Size", "Read it")],
+        [{ gaps: "Speed" }, parts("New.", "Speed", "Read it")],
+        [{ gaps: "" }, parts("New.", null, "Read it")],
+      ] as const) {
+        expect((yield* runs.record({ ...again, ...input })).decision.evidence).toBe(evidence);
+      }
+
+      // What an older build saved without any of this can still be changed.
+      const older = yield* decide(threadId, { question: "Older?" });
+      yield* kit.setDecision(older.decision.decisionId, {
+        evidence: null,
+        options_json: '[{"label":"Home","description":""}]',
+      });
+      const change = { ...agent, id: older.decision.decisionId, choice: "Anything" };
+      expect((yield* runs.record(change)).decision).toMatchObject({
+        choice: "Anything",
+        evidence: null,
+        options: [{ label: "Home", description: "" }],
+      });
+      // A step left for the user needs neither.
+      const left = { ...agent, kind: "left-for-you", question: "Sign in" } as const;
+      expect((yield* runs.record(left)).outcome).toBe("added");
+      const asks = { ...agent, ...step, question: "Link it" };
+      expect((yield* refusal(runs.record(asks))).message).toBe("Missing: context.");
+    }),
+  ),
+);
+
+it.effect("E7: an agent adds to the options of a caught question what it knows of them", () =>
+  withRuns((kit) =>
+    Effect.gen(function* () {
+      const { runs } = kit;
+      const { initiativeId: threadId } = yield* kit.openRun("cleanup");
+      const question = "Which library?";
+      const asked = [
+        { label: "Temporal (Recommended)", description: "Built in" },
+        { label: "Luxon", description: "Known" },
+      ];
+      const caught = { threadId, source: "question", request, question, options: asked } as const;
+      const { decision } = yield* runs.record(caught);
+      const answer = {
+        ...complete,
+        threadId,
+        source: "agent",
+        id: decision.decisionId,
+        question: "Something else?",
+        choice: "Both, by turns",
+        options: [judged("temporal", { change: "none", description: "Mine" }), judged("Moment")],
+      } as const;
+      expect((yield* refusal(runs.record(answer))).message).toBe("Missing: context.");
+      const { decision: saved } = yield* runs.record({ ...answer, ...about });
+      const { label: _, description: __, ...details } = judged("temporal", { change: "none" });
+      expect(saved).toMatchObject({
+        question,
+        choice: "Both, by turns",
+        evidence: ABOUT_IN_EVIDENCE,
+      });
+      expect(saved.options).toEqual([{ ...asked[0], ...details }, asked[1]]);
+    }),
+  ),
+);
+
 it.effect("a permission that the user allowed stays as they saw it", () =>
   withRuns((kit) =>
     Effect.gen(function* () {
       const { runs } = kit;
       const { initiativeId: threadId, runId: id } = yield* kit.openRun("cleanup");
-      const agent = { threadId, source: "agent" } as const;
+      const agent = { threadId, source: "agent", ...about } as const;
       const { decision } = yield* runs.record({ ...agent, ...step });
       yield* kit.setDecision(decision.decisionId, { answer: "keep" });
       const saved = yield* runs.decisions(id);
@@ -1475,21 +1642,32 @@ it.effect("an agent's incomplete, foreign or oversized decision is refused, T3's
       const { runs, decide, openRun } = kit;
       const { initiativeId, runId: id } = yield* openRun("cleanup");
       const text = (letter: string, max: number) => letter.repeat(max);
-      const option = { label: text("l", 300), description: text("d", 300) };
+      const option = judged(text("l", 300), { description: text("d", 300), pros: text("p", 400) });
       const full = {
         question: text("q", 1_000),
-        options: Array.from({ length: 10 }, () => option),
-        choice: text("c", 2_000),
+        options: ["n", "o", "p", "l"].map((letter, index) =>
+          judged(text(letter, 300), {
+            description: text("d", 300),
+            pros: text("p", 400),
+            recommended: index === 3,
+          }),
+        ),
+        choice: text("l", 300),
         reason: text("r", 2_000),
         evidence: text("e", 2_000),
       };
       const tooLong = {
         question: `${full.question}q`,
         options: [
-          { label: `${option.label}l`, description: `${option.description}d` },
-          ...full.options,
+          {
+            ...option,
+            label: `${option.label}l`,
+            description: `${option.description}d`,
+            pros: `${option.pros}p`,
+          },
+          ...Array.from({ length: 10 }, () => option),
         ],
-        choice: `${full.choice}c`,
+        choice: text("c", 2_001),
         reason: `${full.reason}r`,
         evidence: `${full.evidence}e`,
       };
@@ -1501,7 +1679,10 @@ it.effect("an agent's incomplete, foreign or oversized decision is refused, T3's
           "option",
           "300",
         ],
-        [{ options: [...full.options, option] }, "option", "10"],
+        [{ options: [...full.options, option] }, "option", "4"],
+        [{ options: [{ ...option, pros: `${option.pros}p` }] }, "pros", "400"],
+        [{ context: text("x", 2_001) }, "context", "2000"],
+        [{ gaps: text("x", 2_001) }, "gaps", "2000"],
         [{ choice: tooLong.choice }, "choice", "2000"],
         [{ reason: tooLong.reason }, "reason", "2000"],
         [{ evidence: tooLong.evidence }, "evidence", "2000"],
@@ -1513,11 +1694,11 @@ it.effect("an agent's incomplete, foreign or oversized decision is refused, T3's
         expect(message.replaceAll(",", "")).toMatch(new RegExp(`\\b${limit}\\b`));
       }
       const agent = { threadId: initiativeId, source: "agent" } as const;
-      const required = ["question", "choice", "reason", "confidence", "undoable"];
+      const required = ["question", "context", "choice", "reason", "confidence", "undoable"];
       for (const [input, missing] of [
         [{}, required],
-        [{ question: "Which?", choice: "A", undoable: false }, ["reason", "confidence"]],
-        [{ ...complete, choice: " \n", reason: "" }, ["choice", "reason"]],
+        [{ question: "Which?", choice: "A", undoable: false }, ["context", "reason", "confidence"]],
+        [{ ...complete, context: " ", choice: " \n", reason: "" }, ["context", "choice", "reason"]],
         [{ kind: "left-for-you" as const }, ["question"]],
       ] as const) {
         const { reason, message } = yield* refusal(runs.record({ ...agent, ...input }));
@@ -1530,7 +1711,10 @@ it.effect("an agent's incomplete, foreign or oversized decision is refused, T3's
       expect(yield* runs.decisions(id)).toEqual([]);
 
       const kept = yield* decide(initiativeId, full);
-      expect(kept).toMatchObject({ outcome: "added", decision: full });
+      expect(kept).toMatchObject({
+        outcome: "added",
+        decision: { ...full, evidence: `${ABOUT_IN_EVIDENCE}\n\n${full.evidence}` },
+      });
       const left = yield* runs.record({ ...agent, kind: "left-for-you", question: "Buy a domain" });
       expect(left.decision).toMatchObject({ kind: "left-for-you", choice: null, undoable: null });
 
@@ -1538,7 +1722,7 @@ it.effect("an agent's incomplete, foreign or oversized decision is refused, T3's
       const shortened = {
         question: cut("q", 1_000),
         options: [
-          { label: cut("l", 300), description: cut("d", 300) },
+          { ...option, label: cut("l", 300), description: cut("d", 300), pros: cut("p", 400) },
           ...Array.from({ length: 9 }, () => option),
         ],
         choice: cut("c", 2_000),
@@ -1596,7 +1780,7 @@ it.effect("an agent's incomplete, foreign or oversized decision is refused, T3's
       }
       // The agent can say more about a question T3 caught, but can't move it out of sight.
       const { reason, confidence, undoable } = complete;
-      const said = { choice: "Temporal", reason, confidence, undoable };
+      const said = { ...about, choice: "Temporal", reason, confidence, undoable };
       const hidden = { ...said, important: false, kind: "left-for-you" };
       expect((yield* change(caught.decision, hidden)).decision).toMatchObject({
         choice: "Temporal",
@@ -1718,19 +1902,23 @@ it.effect(
           id: decision.decisionId,
         } as const;
         for (const [input, missing] of [
-          [{ choice: "Temporal" }, "Missing: reason, confidence, undoable."],
-          [{ evidence: "The docs" }, "Missing: choice, reason, confidence, undoable."],
-          [{ ...said, reason: " " }, "Missing: reason."],
+          [{ choice: "Temporal" }, "Missing: context, reason, confidence, undoable."],
+          [{ evidence: "The docs" }, "Missing: context, choice, reason, confidence, undoable."],
+          [said, "Missing: context."],
+          [{ ...said, ...about, reason: " " }, "Missing: reason."],
         ] as const) {
           expect((yield* refusal(runs.record({ ...answer, ...input }))).message).toBe(missing);
         }
         expect(yield* runs.decisions(id)).toHaveLength(500);
         for (const input of [
-          { question: "Never mind?", header: "Other", options: [], ...said },
-          { question: "q".repeat(1_001), options: Array.from({ length: 11 }, () => options[0]!) },
+          { question: "Never mind?", header: "Other", options: [], ...said, ...about },
+          {
+            question: "q".repeat(1_001),
+            options: Array.from({ length: 11 }, () => judged("Another one")),
+          },
         ]) {
           const saved = yield* runs.record({ ...answer, ...input });
-          expect(saved.decision).toEqual({ ...decision, ...said });
+          expect(saved.decision).toEqual({ ...decision, ...said, evidence: ABOUT_IN_EVIDENCE });
         }
         // An agent waits for the answer to it, all night if this were refused.
         const next = yield* runs.record({ ...question, request: { ...request, requestId: "2" } });

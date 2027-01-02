@@ -9,7 +9,10 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  attentionOf,
   changeEffect,
+  decisionOptions,
+  decisionToExplain,
   finishPreview,
   interviewSections,
   interviewStepAfter,
@@ -22,6 +25,7 @@ import {
   pullRequestStanding,
   withStacked,
 } from "./initiativeInterview.ts";
+import { questionExplanationDigest } from "./questionExplanation.ts";
 
 const AT = "2026-03-17T19:12:28.000Z";
 const key = (number: number) => ({ host: "github.com", repository: "acme/website", number });
@@ -400,6 +404,133 @@ it("groups actions by name in the order of the first, and leaves the others alon
     ["Git hooks", ["hook"]],
     [null, ["also alone"]],
   ]);
+});
+
+describe("the options of a decision", () => {
+  const option = (label: string, more: object = {}) => ({ label, description: "", ...more });
+  const sized = [
+    option("Server", { change: "none" }),
+    option("Browser", { change: "small", recommended: true }),
+    option("Nowhere", { change: "large" }),
+  ];
+  const older = [option("Server (Recommended)"), option("Browser")];
+  /** Each as its name, then c for current, r for recommended, and its change size. */
+  const shown = (fields: Parameters<typeof decision>[1]) =>
+    decisionOptions(decision("Where?", fields)).map(
+      ({ name, isCurrent, isRecommended, change }) =>
+        `${name} ${isCurrent ? "c" : ""}${isRecommended ? "r" : ""} ${change ?? "-"}`,
+    );
+
+  it.each<readonly [string, Parameters<typeof decision>[1], ReadonlyArray<string>]>([
+    [
+      "tells what is built from what is advised",
+      { options: sized, choice: "server" },
+      ["Server c none", "Browser r small", "Nowhere  large"],
+    ],
+    [
+      "knows an older one by its label",
+      { options: older, choice: "Server" },
+      ["Server cr none", "Browser  -"],
+    ],
+    [
+      "puts a choice that is none of them first",
+      { options: sized, choice: "Server, for now" },
+      ["Server, for now c none", "Server  none", "Browser r small", "Nowhere  large"],
+    ],
+    [
+      "has no current one while nothing is chosen",
+      { options: sized, choice: null, kind: "fundamental" },
+      ["Server  none", "Browser r small", "Nowhere  large"],
+    ],
+    // What an answer changed is only built once its rework is.
+    [
+      "keeps the choice while the rework waits",
+      { options: sized, choice: "Server", changedTo: "Nowhere", reworkState: "waiting" },
+      ["Server c none", "Browser r small", "Nowhere  large"],
+    ],
+    ...(["ready", "done"] as const).map(
+      (reworkState) =>
+        [
+          `goes by the rework once it is ${reworkState}`,
+          { options: sized, choice: "Server", changedTo: "Nowhere", reworkState },
+          ["Server  -", "Browser r -", "Nowhere c none"],
+        ] as const,
+    ),
+    [
+      "puts a rework in the user's own words first",
+      { options: sized, choice: "Server", changedTo: "Both", reworkState: "ready" },
+      ["Both c none", "Server  -", "Browser r -", "Nowhere  -"],
+    ],
+    [
+      "goes by the choice after the user kept it after all",
+      { options: sized, choice: "Server", changedTo: "Nowhere", reworkState: "kept" },
+      ["Server c none", "Browser r small", "Nowhere  large"],
+    ],
+    // The agent chose another one and left the options as they were.
+    [
+      "drops sizes that were said of another choice",
+      { options: sized, choice: "Browser" },
+      ["Server  -", "Browser cr none", "Nowhere  -"],
+    ],
+    ["leaves out what isn't there", { options: [], choice: "Server" }, []],
+  ])("%s", (_, fields, expected) => {
+    expect(shown(fields)).toEqual(expected);
+  });
+
+  it("gives an explanation all that the card says", () => {
+    const judged = option("Browser", {
+      change: "small",
+      verdict: "maybe",
+      rationale: "It is quick.",
+      pros: "Works offline",
+      cons: "One device",
+      risks: "Cleared by the user",
+      assumptions: "Few drafts",
+      recommended: true,
+    });
+    const asked = decision("Where?", {
+      choice: "Server",
+      reason: "Synced",
+      evidence: "What this is about: Drafts get lost.\n\nNot known or not checked: Size\n\nRan it",
+      options: [option("Server"), judged],
+    });
+    const explained = decisionToExplain(asked)!;
+    expect(explained.question.options).toEqual([option("Server"), option("Browser")]);
+    for (const part of [
+      "Drafts get lost.",
+      "Not known or not checked: Size",
+      "Ran it",
+      'Option "Server":\n- This is what is built now.',
+      'Option "Browser":\n- The agent recommends it.\n- Change size: small\n- Verdict: maybe\n- Why: It is quick.\n- Pros: Works offline\n- Cons: One device\n- Risks: Cleared by the user\n- Assumptions: Few drafts',
+    ]) {
+      expect(explained.context).toContain(part);
+    }
+  });
+
+  it("finds the explanation that an older decision already has", () => {
+    const before = decision("Where?", {
+      choice: "Server",
+      reason: "Synced",
+      evidence: "Ran it",
+      options: [option("Server (Recommended)"), option("Browser")],
+    });
+    expect(questionExplanationDigest(decisionToExplain(before)!)).toBe("40d6ce5a7a4ccd43");
+  });
+});
+
+it.each<readonly [Parameters<typeof decision>[1], ReturnType<typeof attentionOf>]>([
+  [{ undoable: false }, "irreversible"],
+  [{ undoable: false, reworkState: "ready" }, "irreversible"],
+  [{ undoable: null }, "unknown"],
+  [{ undoable: true }, "optional"],
+  [{ undoable: true, confidence: "low" }, "unsure"],
+  [{ undoable: true, confidence: "low", reworkState: "ready" }, "rework"],
+  [{ kind: "fundamental", undoable: null, choice: null }, "question"],
+  [{ kind: "left-for-you", awaitsPermission: true }, "permission"],
+  [{ kind: "left-for-you" }, null],
+  [{ kind: "problem", undoable: null }, null],
+])("says of %j why it needs the user", (fields, attention) => {
+  expect(attentionOf(decision("Where?", fields))).toBe(attention);
 });
 
 it.each([

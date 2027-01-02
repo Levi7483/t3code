@@ -1,5 +1,9 @@
 import { EventId, NodeId, ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
-import { type InitiativeRunError, InitiativeRunId } from "@t3tools/contracts/initiativeRun";
+import {
+  type InitiativeRunError,
+  InitiativeRunId,
+  type InitiativeRunOption,
+} from "@t3tools/contracts/initiativeRun";
 import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
@@ -14,7 +18,25 @@ import * as InitiativeLinearHarness from "./InitiativeLinearHarness.ts";
 export const projectId = ProjectId.make("web");
 export const runId = (id: string) => InitiativeRunId.make(id);
 
-/** A decision with everything an agent must pass. */
+/** What an agent must pass as well, which is saved in the evidence. */
+export const about = { context: "The site shows dates in many places." } as const;
+export const ABOUT_IN_EVIDENCE = "What this is about: The site shows dates in many places.";
+
+/** An option that says all an agent must say of one. */
+export const judged = (label: string, more: Partial<InitiativeRunOption> = {}) => ({
+  label,
+  description: `Use ${label}`,
+  change: "small" as const,
+  verdict: "maybe" as const,
+  rationale: `${label} would work.`,
+  pros: `${label} is known.`,
+  cons: `${label} is large.`,
+  risks: `${label} may be dropped.`,
+  assumptions: `${label} stays free.`,
+  ...more,
+});
+
+/** A decision with everything else an agent must pass. */
 export const complete = {
   question: "Which library parses dates?",
   choice: "Temporal",
@@ -82,6 +104,7 @@ const makeRunKit = Effect.fn("makeRunKit")(function* (
       threadId,
       source: "agent",
       ...complete,
+      ...about,
       ...(input.undoable === false ? { consequence: "Nobody can bring it back." } : {}),
       ...input,
     });
