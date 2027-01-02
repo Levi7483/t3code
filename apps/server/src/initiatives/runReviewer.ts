@@ -18,15 +18,23 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import * as InitiativeWorkerStart from "./InitiativeWorkerStart.ts";
 import { readInterviewFacts } from "./interviewFacts.ts";
-import { hasNewPermission, isReviewed, isReviewNeeded, reviewCovers } from "./runInterview.ts";
+import {
+  hasCorrectableAnswer,
+  hasNewPermission,
+  isReviewed,
+  isReviewNeeded,
+  reviewCovers,
+} from "./runInterview.ts";
 
 type StoredRun = InitiativeRunStore.StoredRun;
 type Facts = Effect.Success<ReturnType<typeof readInterviewFacts>>;
 
-const MAX_TRIES = 3;
+export const MAX_TRIES = 3;
+/** The one more try that the coordinator can ask for once T3 has given up. */
+export const ASKED_TRY = MAX_TRIES + 1;
 const RETRY_MS = 60_000;
 
-const isOpen = ({ state, seenState }: InitiativeRunStore.StoredRunPullRequest) =>
+export const isOpen = ({ state, seenState }: InitiativeRunStore.StoredRunPullRequest) =>
   state === "held" && seenState !== "merged" && seenState !== "closed";
 
 type Shown = Pick<
@@ -120,6 +128,10 @@ export const reviewBrief = (
     "Change nothing: no code, commits, comments or pull requests. Don't ask the user anything. End with one short paragraph on what you checked and what you couldn't.",
   ].join("\n\n");
 
+/** Names one start of the check. The same one always gives the same thread. */
+export const reviewCommandId = (runId: StoredRun["runId"], covers: string, tries: number) =>
+  CommandId.make(`initiative-run-review:${runId}:${covers.slice(0, 16)}:${tries}`);
+
 /** Has an agent that built nothing look at the work of a run that ended, before its interview. */
 export const makeRunReviewer = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -154,8 +166,28 @@ export const makeRunReviewer = Effect.gen(function* () {
         Pick<StoredRun, "reviewState" | "reviewThreadId" | "reviewTries" | "reviewCovers">
       >,
     ) => runs.move({ runId, from: [run.state], to: run.state, values });
-    const commandOf = (hash: string, tries: number) =>
-      CommandId.make(`initiative-run-review:${runId}:${hash.slice(0, 16)}:${tries}`);
+    const commandOf = (hash: string, tries: number) => reviewCommandId(runId, hash, tries);
+    /**
+     * Whether a try that the coordinator asked for is still wanted when its thread is saved. Since
+     * it was asked for, the user can have closed the interview, or allowed an action that the check
+     * could correct and so ask about again.
+     */
+    const isAskedTryWanted = Effect.fnUntraced(function* (commandId: CommandId) {
+      const now = yield* runs.current(run.coordinatorThreadId);
+      if (
+        now?.runId !== runId ||
+        (now.state !== "ended" && now.state !== "rework") ||
+        now.reviewState !== "running" ||
+        now.reviewThreadId !== initiativeWorkerThreadId(commandId)
+      ) {
+        return false;
+      }
+      const { decisions, pullRequests } = yield* readInterviewFacts(sql, runs, now);
+      return (
+        now.reviewCovers === reviewCovers(pullRequests, decisions) &&
+        !hasCorrectableAnswer(decisions, now.round)
+      );
+    });
 
     const launch = Effect.fnUntraced(function* (commandId: CommandId) {
       // Another pass can see the saved review before the fork gets a turn.
@@ -167,6 +199,9 @@ export const makeRunReviewer = Effect.gen(function* () {
           title: "Check the run's decisions",
           brief: reviewBrief(run, facts),
           role: "review",
+          ...(commandId === commandOf(covers, ASKED_TRY)
+            ? { onSave: () => isAskedTryWanted(commandId) }
+            : {}),
         })
         .pipe(
           Effect.catchCause((cause) => {

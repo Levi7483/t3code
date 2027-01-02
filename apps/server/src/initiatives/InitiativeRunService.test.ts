@@ -51,13 +51,16 @@ import * as SetupDiskSpaceMock from "../../testkit/SetupDiskSpaceMock.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as InitiativeInterviewService from "./InitiativeInterviewService.ts";
 import * as InitiativeQueueService from "./InitiativeQueueService.ts";
+import * as InitiativeRunFeed from "./InitiativeRunFeed.ts";
 import * as InitiativeRunService from "./InitiativeRunService.ts";
 import { InitiativeRuns } from "./InitiativeRuns.ts";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import * as InitiativeRunWatch from "./InitiativeRunWatch.ts";
 import * as InitiativeStackBase from "./InitiativeStackBase.ts";
 import * as InitiativeWorkerStart from "./InitiativeWorkerStart.ts";
+import { decisionVersion } from "./runInterview.ts";
 import * as RunMessages from "./runMessages.ts";
 import * as RunPullRequestPolicy from "./RunPullRequestPolicy.ts";
 
@@ -122,6 +125,8 @@ const makeServiceKit = Effect.fn("makeServiceKit")(function* (kit: HeldPullReque
     /** Held back until this is done. */
     thinking: null as Deferred.Deferred<void> | null,
     reviewerFails: false,
+    /** Goes on while a reviewer is being started, which can take minutes. */
+    beforeReviewerIsSaved: Effect.void as Effect.Effect<void>,
   };
   const asked: Array<string> = [];
   /** What the second model was told of the board at the start, by the task's title. */
@@ -132,11 +137,16 @@ const makeServiceKit = Effect.fn("makeServiceKit")(function* (kit: HeldPullReque
     InitiativeWorkerStart.InitiativeWorkerStart,
     Effect.map(InitiativeWorkerStart.InitiativeWorkerStart, (real) => ({
       ...real,
-      start: Effect.fn("start")(function* ({ coordinatorThreadId, commandId, brief }) {
+      start: Effect.fn("start")(function* ({ coordinatorThreadId, commandId, brief, onSave }) {
         reviews.push({ commandId, brief });
-        if (outside.reviewerFails) {
+        yield* outside.beforeReviewerIsSaved;
+        const isWanted =
+          onSave === undefined ||
+          // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- The caller's save may fail with anything.
+          (yield* onSave({ commitsLeftOut: 0, sharesFolder: false }).pipe(Effect.orDie));
+        if (outside.reviewerFails || !isWanted) {
           return yield* new InitiativeWorkerStart.InitiativeWorkerStartError({
-            reason: "failed",
+            reason: isWanted ? "failed" : "not-wanted",
             message: "No room.",
             commandIdSpent: false,
           });
@@ -186,6 +196,9 @@ const makeServiceKit = Effect.fn("makeServiceKit")(function* (kit: HeldPullReque
       Layer.succeed(InitiativeRuns, true),
     );
     const services = yield* InitiativeRunService.layer.pipe(
+      Layer.provideMerge(
+        InitiativeInterviewService.layer.pipe(Layer.provide(InitiativeRunFeed.layer)),
+      ),
       Layer.provideMerge(InitiativeQueueService.layer),
       Layer.provideMerge(Layer.mergeAll(layerStart, InitiativeRunWatch.layer, RunMessages.layer)),
       Layer.provide(layerShared),
@@ -196,6 +209,7 @@ const makeServiceKit = Effect.fn("makeServiceKit")(function* (kit: HeldPullReque
     yield* service.work().pipe(Scope.provide(scope));
     return {
       ...service,
+      interview: Context.get(services, InitiativeInterviewService.InitiativeInterviewService),
       watch: Context.get(services, InitiativeRunWatch.InitiativeRunWatch),
       crash: Scope.close(scope, Exit.void),
     };
@@ -1462,6 +1476,133 @@ it.effect("the check is given up after three tries", () =>
       expect(new Set(kit.reviews.map(({ commandId }) => commandId)).size).toBe(3);
     }),
   ),
+);
+
+/** The same after T3 has given its check up, with a way to ask for one more try. */
+const failedCheck = Effect.fn("failedCheck")(function* (
+  kit: ServiceKit,
+  server: Effect.Success<ServiceKit["serve"]>,
+) {
+  const run = yield* endedRun(kit, server);
+  yield* kit.endTurn(run.worker);
+  const fail = Effect.gen(function* () {
+    for (let tries = 1; tries <= 3; tries++) {
+      yield* TestClock.adjust("2 minutes");
+      yield* kit.endTurn((yield* run.review).threadId!, "failed");
+    }
+    yield* TestClock.adjust("5 minutes");
+    return yield* run.review;
+  });
+  const { threadId } = yield* fail;
+  const retryOn = (on: Pick<typeof server, "interview">, target: string = threadId!) =>
+    on.interview.recover({ ...run.ref, action: "retry-check", target });
+  return { ...run, fail, failed: threadId!, retryOn };
+});
+
+it.effect("a check tried once more starts one agent, also after a lost reply and a crash", () =>
+  withRunService((kit) =>
+    Effect.gen(function* () {
+      const first = yield* kit.serve;
+      const run = yield* failedCheck(kit, first);
+      expect(yield* run.review).toMatchObject({ state: "failed", tries: 3 });
+      expect(kit.reviews).toHaveLength(3);
+      const answers = yield* kit.runs.decisions(run.ref.runId);
+      yield* run.retryOn(first);
+      yield* first.crash;
+      const second = yield* kit.serve;
+      expect((yield* refusal(run.retryOn(second))).message).toContain("already under way");
+      yield* TestClock.adjust("3 minutes");
+      expect(kit.reviews).toHaveLength(4);
+      expect(new Set(kit.reviews.map(({ commandId }) => commandId)).size).toBe(4);
+      const { threadId } = yield* run.review;
+      expect(threadId).toBe(initiativeWorkerThreadId(kit.reviews[3]!.commandId));
+      expect((yield* refusal(run.retryOn(second))).message).toContain("already under way");
+      yield* kit.endTurn(threadId!, "failed");
+      yield* TestClock.adjust("5 minutes");
+      expect(yield* run.review).toEqual({ state: "failed", tries: 4, threadId });
+      for (const target of [run.failed, threadId!]) yield* refusal(run.retryOn(second, target));
+      yield* TestClock.adjust("5 minutes");
+      expect(kit.reviews).toHaveLength(4);
+      expect(yield* kit.runs.decisions(run.ref.runId)).toEqual(answers);
+      const found = (yield* second.interview.diagnose(run.initiativeId))!;
+      expect(found.blockers).toEqual([]);
+
+      // New commits are another version, which T3 checks itself before one more try of it.
+      const row = (yield* kit.row(run.ref.runId, 1))!;
+      kit.host.set(1, { headSha: "2".repeat(40) });
+      yield* kit.runs.updatePullRequest(row, { headSha: "2".repeat(40) });
+      const next = yield* run.fail;
+      expect(next).toMatchObject({ state: "failed", tries: 3 });
+      expect((yield* refusal(run.retryOn(second))).reason).toBe("changed");
+      yield* run.retryOn(second, next.threadId!);
+      yield* TestClock.adjust("2 minutes");
+      yield* kit.endTurn((yield* run.review).threadId!);
+      yield* TestClock.adjust("2 minutes");
+      expect(yield* run.review).toMatchObject({ state: "done" });
+      expect(kit.reviews).toHaveLength(8);
+    }),
+  ),
+);
+
+it.effect.each(["closed", "paused", "allowed", "allowed while it starts"] as const)(
+  "a check tried once more never runs when the user acts before it has started: %s",
+  (act) =>
+    withRunService((kit) =>
+      Effect.gen(function* () {
+        const server = yield* kit.serve;
+        const { interview } = server;
+        const run = yield* endedRun(kit, server);
+        const { decision } = yield* kit.decide(run.worker, {
+          kind: "permission",
+          question: "Install the skill",
+          choice: "link.sh",
+          undoable: true,
+        });
+        yield* kit.endTurn(run.worker);
+        for (let tries = 1; tries <= 3; tries++) {
+          yield* TestClock.adjust("2 minutes");
+          yield* kit.endTurn((yield* run.review).threadId!, "failed");
+        }
+        yield* TestClock.adjust("5 minutes");
+        const target = (yield* run.review).threadId!;
+        const permission = Effect.map(kit.runs.decisions(run.ref.runId), (saved) =>
+          saved.find(({ decisionId }) => decisionId === decision.decisionId)!,
+        );
+        const allow = Effect.gen(function* () {
+          const { decisionId, round, choice, answeredAt, ...saved } = yield* permission;
+          yield* interview.answer({
+            ...run.ref,
+            decisionId,
+            answer: "keep",
+            round,
+            choice,
+            answeredAt,
+            version: decisionVersion({ ...saved, round, choice }),
+          });
+        }).pipe(Effect.orDie);
+        if (act === "allowed while it starts") kit.outside.beforeReviewerIsSaved = allow;
+        yield* interview.recover({ ...run.ref, action: "retry-check", target });
+        if (act === "closed") yield* interview.close(run.ref);
+        if (act === "paused") yield* run.pause;
+        if (act === "allowed") yield* allow;
+        yield* TestClock.adjust("5 minutes");
+        const { threadId } = yield* run.review;
+        expect(threadId).not.toBe(target);
+        const started = kit.sql`
+          SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}
+        `;
+        expect(yield* started).toEqual([]);
+        if (act === "closed" || act === "paused") {
+          expect(kit.reviews).toHaveLength(3);
+          return;
+        }
+        // The answer stands, and the user can go on without the check.
+        expect(yield* permission).toMatchObject({ kind: "left-for-you", answer: "keep" });
+        expect(yield* run.review).toMatchObject({ state: "failed", tries: 4 });
+        const found = (yield* interview.diagnose(run.initiativeId))!;
+        expect(found.blockers).toEqual([]);
+      }),
+    ),
 );
 
 it.effect("rework is never approved by T3, and is only reported once all of it is built", () =>

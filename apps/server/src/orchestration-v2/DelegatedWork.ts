@@ -265,10 +265,15 @@ interface WorkerState {
   readonly over: boolean;
 }
 
-/** Run it in one read transaction: a worker that changes between two reads can look idle in both. */
+/**
+ * Run it in one read transaction: a worker that changes between two reads can look idle in both.
+ * `findsRequests` also finds what an otherwise idle worker asked and nobody answered. That takes no
+ * slot and keeps no run going, so only what asks who isn't done sets it.
+ */
 const readWorkerStates = Effect.fnUntraced(function* (
   reads: OccupiedWorkerReads,
   threadId: ThreadId,
+  findsRequests = false,
 ) {
   const { projections } = reads;
   const visited = new Set([threadId]);
@@ -283,7 +288,10 @@ const readWorkerStates = Effect.fnUntraced(function* (
     const childIds = yield* projections.listAppOwnedChildThreadIds(parentId);
     if (childIds.length === 0) return states;
     const idle = new Set(
-      yield* projections.listIdleAppOwnedChildThreadIds(parentId, { owedNoTurn: true }),
+      yield* projections.listIdleAppOwnedChildThreadIds(parentId, {
+        owedNoTurn: true,
+        asksNothing: findsRequests,
+      }),
     );
     for (const childId of childIds) {
       if (idle.has(childId) || visited.has(childId)) continue;
@@ -337,16 +345,26 @@ export const countOccupiedWorkers = Effect.fn("DelegatedWork.countOccupiedWorker
   return [...workers].filter(([id, { busy, blocked }]) => id !== except && busy && !blocked).length;
 });
 
-/** Adds the workers that wait for the user, in themselves or below. Run it in one read transaction. */
-export const listUnfinishedWorkers = Effect.fn("DelegatedWork.listUnfinishedWorkers")(function* (
+/**
+ * The direct workers that aren't done: those in which something goes on, and those that wait for
+ * the user, in themselves or below. Goes by what each thread itself records, as its parent's task
+ * can say that it runs long after it stopped. Run it in one read transaction.
+ */
+export const readUnfinishedWorkers = Effect.fn("DelegatedWork.readUnfinishedWorkers")(function* (
   reads: OccupiedWorkerReads,
   threadId: ThreadId,
 ) {
-  const workers = yield* readWorkerStates(reads, threadId);
+  const workers = yield* readWorkerStates(reads, threadId, true);
   return [...workers].flatMap(([id, { busy, blocked, stalled }]) =>
-    busy || blocked || stalled ? [id] : [],
+    busy || blocked || stalled
+      ? [{ id, state: busy && !blocked ? ("working" as const) : ("needs-user" as const) }]
+      : [],
   );
 });
+
+/** The ids of `readUnfinishedWorkers`. Run it in one read transaction. */
+export const listUnfinishedWorkers = (reads: OccupiedWorkerReads, threadId: ThreadId) =>
+  Effect.map(readUnfinishedWorkers(reads, threadId), (workers) => workers.map(({ id }) => id));
 
 /**
  * Whether the thread and all it delegated to have stopped, so that only the user can start it

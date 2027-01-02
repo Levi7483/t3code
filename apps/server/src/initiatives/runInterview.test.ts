@@ -18,6 +18,7 @@ import {
   decisionId,
   decisionVersion,
   finishBlocker,
+  finishBlockers,
   interviewFingerprint,
   isBlocking,
   isInterviewReady,
@@ -525,7 +526,7 @@ describe("what keeping after all releases", () => {
 
 describe("what Finish needs", () => {
   const covers = "now";
-  const finish = (
+  const factsOf = (
     from: {
       readonly state?: "running" | "ended" | "rework" | "finished" | "closed";
       readonly review?: "running" | "done" | "failed" | "skipped" | null;
@@ -533,19 +534,19 @@ describe("what Finish needs", () => {
       readonly decisions?: ReadonlyArray<Partial<Answered>>;
       readonly workers?: ReadonlyArray<string>;
     } = {},
-  ) =>
-    finishBlocker({
-      run: {
-        state: from.state ?? "ended",
-        round: 1,
-        reviewState: from.review === undefined ? "done" : from.review,
-        reviewCovers: from.covers === undefined ? covers : from.covers,
-      },
-      decisions: (from.decisions ?? []).map(decided),
-      pullRequests: [held(1)],
-      covers,
-      unfinishedWorkers: from.workers ?? [],
-    });
+  ) => ({
+    run: {
+      state: from.state ?? "ended",
+      round: 1,
+      reviewState: from.review === undefined ? "done" : from.review,
+      reviewCovers: from.covers === undefined ? covers : from.covers,
+    },
+    decisions: (from.decisions ?? []).map(decided),
+    pullRequests: [held(1)],
+    covers,
+    unfinishedWorkers: from.workers ?? [],
+  });
+  const finish = (from: Parameters<typeof factsOf>[0]) => finishBlocker(factsOf(from));
   const waiting = { round: 0, reworkState: "waiting" } as const;
 
   it.each<readonly [string, Parameters<typeof finish>[0], refusal: string | null]>([
@@ -602,6 +603,24 @@ describe("what Finish needs", () => {
   ])("with %s", (_, from, refusal) => {
     if (refusal === null) expect(finish(from)).toBeNull();
     else expect(finish(from)).toContain(refusal);
+  });
+
+  it("names everything that is missing at once, in the order Finish goes by", () => {
+    const decisions = [
+      { undoable: false },
+      { answer: "change" as const, pick: { undecided: [key(1)] } },
+    ];
+    const all = { decisions, workers: ["Dates"], review: "running" } as const;
+    const kinds = (from: Parameters<typeof factsOf>[0]) =>
+      finishBlockers(factsOf(from)).map(({ kind }) => kind);
+    expect(kinds(all)).toEqual(["answers", "picks", "workers", "check-running"]);
+    expect(finish(all)).toBe(finishBlockers(factsOf(all))[0]!.message);
+    expect(kinds({ ...all, decisions: [], covers: "before", review: "failed" })).toEqual([
+      "workers",
+      "check-outdated",
+    ]);
+    expect(kinds({ ...all, state: "closed" })).toEqual(["not-waiting"]);
+    expect(kinds({ review: "failed" })).toEqual([]);
   });
 
   it("needs another check after rework or a new pull request, not for one still waiting", () => {
