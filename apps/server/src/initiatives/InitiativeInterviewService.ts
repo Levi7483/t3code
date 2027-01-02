@@ -182,6 +182,10 @@ const checkFailed = failed("Couldn't check. Nothing was changed. Try again.");
 
 const resumeFailed = failed("T3 couldn't tell how far it got. Read the interview again.");
 
+const SETTLED =
+  "T3 has settled what the user finished. It hasn't marked any pull request ready or sent you the answers yet, and tries what is due within about a minute.";
+const NOT_SETTLED =
+  "T3 hasn't settled the user's Finish yet: a pull request or the repository has to be read or changed first. T3's regular check goes on with it within about a minute.";
 const NOT_WAITING = "This run isn't waiting for an interview.";
 const CLOSED = "The user closed this interview. Only they can open it again.";
 const FAILED_CHECK =
@@ -215,12 +219,6 @@ const otherHead = (now: Head, letGo: Head) =>
 
 /** Shorter than an agent's own limit for a tool, so that it hears how far T3 is. */
 const RESUME_WAIT = "40 seconds";
-
-/** For a recovery, which goes no further than the user lets it. */
-interface Within {
-  readonly initiativeId: ThreadId;
-  readonly mayGoOn: Effect.Effect<boolean>;
-}
 
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 
@@ -330,14 +328,13 @@ const make = Effect.gen(function* () {
    * differ, the pull request stays a draft. Tries once and gives what to save of it, in one go: a
    * restart must not find half of it.
    */
-  const markReady = Effect.fnUntraced(function* (row: Row, within?: Within) {
+  const markReady = Effect.fnUntraced(function* (row: Row) {
     const { projectId, host, repository, number } = row;
     const ref = { projectId, host, repository, number };
     const act = (action: "ready" | "draft" | "disable-auto-merge", expectedHeadSha?: string) =>
       pullRequests.runAction(
         { ...ref, action, ...(expectedHeadSha === undefined ? {} : { expectedHeadSha }) },
-        // One that got new commits is put back to draft in any case.
-        { kind: "server", ...(within === undefined || action === "draft" ? {} : { within }) },
+        { kind: "server" },
       );
     // `detail` alone can answer from before a change that was made outside T3.
     const read = Effect.andThen(
@@ -408,10 +405,9 @@ const make = Effect.gen(function* () {
 
   /** Marks ready what was released and isn't yet. One that fails keeps none of the others back. */
   const readyReleased = Effect.fn("InitiativeInterviewService.readyReleased")(
-    function* (runId: InitiativeRunId, within?: Within) {
+    function* (runId: InitiativeRunId) {
       for (const row of lowestFirst(yield* runs.pullRequests(runId)).filter(isPending)) {
-        if (within !== undefined && !(yield* within.mayGoOn)) return;
-        const outcome = yield* markReady(row, within).pipe(
+        const outcome = yield* markReady(row).pipe(
           Effect.catch((error) =>
             Effect.logWarning("could not mark an autonomous run's pull request ready", {
               number: row.number,
@@ -419,8 +415,6 @@ const make = Effect.gen(function* () {
             }).pipe(Effect.as({ readyError: "detail" in error ? error.detail : error.message })),
           ),
         );
-        // Not done because the user paused the initiative, which is no problem of the pull request.
-        if (!("readyAt" in outcome) && within !== undefined && !(yield* within.mayGoOn)) return;
         // A one-way door may have come up meanwhile. None of this is about a held one.
         yield* sql.withTransaction(
           Effect.gen(function* () {
@@ -438,7 +432,7 @@ const make = Effect.gen(function* () {
 
   /** Tells the coordinator once what each finished interview changed and allowed. */
   const tellAnswers = Effect.fn("InitiativeInterviewService.tellAnswers")(
-    function* (runId: InitiativeRunId, mayGoOn: Effect.Effect<boolean> = Effect.succeed(true)) {
+    function* (runId: InitiativeRunId) {
       const [run] = yield* sql<{ readonly round: number }>`
         SELECT round FROM initiative_runs WHERE run_id = ${runId}
       `.pipe(NodeSqliteClient.readOnly);
@@ -463,7 +457,6 @@ const make = Effect.gen(function* () {
         const current = yield* runs.current(threadId);
         const facts =
           current?.runId === runId ? (yield* readInterviewFacts(sql, runs, current)).decisions : [];
-        if (!(yield* mayGoOn)) return;
         const outcome = yield* messages.tell({
           runId,
           key,
@@ -490,7 +483,6 @@ const make = Effect.gen(function* () {
       for (const decision of yield* runs.decisions(runId)) {
         const key = keptKey(decision);
         if (key === null || told.has(`${runId} ${key}`)) continue;
-        if (!(yield* mayGoOn)) return;
         const outcome = yield* messages.tell({
           runId,
           key,
@@ -590,13 +582,16 @@ const make = Effect.gen(function* () {
 
   /**
    * Looks at the host for pushes, and at the workers before and after: one that ends in between may
-   * have pushed what was looked at too early.
+   * have pushed what was looked at too early. A recovery only looks, which can leave something out.
    */
-  const readWork = Effect.fnUntraced(function* (run: StoredRun, alone = false) {
+  const readWork = Effect.fnUntraced(function* (run: StoredRun, lookOnly = false) {
     const before = yield* readUnfinished(run);
-    yield* watch.check(run.runId, { alone });
+    const isComplete = lookOnly
+      ? yield* watch.look(run.runId)
+      : yield* Effect.as(watch.check(run.runId), true);
     const after = yield* readUnfinished(run);
     return {
+      isComplete,
       workerIds: [...new Set([...before.workerIds, ...after.workerIds])],
       titles: [...new Set([...before.titles, ...after.titles])],
     };
@@ -708,10 +703,14 @@ const make = Effect.gen(function* () {
 
   /**
    * Settles an accepted finish, unless a look at the host shows that something is new. For a
-   * recovery, no other one than `target`, and it stays accepted when the user halted meanwhile.
+   * recovery, no other one than `target`, and it stays accepted when the user halted meanwhile or
+   * when the look isn't enough to tell. What is settled is then carried out within a minute.
    */
   const settleFinish = Effect.fn("InitiativeInterviewService.settleFinish")(
-    function* (runId: InitiativeRunId, recovery?: Within & { readonly target: string }) {
+    function* (
+      runId: InitiativeRunId,
+      recovery?: { readonly target: string; readonly mayGoOn: Effect.Effect<boolean> },
+    ) {
       const [saved] = yield* sql<{ readonly initiativeId: ThreadId }>`
         SELECT coordinator_thread_id AS "initiativeId" FROM initiative_runs
         WHERE run_id = ${runId} AND json_extract(finish_json, '$.state') = 'checking'
@@ -729,7 +728,8 @@ const make = Effect.gen(function* () {
           ? Effect.succeed(false)
           : Effect.map(recovery.mayGoOn, (may) => !may);
       const settle = Effect.gen(function* () {
-        const { titles } = yield* readWork(before.run, recovery !== undefined);
+        const { titles, isComplete } = yield* readWork(before.run, recovery !== undefined);
+        if (!isComplete) return;
         yield* sql.withTransaction(
           Effect.gen(function* () {
             const now = yield* readFinishing;
@@ -800,6 +800,8 @@ const make = Effect.gen(function* () {
       return yield* refuse("changed", "You answered this somewhere else since. Look at it first.");
     }
     const answeredAt = yield* answerTime(permission.answeredAt);
+    // That check could take the answer back. While the initiative is paused, nothing else drops it.
+    if (input.answer === "keep") yield* dropAskedTry(sql, runs, run);
     yield* runs.updateDecision(run.runId, permission.decisionId, {
       // One that an earlier interview left open is allowed in this one.
       round: run.round,
@@ -1109,17 +1111,11 @@ const make = Effect.gen(function* () {
     }
   });
 
-  /** How the user stopped this run, or null. */
-  const readStop = Effect.fnUntraced(function* ({ coordinatorThreadId, state }: StoredRun) {
+  /** Why nothing of this run can be recovered now, or null. */
+  const readHalt = Effect.fnUntraced(function* ({ coordinatorThreadId, state }: StoredRun) {
     const halt = (yield* store.membershipOf(coordinatorThreadId))?.halt ?? null;
     if (halt !== null) return InitiativeStore.INITIATIVE_HALT_MESSAGES[halt];
-    return state === "closed" ? CLOSED : null;
-  });
-  /** Why nothing of this run can be recovered now, or null. */
-  const readHalt = Effect.fnUntraced(function* (run: StoredRun) {
-    const stop = yield* readStop(run);
-    if (stop !== null) return stop;
-    const { state } = run;
+    if (state === "closed") return CLOSED;
     return state === "ended" || state === "rework" ? null : NOT_WAITING;
   });
 
@@ -1309,29 +1305,18 @@ const make = Effect.gen(function* () {
     target: string,
   ) {
     const { round } = yield* readAccepted(ref, target);
-    const { initiativeId } = ref;
-    const readNowStop = Effect.flatMap(readRun(ref), readStop);
     // What can't be read may be a pause.
-    const mayGoOn = readNowStop.pipe(
-      Effect.map((stop) => stop === null),
+    const mayGoOn = Effect.flatMap(readRun(ref), readHalt).pipe(
+      Effect.map((halted) => halted === null),
       Effect.catchCause((cause) =>
         Effect.as(Effect.logWarning("could not check whether a run is halted", { cause }), false),
       ),
     );
-    yield* policy.syncHoldsOf(initiativeId);
-    yield* settleFinish(ref.runId, { initiativeId, mayGoOn, target });
-    const now = yield* readRun(ref);
-    if (now.round > round) {
-      yield* tellAnswers(ref.runId, mayGoOn);
-      yield* readyReleased(ref.runId, { initiativeId, mayGoOn });
-      const stop = yield* readNowStop;
-      return stop === null
-        ? "T3 has settled what the user finished."
-        : `T3 has settled what the user finished, and went no further. ${stop}`;
-    }
+    yield* settleFinish(ref.runId, { target, mayGoOn });
+    if ((yield* readRun(ref)).round > round) return SETTLED;
     // Says why it is no longer there, or is given back.
     yield* readAccepted(ref, target);
-    return "T3 couldn't settle it yet, and tries again within a minute.";
+    return yield* refuse("wrong-status", NOT_SETTLED);
   }, Effect.mapError(resumeFailed));
 
   const resumeFinish = Effect.fnUntraced(function* (ref: InitiativeRunCloseInput, target: string) {

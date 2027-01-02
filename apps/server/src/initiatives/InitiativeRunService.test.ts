@@ -35,7 +35,7 @@ import {
   withoutGit,
 } from "../../testkit/HeldPullRequestHarness.ts";
 import { taskId } from "../../testkit/InitiativeLinearHarness.ts";
-import { judged, refusal, runId } from "../../testkit/InitiativeRunHarness.ts";
+import { follow, judged, refusal, runId } from "../../testkit/InitiativeRunHarness.ts";
 import * as McpToolServer from "../../testkit/McpToolServer.ts";
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
 import { makeTurnItem, turnItemUpdatedEvent } from "../../testkit/PersistenceFixtures.ts";
@@ -1544,7 +1544,14 @@ it.effect("a check tried once more starts one agent, also after a lost reply and
   ),
 );
 
-it.effect.each(["closed", "paused", "allowed", "allowed while it starts"] as const)(
+it.effect.each([
+  "closed",
+  "closed while it starts",
+  "pushed while it starts",
+  "paused",
+  "allowed",
+  "allowed while it starts",
+] as const)(
   "a check tried once more never runs when the user acts before it has started: %s",
   (act) =>
     withRunService((kit) =>
@@ -1580,18 +1587,37 @@ it.effect.each(["closed", "paused", "allowed", "allowed while it starts"] as con
             version: decisionVersion({ ...saved, round, choice }),
           });
         }).pipe(Effect.orDie);
-        if (act === "allowed while it starts") kit.outside.beforeReviewerIsSaved = allow;
+        const push = Effect.gen(function* () {
+          // Only what the coordinator asked for. The new commits get a check of their own.
+          kit.outside.beforeReviewerIsSaved = Effect.void;
+          const row = (yield* kit.row(run.ref.runId, 1))!;
+          kit.host.set(1, { headSha: "2".repeat(40) });
+          yield* kit.runs.updatePullRequest(row, { headSha: "2".repeat(40) });
+        }).pipe(Effect.orDie);
+        if (act.endsWith("while it starts")) {
+          kit.outside.beforeReviewerIsSaved = {
+            "closed while it starts": Effect.orDie(interview.close(run.ref)),
+            "pushed while it starts": push,
+            "allowed while it starts": allow,
+          }[act as "closed while it starts"];
+        }
         yield* interview.recover({ ...run.ref, action: "retry-check", target });
+        const asked = (yield* run.review).threadId!;
         if (act === "closed") yield* interview.close(run.ref);
         if (act === "paused") yield* run.pause;
         if (act === "allowed") yield* allow;
         yield* TestClock.adjust("5 minutes");
-        const { threadId } = yield* run.review;
-        expect(threadId).not.toBe(target);
+        expect(asked).not.toBe(target);
         const started = kit.sql`
-          SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}
+          SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id = ${asked}
         `;
         expect(yield* started).toEqual([]);
+        if (act === "closed while it starts" || act === "pushed while it starts") {
+          // It had got as far as saving its thread.
+          expect(asked).toBe(initiativeWorkerThreadId(kit.reviews[3]!.commandId));
+          return;
+        }
+        expect((yield* run.review).threadId).toBe(asked);
         if (act === "closed" || act === "paused") {
           expect(kit.reviews).toHaveLength(3);
           return;
@@ -1681,6 +1707,77 @@ it.effect.each([
         WHERE thread_id = ${(yield* run.review).threadId}
       `;
       expect(yield* started).toEqual([]);
+    }),
+  ),
+);
+
+it.effect.each([
+  "not paused",
+  "paused",
+  "paused, then T3 restarts",
+  "the check has started",
+  "the check has started, then a pause",
+] as const)("allowing an action drops a try that can't start any more, and no other: %s", (when) =>
+  withRunService((kit) =>
+    Effect.gen(function* () {
+      let server = yield* kit.serve;
+      const run = yield* endedRun(kit, server);
+      const { decision } = yield* kit.decide(run.worker, {
+        kind: "permission",
+        question: "Install the skill",
+        choice: "link.sh",
+        undoable: true,
+      });
+      yield* kit.endTurn(run.worker);
+      for (let tries = 1; tries <= 3; tries++) {
+        yield* TestClock.adjust("2 minutes");
+        yield* kit.endTurn((yield* run.review).threadId!, "failed");
+      }
+      yield* TestClock.adjust("5 minutes");
+      const target = (yield* run.review).threadId!;
+      yield* server.interview.recover({ ...run.ref, action: "retry-check", target });
+      const hasStarted = when.startsWith("the check has started");
+      if (hasStarted) yield* TestClock.adjust("2 minutes");
+      const isPaused = when.includes("pause") && when !== "not paused";
+      if (isPaused) yield* run.pause;
+      const asked = yield* run.review;
+      expect(asked).toMatchObject({ state: "running", tries: 4 });
+      const permission = Effect.map(kit.runs.decisions(run.ref.runId), (saved) =>
+        saved.find(({ decisionId }) => decisionId === decision.decisionId)!,
+      );
+      const saved = yield* permission;
+      yield* server.interview.answer({
+        ...run.ref,
+        decisionId: saved.decisionId,
+        answer: "keep",
+        round: saved.round,
+        choice: saved.choice,
+        answeredAt: saved.answeredAt,
+        version: decisionVersion(saved),
+      });
+      const expected = hasStarted ? asked : { ...asked, state: "failed" };
+      // At once, as the user can go on to Finish right away.
+      expect(yield* run.review).toEqual(expected);
+      if (when === "paused, then T3 restarts") {
+        yield* server.crash;
+        server = yield* kit.serve;
+      }
+      if (when !== "not paused") yield* TestClock.adjust("5 minutes");
+      expect(yield* run.review).toEqual(expected);
+      expect(yield* permission).toMatchObject({ kind: "left-for-you", answer: "keep" });
+      const halt = Effect.map(kit.store.membershipOf(run.initiativeId), (found) => found?.halt);
+      expect(yield* halt).toBe(isPaused ? "paused" : null);
+      expect(kit.reviews).toHaveLength(hasStarted ? 4 : 3);
+
+      const page = yield* follow(server.interview.subscribe(run.initiativeId));
+      const { fingerprint } = (yield* page.next)!;
+      const finish = server.interview.finish({ ...run.ref, fingerprint });
+      if (hasStarted) {
+        expect((yield* refusal(finish)).message).toContain("still running");
+        return;
+      }
+      yield* finish;
+      expect(yield* halt).toBe(isPaused ? "paused" : null);
     }),
   ),
 );
