@@ -1634,7 +1634,7 @@ it.effect("the independent check turns a mislabeled permission into a one-way de
       ];
       const { decision: fine } = yield* save("Install the skill?");
       const { decision: told } = yield* save("Install the config?");
-      yield* kit.setDecision(told.decisionId, { answer: "keep", round: 0 });
+      yield* kit.setDecision(told.decisionId, { answer: "keep", round: "0" });
       // Allowed before the check was done, and nobody was told yet.
       yield* kit.setDecision(wrong[1]!.decisionId, { answer: "keep", answered_at: at(1) });
       const covers = Effect.gen(function* () {

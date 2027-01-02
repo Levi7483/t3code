@@ -670,10 +670,9 @@ export const hasNewPermission = (decisions: ReadonlyArray<AskedDecision>, round:
   decisions.some((decision) => decision.round === round && isPermission(decision));
 
 /**
- * Whether the interview needs the independent check: the first one always does, and a later one for
- * rework, new pull requests or an action that no check has seen. One that runs is always waited for,
- * as it can still find more. Whoever starts that check goes by this and `isReviewed`, or an
- * interview could wait for one that never comes.
+ * Whether the interview needs the independent check. One that runs is waited for, as it can correct
+ * the only new action and still find more. Whoever starts checks must go by this and `isReviewed`,
+ * or an interview could wait for one that never comes.
  */
 export const isReviewNeeded = (
   {
