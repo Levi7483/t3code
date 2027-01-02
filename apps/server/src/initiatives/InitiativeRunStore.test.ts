@@ -1459,13 +1459,16 @@ it.effect("the independent check turns a mislabeled permission into a one-way de
         (yield* save("Sync the config?")).decision,
       ];
       const { decision: fine } = yield* save("Install the skill?");
+      const { decision: told } = yield* save("Install the config?");
+      yield* kit.setDecision(told.decisionId, { answer: "keep", round: 0 });
       // Allowed before the check was done, and nobody was told yet.
       yield* kit.setDecision(wrong[1]!.decisionId, { answer: "keep", answered_at: at(1) });
       const covers = Effect.gen(function* () {
         return reviewCovers(yield* runs.pullRequests(id), yield* runs.decisions(id));
       });
-      const from = ["running"] as const;
-      yield* runs.move({ runId: id, from, to: "running", values: { reviewCovers: yield* covers } });
+      const saveCovers = (value: string) =>
+        runs.move({ runId: id, from: ["running"], to: "running", values: { reviewCovers: value } });
+      const savedCovers = Effect.map(runs.current(lead), (run) => run?.reviewCovers);
 
       const correct = (threadId: ThreadId, decisionId: InitiativeRunDecisionId) =>
         runs.record({
@@ -1478,8 +1481,25 @@ it.effect("the independent check turns a mislabeled permission into a one-way de
           confidence: "high",
         });
       expect((yield* refusal(correct(lead, wrong[0]!.decisionId))).reason).toBe("invalid");
-      for (const { decisionId, question } of wrong) {
+      expect((yield* correct(reviewer, told.decisionId)).outcome).toBe("answered");
+      // Without the id it would become another item, and the user could still allow this one.
+      const repeated = { ...complete, question: "Sync the skill?", undoable: false } as const;
+      const missed = yield* refusal(
+        runs.record({
+          ...repeated,
+          threadId: reviewer,
+          source: "agent",
+          consequence: CONSEQUENCE,
+        }),
+      );
+      expect(missed.message).toContain(wrong[0]!.decisionId);
+      for (const [index, { decisionId, question }] of wrong.entries()) {
+        // The first time, something else changed that the check hasn't seen.
+        const isSeen = index > 0;
+        yield* saveCovers(isSeen ? yield* covers : "older");
         const { decision } = yield* correct(reviewer, decisionId);
+        // Its own correction is nothing new to check.
+        expect(yield* savedCovers).toBe(isSeen ? yield* covers : "older");
         expect(decision).toMatchObject({
           question,
           kind: "decision",
@@ -1499,9 +1519,10 @@ it.effect("the independent check turns a mislabeled permission into a one-way de
         } as const;
         expect((yield* refusal(runs.record(weaken))).reason).toBe("invalid");
       }
-      expect((yield* runs.decisions(id)).filter(isPermission)).toEqual([fine]);
-      // Its own correction is nothing new to check.
-      expect((yield* runs.current(lead))?.reviewCovers).toBe(yield* covers);
+      expect((yield* runs.decisions(id)).filter(isPermission)).toEqual([
+        fine,
+        expect.objectContaining({ decisionId: told.decisionId, answer: "keep" }),
+      ]);
     }),
   ),
 );

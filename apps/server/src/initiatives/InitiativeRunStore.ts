@@ -1064,6 +1064,19 @@ const make = Effect.gen(function* () {
               replaced: null,
             };
           }
+          if (isReviewer && byAgent && existing === undefined && input.question !== undefined) {
+            const mislabeled = decisionsMeant(
+              (yield* readDecisions(runId)).filter(isPermission),
+              input.question,
+              undefined,
+            ).find(({ answer, round }) => answer === null || round === run.round);
+            if (mislabeled !== undefined) {
+              return yield* refuse(
+                "invalid",
+                `This would leave the prepared action as it is, and the user could still allow it. Pass its id: ${mislabeled.decisionId}.`,
+              );
+            }
+          }
           const answersCaught = byAgent && existing?.source === "question";
           // T3 Code tells the agent to do this when the question needs the user after all.
           const leavesCaught =
