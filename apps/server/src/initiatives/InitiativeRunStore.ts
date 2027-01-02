@@ -26,7 +26,7 @@ import {
   INITIATIVE_RUN_TEXT_MAX_CHARS,
   hasOptionDetails,
   isPermission,
-  isSameOption,
+  findOption,
   NO_PERMISSION_GROUP,
   splitConsequence,
   splitEvidence,
@@ -64,6 +64,7 @@ import {
   detailProblems,
   missingFields,
   optionProblems,
+  sizeProblems,
   reviewCovers,
   sameTasks,
 } from "./runInterview.ts";
@@ -1227,7 +1228,10 @@ const make = Effect.gen(function* () {
             passedOptions === undefined || !answersCaught
               ? passedOptions
               : existing.options.map((asked) => {
-                  const same = passedOptions.find(({ label }) => isSameOption(label, asked.label));
+                  const found = findOption(passedOptions, asked.label);
+                  const isItsOwn =
+                    found !== undefined && findOption(existing.options, found.label) === asked;
+                  const same = isItsOwn ? found : undefined;
                   const { label, description } = asked;
                   return same === undefined ? asked : { ...same, label, description };
                 });
@@ -1307,6 +1311,10 @@ const make = Effect.gen(function* () {
             (passedOptions === undefined && texts.choice === undefined)
               ? []
               : choiceProblems(choosesAmong, texts.choice ?? existing?.choice)),
+            // A rework replaced the choice, so what is built now is another one.
+            ...(!byAgent || isReworked || passedOptions === undefined
+              ? []
+              : sizeProblems(passedOptions, texts.choice ?? existing?.choice)),
           ];
           if (problems.length > 0 || id === null || question === undefined) {
             return yield* refuse("invalid", problems.join(" "));

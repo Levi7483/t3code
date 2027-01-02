@@ -130,8 +130,19 @@ const RECOMMENDED_END = /\s*\(recommended\)$/i;
 /** Agents mark an option as recommended in its label, and leave that out when they name it. */
 export const optionName = (label: string) => label.trim().replace(RECOMMENDED_END, "");
 
-export const isSameOption = (left: string, right: string) =>
-  optionName(left).toLowerCase() === optionName(right).toLowerCase();
+/** Goes by case too: `git branch -d` and `git branch -D` are not the same. */
+export const isSameOption = (left: string, right: string) => optionName(left) === optionName(right);
+
+/** The option with this label. None when several could be meant, rather than a wrong one. */
+export function findOption<Option extends InitiativeRunOption>(
+  options: ReadonlyArray<Option>,
+  label: string,
+): Option | undefined {
+  const exact = options.filter((option) => option.label.trim() === label.trim());
+  const named =
+    exact.length > 0 ? exact : options.filter((option) => isSameOption(option.label, label));
+  return named.length === 1 ? named[0] : undefined;
+}
 
 /** The ones marked as such. Only without any, those whose label says so. */
 export const recommendedOptions = <Option extends InitiativeRunOption>(

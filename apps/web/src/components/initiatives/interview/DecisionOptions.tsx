@@ -105,9 +105,8 @@ const hasDetailFacts = ({ pros, cons, risks, assumptions }: DecisionOption) =>
 export function OptionList({ options }: { readonly options: Options }) {
   return (
     <ul className="flex flex-col gap-3">
-      {options.map((option, index) => (
-        // oxlint-disable-next-line react/no-array-index-key -- a caught question can have the same label twice
-        <li key={`${index}:${option.label}`} className="flex flex-col gap-2">
+      {options.map((option) => (
+        <li key={option.answer} className="flex flex-col gap-2">
           <OptionSummary option={option} />
           {hasDetailFacts(option) ? (
             <div className="flex flex-col gap-2 border-s border-border ps-3">
@@ -129,7 +128,7 @@ export function OptionPicker({
   onSelect,
 }: {
   readonly options: Options;
-  /** The label of an option, `OWN_WORDS`, or null while nothing is picked or saved. */
+  /** The answer of an option, `OWN_WORDS`, or null while nothing is picked or saved. */
   readonly selected: string | null;
   readonly disabled: boolean;
   /** Names the field for the user's own words. */
@@ -139,7 +138,7 @@ export function OptionPicker({
   const gt = useGT();
   const id = useId();
   const detailed = options.find((option) =>
-    selected === null ? option.isCurrent : option.label === selected,
+    selected === null ? option.isCurrent : option.answer === selected,
   );
   return (
     <>
@@ -154,11 +153,10 @@ export function OptionPicker({
         onValueChange={onSelect}
       >
         {options.map((option, index) => (
-          // oxlint-disable-next-line react/no-array-index-key -- a caught question can have the same label twice
-          <label key={`${index}:${option.label}`} className="flex items-start gap-2">
+          <label key={option.answer} className="flex items-start gap-2">
             <Radio
-              value={option.label}
-              aria-label={option.name}
+              value={option.answer}
+              aria-label={option.name || option.answer}
               aria-describedby={`${id}-${index}`}
             />
             <OptionSummary id={`${id}-${index}`} option={option} />

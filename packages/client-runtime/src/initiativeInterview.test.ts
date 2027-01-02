@@ -424,7 +424,7 @@ describe("the options of a decision", () => {
   it.each<readonly [string, Parameters<typeof decision>[1], ReadonlyArray<string>]>([
     [
       "tells what is built from what is advised",
-      { options: sized, choice: "server" },
+      { options: sized, choice: "Server" },
       ["Server c none", "Browser r small", "Nowhere  large"],
     ],
     [
@@ -472,9 +472,63 @@ describe("the options of a decision", () => {
       { options: sized, choice: "Browser" },
       ["Server  -", "Browser cr none", "Nowhere  -"],
     ],
+    // Marking one that only looks alike would have the user approve something else.
+    [
+      "tells options apart that differ in case",
+      { options: [option("git branch -d"), option("git branch -D")], choice: "git branch -D" },
+      ["git branch -d  -", "git branch -D c none"],
+    ],
+    [
+      "never takes another case for the choice",
+      { options: [option("git branch -d"), option("Keep it")], choice: "git branch -D" },
+      ["git branch -D c none", "git branch -d  -", "Keep it  -"],
+    ],
+    [
+      "goes by the whole label before it leaves out a mark",
+      { options: [option("Rented (Recommended)"), option("Rented")], choice: "Rented" },
+      ["Rented r -", "Rented c none"],
+    ],
+    [
+      "marks none of two that could both be the choice",
+      { options: [option("Cache"), option("Cache")], choice: "Cache" },
+      ["Cache c none", "Cache  -", "Cache  -"],
+    ],
     ["leaves out what isn't there", { options: [], choice: "Server" }, []],
   ])("%s", (_, fields, expected) => {
     expect(shown(fields)).toEqual(expected);
+  });
+
+  it("gives each option an answer of its own", () => {
+    const options = [
+      { label: "Cache", description: "In memory" },
+      { label: "Cache", description: "Shared" },
+      { label: " ", description: "" },
+      { label: "None ", description: "" },
+    ];
+    expect(
+      decisionOptions(decision("Where?", { options, choice: "Cache" })).map(({ answer }) => answer),
+    ).toEqual([
+      "Cache",
+      "Option 1: Cache. In memory",
+      "Option 2: Cache. Shared",
+      "Option 3",
+      "None",
+    ]);
+  });
+
+  it("knows which of two with the same label a rework built", () => {
+    const options = [option("Cache"), option("Cache", { description: "Shared" })];
+    const changedTo = "Option 2: Cache. Shared";
+    const fields = { options, choice: "Cache", changedTo, reworkState: "ready" } as const;
+    expect(
+      decisionOptions(decision("Where?", fields)).map(({ answer, isCurrent }) => [
+        answer,
+        isCurrent,
+      ]),
+    ).toEqual([
+      ["Option 1: Cache", false],
+      [changedTo, true],
+    ]);
   });
 
   it("gives an explanation all that the card says", () => {
@@ -492,6 +546,10 @@ describe("the options of a decision", () => {
       choice: "Server",
       reason: "Synced",
       evidence: "What this is about: Drafts get lost.\n\nNot known or not checked: Size\n\nRan it",
+      confidence: "low",
+      undoable: false,
+      changedTo: "Both",
+      reworkState: "ready",
       options: [option("Server"), judged],
     });
     const explained = decisionToExplain(asked)!;
@@ -499,11 +557,18 @@ describe("the options of a decision", () => {
       "Drafts get lost.",
       "Not known or not checked: Size",
       "Ran it",
-      'Option "Server":\n- This is what is built now.',
-      'Option "Browser":\n- The agent recommends it.\n- Change size: small\n- Verdict: maybe\n- Why: It is quick.\n- Pros: Works offline\n- Cons: One device\n- Risks: Cleared by the user\n- Assumptions: Few drafts',
+      "The agent chose: Server",
+      "Built now instead, because the user asked for it: Both",
+      "How sure the agent was: low",
+      "Can it be undone later: no",
+      'Option "Both":\n- This is what is built now.',
+      'Option "Browser":\n- The agent recommends it.\n- Verdict: maybe\n- Why: It is quick.\n- Pros: Works offline\n- Cons: One device\n- Risks: Cleared by the user\n- Assumptions: Few drafts',
     ]) {
       expect(explained.context).toContain(part);
     }
+    const asBuilt = decisionToExplain({ ...asked, changedTo: null, reworkState: null })!;
+    expect(asBuilt.context).toContain("- The agent recommends it.\n- Change size: small\n");
+    expect(asBuilt.context).not.toContain("Built now instead");
   });
 
   it("finds the explanation that an older decision already has", () => {

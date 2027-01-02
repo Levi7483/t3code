@@ -1,4 +1,5 @@
 import {
+  findOption,
   hasOptionDetails,
   type InitiativeInterview,
   type InitiativeRunAnswer,
@@ -13,6 +14,7 @@ import {
   isSameOption,
   optionName,
   recommendedOptions,
+  splitEvidence,
 } from "@t3tools/contracts/initiativeRun";
 
 import type { QuestionToExplain } from "./questionExplanation.ts";
@@ -22,6 +24,7 @@ export { isOneWayDoor };
 
 type PullRequests = ReadonlyArray<InitiativeRunPullRequest>;
 type Decisions = ReadonlyArray<InitiativeRunDecision>;
+type Options = ReadonlyArray<InitiativeRunOption>;
 
 export const pullRequestKey = ({
   host,
@@ -32,6 +35,8 @@ export const pullRequestKey = ({
 export interface DecisionOption extends InitiativeRunOption {
   /** Its label as the user reads it, without a mark for the recommended one. */
   readonly name: string;
+  /** What the user's answer says when they pick it. No other option has the same. */
+  readonly answer: string;
   /** Whether it is what is built now, which is what keeping or approving the decision accepts. */
   readonly isCurrent: boolean;
   readonly isRecommended: boolean;
@@ -40,6 +45,16 @@ export interface DecisionOption extends InitiativeRunOption {
 /** What is built now: the agent's choice, or its rework for what the user asked for instead. */
 const currentOf = ({ choice, changedTo, reworkState }: InitiativeRunDecision) =>
   reworkState === "ready" || reworkState === "done" ? (changedTo ?? choice) : choice;
+
+/** A caught question can have the same label twice, or an empty one. */
+function answerOf({ label, description }: InitiativeRunOption, index: number, options: Options) {
+  const isOwn =
+    label.trim() !== "" &&
+    options.filter((option) => option.label.trim() === label.trim()).length === 1;
+  if (isOwn) return label.trim();
+  const said = [label, description].map((text) => text.trim()).filter((text) => text !== "");
+  return [`Option ${index + 1}`, ...(said.length === 0 ? [] : [said.join(". ")])].join(": ");
+}
 
 /**
  * What the user can choose from, in the agent's order. What is built now is always among them, and
@@ -51,18 +66,22 @@ export function decisionOptions(decision: InitiativeRunDecision): ReadonlyArray<
   const current = currentOf(decision);
   const recommended = recommendedOptions(options);
   const built =
-    current === null ? undefined : options.find(({ label }) => isSameOption(label, current));
+    current === null
+      ? undefined
+      : (findOption(options, current) ??
+        options.find((option, index) => answerOf(option, index, options) === current));
   // The sizes were said of the choice at that time. After another one they no longer hold.
   const areSizesOld =
     (current !== null && (choice === null || !isSameOption(current, choice))) ||
     (built?.change != null && built.change !== "none");
-  const shown = options.map((option): DecisionOption => {
+  const shown = options.map((option, index): DecisionOption => {
     const { change, ...rest } = option;
     const isCurrent = option === built;
     return {
       ...rest,
       ...(isCurrent ? { change: "none" } : areSizesOld || change === undefined ? {} : { change }),
       name: optionName(option.label),
+      answer: answerOf(option, index, options),
       isCurrent,
       isRecommended: recommended.includes(option),
     };
@@ -73,6 +92,7 @@ export function decisionOptions(decision: InitiativeRunDecision): ReadonlyArray<
         {
           label: current,
           name: current,
+          answer: current.trim(),
           description: "",
           change: "none",
           isCurrent: true,
@@ -115,6 +135,20 @@ function judgedOptions(decision: InitiativeRunDecision): ReadonlyArray<string> {
   );
 }
 
+/** What the card says of the decision itself. Empty for an older one, as its explanation exists. */
+function judgedDecision(decision: InitiativeRunDecision): ReadonlyArray<string> {
+  const { options, evidence, choice, confidence, undoable } = decision;
+  if (splitEvidence(evidence).context === null && !options.some(hasOptionDetails)) return [];
+  const current = currentOf(decision);
+  return [
+    ...(current === null || current === choice
+      ? []
+      : [`Built now instead, because the user asked for it: ${current}`]),
+    `How sure the agent was: ${confidence ?? "not recorded"}`,
+    `Can it be undone later: ${undoable === null ? "the agent didn't say, so it counts as no" : undoable ? "yes" : "no"}`,
+  ];
+}
+
 /** What a side chat needs to explain a decision. The user's own answer is left out of it. */
 export function decisionToExplain(decision: InitiativeRunDecision): QuestionToExplain | null {
   if (!isAnswerable(decision)) return null;
@@ -131,6 +165,7 @@ export function decisionToExplain(decision: InitiativeRunDecision): QuestionToEx
     context: [
       "This came up while the initiative ran on its own, without the user. The user now answers it on the initiative's interview page, not in the main thread.",
       ...facts,
+      ...judgedDecision(decision),
       ...judgedOptions(decision),
     ].join("\n"),
     answeredIn: "interview",

@@ -1156,6 +1156,47 @@ it("offers the options of an older decision, with a choice that is none of them 
   await expect.element(card(HOSTING).getByText("In the basement")).toBeVisible();
 });
 
+it("never takes one option for another that has the same label", async () => {
+  await using opened = await openInterview("interview-same-labels", {
+    decisions: [
+      decision(HOSTING, [], {
+        choice: "Rented",
+        undoable: false,
+        options: [
+          { label: "Rented", description: "One machine" },
+          { label: "Rented", description: "Two machines" },
+        ],
+      }),
+    ],
+  });
+  const radios = card(HOSTING).getByRole("radio");
+  await expect.element(radios.nth(0)).toHaveAccessibleDescription(/^Current/);
+  await radios.nth(2).click();
+  await expect.element(radios.nth(2)).toBeChecked();
+  expect(radios.elements().filter((each) => each.ariaChecked === "true")).toHaveLength(1);
+  await expect.element(button(HOSTING, "Approve")).not.toBeInTheDocument();
+  await button(HOSTING, "Save answer").click();
+  await confirmation().getByRole("button", { name: "Save answer" }).click();
+  await expect.element(card(HOSTING).getByText("Saved")).toBeVisible();
+  await expect.element(radios.nth(2)).toBeChecked();
+  expect(opened.server.calls).toMatchObject([
+    { input: { answer: "change", text: "Option 2: Rented. Two machines" } },
+  ]);
+});
+
+it("doesn't turn an empty answer into an approval when the agent adds options", async () => {
+  await using opened = await openInterview("interview-options-added", {
+    decisions: [decision(HOSTING, [], { options: [], undoable: false, version: "1" })],
+  });
+  await button(HOSTING, "Change").click();
+  opened.server.setDecision(HOSTING, { ...THREE, choice: "Hugo", version: "2" });
+  await expect.element(radio(HOSTING, "In your own words")).toBeChecked();
+  await expect.element(button(HOSTING, "Use mine instead")).toBeDisabled();
+  await expect.element(button(HOSTING, "Approve")).not.toBeInTheDocument();
+  // Drafts outlive a test.
+  await button(HOSTING, "Cancel").click();
+});
+
 it("shows a second change while the interview is closed", async () => {
   await using _ = await openInterview("interview-closed-again", {
     run: { state: "closed", round: 2 },

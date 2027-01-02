@@ -411,18 +411,18 @@ function Answer({
   const savedOption =
     answer === "keep"
       ? keepable
-      : options.find((option) => option !== keepable && option.label.trim() === answerText);
-  const savedPick = savedOption?.label ?? (answer === "change" ? OWN_WORDS : null);
+      : options.find((option) => option !== keepable && option.answer === answerText);
+  const savedPick = savedOption?.answer ?? (answer === "change" ? OWN_WORDS : null);
   const savedText = savedPick === OWN_WORDS ? (answerText ?? "") : "";
   const ownText = draft?.text ?? savedText;
   const selected =
     draft === undefined
       ? savedPick
-      : draft.picked === null || options.some(({ label }) => label === draft.picked)
+      : draft.picked === null || options.some((option) => option.answer === draft.picked)
         ? draft.picked
         : OWN_WORDS;
   /** The main button accepts what is built now: nothing else is picked. */
-  const isKeeping = hasOptions && canKeep && (selected === null || selected === keepable?.label);
+  const isKeeping = hasOptions && canKeep && (selected === null || selected === keepable?.answer);
   const text = (selected === null || selected === OWN_WORDS ? ownText : selected).trim();
   const isTooLong = text.length > INITIATIVE_RUN_TEXT_MAX_CHARS;
   const seen = draft?.seen ?? seenDecision(decision);
@@ -432,7 +432,8 @@ function Answer({
   // The user's own answer can arrive before the server's reply that it was saved.
   const isOutdated = (changed.choice || (changed.answer && !isSame)) && !isSaving;
   const clicks = useLandedClicks([`outdated:${isOutdated}`]);
-  const startEditing = () => setDraft({ seen, picked: savedPick, text: savedText });
+  // Also once the agent adds options: this is no approval of one of them.
+  const startEditing = () => setDraft({ seen, picked: OWN_WORDS, text: savedText });
   const pick = (picked: string) => {
     const isBack = picked === savedPick && (ownText === savedText || ownText.trim() === "");
     setDraft(isBack ? undefined : { seen, picked, text: ownText });

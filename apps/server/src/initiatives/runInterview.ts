@@ -21,6 +21,7 @@ import {
   isOneWayDoor,
   isPermission,
   isSameOption,
+  findOption,
   optionName,
   recommendedOptions,
 } from "@t3tools/contracts/initiativeRun";
@@ -200,11 +201,24 @@ export const choiceProblems = (
   options: ReadonlyArray<InitiativeRunOption>,
   choice: string | null | undefined,
 ) =>
-  choice == null || options.some(({ label }) => isSameOption(label, choice))
+  choice == null || findOption(options, choice) !== undefined
     ? []
     : [
         `choice has to be the label of one of the options, word for word: ${options.map(({ label }) => `"${optionName(label)}"`).join(", ")}. Put the rest in reason.`,
       ];
+
+/** What keeps the sizes from being compared with what is built. */
+export const sizeProblems = (
+  options: ReadonlyArray<InitiativeRunOption>,
+  choice: string | null | undefined,
+) => {
+  const built = choice == null ? undefined : findOption(options, choice);
+  return built?.change == null || built.change === "none"
+    ? []
+    : [
+        `change of "${optionName(built.label)}" has to be none: it is your choice, and the others are compared with it.`,
+      ];
+};
 
 interface PullRequestKey {
   readonly host: string;

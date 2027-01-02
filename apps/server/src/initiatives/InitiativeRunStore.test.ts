@@ -1478,10 +1478,23 @@ it.effect("E6: options are saved only when the user can choose among them", () =
         ["none recommended", { options: [temporal, judged("Luxon")] }, [recommends]],
         ["two recommended", { options: [{ ...temporal, recommended: true }, luxon] }, [recommends]],
         ["recommended by name", { options: [temporal, judged("Luxon (Recommended)")] }, []],
-        ["the same twice", { options: [...two, judged("luxon")] }, ["its own label"]],
+        ["the same twice", { options: [...two, judged("Luxon (Recommended)")] }, ["its own label"]],
         ["another choice", { options: two, choice: "Moment" }, [notListed]],
         ["a longer choice", { options: two, choice: "Temporal, for now" }, [notListed]],
-        ["the choice in capitals", { options: two, choice: "TEMPORAL" }, []],
+        ["the choice in capitals", { options: two, choice: "TEMPORAL" }, [notListed]],
+        [
+          "two that differ in case",
+          {
+            options: [judged("rm -r", { recommended: true }), judged("rm -R", { change: "none" })],
+            choice: "rm -R",
+          },
+          [],
+        ],
+        [
+          "a size for what is built",
+          { options: [{ ...temporal, change: "small" }, luxon] },
+          ['change of "Temporal" has to be none'],
+        ],
         ...(["rationale", "pros", "cons", "risks", "assumptions"] as const).map(
           (field) =>
             [
@@ -1599,17 +1612,46 @@ it.effect("E7: an agent adds to the options of a caught question what it knows o
         id: decision.decisionId,
         question: "Something else?",
         choice: "Both, by turns",
-        options: [judged("temporal", { change: "none", description: "Mine" }), judged("Moment")],
+        options: [judged("Temporal", { change: "none", description: "Mine" }), judged("Moment")],
       } as const;
       expect((yield* refusal(runs.record(answer))).message).toBe("Missing: context.");
       const { decision: saved } = yield* runs.record({ ...answer, ...about });
-      const { label: _, description: __, ...details } = judged("temporal", { change: "none" });
+      const { label: _, description: __, ...details } = judged("Temporal", { change: "none" });
       expect(saved).toMatchObject({
         question,
         choice: "Both, by turns",
         evidence: ABOUT_IN_EVIDENCE,
       });
       expect(saved.options).toEqual([{ ...asked[0], ...details }, asked[1]]);
+
+      // Those of one option must not show with another that only looks alike.
+      for (const [labels, passed, expected] of [
+        [
+          ["rm -r", "rm -R"],
+          ["rm -R", "rm -r"],
+          ["rm -r", "rm -R"],
+        ],
+        [["rm -r", "rm -R"], ["rm -R"], [undefined, "rm -R"]],
+        [["A (Recommended)", "A"], ["A"], [undefined, "A"]],
+        [["B", "B"], ["B"], [undefined, undefined]],
+      ] as const) {
+        const other = yield* runs.record({
+          ...caught,
+          question: `${labels.join()} ${passed.join()}?`,
+          options: labels.map((label) => ({ label, description: "" })),
+        });
+        const { decision: known } = yield* runs.record({
+          ...answer,
+          ...about,
+          id: other.decision.decisionId,
+          options: passed.map((label) => judged(label, { pros: label })),
+        });
+        expect(known.options.map(({ pros }) => pros)).toEqual(expected);
+      }
+      const sized = { ...answer, ...about, choice: "Temporal", options: [judged("Temporal")] };
+      expect((yield* refusal(runs.record(sized))).message).toBe(
+        'change of "Temporal" has to be none: it is your choice, and the others are compared with it.',
+      );
     }),
   ),
 );
@@ -1826,6 +1868,7 @@ it.effect("an agent's incomplete, foreign or oversized decision is refused, T3's
             description: text("d", 300),
             pros: text("p", 400),
             recommended: index === 3,
+            change: index === 3 ? "none" : "small",
           }),
         ),
         choice: text("l", 300),
