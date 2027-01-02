@@ -1099,13 +1099,55 @@ it.effect.each(["paused", "archived", "deleted", "unattended"] as const)(
     ),
 );
 
+it.effect("the coordinator is still told when the worker's task ends with the question", () =>
+  withCoordinatorQuestions(({ worker, initiativeId, orchestrator, ask, asks, questions }) =>
+    Effect.gen(function* () {
+      const wakes = yield* DelegatedTaskQuestionReactor.DelegatedTaskQuestionReactor;
+      const { event } = yield* ask(worker, { plainText: true, forCoordinator: true });
+      yield* questions.handle(event);
+      const { subagents } = yield* orchestrator.getThreadProjection(initiativeId);
+      yield* wakes.handle({
+        id: EventId.make("task-ended"),
+        type: "subagent.updated",
+        threadId: initiativeId,
+        occurredAt: event.occurredAt,
+        payload: { ...subagents[0]!, status: "completed" },
+      });
+      yield* questions.sweep;
+      expect(yield* asks(worker.id)).toBe("coordinator");
+    }),
+  ),
+);
+
+it.effect("a worker that asks the user something too leaves no question to the coordinator", () =>
+  withCoordinatorQuestions(({ worker, ask, asks, questions, requestOf }) =>
+    Effect.gen(function* () {
+      const first = yield* ask(worker, { plainText: true, forCoordinator: true });
+      yield* questions.handle(first.event);
+      expect(yield* asks(worker.id)).toBe("coordinator");
+      const second = yield* ask(worker, { capability: "live" });
+      yield* questions.handle(second.event);
+      expect((yield* requestOf(first)).askedOf).toBe("user");
+    }),
+  ),
+);
+
 it.effect("only a thread that a coordinator delegated to can ask it first", () =>
-  withCoordinatorQuestions(({ worker, ask, asks, questions }, kit) =>
+  withCoordinatorQuestions(({ worker, orchestrator, ask, asks, questions }, kit) =>
     Effect.gen(function* () {
       const helper = yield* kit.worker("helper", worker.id);
-      const { event } = yield* ask(helper, { plainText: true, forCoordinator: true });
-      yield* questions.handle(event);
+      const { event, requestId } = yield* ask(helper, {
+        capability: "live",
+        forCoordinator: true,
+      });
       expect(yield* asks(helper.id), "its parent isn't the coordinator").toBe("user");
+      yield* questions.handle(event);
+      yield* (yield* DelegatedTaskQuestionReactor.DelegatedTaskQuestionReactor).handle(event);
+      const { messages } = yield* orchestrator.getThreadProjection(worker.id);
+      expect(
+        messages.filter(({ text }) => text.includes(requestId)),
+        "its parent hears of it as before",
+      ).toHaveLength(1);
 
       const alone = yield* kit.createThread("alone", InitiativeRunHarness.projectId, null);
       yield* ask(alone, { plainText: true, forCoordinator: true });
@@ -1124,9 +1166,15 @@ it.effect("in a supervised run the coordinator settles only what is addressed to
         to: "running",
         values: { supervised: true },
       });
+      const sibling = yield* kit.worker("sibling", initiativeId);
       const first = yield* ask(worker, { forCoordinator: true });
       yield* questions.handle(first.event);
       yield* reactor.sweep;
+      for (const another of [worker.id, sibling.id]) {
+        expect(yield* Effect.flip(respond(first, another))).toMatchObject({
+          _tag: "OrchestratorOnlyUserAnswersError",
+        });
+      }
       yield* respond(first, initiativeId);
       expect((yield* requestOf(first)).status).toBe("resolved");
 

@@ -84,6 +84,8 @@ export const isOvertaken = (
   runs: Runs,
   messages: Messages,
   role: Role,
+  /** Then another agent's message counts too, whoever answers the thread's other questions. */
+  asksCoordinator = false,
 ) =>
   asking === null ||
   asking.status === "rolled_back" ||
@@ -94,7 +96,11 @@ export const isOvertaken = (
       run.status !== "queued" &&
       !neverStarted(run) &&
       (role === "worker" ||
-        messages.some((message) => message.runId === run.id && someoneWrote(message, run, role))),
+        messages.some(
+          (message) =>
+            message.runId === run.id &&
+            someoneWrote(message, run, asksCoordinator ? "worker" : role),
+        )),
   );
 
 /**

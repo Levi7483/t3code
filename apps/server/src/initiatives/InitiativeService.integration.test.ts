@@ -5513,6 +5513,39 @@ it.effect.each([true, false])(
     ),
 );
 
+it.effect(
+  "in a supervised run, the coordinator's message settles a question for the coordinator",
+  () =>
+    scenario(
+      Effect.gen(function* () {
+        const install = yield* makeInstall();
+        yield* Effect.gen(function* () {
+          const t3 = yield* useServer(install.turns);
+          yield* t3.addProject(install.checkout);
+          const team = yield* startTeam(t3);
+          const runs = yield* InitiativeRunStore.InitiativeRunStore;
+          const runId = InitiativeRunId.make("run");
+          yield* runs.open({ runId, initiativeId: team.id, goal: "Clean up", supervised: true });
+          const questions = yield* lookForQuestions(() =>
+            Effect.succeed({ questions: [{ ...FORMAT_QUESTION, forCoordinator: true }] }),
+          );
+          const { threadId, runId: asking } = yield* team.finished("Export todos");
+          yield* questions.react(threadId);
+          const { requestId } = plainTextQuestionIds(asking);
+          yield* t3.send(threadId, "Checks passed", "schedule");
+          const next = yield* t3.turnOf(threadId, 2);
+          yield* questions.react(threadId);
+          expect(yield* requestStatuses(t3, threadId)).toEqual([[requestId, "pending"]]);
+          yield* t3.finish(next, "Noted.");
+          yield* t3.send(threadId, "It is open", "agent");
+          yield* t3.turnOf(threadId, 3);
+          yield* questions.react(threadId);
+          expect(yield* requestStatuses(t3, threadId)).toEqual([[requestId, "cancel"]]);
+        }).pipe(Effect.provide(install.server({ restarted: false })));
+      }),
+    ),
+);
+
 /** Asks through the provider's question tool, without waiting for the answer. */
 const askWithTool = Effect.fn("askWithTool")(function* (
   t3: TestServer,

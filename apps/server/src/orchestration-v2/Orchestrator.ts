@@ -21789,16 +21789,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   });
 
   const isWorkerWaitingForUser = Effect.fnUntraced(
-    function* (threadId: ThreadId) {
+    function* (threadId: ThreadId, senderThreadId: ThreadId | undefined) {
       if (!(yield* initiatives.isSupervised(threadId))) return false;
-      if ((yield* initiatives.membershipOf(threadId))?.role !== "worker") return false;
+      const membership = yield* initiatives.membershipOf(threadId);
+      if (membership?.role !== "worker") return false;
       const { runtimeRequests } = yield* projectionStore.getThreadRecords(
         threadId,
         ["runtimeRequests"],
         { runtimeRequestStatuses: ["pending"] },
       );
       return runtimeRequests.some(
-        ({ kind, askedOf }) => kind === "user_input" && askedOf !== "coordinator",
+        ({ kind, askedOf }) =>
+          kind === "user_input" &&
+          !(askedOf === "coordinator" && senderThreadId === membership.initiativeId),
       );
     },
     (effect, threadId) =>
@@ -21884,7 +21887,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         command.type === "thread.merge_back" ||
         command.senderThreadId !== undefined ||
         command.linkedSender !== undefined;
-      if (isFromThread && (yield* isWorkerWaitingForUser(threadId))) {
+      const sender = command.type === "message.dispatch" ? command.senderThreadId : undefined;
+      if (isFromThread && (yield* isWorkerWaitingForUser(threadId, sender))) {
         return yield* new OrchestratorOnlyUserAnswersError({ commandId, threadId });
       }
     }
@@ -21912,10 +21916,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         .isSupervised(threadId)
         .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
       if (isSupervised) {
-        const request = yield* projectionStore
-          .getRuntimeRequest(threadId, command.requestId)
-          .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
-        if (request?.askedOf !== "coordinator") {
+        // The coordinator settles what is addressed to it.
+        const isCoordinators = yield* Effect.gen(function* () {
+          const request = yield* projectionStore.getRuntimeRequest(threadId, command.requestId);
+          if (request?.askedOf !== "coordinator") return false;
+          const membership = yield* initiatives.membershipOf(threadId);
+          return membership?.initiativeId === command.answeredBy?.threadId;
+        }).pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+        if (!isCoordinators) {
           return yield* new OrchestratorOnlyUserAnswersError({ commandId, threadId });
         }
       }

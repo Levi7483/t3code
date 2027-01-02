@@ -177,6 +177,13 @@ const make = Effect.gen(function* () {
     if (request === undefined || !isForCoordinator(request))
       return yield* cancelNotice(threadId, requestId);
     const toUser = (reason: string) => showToUser(threadId, requestId, reason);
+    // Clients list all open requests of a thread that asks the user, so they go together.
+    const { runtimeRequests } = yield* projections.getThreadRecords(threadId, ["runtimeRequests"], {
+      runtimeRequestStatuses: ["pending"],
+    });
+    if (runtimeRequests.some(({ askedOf }) => askedOf !== "coordinator")) {
+      return yield* toUser("the worker asks the user something too");
+    }
     const task = yield* readTask(threadId);
     if (task === null) return yield* toUser("no coordinator can answer now");
     const until = DateTime.add(request.createdAt, { minutes: COORDINATOR_MINUTES });
@@ -214,25 +221,32 @@ const make = Effect.gen(function* () {
       ),
     );
 
-  const held = sql<{ readonly threadId: string; readonly requestId: string }>`
-    SELECT thread_id AS "threadId", runtime_request_id AS "requestId"
-    FROM orchestration_v2_projection_runtime_requests
-    WHERE status = 'pending' AND kind = 'user_input'
-      AND json_extract(payload_json, '$.askedOf') = 'coordinator'
-  `.pipe(NodeSqliteClient.readOnly);
+  const readHeld = (threadId: ThreadId | null) =>
+    sql<{ readonly threadId: string; readonly requestId: string }>`
+      SELECT thread_id AS "threadId", runtime_request_id AS "requestId"
+      FROM orchestration_v2_projection_runtime_requests
+      WHERE status = 'pending' AND kind = 'user_input' AND json_valid(payload_json)
+        AND json_extract(payload_json, '$.askedOf') = 'coordinator'
+        AND ${threadId === null ? sql`1 = 1` : sql`thread_id = ${threadId}`}
+    `.pipe(NodeSqliteClient.readOnly);
 
-  const sweep: CoordinatorQuestionReactor["Service"]["sweep"] = Effect.gen(function* () {
-    yield* Effect.forEach(
-      yield* held,
-      ({ threadId, requestId }) => react(ThreadId.make(threadId), RuntimeRequestId.make(requestId)),
-      { concurrency: 8, discard: true },
-    );
-  }).pipe(
+  const lookAt = Effect.fnUntraced(
+    function* (only: ThreadId | null) {
+      yield* Effect.forEach(
+        yield* readHeld(only),
+        ({ threadId, requestId }) =>
+          react(ThreadId.make(threadId), RuntimeRequestId.make(requestId)),
+        { concurrency: 8, discard: true },
+      );
+    },
     Effect.catchCause((cause) =>
       Cause.hasInterruptsOnly(cause)
         ? Effect.interrupt
         : Effect.logWarning("Could not look for workers' questions for coordinators", { cause }),
     ),
+  );
+
+  const sweep: CoordinatorQuestionReactor["Service"]["sweep"] = lookAt(null).pipe(
     Effect.withSpan("CoordinatorQuestionReactor.sweep"),
   );
 
@@ -246,8 +260,9 @@ const make = Effect.gen(function* () {
 
   const handle: CoordinatorQuestionReactor["Service"]["handle"] = Effect.fnUntraced(
     function* (event) {
-      if (event.type === "runtime-request.updated" && event.payload.kind === "user_input") {
-        yield* react(event.threadId, event.payload.id);
+      if (event.type === "runtime-request.updated") {
+        if (event.payload.kind === "user_input") yield* react(event.threadId, event.payload.id);
+        if (event.payload.status === "pending") yield* lookAt(event.threadId);
       } else if (event.type === "run.updated" && ENDED.has(event.payload.status)) {
         if (yield* isCoordinator(event.threadId)) yield* sweep;
       }

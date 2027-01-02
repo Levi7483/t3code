@@ -177,11 +177,15 @@ const make = Effect.gen(function* () {
         ) {
           return;
         }
-        // A settled task can no longer use an answer to its still-pending questions.
+        // A settled task can no longer use an answer to its still-pending questions. What a worker
+        // asks its coordinator in its last reply still needs one.
         const { runtimeRequests } = yield* projections.getThreadRecords(task.childThreadId, [
           "runtimeRequests",
         ]);
-        const questions = runtimeRequests.filter((request) => request.kind === "user_input");
+        const questions = runtimeRequests.filter(
+          ({ kind, status, askedOf }) =>
+            kind === "user_input" && !(status === "pending" && askedOf === "coordinator"),
+        );
         if (questions.length === 0) return;
         const { nodes } = yield* projections.getThreadRecords(task.childThreadId, ["nodes"], {
           nodeIds: questions.map((request) => request.nodeId),

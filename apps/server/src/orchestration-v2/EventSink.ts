@@ -695,7 +695,7 @@ const layerBase: Layer.Layer<
     });
 
     // An adapter only knows that its agent addressed a question to a coordinator. That counts for a
-    // delegated thread, and no more once the question was passed on to the user.
+    // worker right below one, and no more once the question was passed on to the user.
     const keepAskedOf = Effect.fnUntraced(function* (
       event: OrchestrationV2DomainEvent,
     ): Effect.fn.Return<OrchestrationV2DomainEvent, unknown> {
@@ -710,6 +710,8 @@ const layerBase: Layer.Layer<
           ON request.runtime_request_id = ${event.payload.id}
         WHERE t.thread_id = ${event.threadId}
           AND json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+          AND json_extract(t.payload_json, '$.lineage.parentThreadId') IN
+            (SELECT coordinator_thread_id FROM initiatives)
       `;
       if (thread !== undefined && (thread.stored === 0 || thread.askedOf === "coordinator")) {
         return event;

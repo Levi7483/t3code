@@ -254,7 +254,8 @@ const make = Effect.gen(function* () {
           asking,
           runs,
           messages,
-          answeredAs(role, isSupervised && askedOf !== "coordinator"),
+          answeredAs(role, isSupervised),
+          askedOf === "coordinator",
         ) &&
         (isSupervised ||
           (!(asking && pullRequestsFinishedSince(asking, role, thread.pullRequests)) &&
