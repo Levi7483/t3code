@@ -112,7 +112,6 @@ export function TokensTab({ threadRef }: { readonly threadRef: ScopedThreadRef }
           <Total usage={query.data} query={query} />
           <UpdatesStopped query={query} />
           <Breakdown usage={query.data} threadRef={threadRef} />
-          <NotCounted usage={query.data} />
         </>
       )}
     </div>
@@ -170,7 +169,7 @@ function TimeView({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
 }
 
 function Total({
-  usage: { total, pricesFrom },
+  usage: { total, pricesFrom, notCounted },
   query: { dataUpdatedAt, isPending, refresh },
 }: {
   readonly usage: InitiativeUsage;
@@ -225,6 +224,7 @@ function Total({
           </>
         ) : null}
       </p>
+      <MissingTurns notCounted={notCounted} />
       <p className="text-xs text-muted-foreground">
         <T>
           Updated{" "}
@@ -249,6 +249,7 @@ function Breakdown({
   const locale = useLocale();
   const [shown, setShown] = useState(THREADS_PAGE);
   const { kinds, models, threads, otherThreads, total } = usage;
+  const { unclearHelperTurns } = usage.notCounted;
   const columns = {
     time: total.time !== undefined,
     unknown: (total.time?.unknownTurns ?? 0) > 0,
@@ -341,6 +342,17 @@ function Breakdown({
           page={rows.length}
           onShow={() => setShown(rows.length)}
         />
+        {unclearHelperTurns === 0 ? null : (
+          <p className="text-xs text-muted-foreground">
+            {gt`${plural(
+              { unclearHelperTurns },
+              {
+                one: part`Helpers may have used more than shown in ${{ unclearHelperTurns }} turn.`,
+                other: part`Helpers may have used more than shown in ${{ unclearHelperTurns }} turns.`,
+              },
+            )}`}
+          </p>
+        )}
       </UsageTable>
       <UsageTable
         title={gt`By model`}
@@ -520,80 +532,47 @@ function UsageTable({
   );
 }
 
-function NotCounted({
-  usage: {
-    total,
-    notCounted: { runningTurns, silentTurns, partialTurns, unclearHelperTurns },
-  },
-}: {
-  readonly usage: InitiativeUsage;
-}) {
+/** Turns whose tokens the total leaves out, or may leave out. */
+function MissingTurns({
+  notCounted: { runningTurns, silentTurns, partialTurns },
+}: Pick<InitiativeUsage, "notCounted">) {
   const gt = useGT();
+  if (runningTurns + silentTurns + partialTurns === 0) return null;
   return (
-    <section className="flex flex-col gap-1 text-xs text-muted-foreground">
-      <h3 className="text-sm font-medium text-foreground">
-        <T>What these numbers miss</T>
-      </h3>
-      <ul className="list-disc space-y-1 pl-4">
-        {runningTurns === 0 ? null : (
-          <li>
-            {gt`${plural(
-              { runningTurns },
-              {
-                one: part`${{ runningTurns }} turn is still running. It is added once it ends.`,
-                other: part`${{ runningTurns }} turns are still running. They are added once they end.`,
-              },
-            )}`}
-          </li>
-        )}
-        {silentTurns === 0 ? null : (
-          <li>
-            {gt`${plural(
-              { silentTurns },
-              {
-                one: part`${{ silentTurns }} turn ended without a token count from its provider.`,
-                other: part`${{ silentTurns }} turns ended without a token count from their provider.`,
-              },
-            )}`}
-          </li>
-        )}
-        {partialTurns === 0 ? null : (
-          <li>
-            {gt`${plural(
-              { partialTurns },
-              {
-                one: part`${{ partialTurns }} turn was cut short, so some of its tokens may be missing.`,
-                other: part`${{ partialTurns }} turns were cut short, so some of their tokens may be missing.`,
-              },
-            )}`}
-          </li>
-        )}
-        {unclearHelperTurns === 0 ? null : (
-          <li>
-            {gt`${plural(
-              { unclearHelperTurns },
-              {
-                one: part`In ${{ unclearHelperTurns }} turn, not all of the helpers' share is known. It is in the totals, but the helpers may have used more than shown.`,
-                other: part`In ${{ unclearHelperTurns }} turns, not all of the helpers' share is known. It is in the totals, but the helpers may have used more than shown.`,
-              },
-            )}`}
-          </li>
-        )}
-        {total.unsplitInputTokens === 0 ? null : (
-          <li>
-            <T>
-              "Input, not split" is input whose provider or an older T3 Code didn't say how much of
-              it was cached.
-            </T>
-          </li>
-        )}
+    <ul className="text-xs text-muted-foreground">
+      {runningTurns === 0 ? null : (
         <li>
-          <T>
-            Small requests made outside a chat aren't measured, such as naming a thread or Codex's
-            automatic approval checks.
-          </T>
+          {gt`${plural(
+            { runningTurns },
+            {
+              one: part`${{ runningTurns }} turn is still running. It is added once it ends.`,
+              other: part`${{ runningTurns }} turns are still running. They are added once they end.`,
+            },
+          )}`}
         </li>
-      </ul>
-    </section>
+      )}
+      {silentTurns === 0 ? null : (
+        <li>
+          {gt`${plural(
+            { silentTurns },
+            {
+              one: part`${{ silentTurns }} turn ended without a token count from its provider.`,
+              other: part`${{ silentTurns }} turns ended without a token count from their provider.`,
+            },
+          )}`}
+        </li>
+      )}
+      {partialTurns === 0 ? null : (
+        <li>
+          {gt`${plural(
+            { partialTurns },
+            {
+              one: part`${{ partialTurns }} turn was cut short, so some of its tokens may be missing.`,
+              other: part`${{ partialTurns }} turns were cut short, so some of their tokens may be missing.`,
+            },
+          )}`}
+        </li>
+      )}
+    </ul>
   );
 }

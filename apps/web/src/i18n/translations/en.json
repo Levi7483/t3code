@@ -12826,19 +12826,10 @@
   "6cbe479a48398706": "By kind of work",
   "e12ad37e5c06bf85": "By task and worker",
   "0f5fbfc3ff7777b4": [["count", "plural", { "one": [["count"], " more worker"], "other": [["count"], " more workers"] }]],
+  "1093c79daae19dde": [["unclearHelperTurns", "plural", { "one": ["Helpers may have used more than shown in ", ["unclearHelperTurns"], " turn."], "other": ["Helpers may have used more than shown in ", ["unclearHelperTurns"], " turns."] }]],
   "6c9aa89730dc32f3": "By model",
   "1bbdd0e2913dc2e3": [["runningTurns", "plural", { "one": [["runningTurns"], " turn is still running. It is added once it ends."], "other": [["runningTurns"], " turns are still running. They are added once they end."] }]],
   "7e882969c6cd4532": [["silentTurns", "plural", { "one": [["silentTurns"], " turn ended without a token count from its provider."], "other": [["silentTurns"], " turns ended without a token count from their provider."] }]],
-  "5dc89cba991728a9": [
-    [
-      "unclearHelperTurns",
-      "plural",
-      {
-        "one": ["In ", ["unclearHelperTurns"], " turn, not all of the helpers' share is known. It is in the totals, but the helpers may have used more than shown."],
-        "other": ["In ", ["unclearHelperTurns"], " turns, not all of the helpers' share is known. It is in the totals, but the helpers may have used more than shown."]
-      }
-    ]
-  ],
   "3bef9c8a43f4230c": [["partialTurns", "plural", { "one": [["partialTurns"], " turn was cut short, so some of its tokens may be missing."], "other": [["partialTurns"], " turns were cut short, so some of their tokens may be missing."] }]],
   "9d6e9685dc42273c": "No tokens used yet.",
   "89e4f55f2e81f88a": [{ "i": 1, "v": "v" }, " tokens"],
@@ -13130,9 +13121,6 @@
   "26ea1bc60a71e117": "Waiting on you",
   "fa6b64117bdf982d": "teaching skills",
   "ccc1542348625015": "initiative tasks to approve hide show above message box coordinator",
-  "85a653dee0f330f0": "What these numbers miss",
-  "27c4f70f545ebedd": "\"Input, not split\" is input whose provider or an older T3 Code didn't say how much of it was cached.",
-  "23649b7a472efb02": "Small requests made outside a chat aren't measured, such as naming a thread or Codex's automatic approval checks.",
   "eb3f488489cb0020": "Initiative memory",
   "c00a0c730a6daf22": "Drops your edits and shows the new text.",
   "7afd277e1bf8eac2": "Initiative instructions",

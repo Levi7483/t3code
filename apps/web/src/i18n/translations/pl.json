@@ -14227,6 +14227,18 @@
   "6cbe479a48398706": "Według rodzaju pracy",
   "e12ad37e5c06bf85": "Według zadania i wątku roboczego",
   "0f5fbfc3ff7777b4": [["count", "plural", { "one": ["Jeszcze ", ["count"], " wątek roboczy"], "few": ["Jeszcze ", ["count"], " wątki robocze"], "many": ["Jeszcze ", ["count"], " wątków roboczych"], "other": ["Jeszcze ", ["count"], " wątku roboczego"] }]],
+  "1093c79daae19dde": [
+    [
+      "unclearHelperTurns",
+      "plural",
+      {
+        "one": ["W ", ["unclearHelperTurns"], " turze pomocnicy mogli zużyć więcej, niż pokazano."],
+        "few": ["W ", ["unclearHelperTurns"], " turach pomocnicy mogli zużyć więcej, niż pokazano."],
+        "many": ["W ", ["unclearHelperTurns"], " turach pomocnicy mogli zużyć więcej, niż pokazano."],
+        "other": ["W ", ["unclearHelperTurns"], " tury pomocnicy mogli zużyć więcej, niż pokazano."]
+      }
+    ]
+  ],
   "6c9aa89730dc32f3": "Według modelu",
   "1bbdd0e2913dc2e3": [
     [
@@ -14249,18 +14261,6 @@
         "few": [["silentTurns"], " tury zakończyły się bez liczby tokenów od dostawcy."],
         "many": [["silentTurns"], " tur zakończyło się bez liczby tokenów od dostawcy."],
         "other": [["silentTurns"], " tury zakończyło się bez liczby tokenów od dostawcy."]
-      }
-    ]
-  ],
-  "5dc89cba991728a9": [
-    [
-      "unclearHelperTurns",
-      "plural",
-      {
-        "one": ["W ", ["unclearHelperTurns"], " turze nie cały udział pomocników jest znany. Jest wliczony w sumy, ale pomocnicy mogli zużyć więcej, niż pokazano."],
-        "few": ["W ", ["unclearHelperTurns"], " turach nie cały udział pomocników jest znany. Jest wliczony w sumy, ale pomocnicy mogli zużyć więcej, niż pokazano."],
-        "many": ["W ", ["unclearHelperTurns"], " turach nie cały udział pomocników jest znany. Jest wliczony w sumy, ale pomocnicy mogli zużyć więcej, niż pokazano."],
-        "other": ["W ", ["unclearHelperTurns"], " tury nie cały udział pomocników jest znany. Jest wliczony w sumy, ale pomocnicy mogli zużyć więcej, niż pokazano."]
       }
     ]
   ],
@@ -14627,9 +14627,6 @@
   "26ea1bc60a71e117": "Czekają na Ciebie",
   "fa6b64117bdf982d": "umiejętności dydaktyczne",
   "ccc1542348625015": "inicjatywa zadania do zatwierdzenia ukryj pokaż nad polem wiadomości koordynator",
-  "85a653dee0f330f0": "Czego brakuje w tych liczbach",
-  "27c4f70f545ebedd": "„Wejście bez podziału” to wejście, dla którego dostawca lub starsza wersja T3 Code nie podali, ile pochodziło z cache.",
-  "23649b7a472efb02": "Małe żądania poza czatem nie są mierzone, na przykład nadawanie nazwy wątkowi lub automatyczne sprawdzanie zgód w Codex.",
   "eb3f488489cb0020": "Pamięć inicjatywy",
   "c00a0c730a6daf22": "Odrzuca Twoje zmiany i pokazuje nowy tekst.",
   "7afd277e1bf8eac2": "Instrukcje inicjatywy",

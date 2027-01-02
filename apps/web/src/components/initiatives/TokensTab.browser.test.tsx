@@ -129,6 +129,12 @@ it("shows tokens by kind, worker and model, reads them again on request, and say
                 : {
                     ...usage,
                     supportsTime: true,
+                    notCounted: {
+                      runningTurns: 0,
+                      silentTurns: 0,
+                      partialTurns: 0,
+                      unclearHelperTurns: 0,
+                    },
                     total: {
                       ...usage.total,
                       outputTokens: 1_043_000,
@@ -174,6 +180,8 @@ it("shows tokens by kind, worker and model, reads them again on request, and say
   await heading.click();
   await expect.element(heading).toHaveAttribute("aria-expanded", "false");
   await expect.element(workerTable).not.toBeInTheDocument();
+  const helpersMissing = page.getByText("Helpers may have used more than shown in 1 turn.");
+  await expect.element(helpersMissing).not.toBeInTheDocument();
   await expect.element(page.getByText("3.74M tokens")).toBeVisible();
   expect(cells("By kind of work", /^Total/)).toEqual(["210K", "3.40M", "90K", "43K", "$4.75"]);
   expect(cells("By model", /^Model not reported/)).toHaveLength(5);
@@ -183,7 +191,7 @@ it("shows tokens by kind, worker and model, reads them again on request, and say
   await expect.element(workerTable).toBeVisible();
   await expect.element(page.getByText(/^1 turn is still running/)).toBeVisible();
   await expect.element(page.getByText(/^2 turns ended without a token count/)).toBeVisible();
-  await expect.element(page.getByText(/^In 1 turn, not all of the helpers' share/)).toBeVisible();
+  await expect.element(helpersMissing).toBeVisible();
   const time = page.getByRole("button", { name: "Time", exact: true });
   await expect.element(time).not.toBeInTheDocument();
   expect(server.usageReads()).toBe(1);
@@ -196,6 +204,8 @@ it("shows tokens by kind, worker and model, reads them again on request, and say
   await expect.element(page.getByText(/^No price is known for these tokens/)).toBeVisible();
   await expect.element(page.getByText(/^about /)).not.toBeInTheDocument();
   expect(server.usageReads()).toBe(3);
+  await expect.element(helpersMissing).not.toBeInTheDocument();
+  expect(page.getByText(/turns? (is|are|ended|was|were) /).elements()).toEqual([]);
 
   await time.click();
   await expect.element(page.getByText("Combined agent time 24s")).toBeVisible();
