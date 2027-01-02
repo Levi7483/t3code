@@ -428,6 +428,7 @@ it("asks before it merges what waits for an interview", async () => {
     version: "2",
     question: "Delete the old data?",
     choice: "All files",
+    reason: "Can't be undone later: Nobody has a copy.\n\nIt takes up room.",
     kind: "decision",
     undoable: false,
     changedTo: "Only temporary files",
@@ -469,9 +470,9 @@ it("asks before it merges what waits for an interview", async () => {
   for (const text of [
     "you approve this one-way door",
     // As on its card in the interview.
-    "Delete the old data?The agent choseAll filesYou asked forOnly temporary filesThe rework is done.",
+    "Delete the old data?Can't be undone laterNobody has a copy.The agent choseAll filesYou asked forOnly temporary filesThe rework is done.",
     "“Clean up dates” still has 7 decisions",
-    "Release notes",
+    "Nothing in “Release notes” needs your answer now, but its interview isn't finished.",
     "#1",
     "#2",
     "Question 5?",

@@ -17,10 +17,15 @@ import {
   InitiativeRunState,
   InitiativeRunUserMerged,
   INITIATIVE_RUN_DECISIONS_MAX,
+  INITIATIVE_RUN_GROUP_MAX_CHARS,
   INITIATIVE_RUN_OPTION_MAX_CHARS,
   INITIATIVE_RUN_OPTIONS_MAX,
   INITIATIVE_RUN_QUESTION_MAX_CHARS,
   INITIATIVE_RUN_TEXT_MAX_CHARS,
+  isPermission,
+  NO_PERMISSION_GROUP,
+  splitConsequence,
+  withConsequence,
 } from "@t3tools/contracts/initiativeRun";
 import { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import { PullRequestState } from "@t3tools/contracts/pullRequest";
@@ -45,7 +50,13 @@ import {
   threadPullRequestKeysEqual,
 } from "../sourceControl/threadPullRequests.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
-import { decisionId, decisionsMeant, missingFields, sameTasks } from "./runInterview.ts";
+import {
+  decisionId,
+  decisionsMeant,
+  missingFields,
+  reviewCovers,
+  sameTasks,
+} from "./runInterview.ts";
 
 const Text = Schema.NullOr(Schema.String);
 
@@ -235,7 +246,8 @@ interface RecordInput {
   readonly threadId: ThreadId | null;
   readonly runId?: InitiativeRunId | undefined;
   readonly source: "agent" | "question" | "t3";
-  readonly kind?: InitiativeRunDecisionKind | undefined;
+  /** Only an agent asks for a `permission`, which is saved as `isPermission` says. */
+  readonly kind?: InitiativeRunDecisionKind | "permission" | undefined;
   /**
    * What makes it the same decision again: the first of these, else its thread and question, and
    * for an agent the tasks it names.
@@ -258,6 +270,10 @@ interface RecordInput {
   readonly evidence?: string | undefined;
   readonly confidence?: InitiativeRunConfidence | undefined;
   readonly undoable?: boolean | undefined;
+  /** What can't be undone later. It is saved as the start of the reason. */
+  readonly consequence?: string | undefined;
+  /** What a permission can be allowed together with. */
+  readonly group?: string | undefined;
   readonly important?: boolean | undefined;
   readonly taskIds?: ReadonlyArray<InitiativeTaskId> | undefined;
   readonly pullRequestKey?: PullRequestKeyInput | undefined;
@@ -487,6 +503,9 @@ const union = <Value>(...lists: ReadonlyArray<ReadonlyArray<Value>>) => [...new 
 
 const unlessBlank = (text: string | undefined) => (text?.trim() === "" ? undefined : text);
 
+const ONLY_UNDOABLE =
+  "A permission is only for a step that can be undone later at little cost, so it needs undoable true and no consequence. If it can't be undone or you can't tell, save your choice as a decision with undoable false and consequence, and the step itself as left-for-you with a different question.";
+
 /** The texts of a decision. An agent is told what is too long; for T3's own rows it is cut. */
 const checkTexts = Effect.fnUntraced(function* ({ source, ...input }: RecordInput) {
   const fit = Effect.fnUntraced(function* (name: string, text: string, max: number) {
@@ -517,6 +536,8 @@ const checkTexts = Effect.fnUntraced(function* ({ source, ...input }: RecordInpu
     choice: yield* fitGiven("choice", unlessBlank(input.choice), max),
     reason: yield* fitGiven("reason", unlessBlank(input.reason), max),
     evidence: yield* fitGiven("evidence", input.evidence, max),
+    consequence: yield* fitGiven("consequence", unlessBlank(input.consequence), max),
+    group: yield* fitGiven("group", input.group?.trim(), INITIATIVE_RUN_GROUP_MAX_CHARS),
     options:
       input.options === undefined
         ? undefined
@@ -1027,12 +1048,47 @@ const make = Effect.gen(function* () {
           if (existing === undefined && input.id !== undefined) {
             return yield* refuse("not-found", "There is no decision with this id in this run.");
           }
-          if (existing !== undefined && existing.answer !== null) {
+          const wasPermission = existing !== undefined && isPermission(existing);
+          // The user may have allowed it before the check was done. Only finishing tells anyone.
+          const corrects =
+            isReviewer &&
+            byAgent &&
+            wasPermission &&
+            (input.kind ?? "decision") === "decision" &&
+            input.undoable === false &&
+            (existing.answer === null || existing.round === run.round);
+          if (existing !== undefined && existing.answer !== null && !corrects) {
             return {
               outcome: "answered" as const,
               decision: withWorkersTasks(existing, tasks),
               replaced: null,
             };
+          }
+          if (
+            isReviewer &&
+            byAgent &&
+            existing !== undefined &&
+            !corrects &&
+            existing.source !== "reviewer" &&
+            existing.threadId !== threadId
+          ) {
+            return yield* refuse(
+              "invalid",
+              "Another agent saved this and could change it back. Save what you found as a finding of its own: a new item without this id, with a differently worded question. Only an action that can't be undone is corrected by its id, with kind decision, undoable false, consequence and confidence.",
+            );
+          }
+          if (isReviewer && byAgent && existing === undefined && input.question !== undefined) {
+            const mislabeled = decisionsMeant(
+              (yield* readDecisions(runId)).filter(isPermission),
+              input.question,
+              undefined,
+            ).find(({ answer, round }) => answer === null || round === run.round);
+            if (mislabeled !== undefined) {
+              return yield* refuse(
+                "invalid",
+                `This would leave the prepared action as it is, and the user could still allow it. Pass its id: ${mislabeled.decisionId}.`,
+              );
+            }
           }
           const answersCaught = byAgent && existing?.source === "question";
           // T3 Code tells the agent to do this when the question needs the user after all.
@@ -1075,6 +1131,18 @@ const make = Effect.gen(function* () {
               "A decision can't become something left for the user. Save that as a new item with a differently worded question.",
             );
           }
+          const asksPermission = byAgent && input.kind === "permission";
+          if (
+            byAgent &&
+            ((asksPermission &&
+              (existing?.kind === "decision" || existing?.source === "question")) ||
+              (wasPermission && saying.kind === "decision" && !corrects))
+          ) {
+            return yield* refuse(
+              "invalid",
+              `${asksPermission ? "A decision can't become a permission" : "A permission can't become a decision"}. Save that as a new item with a differently worded question.`,
+            );
+          }
           if (threadId !== null && taskIds !== undefined) {
             const unknown = taskIds.filter((taskId) => !tasks.some((task) => task.id === taskId));
             if (unknown.length > 0) {
@@ -1084,10 +1152,42 @@ const make = Effect.gen(function* () {
               );
             }
           }
-          const texts = yield* checkTexts(saying);
+          const { consequence, group, ...texts } = yield* checkTexts(saying);
+          const isPermitted =
+            asksPermission || (wasPermission && saying.kind === undefined && !corrects);
           const decides =
-            byAgent && existing?.kind === "left-for-you" && texts.choice !== undefined;
-          const kind = saying.kind ?? (decides ? "decision" : (existing?.kind ?? "decision"));
+            byAgent &&
+            existing?.kind === "left-for-you" &&
+            !wasPermission &&
+            texts.choice !== undefined;
+          const kind =
+            isPermitted || saying.kind === "permission"
+              ? "left-for-you"
+              : corrects
+                ? "decision"
+                : (saying.kind ?? (decides ? "decision" : (existing?.kind ?? "decision")));
+          const undoable = input.undoable ?? existing?.undoable ?? null;
+          const saidNow = consequence ?? splitConsequence(texts.reason ?? null).consequence;
+          const saidConsequence =
+            saidNow ??
+            (texts.reason === undefined
+              ? splitConsequence(existing?.reason ?? null).consequence
+              : null);
+          if (isPermitted && (undoable !== true || saidConsequence !== null)) {
+            return yield* refuse("invalid", ONLY_UNDOABLE);
+          }
+          if (!isPermitted && group) {
+            return yield* refuse(
+              "invalid",
+              "Only permissions can be in a group. Leave out group: each decision needs its own answer.",
+            );
+          }
+          if (kind === "decision" && undoable === true && saidNow !== null) {
+            return yield* refuse(
+              "invalid",
+              "consequence says what can't be undone, but undoable is true. Pass undoable false, or leave out consequence.",
+            );
+          }
           // The user still has to look at this rework, with the pull requests it holds.
           const isReworked = byAgent && existing != null && existing.reworkState !== null;
           // An agent can't keep a choice it wasn't sure about among the small ones.
@@ -1095,7 +1195,21 @@ const make = Effect.gen(function* () {
             byAgent && kind === "decision" && (input.confidence ?? existing?.confidence) === "low";
           const passed = given({
             ...texts,
-            header: saying.header,
+            // Only agents say what can't be undone. T3's own rows keep their reason as it is.
+            reason:
+              !byAgent || (kind === "left-for-you" && consequence === undefined)
+                ? texts.reason
+                : (withConsequence(
+                    undoable === true && kind === "decision" ? null : saidConsequence,
+                    texts.reason ?? existing?.reason ?? null,
+                  ) ?? undefined),
+            header: isPermitted
+              ? group === undefined && wasPermission
+                ? undefined
+                : group || NO_PERMISSION_GROUP
+              : wasPermission
+                ? ""
+                : saying.header,
             confidence: input.confidence,
             undoable: input.undoable,
             important: isUnsure || (isReworked && !saying.important ? undefined : saying.important),
@@ -1111,15 +1225,47 @@ const make = Effect.gen(function* () {
             plainText: request?.plainText,
           });
           const { question = existing?.question } = passed;
-          const missing =
-            existing?.kind === kind && !answersCaught
+          const missing: Array<string> =
+            existing?.kind === kind && !answersCaught && isPermitted === wasPermission
               ? []
-              : missingFields(byAgent ? kind : "left-for-you", { ...existing, ...passed });
+              : missingFields(byAgent ? (isPermitted ? "permission" : kind) : "left-for-you", {
+                  ...existing,
+                  ...passed,
+                  reason: texts.reason ?? existing?.reason,
+                });
+          if (byAgent && kind === "decision" && undoable === false && saidConsequence === null) {
+            missing.push("consequence");
+          }
           if (missing.length > 0 || id === null || question === undefined) {
             return yield* refuse("invalid", `Missing: ${missing.join(", ")}.`);
           }
+          if (byAgent && existing?.source === "reviewer" && !isReviewer) {
+            const had = splitConsequence(existing.reason).consequence;
+            const weakens =
+              (undoable === true && existing.undoable !== true) ||
+              kind !== existing.kind ||
+              isPermitted !== wasPermission ||
+              question !== existing.question ||
+              (passed.choice ?? existing.choice) !== existing.choice ||
+              passed.taskIds !== undefined ||
+              (had !== null &&
+                splitConsequence(passed.reason ?? existing.reason).consequence !== had);
+            if (weakens) {
+              return yield* refuse(
+                "invalid",
+                "The independent check found this, so only it can change what was found and whether it can be undone. Save what you think as a new item with a differently worded question.",
+              );
+            }
+          }
 
           if (existing !== undefined) {
+            const readCovers = Effect.gen(function* () {
+              return reviewCovers(
+                yield* readPullRequests(sql`run_id = ${runId}`),
+                yield* readDecisions(runId),
+              );
+            });
+            const isCovered = corrects && run.reviewCovers === (yield* readCovers);
             yield* noteChange(
               runId,
               yield* saveRow(
@@ -1129,9 +1275,28 @@ const make = Effect.gen(function* () {
                   WHERE run_id = ${runId} AND decision_id = ${existing.decisionId}
                 `,
                 yield* encodeDecision(existing),
-                yield* encodeDecision({ ...existing, ...passed, kind }),
+                yield* encodeDecision({
+                  ...existing,
+                  ...passed,
+                  kind,
+                  ...(corrects
+                    ? {
+                        source: "reviewer" as const,
+                        answer: null,
+                        answerText: null,
+                        answeredAt: null,
+                      }
+                    : {}),
+                }),
               ),
             );
+            // What the check corrected itself needs no second check.
+            if (isCovered) {
+              yield* sql`
+                UPDATE initiative_runs SET review_covers = ${yield* readCovers}
+                WHERE run_id = ${runId}
+              `;
+            }
             const updated = yield* readDecision(runId, existing.decisionId);
             return {
               outcome: "updated" as const,

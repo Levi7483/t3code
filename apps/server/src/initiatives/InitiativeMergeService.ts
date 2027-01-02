@@ -1,4 +1,5 @@
 import { ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { isAnswerable } from "@t3tools/contracts/initiativeRun";
 import { OrchestrationV2ConversationMessageJson as Message } from "@t3tools/contracts/orchestrationV2";
 import { resolveTextGenerationSelectionEnabled } from "@t3tools/contracts/settings";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -342,6 +343,12 @@ export const make = Effect.fn("InitiativeMergeService.make")(function* (
         decisions.some(
           (d) =>
             (needsAnswer(d, run.round) ||
+              // The interview can be finished without this answer. Until then, no agent merges over it.
+              (run.state !== "finished" &&
+                d.important &&
+                isAnswerable(d) &&
+                d.round === run.round &&
+                d.answer === null) ||
               d.reworkState === "waiting" ||
               d.reworkState === "ready") &&
             pullRequestsTouched(d, recorded).some((r) => isSamePullRequest(r, item)),

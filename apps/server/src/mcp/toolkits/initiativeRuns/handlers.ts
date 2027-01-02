@@ -1,4 +1,4 @@
-import type { InitiativeRunError } from "@t3tools/contracts/initiativeRun";
+import { type InitiativeRunError, isPermission } from "@t3tools/contracts/initiativeRun";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import * as Effect from "effect/Effect";
 
@@ -60,6 +60,12 @@ export const layer = McpToolAccess.toLayer(InitiativeRunToolkit, {
               replaced === null
                 ? "Saved."
                 : `Saved. This replaced your earlier choice "${replaced}". If they are two decisions, save the earlier one again with a more specific question.`,
+          };
+        }
+        if (isPermission(saved)) {
+          return {
+            id: saved.decisionId,
+            note: "The user has allowed this as it is saved, so it can't change any more. Don't do it until T3 Code tells the coordinator to.",
           };
         }
         const answer =

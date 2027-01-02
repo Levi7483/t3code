@@ -4315,6 +4315,7 @@ const main = Effect.gen(function* () {
                   ? prompt
                   : answersText(
                       changedAnswers.map((answer) => ({ ...answer, reworkState: "waiting" })),
+                      [],
                     )
                 : sentBackMessage(sentBack.tasks, sentBack.note)
               : question.taskEnded === "message"

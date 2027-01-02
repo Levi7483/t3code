@@ -90,6 +90,16 @@ export const decision = (
   ...fields,
 });
 
+/** An action an agent prepared and wasn't allowed to do. */
+export const permission = (question: string, fields: Partial<InitiativeRunDecision> = {}) =>
+  decision(question, [], {
+    kind: "left-for-you",
+    awaitsPermission: true,
+    choice: `A patch for ${question}`,
+    version: "1",
+    ...fields,
+  });
+
 export const refusedInterview = (reason: InitiativeRunError["reason"], message: string) =>
   Effect.fail(new InitiativeRunError({ reason, message }));
 

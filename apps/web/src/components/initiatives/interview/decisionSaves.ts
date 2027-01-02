@@ -139,6 +139,8 @@ export async function saveDecision(
 /** The decision with the user's last saved answer, also before the interview shows that one. */
 const newest = (listed: InitiativeRunDecision, saved: InitiativeRunDecision | undefined) => {
   if (saved === undefined || !isAnsweredLater(saved, listed)) return listed;
+  // The user answered what it said before, and the agents can have changed it since.
+  if (saved.version !== listed.version) return listed;
   const { answer, answerText, answeredAt, pick, pullRequests } = saved;
   return { ...listed, answer, answerText, answeredAt, pick, pullRequests };
 };

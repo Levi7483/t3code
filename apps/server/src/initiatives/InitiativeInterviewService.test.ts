@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest";
-import { NodeId, RuntimeRequestId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { NodeId, RunId, RuntimeRequestId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   InitiativeRunDecisionId,
   InitiativeRunError,
@@ -682,13 +682,13 @@ it.effect("finishing marks ready what no changed answer touches, and holds the r
         filters: { number: 11, on: 10 },
       });
       const dates = yield* run.decide("a", "Dates?");
-      const sorting = yield* run.decide("sorting", "Sorting?");
+      const sorting = yield* run.decide("sorting", "Sorting?", ONE_WAY);
       yield* run.decide("b", "Small?", { important: false });
       const oneWay = { important: false, undoable: false };
       const forGood = yield* run.decide("b", "Small, for good?", oneWay);
       yield* run.end;
       writes();
-      expect(yield* refusal(run.finish)).toEqual({ reason: "wrong-status", message: missing(3) });
+      expect(yield* refusal(run.finish)).toEqual({ reason: "wrong-status", message: missing(2) });
 
       yield* service.answer({ ...run.ref, decisionId: dates, answer: "keep" });
       const change = { ...run.ref, decisionId: sorting, answer: "change" } as const;
@@ -815,6 +815,315 @@ it.effect("an answer counts only for the kind of door that the user saw", () =>
   ),
 );
 
+const allow = { answer: "keep" } as const;
+const permission = (group: string, prepared: string): Decide => ({
+  kind: "permission",
+  group,
+  choice: prepared,
+});
+
+it.effect("E1: a reversible choice can be changed until Finish, which doesn't need an answer", () =>
+  withInterview(({ start, service, coordinator }) =>
+    Effect.gen(function* () {
+      const run = yield* start({ a: { number: 1 } });
+      const unsure = { confidence: "low", important: true } as const;
+      const decisionId = yield* run.decide("a", "Color?", unsure);
+      yield* run.end;
+      const input = { ...run.ref, decisionId };
+      yield* service.answer({ ...input, answer: "change", text: "Blue" });
+      yield* service.answer({ ...input, answer: "keep" });
+      yield* service.answer({ ...input, answer: null });
+      expect((yield* run.interview).finishBlocker).toBeNull();
+      yield* run.finish;
+      expect(yield* run.decisions).toEqual({ "Color?": none });
+      expect(yield* run.rows).toEqual([[1, "released", "ready"]]);
+      expect(yield* run.state).toBe("finished");
+      expect(coordinator.told).toEqual([]);
+    }),
+  ),
+);
+
+it.effect("a skipped choice that changes later isn't kept by what the user saw before", () =>
+  withInterview(({ start, service, serve, runs, decide }) =>
+    Effect.gen(function* () {
+      const run = yield* start({ a: { number: 1 }, b: { number: 2 } });
+      const skipped = yield* run.decide("a", "Color?");
+      const other = yield* run.decide("b", "Sorting?");
+      yield* run.end;
+      const { service: server } = yield* serve;
+      const seen = (yield* run.interview).decisions.find(({ id }) => id === skipped)!;
+      const keep = {
+        ...run.ref,
+        decisionId: skipped,
+        answer: "keep",
+        answeredAt: null,
+        choice: seen.choice,
+        version: seen.version!,
+      } as const;
+      yield* service.answer({ ...run.ref, decisionId: other, answer: "change", text: "By name" });
+      yield* run.finish;
+      expect(yield* run.state).toBe("rework");
+      expect(yield* refusal(server.answer({ ...keep, round: 1 }))).toMatchObject({
+        reason: "wrong-status",
+      });
+      yield* decide(run.worker("a"), { id: skipped, reason: "Another reason" });
+      for (const round of [1, 2]) {
+        expect(yield* refusal(server.answer({ ...keep, round }))).toMatchObject({
+          reason: "changed",
+        });
+      }
+      const [now] = yield* runs.decisions(run.runId);
+      expect(now).toMatchObject({ decisionId: skipped, round: 2, answer: null });
+    }),
+  ),
+);
+
+/** One one-way decision, one optional one, three permissions and two pull requests. */
+const startMixed = Effect.fn("startMixed")(function* (kit: InterviewKit) {
+  const run = yield* kit.start({ a: { number: 1 }, b: { number: 2 } });
+  const oneWay = yield* run.decide("a", "Rename the public API?", ONE_WAY);
+  yield* run.decide("b", "Color?");
+  const install = yield* run.decide("a", "Install the skill here", permission("Skill", "link.sh"));
+  const rules = yield* run.decide("a", "Edit the rules", permission("Skill", "rules.patch"));
+  const branch = yield* run.decide("b", "Rename the old branch", permission("", "git branch -m"));
+  yield* run.end;
+  kit.writes();
+  return { ...run, oneWay, install, rules, branch };
+});
+
+it.effect("E7: Finish needs only the one-way answer, and allows nothing by itself", () =>
+  withInterview((kit) =>
+    Effect.gen(function* () {
+      const { service, coordinator, writes } = kit;
+      const run = yield* startMixed(kit);
+      expect(yield* refusal(run.finish)).toEqual({ reason: "wrong-status", message: missing(1) });
+      yield* service.answer({ ...run.ref, decisionId: run.oneWay, answer: "keep" });
+      // Keep all is for the decisions.
+      const { fingerprint, keepAllCount } = yield* run.interview;
+      expect(keepAllCount).toBe(1);
+      yield* service.keepAll({ ...run.ref, fingerprint });
+      // Only an optional choice touches #2, and until Finish it stays a draft all the same.
+      const coordinatorAgent = { kind: "thread", threadId: run.initiativeId } as const;
+      for (const action of ["ready", "merge"] as const) {
+        const attempt = kit.pullRequests.runAction({ ...kit.ref(2), action }, coordinatorAgent);
+        expect(yield* Effect.isFailure(attempt)).toBe(true);
+      }
+      expect(writes()).toEqual([]);
+      yield* run.finish;
+      expect(writes()).toEqual(["ready #1", "ready #2"]);
+      expect(yield* run.state).toBe("finished");
+      const kept = { ...none, answer: "keep" };
+      expect(yield* run.decisions).toEqual({
+        "Rename the public API?": kept,
+        "Color?": kept,
+        "Install the skill here": none,
+        "Edit the rules": none,
+        "Rename the old branch": none,
+      });
+      yield* TestClock.adjust("3 minutes");
+      expect(coordinator.told).toEqual([]);
+    }),
+  ),
+);
+
+it.effect("E8: the coordinator gets one message with exactly the allowed action", () =>
+  withInterview((kit) =>
+    Effect.gen(function* () {
+      const { service, serve, coordinator, writes } = kit;
+      const run = yield* startMixed(kit);
+      yield* service.answer({ ...run.ref, decisionId: run.oneWay, answer: "keep" });
+      yield* service.answer({ ...run.ref, decisionId: run.rules, ...allow });
+      // It can be taken back until Finish, so nobody is told yet.
+      yield* TestClock.adjust("3 minutes");
+      expect(coordinator.told).toEqual([]);
+      coordinator.outcome = "later";
+      yield* run.finish;
+      expect(writes()).toEqual(["ready #1", "ready #2"]);
+      expect(yield* run.interview).toMatchObject({ answersUnsent: true });
+      expect(coordinator.told).toEqual([]);
+
+      const restarted = yield* serve;
+      coordinator.outcome = "sent";
+      yield* restarted.service.start();
+      yield* run.settle;
+      yield* TestClock.adjust("5 minutes");
+      expect(coordinator.told.map(({ key }) => key)).toEqual(["answers:1"]);
+      const { text } = coordinator.told[0]!;
+      expect(text).toContain(`- Action ${run.rules}: Edit the rules\n  Prepared: rules.patch`);
+      expect(text).toContain("Do exactly this, and nothing more");
+      for (const other of ["Install the skill here", "Rename the old branch", "Color?", "API"]) {
+        expect(text).not.toContain(other);
+      }
+
+      // The key and text are the same after another restart, by which T3 sends it only once.
+      const again = yield* serve;
+      yield* again.service.start();
+      yield* run.settle;
+      expect(coordinator.told).toHaveLength(2);
+      expect(coordinator.told[1]).toEqual(coordinator.told[0]);
+    }),
+  ),
+);
+
+it.effect("E4 and E5: each action is allowed by itself, as the user saw it", () =>
+  withInterview(({ start, service, serve, runs, decide }) =>
+    Effect.gen(function* () {
+      const run = yield* start({ a: { number: 1 } });
+      const names = ["Install the skill here", "Edit the rules", "Link the hook"];
+      const ids = yield* Effect.forEach(names, (name) =>
+        run.decide("a", name, permission("Skill", `${name}.patch`)),
+      );
+      const sync = yield* run.decide("a", "Sync it to my laptop", permission("", "fleet sync"));
+      yield* run.end;
+      const answers = Effect.map(runs.decisions(run.runId), (saved) =>
+        saved.map(({ answer }) => answer),
+      );
+      yield* service.answer({ ...run.ref, decisionId: ids[0]!, ...allow });
+      expect(yield* answers).toEqual(["keep", null, null, null]);
+      yield* service.answer({ ...run.ref, decisionId: ids[0]!, answer: null });
+      expect(yield* answers).toEqual([null, null, null, null]);
+
+      // "Allow all 3" sends each as it was listed, and one changed meanwhile.
+      const { service: server } = yield* serve;
+      const seen = (yield* run.interview).decisions;
+      expect(seen.map(({ awaitsPermission, header }) => [awaitsPermission, header])).toEqual([
+        [true, "Skill"],
+        [true, "Skill"],
+        [true, "Skill"],
+        [true, ""],
+      ]);
+      const listed = (id: InitiativeRunDecisionId) => {
+        const { round, choice, answeredAt, version } = seen.find((item) => item.id === id)!;
+        return { ...run.ref, decisionId: id, round, choice, answeredAt, version: version! };
+      };
+      for (const [change, reason] of [
+        [{ reason: "It now also replaces yours" }, "changed"],
+        [{ group: "Other" }, "changed"],
+        [{ choice: "other.patch" }, "changed"],
+      ] as const) {
+        yield* decide(run.worker("a"), {
+          kind: "permission",
+          id: ids[1]!,
+          choice: undefined,
+          question: undefined,
+          ...change,
+        });
+        const refused = yield* refusal(server.answer({ ...listed(ids[1]!), ...allow }));
+        expect(refused).toMatchObject({ reason, message: expect.stringContaining("Look at it") });
+      }
+      yield* server.answer({ ...listed(ids[0]!), ...allow });
+      yield* server.answer({ ...listed(ids[2]!), ...allow });
+      expect(yield* answers).toEqual(["keep", null, "keep", null]);
+
+      // Only from an app that shows it, and only yes or no.
+      const { version: _, ...older } = listed(sync);
+      expect(yield* refusal(server.answer({ ...older, ...allow }))).toMatchObject({
+        reason: "invalid",
+      });
+      const change = { ...listed(sync), answer: "change", text: "Later" } as const;
+      expect(yield* refusal(server.answer(change))).toMatchObject({ reason: "invalid" });
+      for (const pick of [{ pick: { hold: [], letGo: [] } }, {}]) {
+        expect(yield* refusal(server.answer({ ...change, ...pick }))).toMatchObject({
+          reason: "invalid",
+        });
+      }
+      // A page that hasn't seen that it was taken back.
+      const late = { ...listed(ids[0]!), answeredAt: "1970-01-01T00:00:09.000Z" };
+      yield* service.answer({ ...run.ref, decisionId: ids[0]!, answer: null });
+      expect(yield* refusal(server.answer({ ...late, ...allow }))).toMatchObject({
+        reason: "changed",
+      });
+      expect(yield* answers).toEqual([null, null, "keep", null]);
+    }),
+  ),
+);
+
+it.effect("an action can be allowed in a later interview, but not taken back once told", () =>
+  withInterview(({ start, service, coordinator, runs, setDecision }) =>
+    Effect.gen(function* () {
+      const run = yield* start({ a: { number: 1 } });
+      const changed = yield* run.decide("a", "Sorting?");
+      const first = yield* run.decide("a", "Install the skill here", permission("", "link.sh"));
+      const second = yield* run.decide("a", "Edit the rules", permission("", "rules.patch"));
+      const left = yield* run.decide("a", "Enter the password", { kind: "left-for-you" });
+      yield* run.end;
+      const answer = {
+        ...run.ref,
+        decisionId: changed,
+        answer: "change",
+        text: "By name",
+      } as const;
+      yield* service.answer(answer);
+      yield* service.answer({ ...run.ref, decisionId: first, ...allow });
+      // Saved as an older version could: it stays the user's to do.
+      expect(
+        yield* refusal(service.answer({ ...run.ref, decisionId: left, ...allow })),
+      ).toMatchObject({ reason: "invalid", message: "This item doesn't need an answer." });
+      yield* run.finish;
+      // One message for both.
+      expect(coordinator.told.map(({ key }) => key)).toEqual(["answers:1"]);
+      for (const part of ["The user wants: By name", "Prepared: link.sh"]) {
+        expect(coordinator.told[0]!.text).toContain(part);
+      }
+      expect(coordinator.told[0]!.text).not.toContain("rules.patch");
+      expect(yield* run.state).toBe("rework");
+      for (const again of ["keep", null] as const) {
+        const told = service.answer({ ...run.ref, decisionId: first, answer: again });
+        expect(yield* refusal(told)).toMatchObject({ reason: "wrong-status" });
+      }
+
+      yield* service.answer({ ...run.ref, decisionId: second, ...allow });
+      yield* service.answer({ ...run.ref, decisionId: second, answer: null });
+      yield* service.answer({ ...run.ref, decisionId: second, ...allow });
+      yield* run.finish;
+      expect(coordinator.told.map(({ key }) => key)).toEqual(["answers:1", "answers:2"]);
+      expect(coordinator.told[1]!.text).toContain("Prepared: rules.patch");
+      expect(coordinator.told[1]!.text).not.toContain("link.sh");
+      expect(coordinator.told[1]!.text).not.toContain("By name");
+      // The changed answer still waits for its rework.
+      expect(yield* run.state).toBe("rework");
+      expect(yield* run.rows).toEqual([[1, "held", null]]);
+
+      // Nor can one be allowed once all is finished.
+      yield* setDecision(changed, { rework_state: "done" });
+      yield* run.decide("a", "Rename the old branch", permission("", "git branch -m"));
+      yield* run.review;
+      yield* run.finish;
+      expect(yield* run.state).toBe("finished");
+      const last = (yield* runs.decisions(run.runId)).at(-1)!;
+      const late = service.answer({ ...run.ref, decisionId: last.decisionId, ...allow });
+      expect(yield* refusal(late)).toMatchObject({ reason: "wrong-status" });
+    }),
+  ),
+);
+
+it.effect("E10: a question that nobody called reversible needs an answer", () =>
+  withInterview(({ start, service, runs }) =>
+    Effect.gen(function* () {
+      const run = yield* start({ a: { number: 1 } });
+      const { decision } = yield* runs.record({
+        threadId: run.worker("a"),
+        source: "question",
+        question: "Overwrite the file?",
+        request: {
+          requestId: "request-1",
+          questionId: "question-1",
+          runId: RunId.make("turn-1"),
+          plainText: false,
+        },
+        questionState: "answered",
+        choice: "Yes",
+      });
+      yield* run.end;
+      expect((yield* run.interview).keepAllCount).toBe(0);
+      expect(yield* refusal(run.finish)).toMatchObject({ message: missing(1) });
+      yield* service.answer({ ...run.ref, decisionId: decision.decisionId, answer: "keep" });
+      yield* run.finish;
+      expect(yield* run.state).toBe("finished");
+    }),
+  ),
+);
+
 /**
  * A finished interview that let go of #1, of #3 on top of it and of #4, which are ready. The run
  * is still open, as #2 waits for rework.
@@ -849,6 +1158,20 @@ const problemsOf = ({ runs }: InterviewKit, runId: InitiativeRunId) =>
   Effect.map(runs.decisions(runId), (saved) =>
     saved.flatMap(({ kind, question }) => (kind === "problem" ? [question] : [])),
   );
+
+it.effect("a later action awaiting permission holds no released pull request again", () =>
+  withLetGo((kit) =>
+    Effect.gen(function* () {
+      const { run, watch, writes } = kit;
+      writes();
+      const before = yield* run.rows;
+      yield* run.decide("a", "Install the skill here", permission("", "link.sh"));
+      yield* watch.check(run.runId);
+      expect(writes()).toEqual([]);
+      expect(yield* run.rows).toEqual(before);
+    }),
+  ),
+);
 
 it.effect("what a later one-way door holds again waits for its answer and the next Finish", () =>
   withLetGo((kit) =>
@@ -1259,6 +1582,67 @@ it.effect("Keep after all doesn't release half-done rework", () =>
       expect(yield* run.state).toBe("finished");
     }),
   ),
+);
+
+it.effect("Keep after all doesn't end a run with an allowed action that nobody was told of", () =>
+  withInterview((kit) =>
+    Effect.gen(function* () {
+      const { service, coordinator } = kit;
+      const run = yield* kit.start({ a: { number: 1 } });
+      const changed = yield* run.decide("a", "Color?");
+      yield* run.end;
+      yield* service.answer({ ...run.ref, decisionId: changed, answer: "change", text: "Blue" });
+      yield* run.finish;
+      const prepared = permission("Skill", "link.sh");
+      const decisionId = yield* run.decide("a", "Install the skill here", prepared);
+      yield* run.review;
+      yield* service.answer({ ...run.ref, decisionId, ...allow });
+      yield* service.keepAfterAll({ ...run.ref, decisionId: changed, round: 1 });
+      yield* run.settle;
+      expect(yield* run.state).toBe("rework");
+      expect((yield* run.interview).finishBlocker).toBeNull();
+      yield* run.finish;
+      expect(yield* run.state).toBe("finished");
+      expect(coordinator.told.map(({ key }) => key)).toEqual([
+        "answers:1",
+        `kept:1:${changed}`,
+        "answers:2",
+      ]);
+      expect(coordinator.told[2]!.text).toContain("Prepared: link.sh");
+    }),
+  ),
+);
+
+it.effect.each(["an action that wasn't allowed yet", "a check that still runs"] as const)(
+  "Keep after all doesn't end a run with %s",
+  (left) =>
+    withInterview((kit) =>
+      Effect.gen(function* () {
+        const { service, runs } = kit;
+        const run = yield* kit.start({ a: {} });
+        const changed = yield* run.decide("a", "Color?");
+        yield* run.end;
+        yield* service.answer({ ...run.ref, decisionId: changed, answer: "change", text: "Blue" });
+        yield* run.finish;
+        if (left === "a check that still runs") {
+          yield* runs.move({
+            runId: run.runId,
+            from: ["rework"],
+            to: "rework",
+            values: { reviewState: "running" },
+          });
+        } else {
+          yield* run.decide("a", "Install the skill here", permission("Skill", "link.sh"));
+          yield* run.review;
+        }
+        yield* service.keepAfterAll({ ...run.ref, decisionId: changed, round: 1 });
+        yield* run.settle;
+        expect(yield* run.state).toBe("rework");
+        yield* run.review;
+        yield* run.finish;
+        expect(yield* run.state).toBe("finished");
+      }),
+    ),
 );
 
 it.effect("no interview is finished while a worker or its helper isn't done", () =>

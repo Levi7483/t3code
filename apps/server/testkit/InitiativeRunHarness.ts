@@ -78,7 +78,13 @@ const makeRunKit = Effect.fn("makeRunKit")(function* (
     return { ...initiative, runId: id };
   });
   const decide = (threadId: ThreadId, input: Partial<RecordInput> = {}) =>
-    runs.record({ threadId, source: "agent", ...complete, ...input });
+    runs.record({
+      threadId,
+      source: "agent",
+      ...complete,
+      ...(input.undoable === false ? { consequence: "Nobody can bring it back." } : {}),
+      ...input,
+    });
   const join = (threadId: ThreadId, number: number, input: Partial<JoinInput> = {}) =>
     runs.joinPullRequest({
       threadId,
