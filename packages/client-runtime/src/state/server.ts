@@ -1882,6 +1882,11 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:initiatives:usage",
       tag: WS_METHODS.initiativeUsageRead,
     }),
+    initiativeQueueHistory: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:initiative-queue:history",
+      tag: WS_METHODS.initiativeQueueHistory,
+      idleTtlMs: 0,
+    }),
     initiativeLinearLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:initiative-linear:live",
       tag: WS_METHODS.initiativeLinearSubscribe,
@@ -2429,6 +2434,10 @@ export function createServerEnvironmentAtoms<R, E>(
     continueInitiativeQueue: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:initiative-plan:continue",
       tag: WS_METHODS.initiativePlanContinue,
+    }),
+    liftInitiativeQueueControls: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:initiative-queue:lift",
+      tag: WS_METHODS.initiativeQueueLift,
     }),
     setInitiativeLinearAgentWrites: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:initiative-linear:set-agent-writes",

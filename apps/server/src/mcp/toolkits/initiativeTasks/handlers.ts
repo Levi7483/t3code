@@ -1,3 +1,4 @@
+import { queueLimitInEffect } from "@t3tools/contracts/initiativeQueue";
 import {
   type InitiativeTaskError,
   InitiativeTaskId,
@@ -171,10 +172,10 @@ export const layerPlanned = McpToolAccess.toLayer(InitiativePlannedTaskToolkit, 
         ),
         offset,
       );
-      const { limit, running } = list.queue ?? {};
-      return limit === undefined || running === undefined
-        ? shown
-        : { ...shown, workers: { limit, running, free: Math.max(0, limit - running) } };
+      if (list.queue?.running === undefined) return shown;
+      const { running } = list.queue;
+      const limit = queueLimitInEffect(list.queue);
+      return { ...shown, workers: { limit, running, free: Math.max(0, limit - running) } };
     }),
   ),
   initiative_task_read,

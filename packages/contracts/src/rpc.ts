@@ -564,6 +564,11 @@ import {
   InitiativePlanWithdrawInput,
 } from "./initiativePlan.ts";
 import {
+  InitiativeQueueHistoryInput,
+  InitiativeQueueHistoryResult,
+  InitiativeQueueLiftInput,
+} from "./initiativeQueue.ts";
+import {
   InitiativeHeldPullRequestInput,
   InitiativeHeldPullRequestResult,
   InitiativeInterview,
@@ -843,6 +848,8 @@ export const WS_METHODS = {
   initiativePlanTakeOffHold: "initiativePlan.takeOffHold",
   initiativePlanSetWorkerLimit: "initiativePlan.setWorkerLimit",
   initiativePlanContinue: "initiativePlan.continue",
+  initiativeQueueHistory: "initiativeQueue.history",
+  initiativeQueueLift: "initiativeQueue.lift",
   initiativeLinearSubscribe: "initiativeLinear.subscribe",
   initiativeLinearSetAgentWrites: "initiativeLinear.setAgentWrites",
   initiativeLinearListProjects: "initiativeLinear.listProjects",
@@ -3081,6 +3088,18 @@ const WsInitiativePlanContinueRpc = Rpc.make(WS_METHODS.initiativePlanContinue, 
   error: Schema.Union([InitiativeTaskError, EnvironmentAuthorizationError]),
 });
 
+const WsInitiativeQueueHistoryRpc = Rpc.make(WS_METHODS.initiativeQueueHistory, {
+  payload: InitiativeQueueHistoryInput,
+  success: InitiativeQueueHistoryResult,
+  error: Schema.Union([InitiativeTaskError, EnvironmentAuthorizationError]),
+});
+
+const WsInitiativeQueueLiftRpc = Rpc.make(WS_METHODS.initiativeQueueLift, {
+  payload: InitiativeQueueLiftInput,
+  success: Schema.Struct({}),
+  error: Schema.Union([InitiativeTaskError, EnvironmentAuthorizationError]),
+});
+
 const WsInitiativeLinearSubscribeRpc = Rpc.make(WS_METHODS.initiativeLinearSubscribe, {
   payload: InitiativeLinearSubscribeInput,
   success: InitiativeLinearStatus,
@@ -3389,6 +3408,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsInitiativePlanTakeOffHoldRpc,
   WsInitiativePlanSetWorkerLimitRpc,
   WsInitiativePlanContinueRpc,
+  WsInitiativeQueueHistoryRpc,
+  WsInitiativeQueueLiftRpc,
   WsInitiativeLinearSubscribeRpc,
   WsInitiativeLinearSetAgentWritesRpc,
   WsInitiativeLinearListProjectsRpc,

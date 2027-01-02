@@ -1,4 +1,5 @@
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { queueLimitInEffect } from "@t3tools/contracts/initiativeQueue";
 import type { InitiativeRunState } from "@t3tools/contracts/initiativeRun";
 import {
   type InitiativeQueue,
@@ -272,6 +273,12 @@ export function waitOnceApproved(input: {
 
   if (input.paused) return { kind: "paused" };
   if (queue.stopped !== null) return { kind: "queue-stopped" };
+  const hold = queue.coordinator?.hold ?? null;
+  if (hold !== null) {
+    // A change of the limit ends the hold.
+    if (input.isSavingLimit) return "unsure";
+    return { kind: "held", ...(hold.until === null ? {} : { until: hold.until }) };
+  }
   if (input.runState === "first-questions") return { kind: "first-questions" };
   if (mayStack) return "unsure";
   if (input.isSavingLimit) return "unsure";
@@ -280,7 +287,8 @@ export function waitOnceApproved(input: {
     const waiting = task.plan?.waiting;
     if (waiting?.kind === "retry" && waiting.cause === "disk-space") return waiting;
   }
-  const { limit, running } = queue;
+  const { running } = queue;
+  const limit = queueLimitInEffect(queue);
   if (limit === 0 || (running !== undefined && running >= limit)) return { kind: "slot" };
   if (running === undefined || !input.isUpToDate || input.othersUnanswered) return "unsure";
 

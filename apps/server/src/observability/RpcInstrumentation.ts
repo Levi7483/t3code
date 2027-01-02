@@ -169,6 +169,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.initiativePlanTakeOffHold]: "initiatives",
   [WS_METHODS.initiativePlanSetWorkerLimit]: "initiatives",
   [WS_METHODS.initiativePlanContinue]: "initiatives",
+  [WS_METHODS.initiativeQueueHistory]: "initiatives",
+  [WS_METHODS.initiativeQueueLift]: "initiatives",
   [WS_METHODS.initiativeLinearSubscribe]: "initiatives",
   [WS_METHODS.initiativeLinearSetAgentWrites]: "initiatives",
   [WS_METHODS.initiativeLinearListProjects]: "initiatives",

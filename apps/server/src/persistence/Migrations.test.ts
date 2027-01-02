@@ -691,6 +691,29 @@ describe("runMigrations", () => {
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
+
+  it.effect(
+    "a database that has the reasons gets the coordinator's queue actions, and keeps them",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations({ toForkMigrationInclusive: 198 });
+        yield* sql`INSERT INTO initiative_task_plans ${sql.insert({
+          coordinator_thread_id: "thread-1",
+          task_id: "task-1",
+          waits_for_json: '["task-2"]',
+          wait_details_json: '{"task-2":{"kind":"needs-code","why":"Its API"}}',
+          approved_at: "2026-06-20T00:00:00.000Z",
+          approved_fingerprint: "fingerprint-1",
+          created_at: "2026-06-20T00:00:00.000Z",
+          updated_at: "2026-06-20T00:00:00.000Z",
+        })}`;
+        const before = yield* sql`SELECT * FROM initiative_task_plans`;
+        assert.deepStrictEqual(yield* runMigrations(), [[199, "InitiativeQueueActions"]]);
+        assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_task_plans`, before);
+        assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_queue_actions`, []);
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
 });
 
 // The npm launcher reads the highest migration id from these file names.

@@ -12,6 +12,9 @@ type Listed = Pick<InitiativeTask, "id" | "title" | "worker" | "resolution" | "p
 
 const STOPPED = ["failed", "interrupted", "cancelled", "rolled_back"];
 const PASSING_WAITS = ["slot", "finding-base", "shared-folder", "retry"];
+/** Ends by itself. A hold without an end doesn't, and nobody may be there to end it. */
+const isPassing = (wait: NonNullable<InitiativeTaskPlan["waiting"]>) =>
+  PASSING_WAITS.includes(wait.kind) || (wait.kind === "held" && wait.until !== undefined);
 
 /** Whether a task without a worker can go on once the user decides about it or fixes something. */
 const awaitsUser = (plan: InitiativeTaskPlan) =>
@@ -31,6 +34,8 @@ const waitText = (plan: InitiativeTaskPlan, titleOf: (id: InitiativeTaskId) => s
       return `T3 can't find one branch with the work of ${wait.taskIds.map(titleOf).join(", ")}`;
     case "issue":
       return "its Linear issue has to be checked by the user";
+    case "held":
+      return `the coordinator holds the queue${wait.until === undefined ? "" : ` until ${wait.until}`}`;
     default:
       return "it can't start";
   }
@@ -47,12 +52,16 @@ export const queueProgress = (
   const byId = new Map(tasks.map((task) => [task.id, task]));
   const titleOf = (id: InitiativeTaskId) => `"${byId.get(id)?.title ?? "a removed task"}"`;
   const queued = tasks.filter(({ plan }) => plan?.queued === true && plan.problem === undefined);
+  // T3 looks for what a task builds on only after a hold, so until its end these waits aren't final.
+  const hasTimedHold = typeof queue?.coordinator?.hold?.until === "string";
+  const goesOn = ({ waiting }: InitiativeTaskPlan) =>
+    waiting === undefined ||
+    isPassing(waiting) ||
+    (hasTimedHold && (waiting.kind === "tasks" || waiting.kind === "base"));
   const going = new Set(
     tasks.flatMap(({ id, plan }) =>
       plan?.starting === true ||
-      (plan?.queued === true &&
-        plan.problem === undefined &&
-        (plan.waiting === undefined || PASSING_WAITS.includes(plan.waiting.kind)))
+      (plan?.queued === true && plan.problem === undefined && goesOn(plan))
         ? [id]
         : [],
     ),

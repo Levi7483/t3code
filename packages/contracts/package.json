@@ -44,6 +44,7 @@
     "./initiativeLinearSuggestion": "./src/initiativeLinearSuggestion.ts",
     "./initiativeUsage": "./src/initiativeUsage.ts",
     "./initiativePlan": "./src/initiativePlan.ts",
+    "./initiativeQueue": "./src/initiativeQueue.ts",
     "./initiativeRun": "./src/initiativeRun.ts",
     "./initiativeTask": "./src/initiativeTask.ts",
     "./ipc": "./src/ipc.ts",

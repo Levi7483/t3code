@@ -68,6 +68,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as SetupDiskSpaceMock from "../../testkit/SetupDiskSpaceMock.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as InitiativeQueueControl from "./InitiativeQueueControl.ts";
 import * as InitiativeQueueService from "./InitiativeQueueService.ts";
 import * as InitiativeRunStore from "./InitiativeRunStore.ts";
 import * as InitiativeStackBase from "./InitiativeStackBase.ts";
@@ -414,6 +415,23 @@ const makeT3 = Effect.fn("makeT3")(function* (kit: InitiativeLinearKit) {
       list,
       listed: ({ initiativeId }: Pick<LinkedInitiative, "initiativeId">) =>
         queue.listWithReasons(initiativeId),
+      /** What the coordinator reads of it. */
+      read: ({ initiativeId }: Pick<LinkedInitiative, "initiativeId">) =>
+        Effect.flatMap(InitiativeQueueControl.InitiativeQueueControl, ({ read }) =>
+          read(initiativeId),
+        ).pipe(
+          Effect.provide(
+            InitiativeQueueControl.layer.pipe(
+              Layer.provide(
+                Layer.mergeAll(
+                  Layer.succeed(InitiativeQueueService.InitiativeQueueService, queue),
+                  Layer.succeed(InitiativeWorkerStart.InitiativeWorkerStart, workerStart),
+                  Layer.succeedContext(runStore),
+                ),
+              ),
+            ),
+          ),
+        ),
       /** Opens the list and leaves it open. Returns what it was sent last. */
       open: Effect.fnUntraced(function* ({ initiativeId }: Pick<LinkedInitiative, "initiativeId">) {
         const sent: Array<InitiativeTaskListResult> = [];
@@ -1219,6 +1237,12 @@ it.effect(
             change: ({ pause }) => pause,
             shows: { kind: "paused" },
             lift: ({ resume }) => resume,
+          },
+          {
+            when: "held by the coordinator",
+            change: ({ control }) => control({ action: "hold" }),
+            shows: { kind: "held" },
+            lift: ({ control }) => control({ action: "resume" }),
           },
           { when: "archived", change: t3.archive, shows: { kind: "archived" } },
           {
@@ -3210,4 +3234,248 @@ it.effect("nothing starts or stops until plan approval is switched on", () =>
       { databaseLayer },
     );
   }).pipe(Effect.scoped),
+);
+
+it.effect("the coordinator's lower limit holds back new starts only, until the user lifts it", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const website = yield* t3.create();
+      yield* t3.plan(website, ["A", "B", "C", "D", "E", "F"]);
+      const server = yield* t3.serve;
+      yield* pass;
+      yield* website.control({ action: "set-limit", limit: 1 });
+      yield* t3.end("A", "completed");
+      yield* t3.end("B", "completed");
+      yield* pass;
+      expect(t3.started()).toEqual(["A", "B", "C"]);
+      expect(yield* server.shows(website)).toMatchObject({
+        queue: { limit: 3, running: 1, coordinator: { limit: { value: 1 }, hold: null } },
+        tasks: { C: "has a worker", D: { kind: "slot" } },
+      });
+      yield* t3.end("C", "completed");
+      yield* pass;
+      expect(t3.started()).toEqual(["A", "B", "C", "D"]);
+      const { queue } = yield* server.list(website);
+      yield* website.lift(queue!.coordinator!.seq);
+      yield* pass;
+      expect(t3.started()).toEqual(["A", "B", "C", "D", "E", "F"]);
+    }),
+  ),
+);
+
+it.effect("a limit set while two workers are fetched lets one start, and the other after it", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const website = yield* t3.create();
+      // Just enough for two, so space that stays reserved for a refused start would show.
+      t3.outside.freeGiB = 13;
+      const fetching = [yield* t3.holdAt("fetch: A"), yield* t3.holdAt("fetch: B")];
+      yield* t3.plan(website, ["A", "B"]);
+      const server = yield* t3.serve;
+      yield* pass;
+      for (const { reached } of fetching) yield* reached;
+      // Neither counts as running yet, as one of them won't start.
+      expect(yield* website.control({ action: "set-limit", limit: 1 })).toEqual({
+        applied: true,
+        running: 0,
+        message: "At most 1 run at once. The user's limit stays 3.",
+      });
+      const read = yield* server.read(website);
+      expect([read.running, ...read.queued.map(({ starting }) => starting)]).toEqual([
+        0,
+        true,
+        true,
+      ]);
+      for (const { release } of fetching) yield* release;
+      yield* TestClock.adjust("1 milli");
+      expect((yield* t3.workersOf(website)).length).toBeLessThanOrEqual(1);
+      yield* twoPasses;
+      const [running, ...others] = yield* t3.workersOf(website);
+      expect(others).toEqual([]);
+      const waiting = running === "A" ? "B" : "A";
+      expect((yield* server.shows(website)).tasks[waiting]).toEqual({ kind: "slot" });
+      yield* t3.end(running!, "completed");
+      yield* twoPasses;
+      expect(yield* t3.workersOf(website)).toEqual(["A", "B"]);
+    }),
+  ),
+);
+
+it.effect("a coordinator's hold outlasts a restart and ends at its time without an event", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const website = yield* t3.create();
+      yield* t3.plan(website, ["A"]);
+      const until = isoAfter(yield* DateTime.now, 180_000);
+      yield* website.control({ action: "hold", until });
+      const first = yield* t3.serve;
+      yield* pass;
+      yield* first.crash;
+      const second = yield* t3.serve;
+      yield* TestClock.adjust("169 seconds");
+      expect(t3.started()).toEqual([]);
+      expect((yield* second.shows(website)).tasks.A).toEqual({ kind: "held", until });
+      yield* pass;
+      expect(t3.started()).toEqual(["A"]);
+    }),
+  ),
+);
+
+it.effect("a base that became readable during a hold is found once the hold ends", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const website = yield* t3.create();
+      yield* t3.run(website);
+      yield* t3.finished(website, "A");
+      yield* t3.plan(website, [proposal("On A", { waitsFor: ["A"] })]);
+      const known = { signature: "1", waitsFor: ["A"] };
+      const unread = { kind: "base", taskIds: [taskId("A")], reason: "unread" } as const;
+      t3.outside.bases.set("On A", { ...known, base: { kind: "wait", wait: unread } });
+      const server = yield* t3.serve;
+      yield* pass;
+      yield* website.control({
+        action: "hold",
+        until: isoAfter(yield* DateTime.now, 180_000),
+      });
+      yield* pass;
+      t3.outside.bases.set("On A", { ...known, base: on(headOf("a", 1)) });
+      yield* TestClock.adjust("160 seconds");
+      expect(t3.started()).toEqual([]);
+      // Another reason hides the hold here, and must not make the queue miss its end.
+      expect((yield* server.shows(website)).tasks["On A"]).toEqual(unread);
+      expect(t3.resolved).toEqual(["On A"]);
+      yield* TestClock.adjust("30 seconds");
+      expect(t3.resolved).toEqual(["On A", "On A"]);
+      expect(t3.started()).toEqual(["On A"]);
+    }),
+  ),
+);
+
+it.effect("a hold shorter than the wait between two looks doesn't delay a base's next one", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const website = yield* t3.create();
+      yield* t3.run(website);
+      yield* t3.finished(website, "A");
+      yield* t3.plan(website, [proposal("On A", { waitsFor: ["A"] })]);
+      const known = { signature: "1", waitsFor: ["A"] };
+      const unread = { kind: "base", taskIds: [taskId("A")], reason: "unread" } as const;
+      t3.outside.bases.set("On A", { ...known, base: { kind: "wait", wait: unread } });
+      yield* t3.serve;
+      yield* pass;
+      const until = isoAfter(yield* DateTime.now, 30_000);
+      yield* website.control({ action: "hold", until });
+      t3.outside.bases.set("On A", { ...known, base: on(headOf("a", 1)) });
+      yield* TestClock.adjust("29 seconds");
+      expect(t3.resolved).toEqual(["On A"]);
+      expect(t3.started()).toEqual([]);
+      yield* TestClock.adjust("12 seconds");
+      expect(t3.resolved).toEqual(["On A", "On A"]);
+      expect(t3.started()).toEqual(["On A"]);
+    }),
+  ),
+);
+
+it.effect("controls from before there was a queue let nothing start, then one at a time", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const website = yield* t3.create();
+      const first = yield* t3.serve;
+      yield* website.control({ action: "hold" });
+      yield* website.control({ action: "set-limit", limit: 1 });
+      yield* first.crash;
+      yield* t3.serve;
+      yield* t3.plan(website, ["A", "B"]);
+      yield* TestClock.adjust("11 minutes");
+      expect(t3.started()).toEqual([]);
+      yield* website.control({ action: "resume" });
+      yield* TestClock.adjust("11 minutes");
+      expect(t3.started()).toEqual(["A"]);
+    }),
+  ),
+);
+
+it.effect("what clears by itself starts only what is approved and that nobody holds", () =>
+  withQueue((t3) =>
+    Effect.gen(function* () {
+      const server = yield* t3.serve;
+      const claude = t3.providers[1]!;
+      const resetsAt = isoAfter(yield* DateTime.now, 86_400_000);
+      const full = { id: "primary", kind: "session", label: "Session", usedPercent: 100 } as const;
+      const blockers = {
+        disk: {
+          block: Effect.sync(() => void (t3.outside.freeGiB = 5)),
+          clear: () => Effect.sync(() => void (t3.outside.freeGiB = 900)),
+          shows: { kind: "retry", cause: "disk-space" },
+        },
+        usage: {
+          block: Effect.sync(() => {
+            const usageLimits = { checkedAt: resetsAt, windows: [{ ...full, resetsAt }] };
+            t3.providers[1] = { ...claude, usageLimits };
+          }),
+          clear: () => Effect.sync(() => void (t3.providers[1] = claude)),
+          shows: { kind: "retry", cause: "usage-limit" },
+        },
+        slot: {
+          block: Effect.void,
+          clear: (key: string) => t3.end(`${key} second`, "completed"),
+          shows: { kind: "slot" },
+        },
+      };
+      const holders: Record<
+        string,
+        Record<
+          "hold" | "lift",
+          (website: LinkedInitiative, id: string) => Effect.Effect<unknown, Error>
+        >
+      > = {
+        nobody: { hold: () => Effect.void, lift: () => Effect.void },
+        held: {
+          hold: ({ control }) => control({ action: "hold" }),
+          lift: ({ control }) => control({ action: "resume" }),
+        },
+        limited: {
+          hold: ({ control }) => control({ action: "set-limit", limit: 1 }),
+          lift: (_, key) => t3.end(`${key} first`, "completed"),
+        },
+        paused: { hold: ({ pause }) => pause, lift: ({ resume }) => resume },
+        withdrawn: {
+          hold: ({ withdraw }, key) => withdraw(key),
+          lift: (website, key) => t3.approve(website, [key]),
+        },
+      };
+      for (const [blocker, { block, clear, shows }] of Object.entries(blockers)) {
+        yield* block;
+        const world = yield* Effect.forEach(Object.entries(holders), ([holder, steps]) =>
+          Effect.gen(function* () {
+            const key = `${blocker} ${holder}`;
+            const website = yield* t3.create(key.replace(" ", "-"));
+            yield* website.setWorkerLimit(2);
+            const busy = blocker === "slot" ? ["first", "second"] : ["first"];
+            for (const name of busy) {
+              const title = `${key} ${name}`;
+              yield* t3.saveWorker(website.initiativeId, ThreadId.make(title), title);
+            }
+            yield* t3.plan(website, [
+              proposal(key, { modelSelection: modelOf("claudeAgent", "opus") }),
+            ]);
+            return { key, holder, website, ...steps };
+          }),
+        );
+        yield* pass;
+        for (const { key, website, hold } of world) {
+          expect((yield* server.shows(website)).tasks[key], key).toMatchObject(shows);
+          yield* hold(website, key);
+        }
+        for (const { key } of world) yield* clear(key);
+        // Longer than the queue ever goes without a look.
+        yield* TestClock.adjust("11 minutes");
+        const started = () => t3.started().filter((title) => title.startsWith(blocker));
+        expect(started(), blocker).toEqual([`${blocker} nobody`]);
+        for (const { key, website, lift } of world) yield* lift(website, key);
+        yield* twoPasses;
+        expect(started().toSorted(), blocker).toEqual(world.map(({ key }) => key).toSorted());
+      }
+    }),
+  ),
 );

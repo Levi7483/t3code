@@ -496,6 +496,15 @@ const queueOf = (running: number | undefined, limit = 3) => ({
 });
 const diskFull = { kind: "retry", at, message: "Full.", cause: "disk-space" } as const;
 const suggested = rowOf("b", { plan: plan({ approval: "proposed" }) });
+/** A queue that the coordinator holds or limits, with one of the user's three workers busy. */
+const controlled = (limit: number | null, until?: string | null) => ({
+  ...queueOf(1),
+  coordinator: {
+    seq: 1,
+    limit: limit === null ? null : { value: limit, reason: "Disk is low", at },
+    hold: until === undefined ? null : { reason: "Disk is low", at, until },
+  },
+});
 it.each<[string, ReturnType<typeof waitOnceApproved>, Partial<Approval>]>([
   ["a worker is free", "now", {}],
   ["no worker is free", { kind: "slot" }, { queue: queueOf(3) }],
@@ -508,6 +517,20 @@ it.each<[string, ReturnType<typeof waitOnceApproved>, Partial<Approval>]>([
   ],
   ["the limit is 0, nobody knows how many run", { kind: "slot" }, { queue: queueOf(undefined, 0) }],
   ["nobody knows how many run", "unsure", { queue: queueOf(undefined) }],
+  ["the coordinator lets one run", { kind: "slot" }, { queue: controlled(1) }],
+  ["the coordinator lets two run", "now", { queue: controlled(2) }],
+  ["the coordinator holds the queue", { kind: "held" }, { queue: controlled(null, null) }],
+  ["it does so for a while", { kind: "held", until: at }, { queue: controlled(1, at) }],
+  [
+    "the user's new limit may end the hold",
+    "unsure",
+    { queue: controlled(null, null), isSavingLimit: true },
+  ],
+  [
+    "the user stopped what the coordinator holds",
+    { kind: "queue-stopped" },
+    { queue: { ...controlled(null, null), stopped: stopped.stopped } },
+  ],
   ["another approval is on its way", "unsure", { othersUnanswered: true }],
   [
     "another approval is on its way, and no worker is free",

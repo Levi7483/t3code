@@ -54,6 +54,7 @@ import {
 } from "../sourceControl/threadPullRequests.ts";
 import { stopEnded } from "./firstTurn.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
+import { readControls } from "./queueControls.ts";
 import { saveDueStops, trackStops } from "./queueStop.ts";
 import type { StackHead } from "./stackBase.ts";
 import {
@@ -894,7 +895,7 @@ const make = Effect.gen(function* () {
     });
   });
 
-  const readQueue = Effect.fnUntraced(function* (initiativeId: ThreadId) {
+  const readQueue = Effect.fnUntraced(function* (initiativeId: ThreadId, now: string) {
     const [row] = yield* sql<{
       readonly limit: number;
       readonly reason: string | null;
@@ -903,9 +904,17 @@ const make = Effect.gen(function* () {
       SELECT worker_limit AS "limit", stopped_reason AS "reason", stopped_at AS "at"
       FROM initiative_queues WHERE coordinator_thread_id = ${initiativeId}
     `;
-    if (row === undefined) return { limit: INITIATIVE_WORKER_LIMIT_DEFAULT, stopped: null };
-    const { limit, reason, at } = row;
-    return { limit, stopped: reason === null || at === null ? null : { reason, at } };
+    const coordinator = yield* readControls(sql, initiativeId, now);
+    const { limit, reason, at } = row ?? {
+      limit: INITIATIVE_WORKER_LIMIT_DEFAULT,
+      reason: null,
+      at: null,
+    };
+    return {
+      limit,
+      stopped: at === null ? null : { reason: reason ?? "The queue was stopped.", at },
+      ...(coordinator === undefined ? {} : { coordinator }),
+    };
   });
 
   const readTask = Effect.fnUntraced(function* (initiativeId: ThreadId, id: InitiativeTaskId) {
@@ -1029,7 +1038,8 @@ const make = Effect.gen(function* () {
           const initiative = yield* readInitiative(initiativeId);
           if (!options?.plans) return { tasks: yield* readTasks(initiativeId) };
           const tasks = yield* readPlanned(initiativeId, initiative);
-          const queue = yield* readQueue(initiativeId);
+          const now = DateTime.formatIso(yield* DateTime.now);
+          const queue = yield* readQueue(initiativeId, now);
           const halted: InitiativeQueue["halted"] =
             initiative.archived === 1
               ? "archived"
@@ -1044,11 +1054,12 @@ const make = Effect.gen(function* () {
               archived: initiative.archived === 1,
               paused: initiative.paused === 1,
               queueStopped: queue.stopped !== null,
+              hold: queue.coordinator?.hold ?? null,
               firstQuestions: initiative.firstQuestions === 1,
               linearProjectGone: initiative.linearProjectGone === 1,
             },
             bases: options.bases,
-            now: DateTime.formatIso(yield* DateTime.now),
+            now,
           });
           return {
             tasks: tasks.map(({ task }) => ({ ...task, plan: plans.get(task.id)! })),

@@ -188,6 +188,7 @@ import * as InitiativeLinearService from "./initiatives/InitiativeLinearService.
 import * as InitiativeLinearSuggestionPoster from "./initiatives/InitiativeLinearSuggestionPoster.ts";
 import * as InitiativeLinearSuggestions from "./initiatives/InitiativeLinearSuggestions.ts";
 import * as InitiativePlanService from "./initiatives/InitiativePlanService.ts";
+import * as InitiativeQueueControl from "./initiatives/InitiativeQueueControl.ts";
 import * as InitiativeQueueService from "./initiatives/InitiativeQueueService.ts";
 import * as InitiativeUsageService from "./initiatives/InitiativeUsageService.ts";
 import * as InitiativeInterviewService from "./initiatives/InitiativeInterviewService.ts";
@@ -3495,6 +3496,7 @@ const layerWsRpc = (
         const initiativeTasks = yield* InitiativeTaskService.InitiativeTaskService;
         const initiativePlans = yield* InitiativePlanService.InitiativePlanService;
         const initiativeQueue = yield* InitiativeQueueService.InitiativeQueueService;
+        const initiativeQueueControl = yield* InitiativeQueueControl.InitiativeQueueControl;
         const initiativeLinear = yield* InitiativeLinearService.InitiativeLinearService;
         const linearSuggestions = yield* InitiativeLinearSuggestions.InitiativeLinearSuggestions;
         // Only the user's clicks post, so nothing but these handlers may take this service.
@@ -4241,6 +4243,13 @@ const layerWsRpc = (
           [WS_METHODS.initiativePlanContinue]: (input) =>
             Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
               Effect.andThen(initiativePlans.continueQueue(input)),
+              Effect.as({}),
+            ),
+          [WS_METHODS.initiativeQueueHistory]: (input) =>
+            initiativeQueueControl.history(input.initiativeId),
+          [WS_METHODS.initiativeQueueLift]: (input) =>
+            Effect.annotateCurrentSpan({ "initiative.id": input.initiativeId }).pipe(
+              Effect.andThen(initiativeQueueControl.lift(input)),
               Effect.as({}),
             ),
           [WS_METHODS.initiativeLinearSubscribe]: (input) => initiativeLinear.status(input),

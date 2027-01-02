@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { queueLimitInEffect } from "@t3tools/contracts/initiativeQueue";
 import type { InitiativeQueue } from "@t3tools/contracts/initiativeTask";
 import { part, plural, useGT } from "gt-react";
 import { UsersIcon } from "lucide-react";
@@ -62,7 +63,8 @@ function LoadedWorkers({
   readonly queue: InitiativeQueue;
   readonly canChange: boolean;
 }) {
-  const { limit } = useWorkerLimit(threadRef, queue.limit);
+  const { limit: ownLimit } = useWorkerLimit(threadRef, queue.limit);
+  const limit = queueLimitInEffect({ ...queue, limit: ownLimit });
   const text = useWorkersText(queue, limit);
   const content = (
     <>

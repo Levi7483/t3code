@@ -35,10 +35,13 @@ import * as BackgroundPolicy from "../src/background/BackgroundPolicy.ts";
 import * as InitiativeLinearService from "../src/initiatives/InitiativeLinearService.ts";
 import { InitiativePlanApproval } from "../src/initiatives/InitiativePlanApproval.ts";
 import * as InitiativePlanService from "../src/initiatives/InitiativePlanService.ts";
+import * as InitiativeQueueControl from "../src/initiatives/InitiativeQueueControl.ts";
+import * as InitiativeQueueService from "../src/initiatives/InitiativeQueueService.ts";
 import * as InitiativeRunStore from "../src/initiatives/InitiativeRunStore.ts";
 import * as InitiativeService from "../src/initiatives/InitiativeService.ts";
 import * as InitiativeStore from "../src/initiatives/InitiativeStore.ts";
 import * as InitiativeTaskService from "../src/initiatives/InitiativeTaskService.ts";
+import * as InitiativeWorkerStart from "../src/initiatives/InitiativeWorkerStart.ts";
 import * as RepositoryOrigin from "../src/initiatives/RepositoryOrigin.ts";
 import * as IssueTrackerHostLive from "../src/issue/IssueTrackerHostLive.ts";
 import { idleThreadProjection, liveThreadShell } from "../src/mcp/McpToolAccess.testkit.ts";
@@ -311,6 +314,49 @@ const makeOutside = () => {
 };
 type Outside = ReturnType<typeof makeOutside>;
 
+/** What `InitiativeQueueControl` reads of the queue, without one that starts workers. */
+const layerIdleQueue = Layer.unwrap(
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const tasks = yield* InitiativeTaskService.InitiativeTaskService;
+    return Layer.merge(
+      Layer.succeed(
+        InitiativeQueueService.InitiativeQueueService,
+        InitiativeQueueService.InitiativeQueueService.of({
+          start: () => Effect.void,
+          list: (id) => tasks.list(id, { plans: true }),
+          listWithReasons: (id) => tasks.list(id, { plans: true }),
+          subscribeList: (id) => tasks.subscribeList(id, { plans: true }),
+        }),
+      ),
+      Layer.succeed(
+        InitiativeWorkerStart.InitiativeWorkerStart,
+        InitiativeWorkerStart.InitiativeWorkerStart.of({
+          start: () =>
+            Effect.fail(
+              new InitiativeWorkerStart.InitiativeWorkerStartError({
+                reason: "failed",
+                message: "This server starts no workers.",
+                commandIdSpent: false,
+              }),
+            ),
+          inspect: () => Effect.succeed({ hasRun: true, sharesFolder: false }),
+          countRunning: (id) =>
+            sql<{ readonly count: number }>`
+              SELECT COUNT(*) AS "count" FROM orchestration_v2_projection_runs r
+              JOIN orchestration_v2_projection_threads t ON t.thread_id = r.thread_id
+              WHERE json_extract(t.payload_json, '$.lineage.parentThreadId') = ${id}
+                AND r.status = 'running'
+            `.pipe(
+              Effect.orDie,
+              Effect.map(([row]) => row!.count),
+            ),
+        }),
+      ),
+    );
+  }),
+);
+
 const layerServer = (
   linear: FakeLinear,
   outside: Outside,
@@ -329,6 +375,7 @@ const layerServer = (
   },
 ) =>
   InitiativePlanService.layer.pipe(
+    Layer.provideMerge(InitiativeQueueControl.layer.pipe(Layer.provide(layerIdleQueue))),
     Layer.provideMerge(InitiativeRunStore.layer),
     Layer.provideMerge(InitiativeLinearService.layer),
     Layer.provideMerge(InitiativeTaskService.layer),
@@ -370,6 +417,7 @@ const makeKit = (linear: FakeLinear, outside: Outside) =>
   Effect.gen(function* () {
     const service = yield* InitiativeLinearService.InitiativeLinearService;
     const plans = yield* InitiativePlanService.InitiativePlanService;
+    const controls = yield* InitiativeQueueControl.InitiativeQueueControl;
     const tasks = yield* InitiativeTaskService.InitiativeTaskService;
     const store = yield* InitiativeStore.InitiativeStore;
     const accounts = yield* IssueTrackerBindings.IssueTrackerBindingsRepository;
@@ -568,6 +616,24 @@ const makeKit = (linear: FakeLinear, outside: Outside) =>
         takeOffHold: (id: string) => plans.takeOffHold({ initiativeId, id: taskId(id) }),
         continueQueue: (stoppedAt: string) => plans.continueQueue({ initiativeId, stoppedAt }),
         setWorkerLimit: (limit: number) => plans.setWorkerLimit({ initiativeId, limit }),
+        /** What the coordinator does to its queue. Each call is a new request unless it has an id. */
+        control: (
+          input: Omit<
+            Parameters<typeof controls.control>[0],
+            "initiativeId" | "reason" | "requestId"
+          > & { readonly reason?: string; readonly requestId?: string },
+        ) =>
+          Effect.suspend(() =>
+            controls.control({
+              initiativeId,
+              reason: "The disk is almost full",
+              requestId: `request:${kit}:${(events += 1)}`,
+              ...input,
+            }),
+          ),
+        readQueue: (page: { readonly offset?: number }) => controls.read(initiativeId, page.offset),
+        lift: (seq: number) => controls.lift({ initiativeId, seq }),
+        queueHistory: Effect.map(controls.history(initiativeId), ({ actions }) => actions),
         /** The tasks with their plans, and the queue, as a client's list shows them. */
         planned: tasks.list(initiativeId, { plans: true }),
         followPlanned: tasks.subscribeList(initiativeId, { plans: true }),

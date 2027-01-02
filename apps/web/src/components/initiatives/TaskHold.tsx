@@ -56,7 +56,7 @@ const BASE_WAITS: Record<Extract<InitiativeTaskWait, { kind: "base" }>["reason"]
 
 /** What holds back a task itself. The others need more than a fixed text. */
 const OWN_CAUSES: Record<
-  Exclude<TaskHoldCause, PrerequisiteCause | "issue" | "no-base">,
+  Exclude<TaskHoldCause, PrerequisiteCause | "issue" | "no-base" | "coordinator-hold">,
   string | null
 > = {
   slot: msg("Waits for a free worker"),
@@ -116,6 +116,7 @@ const REMEDIES: Record<Exclude<TaskHoldRemedy, "wait" | "remove-dependency">, st
   resume: msg("Resume the initiative."),
   restore: msg("Unarchive the initiative."),
   continue: msg("Select Continue."),
+  "lift-hold": msg("Select Lift in the Tasks tab to end the coordinator's hold."),
   "answer-coordinator": msg("If the coordinator asks something, answer it."),
   "message-coordinator": msg("Send the coordinator a message."),
   "check-issue": msg("Check the issue in Linear."),
@@ -124,6 +125,7 @@ const REMEDIES: Record<Exclude<TaskHoldRemedy, "wait" | "remove-dependency">, st
 /** These hold back every task alike, so no task is named with them. */
 const SHARED_REMEDIES: ReadonlyArray<TaskHoldRemedy> = [
   "free-space",
+  "lift-hold",
   "answer-coordinator",
   "message-coordinator",
 ];
@@ -169,6 +171,14 @@ function RetryWait({ at, message }: { readonly at: string; readonly message: str
       </span>
     </>
   );
+}
+
+function HeldWait({ until }: { readonly until: string | undefined }) {
+  const gt = useGT();
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
+  return until === undefined
+    ? gt`The coordinator is holding new tasks`
+    : gt`The coordinator is holding new tasks until ${{ time: formatDateTimeTimestamp(until, timestampFormat) }}`;
 }
 
 /** What the user can do about the task that `its` names, null when there is nothing to do. */
@@ -287,6 +297,9 @@ function HoldCause({
   const m = useMessages();
   if (cause === "issue") {
     return waiting?.kind === "issue" ? m(ISSUE_WAITS[waiting.mark]) : null;
+  }
+  if (cause === "coordinator-hold") {
+    return <HeldWait until={at} />;
   }
   const isNamed = taskId !== undefined && titles.has(taskId);
   if (cause === "no-base") {
