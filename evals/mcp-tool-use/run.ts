@@ -118,6 +118,7 @@ import {
 } from "../../apps/server/src/initiatives/runInterview.ts";
 import { EnvironmentToolkit } from "../../apps/server/src/mcp/toolkits/environment/tools.ts";
 import { HtmlToolkit } from "../../apps/server/src/mcp/toolkits/html/tools.ts";
+import { InitiativeInterviewToolkit } from "../../apps/server/src/mcp/toolkits/initiativeInterview/tools.ts";
 import {
   InitiativeRunReportToolkit,
   InitiativeRunToolkit,
@@ -710,6 +711,7 @@ const sourceTools = (initiativeTasks: { readonly tools: Record<string, Tool.Any>
     initiativeTasks,
     InitiativeRunToolkit,
     InitiativeRunReportToolkit,
+    InitiativeInterviewToolkit,
     InitiativeLinearToolkit,
   ].flatMap((toolkit): ReadonlyArray<Tool.Any> => Object.values(toolkit.tools));
 const t3SourceTools = sourceTools(InitiativeTaskToolkit);
@@ -2409,6 +2411,10 @@ export const t3Default = (
         : { id: input.id ?? `decision-${sample.nextInitiativeTask++}`, note: "Saved." };
     case "initiative_run_report":
       return { note: "Noted." };
+    case "initiative_interview_read":
+      return { code: "invalid_request", message: "This initiative has had no autonomous run." };
+    case "initiative_interview_recover":
+      return { done: false, outcome: "Not done: This run is no longer the current one." };
     case "initiative_task_read":
       return { code: "invalid_request", message: "Task not found." };
     case "initiative_task_create":

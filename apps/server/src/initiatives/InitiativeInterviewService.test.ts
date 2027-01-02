@@ -1,3 +1,4 @@
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { expect, it } from "@effect/vitest";
 import { NodeId, RunId, RuntimeRequestId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
@@ -18,9 +19,12 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import { type HeldPullRequestKit, withoutGit } from "../../testkit/HeldPullRequestHarness.ts";
 import { taskId } from "../../testkit/InitiativeLinearHarness.ts";
-import { follow, judged, refusal } from "../../testkit/InitiativeRunHarness.ts";
+import { follow, judged, projectId, refusal } from "../../testkit/InitiativeRunHarness.ts";
 import { taskPlanRow } from "../../testkit/InitiativeRunRows.ts";
+import * as McpToolServer from "../../testkit/McpToolServer.ts";
 import { layerRunPullRequestPolicy } from "../../testkit/PullRequestServiceHarness.ts";
+import * as InterviewHandlers from "../mcp/toolkits/initiativeInterview/handlers.ts";
+import { InitiativeInterviewToolkit } from "../mcp/toolkits/initiativeInterview/tools.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as InitiativeInterviewService from "./InitiativeInterviewService.ts";
 import * as InitiativeRunFeed from "./InitiativeRunFeed.ts";
@@ -3188,5 +3192,148 @@ it.effect("a closed interview holds everything until it is opened again", () =>
         reason: "not-found",
       });
     }),
+  ),
+);
+
+const READ = "initiative_interview_read";
+const RECOVER = "initiative_interview_recover";
+
+/** The interview's tools on a real `/mcp`. */
+const serveInterviewTools = ({ service }: Pick<InterviewKit, "service">) =>
+  McpToolServer.serveTools(InitiativeInterviewToolkit, InterviewHandlers.layer).pipe(
+    Effect.provideService(InitiativeInterviewService.InitiativeInterviewService, service),
+  );
+
+it.effect("the coordinator's agent reads why Finish is blocked and has the check tried again", () =>
+  withFailedCheck((kit) =>
+    Effect.gen(function* () {
+      const { run, current } = kit;
+      const agentOf = yield* serveInterviewTools(kit);
+      yield* kit.startTurn(run.thread);
+      const lead = yield* agentOf(run.initiativeId);
+      expect(yield* lead.tools).toEqual([READ, RECOVER]);
+      const before = yield* current;
+      const found = (yield* lead.call(READ, {})) as InitiativeInterviewService.InterviewDiagnosis;
+      expect(found).toEqual(yield* kit.service.diagnose(run.initiativeId));
+      expect(found).toMatchObject({
+        blockers: [{ kind: "answers" }],
+        unanswered: [{ question: "Dates?" }],
+        check: { state: "failed", note: expect.stringContaining("doesn't keep the user") },
+      });
+      expect(yield* current).toEqual(before);
+
+      const input = { runId: found.runId, ...found.recoveries[0]!, reason: "Its provider failed." };
+      for (const reason of [undefined, "  ", "x".repeat(501)]) {
+        expect(yield* lead.call(RECOVER, { ...input, reason })).toEqual(expect.any(String));
+      }
+      for (const action of ["finish", "close", "answer", "allow"]) {
+        expect(yield* lead.call(RECOVER, { ...input, action })).toEqual(expect.any(String));
+      }
+      expect(yield* lead.call(RECOVER, { ...input, runId: "older" })).toEqual({
+        done: false,
+        outcome: expect.stringMatching(/^Not done: .*no longer the current one/),
+      });
+      expect(yield* current).toEqual(before);
+
+      const done = { done: true, outcome: expect.stringContaining("check") };
+      expect(yield* lead.call(RECOVER, input)).toEqual(done);
+      const retried = yield* current;
+      expect(retried).toMatchObject({ reviewState: "running", reviewTries: 4, state: "ended" });
+      expect(yield* (yield* agentOf(run.initiativeId)).call(RECOVER, input)).toEqual({
+        done: false,
+        outcome: "Not done: A check is already under way.",
+      });
+      expect(yield* current).toEqual(retried);
+      expect(yield* run.decisions).toEqual({
+        "Dates?": { answer: null, changedTo: null, reworkState: null },
+      });
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  ),
+);
+
+it.effect("nobody but the initiative's own coordinator reads or recovers the interview", () =>
+  withFailedCheck((kit) =>
+    Effect.gen(function* () {
+      const { run, current, service } = kit;
+      const agentOf = yield* serveInterviewTools(kit);
+      const other = yield* kit.createInitiative("release");
+      const ordinary = yield* kit.createThread("ordinary", projectId);
+      const { id: worker } = yield* kit
+        .worker("worker", run.initiativeId)
+        .pipe(Effect.tap(kit.startTurn));
+      yield* kit.startTurn(ordinary);
+      const input = {
+        runId: run.runId,
+        action: "retry-check",
+        target: "check",
+        reason: "Its provider failed.",
+      };
+      const before = yield* current;
+      for (const id of [worker, ordinary.id]) {
+        const agent = yield* agentOf(id);
+        expect(yield* agent.tools).toEqual([]);
+        expect(yield* agent.call(RECOVER, input)).toBe(`Tool '${RECOVER}' not found`);
+      }
+      // Hiding a tool isn't what protects the run: the handler refuses these callers too.
+      const attempt = (
+        caller: Parameters<typeof McpToolServer.handleAs>[2],
+        tool: typeof READ | typeof RECOVER,
+      ) =>
+        McpToolServer.handleAs(
+          InitiativeInterviewToolkit,
+          InterviewHandlers.layer,
+          caller,
+          tool,
+          tool === READ ? {} : input,
+        ).pipe(
+          Effect.provideService(InitiativeInterviewService.InitiativeInterviewService, service),
+        );
+      const client = { sessionId: "client", label: "client", access: "auto" } as const;
+      const denied = { code: "capability_denied" };
+      const outside = { code: "invalid_request", message: expect.stringContaining("not part of") };
+      for (const [caller, read, recovered] of [
+        [McpToolServer.threadCaller(worker), denied, denied],
+        [McpToolServer.threadCaller(ordinary.id), outside, outside],
+        [{ thread: undefined, client }, outside, outside],
+        [{ thread: undefined, client: { ...client, linked: true } }, outside, denied],
+        [{ thread: undefined, client: { ...client, access: "read-only" } }, outside, denied],
+      ] as const) {
+        expect(yield* attempt(caller, READ)).toMatchObject(read);
+        expect(yield* attempt(caller, RECOVER)).toMatchObject(recovered);
+      }
+
+      const lead = yield* agentOf(other.initiativeId);
+      yield* kit.startTurn(other.thread);
+      expect(yield* lead.call(READ, {})).toMatchObject({ code: "invalid_request" });
+      expect(yield* lead.call(RECOVER, input)).toMatchObject({ done: false });
+      expect(yield* current).toEqual(before);
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  ),
+);
+
+it.effect("the coordinator's agent has only an accepted finish settled", () =>
+  withAccepted((kit) =>
+    Effect.gen(function* () {
+      const { run, fingerprint } = kit;
+      const agentOf = yield* serveInterviewTools(kit);
+      yield* kit.startTurn(run.thread);
+      const lead = yield* agentOf(run.initiativeId);
+      const resume = (target: string) =>
+        lead.call(RECOVER, {
+          runId: run.runId,
+          action: "resume-finish",
+          target,
+          reason: "It was interrupted.",
+        });
+      expect(yield* resume("another")).toMatchObject({ done: false });
+      expect(kit.writes()).toEqual([]);
+      expect(yield* resume(fingerprint)).toEqual({
+        done: true,
+        outcome: "T3 has settled what the user finished.",
+      });
+      expect(kit.writes()).toEqual(["ready #2"]);
+      expect(yield* resume(fingerprint)).toMatchObject({ done: false });
+      expect(kit.writes()).toEqual([]);
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   ),
 );
