@@ -53,7 +53,8 @@ it.each<
     worker: Shell,
     helpers: ReadonlyArray<OrchestrationV2ThreadShell>,
     reported: ReturnType<typeof reports>,
-    stage: [phase: string, minute: number] | null,
+    /** `reviewers` when the time is that of the longest-running of them. */
+    stage: [phase: string, minute: number, reviewers?: number] | null,
     waitsFor: unknown,
   ]
 >([
@@ -95,8 +96,24 @@ it.each<
     parked,
     [helper("reviewer", 5)],
     reports("implementation", 2),
-    ["review", 5],
+    ["review", 5, 1],
     { kind: "reviewers", count: 1 },
+  ],
+  [
+    "a run that ended with a reviewer and another helper left",
+    parked,
+    [helper("reviewer", 5), helper("tester", 6, unnamed)],
+    [],
+    ["review", 5, 1],
+    { kind: "helpers", count: 2 },
+  ],
+  [
+    "a wait for one of two helpers, which it does not name",
+    { ...working, blockedOnThreadWait: true },
+    [helper("reviewer", 5), helper("tester", 6, unnamed)],
+    reports("implementation", 8),
+    ["implementation", 8],
+    { kind: "thread" },
   ],
   [
     "a run that ended with another helper left",
@@ -111,7 +128,23 @@ it.each<
     working,
     [helper("late", 7), helper("early", 5), helper("finished", 3, done)],
     reports("implementation", 2),
-    ["review", 5],
+    ["review", 5, 2],
+    null,
+  ],
+  [
+    "the later reviewer once the earlier one finished",
+    working,
+    [helper("late", 14), helper("early", 0, done)],
+    [],
+    ["review", 14, 1],
+    null,
+  ],
+  [
+    "reviewers from before and after the report",
+    working,
+    [helper("late", 14), helper("early", 1)],
+    reports("fixing", 8),
+    ["review", 1, 2],
     null,
   ],
   [
@@ -128,7 +161,7 @@ it.each<
     [helper("reviewer", 5)],
     reports("review", 2),
     ["review", 2],
-    { kind: "reviewers", count: 1 },
+    { kind: "thread" },
   ],
   [
     "a reviewer of another worker",
@@ -152,7 +185,7 @@ it.each<
   ],
 ])("says what a worker does and waits for: %s", (_, worker, helpers, reported, stage, waitsFor) => {
   expect(initiativeWorkerActivity({ ...v2ThreadShell, ...worker }, helpers, reported)).toEqual({
-    stage: stage && { phase: stage[0], startedAt: at(stage[1]) },
+    stage: stage && { phase: stage[0], startedAt: at(stage[1]), reviewers: stage[2] ?? 0 },
     waitsFor,
   });
 });

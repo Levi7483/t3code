@@ -10,7 +10,7 @@ import { page } from "vite-plus/test/browser";
 
 import "~/index.css";
 
-import { addThread, type FakeDriver, liveValue } from "../../../test/fakeEnvironment";
+import { addThread, type FakeDriver, type FakeThread, liveValue } from "../../../test/fakeEnvironment";
 import { fakeInitiative, running, serveInitiative } from "../../../test/initiativeFixtures";
 import { openApp } from "../../../test/openApp";
 
@@ -89,4 +89,56 @@ it("each working thread shows its own stage and time, and none once it ends or t
   stages.update(() => null);
   await row(search).not.toMatch(/Fixing issues/);
   await row(search).toMatch(/Working/);
+});
+
+it("a reviewer's time is named as its own, and a wait for an unknown thread names none", async () => {
+  const { initiative, coordinator, worker } = fakeInitiative("reviewers");
+  const menu = running(worker("menu", "Update the menu"));
+  const helper = (name: string, minutes: number, role: "review" | "test"): FakeThread => {
+    const thread = running(worker(name, name));
+    return {
+      ...thread,
+      workerOf: menu.id,
+      shell: {
+        ...thread.shell,
+        activityRunStatus: "running",
+        activityRunStartedAt: DateTime.makeUnsafe(ago(minutes)),
+        lineage: {
+          rootThreadId: initiative.id,
+          parentThreadId: menu.id,
+          relationshipToParent: "subagent",
+          role,
+        },
+      },
+    };
+  };
+  const first = helper("first", 15, "review");
+  const waiting = { ...menu, shell: { ...menu.shell, blockedOnThreadWait: true } };
+  using _server = serveInitiative(initiative, [
+    coordinator,
+    waiting,
+    first,
+    helper("second", 1, "review"),
+    helper("tester", 1, "test"),
+  ]);
+  await page.viewport(1400, 900);
+  await using _app = await openApp("/initiatives");
+  await page.getByRole("main").getByText(initiative.name, { exact: true }).click();
+  const row = () =>
+    expect.poll(() => document.querySelector("[data-worker-row]")?.textContent ?? "no row");
+  await row().toMatch(/Reviewing · longest-running reviewer\s*15m/);
+  await row().toMatch(/Waiting for another thread\./);
+  await row().not.toMatch(/Waiting for (the|\d+) reviewer/);
+
+  addThread({
+    ...first,
+    shell: {
+      ...first.shell,
+      status: "completed",
+      activeRunId: null,
+      activityRunStatus: null,
+      activityRunStartedAt: null,
+    },
+  });
+  await row().toMatch(/Reviewing · current reviewer\s*1m/);
 });
