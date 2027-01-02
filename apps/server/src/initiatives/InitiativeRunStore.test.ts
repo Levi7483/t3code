@@ -26,7 +26,7 @@ import {
   runId,
   withRuns,
 } from "../../testkit/InitiativeRunHarness.ts";
-import { pullRequestsTouched } from "./runInterview.ts";
+import { pullRequestsTouched, reviewCovers } from "./runInterview.ts";
 
 /** What names a question that T3 caught. */
 const request = {
@@ -1443,6 +1443,65 @@ it.effect("E9: only the independent check can weaken what it found", () =>
         undoable: true,
         reason: complete.reason,
       });
+    }),
+  ),
+);
+
+it.effect("the independent check turns a mislabeled permission into a one-way decision", () =>
+  withRuns((kit) =>
+    Effect.gen(function* () {
+      const { runs } = kit;
+      const { lead, single, reviewer, runId: id } = yield* withTeam(kit);
+      const save = (question: string) =>
+        runs.record({ ...step, threadId: single, source: "agent", question, group: "Skills" });
+      const wrong = [
+        (yield* save("Sync the skill?")).decision,
+        (yield* save("Sync the config?")).decision,
+      ];
+      const { decision: fine } = yield* save("Install the skill?");
+      // Allowed before the check was done, and nobody was told yet.
+      yield* kit.setDecision(wrong[1]!.decisionId, { answer: "keep", answered_at: at(1) });
+      const covers = Effect.gen(function* () {
+        return reviewCovers(yield* runs.pullRequests(id), yield* runs.decisions(id));
+      });
+      const from = ["running"] as const;
+      yield* runs.move({ runId: id, from, to: "running", values: { reviewCovers: yield* covers } });
+
+      const correct = (threadId: ThreadId, decisionId: InitiativeRunDecisionId) =>
+        runs.record({
+          threadId,
+          source: "agent",
+          id: decisionId,
+          kind: "decision",
+          undoable: false,
+          consequence: CONSEQUENCE,
+          confidence: "high",
+        });
+      expect((yield* refusal(correct(lead, wrong[0]!.decisionId))).reason).toBe("invalid");
+      for (const { decisionId, question } of wrong) {
+        const { decision } = yield* correct(reviewer, decisionId);
+        expect(decision).toMatchObject({
+          question,
+          kind: "decision",
+          source: "reviewer",
+          header: "",
+          undoable: false,
+          answer: null,
+          answeredAt: null,
+        });
+        expect(isPermission(decision)).toBe(false);
+        expect(isAnswerRequired(decision)).toBe(true);
+        const weaken = {
+          threadId: single,
+          source: "agent",
+          id: decisionId,
+          undoable: true,
+        } as const;
+        expect((yield* refusal(runs.record(weaken))).reason).toBe("invalid");
+      }
+      expect((yield* runs.decisions(id)).filter(isPermission)).toEqual([fine]);
+      // Its own correction is nothing new to check.
+      expect((yield* runs.current(lead))?.reviewCovers).toBe(yield* covers);
     }),
   ),
 );

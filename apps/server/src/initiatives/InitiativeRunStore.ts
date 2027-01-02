@@ -50,7 +50,13 @@ import {
   threadPullRequestKeysEqual,
 } from "../sourceControl/threadPullRequests.ts";
 import * as InitiativeStore from "./InitiativeStore.ts";
-import { decisionId, decisionsMeant, missingFields, sameTasks } from "./runInterview.ts";
+import {
+  decisionId,
+  decisionsMeant,
+  missingFields,
+  reviewCovers,
+  sameTasks,
+} from "./runInterview.ts";
 
 const Text = Schema.NullOr(Schema.String);
 
@@ -1042,7 +1048,16 @@ const make = Effect.gen(function* () {
           if (existing === undefined && input.id !== undefined) {
             return yield* refuse("not-found", "There is no decision with this id in this run.");
           }
-          if (existing !== undefined && existing.answer !== null) {
+          const wasPermission = existing !== undefined && isPermission(existing);
+          // The user may have allowed it before the check was done. Only finishing tells anyone.
+          const corrects =
+            isReviewer &&
+            byAgent &&
+            wasPermission &&
+            (input.kind ?? "decision") === "decision" &&
+            input.undoable === false &&
+            (existing.answer === null || existing.round === run.round);
+          if (existing !== undefined && existing.answer !== null && !corrects) {
             return {
               outcome: "answered" as const,
               decision: withWorkersTasks(existing, tasks),
@@ -1091,12 +1106,11 @@ const make = Effect.gen(function* () {
             );
           }
           const asksPermission = byAgent && input.kind === "permission";
-          const wasPermission = existing !== undefined && isPermission(existing);
           if (
             byAgent &&
             ((asksPermission &&
               (existing?.kind === "decision" || existing?.source === "question")) ||
-              (wasPermission && saying.kind === "decision"))
+              (wasPermission && saying.kind === "decision" && !corrects))
           ) {
             return yield* refuse(
               "invalid",
@@ -1113,7 +1127,8 @@ const make = Effect.gen(function* () {
             }
           }
           const { consequence, group, ...texts } = yield* checkTexts(saying);
-          const isPermitted = asksPermission || (wasPermission && saying.kind === undefined);
+          const isPermitted =
+            asksPermission || (wasPermission && saying.kind === undefined && !corrects);
           const decides =
             byAgent &&
             existing?.kind === "left-for-you" &&
@@ -1122,7 +1137,9 @@ const make = Effect.gen(function* () {
           const kind =
             isPermitted || saying.kind === "permission"
               ? "left-for-you"
-              : (saying.kind ?? (decides ? "decision" : (existing?.kind ?? "decision")));
+              : corrects
+                ? "decision"
+                : (saying.kind ?? (decides ? "decision" : (existing?.kind ?? "decision")));
           const undoable = input.undoable ?? existing?.undoable ?? null;
           const saidNow = consequence ?? splitConsequence(texts.reason ?? null).consequence;
           const saidConsequence =
@@ -1216,6 +1233,13 @@ const make = Effect.gen(function* () {
           }
 
           if (existing !== undefined) {
+            const readCovers = Effect.gen(function* () {
+              return reviewCovers(
+                yield* readPullRequests(sql`run_id = ${runId}`),
+                yield* readDecisions(runId),
+              );
+            });
+            const isCovered = corrects && run.reviewCovers === (yield* readCovers);
             yield* noteChange(
               runId,
               yield* saveRow(
@@ -1225,9 +1249,28 @@ const make = Effect.gen(function* () {
                   WHERE run_id = ${runId} AND decision_id = ${existing.decisionId}
                 `,
                 yield* encodeDecision(existing),
-                yield* encodeDecision({ ...existing, ...passed, kind }),
+                yield* encodeDecision({
+                  ...existing,
+                  ...passed,
+                  kind,
+                  ...(corrects
+                    ? {
+                        source: "reviewer" as const,
+                        answer: null,
+                        answerText: null,
+                        answeredAt: null,
+                      }
+                    : {}),
+                }),
               ),
             );
+            // What the check corrected itself needs no second check.
+            if (isCovered) {
+              yield* sql`
+                UPDATE initiative_runs SET review_covers = ${yield* readCovers}
+                WHERE run_id = ${runId}
+              `;
+            }
             const updated = yield* readDecision(runId, existing.decisionId);
             return {
               outcome: "updated" as const,
