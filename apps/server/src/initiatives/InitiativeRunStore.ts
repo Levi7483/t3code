@@ -1094,14 +1094,13 @@ const make = Effect.gen(function* () {
             isReviewer &&
             byAgent &&
             existing !== undefined &&
-            !wasPermission &&
+            !corrects &&
             existing.source !== "reviewer" &&
-            input.undoable === false &&
-            existing.undoable !== false
+            existing.threadId !== threadId
           ) {
             return yield* refuse(
               "invalid",
-              "Whoever saved this could make it reversible again. Save that it can't be undone as a finding of its own: a new item without this id, with a differently worded question.",
+              "Another agent saved this and could change it back. Save what you found as a finding of its own: a new item without this id, with a differently worded question. Only an action that can't be undone is corrected by its id, with kind decision, undoable false, consequence and confidence.",
             );
           }
           if (isReviewer && byAgent && existing === undefined && input.question !== undefined) {

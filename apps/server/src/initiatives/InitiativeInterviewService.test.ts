@@ -18,7 +18,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import { type HeldPullRequestKit, withoutGit } from "../../testkit/HeldPullRequestHarness.ts";
 import { taskId } from "../../testkit/InitiativeLinearHarness.ts";
-import { follow, refusal } from "../../testkit/InitiativeRunHarness.ts";
+import { follow, judged, refusal } from "../../testkit/InitiativeRunHarness.ts";
 import { taskPlanRow } from "../../testkit/InitiativeRunRows.ts";
 import { layerRunPullRequestPolicy } from "../../testkit/PullRequestServiceHarness.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -1038,6 +1038,41 @@ it.effect("E4 and E5: each action is allowed by itself, as the user saw it", () 
   ),
 );
 
+it.effect("an Allow doesn't count once a detail of the options it showed has changed", () =>
+  withInterview(({ start, service, serve, runs, decide }) =>
+    Effect.gen(function* () {
+      const run = yield* start({ a: { number: 1 } });
+      const options = [judged("link.sh", { change: "none" }), judged("copy.sh")];
+      const decisionId = yield* run.decide("a", "Install the skill here", {
+        ...permission("Skill", "link.sh"),
+        options: options.map((option, index) => ({ ...option, recommended: index === 0 })),
+      });
+      yield* run.end;
+      const { service: server } = yield* serve;
+      const allowing = Effect.map(run.interview, ({ decisions: [shown] }) => {
+        const { round, choice, answeredAt, version } = shown!;
+        return { ...run.ref, ...allow, decisionId, round, choice, answeredAt, version: version! };
+      });
+      const seen = yield* allowing;
+      const [first, second] = (yield* runs.decisions(run.runId))[0]!.options;
+      yield* decide(run.worker("a"), {
+        kind: "permission",
+        id: decisionId,
+        choice: undefined,
+        question: undefined,
+        options: [{ ...first!, risks: "It replaces yours." }, second!],
+      });
+      expect(yield* refusal(server.answer(seen))).toEqual({
+        reason: "changed",
+        message: "The agent changed this action. Look at it again.",
+      });
+      expect((yield* runs.decisions(run.runId))[0]!.answer).toBeNull();
+      yield* server.answer(yield* allowing);
+      expect((yield* runs.decisions(run.runId))[0]!.answer).toBe("keep");
+    }),
+  ),
+);
+
 it.effect("an action can be allowed in a later interview, but not taken back once told", () =>
   withInterview(({ start, service, coordinator, runs, setDecision }) =>
     Effect.gen(function* () {
@@ -1611,6 +1646,38 @@ it.effect("Keep after all doesn't end a run with an allowed action that nobody w
       expect(coordinator.told[2]!.text).toContain("Prepared: link.sh");
     }),
   ),
+);
+
+it.effect.each(["an action that wasn't allowed yet", "a check that still runs"] as const)(
+  "Keep after all doesn't end a run with %s",
+  (left) =>
+    withInterview((kit) =>
+      Effect.gen(function* () {
+        const { service, runs } = kit;
+        const run = yield* kit.start({ a: {} });
+        const changed = yield* run.decide("a", "Color?");
+        yield* run.end;
+        yield* service.answer({ ...run.ref, decisionId: changed, answer: "change", text: "Blue" });
+        yield* run.finish;
+        if (left === "a check that still runs") {
+          yield* runs.move({
+            runId: run.runId,
+            from: ["rework"],
+            to: "rework",
+            values: { reviewState: "running" },
+          });
+        } else {
+          yield* run.decide("a", "Install the skill here", permission("Skill", "link.sh"));
+          yield* run.review;
+        }
+        yield* service.keepAfterAll({ ...run.ref, decisionId: changed, round: 1 });
+        yield* run.settle;
+        expect(yield* run.state).toBe("rework");
+        yield* run.review;
+        yield* run.finish;
+        expect(yield* run.state).toBe("finished");
+      }),
+    ),
 );
 
 it.effect("no interview is finished while a worker or its helper isn't done", () =>

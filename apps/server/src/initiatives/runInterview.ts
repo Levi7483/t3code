@@ -589,11 +589,11 @@ export const decisionVersion = ({
   kind,
   header,
   question,
-  options,
   choice,
   reason,
   evidence,
   confidence,
+  options,
   undoable,
   changedTo,
   reworkState,
@@ -607,11 +607,11 @@ export const decisionVersion = ({
     kind,
     header,
     question,
-    options,
     choice,
     reason,
     evidence,
     confidence,
+    options,
     undoable,
     changedTo,
     reworkState,
@@ -665,22 +665,32 @@ export const interviewFingerprint = (
 /** An action in an interview, with what tells it from what is left for the user. */
 type AskedDecision = AnsweredDecision & Pick<ReviewedDecision, "header" | "choice">;
 
-/** Whether this interview is the first that could tell the coordinator of an action as it is now. */
+/** Whether an action came or changed in this round, or was allowed in it and nobody was told yet. */
 export const hasNewPermission = (decisions: ReadonlyArray<AskedDecision>, round: number) =>
   decisions.some((decision) => decision.round === round && isPermission(decision));
 
 /**
  * Whether the interview needs the independent check: always the first one, and a later one when
- * reworked or new pull requests could come out of it, or an action that no check has seen. Whoever
+ * reworked or new pull requests could come out of it, or an action that no check has seen. One that
+ * runs is always waited for, as it can correct the only such action and still find more. Whoever
  * starts that check goes by this and `isReviewed`, or an interview could wait for one that never
  * comes.
  */
 export const isReviewNeeded = (
-  { state, round }: { readonly state: InitiativeRunState; readonly round: number },
+  {
+    state,
+    round,
+    reviewState,
+  }: {
+    readonly state: InitiativeRunState;
+    readonly round: number;
+    readonly reviewState: InitiativeRunReviewState | null;
+  },
   decisions: ReadonlyArray<AskedDecision>,
   prs: ReadonlyArray<HeldPullRequest>,
 ) =>
   state === "ended" ||
+  reviewState === "running" ||
   hasNewPermission(decisions, round) ||
   decisions.some(({ reworkState }) => reworkState === "ready") ||
   releaseOf(

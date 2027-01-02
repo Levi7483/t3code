@@ -1358,6 +1358,48 @@ it.effect("an action awaiting permission is checked also when the run has no pul
   ),
 );
 
+it.effect("a check that corrects the only new action of the rework still goes on to its end", () =>
+  withRunService((kit) =>
+    Effect.gen(function* () {
+      const server = yield* kit.serve;
+      const run = yield* endedRun(kit, server);
+      const { runId } = run.ref;
+      const values = { round: 2, reviewState: "done" } as const;
+      yield* kit.runs.move({ runId, from: ["ended"], to: "rework", values });
+      yield* kit.runs.updateDecision(runId, run.decision.decisionId, {
+        answer: "change",
+        answerText: "Luxon",
+        reworkState: "waiting",
+      });
+      const { decision } = yield* kit.decide(run.worker, {
+        kind: "permission",
+        question: "Sync the skill",
+        choice: "sync.sh",
+        undoable: true,
+      });
+      yield* kit.endTurn(run.worker);
+      yield* TestClock.adjust("2 minutes");
+      expect(kit.reviews).toHaveLength(1);
+      const { threadId } = yield* run.review;
+      yield* kit.runs.record({
+        threadId: threadId!,
+        source: "agent",
+        id: decision.decisionId,
+        kind: "decision",
+        undoable: false,
+        consequence: "Others get it.",
+        confidence: "high",
+      });
+      yield* TestClock.adjust("2 minutes");
+      expect(yield* run.review).toMatchObject({ state: "running" });
+      yield* kit.endTurn(threadId!);
+      yield* TestClock.adjust("2 minutes");
+      expect(yield* run.review).toMatchObject({ state: "done" });
+      expect(kit.reviews).toHaveLength(1);
+    }),
+  ),
+);
+
 it.effect("the check is given up after three tries", () =>
   withRunService((kit) =>
     Effect.gen(function* () {

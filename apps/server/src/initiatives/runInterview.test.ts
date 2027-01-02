@@ -606,9 +606,11 @@ describe("what Finish needs", () => {
 
   it("needs another check after rework or a new pull request, not for one still waiting", () => {
     const reworking = [decided(waiting)];
-    const rework = { state: "rework", round: 1 } as const;
+    const rework = { state: "rework", round: 1, reviewState: "done" } as const;
     expect(isReviewNeeded({ ...rework, state: "ended" }, [], [])).toBe(true);
     expect(isReviewNeeded(rework, reworking, [held(1)])).toBe(false);
+    // One that runs can still find something, also once it corrected the only new action.
+    expect(isReviewNeeded({ ...rework, reviewState: "running" }, reworking, [held(1)])).toBe(true);
     expect(isReviewNeeded(rework, reworking, [held(1), held(2)])).toBe(true);
     expect(isReviewNeeded(rework, reworking, [held(2, { seenState: "closed" })])).toBe(false);
     expect(isReviewNeeded(rework, [decided({ reworkState: "ready" })], [])).toBe(true);
@@ -883,6 +885,7 @@ it("is another version once anything changed that the user goes by when they all
     { question: "Sync the skill" },
     { choice: "./fleet sync" },
     { reason: "Can't be undone later: Others get it.\n\nIt is ready." },
+    { options: [{ label: "Wait", description: "Until the release" }] },
     { evidence: "Not tried." },
     { confidence: "low" },
     { undoable: null },
@@ -894,7 +897,7 @@ it("is another version once anything changed that the user goes by when they all
   const versions = [seen, ...changes.map((change) => ({ ...seen, ...change }))].map(
     decisionVersion,
   );
-  expect(new Set(versions).size).toBe(13);
+  expect(new Set(versions).size).toBe(14);
   expect(decisionVersion({ ...seen })).toBe(versions[0]);
 });
 
