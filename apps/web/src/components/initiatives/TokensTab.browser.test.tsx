@@ -5,7 +5,7 @@ import { InitiativeTaskId } from "@t3tools/contracts/initiativeTask";
 import type { InitiativeUsage, InitiativeUsageAmount } from "@t3tools/contracts/initiativeUsage";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
@@ -44,7 +44,10 @@ const amount = (
 
 it("shows tokens by kind, worker and model, reads them again on request, and says what is missing", async () => {
   const { initiative, coordinator, worker } = fakeInitiative("tokens");
-  const builder = worker("builder", "Build the landing page");
+  const builder = worker(
+    "builder",
+    "Build a landing page for the spring collection and check every link on mobile",
+  );
   const chat = amount(10_000, 400_000, 2_000, 0.5);
   const building = amount(200_000, 3_000_000, 40_000, 4.25);
   const old = amount(0, 0, 1_000, 0, { unsplitInputTokens: 90_000, unpricedTokens: 91_000 });
@@ -161,7 +164,23 @@ it("shows tokens by kind, worker and model, reads them again on request, and say
   expect(cells("By task and worker", /Landing page.*50K by its helpers/)).toHaveLength(5);
   expect(cells("By task and worker", /^The initiative's own chat/)).toHaveLength(5);
   expect(cells("By task and worker", /^Deleted worker/)).toHaveLength(5);
+  const workerTable = page.getByRole("table", { name: "By task and worker" });
+  const link = workerTable.getByRole("link", { name: builder.title }).element();
+  const input = workerTable.getByRole("cell", { name: "200K" }).element();
+  expect(link.getBoundingClientRect().right).toBeLessThanOrEqual(
+    input.getBoundingClientRect().left,
+  );
+  const heading = page.getByRole("button", { name: "By task and worker" });
+  await heading.click();
+  await expect.element(heading).toHaveAttribute("aria-expanded", "false");
+  await expect.element(workerTable).not.toBeInTheDocument();
+  await expect.element(page.getByText("3.74M tokens")).toBeVisible();
+  expect(cells("By kind of work", /^Total/)).toEqual(["210K", "3.40M", "90K", "43K", "$4.75"]);
   expect(cells("By model", /^Model not reported/)).toHaveLength(5);
+  await expect.element(heading).toHaveFocus();
+  await userEvent.keyboard("{Enter}");
+  await expect.element(heading).toHaveAttribute("aria-expanded", "true");
+  await expect.element(workerTable).toBeVisible();
   await expect.element(page.getByText(/^1 turn is still running/)).toBeVisible();
   await expect.element(page.getByText(/^2 turns ended without a token count/)).toBeVisible();
   await expect.element(page.getByText(/^In 1 turn, not all of the helpers' share/)).toBeVisible();

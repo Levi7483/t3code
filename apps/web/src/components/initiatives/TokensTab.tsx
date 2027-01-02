@@ -17,6 +17,7 @@ import { textDirection } from "~/textDirection";
 import { buildThreadRouteParams } from "~/threadRoutes";
 import { RelativeTime } from "../RelativeTime";
 import { Button, InlineButton } from "../ui/button";
+import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { RefreshIcon } from "../ui/refresh-icon";
 import { NotLoaded, PanelMessage, UpdatesStopped } from "./PanelMessage";
@@ -312,35 +313,35 @@ function Breakdown({
           };
         })}
       />
-      <div className="flex flex-col items-start gap-1">
-        <UsageTable
-          title={gt`By task and worker`}
-          columns={columns}
-          rows={[
-            ...rows.slice(0, shown),
-            ...(isLastPage && otherThreads.count > 0
-              ? [
-                  {
-                    key: "others",
-                    label: gt`${plural(
-                      { count: otherThreads.count },
-                      {
-                        one: part`${{ count: otherThreads.count }} more worker`,
-                        other: part`${{ count: otherThreads.count }} more workers`,
-                      },
-                    )}`,
-                    total: otherThreads.total,
-                  },
-                ]
-              : []),
-          ]}
-        />
+      <UsageTable
+        workers
+        title={gt`By task and worker`}
+        columns={columns}
+        rows={[
+          ...rows.slice(0, shown),
+          ...(isLastPage && otherThreads.count > 0
+            ? [
+                {
+                  key: "others",
+                  label: gt`${plural(
+                    { count: otherThreads.count },
+                    {
+                      one: part`${{ count: otherThreads.count }} more worker`,
+                      other: part`${{ count: otherThreads.count }} more workers`,
+                    },
+                  )}`,
+                  total: otherThreads.total,
+                },
+              ]
+            : []),
+        ]}
+      >
         <ShowMoreButton
           hidden={rows.length - shown}
           page={rows.length}
           onShow={() => setShown(rows.length)}
         />
-      </div>
+      </UsageTable>
       <UsageTable
         title={gt`By model`}
         columns={columns}
@@ -356,11 +357,15 @@ function Breakdown({
 
 function UsageTable({
   title,
+  workers = false,
+  children,
   columns: { hasUnsplit, hasCost, time, unknown },
   rows,
   total: sum,
 }: {
   readonly title: string;
+  readonly workers?: boolean;
+  readonly children?: ReactNode;
   readonly columns: {
     readonly time: boolean;
     readonly unknown: boolean;
@@ -373,6 +378,7 @@ function UsageTable({
 }) {
   const locale = useLocale();
   const titleId = useId();
+  const [expanded, setExpanded] = useState(true);
   const m = useMessages();
   const count = (tokens: number) => (tokens === 0 ? "0" : formatTokens(tokens, locale));
   const duration = (ms: number) => (ms === 0 ? "0" : formatDuration(ms, m));
@@ -404,15 +410,21 @@ function UsageTable({
       </>
     );
   if (rows.length === 0) return null;
-  return (
-    <section className="flex w-full flex-col gap-1">
-      <h3 id={titleId} className="text-sm font-medium">
-        {title}
-      </h3>
-      <table aria-labelledby={titleId} className="w-full table-fixed text-xs">
+  const table = expanded ? (
+    <div
+      className={
+        workers
+          ? "w-full overflow-x-auto [--inline-button-text-align:start] [--inline-button-white-space:normal]"
+          : "w-full"
+      }
+    >
+      <table
+        aria-labelledby={titleId}
+        className={workers ? "w-full text-xs" : "w-full table-fixed text-xs"}
+      >
         <thead className="text-muted-foreground">
           <tr className="border-b border-border/60 *:py-1 *:pl-2 *:text-right *:align-bottom *:font-normal">
-            <td />
+            <td className={workers ? "min-w-24" : undefined} />
             {time ? (
               <>
                 <th scope="col" className="w-16 wrap-anywhere">
@@ -485,6 +497,25 @@ function UsageTable({
           </tfoot>
         )}
       </table>
+    </div>
+  ) : null;
+  return (
+    <section className="flex w-full flex-col items-start gap-1">
+      <h3 id={titleId} className="w-full text-sm font-medium">
+        {workers ? (
+          <CollapsibleSectionHeader
+            variant="panel"
+            expanded={expanded}
+            onClick={() => setExpanded(!expanded)}
+          >
+            {title}
+          </CollapsibleSectionHeader>
+        ) : (
+          title
+        )}
+      </h3>
+      {table}
+      {expanded ? children : null}
     </section>
   );
 }
