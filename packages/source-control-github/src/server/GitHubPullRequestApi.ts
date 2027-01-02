@@ -187,6 +187,7 @@ import {
   type ProviderCheckRerun,
   type ProviderListCursor,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 
 export class GitHubPullRequestReadError extends Schema.TaggedError<GitHubPullRequestReadError>()(
   "GitHubPullRequestReadError",
@@ -4025,7 +4026,7 @@ export const make = Effect.gen(function* () {
                       },
                     })
                     .pipe(Effect.map((result) => result.enablePullRequestAutoMerge?.pullRequest)),
-                ).pipe(graphql(target)),
+                ).pipe(graphql(target), WriteGate.gated),
               ),
             );
           }),
@@ -4258,6 +4259,7 @@ export const make = Effect.gen(function* () {
               Effect.map((result) => result.enqueuePullRequest?.mergeQueueEntry?.pullRequest),
               actionSummary,
               graphql(target),
+              WriteGate.gated,
             );
         }
         const capabilities = yield* readPullRequestMergeCapabilities(
@@ -4321,7 +4323,11 @@ export const make = Effect.gen(function* () {
                 ? client.MergePullRequestLegacy({ input: merge })
                 : client.MergePullRequest({ input: merge })
               ).pipe(Effect.map((result) => result.mergePullRequest?.pullRequest)),
-        ).pipe(graphql(target), Effect.provideService(GitHubRequestPolicy.SingleAttempt, !!direct));
+        ).pipe(
+          graphql(target),
+          Effect.provideService(GitHubRequestPolicy.SingleAttempt, !!direct),
+          WriteGate.gated,
+        );
       });
     }),
 

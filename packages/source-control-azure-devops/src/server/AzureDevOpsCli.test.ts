@@ -6,6 +6,7 @@ import * as Option from "effect/Option";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import type * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";
@@ -277,6 +278,34 @@ describe("AzureDevOpsCli.layer", () => {
         );
       }
     }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("lets the az process ask whether it may be sent, not git before it", () =>
+    Effect.gen(function* () {
+      const asking: Array<readonly [string, string | null]> = [];
+      const az = yield* AzureDevOpsCli.make.pipe(
+        Effect.provide(
+          TestSourceControlHost.layer({
+            process: {
+              run: ({ command }) =>
+                Effect.map(WriteGate.WriteGate, ({ at }) => {
+                  asking.push([command, at]);
+                  return processOutput("");
+                }),
+            },
+          }),
+        ),
+      );
+      const args = ["repos", "pr", "update", "--detect", "true"];
+      yield* WriteGate.gated(az.execute({ cwd: "/repo", args }));
+      yield* az.execute({ cwd: "/repo", args });
+      expect(asking).toEqual([
+        ["git", "request"],
+        ["az", "process"],
+        ["git", null],
+        ["az", null],
+      ]);
+    }).pipe(Effect.provide(layerSupport)),
   );
 
   it.effect("sends a title that looks like `@path` as text, not as a file for az to read", () =>

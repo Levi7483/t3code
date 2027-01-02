@@ -24,6 +24,7 @@ import {
   type NormalizedAzureDevOpsPullRequestRecord,
 } from "./azureDevOpsPullRequests.ts";
 import * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 
 // Endpoint security that scans each of the ~800 files az opens can make it take a minute to start.
 export const AZ_TIMEOUT_MS = 120_000;
@@ -653,6 +654,7 @@ export const make = Effect.gen(function* () {
           ...(input.maxOutputBytes === undefined ? {} : { maxOutputBytes: input.maxOutputBytes }),
         })
         .pipe(
+          WriteGate.byProcess,
           Effect.mapError((error) =>
             AzureDevOpsCommandFailedError.fromVcsError(
               {

@@ -9,6 +9,7 @@ import type * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 
 import * as GitCafeApi from "./GitCafeApi.ts";
 import * as GitCafeCredentials from "./GitCafeCredentials.ts";
@@ -976,6 +977,26 @@ describe("GitCafePullRequestProvider", () => {
       }).pipe(Effect.result);
       assert.strictEqual(missing._tag, "Failure");
       assert.strictEqual(server.writes().length, 2);
+    }).pipe(Effect.provide(server.layer));
+  });
+
+  it.effect("asks after its last read whether a merge still may be sent", () => {
+    const server = fakeGitCafe(stack([{ number: 7, headOid }]));
+    return Effect.gen(function* () {
+      const provider = yield* GitCafePullRequestProvider.make;
+      const ofStack = { stackNumber: 3, expectedStackHeads: [{ number: 7, headSha: headOid }] };
+      for (const input of [{}, ofStack]) {
+        server.sent.length = 0;
+        const ask = Effect.sync(() => server.sent.length === 0);
+        const refused = yield* Effect.flip(
+          provider
+            .runAction({ ...target, ...input, action: "merge" })
+            .pipe(Effect.provideService(WriteGate.WriteGate, { ask, at: null })),
+        );
+        assert.include(refused.detail, "Could not reach");
+        assert.isAbove(server.sent.length, 0);
+        assert.deepStrictEqual(server.writes(), []);
+      }
     }).pipe(Effect.provide(server.layer));
   });
 

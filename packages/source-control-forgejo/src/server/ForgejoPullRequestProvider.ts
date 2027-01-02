@@ -20,6 +20,7 @@ import {
   type ProviderRepositoryRef,
   type PullRequestProviderApi,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 import {
   ForgejoPullRequest,
   ForgejoRepository,
@@ -359,6 +360,7 @@ export const make = Effect.gen(function* () {
         ...(whenChecksSucceed ? { merge_when_checks_succeed: true } : {}),
       },
     }).pipe(
+      WriteGate.gated,
       Effect.catchTags({
         // Forgejo merges before deleting the branch, so a refused deletion still merged.
         PullRequestProviderError: (error) =>
@@ -790,7 +792,7 @@ export const make = Effect.gen(function* () {
           ...(input.title === undefined ? {} : { title: input.title }),
           ...(input.body === undefined ? {} : { body: input.body }),
         },
-      }),
+      }).pipe(WriteGate.gated),
     comment: (input) =>
       write({
         ...input,

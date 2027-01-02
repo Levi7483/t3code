@@ -2,7 +2,9 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Redacted from "effect/Redacted";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 
 import * as TanStackSourceApi from "./TanStackSourceApi.ts";
 import * as Credentials from "./TanStackSourceCredentials.ts";
@@ -86,17 +88,9 @@ const RESPONSES: Record<string, unknown> = {
   "/user": { username: "alice" },
 };
 
-const api = TanStackSourceApi.TanStackSourceApi.of({
-  request: (input) =>
-    input.path in RESPONSES
-      ? Effect.succeed(JSON.stringify(RESPONSES[input.path]))
-      : Effect.die(`unexpected ${input.path}`),
-  response: () => Effect.die("unexpected response read"),
-});
-
 const provider = TanStackSourcePullRequestProvider.make.pipe(
   Effect.provide(Digest.layerWebCrypto),
-  Effect.provideService(TanStackSourceApi.TanStackSourceApi, api),
+  Effect.provideServiceEffect(TanStackSourceApi.TanStackSourceApi, TanStackSourceApi.make),
   Effect.provideService(
     Credentials.TanStackSourceCredentials,
     Credentials.TanStackSourceCredentials.of({
@@ -107,7 +101,14 @@ const provider = TanStackSourcePullRequestProvider.make.pipe(
   ),
   Effect.provideService(
     HttpClient.HttpClient,
-    HttpClient.make(() => Effect.die("unexpected http request")),
+    HttpClient.make((request) => {
+      const path = request.url.replace(`https://${HOST}/api/v1`, "");
+      return path in RESPONSES && request.method === "GET"
+        ? Effect.succeed(
+            HttpClientResponse.fromWeb(request, new Response(JSON.stringify(RESPONSES[path]))),
+          )
+        : Effect.die(`unexpected ${request.method} ${path}`);
+    }),
   ),
 );
 
@@ -134,6 +135,25 @@ describe("TanStackSourcePullRequestProvider.getChangeRequest", () => {
           [2, 7, 1],
         );
       }),
+  );
+});
+
+describe("TanStackSourcePullRequestProvider.runAction", () => {
+  // The fake API dies on a write, so one that is sent fails this.
+  it.effect("asks after its last read whether a merge still may be sent", () =>
+    Effect.gen(function* () {
+      const input = { host: HOST, repository: "acme/web", number: 42, cwd: "/repo" };
+      for (const action of ["merge", "enable-auto-merge"] as const) {
+        const refused = yield* Effect.flip(
+          (yield* provider)
+            .runAction({ ...input, action })
+            .pipe(
+              Effect.provideService(WriteGate.WriteGate, { ask: Effect.succeed(false), at: null }),
+            ),
+        );
+        assert.include(refused.detail, "Could not reach");
+      }
+    }),
   );
 });
 

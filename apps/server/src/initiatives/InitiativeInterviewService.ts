@@ -56,6 +56,7 @@ import {
   settleAnswer,
 } from "./runInterview.ts";
 import * as RunMessages from "./runMessages.ts";
+import * as RunPullRequestPolicy from "./RunPullRequestPolicy.ts";
 import { hasLiveWorker } from "./taskPlans.ts";
 
 type StoredRun = InitiativeRunStore.StoredRun;
@@ -186,6 +187,7 @@ const make = Effect.gen(function* () {
   const tasks = yield* InitiativeTaskService.InitiativeTaskService;
   const watch = yield* InitiativeRunWatch.InitiativeRunWatch;
   const pullRequests = yield* PullRequestService.PullRequestService;
+  const policy = yield* RunPullRequestPolicy.RunPullRequestPolicy;
   const orchestrator = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
@@ -296,7 +298,16 @@ const make = Effect.gen(function* () {
             }).pipe(Effect.as({ readyError: "detail" in error ? error.detail : error.message })),
           ),
         );
-        yield* runs.updatePullRequest(row, outcome);
+        // A one-way door may have come up meanwhile. None of this is about a held one.
+        yield* sql.withTransaction(
+          Effect.gen(function* () {
+            const now = (yield* runs.pullRequests(runId)).find(
+              (saved) => RunPullRequestPolicy.nameOf(saved) === RunPullRequestPolicy.nameOf(row),
+            );
+            if (now?.state !== "released" || now.releasedAt !== row.releasedAt) return;
+            yield* runs.updatePullRequest(row, outcome);
+          }),
+        );
       }
     },
     Effect.ignoreCause({ log: true }),
@@ -438,7 +449,10 @@ const make = Effect.gen(function* () {
     for (const { pullRequest, marksReady } of released) {
       yield* runs.updatePullRequest(pullRequest, {
         state: "released",
-        ...(marksReady ? {} : { readyAt: at }),
+        // A click that the host may never have got says nothing of the head.
+        ...(marksReady || (pullRequest.seenState === "open" && pullRequest.seenDraft !== false)
+          ? {}
+          : { readyAt: at }),
       });
     }
     return run.reviewCovers === reviewCovers(facts.pullRequests, facts.decisions)
@@ -589,7 +603,7 @@ const make = Effect.gen(function* () {
     if (input.pick !== undefined && text === null) {
       return yield* refuse("invalid", "Only a changed answer holds pull requests back.");
     }
-    return yield* sql.withTransaction(
+    return yield* policy.answering(
       Effect.gen(function* () {
         const run = yield* readRun(input);
         if (run.state !== "ended" && run.state !== "rework") {
@@ -826,6 +840,7 @@ const make = Effect.gen(function* () {
     "InitiativeInterviewService.retryReady",
   )(function* ({ host, repository, number, headSha, ...input }) {
     const { runId } = yield* readRun(input);
+    yield* policy.syncHolds;
     yield* sql.withTransaction(
       Effect.gen(function* () {
         const row = (yield* runs.pullRequests(runId)).find(
@@ -913,6 +928,7 @@ const make = Effect.gen(function* () {
       FROM initiative_run_decisions WHERE rework_state = 'kept'
     `.pipe(NodeSqliteClient.readOnly);
     const due = open.flatMap(({ id, key }) => (told.has(`${id} ${key}`) ? [] : [id]));
+    if (due.length > 0) yield* policy.syncHolds;
     for (const id of new Set(due)) yield* carryOut(InitiativeRunId.make(id));
   }).pipe(Effect.ignoreCause({ log: true }));
 

@@ -26,6 +26,7 @@ import { retryAtFromHeader } from "@t3tools/source-control-core/server/SourceCon
 import * as SourceControlHost from "@t3tools/source-control-core/server/SourceControlHost";
 import type { SourceControlProviderContext } from "@t3tools/source-control-core/server/SourceControlProvider";
 import { repositoryPathFromRemoteUrl } from "@t3tools/source-control-core/server/SourceControlProvider";
+import * as WriteGate from "@t3tools/source-control-core/server/WriteGate";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const MISSING_TOKEN_TTL_MS = 10_000;
@@ -366,40 +367,43 @@ const make = Effect.gen(function* () {
     const request = HttpClientRequest.make(input.method ?? "GET")(
       `${API_BASE_URL}${input.path}`,
     ).pipe(HttpClientRequest.bearerToken(bearer), HttpClientRequest.acceptJson);
-    return httpClient
-      .execute(
-        input.body === undefined ? request : HttpClientRequest.bodyJsonUnsafe(request, input.body),
-      )
-      .pipe(
-        Effect.flatMap((response) =>
-          collectUint8StreamText({ stream: response.stream, maxBytes: MAX_OUTPUT_BYTES }).pipe(
-            Effect.map((collected) => ({ response, collected })),
-          ),
+    return WriteGate.askBefore("request").pipe(
+      Effect.andThen(
+        httpClient.execute(
+          input.body === undefined
+            ? request
+            : HttpClientRequest.bodyJsonUnsafe(request, input.body),
         ),
-        Effect.timeout(DEFAULT_TIMEOUT_MS),
-        Effect.mapError(
-          (cause) =>
-            new OriginCliError({
-              operation: input.operation,
-              cwd: input.cwd,
-              reason: "failed",
-              detail: "Could not reach Cursor Origin.",
-              cause,
-            }),
+      ),
+      Effect.flatMap((response) =>
+        collectUint8StreamText({ stream: response.stream, maxBytes: MAX_OUTPUT_BYTES }).pipe(
+          Effect.map((collected) => ({ response, collected })),
         ),
-        Effect.flatMap(({ response, collected }) =>
-          collected.truncated
-            ? Effect.fail(
-                new OriginCliError({
-                  operation: input.operation,
-                  cwd: input.cwd,
-                  reason: "failed",
-                  detail: "Cursor Origin sent a response too large to read.",
-                }),
-              )
-            : Effect.succeed({ response, body: collected.text }),
-        ),
-      );
+      ),
+      Effect.timeout(DEFAULT_TIMEOUT_MS),
+      Effect.mapError(
+        (cause) =>
+          new OriginCliError({
+            operation: input.operation,
+            cwd: input.cwd,
+            reason: "failed",
+            detail: "Could not reach Cursor Origin.",
+            cause,
+          }),
+      ),
+      Effect.flatMap(({ response, collected }) =>
+        collected.truncated
+          ? Effect.fail(
+              new OriginCliError({
+                operation: input.operation,
+                cwd: input.cwd,
+                reason: "failed",
+                detail: "Cursor Origin sent a response too large to read.",
+              }),
+            )
+          : Effect.succeed({ response, body: collected.text }),
+      ),
+    );
   };
 
   const api: OriginCli["Service"]["api"] = Effect.fn("OriginCli.api")(function* (input, schema) {
