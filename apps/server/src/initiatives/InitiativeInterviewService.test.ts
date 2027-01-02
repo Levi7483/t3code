@@ -3508,6 +3508,7 @@ const link = (
   threadId: ThreadId,
   number: number,
   snapshotState: "open" | "closed" | null,
+  { source = "created", branch }: { source?: "created" | "manual"; branch?: string } = {},
 ) =>
   Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -3515,12 +3516,13 @@ const link = (
     const { url, title, headBranch, baseBranch } = kit.host.pullRequests.get(number)!;
     yield* kit.saveThread("thread.metadata-updated", {
       ...thread,
+      branch: branch ?? thread.branch,
       pullRequests: [
         {
           ...prKey(number),
           repository: REPOSITORY,
           url,
-          source: "created",
+          source,
           linkedAt: "1970-01-01T00:00:00.000Z",
           snapshot:
             snapshotState === null
@@ -3580,6 +3582,76 @@ it.effect("a resumed finish finds a pull request that was opened again", () =>
         [3, "held"],
       ]);
       expect([kit.writes(), kit.coordinator.told]).toEqual([[], []]);
+    }),
+  ),
+);
+
+// Only one of two workers that have it linked made it. The threads are read in the order a, b.
+it.effect.each(
+  (["a", "b"] as const).flatMap((maker) =>
+    (["created it", "has its branch", "created it in a fork"] as const).flatMap((how) =>
+      (["closed", "open", null] as const).map((seen) => ({ maker, how, seen })),
+    ),
+  ),
+)(
+  "a resumed finish finds a new pull request whoever else has it linked: $maker $how, last seen $seen",
+  ({ maker, how, seen }) =>
+    withAccepted((kit) =>
+      Effect.gen(function* () {
+        const { run, runs, host, fingerprint } = kit;
+        const isFork = how === "created it in a fork";
+        yield* kit.hosted(3, isFork ? { headRepositoryNameWithOwner: "someone/web" } : {});
+        // In a fork, the other one's branch has the same name, which makes it no less somebody else's.
+        yield* link(kit, run.worker(maker === "a" ? "b" : "a"), 3, seen, {
+          source: "manual",
+          branch: isFork ? "feature-3" : "notes",
+        });
+        yield* link(kit, run.worker(maker), 3, "open", {
+          source: how === "has its branch" ? "manual" : "created",
+          branch: isFork ? "mine" : "feature-3",
+        });
+        const answers = yield* run.decisions;
+        const readsBefore = host.reads;
+        expect((yield* refusal(kit.resume(fingerprint))).message).toContain("Something was added");
+        // The new one is read no more often than one that a single worker has linked.
+        expect(host.reads - readsBefore).toBe(4);
+        expect((yield* run.rows).map(([number, state]) => [number, state])).toEqual([
+          [1, "held"],
+          [2, "held"],
+          [3, "held"],
+        ]);
+        const worker = run.worker(maker);
+        expect(yield* kit.row(run.runId, 3)).toMatchObject({
+          threadId: worker,
+          workerIds: [worker],
+          headBranch: isFork ? null : "feature-3",
+        });
+        expect(yield* runs.current(run.initiativeId)).toMatchObject({
+          round: 1,
+          finish: { state: "given-back" },
+        });
+        expect(yield* run.decisions).toEqual(answers);
+        expect([kit.writes(), kit.coordinator.told]).toEqual([[], []]);
+      }),
+    ),
+);
+
+it.effect("a pull request that no worker made isn't the run's, however many have it linked", () =>
+  withAccepted((kit) =>
+    Effect.gen(function* () {
+      const { run, fingerprint } = kit;
+      yield* kit.hosted(3);
+      for (const name of ["a", "b"]) {
+        yield* link(kit, run.worker(name), 3, name === "a" ? "closed" : "open", {
+          source: "manual",
+          branch: `notes-${name}`,
+        });
+      }
+      expect(yield* kit.resume(fingerprint)).toBe(SETTLED);
+      expect((yield* run.rows).map(([number, state]) => [number, state]).toSorted()).toEqual([
+        [1, "held"],
+        [2, "released"],
+      ]);
     }),
   ),
 );

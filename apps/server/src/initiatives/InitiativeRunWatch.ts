@@ -602,30 +602,31 @@ const make = Effect.gen(function* () {
     if (first === undefined || opened.length === 0) return;
     const known = yield* runs.pullRequests(first.runId);
     const unknown = opened.filter(
-      (link, index) =>
+      (link) =>
         (link.created || link.thread.ownsBranch) &&
-        !known.some((row) => RunPullRequestPolicy.isSamePullRequest(row, link)) &&
-        opened.findIndex((other) => RunPullRequestPolicy.isSamePullRequest(other, link)) === index,
+        !known.some((row) => RunPullRequestPolicy.isSamePullRequest(row, link)),
     );
+    // Several threads can have one linked. Only the host's answer tells whose it is.
+    const linksOf = (link: OpenedPullRequest) =>
+      unknown.filter((other) => RunPullRequestPolicy.isSamePullRequest(other, link));
     const shared = [coordinatorOf(threads)?.branch, first.defaultBranch];
     const found = (yield* Effect.forEach(
-      unknown,
+      unknown.filter((link) => linksOf(link)[0] === link),
       Effect.fnUntraced(
-        function* (link) {
-          const { thread, host, repository, number, created } = link;
+        function* (anyLink) {
+          const { thread, host, repository, number } = anyLink;
           const observedAt = yield* Clock.currentTimeMillis;
           const ref = { projectId: thread.projectId, host, repository, number };
           const seen = yield* lookOnly === undefined
             ? pullRequests.detail({ ...ref, allowStale: false })
             : readFresh(ref);
           const isFork = RunPullRequestPolicy.isFromFork(seen, repository);
-          const isRuns =
-            seen.state === "open" &&
-            (isFork
+          const link = linksOf(anyLink).find(({ thread, created }) =>
+            isFork
               ? created
-              : !shared.includes(seen.headBranch) &&
-                (created || seen.headBranch === thread.branch));
-          return isRuns
+              : !shared.includes(seen.headBranch) && (created || seen.headBranch === thread.branch),
+          );
+          return seen.state === "open" && link !== undefined
             ? [{ link, seen, observedAt: Math.min(observedAt, seen.observedAt ?? observedAt) }]
             : [];
         },
