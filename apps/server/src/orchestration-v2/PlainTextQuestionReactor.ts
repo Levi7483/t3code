@@ -90,7 +90,7 @@ interface Attempts {
 type FoundQuestion = Pick<
   OrchestrationV2UserInputQuestion,
   "header" | "question" | "context" | "options"
->;
+> & { readonly forCoordinator?: true };
 
 /** Whether to leave a turn alone for now because looking at it has failed. */
 type IsHeldBack = (runId: RunId, projectId: ProjectId) => boolean;
@@ -243,14 +243,19 @@ const make = Effect.gen(function* () {
       messageRunIds: runs.map((run) => run.id),
     });
     const isSupervised = yield* initiatives.isSupervised(threadId);
-    for (const { id: requestId } of found) {
+    for (const { id: requestId, askedOf } of found) {
       const askingId = RunId.make(requestId.slice(PLAIN_TEXT_QUESTION_REQUEST_PREFIX.length));
       const asking =
         runs.find((run) => run.id === askingId) ??
         (yield* projections.getRun(threadId, askingId)) ??
         null;
       if (
-        !isOvertaken(asking, runs, messages, answeredAs(role, isSupervised)) &&
+        !isOvertaken(
+          asking,
+          runs,
+          messages,
+          answeredAs(role, isSupervised && askedOf !== "coordinator"),
+        ) &&
         (isSupervised ||
           (!(asking && pullRequestsFinishedSince(asking, role, thread.pullRequests)) &&
             !(yield* hasClosedWorker(threadId, membership))))
@@ -315,6 +320,9 @@ const make = Effect.gen(function* () {
         relatives.map(({ id }) => id),
       )}
         AND request.status = 'pending' AND request.kind = 'user_input' AND t.deleted_at IS NULL
+        -- The user isn't asked that one yet. A coordinator that passes it on must not ask it again.
+        AND NOT (${role} = 'worker'
+          AND json_extract(request.payload_json, '$.askedOf') IS 'coordinator')
         -- The coordinator needs its own copy if closing a worker could remove this one.
         AND NOT (${role} = 'coordinator'
           AND request.runtime_request_id GLOB ${`${PLAIN_TEXT_QUESTION_REQUEST_PREFIX}*`}
@@ -425,6 +433,7 @@ const make = Effect.gen(function* () {
       shell.handoff?.state === "departing" ||
       shell.handoff?.state === "departed" ||
       (shell.pendingRuntimeRequest !== null && holdsBack(shell.pendingRuntimeRequest)) ||
+      shell.asksCoordinator === true ||
       backgroundWorkNeedsUserAction(shell.pendingBackgroundTasks ?? []) ||
       (shell.pendingGuestMessageCount ?? 0) > 0 ||
       (shell.interactionMode === "plan" && shell.hasActionableProposedPlan)
@@ -526,6 +535,7 @@ const make = Effect.gen(function* () {
         .id,
       projectId: shell.projectId,
       role,
+      hasCoordinator: role === "worker" && shell.lineage.parentThreadId === membership.initiativeId,
       shown: yield* readShown(
         threadId,
         runtimeRequests.flatMap(({ id }) => (isPlainTextQuestionId(id) ? [id] : [])),
@@ -564,7 +574,7 @@ const make = Effect.gen(function* () {
 
   const record = (
     threadId: ThreadId,
-    { runId, latestRunId, role, shown }: Stopped,
+    { runId, latestRunId, role, hasCoordinator, shown }: Stopped,
     questions: FoundQuestions,
     change: { readonly closesAll?: true; readonly keeps?: ReadonlyArray<string> } = {},
   ) =>
@@ -579,6 +589,12 @@ const make = Effect.gen(function* () {
         openRequestIds: shown.map(({ requestId }) => requestId),
         closesOpenRequests: change.closesAll === true,
         ...(change.keeps === undefined ? {} : { keptQuestionIds: change.keeps }),
+        // They are answered together, so one for the user brings the others along.
+        ...(hasCoordinator &&
+        questions.length > 0 &&
+        questions.every(({ forCoordinator }) => forCoordinator === true)
+          ? { askedOf: "coordinator" as const }
+          : {}),
         questions: questions.map(({ header, question, context, options }, index) => ({
           id: `question-${index + 1}`,
           header,
@@ -650,7 +666,8 @@ const make = Effect.gen(function* () {
       // The thread can have moved on while this waited for its place.
       const current = yield* readForCheck(threadId);
       if (current?.runId !== runId) return null;
-      const { projectId, openQuestions, approvesTasksInApp, shown, dismissed } = current;
+      const { projectId, openQuestions, approvesTasksInApp, hasCoordinator, shown, dismissed } =
+        current;
       below = current.below;
       if (current.replies === null) return { questions: [], settled: [], openQuestions, shown };
       const busy = new Set(yield* threadLock.activeKeys);
@@ -664,6 +681,7 @@ const make = Effect.gen(function* () {
           // A dismissed one must not come back either when a later reply repeats it.
           shownQuestions: [...shown.flatMap(({ questions }) => questions), ...dismissed],
           approvesTasksInApp,
+          hasCoordinator,
           modelSelection,
           projectId,
         })

@@ -1199,6 +1199,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "secret_request.record":
     case "link_request.record":
     case "plain_text_question.record":
+    case "runtime-request.ask-user":
     case "feedback_request.record":
     case "handoff_request.record":
       return command.threadId;
@@ -3360,9 +3361,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // An unknown task gives no evidence the question is obsolete.
     if (task === undefined) return false;
     const childThreadId = task.childThreadId;
-    if (["completed", "failed", "cancelled", "interrupted"].includes(task.status)) return true;
+    const hasEnded = ["completed", "failed", "cancelled", "interrupted"].includes(task.status);
     // The linked task's follower withdraws its wake when the request closes there.
-    if (childThreadId === null) return task.remoteChild === undefined;
+    if (childThreadId === null) return hasEnded || task.remoteChild === undefined;
     const child = yield* projectionStore
       .getThreadRecords(childThreadId, ["runtimeRequests"], { runtimeRequestStatuses: ["pending"] })
       .pipe(
@@ -3370,12 +3371,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (cause) => new OrchestratorProjectionError({ threadId: childThreadId, cause }),
         ),
       );
-    return !child.runtimeRequests.some(
-      (request) =>
-        request.kind === "user_input" &&
-        request.status === "pending" &&
-        messageId === `message:delegated-task-question:${threadId}:${request.id}`,
+    const request = child.runtimeRequests.find(
+      ({ id, kind, status }) =>
+        kind === "user_input" &&
+        status === "pending" &&
+        messageId === `message:delegated-task-question:${threadId}:${id}`,
     );
+    // A coordinator is also told of a question that a worker ended its task with.
+    return request?.askedOf === undefined
+      ? request === undefined || hasEnded
+      : request.askedOf === "user";
   });
 
   const cancelStaleQuestionWakes = Effect.fn("Orchestrator.cancelStaleQuestionWakes")(function* (
@@ -6933,6 +6938,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const needsUser =
           shell === null ||
           shell.pendingRuntimeRequest !== null ||
+          shell.asksCoordinator === true ||
           (shell.pendingGuestMessageCount ?? 0) > 0 ||
           backgroundWorkNeedsUserAction(shell.pendingBackgroundTasks ?? []) ||
           shell.status === "failed";
@@ -14826,6 +14832,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         responseCapability: { type: "message" },
         createdAt: now,
         resolvedAt: null,
+        ...(command.askedOf === undefined ? {} : { askedOf: command.askedOf }),
       },
     });
     yield* emitEvent({
@@ -15640,6 +15647,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       },
     });
   });
+
+  const dispatchRuntimeRequestAskUser = Effect.fn("Orchestrator.dispatchRuntimeRequestAskUser")(
+    function* (
+      command: Extract<
+        OrchestrationV2InternalCommand,
+        { readonly type: "runtime-request.ask-user" }
+      >,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    ) {
+      const { request, node } = yield* projectionStore
+        .getRuntimeResponseContext(command.threadId, command.requestId)
+        .pipe(mapDispatchError(command));
+      if (request?.status !== "pending" || request.askedOf !== "coordinator") return;
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "runtime-request.updated",
+        threadId: command.threadId,
+        ...(node?.runId == null ? {} : { runId: node.runId }),
+        nodeId: request.nodeId,
+        occurredAt: yield* DateTime.now,
+        payload: { ...request, askedOf: "user" },
+      });
+    },
+  );
 
   const dispatchThreadUserInputDismiss = Effect.fn("Orchestrator.dispatchThreadUserInputDismiss")(
     function* (
@@ -21650,6 +21683,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "plain_text_question.record":
         yield* dispatchPlainTextQuestionRecord(command, events, effects);
         break;
+      case "runtime-request.ask-user":
+        yield* dispatchRuntimeRequestAskUser(command, events);
+        break;
       default:
         return yield* dispatchUnsupported(command);
     }
@@ -21761,7 +21797,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ["runtimeRequests"],
         { runtimeRequestStatuses: ["pending"] },
       );
-      return runtimeRequests.some(({ kind }) => kind === "user_input");
+      return runtimeRequests.some(
+        ({ kind, askedOf }) => kind === "user_input" && askedOf !== "coordinator",
+      );
     },
     (effect, threadId) =>
       Effect.mapError(effect, (cause) => new OrchestratorProjectionError({ threadId, cause })),
@@ -21873,7 +21911,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const isSupervised = yield* initiatives
         .isSupervised(threadId)
         .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
-      if (isSupervised) return yield* new OrchestratorOnlyUserAnswersError({ commandId, threadId });
+      if (isSupervised) {
+        const request = yield* projectionStore
+          .getRuntimeRequest(threadId, command.requestId)
+          .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+        if (request?.askedOf !== "coordinator") {
+          return yield* new OrchestratorOnlyUserAnswersError({ commandId, threadId });
+        }
+      }
     }
 
     const condition = yield* DispatchCondition;
@@ -21940,6 +21985,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "queued-run.reorder" ||
           // No question found still marks the turn as checked.
           command.type === "plain_text_question.record" ||
+          // The user already sees the question, or it was answered.
+          command.type === "runtime-request.ask-user" ||
           // A group the thread already has changes nothing; a launch claims its command id this way.
           command.type === "thread.group.set" ||
           // A claim released before, or one that no longer matches, changes nothing.

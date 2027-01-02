@@ -1,4 +1,5 @@
 import { LISTENER_OWNER_ENV, listenerOwner } from "@t3tools/provider-core/server/listenerOwner";
+import { askedOf } from "@t3tools/shared/coordinatorQuestion";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeUtil from "node:util";
@@ -2161,6 +2162,10 @@ export const makePiAdapter = Effect.fn("makePiAdapter")(function* (options: PiAd
           responseCapability: { type: "live", providerSessionId: input.providerSessionId },
           createdAt,
           resolvedAt: null,
+          // One that expires by itself has no time for a coordinator.
+          ...(method === "confirm" || expiresAt !== null
+            ? {}
+            : askedOf([{ header: "", question: title }])),
         };
         const node: OrchestrationV2ExecutionNode = {
           id: nodeId,

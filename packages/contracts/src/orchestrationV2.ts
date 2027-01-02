@@ -1712,6 +1712,11 @@ export const OrchestrationV2RuntimeRequest = Schema.Struct({
   decision: Schema.optional(ProviderApprovalDecision),
   feedback: Schema.optional(Schema.String),
   answers: Schema.optional(ProviderUserInputAnswers),
+  /**
+   * "coordinator" for a worker's question that its initiative's coordinator looks at first. Shells
+   * leave it out of `pendingRuntimeRequest` until it was passed on to the "user", for good.
+   */
+  askedOf: Schema.optional(Schema.Literals(["coordinator", "user"])),
 });
 export type OrchestrationV2RuntimeRequest = typeof OrchestrationV2RuntimeRequest.Type;
 
@@ -2954,6 +2959,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   lastErrorCode: Schema.optional(Schema.NullOr(Schema.String)),
   usageLimitResetAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   pendingRuntimeRequest: Schema.NullOr(OrchestrationV2PendingRuntimeRequestSummary),
+  /** A question is open that the initiative's coordinator looks at first. */
+  asksCoordinator: Schema.optional(Schema.Literal(true)),
   /** Guest messages waiting for the owner to send or dismiss. Absent from older servers. */
   pendingGuestMessageCount: Schema.optional(NonNegativeInt),
   latestVisibleMessage: Schema.NullOr(OrchestrationV2LatestVisibleMessageSummary),
@@ -3065,6 +3072,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   pendingRuntimeRequest: Schema.optionalKey(
     OrchestrationV2ThreadShell.fields.pendingRuntimeRequest,
   ),
+  asksCoordinator: OrchestrationV2ThreadShell.fields.asksCoordinator,
   pendingGuestMessageCount: OrchestrationV2ThreadShell.fields.pendingGuestMessageCount,
   latestVisibleMessage: Schema.optionalKey(OrchestrationV2ThreadShell.fields.latestVisibleMessage),
   latestUserMessageAt: Schema.optionalKey(OrchestrationV2ThreadShell.fields.latestUserMessageAt),
@@ -4707,6 +4715,14 @@ const OrchestrationV2InternalCommand = Schema.Union([
     /** The questions that stay in the one open request when only its others are settled. */
     keptQuestionIds: Schema.optionalKey(Schema.Array(Schema.String)),
     questions: Schema.Array(OrchestrationV2UserInputQuestion),
+    askedOf: OrchestrationV2RuntimeRequest.fields.askedOf,
+  }),
+  /** Passes a question on to the user. Does nothing once it isn't the coordinator's. */
+  Schema.Struct({
+    type: Schema.Literal("runtime-request.ask-user"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    requestId: RuntimeRequestId,
   }),
 ]);
 export type OrchestrationV2InternalCommand = typeof OrchestrationV2InternalCommand.Type;

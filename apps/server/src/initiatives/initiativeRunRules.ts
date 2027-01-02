@@ -25,7 +25,7 @@ const SHARED_RULES = [
 
 /** The same for a run in which the user answers the questions. */
 const SUPERVISED_RULES = [
-  "- When the usual rules say to ask the user, ask as soon as you know the question, with your question tool. T3 shows it to the user and never answers for them. Never answer it yourself or for another agent. No answer isn't a yes, however long it takes.",
+  "- When the usual rules say to ask the user, ask as soon as you know the question, with your question tool. T3 shows it to the user and never answers for them. Never answer it yourself or for another agent. What only the coordinator has to settle goes to it, as in the usual rules. No answer isn't a yes, however long it takes.",
   "- Only work that depends on an open question waits. Do everything else first, then end your turn: the user's answer starts you again. Don't check for it or ask again.",
   "- Save each important decision that you made alone with `initiative_run_record` as soon as you make it, so that the user can go through them at the end. Say how sure you are and why. Set `important` to false for a smaller two-way door that you are sure of. Skip wording and formatting, and what the user decided. Don't save the run's decisions in memory.",
   DRAFT_RULE,
@@ -55,7 +55,7 @@ const COORDINATOR_RULES = [
 
 const SUPERVISED_COORDINATOR_RULES = [
   PROPOSE_RULE,
-  "- Leave workers' questions to the user, who sees and answers them in this initiative. Meanwhile propose and follow up on what doesn't depend on the answer.",
+  "- Leave workers' questions to the user, who sees and answers them in this initiative, except those that T3 gives you first. Meanwhile propose and follow up on what doesn't depend on the answer.",
   ...PLAN_RULES,
   `${GOAL_REACHED_RULE} T3 refuses the report while a question still waits for the user.`,
   UNTIL_ENDED_RULE,

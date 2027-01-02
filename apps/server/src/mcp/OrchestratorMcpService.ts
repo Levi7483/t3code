@@ -1334,7 +1334,7 @@ function listItemFromShell(
     pinned: shell.pinnedAt != null,
     ...(scope.threadGroups === true && shell.group ? { group: shell.group } : {}),
     ...threadBackgroundWork(shell),
-    waitingForInput: shell.pendingRuntimeRequest !== null,
+    waitingForInput: shell.pendingRuntimeRequest !== null || shell.asksCoordinator === true,
     parentThreadId: shell.lineage.parentThreadId,
     relationshipToParent: shell.lineage.relationshipToParent,
     ...orchestratorMcpThreadReadOnly(shell),

@@ -2,6 +2,7 @@ import { LABEL_TOOL, readOnlyThreadTools } from "../../mcp/ReadOnlyTools.ts";
 import { LISTENER_OWNER_ENV, listenerOwner } from "@t3tools/provider-core/server/listenerOwner";
 import * as Layer from "effect/Layer";
 import * as DocumentText from "../../provider/DocumentText.ts";
+import { askedOf } from "@t3tools/shared/coordinatorQuestion";
 import {
   compactDynamicToolOutput,
   mcpToolResultOutput,
@@ -12059,6 +12060,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             },
             createdAt,
             resolvedAt: null,
+            ...askedOf(input.questions ?? []),
           };
           const turnItem: OrchestrationV2TurnItem = {
             id: idAllocator.derive.approvalTurnItem({ requestId }),

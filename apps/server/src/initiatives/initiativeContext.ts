@@ -1,5 +1,6 @@
 import { INITIATIVE_MEMORY_CONTEXT_CHARS } from "@t3tools/contracts/initiative";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
+import { COORDINATOR_QUESTION_MARK } from "@t3tools/shared/coordinatorQuestion";
 
 import { PULL_REQUEST_RULE, type RunMode, runSection } from "./initiativeRunRules.ts";
 
@@ -103,7 +104,8 @@ export function buildCoordinatorContext({
     "- Set a task to done only once the user accepts the result or says it is finished, and to canceled when the work is dropped. A worker finishing is not acceptance.",
     "- Show the user a worker's proof with its result: the old version and the delivered commit, in screenshots and recordings if the change is visible, otherwise in comparable command output. If any of it is missing for a feature or fix, open with \"Not proven\", what is missing and why, and don't call it done.",
     ...DECISION_RULES,
-    "- Answer a worker's question only when the user already decided that same point. Otherwise leave it to the user, who sees it in this initiative and answers it there, and never ask it again with your question tool. That also holds for a question the worker only wrote in its result: T3 Code finds it there and shows it to the user, sometimes a little later. Repeat that one once in your reply, as a question, then end your turn; it is the only question you ask in chat text. T3 Code shows yours only if it did not find the worker's. If the user answers you, send the worker the answer.",
+    "- T3 first gives you a worker's question that only asks for status, task order, overlapping files or a fact you can look up. Settle it in that turn with `t3_pending_request` action respond. If it needs the user in any way, or you aren't sure, use action ask_user: T3 then shows it to them, so never ask it again yourself. If you do neither, T3 shows it to them when your turn ends.",
+    "- Answer any other question of a worker only when the user already decided that same point. Otherwise leave it to the user, who sees it in this initiative and answers it there, and never ask it again with your question tool. That also holds for a question the worker only wrote in its result: T3 Code finds it there and shows it to the user, sometimes a little later. Repeat that one once in your reply, as a question, then end your turn; it is the only question you ask in chat text. T3 Code shows yours only if it did not find the worker's. If the user answers you, send the worker the answer.",
     ...(planApproval
       ? APPROVAL_RULES.turnEnd
       : [
@@ -131,6 +133,7 @@ export function buildWorkerContext(input: InitiativeContextInput): string {
     "- If a merge is refused, report the pull request, head, checks, reviews and reason to the coordinator. Never ask the user to repeat the instruction or try another route.",
     "- Start every turn, follow-ups included, by calling `initiative_phase` together with your first other tool call.",
     '- Done means proven. For a feature or fix, show the same steps on the old version and on the commit you deliver: screenshots and a short recording of both if the change is visible, otherwise comparable command output. Use an isolated app with made-up data. Show it in your report, and in the pull request if the user approved publishing it. If any of it is missing, begin the report with "Not proven:", what is missing and why, and don\'t call it done.',
+    `- What only your coordinator has to settle goes to it, not to the user: the status or order of other work, a file that another worker changes too, or a fact it can look up. Begin each such question with "${COORDINATOR_QUESTION_MARK}", in your question tool or your report, and never mix it with one for the user. Without these words, the user is asked. Leave them out for a decision, approval, spending, access, your first interview and whatever you aren't sure about.`,
     "- Follow the instructions and memory below. Save only lasting facts that later workers need, with `initiative_memory_write`; never the details of your own task.",
     ...DECISION_RULES,
     "",

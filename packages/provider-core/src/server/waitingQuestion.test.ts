@@ -15,6 +15,7 @@ const find = (
   openQuestions: Array<Asked> = [],
   approvesTasksInApp = false,
   shownQuestions: Array<Asked> = [],
+  hasCoordinator = false,
 ) => {
   const prompts: Array<string> = [];
   const textGeneration = fromRunner("test", (request) => {
@@ -28,6 +29,7 @@ const find = (
       earlierReplies,
       openQuestions: openQuestions.map(asAsked),
       approvesTasksInApp,
+      hasCoordinator,
       shownQuestions: shownQuestions.map(asAsked),
       modelSelection: { instanceId: ProviderInstanceId.make("test"), model: "test" },
     })
@@ -205,6 +207,7 @@ it("the model is told that every field is required", () => {
     openQuestions: [],
     shownQuestions: [],
     approvesTasksInApp: false,
+    hasCoordinator: false,
   });
   expect(toJsonSchemaObject(outputSchema)).toMatchObject({
     required: ["waiting", "questions", "settled"],
@@ -212,7 +215,7 @@ it("the model is told that every field is required", () => {
       waiting: { type: "boolean" },
       questions: {
         items: {
-          required: ["header", "question", "context", "options"],
+          required: ["header", "question", "context", "options", "forCoordinator"],
           properties: {
             context: { type: "string" },
             options: { items: { required: ["label", "description"] } },
@@ -335,6 +338,28 @@ it("speaks of the Approve button only where there is one", async () => {
     (await find(NOT_WAITING, "Shall I start them?", [], [], approvesTasksInApp)).prompt;
   expect(await read(true)).toContain("Approve button");
   expect(await read(false)).not.toContain("Approve button");
+});
+
+it("a question is for the coordinator only when the model says so, and only a worker has one", async () => {
+  const read = (forCoordinator: unknown, hasCoordinator = true) =>
+    find(
+      { waiting: true, questions: [{ ...ask("Is it open?"), forCoordinator }], settled: [] },
+      "For the coordinator: is it open?",
+      [],
+      [],
+      false,
+      [],
+      hasCoordinator,
+    );
+  const yes = await read(true);
+  expect(yes.result).toEqual([{ ...found("Is it open?"), forCoordinator: true }]);
+  expect(yes.prompt).toContain("This agent is a worker");
+  for (const other of [false, undefined, "yes"]) {
+    expect((await read(other)).result).toEqual([found("Is it open?")]);
+  }
+  const alone = await read(true, false);
+  expect(alone.result).toEqual([found("Is it open?")]);
+  expect(alone.prompt).not.toContain("This agent is a worker");
 });
 
 it("shown questions are numbered, and the settled ones come back by position", async () => {

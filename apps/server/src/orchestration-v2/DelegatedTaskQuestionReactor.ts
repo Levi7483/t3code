@@ -148,7 +148,11 @@ const make = Effect.gen(function* () {
             },
           );
           for (const request of child.runtimeRequests) {
-            if (request.kind !== "user_input" || request.responseCapability.type !== "live") {
+            if (
+              request.kind !== "user_input" ||
+              request.responseCapability.type !== "live" ||
+              request.askedOf !== undefined
+            ) {
               continue;
             }
             yield* wakeParent(task, request).pipe(
@@ -222,6 +226,8 @@ const make = Effect.gen(function* () {
       }
       // The worker has stopped, so its result already tells the parent what it said.
       if (isPlainTextQuestionId(event.payload.id)) return;
+      // CoordinatorQuestionReactor tells it, also before one that was passed on to the user.
+      if (request.askedOf !== undefined) return;
       const {
         runs: [askingRun],
       } = yield* projections.getThreadRecords(child.id, ["runs"], {

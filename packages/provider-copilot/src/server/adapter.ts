@@ -30,6 +30,7 @@ import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
 import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
+import { askedOf } from "@t3tools/shared/coordinatorQuestion";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import { matchSkillMentions } from "@t3tools/shared/composerInlineTokens";
 import * as DateTime from "effect/DateTime";
@@ -1104,6 +1105,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
           },
           createdAt: now,
           resolvedAt: null,
+          ...(item.type === "user_input_request" ? askedOf(item.questions) : {}),
         };
         const turnItem: OrchestrationV2TurnItem = {
           id: idAllocator.derive.approvalTurnItem({ requestId }),

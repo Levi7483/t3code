@@ -694,6 +694,33 @@ const layerBase: Layer.Layer<
       return event;
     });
 
+    // An adapter only knows that its agent addressed a question to a coordinator. That counts for a
+    // delegated thread, and no more once the question was passed on to the user.
+    const keepAskedOf = Effect.fnUntraced(function* (
+      event: OrchestrationV2DomainEvent,
+    ): Effect.fn.Return<OrchestrationV2DomainEvent, unknown> {
+      if (event.type !== "runtime-request.updated" || event.payload.askedOf !== "coordinator") {
+        return event;
+      }
+      const [thread] = yield* sql<{ readonly stored: 0 | 1; readonly askedOf: string | null }>`
+        SELECT request.runtime_request_id IS NOT NULL AS "stored",
+          json_extract(request.payload_json, '$.askedOf') AS "askedOf"
+        FROM orchestration_v2_projection_threads t
+        LEFT JOIN orchestration_v2_projection_runtime_requests request
+          ON request.runtime_request_id = ${event.payload.id}
+        WHERE t.thread_id = ${event.threadId}
+          AND json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+      `;
+      if (thread !== undefined && (thread.stored === 0 || thread.askedOf === "coordinator")) {
+        return event;
+      }
+      const { askedOf: _askedOf, ...payload } = event.payload;
+      return {
+        ...event,
+        payload: thread?.askedOf === "user" ? { ...payload, askedOf: "user" } : payload,
+      };
+    });
+
     // Some agents report usage after their turn settles. The adapter publishes that report
     // session-scoped, so it is stored while the run's own older snapshots of the thread are
     // still queued. A run's snapshot never replaces usage stored from a newer report.
@@ -857,7 +884,7 @@ const layerBase: Layer.Layer<
         (input) =>
           Effect.gen(function* (): Effect.fn.Return<OrchestrationV2DomainEvent, unknown> {
             const event = yield* keepNewerContextUsage(
-              yield* keepRecordedAnswer(input),
+              yield* keepAskedOf(yield* keepRecordedAnswer(input)),
               keepStoredContextUsage,
             );
             if (event.type !== "turn-item.updated") return event;
@@ -883,7 +910,7 @@ const layerBase: Layer.Layer<
         return yield* runOutcomes.prepare(storedEvents);
       });
 
-    // The events for which keepRecordedAnswer or keepNewerContextUsage reads a stored row.
+    // The events for which keepRecordedAnswer, keepAskedOf or keepNewerContextUsage reads a stored row.
     const normalizationReadsStoredRow = (
       event: OrchestrationV2DomainEvent,
       keepStoredContextUsage = false,
@@ -892,7 +919,7 @@ const layerBase: Layer.Layer<
         (keepStoredContextUsage || event.runId != null)) ||
       (event.type === "runtime-request.updated" &&
         event.payload.kind === "user_input" &&
-        event.payload.answers === undefined) ||
+        (event.payload.answers === undefined || event.payload.askedOf === "coordinator")) ||
       (event.type === "turn-item.updated" &&
         event.payload.type === "user_input_request" &&
         event.payload.questionAnswer === undefined);

@@ -24,6 +24,8 @@ When a worker asks a question or needs an approval, answer it right in the panel
 
 If an agent stops with a question it only wrote in the chat, it shows up here too. T3 Code uses your [text generation model](./text-generation.md) to notice it, so it can miss one or show one that isn't needed; dismiss it if so. Where a question isn't clear alone, a line under it says what it is about and what the agent does if you don't know. A coordinator's question shows while its workers go on. It stays until you answer or dismiss it, write to the coordinator, or T3 Code notices that a later reply has settled it. A question a worker asked before its pull requests were merged or closed goes away by itself once they all are.
 
+Some questions only need the coordinator, such as whether another worker's pull request is open yet or who changes a file first. T3 Code gives those to the coordinator first, and they don't show up here. If the coordinator passes one on, ends its turn without an answer, can't act or takes longer than ten minutes, the question shows here like any other. The worker's own chat shows it all along, and you can answer it there.
+
 A helper's old question can still show while its worker is open. Receiving the report doesn't tell T3 Code whether the worker answered the question. When you settle, archive or delete a worker, T3 Code clears questions it found in that worker's helpers' chat replies, unless you've ever written to the helper yourself. This rule doesn't clear explicit requests for input or approval.
 
 In the sidebar, the target icon marks coordinator chats, so you can tell them from ordinary threads.
@@ -126,7 +128,7 @@ The server has to keep running, so leave the computer on. An agent whose [permis
 
 ### Answer the questions yourself
 
-Turn on **Ask me when a question comes up** before you select **Turn on**. T3 Code then never answers for you, no matter how long a question waits, and neither can the coordinator or another agent.
+Turn on **Ask me when a question comes up** before you select **Turn on**. T3 Code then never answers for you, no matter how long a question waits, and neither can the coordinator or another agent. The coordinator still answers what a worker asks only it, such as the order of two tasks.
 
 - Work starts at once, without a separate time for first questions. Questions appear where they do outside autonomous mode, under **Needs you** on the board and in the initiative's chat.
 - Only the work that needs your answer waits. Other tasks that belong to the goal go on and start by themselves, and the waiting work goes on when you answer.

@@ -137,6 +137,8 @@ export interface WaitingQuestionsInput {
   openQuestions: ReadonlyArray<AskedQuestion>;
   /** Whether the user approves new tasks with a button, so that a reply about it asks nothing. */
   approvesTasksInApp: boolean;
+  /** Whether a coordinator gave the agent its work and can settle some questions itself. */
+  hasCoordinator: boolean;
   /** What this thread already asks the user, found in its earlier replies. */
   shownQuestions: ReadonlyArray<AskedQuestion>;
   modelSelection: ModelSelection;
@@ -151,6 +153,8 @@ export interface WaitingQuestionsResult {
     /** What the user needs to know to answer. Missing when the question is clear alone. */
     context?: string;
     options: ReadonlyArray<{ label: string; description: string }>;
+    /** The agent's coordinator can settle it, so the user needn't be asked first. */
+    forCoordinator?: true;
   }>;
   /** The positions in `shownQuestions` of those the agent no longer needs answered. */
   settled: ReadonlyArray<number>;

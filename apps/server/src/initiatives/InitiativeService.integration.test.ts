@@ -78,6 +78,7 @@ import * as InitiativeHandlers from "../mcp/toolkits/initiative/handlers.ts";
 import { InitiativeToolkit } from "../mcp/toolkits/initiative/tools.ts";
 import { ClaudeProviderCapabilities } from "../orchestration-v2/Adapters/ClaudeAdapter.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as CoordinatorQuestionReactor from "./CoordinatorQuestionReactor.ts";
 import * as DelegatedTaskQuestionReactor from "../orchestration-v2/DelegatedTaskQuestionReactor.ts";
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
@@ -3774,6 +3775,86 @@ it.effect(
           yield* t3.finish(toldAgain);
           yield* t3.effects.drain();
           expect(t3.turnCounts(id, workerThreadId)).toEqual([3, 2]);
+        }).pipe(Effect.scoped, Effect.provide(install.server({ restarted: false })));
+      }),
+    ),
+);
+
+const PULL_REQUEST_QUESTION = {
+  header: "Pull request",
+  question: "Is the calendar's pull request open yet?",
+  options: [],
+  forCoordinator: true,
+} as const;
+
+it.effect.each([
+  { when: "the coordinator answers", found: [PULL_REQUEST_QUESTION], ends: "answered" },
+  { when: "the coordinator ignores it", found: [PULL_REQUEST_QUESTION], ends: "user" },
+  {
+    when: "it comes with one for the user",
+    found: [PULL_REQUEST_QUESTION, FORMAT_QUESTION],
+    ends: "user at once",
+  },
+] as const)(
+  "a question for the coordinator in a worker's report, when $when: $ends",
+  ({ found, ends }) =>
+    scenario(
+      Effect.gen(function* () {
+        const install = yield* makeInstall();
+        yield* Effect.gen(function* () {
+          const t3 = yield* useServer(install.turns);
+          yield* t3.addProject(install.checkout);
+          const team = yield* startTeam(t3);
+          const reply = "My part is done. Please tell me when the calendar's PR is open.";
+          const worker = yield* team.finished("Import old files", reply);
+          yield* t3.effects.drain();
+          const questions = yield* lookForQuestions(({ hasCoordinator }) =>
+            Effect.succeed({ questions: hasCoordinator ? found : [] }),
+          );
+          const first = Context.get(
+            yield* Layer.build(CoordinatorQuestionReactor.layer),
+            CoordinatorQuestionReactor.CoordinatorQuestionReactor,
+          );
+          yield* questions.sweep;
+          yield* first.sweep;
+          const { requestId } = plainTextQuestionIds(worker.runId);
+          const seen = Effect.gen(function* () {
+            const shell = (yield* t3.orchestrator.getThreadShell(worker.threadId))!;
+            return [
+              shell.pendingRuntimeRequest?.id ?? null,
+              initiativeWorkerPlacement(shell).group,
+            ];
+          });
+          if (ends === "user at once") {
+            expect(yield* seen).toEqual([requestId, "waiting"]);
+            return;
+          }
+          expect(yield* seen).toEqual([null, "working"]);
+
+          const { messages } = yield* t3.orchestrator.getThreadProjection(team.id);
+          expect(
+            messages.filter(({ text }) => text.includes(requestId)).map(({ runId }) => runId),
+            "told in the turn it is in",
+          ).toEqual([team.coordinator.turn.runId]);
+          if (ends === "answered") {
+            yield* t3.orchestrator.dispatch({
+              type: "runtime-request.respond",
+              commandId: CommandId.make("coordinator-answers"),
+              threadId: worker.threadId,
+              requestId,
+              answers: { "question-1": "Yes, it is #12." },
+              createdBy: "agent",
+              creationSource: "mcp",
+              answeredBy: { threadId: team.id, title: "Coordinator" },
+            });
+            expect(lastLine(yield* t3.turnOf(worker.threadId, 2))).toContain("Yes, it is #12.");
+          }
+          yield* t3.finish(team.coordinator, "Both are under way.");
+          yield* t3.effects.drain();
+          yield* first.sweep;
+          expect(yield* seen).toEqual(
+            ends === "answered" ? [null, "working"] : [requestId, "waiting"],
+          );
         }).pipe(Effect.scoped, Effect.provide(install.server({ restarted: false })));
       }),
     ),

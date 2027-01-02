@@ -413,6 +413,10 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Answer", "Answering", "Answered", "pending questions"],
     "question-respond",
   ),
+  t3_pending_request_ask_user: tool(
+    ["Pass on", "Passing on", "Passed on", "a question to you"],
+    "question-respond",
+  ),
   t3_thread_configuration: tool(
     ["Read", "Reading", "Read", "thread configuration"],
     "thread-configuration",

@@ -73,6 +73,7 @@ const command = Command.make(
             openQuestions: askedOf(test.openQuestions),
             shownQuestions: askedOf(test.shownQuestions),
             approvesTasksInApp: test.approvesTasksInApp ?? false,
+            hasCoordinator: test.hasCoordinator ?? false,
             modelSelection: { instanceId: ProviderInstanceId.make(driver), model },
           })
           .pipe(

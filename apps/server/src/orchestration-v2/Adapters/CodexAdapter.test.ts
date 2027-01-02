@@ -2776,47 +2776,58 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
-  it.effect("returns a Codex question's answer under its native question id", () =>
-    Effect.gen(function* () {
-      let answerPayload: unknown;
-      const { harness, thread } = yield* openCodexHarness({
-        scenario: "question-native-id",
-        client: {
-          onTurnStart: ({ threadId, turnId, controller }) =>
-            Effect.gen(function* () {
-              answerPayload = yield* controller.sendServerRequest("item/tool/requestUserInput", {
-                threadId,
-                turnId,
-                itemId: "question-id-item",
-                isBlocking: true,
-                questions: [
-                  {
-                    id: " choice ",
-                    header: "Choice",
-                    question: "Which option?",
-                    options: [{ label: "A", description: "Option A" }],
-                  },
-                  { id: "key", header: "Key", question: "Which key?", isSecret: true },
-                ],
-              });
-              yield* controller.completeTurn({ threadId, turnId, status: "completed" });
-            }),
-        },
-      });
-      const turn = yield* thread.startTurn("Pick one.");
-      const request = yield* turn.awaitRequest();
-      const questionItem = harness.turnItems().find((item) => item.type === "user_input_request");
-      assert.equal(questionItem?.type, "user_input_request");
-      const questions = questionItem?.type === "user_input_request" ? questionItem.questions : [];
-      assert.deepEqual(
-        questions.map(({ maybeSecret }) => maybeSecret),
-        [undefined, true],
-      );
-      const publishedId = questions[0]!.id;
-      yield* turn.respond({ requestId: request.id, answers: { [publishedId]: ["A"] } });
-      yield* turn.awaitTerminal();
-      assert.deepEqual(answerPayload, { answers: { " choice ": { answers: ["A"] } } });
-    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  it.effect.each([
+    { isSecret: true, askedOf: undefined },
+    { isSecret: false, askedOf: "coordinator" },
+  ])(
+    "returns a Codex question's answer under its native question id: %j",
+    ({ isSecret, askedOf }) =>
+      Effect.gen(function* () {
+        let answerPayload: unknown;
+        const { harness, thread } = yield* openCodexHarness({
+          scenario: "question-native-id",
+          client: {
+            onTurnStart: ({ threadId, turnId, controller }) =>
+              Effect.gen(function* () {
+                answerPayload = yield* controller.sendServerRequest("item/tool/requestUserInput", {
+                  threadId,
+                  turnId,
+                  itemId: "question-id-item",
+                  isBlocking: true,
+                  questions: [
+                    {
+                      id: " choice ",
+                      header: "Choice",
+                      question: "For the coordinator: Which option?",
+                      options: [{ label: "A", description: "Option A" }],
+                    },
+                    {
+                      id: "key",
+                      header: "Key",
+                      question: "For the coordinator: Which key?",
+                      isSecret,
+                    },
+                  ],
+                });
+                yield* controller.completeTurn({ threadId, turnId, status: "completed" });
+              }),
+          },
+        });
+        const turn = yield* thread.startTurn("Pick one.");
+        const request = yield* turn.awaitRequest();
+        assert.equal(request.askedOf, askedOf);
+        const questionItem = harness.turnItems().find((item) => item.type === "user_input_request");
+        assert.equal(questionItem?.type, "user_input_request");
+        const questions = questionItem?.type === "user_input_request" ? questionItem.questions : [];
+        assert.deepEqual(
+          questions.map(({ maybeSecret }) => maybeSecret),
+          [undefined, isSecret || undefined],
+        );
+        const publishedId = questions[0]!.id;
+        yield* turn.respond({ requestId: request.id, answers: { [publishedId]: ["A"] } });
+        yield* turn.awaitTerminal();
+        assert.deepEqual(answerPayload, { answers: { " choice ": { answers: ["A"] } } });
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
   it.effect("signs a Codex MCP server in only while it isn't connected in the thread", () =>
