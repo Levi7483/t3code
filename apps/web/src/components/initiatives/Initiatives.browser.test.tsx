@@ -2568,6 +2568,22 @@ const deletions = (server: ReturnType<typeof serveInitiatives>) => [
   ...server.calls.filter(({ method }) => method === "initiatives.delete"),
 ];
 
+it("hides inline Settle only on the initiative row beside an ordinary chat", async () => {
+  const ordinary = { ...threadWithHistory("ordinary", 1), title: "Ordinary chat" };
+  using _environment = installInitiatives([coordinator, ordinary]);
+  using _server = serveInitiatives([cleanup]);
+  await using _app = await openDesktopApp(threadPath(ordinary.id));
+  const row = (title: string) => page.getByTestId("sidebar-row-card").filter({ hasText: title });
+  const initiative = row(cleanup.name);
+  await expect.element(initiative.getByRole("img", { name: "Initiative" })).toBeVisible();
+  const settle = { name: "Settle thread", exact: true };
+  await userEvent.hover(initiative);
+  await expect.element(initiative.getByRole("button", { name: "Snooze thread" })).toBeVisible();
+  await expect.element(initiative.getByRole("button", settle)).not.toBeInTheDocument();
+  await userEvent.hover(row(ordinary.title));
+  await expect.element(row(ordinary.title).getByRole("button", settle)).toBeVisible();
+});
+
 it("the sidebar says what deleting an initiative's chat loses, and only for that chat", async () => {
   const ordinary = { ...threadWithHistory("ordinary", 1), title: "Ordinary chat" };
   using _environment = installInitiatives([coordinator, ordinary]);
