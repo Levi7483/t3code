@@ -2071,6 +2071,33 @@ it.effect("two initiatives in one project never see each other, nor does an ordi
         expect((yield* stranger.write({ text: "Hi" })).error?.message).toBe(
           "Tool 'initiative_memory_write' not found",
         );
+        const pending = (yield* ask).result!;
+        yield* coordinator.sessions.answerApprovalRequests(
+          release.id,
+          pending.inputRequests!["worker-cleanup"]!.params.message,
+          true,
+        );
+        const store = yield* InitiativeStore.InitiativeStore;
+        yield* store.setPaused(release.id, true);
+        expect((yield* accept(pending.requestState!)).result?.structuredContent).toMatchObject({
+          status: "kept",
+        });
+        yield* store.setPaused(release.id, false);
+        expect((yield* accept(pending.requestState!)).result?.structuredContent).toMatchObject({
+          status: "kept",
+        });
+        const runs = yield* InitiativeRunStore.InitiativeRunStore;
+        yield* runs.open({
+          runId: InitiativeRunId.make("unattended"),
+          initiativeId: release.id,
+          goal: "Reclaim unused packages",
+          supervised: false,
+        });
+        expect((yield* ask).result?.structuredContent).toMatchObject({
+          status: "kept",
+          reason: expect.stringContaining("unattended"),
+        });
+        expect(coordinator.removals).toEqual([release.worker.turn.threadId]);
       }).pipe(Effect.provide(install.server({ restarted: false })));
     }),
   ),

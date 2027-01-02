@@ -53,11 +53,12 @@ const storage = {
   ],
   success: Schema.Struct({
     worker: ThreadId,
-    status: Schema.Literals(["preview", "kept", "removed"]),
+    status: Schema.Literals(["preview", "kept", "removed", "failed"]),
     action: Schema.Literals(["generated", "worktree", "none"]),
     bytes: Schema.NullOr(Schema.Number),
     reason: Schema.String,
     preview: Schema.optionalKey(Schema.String),
+    title: Schema.optionalKey(Schema.String),
     branch: Schema.optionalKey(Schema.String),
     folders: Schema.optionalKey(Schema.Array(Schema.String)),
   }),
@@ -77,7 +78,7 @@ const Preview = Tool.make("initiative_worker_storage", {
 const Cleanup = Tool.make("initiative_worker_cleanup", {
   ...storage,
   description:
-    "Request the user's approval to remove exactly what initiative_worker_storage previewed for this worker. Pass its preview and explain why. Requires full access and an interactive approval in T3. Never use during an autonomous run. Preview again before requesting a different removal.",
+    "Request the user's approval to remove exactly what initiative_worker_storage previewed for this worker. Pass its preview and explain why. Requires full access and an interactive approval in T3. Supervised runs allow approval. Unattended runs cannot remove files. Preview again before requesting a different removal.",
   parameters: Schema.Struct({
     worker: ThreadId,
     preview: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),

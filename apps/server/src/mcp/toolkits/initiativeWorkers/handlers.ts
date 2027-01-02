@@ -1,5 +1,6 @@
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { formatBytes } from "@t3tools/shared/formatBytes";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -71,6 +72,7 @@ export const layer = McpToolAccess.toLayer(InitiativeWorkerToolkit, {
   ),
   initiative_worker_cleanup: McpToolAccess.writesEnvironment(({ worker, preview, reason }, check) =>
     Effect.gen(function* () {
+      const reply = yield* McpClientInput.answered("worker-cleanup");
       const { id, store } = yield* storageOwner(worker);
       const cleanup = yield* StorageCleanup.StorageCleanup;
       const runs = yield* InitiativeRunStore.InitiativeRunStore;
@@ -101,7 +103,7 @@ export const layer = McpToolAccess.toLayer(InitiativeWorkerToolkit, {
       }).pipe(Effect.orElseSucceed(() => false));
       if (!(yield* authorized))
         return refuse(
-          "Cleanup is unavailable during an autonomous run or while this initiative is paused.",
+          "Cleanup is unavailable during an unattended run or while this initiative is paused.",
         );
       const candidate = yield* cleanup.workerStorage(worker, id);
       if (candidate.status !== "preview") return { worker, ...candidate };
@@ -111,17 +113,29 @@ export const layer = McpToolAccess.toLayer(InitiativeWorkerToolkit, {
       const folders = yield* Effect.forEach(candidate.folders ?? [], (folder) =>
         quote(folder).pipe(Effect.orDie),
       );
-      const answer = yield* McpClientInput.askApproval({
-        key: "worker-cleanup",
-        state: `worker-cleanup ${preview} ${requestedReason}`,
-        message: [
-          `Remove ${candidate.action === "worktree" ? "the checkout" : "generated folders"} for worker ${worker} on ${branch}? Estimated ${candidate.bytes} bytes.`,
-          candidate.reason,
-          folders.join(", "),
-          `Coordinator's reason: ${requestedReason}`,
-          `Decline to keep everything. Preview ${preview}.`,
-        ].join("\n"),
-      });
+      const title = yield* quote(candidate.title ?? worker).pipe(Effect.orDie);
+      const size = candidate.bytes === null ? "unknown" : formatBytes(candidate.bytes);
+      const state = `worker-cleanup ${preview} ${requestedReason}`;
+      if (reply && reply.state !== state)
+        return refuse("The approval was for a different request.");
+      const answer =
+        reply?.answer ??
+        (yield* McpClientInput.askApproval({
+          key: "worker-cleanup",
+          state,
+          message: [
+            `Remove ${candidate.action === "worktree" ? "the checkout" : "generated folders"} for ${title} on ${branch}? Estimated space: ${size}.`,
+            candidate.reason,
+            ...(folders.length
+              ? [
+                  "T3 checks file names only outside installed packages. It may miss notes saved in these folders.",
+                  folders.join(", "),
+                ]
+              : []),
+            `Coordinator's reason: ${requestedReason}`,
+            `Decline to keep everything. Preview ${preview}.`,
+          ].join("\n"),
+        }));
       if (answer !== "accepted") return refuse(`No removal. Approval: ${answer}.`);
       const context = yield* Effect.context<Effect.Services<typeof check>>();
       const recheck = check.pipe(
@@ -129,7 +143,10 @@ export const layer = McpToolAccess.toLayer(InitiativeWorkerToolkit, {
         Effect.andThen(authorized),
         Effect.orElseSucceed(() => false),
       );
-      return { worker, ...(yield* cleanup.workerStorage(worker, id, { preview, recheck })) };
+      return {
+        worker,
+        ...(yield* cleanup.workerStorage(worker, id, { preview, reason, recheck })),
+      };
     }),
   ),
 });

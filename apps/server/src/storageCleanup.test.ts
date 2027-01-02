@@ -4179,6 +4179,109 @@ describe("initiative disk cleanup", () => {
         relationshipToParent: "subagent",
       },
     });
+  const helper = (thread: OrchestrationV2ThreadShell) => ({
+    ...thread,
+    id: ThreadId.make("helper"),
+    lineage: { ...thread.lineage, parentThreadId: thread.id },
+  });
+  it.live("allows a settled descendant but protects an active one", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, worktree, setThreads } = yield* cleanupFixture();
+        const thread = worker(worktree);
+        setThreads([thread, helper(thread)]);
+        const inspect = service.workerStorage(thread.id, ThreadId.make("coordinator"));
+        expect((yield* inspect).status).toBe("preview");
+        setThreads([thread, { ...helper(thread), status: "running" }]);
+        expect((yield* inspect).status).toBe("kept");
+      }),
+    ),
+  );
+  it.live("previews pnpm package assets and names loose evidence without removing anything", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, fs, worktree, setThreads } = yield* cleanupFixture();
+        const thread = worker(worktree);
+        setThreads([thread]);
+        const install = worktree + "/node_modules";
+        const pkg = install + "/.pnpm/@demo+icons@1.0.0/node_modules/@demo/icons";
+        yield* fs.makeDirectory(pkg, { recursive: true });
+        yield* fs.writeFileString(
+          pkg + "/package.json",
+          '{"name":"@demo/icons","version":"1.0.0"}',
+        );
+        yield* fs.writeFileString(pkg + "/logo.png", "asset");
+        yield* fs.writeFileString(install + "/.pnpm-workspace-state-v1.json", "{}");
+        yield* fs.makeDirectory(install + "/.cache");
+        const inspect = service.workerStorage(thread.id, ThreadId.make("coordinator"));
+        expect(yield* inspect).toMatchObject({
+          status: "preview",
+          action: "generated",
+          folders: ["node_modules"],
+        });
+        yield* fs.writeFileString(install + "/.cache/profiling.har", "keep");
+        expect((yield* inspect).reason).toContain("profiling.har");
+        expect(yield* fs.readFileString(pkg + "/logo.png")).toBe("asset");
+      }),
+    ),
+  );
+  it.live("reports possible partial removal when a generated folder cannot be emptied", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, fs, worktree, setThreads } = yield* cleanupFixture();
+        const thread = worker(worktree);
+        setThreads([thread]);
+        const folder = worktree + "/node_modules";
+        yield* fs.makeDirectory(folder);
+        yield* fs.writeFileString(folder + "/big.bin", "generated");
+        yield* fs.chmod(folder, 0o555);
+        const coordinator = ThreadId.make("coordinator");
+        const preview = yield* service.workerStorage(thread.id, coordinator);
+        const result = yield* service
+          .workerStorage(thread.id, coordinator, {
+            preview: preview.preview!,
+            reason: "Free space",
+            recheck: Effect.succeed(true),
+          })
+          .pipe(Effect.ensuring(fs.chmod(folder, 0o755).pipe(Effect.ignore)));
+        expect(result).toMatchObject({
+          status: "failed",
+          action: "generated",
+          reason: expect.stringContaining("may have been removed"),
+        });
+      }),
+    ),
+  );
+  it.live("rechecks a new thread in a subfolder after measuring", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        let onWalk: Effect.Effect<void> = Effect.void;
+        const { service, fs, worktree, setThreads } = yield* cleanupFixture().pipe(
+          withBigFiles(() => onWalk),
+        );
+        const thread = worker(worktree);
+        setThreads([thread]);
+        const folder = worktree + "/node_modules";
+        yield* fs.makeDirectory(folder);
+        yield* fs.writeFileString(folder + "/big.bin", "generated");
+        const coordinator = ThreadId.make("coordinator");
+        const preview = yield* service.workerStorage(thread.id, coordinator);
+        onWalk = Effect.sync(() =>
+          setThreads([
+            thread,
+            shell({ id: ThreadId.make("late"), worktreePath: folder, status: "running" }),
+          ]),
+        );
+        const result = yield* service.workerStorage(thread.id, coordinator, {
+          preview: preview.preview!,
+          reason: "Free space",
+          recheck: Effect.succeed(true),
+        });
+        expect(result.status).toBe("kept");
+        expect(yield* fs.exists(folder + "/big.bin")).toBe(true);
+      }),
+    ),
+  );
   it.live(
     "rechecks the worker and Git, removes one approved checkout and leaves its branch on retry",
     () =>
@@ -4191,7 +4294,9 @@ describe("initiative disk cleanup", () => {
             service.workerStorage(
               thread.id,
               ThreadId.make("coordinator"),
-              approved ? { preview: approved, recheck: Effect.succeed(true) } : undefined,
+              approved
+                ? { preview: approved, reason: "Free space", recheck: Effect.succeed(true) }
+                : undefined,
             );
           const preview = yield* inspect();
           expect(preview.action).toBe("worktree");
@@ -4199,6 +4304,7 @@ describe("initiative disk cleanup", () => {
           expect(
             (yield* service.workerStorage(thread.id, ThreadId.make("coordinator"), {
               preview: preview.preview!,
+              reason: "Free space",
               recheck: Effect.succeed(false),
             })).status,
           ).toBe("kept");
@@ -4230,7 +4336,9 @@ describe("initiative disk cleanup", () => {
           service.workerStorage(
             thread.id,
             ThreadId.make("coordinator"),
-            approved ? { preview: approved, recheck: Effect.succeed(true) } : undefined,
+            approved
+              ? { preview: approved, reason: "Free space", recheck: Effect.succeed(true) }
+              : undefined,
           );
         const install = worktree + "/node_modules";
         yield* fs.makeDirectory(worktree + "/dist");

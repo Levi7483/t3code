@@ -144,8 +144,16 @@ const REBUILDABLE_MIN_BYTES = 50 * 1024 * 1024;
 // https://bford.info/cachedir/: how Cargo, uv and others mark a folder they can fill again.
 const CACHE_TAG_SIGNATURE = "Signature: 8a477f597d28d172789f06886806bc55";
 const encodePreview = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+const decodePackage = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      name: Schema.String,
+      version: Schema.NonEmptyString,
+    }),
+  ),
+);
 const possibleEvidence =
-  /transcript|recording|audit|evidence|screenshot|proof|^\.t3$|^\.env|\.(?:webm|mov|mp4|mkv|avi|jsonl|ndjson|sqlite|log|wav|m4a|mp3|gif|png|jpe?g)$/i;
+  /transcript|recording|audit|evidence|screenshot|proof|^\.t3$|^\.env|\.(?:webm|mov|mp4|mkv|avi|jsonl|ndjson|sqlite|log|wav|m4a|mp3|gif|png|jpe?g|webp|har|pdf|db|sqlite3|zip|patch|csv|md|json)$/i;
 const CACHE_TAG_MAX_BYTES = 4096n;
 const isGitCommandError = Schema.is(GitCommandError);
 const errorCode = (error: PlatformError.PlatformError) =>
@@ -374,13 +382,18 @@ export class StorageCleanup extends Context.Service<
     readonly workerStorage: (
       worker: ThreadId,
       coordinator: ThreadId,
-      approved?: { readonly preview: string; readonly recheck: Effect.Effect<boolean> },
+      approved?: {
+        readonly preview: string;
+        readonly reason: string;
+        readonly recheck: Effect.Effect<boolean>;
+      },
     ) => Effect.Effect<{
-      readonly status: "preview" | "kept" | "removed";
+      readonly status: "preview" | "kept" | "removed" | "failed";
       readonly action: "generated" | "worktree" | "none";
       readonly reason: string;
       readonly bytes: number | null;
       readonly preview?: string;
+      readonly title?: string;
       readonly folders?: readonly string[];
       readonly branch?: string;
     }>;
@@ -603,6 +616,29 @@ const make = Effect.gen(function* () {
             directoriesOnly: true,
           })),
         );
+      const packageDirs = new Set<string>();
+      const installedPackage = Effect.fnUntraced(
+        function* (target: string) {
+          const name = path.basename(target);
+          const parent = path.dirname(target);
+          const scoped = path.basename(parent).startsWith("@");
+          const modules = scoped ? path.dirname(parent) : parent;
+          if (name.startsWith(".") || path.basename(modules) !== "node_modules") return false;
+          const store = path.dirname(path.dirname(modules));
+          const install = path.dirname(store);
+          const virtual =
+            path.basename(store) === ".pnpm" &&
+            path.basename(install) === "node_modules" &&
+            folders?.includes(install);
+          if (!folders?.includes(modules) && !virtual) return false;
+          const manifest = path.join(target, "package.json");
+          const stat = yield* fs.lstat(manifest);
+          if (stat.type !== "File" || stat.size > 1024n * 1024n) return false;
+          const pkg = yield* decodePackage(yield* fs.readFileString(manifest));
+          return pkg.name === (scoped ? path.basename(parent) + "/" + name : name);
+        },
+        Effect.orElseSucceed(() => false),
+      );
       // Untraced: this runs once per entry, and a worktree can hold millions.
       const inspect = Effect.fnUntraced(function* (target: string) {
         const inStore = skipped !== null && (target === skipped || inside(skipped, target));
@@ -623,6 +659,18 @@ const make = Effect.gen(function* () {
         if (stat.type === "Directory") {
           // Only directories are walked further, so only they need the symlinked-parent check.
           if ((yield* canonicalDirectory(target)) !== target) return null;
+          // A verified package in a shared pnpm store contributes no file bytes. Still
+          // visit its directories for repositories, cache tags and nested installs.
+          const packageChild =
+            inStore &&
+            preview &&
+            packageDirs.has(path.dirname(target)) &&
+            path.basename(target) !== ".cache" &&
+            path.basename(target) !== "node_modules";
+          if (packageChild) {
+            const listing = yield* readDirectoriesOnly(target);
+            if (!listing.names.includes("CACHEDIR.TAG")) return { ...entry, ...listing };
+          }
           if ((!inStore || preview) && !bytesExceeded) {
             const names = yield* fs.readDirectory(target);
             return { ...entry, names, children: names };
@@ -652,11 +700,28 @@ const make = Effect.gen(function* () {
         );
         for (const result of inspected) {
           if (result === null) return yield* incomplete("symlinked_directory");
-          if (preview && folders && possibleEvidence.test(path.basename(result.target)))
-            return {
-              bytes: null,
-              reason: "Possible transcript, recording or audit evidence in generated files.",
-            };
+          if (preview && folders) {
+            const name = path.basename(result.target);
+            const parent = path.dirname(result.target);
+            // Package assets often look like evidence. Only a matching manifest in an install
+            // layout identifies a package. Caches inside one still need inspection.
+            const packaged =
+              ((packageDirs.has(parent) && name !== ".cache" && name !== "node_modules") ||
+                (result.names.includes("package.json") &&
+                  (yield* installedPackage(result.target)))) &&
+              !result.names.includes("CACHEDIR.TAG");
+            if (packaged && result.names.length) packageDirs.add(result.target);
+            const metadata =
+              folders.includes(parent) &&
+              path.basename(parent) === "node_modules" &&
+              (name === ".pnpm-workspace-state-v1.json" || name === ".package-lock.json");
+            if (!packaged && !metadata && possibleEvidence.test(name))
+              return {
+                bytes: null,
+                reason:
+                  "Possible evidence in generated files: " + path.relative(root, result.target),
+              };
+          }
           if (preview) {
             preview.update(result.target).update("\0");
             if ("version" in result && Array.isArray(result.version))
@@ -1852,7 +1917,7 @@ const make = Effect.gen(function* () {
       const root = initial.worktreePath;
       if (isWslSharePath(root) || !(yield* fs.exists(root)))
         return kept("Checkout missing or unsupported.");
-      const inspect = Effect.gen(function* () {
+      const checkWorker = Effect.fnUntraced(function* () {
         const settings = yield* settingsService.getSettings;
         const rules = resolveWorktreeCleanup(settings, initial.projectId);
         const directories = yield* managedRoots(settings);
@@ -1873,44 +1938,59 @@ const make = Effect.gen(function* () {
           thread.worktreePath !== root ||
           thread.projectId !== initial.projectId ||
           thread.lineage.parentThreadId !== coordinator ||
-          thread.lineage.relationshipToParent !== "subagent" ||
-          thread.settledAt === null ||
-          thread.settledOverride === "active" ||
-          (thread.handoff !== undefined && thread.handoff.state !== "failed") ||
-          thread.pinnedAt !== null ||
-          thread.snoozedUntil !== null
+          thread.lineage.relationshipToParent !== "subagent"
         )
-          return kept("Worker must be settled, unpinned and not snoozed.");
-        const now = yield* Clock.currentTimeMillis;
-        if (
-          !storageCleanupThreadIdle(thread, now, settings) ||
-          pendingSettleScripts.has(worker) ||
-          now -
-            Math.max(DateTime.toEpochMillis(thread.settledAt), storageCleanupActivityAt(thread)) <
-            SETTLE_SCRIPT_GRACE_MS
-        )
-          return kept("Worker is active, recently settled or has pending work.");
+          return kept("Worker checkout changed.");
         const repo = yield* worktreeRepository(root);
         if (
           repo !== (yield* fs.realPath(project.workspaceRoot)) ||
           (yield* containsProjectRoot([root], projects))
         )
           return kept("Checkout does not belong exclusively to this project.");
-        const { occupies, hasTerminal, readActiveSessions } = worktreeActivity();
+        const { canonical, occupies, hasTerminal, readActiveSessions } = worktreeActivity();
+        const group = [thread];
         for (const other of threads) {
           if (other.id === worker || !other.worktreePath) continue;
-          if (
-            (yield* occupies([root], other.worktreePath)) ||
-            (yield* occupies([other.worktreePath], root))
-          )
+          const key = yield* canonical(other.worktreePath);
+          if (key === pathKey(root)) group.push(other);
+          else if ((yield* occupies([root], other.worktreePath)) || insideKey(key, pathKey(root)))
             return kept("Another thread shares this checkout.");
+        }
+        if (
+          worktreeOwner(group) !== thread ||
+          group.some(
+            (member) => member.projectId !== thread.projectId || member.branch !== thread.branch,
+          )
+        )
+          return kept("Another thread shares this checkout.");
+        const now = yield* Clock.currentTimeMillis;
+        for (const member of group) {
+          if (
+            member.settledAt === null ||
+            member.settledOverride === "active" ||
+            (member.handoff !== undefined && member.handoff.state !== "failed") ||
+            member.pinnedAt !== null ||
+            member.snoozedUntil !== null
+          )
+            return kept("Worker and helpers must be settled, unpinned and not snoozed.");
+          if (
+            !storageCleanupThreadIdle(member, now, settings) ||
+            pendingSettleScripts.has(member.id) ||
+            now -
+              Math.max(DateTime.toEpochMillis(member.settledAt), storageCleanupActivityAt(member)) <
+              SETTLE_SCRIPT_GRACE_MS
+          )
+            return kept("Worker or helper is active, recently settled or has pending work.");
         }
         const scheduled = yield* sql<{
           threadId: string;
-        }>`SELECT thread_id AS "threadId" FROM scheduled_tasks WHERE enabled = 1 AND thread_id = ${worker}`.pipe(
+        }>`SELECT thread_id AS "threadId" FROM scheduled_tasks WHERE enabled = 1 AND thread_id IS NOT NULL`.pipe(
           NodeSqliteClient.readOnly,
         );
-        if (scheduled.length || (yield* hasTerminal([root])))
+        if (
+          scheduled.some((task) => group.some((member) => member.id === task.threadId)) ||
+          (yield* hasTerminal([root]))
+        )
           return kept("Scheduled work or an open terminal.");
         for (const session of yield* readActiveSessions()) {
           if (
@@ -1919,6 +1999,12 @@ const make = Effect.gen(function* () {
           )
             return kept("A provider session is still open.");
         }
+        return { thread, repo, project, rules, branch: thread.branch };
+      });
+      const inspect = Effect.gen(function* () {
+        const checked = yield* checkWorker();
+        if ("status" in checked) return checked;
+        const { thread, repo, project, rules, branch } = checked;
         const admin = yield* worktreeAdminDir(root);
         const registered = yield* fs.readFileString(path.join(admin, "gitdir"));
         if (
@@ -1926,10 +2012,7 @@ const make = Effect.gen(function* () {
           (yield* fs.realPath(path.resolve(admin, registered.trim()))) !== path.join(root, ".git")
         )
           return kept("Git registration does not match this checkout.");
-        if (
-          (yield* fs.exists(path.join(admin, "locked"))) ||
-          (yield* branchChanged(root, thread.branch))
-        )
+        if ((yield* fs.exists(path.join(admin, "locked"))) || (yield* branchChanged(root, branch)))
           return kept("Worktree locked, branch changed or Git operation in progress.");
         const head = (yield* git.resolveCommit({ cwd: root, revision: "HEAD" })).commitSha;
         const integrated = yield* git.execute({
@@ -1963,7 +2046,7 @@ const make = Effect.gen(function* () {
             worker,
             coordinator,
             root,
-            thread.branch,
+            branch,
             head,
             thread.updatedAt,
             rules,
@@ -1988,31 +2071,11 @@ const make = Effect.gen(function* () {
           preview,
           reason: loss,
           folders: folders.map((folder) => path.relative(root, folder)),
-          branch: thread.branch,
+          branch,
+          title: thread.title,
         };
         if (approved === undefined) return { ...result, status: "preview" as const };
         if (approved.preview !== preview) return kept("Preview changed. Inspect again.", bytes);
-        const latest = yield* projections.getThreadShell(worker);
-        const currentRules = resolveWorktreeCleanup(
-          yield* settingsService.getSettings,
-          initial.projectId,
-        );
-        if (
-          !latest ||
-          !Equal.equals(latest.updatedAt, thread.updatedAt) ||
-          !storageCleanupThreadIdle(latest, yield* Clock.currentTimeMillis, settings) ||
-          latest.worktreePath !== root ||
-          latest.settledAt === null ||
-          pendingSettleScripts.has(worker) ||
-          (yield* hasTerminal([root])) ||
-          Object.keys(rules).some(
-            (key) =>
-              currentRules[key as keyof WorktreeCleanupRules] !==
-              rules[key as keyof WorktreeCleanupRules],
-          ) ||
-          !(yield* approved.recheck)
-        )
-          return kept("Worker activity or permission changed.");
         // The directory walk can take seconds. Recheck Git and the user's lock after it.
         if (
           (yield* fs.realPath(root)) !== root ||
@@ -2027,22 +2090,53 @@ const make = Effect.gen(function* () {
           const current = new Set((yield* rebuildableFolders(root, rules)).flat());
           if (!folders.every((folder) => current.has(folder)))
             return kept("Generated folders changed during inspection.");
-          yield* removeWorktreeRebuildableFolders(root, folders);
-        } else {
-          yield* git.removeKeepingHead(
-            { path: root, branch: thread.branch },
-            removeLinkedWorktree({
-              operation: "StorageCleanup.worker",
-              cwd: repo,
-              worktreePath: root,
-              force: false,
-              execute: git.execute,
-              run: cleanupGit,
-            }),
-          );
-          yield* gitManager.invalidateStatus(project.workspaceRoot);
         }
-        return { ...result, status: "removed" as const };
+        const current = yield* checkWorker();
+        if ("status" in current) return current;
+        if (
+          current.repo !== repo ||
+          current.branch !== branch ||
+          !Equal.equals(current.thread.updatedAt, thread.updatedAt) ||
+          Object.keys(rules).some(
+            (key) =>
+              current.rules[key as keyof WorktreeCleanupRules] !==
+              rules[key as keyof WorktreeCleanupRules],
+          ) ||
+          !(yield* approved.recheck)
+        )
+          return kept("Worker activity or permission changed.");
+        const removal = Effect.gen(function* () {
+          if (folders.length) {
+            yield* removeWorktreeRebuildableFolders(root, folders);
+          } else {
+            yield* git.removeKeepingHead(
+              { path: root, branch },
+              removeLinkedWorktree({
+                operation: "StorageCleanup.worker",
+                cwd: repo,
+                worktreePath: root,
+                force: false,
+                execute: git.execute,
+                run: cleanupGit,
+              }),
+            );
+            yield* gitManager.invalidateStatus(project.workspaceRoot);
+          }
+          return { ...result, status: "removed" as const };
+        });
+        return yield* removal.pipe(
+          Effect.catch((error) =>
+            Effect.succeed({
+              ...result,
+              status: "failed" as const,
+              reason:
+                cleanupFailureReason(error) +
+                (folders.length
+                  ? ". Some files in the listed folders may have been removed."
+                  : ". Some or all of the checkout may have been removed."),
+            }),
+          ),
+        );
       });
       return yield* approved === undefined ? inspect : withWorkspaceLease(root, inspect);
     },
@@ -2054,11 +2148,16 @@ const make = Effect.gen(function* () {
         reason: cleanupFailureReason(error),
       }),
     ),
-    (effect, worker, coordinator) =>
+    (effect, worker, coordinator, approved) =>
       effect.pipe(
         Effect.provide(removalContext),
         Effect.tap((result) =>
-          Effect.logInfo("Worker storage", { worker, coordinator, ...result }),
+          Effect.logInfo("Worker storage", {
+            worker,
+            coordinator,
+            requestedReason: approved?.reason,
+            ...result,
+          }),
         ),
       ),
   );
