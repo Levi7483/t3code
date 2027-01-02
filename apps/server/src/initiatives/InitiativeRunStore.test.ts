@@ -1527,6 +1527,36 @@ it.effect("the independent check turns a mislabeled permission into a one-way de
   ),
 );
 
+it.effect(
+  "the independent check can't make a one-way door of a decision that others can undo",
+  () =>
+    withRuns((kit) =>
+      Effect.gen(function* () {
+        const { runs } = kit;
+        const { single, reviewer, runId: id } = yield* withTeam(kit);
+        const { decision } = yield* runs.record({ ...complete, threadId: single, source: "agent" });
+        const label = { source: "agent", threadId: reviewer, undoable: false } as const;
+        const said = { consequence: CONSEQUENCE, confidence: "high" } as const;
+        const refused = yield* refusal(runs.record({ ...label, ...said, id: decision.decisionId }));
+        expect(refused).toMatchObject({ reason: "invalid" });
+        expect(refused.message).toContain("finding of its own");
+        expect(yield* runs.decisions(id)).toEqual([decision]);
+
+        // Another agent can't touch a finding of its own.
+        const { decision: found } = yield* runs.record({
+          ...complete,
+          ...label,
+          ...said,
+          question: "Can the date library be replaced later?",
+        });
+        const weaken = { threadId: single, source: "agent", undoable: true } as const;
+        const weakened = yield* refusal(runs.record({ ...weaken, id: found.decisionId }));
+        expect(weakened.reason).toBe("invalid");
+        expect((yield* runs.decisions(id)).filter(isAnswerRequired)).toEqual([found]);
+      }),
+    ),
+);
+
 it.effect("a permission that the user allowed stays as they saw it", () =>
   withRuns((kit) =>
     Effect.gen(function* () {

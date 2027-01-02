@@ -1322,6 +1322,29 @@ it.effect("an agent of its own checks the finished work, once for each version o
   ),
 );
 
+it.effect("an action awaiting permission is checked also when the run has no pull request", () =>
+  withRunService((kit) =>
+    Effect.gen(function* () {
+      const server = yield* kit.serve;
+      const run = yield* kit.create(server);
+      yield* run.running();
+      const worker = yield* run.busy("Built");
+      yield* kit.decide(worker, {
+        kind: "permission",
+        question: "Install the skill",
+        choice: "link.sh",
+        undoable: true,
+      });
+      yield* server.stop(run.ref);
+      yield* kit.endTurn(worker);
+      yield* TestClock.adjust("2 minutes");
+      expect(kit.reviews).toHaveLength(1);
+      expect(kit.reviews[0]!.brief).toContain("Prepared: link.sh");
+      expect((yield* run.run).reviewState).toBe("running");
+    }),
+  ),
+);
+
 it.effect("the check is given up after three tries", () =>
   withRunService((kit) =>
     Effect.gen(function* () {

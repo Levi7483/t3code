@@ -528,14 +528,29 @@ export const decisionVersion = ({
   question,
   choice,
   reason,
+  evidence,
+  confidence,
   undoable,
   changedTo,
   reworkState,
-}: Pick<ReviewedDecision, "kind" | "header" | "question" | "choice" | "reason" | "undoable"> & {
+}: Omit<ReviewedDecision, "decisionId" | "source" | "options"> & {
   readonly round: number;
   readonly changedTo: string | null;
   readonly reworkState: InitiativeRunReworkState | null;
-}) => hashOf([round, kind, header, question, choice, reason, undoable, changedTo, reworkState]);
+}) =>
+  hashOf([
+    round,
+    kind,
+    header,
+    question,
+    choice,
+    reason,
+    evidence,
+    confidence,
+    undoable,
+    changedTo,
+    reworkState,
+  ]);
 
 export const keepAllChoices = (
   run: { readonly state: InitiativeRunState; readonly round: number },
@@ -582,17 +597,26 @@ export const interviewFingerprint = (
     ]),
   ]);
 
+/** An action in an interview, with what tells it from what is left for the user. */
+type AskedDecision = AnsweredDecision & Pick<ReviewedDecision, "header" | "choice">;
+
+/** Whether this interview is the first that could tell the coordinator of an action as it is now. */
+export const hasNewPermission = (decisions: ReadonlyArray<AskedDecision>, round: number) =>
+  decisions.some((decision) => decision.round === round && isPermission(decision));
+
 /**
  * Whether the interview needs the independent check: always the first one, and a later one when
- * reworked or new pull requests could come out of it. Whoever starts that check goes by this and
- * `isReviewed`, or an interview could wait for one that never comes.
+ * reworked or new pull requests could come out of it, or an action that no check has seen. Whoever
+ * starts that check goes by this and `isReviewed`, or an interview could wait for one that never
+ * comes.
  */
 export const isReviewNeeded = (
-  state: InitiativeRunState,
-  decisions: ReadonlyArray<AnsweredDecision>,
+  { state, round }: { readonly state: InitiativeRunState; readonly round: number },
+  decisions: ReadonlyArray<AskedDecision>,
   prs: ReadonlyArray<HeldPullRequest>,
 ) =>
   state === "ended" ||
+  hasNewPermission(decisions, round) ||
   decisions.some(({ reworkState }) => reworkState === "ready") ||
   releaseOf(
     prs,
@@ -648,7 +672,7 @@ export const finishBlocker = ({
     readonly reviewState: InitiativeRunReviewState | null;
     readonly reviewCovers: string | null;
   };
-  readonly decisions: ReadonlyArray<AnsweredDecision>;
+  readonly decisions: ReadonlyArray<AskedDecision>;
   readonly pullRequests: ReadonlyArray<HeldPullRequest>;
   /** `reviewCovers` of what there is now. */
   readonly covers: string;
@@ -676,7 +700,7 @@ export const finishBlocker = ({
       ? `${names} isn't done yet. Wait for it, answer it, or stop it.`
       : `These workers aren't done yet: ${names}. Wait for them, answer them, or stop them.`;
   }
-  if (isReviewed(run, covers) || !isReviewNeeded(run.state, decisions, pullRequests)) return null;
+  if (isReviewed(run, covers) || !isReviewNeeded(run, decisions, pullRequests)) return null;
   return run.reviewState === "running"
     ? "The check of the pull requests is still running. Try again when it is done."
     : "The pull requests haven't been checked as they are now. Try again when that is done.";
