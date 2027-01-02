@@ -459,6 +459,14 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Propose", "Proposing", "Proposed", "initiative tasks"],
     "thread-update",
   ),
+  initiative_worker_storage: tool(
+    ["Inspect", "Inspecting", "Inspected", "worker storage"],
+    "thread-update",
+  ),
+  initiative_worker_cleanup: tool(
+    ["Request", "Requesting", "Requested", "worker cleanup"],
+    "thread-update",
+  ),
   initiative_worker_retry_setup: tool(
     ["Retry", "Retrying", "Retried", "a worker's setup"],
     "thread-update",

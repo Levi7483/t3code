@@ -37,6 +37,9 @@ import * as DeviceService from "../device/DeviceService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as EnvironmentThemeService from "../environmentTheme.ts";
 import * as HomeWidgets from "../homeWidgets.ts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
+import * as StorageCleanup from "../storageCleanup.ts";
 import * as GitManager from "../git/GitManager.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import { InitiativePlanApproval } from "../initiatives/InitiativePlanApproval.ts";
@@ -349,6 +352,17 @@ const makeToolLayer = (includeOptionalTools: boolean) =>
     : McpHttpServer.layerTools
   ).pipe(
     Layer.provide(layerRunService),
+    Layer.provide(
+      StorageCleanup.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            RuntimeLayer.layerEventSink,
+            IdAllocator.layer,
+            ThreadCommandExecutor.layer,
+          ),
+        ),
+      ),
+    ),
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provide(PullRequestSyncReactor.layer),
     Layer.provide(layerPeersAndHandoff),

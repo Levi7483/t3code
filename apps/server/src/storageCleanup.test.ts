@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { GitCommandError } from "@t3tools/contracts/git";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -4164,6 +4165,247 @@ describe("storage cleanup reports and local file policies", () => {
           });
         }),
       ),
+  );
+});
+
+describe("initiative disk cleanup", () => {
+  const worker = (worktreePath: string) =>
+    shell({
+      branch: "feature",
+      worktreePath,
+      settledAt: at(-10 * DAY_MS),
+      lineage: {
+        rootThreadId: ThreadId.make("coordinator"),
+        parentThreadId: ThreadId.make("coordinator"),
+        relationshipToParent: "subagent",
+      },
+    });
+  const helper = (thread: OrchestrationV2ThreadShell) => ({
+    ...thread,
+    id: ThreadId.make("helper"),
+    lineage: { ...thread.lineage, parentThreadId: thread.id },
+  });
+  it.live("allows idle descendants of a settled worker but protects pending work", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, worktree, setThreads } = yield* cleanupFixture();
+        const thread = worker(worktree);
+        setThreads([thread, helper(thread)]);
+        const inspect = service.workerStorage(thread.id, ThreadId.make("coordinator"));
+        expect((yield* inspect).status).toBe("preview");
+        const idle = { ...helper(thread), settledAt: null };
+        setThreads([thread, idle]);
+        expect((yield* inspect).status).toBe("preview");
+        setThreads([
+          thread,
+          {
+            ...idle,
+            pendingRuntimeRequest: {
+              id: RuntimeRequestId.make("pending"),
+              kind: "command",
+              createdAt: at(0),
+            },
+          },
+        ]);
+        expect((yield* inspect).status).toBe("kept");
+        setThreads([
+          thread,
+          { ...idle, latestUserMessageAt: DateTime.makeUnsafe(yield* Clock.currentTimeMillis) },
+        ]);
+        expect((yield* inspect).status).toBe("kept");
+        setThreads([thread, { ...idle, status: "running" }]);
+        expect((yield* inspect).status).toBe("kept");
+      }),
+    ),
+  );
+  it.live("previews pnpm package assets and names loose evidence without removing anything", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, fs, worktree, setThreads } = yield* cleanupFixture();
+        const thread = worker(worktree);
+        setThreads([thread]);
+        const install = worktree + "/node_modules";
+        const pkg = install + "/.pnpm/@demo+icons@1.0.0/node_modules/@demo/icons";
+        yield* fs.makeDirectory(pkg, { recursive: true });
+        yield* fs.writeFileString(
+          pkg + "/package.json",
+          '{"name":"@demo/icons","version":"1.0.0"}',
+        );
+        yield* fs.writeFileString(pkg + "/logo.png", "asset");
+        const nested = pkg + "/fixtures/node_modules/@fixtures/demo";
+        yield* fs.makeDirectory(nested, { recursive: true });
+        yield* fs.writeFileString(nested + "/package.json", '{"name":"@fixtures/demo"}');
+        yield* fs.makeDirectory(install + "/.vitest-cache");
+        const manifest = install + "/.vitest-cache/_manifest-root-1234abcd.json";
+        yield* fs.writeFileString(manifest, '{"root":"/repo","modules":{}}');
+        yield* fs.writeFileString(install + "/.pnpm-workspace-state-v1.json", "{}");
+        yield* fs.makeDirectory(install + "/.cache");
+        const inspect = service.workerStorage(thread.id, ThreadId.make("coordinator"));
+        expect(yield* inspect).toMatchObject({
+          status: "preview",
+          action: "generated",
+          folders: ["node_modules"],
+        });
+        yield* fs.writeFileString(install + "/.cache/profiling.har", "keep");
+        expect((yield* inspect).reason).toContain("profiling.har");
+        yield* fs.remove(install + "/.cache/profiling.har");
+        yield* fs.writeFileString(manifest, '{"notes":"keep"}');
+        expect((yield* inspect).reason).toContain("_manifest-root");
+        yield* fs.remove(manifest);
+        yield* fs.makeDirectory(install + "/my-notes");
+        yield* fs.writeFileString(
+          install + "/my-notes/package.json",
+          '{"name":"my-notes","version":"1.0.0"}',
+        );
+        yield* fs.writeFileString(install + "/my-notes/recording.mov", "keep");
+        expect((yield* inspect).reason).toContain("my-notes/");
+        expect(yield* fs.readFileString(pkg + "/logo.png")).toBe("asset");
+      }),
+    ),
+  );
+  it.live("reports possible partial removal when a generated folder cannot be emptied", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, fs, worktree, setThreads } = yield* cleanupFixture();
+        const thread = worker(worktree);
+        setThreads([thread]);
+        const folder = worktree + "/node_modules";
+        yield* fs.makeDirectory(folder);
+        yield* fs.writeFileString(folder + "/big.bin", "generated");
+        yield* fs.chmod(folder, 0o555);
+        const coordinator = ThreadId.make("coordinator");
+        const preview = yield* service.workerStorage(thread.id, coordinator);
+        const result = yield* service
+          .workerStorage(thread.id, coordinator, {
+            preview: preview.preview!,
+            reason: "Free space",
+            recheck: Effect.succeed(true),
+          })
+          .pipe(Effect.ensuring(fs.chmod(folder, 0o755).pipe(Effect.ignore)));
+        expect(result).toMatchObject({
+          status: "failed",
+          action: "generated",
+          reason: expect.stringContaining("may have been removed"),
+        });
+      }),
+    ),
+  );
+  it.live("rechecks a new thread in a subfolder after measuring", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        let onWalk: Effect.Effect<void> = Effect.void;
+        const { service, fs, worktree, setThreads } = yield* cleanupFixture().pipe(
+          withBigFiles(() => onWalk),
+        );
+        const thread = worker(worktree);
+        setThreads([thread]);
+        const folder = worktree + "/node_modules";
+        yield* fs.makeDirectory(folder);
+        yield* fs.writeFileString(folder + "/big.bin", "generated");
+        const coordinator = ThreadId.make("coordinator");
+        const preview = yield* service.workerStorage(thread.id, coordinator);
+        onWalk = Effect.sync(() =>
+          setThreads([
+            thread,
+            shell({ id: ThreadId.make("late"), worktreePath: folder, status: "running" }),
+          ]),
+        );
+        const result = yield* service.workerStorage(thread.id, coordinator, {
+          preview: preview.preview!,
+          reason: "Free space",
+          recheck: Effect.succeed(true),
+        });
+        expect(result.status).toBe("kept");
+        expect(yield* fs.exists(folder + "/big.bin")).toBe(true);
+      }),
+    ),
+  );
+  it.live(
+    "rechecks the worker and Git, removes one approved checkout and leaves its branch on retry",
+    () =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          const { service, fs, worktree, repo, setThreads, command } = yield* cleanupFixture();
+          const thread = worker(worktree);
+          setThreads([thread]);
+          const inspect = (approved?: string) =>
+            service.workerStorage(
+              thread.id,
+              ThreadId.make("coordinator"),
+              approved
+                ? { preview: approved, reason: "Free space", recheck: Effect.succeed(true) }
+                : undefined,
+            );
+          const preview = yield* inspect();
+          expect(preview.action).toBe("worktree");
+          expect(preview.bytes).toBeGreaterThan(0);
+          expect(
+            (yield* service.workerStorage(thread.id, ThreadId.make("coordinator"), {
+              preview: preview.preview!,
+              reason: "Free space",
+              recheck: Effect.succeed(false),
+            })).status,
+          ).toBe("kept");
+          setThreads([thread, shell({ id: ThreadId.make("other"), worktreePath: worktree })]);
+          expect((yield* inspect(preview.preview)).reason).toContain("shares");
+          setThreads([thread]);
+          expect(yield* fs.exists(worktree)).toBe(true);
+          setThreads([{ ...thread, status: "running" }]);
+          expect((yield* inspect(preview.preview)).status).toBe("kept");
+          setThreads([thread]);
+          yield* fs.writeFileString(worktree + "/notes", "untracked");
+          expect((yield* inspect(preview.preview)).reason).toContain("uncommitted");
+          yield* fs.remove(worktree + "/notes");
+          const fresh = yield* inspect();
+          expect((yield* inspect(fresh.preview)).status).toBe("removed");
+          expect((yield* inspect(preview.preview)).status).toBe("kept");
+          expect(yield* fs.exists(worktree)).toBe(false);
+          yield* command(repo, ["rev-parse", "--verify", "refs/heads/feature"]);
+        }),
+      ),
+  );
+  it.live("keeps evidence inside an install and refuses stale grants and unique commits", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, fs, worktree, setThreads, command } = yield* cleanupFixture();
+        const thread = worker(worktree);
+        setThreads([thread]);
+        const inspect = (approved?: string) =>
+          service.workerStorage(
+            thread.id,
+            ThreadId.make("coordinator"),
+            approved
+              ? { preview: approved, reason: "Free space", recheck: Effect.succeed(true) }
+              : undefined,
+          );
+        const install = worktree + "/node_modules";
+        yield* fs.makeDirectory(worktree + "/dist");
+        yield* fs.writeFileString(
+          worktree + "/dist/CACHEDIR.TAG",
+          "Signature: 8a477f597d28d172789f06886806bc55\n",
+        );
+        yield* fs.makeDirectory(install);
+        yield* fs.writeFileString(install + "/file.js", "generated");
+        const preview = yield* inspect();
+        expect(preview.action).toBe("generated");
+        expect(preview.folders).toEqual(["dist", "node_modules"]);
+        yield* fs.writeFileString(install + "/recording.webm", "keep");
+        yield* fs.writeFileString(install + "/transcript.jsonl", "keep");
+        expect((yield* inspect(preview.preview)).reason).toContain("evidence");
+        for (const name of ["recording.webm", "transcript.jsonl"]) {
+          expect(yield* fs.readFileString(install + "/" + name)).toBe("keep");
+          yield* fs.remove(install + "/" + name);
+        }
+        yield* fs.writeFileString(install + "/file.js", "new");
+        expect((yield* inspect(preview.preview)).status).toBe("kept");
+        const updated = yield* inspect();
+        expect((yield* inspect(updated.preview)).status).toBe("removed");
+        expect(yield* fs.exists(install)).toBe(false);
+        expect(yield* fs.exists(worktree)).toBe(true);
+        yield* command(worktree, ["commit", "--allow-empty", "-m", "unique"]);
+        expect((yield* inspect()).reason).toContain("commit");
+      }),
+    ),
   );
 });
 

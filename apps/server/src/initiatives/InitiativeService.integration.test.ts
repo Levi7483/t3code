@@ -77,6 +77,7 @@ import * as ServerConfig from "../config.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import type { McpInvocationScope } from "../mcp/McpInvocationContext.ts";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
 import * as InitiativeHandlers from "../mcp/toolkits/initiative/handlers.ts";
@@ -114,6 +115,7 @@ import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
+import * as StorageCleanup from "../storageCleanup.ts";
 import { ServerActivation } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
@@ -1099,13 +1101,46 @@ const useServer = Effect.fn("useServer")(function* (turns: ReadonlyArray<Started
 
 /** Some of an initiative's tools, called over HTTP with each thread's own credential. */
 const serveMemoryTools = Effect.gen(function* () {
-  const registryContext = yield* Layer.build(McpSessionRegistry.layer);
+  const removals: ThreadId[] = [];
+  const registryContext = yield* Layer.build(
+    Layer.merge(McpSessionRegistry.layer, McpProviderSessions.layer),
+  );
   const registry = yield* Effect.provide(McpSessionRegistry.McpSessionRegistry, registryContext);
+  const sessions = yield* Effect.provide(McpProviderSessions.McpProviderSessions, registryContext);
   yield* HttpRouter.serve(
     McpHttpServer.layerMcpTransport(
       Layer.merge(
         McpHttpServer.toolkitRegistration(InitiativeToolkit, InitiativeHandlers.layer),
-        McpHttpServer.toolkitRegistration(InitiativeWorkerToolkit, InitiativeWorkerHandlers.layer),
+        McpHttpServer.toolkitRegistration(
+          InitiativeWorkerToolkit,
+          InitiativeWorkerHandlers.layer,
+        ).pipe(
+          Layer.provide(
+            Layer.succeed(
+              StorageCleanup.StorageCleanup,
+              StorageCleanup.StorageCleanup.of({
+                runNow: Effect.die("Unexpected sweep"),
+                latestReport: Effect.succeed(null),
+                reports: Stream.empty,
+                drain: Effect.void,
+                workerStorage: (worker, _coordinator, approval) =>
+                  Effect.gen(function* () {
+                    const allowed = approval && (yield* approval.recheck);
+                    if (allowed) removals.push(worker);
+                    return {
+                      status: allowed ? ("removed" as const) : ("preview" as const),
+                      action: "generated" as const,
+                      bytes: 123,
+                      preview: "0".repeat(64),
+                      reason: "Reinstall packages.",
+                      branch: "fixture",
+                      folders: ["node_modules"],
+                    };
+                  }),
+              }),
+            ),
+          ),
+        ),
       ),
     ).pipe(Layer.provide(Layer.succeedContext(registryContext))),
     { disableListenLog: true, disableLogger: true },
@@ -1119,7 +1154,12 @@ const serveMemoryTools = Effect.gen(function* () {
     });
     const request = (
       method: string,
-      params: { readonly name?: string; readonly arguments?: object },
+      params: {
+        readonly name?: string;
+        readonly arguments?: object;
+        readonly requestState?: string;
+        readonly inputResponses?: object;
+      },
     ) =>
       http
         .post("/mcp", {
@@ -1138,7 +1178,7 @@ const serveMemoryTools = Effect.gen(function* () {
               ...params,
               _meta: {
                 "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                "io.modelcontextprotocol/clientCapabilities": {},
+                "io.modelcontextprotocol/clientCapabilities": { elicitation: { form: {} } },
                 "io.modelcontextprotocol/clientInfo": { name: "agent", version: "1.0.0" },
               },
             },
@@ -1151,6 +1191,8 @@ const serveMemoryTools = Effect.gen(function* () {
               body as {
                 readonly result?: {
                   readonly tools?: ReadonlyArray<{ readonly name: string }>;
+                  readonly requestState?: string;
+                  readonly inputRequests?: Record<string, { params: { message: string } }>;
                   readonly structuredContent?: unknown;
                   readonly content?: ReadonlyArray<{ readonly text?: string }>;
                   readonly isError?: boolean;
@@ -1162,6 +1204,9 @@ const serveMemoryTools = Effect.gen(function* () {
     const call = (name: string, input: object) => request("tools/call", { name, arguments: input });
     return {
       call,
+      sessions,
+      removals,
+      request,
       tools: Effect.map(request("tools/list", {}), (body) =>
         body.result?.tools?.map(({ name }) => name),
       ),
@@ -1943,11 +1988,68 @@ it.effect("two initiatives in one project never see each other, nor does an ordi
           worker: yield* (yield* agentOf(release.worker)).tools,
           ordinary: yield* stranger.tools,
         }).toEqual({
-          coordinator: [...memoryTools, "initiative_worker_retry_setup"],
+          coordinator: [
+            ...memoryTools,
+            "initiative_worker_retry_setup",
+            "initiative_worker_storage",
+            "initiative_worker_cleanup",
+          ],
           worker: [...memoryTools, "initiative_phase"],
           ordinary: [],
         });
 
+        const coordinator = yield* agentOf(release.coordinator);
+        expect(
+          (yield* coordinator.call("initiative_worker_storage", {
+            worker: cleanup.worker.turn.threadId,
+          })).result?.isError,
+        ).toBe(true);
+        expect(
+          (yield* coordinator.call("initiative_worker_storage", {
+            worker: release.worker.turn.threadId,
+          })).result?.structuredContent,
+        ).toMatchObject({ status: "preview", bytes: 123 });
+        const input = {
+          worker: release.worker.turn.threadId,
+          preview: "0".repeat(64),
+          reason: "Reclaim unused packages.",
+        };
+        const denied = yield* coordinator.call("initiative_worker_cleanup", input);
+        expect(denied.result?.structuredContent).toMatchObject({
+          status: "kept",
+          reason: expect.stringContaining("approval"),
+        });
+        yield* coordinator.sessions.showsApprovalRequests(
+          release.coordinator.turn.modelSelection.instanceId,
+        );
+        const request = { name: "initiative_worker_cleanup", arguments: input };
+        const ask = coordinator.request("tools/call", request);
+        const accept = (requestState: string) =>
+          coordinator.request("tools/call", {
+            ...request,
+            requestState,
+            inputResponses: { "worker-cleanup": { action: "accept" } },
+          });
+        const first = (yield* ask).result!;
+        expect(first.inputRequests?.["worker-cleanup"]?.params.message).toContain(
+          "Reinstall packages",
+        );
+        expect((yield* accept(first.requestState!)).result?.structuredContent).toMatchObject({
+          status: "kept",
+        });
+        const second = (yield* ask).result!;
+        yield* coordinator.sessions.answerApprovalRequests(
+          release.id,
+          second.inputRequests!["worker-cleanup"]!.params.message,
+          true,
+        );
+        expect((yield* accept(second.requestState!)).result?.structuredContent).toMatchObject({
+          status: "removed",
+        });
+        expect((yield* accept(second.requestState!)).result?.structuredContent).toMatchObject({
+          status: "kept",
+        });
+        expect(coordinator.removals).toEqual([release.worker.turn.threadId]);
         yield* (yield* agentOf(cleanup.worker)).write({ text: "Only for Cleanup" });
         expect((yield* t3.details(cleanup.id)).memory.trimEnd()).toBe("Only for Cleanup");
         expect(yield* releaseView).toEqual(before);
@@ -1969,6 +2071,33 @@ it.effect("two initiatives in one project never see each other, nor does an ordi
         expect((yield* stranger.write({ text: "Hi" })).error?.message).toBe(
           "Tool 'initiative_memory_write' not found",
         );
+        const pending = (yield* ask).result!;
+        yield* coordinator.sessions.answerApprovalRequests(
+          release.id,
+          pending.inputRequests!["worker-cleanup"]!.params.message,
+          true,
+        );
+        const store = yield* InitiativeStore.InitiativeStore;
+        yield* store.setPaused(release.id, true);
+        expect((yield* accept(pending.requestState!)).result?.structuredContent).toMatchObject({
+          status: "kept",
+        });
+        yield* store.setPaused(release.id, false);
+        expect((yield* accept(pending.requestState!)).result?.structuredContent).toMatchObject({
+          status: "kept",
+        });
+        const runs = yield* InitiativeRunStore.InitiativeRunStore;
+        yield* runs.open({
+          runId: InitiativeRunId.make("unattended"),
+          initiativeId: release.id,
+          goal: "Reclaim unused packages",
+          supervised: false,
+        });
+        expect((yield* ask).result?.structuredContent).toMatchObject({
+          status: "kept",
+          reason: expect.stringContaining("unattended"),
+        });
+        expect(coordinator.removals).toEqual([release.worker.turn.threadId]);
       }).pipe(Effect.provide(install.server({ restarted: false })));
     }),
   ),
