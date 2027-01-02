@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import -- readdir withFileTypes returns Dirents, which Effect's readDirectory does not
+// oxlint-disable effecttsgo/node-builtin-import -- Dirents and incremental hashing are needed during the bounded file walk.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import {
@@ -1913,6 +1913,12 @@ const make = Effect.gen(function* () {
             return kept("A provider session is still open.");
         }
         const admin = yield* worktreeAdminDir(root);
+        const registered = yield* fs.readFileString(path.join(admin, "gitdir"));
+        if (
+          path.dirname(admin) !== path.join(repo, ".git", "worktrees") ||
+          (yield* fs.realPath(path.resolve(admin, registered.trim()))) !== path.join(root, ".git")
+        )
+          return kept("Git registration does not match this checkout.");
         if (
           (yield* fs.exists(path.join(admin, "locked"))) ||
           (yield* branchChanged(root, thread.branch))
@@ -1926,11 +1932,11 @@ const make = Effect.gen(function* () {
           allowNonZeroExit: true,
         });
         if (integrated.exitCode !== 0) return kept("Worker commit is not in the project checkout.");
-        const changes = yield* localChangesReason(root, {
-          ...rules,
-          worktreeKeepWhen: "uncommitted-changes",
-        });
+        const gitlinks: Gitlink[] = [];
+        const strictRules = { ...rules, worktreeKeepWhen: "uncommitted-changes" as const };
+        const changes = yield* localChangesReason(root, strictRules, undefined, gitlinks);
         if (changes) return kept(changes);
+        if (gitlinks.length) return kept("Submodules need separate checks for local work.");
         const folders = (yield* rebuildableFolders(root, rules)).flat().sort();
         const action = folders.length ? ("generated" as const) : ("worktree" as const);
         const extraFiles = Effect.gen(function* () {
@@ -1988,6 +1994,10 @@ const make = Effect.gen(function* () {
           latest.settledAt === null ||
           pendingSettleScripts.has(worker) ||
           (yield* hasTerminal([root])) ||
+          JSON.stringify(rules) !==
+            JSON.stringify(
+              resolveWorktreeCleanup(yield* settingsService.getSettings, initial.projectId),
+            ) ||
           !(yield* approved.recheck)
         )
           return kept("Worker activity or permission changed.");
@@ -1997,10 +2007,7 @@ const make = Effect.gen(function* () {
           (yield* fs.exists(path.join(admin, "locked"))) ||
           (yield* branchChanged(root, thread.branch)) ||
           (yield* git.resolveCommit({ cwd: root, revision: "HEAD" })).commitSha !== head ||
-          (yield* localChangesReason(root, {
-            ...rules,
-            worktreeKeepWhen: "uncommitted-changes",
-          })) ||
+          (yield* localChangesReason(root, strictRules)) ||
           (!folders.length && (yield* extraFiles))
         )
           return kept("Checkout changed during inspection.");
