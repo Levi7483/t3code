@@ -167,6 +167,8 @@ To see one question at a time instead of one long page, turn on **Show interview
 
 After you finish, T3 Code checks the pull requests once more, which can take a while with many of them. You can leave the page. Nothing is settled or marked ready until that check is over. If an agent added something in the meantime, the interview opens again with your answers and the reason.
 
+If you can't finish and don't see why, ask the coordinator. It can read what is in the way, have a failed check tried once more, and have T3 Code go on with a **Finish** of yours that was interrupted. It can't answer, allow, finish or close anything for you. Its thread shows what it did and why.
+
 You can stop halfway and come back; saved answers stay. If a decision was answered somewhere else while you were writing your own answer, you choose which one to keep.
 
 ### What T3 Code can't stop

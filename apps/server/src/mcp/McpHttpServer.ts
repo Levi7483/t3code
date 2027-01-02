@@ -112,6 +112,8 @@ import * as ThemeHandlers from "./toolkits/theme/handlers.ts";
 import { HomeWidgetToolkit } from "./toolkits/homeWidgets/tools.ts";
 import * as HomeWidgetHandlers from "./toolkits/homeWidgets/handlers.ts";
 import { InitiativeToolkit } from "./toolkits/initiative/tools.ts";
+import * as InitiativeInterviewHandlers from "./toolkits/initiativeInterview/handlers.ts";
+import { InitiativeInterviewToolkit } from "./toolkits/initiativeInterview/tools.ts";
 import * as InitiativeRunHandlers from "./toolkits/initiativeRuns/handlers.ts";
 import {
   InitiativeRunReportToolkit,
@@ -1902,9 +1904,10 @@ export const layerInitiativeTaskToolkit = Layer.unwrap(
 const layerInitiativeRunToolkit = Layer.unwrap(
   Effect.map(InitiativeRuns.InitiativeRuns, (enabled) =>
     enabled
-      ? Layer.merge(
+      ? Layer.mergeAll(
           servedToolkitRegistration(InitiativeRunToolkit, InitiativeRunHandlers.layer),
           servedToolkitRegistration(InitiativeRunReportToolkit, InitiativeRunHandlers.layerReport),
+          servedToolkitRegistration(InitiativeInterviewToolkit, InitiativeInterviewHandlers.layer),
         )
       : Layer.empty,
   ),

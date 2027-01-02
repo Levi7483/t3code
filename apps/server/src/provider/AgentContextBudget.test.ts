@@ -41,6 +41,8 @@ import * as GitManager from "../git/GitManager.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import { InitiativePlanApproval } from "../initiatives/InitiativePlanApproval.ts";
 import * as InitiativePlanService from "../initiatives/InitiativePlanService.ts";
+import * as InitiativeInterviewService from "../initiatives/InitiativeInterviewService.ts";
+import * as InitiativeRunFeed from "../initiatives/InitiativeRunFeed.ts";
 import * as InitiativeRunService from "../initiatives/InitiativeRunService.ts";
 import * as InitiativeRunWatch from "../initiatives/InitiativeRunWatch.ts";
 import * as RunMessages from "../initiatives/runMessages.ts";
@@ -336,8 +338,13 @@ const layerPeersAndHandoff = Layer.mergeAll(
   ThreadIssueService.layer,
 ).pipe(Layer.provideMerge(layerPeerForwarding));
 
-const layerRunService = InitiativeRunService.layer.pipe(
-  Layer.provide(Layer.merge(InitiativeRunWatch.layer, RunMessages.layer)),
+const layerRunService = Layer.merge(
+  InitiativeRunService.layer,
+  InitiativeInterviewService.layer.pipe(Layer.provide(InitiativeRunFeed.layer)),
+).pipe(
+  Layer.provide(
+    Layer.mergeAll(InitiativeRunWatch.layer, RunMessages.layer, RuntimeLayer.layerEventSink),
+  ),
   Layer.provide(Scheduler.layer),
 );
 
@@ -453,9 +460,16 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
   it.effect("agents get the tools of autonomous runs unless runs are switched off", () =>
     Effect.gen(function* () {
       const runTools = Effect.map(McpServer.McpServer, ({ tools }) =>
-        tools.map(({ tool }) => tool.name).filter((name) => name.startsWith("initiative_run")),
+        tools
+          .map(({ tool }) => tool.name)
+          .filter((name) => /^initiative_(run|interview)/.test(name)),
       );
-      expect(yield* runTools).toEqual(["initiative_run_record", "initiative_run_report"]);
+      expect(yield* runTools).toEqual([
+        "initiative_run_record",
+        "initiative_run_report",
+        "initiative_interview_read",
+        "initiative_interview_recover",
+      ]);
       const layerSwitchedOff = Layer.fresh(layerAdvertisedTools).pipe(
         Layer.provide(Layer.succeed(InitiativeRuns.InitiativeRuns, false)),
       );

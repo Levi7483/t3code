@@ -464,6 +464,14 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Report on", "Reporting on", "Reported on", "the autonomous run"],
     "thread-update",
   ),
+  initiative_interview_read: tool(
+    ["Read", "Reading", "Read", "the interview's state"],
+    "environment-read",
+  ),
+  initiative_interview_recover: tool(
+    ["Try to recover", "Trying to recover", "Tried to recover", "the interview"],
+    "thread-update",
+  ),
   initiative_linear_suggest: tool(
     ["Suggest", "Suggesting", "Suggested", "a Linear update"],
     "thread-update",

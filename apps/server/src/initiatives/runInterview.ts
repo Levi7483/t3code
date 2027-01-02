@@ -747,14 +747,19 @@ export const isReviewed = (
   covers: string,
 ) => run.reviewState !== null && run.reviewState !== "running" && run.reviewCovers === covers;
 
-/** Why the interview can't be finished yet: the first that applies, or null when it can. */
-export const finishBlocker = ({
-  run,
-  decisions,
-  pullRequests,
-  covers,
-  unfinishedWorkers,
-}: {
+/** What keeps an interview from being finished. */
+export interface FinishBlocker {
+  readonly kind:
+    | "not-waiting"
+    | "answers"
+    | "picks"
+    | "workers"
+    | "check-running"
+    | "check-outdated";
+  readonly message: string;
+}
+
+interface FinishFacts {
   readonly run: {
     readonly state: InitiativeRunState;
     readonly round: number;
@@ -767,33 +772,79 @@ export const finishBlocker = ({
   readonly covers: string;
   /** The titles of the workers that aren't done, tasks that are being started included. */
   readonly unfinishedWorkers: ReadonlyArray<string>;
-}): string | null => {
+}
+
+/** Everything that keeps the interview from being finished now. Empty when it can be. */
+export const finishBlockers = ({
+  run,
+  decisions,
+  pullRequests,
+  covers,
+  unfinishedWorkers,
+}: FinishFacts): ReadonlyArray<FinishBlocker> => {
   if (run.state !== "ended" && run.state !== "rework") {
-    return "This run isn't waiting for an interview.";
+    return [{ kind: "not-waiting", message: "This run isn't waiting for an interview." }];
   }
+  const blockers: Array<FinishBlocker> = [];
   const unanswered = decisions.filter((decision) => needsAnswer(decision, run.round)).length;
   if (unanswered > 0) {
-    return unanswered === 1
-      ? "1 decision still needs your answer."
-      : `${unanswered} decisions still need your answer.`;
+    blockers.push({
+      kind: "answers",
+      message:
+        unanswered === 1
+          ? "1 decision still needs your answer."
+          : `${unanswered} decisions still need your answer.`,
+    });
   }
   const unpicked = decisions.filter((decision) => needsPick(decision, run.round)).length;
   if (unpicked > 0) {
-    return unpicked === 1
-      ? "Say which pull requests 1 changed answer holds back."
-      : `Say which pull requests ${unpicked} changed answers hold back.`;
+    blockers.push({
+      kind: "picks",
+      message:
+        unpicked === 1
+          ? "Say which pull requests 1 changed answer holds back."
+          : `Say which pull requests ${unpicked} changed answers hold back.`,
+    });
   }
   if (unfinishedWorkers.length > 0) {
     const names = unfinishedWorkers.map((title) => `"${title}"`).join(", ");
-    return unfinishedWorkers.length === 1
-      ? `${names} isn't done yet. Wait for it, answer it, or stop it.`
-      : `These workers aren't done yet: ${names}. Wait for them, answer them, or stop them.`;
+    blockers.push({
+      kind: "workers",
+      message:
+        unfinishedWorkers.length === 1
+          ? `${names} isn't done yet. Wait for it, answer it, or stop it.`
+          : `These workers aren't done yet: ${names}. Wait for them, answer them, or stop them.`,
+    });
   }
-  if (isReviewed(run, covers) || !isReviewNeeded(run, decisions, pullRequests)) return null;
-  return run.reviewState === "running"
-    ? "The check of the pull requests is still running. Try again when it is done."
-    : "The pull requests haven't been checked as they are now. Try again when that is done.";
+  if (!isReviewed(run, covers) && isReviewNeeded(run, decisions, pullRequests)) {
+    blockers.push(
+      run.reviewState === "running"
+        ? {
+            kind: "check-running",
+            message: "The check of the pull requests is still running. Try again when it is done.",
+          }
+        : {
+            kind: "check-outdated",
+            message:
+              "The pull requests haven't been checked as they are now. Try again when that is done.",
+          },
+    );
+  }
+  return blockers;
 };
+
+/** Why the interview can't be finished yet: the first that applies, or null when it can. */
+export const finishBlocker = (facts: FinishFacts): string | null =>
+  finishBlockers(facts)[0]?.message ?? null;
+
+/**
+ * Whether the user has allowed an action that the independent check could still correct, which
+ * clears their answer.
+ */
+export const hasCorrectableAnswer = (decisions: ReadonlyArray<AskedDecision>, round: number) =>
+  decisions.some(
+    (decision) => isPermission(decision) && decision.round === round && decision.answer !== null,
+  );
 
 /** Whether it still needs an answer before the interview can be finished. */
 export const needsAnswer = (

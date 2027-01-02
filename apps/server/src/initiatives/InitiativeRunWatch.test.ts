@@ -115,6 +115,22 @@ const withOpened = Effect.fn("withOpened")(function* (kit: WatchKit) {
 /** `other` into the default branch, as somebody else does it. */
 const land = ({ merge }: TestRepository, other: string) => merge("main", other);
 
+it.effect("a pull request is its maker's, also when another worker linked it first", () =>
+  withWatch((kit) =>
+    Effect.gen(function* () {
+      const { hosted, link, pass, repository, row } = kit;
+      const { initiativeId, runId, worker } = yield* kit.running("cleanup", "notes");
+      const maker = yield* kit.worker("maker", initiativeId);
+      yield* repository.branch("feature-12");
+      yield* hosted(12);
+      yield* link(worker.id, 12, "manual");
+      yield* link(maker.id, 12, "created");
+      yield* pass(runId);
+      expect(yield* row(runId, 12)).toMatchObject({ state: "held", workerIds: [maker.id] });
+    }),
+  ),
+);
+
 it.effect("a pull request a worker opened itself is saved and made a draft", () =>
   withWatch((kit) =>
     Effect.gen(function* () {

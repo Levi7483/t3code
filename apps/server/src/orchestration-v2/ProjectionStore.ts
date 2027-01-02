@@ -974,11 +974,12 @@ export interface ProjectionStoreV2Shape {
   ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionStoreV2Error>;
   /**
    * The app-owned child threads that Stop can skip: no work of their own and no subagents. With
-   * `owedNoTurn`, also none that T3 Code may still give a turn after a restart or a failure.
+   * `owedNoTurn`, also none that T3 Code may still give a turn after a restart or a failure. With
+   * `asksNothing`, also none with a request that the user hasn't answered.
    */
   readonly listIdleAppOwnedChildThreadIds: (
     threadId: ThreadId,
-    options?: { readonly owedNoTurn?: true },
+    options?: { readonly owedNoTurn?: true; readonly asksNothing?: boolean },
   ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionStoreV2Error>;
   /** The thread that delegated this app-owned task. */
   readonly findAppOwnedTaskThreadId: (
@@ -10934,6 +10935,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               latest.ordinal DESC, latest.run_id DESC
             LIMIT 1
           ), '') <> 'failed'`
+              : sql``
+          }${
+            options?.asksNothing === true
+              ? sql`
+          AND NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_runtime_requests AS request
+            WHERE request.thread_id = t.thread_id
+              AND request.status = 'pending'
+              AND request.kind <> 'auth_refresh'
+          )`
               : sql``
           }`.pipe(
           Effect.map((rows) => rows.map((row) => ThreadId.make(row.thread_id))),

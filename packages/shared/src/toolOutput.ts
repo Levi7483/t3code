@@ -28,6 +28,7 @@ const MAX_ID_LENGTH = 256;
 const MAX_THREADS = 100;
 const MAX_PULL_REQUEST_ITEMS = 100;
 const MAX_CONTENT_BLOCKS = 32;
+const MAX_OUTCOME_LENGTH = 1_000;
 const MAX_ENVELOPE_DEPTH = 4;
 const MAX_ENVELOPE_NODES = 128;
 const encoder = new TextEncoder();
@@ -68,6 +69,7 @@ interface CompactToolOutput {
   guides?: Array<{ outcome: "started" | "running" | "failed" }>;
   checks?: Array<{ rerun: boolean }>;
   sentMessage?: string;
+  outcome?: string;
   homeWidgetId?: string;
 }
 
@@ -215,6 +217,13 @@ export function compactDynamicToolOutput(
       data.sentMessage.length <= SEND_TO_USER_MAX_LENGTH
     ) {
       output.sentMessage = data.sentMessage;
+    }
+    // The only record of whether the coordinator's recovery worked, so it outlives the full output.
+    if (
+      resolveT3McpToolId(toolName) === "initiative_interview_recover" &&
+      typeof data.outcome === "string"
+    ) {
+      output.outcome = data.outcome.slice(0, MAX_OUTCOME_LENGTH);
     }
     // The wire carries this compact form, which clients compact again.
     const homeWidgetId = boundedId(

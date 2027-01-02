@@ -447,6 +447,10 @@ export class RunPullRequestPolicy extends Context.Service<
       void,
       InitiativeRunError | SqlError.SqlError | Schema.SchemaError
     >;
+    /** The same for one initiative, which leaves those of others as they are. */
+    readonly syncHoldsOf: (
+      initiativeId: ThreadId,
+    ) => Effect.Effect<void, InitiativeRunError | SqlError.SqlError | Schema.SchemaError>;
     /**
      * Saves what answers one-way doors. While they are still open, they end the clicks from before
      * them, so nothing has to be remembered of that.
@@ -633,7 +637,7 @@ const make = Effect.gen(function* () {
     });
   });
   /** Needs `marksLock`. */
-  const syncLocked = Effect.gen(function* () {
+  const syncLocked = Effect.fnUntraced(function* (only?: ThreadId) {
     const initiatives = yield* sql<{ readonly id: ThreadId }>`
       SELECT coordinator_thread_id AS "id" FROM initiative_runs r
       WHERE state <> 'finished'
@@ -644,6 +648,7 @@ const make = Effect.gen(function* () {
             AND (p.state = 'released' OR p.user_readied = 1 OR p.user_merged IS NOT NULL))
     `.pipe(NodeSqliteClient.readOnly);
     for (const { id } of initiatives) {
+      if (only !== undefined && id !== only) continue;
       const isCurrent =
         (yield* sql.withTransaction(readOutdated(id)).pipe(NodeSqliteClient.readOnly)).length === 0;
       if (isCurrent) continue;
@@ -672,10 +677,12 @@ const make = Effect.gen(function* () {
       );
     }
   });
-  const syncHolds = marksLock.withPermits(1)(syncLocked);
+  const syncHolds = marksLock.withPermits(1)(syncLocked());
+  const syncHoldsOf: RunPullRequestPolicy["Service"]["syncHoldsOf"] = (initiativeId) =>
+    marksLock.withPermits(1)(syncLocked(initiativeId));
   // The lock comes before the database's writer, as everywhere.
   const answering: RunPullRequestPolicy["Service"]["answering"] = (save) =>
-    syncLocked.pipe(Effect.andThen(save), sql.withTransaction, marksLock.withPermits(1));
+    syncLocked().pipe(Effect.andThen(save), sql.withTransaction, marksLock.withPermits(1));
 
   /** The branches that only one of a run's workers or their helpers works on. */
   const readRunBranches = Effect.fnUntraced(function* (access: PullRequestAccess) {
@@ -1770,6 +1777,7 @@ const make = Effect.gen(function* () {
 
   return RunPullRequestPolicy.of({
     syncHolds,
+    syncHoldsOf,
     answering,
     exclusively,
     authorize,

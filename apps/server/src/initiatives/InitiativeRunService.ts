@@ -52,7 +52,7 @@ import { isRunWorking, readDueEnd } from "./runEnd.ts";
 import { hasOpenRequest } from "./openRequests.ts";
 import * as RunMessages from "./runMessages.ts";
 import { queueProgress } from "./runProgress.ts";
-import { makeRunReviewer } from "./runReviewer.ts";
+import { dropAskedTry, makeRunReviewer } from "./runReviewer.ts";
 import { hasLiveWorker } from "./taskPlans.ts";
 
 type StoredRun = InitiativeRunStore.StoredRun;
@@ -381,6 +381,7 @@ const make = Effect.gen(function* () {
             }
             // Of a start that failed since the end. The queue and the sweep may not have seen it yet.
             yield* plans.endApprovals(initiativeId, last.endedAt);
+            yield* dropAskedTry(sql, runs, last);
             const isMoved = yield* runs.move({
               runId,
               from: ["ended", "rework", "closed"],
