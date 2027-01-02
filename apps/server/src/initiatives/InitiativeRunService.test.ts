@@ -1605,6 +1605,131 @@ it.effect.each(["closed", "paused", "allowed", "allowed while it starts"] as con
     ),
 );
 
+it.effect.each([
+  "allowed",
+  "allowed, then T3 restarts",
+  "allowed while it starts",
+  "closed and opened again",
+  "closed and opened again while it starts",
+] as const)("a try that is no longer wanted is dropped at once, for good: %s", (act) =>
+  withRunService((kit) =>
+    Effect.gen(function* () {
+      let server = yield* kit.serve;
+      const run = yield* endedRun(kit, server);
+      const { decision } = yield* kit.decide(run.worker, {
+        kind: "permission",
+        question: "Install the skill",
+        choice: "link.sh",
+        undoable: true,
+      });
+      yield* kit.endTurn(run.worker);
+      for (let tries = 1; tries <= 3; tries++) {
+        yield* TestClock.adjust("2 minutes");
+        yield* kit.endTurn((yield* run.review).threadId!, "failed");
+      }
+      yield* TestClock.adjust("5 minutes");
+      const target = (yield* run.review).threadId!;
+      const { interview } = server;
+      const change = Effect.gen(function* () {
+        if (act.startsWith("closed")) {
+          yield* interview.close(run.ref);
+          yield* interview.reopen(run.ref);
+          return;
+        }
+        const saved = (yield* kit.runs.decisions(run.ref.runId)).find(
+          ({ decisionId }) => decisionId === decision.decisionId,
+        )!;
+        yield* interview.answer({
+          ...run.ref,
+          decisionId: saved.decisionId,
+          answer: "keep",
+          round: saved.round,
+          choice: saved.choice,
+          answeredAt: saved.answeredAt,
+          version: decisionVersion(saved),
+        });
+      }).pipe(Effect.orDie);
+      const whileItStarts = act.endsWith("while it starts");
+      const gate = yield* Deferred.make<void>();
+      if (whileItStarts) {
+        kit.outside.beforeReviewerIsSaved = Effect.andThen(change, Deferred.await(gate));
+      }
+      yield* interview.recover({ ...run.ref, action: "retry-check", target });
+      if (!whileItStarts) yield* change;
+      if (act === "allowed, then T3 restarts") {
+        yield* server.crash;
+        server = yield* kit.serve;
+      }
+      // Also while its start still fetches, which can take minutes.
+      yield* TestClock.adjust("20 seconds");
+      const dropped = { state: "failed", tries: 4 };
+      expect(yield* run.review).toMatchObject(dropped);
+      const found = (yield* server.interview.diagnose(run.initiativeId))!;
+      expect(found).toMatchObject({ blockers: [], recoveries: [] });
+      expect(found.check.note).toContain("never started");
+      expect(kit.reviews).toHaveLength(whileItStarts ? 4 : 3);
+
+      yield* Deferred.succeed(gate, undefined);
+      yield* TestClock.adjust("5 minutes");
+      yield* server.crash;
+      yield* kit.serve;
+      yield* TestClock.adjust("5 minutes");
+      expect(yield* run.review).toMatchObject(dropped);
+      expect(kit.reviews).toHaveLength(whileItStarts ? 4 : 3);
+      const started = kit.sql`
+        SELECT 1 FROM orchestration_v2_projection_threads
+        WHERE thread_id = ${(yield* run.review).threadId}
+      `;
+      expect(yield* started).toEqual([]);
+    }),
+  ),
+);
+
+it.effect("a try that never started isn't started later when the user lets the run go on", () =>
+  withRunService((kit) =>
+    Effect.gen(function* () {
+      const server = yield* kit.serve;
+      const run = yield* failedCheck(kit, server);
+      yield* run.retryOn(server);
+      yield* run.running();
+      expect(yield* run.review).toMatchObject({ state: "failed", tries: 4 });
+      yield* server.stop(run.ref);
+      yield* TestClock.adjust("5 minutes");
+      expect(yield* run.review).toMatchObject({ state: "failed", tries: 4 });
+      expect(kit.reviews).toHaveLength(3);
+    }),
+  ),
+);
+
+it.effect("dropping a try that is no longer wanted leaves the check of newer commits alone", () =>
+  withRunService((kit) =>
+    Effect.gen(function* () {
+      const server = yield* kit.serve;
+      const run = yield* failedCheck(kit, server);
+      const gate = yield* Deferred.make<void>();
+      kit.outside.beforeReviewerIsSaved = Deferred.await(gate);
+      yield* run.retryOn(server);
+      yield* TestClock.adjust("5 seconds");
+      const asked = (yield* run.review).threadId;
+      kit.outside.beforeReviewerIsSaved = Effect.void;
+      const row = (yield* kit.row(run.ref.runId, 1))!;
+      kit.host.set(1, { headSha: "2".repeat(40) });
+      yield* kit.runs.updatePullRequest(row, { headSha: "2".repeat(40) });
+      yield* TestClock.adjust("2 minutes");
+      const newer = yield* run.review;
+      expect(newer).toMatchObject({ state: "running", tries: 1 });
+      expect(newer.threadId).not.toBe(asked);
+      yield* Deferred.succeed(gate, undefined);
+      yield* TestClock.adjust("2 minutes");
+      expect(yield* run.review).toEqual(newer);
+      yield* kit.endTurn(newer.threadId!);
+      yield* TestClock.adjust("2 minutes");
+      expect(yield* run.review).toMatchObject({ state: "done", threadId: newer.threadId });
+      expect(kit.reviews).toHaveLength(5);
+    }),
+  ),
+);
+
 it.effect("rework is never approved by T3, and is only reported once all of it is built", () =>
   withRunService((kit) =>
     Effect.gen(function* () {

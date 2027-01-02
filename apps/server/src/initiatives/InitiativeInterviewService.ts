@@ -71,7 +71,12 @@ import {
   settleAnswer,
 } from "./runInterview.ts";
 import * as RunMessages from "./runMessages.ts";
-import { ASKED_TRY, isOpen as isOpenPullRequest, reviewCommandId } from "./runReviewer.ts";
+import {
+  ASKED_TRY,
+  dropAskedTry,
+  isOpen as isOpenPullRequest,
+  reviewCommandId,
+} from "./runReviewer.ts";
 import * as RunPullRequestPolicy from "./RunPullRequestPolicy.ts";
 import { hasLiveWorker } from "./taskPlans.ts";
 
@@ -117,7 +122,8 @@ interface UnfinishedWorker {
   /** Null for a task whose worker is being started. */
   readonly threadId: ThreadId | null;
   readonly title: string;
-  readonly state: "starting" | "working" | "needs-user";
+  /** `unknown` when its thread is missing without having been deleted. */
+  readonly state: "starting" | "working" | "needs-user" | "unknown";
 }
 
 /** What the user decides once a run has ended, and what T3 then does with its pull requests. */
@@ -209,6 +215,12 @@ const otherHead = (now: Head, letGo: Head) =>
 
 /** Shorter than an agent's own limit for a tool, so that it hears how far T3 is. */
 const RESUME_WAIT = "40 seconds";
+
+/** For a recovery, which goes no further than the user lets it. */
+interface Within {
+  readonly initiativeId: ThreadId;
+  readonly mayGoOn: Effect.Effect<boolean>;
+}
 
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 
@@ -318,13 +330,14 @@ const make = Effect.gen(function* () {
    * differ, the pull request stays a draft. Tries once and gives what to save of it, in one go: a
    * restart must not find half of it.
    */
-  const markReady = Effect.fnUntraced(function* (row: Row) {
+  const markReady = Effect.fnUntraced(function* (row: Row, within?: Within) {
     const { projectId, host, repository, number } = row;
     const ref = { projectId, host, repository, number };
     const act = (action: "ready" | "draft" | "disable-auto-merge", expectedHeadSha?: string) =>
       pullRequests.runAction(
         { ...ref, action, ...(expectedHeadSha === undefined ? {} : { expectedHeadSha }) },
-        { kind: "server" },
+        // One that got new commits is put back to draft in any case.
+        { kind: "server", ...(within === undefined || action === "draft" ? {} : { within }) },
       );
     // `detail` alone can answer from before a change that was made outside T3.
     const read = Effect.andThen(
@@ -395,9 +408,10 @@ const make = Effect.gen(function* () {
 
   /** Marks ready what was released and isn't yet. One that fails keeps none of the others back. */
   const readyReleased = Effect.fn("InitiativeInterviewService.readyReleased")(
-    function* (runId: InitiativeRunId) {
+    function* (runId: InitiativeRunId, within?: Within) {
       for (const row of lowestFirst(yield* runs.pullRequests(runId)).filter(isPending)) {
-        const outcome = yield* markReady(row).pipe(
+        if (within !== undefined && !(yield* within.mayGoOn)) return;
+        const outcome = yield* markReady(row, within).pipe(
           Effect.catch((error) =>
             Effect.logWarning("could not mark an autonomous run's pull request ready", {
               number: row.number,
@@ -405,6 +419,8 @@ const make = Effect.gen(function* () {
             }).pipe(Effect.as({ readyError: "detail" in error ? error.detail : error.message })),
           ),
         );
+        // Not done because the user paused the initiative, which is no problem of the pull request.
+        if (!("readyAt" in outcome) && within !== undefined && !(yield* within.mayGoOn)) return;
         // A one-way door may have come up meanwhile. None of this is about a held one.
         yield* sql.withTransaction(
           Effect.gen(function* () {
@@ -422,7 +438,7 @@ const make = Effect.gen(function* () {
 
   /** Tells the coordinator once what each finished interview changed and allowed. */
   const tellAnswers = Effect.fn("InitiativeInterviewService.tellAnswers")(
-    function* (runId: InitiativeRunId) {
+    function* (runId: InitiativeRunId, mayGoOn: Effect.Effect<boolean> = Effect.succeed(true)) {
       const [run] = yield* sql<{ readonly round: number }>`
         SELECT round FROM initiative_runs WHERE run_id = ${runId}
       `.pipe(NodeSqliteClient.readOnly);
@@ -447,6 +463,7 @@ const make = Effect.gen(function* () {
         const current = yield* runs.current(threadId);
         const facts =
           current?.runId === runId ? (yield* readInterviewFacts(sql, runs, current)).decisions : [];
+        if (!(yield* mayGoOn)) return;
         const outcome = yield* messages.tell({
           runId,
           key,
@@ -473,6 +490,7 @@ const make = Effect.gen(function* () {
       for (const decision of yield* runs.decisions(runId)) {
         const key = keptKey(decision);
         if (key === null || told.has(`${runId} ${key}`)) continue;
+        if (!(yield* mayGoOn)) return;
         const outcome = yield* messages.tell({
           runId,
           key,
@@ -494,7 +512,29 @@ const make = Effect.gen(function* () {
     Effect.ignoreCause({ log: true }),
   );
 
-  /** The direct workers that aren't done, themselves or below, and tasks that are starting. */
+  /**
+   * The workers and helpers that were given work and whose thread is missing. Nobody can say whether
+   * they are done. What is below one that was deleted or archived went with it.
+   */
+  const readLost = (initiativeId: ThreadId) =>
+    sql<{ readonly threadId: ThreadId; readonly title: string }>`
+      WITH RECURSIVE known(thread_id) AS (
+        SELECT ${initiativeId}
+        UNION
+        SELECT t.thread_id FROM known
+        JOIN orchestration_v2_projection_subagents s ON s.thread_id = known.thread_id
+        JOIN orchestration_v2_projection_threads t ON t.thread_id = s.child_thread_id
+        WHERE s.origin = 'app_owned' AND t.deleted_at IS NULL AND t.archived_at IS NULL
+      )
+      SELECT s.child_thread_id AS "threadId",
+        COALESCE(MAX(json_extract(s.payload_json, '$.title')), 'A worker') AS "title"
+      FROM known JOIN orchestration_v2_projection_subagents s ON s.thread_id = known.thread_id
+      LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = s.child_thread_id
+      WHERE s.origin = 'app_owned' AND s.child_thread_id IS NOT NULL AND t.thread_id IS NULL
+      GROUP BY s.child_thread_id ORDER BY s.child_thread_id
+    `;
+
+  /** The workers that aren't done, themselves or below, and tasks that are starting. */
   const readUnfinished = Effect.fnUntraced(function* (run: StoredRun) {
     return yield* sql
       .withTransaction(
@@ -510,9 +550,12 @@ const make = Effect.gen(function* () {
             },
             run.coordinatorThreadId,
           );
-          // What it checks has its own condition, with its own message.
+          const lost = yield* readLost(run.coordinatorThreadId);
+          // A check under way has its own condition, with its own message.
           const states = new Map(
-            unfinished.flatMap(({ id, state }) => (id === run.reviewThreadId ? [] : [[id, state]])),
+            unfinished.flatMap(({ id, state }) =>
+              id === run.reviewThreadId && run.reviewState === "running" ? [] : [[id, state]],
+            ),
           );
           const workerIds = [...states.keys()];
           const named =
@@ -525,6 +568,7 @@ const make = Effect.gen(function* () {
                 `;
           const workers: ReadonlyArray<UnfinishedWorker> = [
             ...named.map((worker) => ({ ...worker, state: states.get(worker.threadId)! })),
+            ...lost.map((worker) => ({ ...worker, state: "unknown" as const })),
             ...list.flatMap(({ title, plan }) =>
               plan?.starting === true
                 ? [{ threadId: null, title, state: "starting" as const }]
@@ -532,8 +576,10 @@ const make = Effect.gen(function* () {
             ),
           ];
           return {
-            workerIds,
-            titles: workers.map(({ title }) => title),
+            workerIds: [...workerIds, ...lost.map(({ threadId }) => threadId)],
+            titles: workers.map(({ title, state }) =>
+              state === "unknown" ? `${title} (T3 can't find its thread)` : title,
+            ),
             workers,
             isCheckWorking: unfinished.some(({ id }) => id === run.reviewThreadId),
           };
@@ -546,9 +592,9 @@ const make = Effect.gen(function* () {
    * Looks at the host for pushes, and at the workers before and after: one that ends in between may
    * have pushed what was looked at too early.
    */
-  const readWork = Effect.fnUntraced(function* (run: StoredRun) {
+  const readWork = Effect.fnUntraced(function* (run: StoredRun, alone = false) {
     const before = yield* readUnfinished(run);
-    yield* watch.check(run.runId);
+    yield* watch.check(run.runId, { alone });
     const after = yield* readUnfinished(run);
     return {
       workerIds: [...new Set([...before.workerIds, ...after.workerIds])],
@@ -661,11 +707,11 @@ const make = Effect.gen(function* () {
   });
 
   /**
-   * Settles an accepted finish, unless a look at the host shows that something is new. With `only`,
-   * no other one than that.
+   * Settles an accepted finish, unless a look at the host shows that something is new. For a
+   * recovery, no other one than `target`, and it stays accepted when the user halted meanwhile.
    */
   const settleFinish = Effect.fn("InitiativeInterviewService.settleFinish")(
-    function* (runId: InitiativeRunId, only?: string) {
+    function* (runId: InitiativeRunId, recovery?: Within & { readonly target: string }) {
       const [saved] = yield* sql<{ readonly initiativeId: ThreadId }>`
         SELECT coordinator_thread_id AS "initiativeId" FROM initiative_runs
         WHERE run_id = ${runId} AND json_extract(finish_json, '$.state') = 'checking'
@@ -676,15 +722,20 @@ const make = Effect.gen(function* () {
         run.finish?.state === "checking" ? { run, fingerprint: run.finish.fingerprint } : null,
       );
       const before = yield* readFinishing;
-      if (before === null || (only !== undefined && before.fingerprint !== only)) return;
+      if (before === null) return;
+      if (recovery !== undefined && before.fingerprint !== recovery.target) return;
+      const isHalted =
+        recovery === undefined
+          ? Effect.succeed(false)
+          : Effect.map(recovery.mayGoOn, (may) => !may);
       const settle = Effect.gen(function* () {
-        const { titles } = yield* readWork(before.run);
+        const { titles } = yield* readWork(before.run, recovery !== undefined);
         yield* sql.withTransaction(
           Effect.gen(function* () {
             const now = yield* readFinishing;
             // One that was dropped and accepted anew needs a look of its own. This one then leaves
             // the revision alone, as a change of it would make the new finish outdated.
-            if (now?.fingerprint !== before.fingerprint) return;
+            if (now?.fingerprint !== before.fingerprint || (yield* isHalted)) return;
             yield* runs.transact(runId, settleAnswers(now.run, now.fingerprint, titles));
           }),
         );
@@ -693,7 +744,7 @@ const make = Effect.gen(function* () {
         sql.withTransaction(
           Effect.gen(function* () {
             const now = yield* readFinishing;
-            if (now?.fingerprint !== before.fingerprint) return;
+            if (now?.fingerprint !== before.fingerprint || (yield* isHalted)) return;
             const { state } = now.run;
             yield* runs.move({
               runId,
@@ -1035,9 +1086,17 @@ const make = Effect.gen(function* () {
   )(function* (input) {
     const { runId, state } = yield* readRun(input);
     if (state === "closed") return;
-    if (!(yield* runs.move({ runId, from: ["ended", "rework"], to: "closed" }))) {
-      return yield* refuse("wrong-status", "This run isn't waiting for an interview.");
-    }
+    yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          // Opening it again must not start what the coordinator asked for before.
+          yield* dropAskedTry(sql, runs, { coordinatorThreadId: input.initiativeId, runId });
+          if (!(yield* runs.move({ runId, from: ["ended", "rework"], to: "closed" }))) {
+            return yield* refuse("wrong-status", "This run isn't waiting for an interview.");
+          }
+        }),
+      )
+      .pipe(Effect.mapError(saveFailed));
   });
 
   const reopen: InitiativeInterviewService["Service"]["reopen"] = Effect.fn(
@@ -1050,11 +1109,17 @@ const make = Effect.gen(function* () {
     }
   });
 
-  /** Why nothing of this run can be recovered now, or null. */
-  const readHalt = Effect.fnUntraced(function* ({ coordinatorThreadId, state }: StoredRun) {
+  /** How the user stopped this run, or null. */
+  const readStop = Effect.fnUntraced(function* ({ coordinatorThreadId, state }: StoredRun) {
     const halt = (yield* store.membershipOf(coordinatorThreadId))?.halt ?? null;
     if (halt !== null) return InitiativeStore.INITIATIVE_HALT_MESSAGES[halt];
-    if (state === "closed") return CLOSED;
+    return state === "closed" ? CLOSED : null;
+  });
+  /** Why nothing of this run can be recovered now, or null. */
+  const readHalt = Effect.fnUntraced(function* (run: StoredRun) {
+    const stop = yield* readStop(run);
+    if (stop !== null) return stop;
+    const { state } = run;
     return state === "ended" || state === "rework" ? null : NOT_WAITING;
   });
 
@@ -1105,7 +1170,12 @@ const make = Effect.gen(function* () {
       return "Something has changed since that check, so T3 starts a new one by itself.";
     }
     if (run.reviewTries >= ASKED_TRY) {
-      return "This version was already checked once more, and that failed too. The user can finish without it.";
+      const started = yield* sql`
+        SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id = ${reviewThreadId}
+      `;
+      return started.length > 0
+        ? "This version was already checked once more, and that failed too. The user can finish without it."
+        : "One more check of this version was already asked for, and it never started. The user can finish without it.";
     }
     if (
       !isReviewNeeded(run, facts.decisions, facts.pullRequests) ||
@@ -1117,18 +1187,13 @@ const make = Effect.gen(function* () {
       return "The user has already allowed an action, and another check could take that answer back.";
     }
     if (unfinished.isCheckWorking) return "The thread of that check is working again.";
+    if (unfinished.workers.some(({ state }) => state === "unknown")) {
+      return "T3 couldn't check whether every worker is done.";
+    }
     if (unfinished.titles.length > 0) {
       const names = unfinished.titles.map((title) => `"${title}"`).join(", ");
       return `The check has to wait for work that isn't done: ${names}.`;
     }
-    const unknown = yield* sql`
-      SELECT 1 FROM orchestration_v2_projection_subagents s
-      LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = s.child_thread_id
-      WHERE s.thread_id = ${run.coordinatorThreadId} AND s.origin = 'app_owned'
-        AND s.child_thread_id IS NOT NULL AND t.thread_id IS NULL
-      LIMIT 1
-    `;
-    if (unknown.length > 0) return "T3 couldn't check whether every worker is done.";
     return yield* readCheckEnd(run, reviewThreadId);
   });
 
@@ -1244,13 +1309,25 @@ const make = Effect.gen(function* () {
     target: string,
   ) {
     const { round } = yield* readAccepted(ref, target);
-    yield* policy.syncHolds;
-    yield* settleFinish(ref.runId, target);
+    const { initiativeId } = ref;
+    const readNowStop = Effect.flatMap(readRun(ref), readStop);
+    // What can't be read may be a pause.
+    const mayGoOn = readNowStop.pipe(
+      Effect.map((stop) => stop === null),
+      Effect.catchCause((cause) =>
+        Effect.as(Effect.logWarning("could not check whether a run is halted", { cause }), false),
+      ),
+    );
+    yield* policy.syncHoldsOf(initiativeId);
+    yield* settleFinish(ref.runId, { initiativeId, mayGoOn, target });
     const now = yield* readRun(ref);
-    if (now.round > round && now.state !== "closed") {
-      yield* tellAnswers(ref.runId);
-      yield* readyReleased(ref.runId);
-      return "T3 has settled what the user finished.";
+    if (now.round > round) {
+      yield* tellAnswers(ref.runId, mayGoOn);
+      yield* readyReleased(ref.runId, { initiativeId, mayGoOn });
+      const stop = yield* readNowStop;
+      return stop === null
+        ? "T3 has settled what the user finished."
+        : `T3 has settled what the user finished, and went no further. ${stop}`;
     }
     // Says why it is no longer there, or is given back.
     yield* readAccepted(ref, target);

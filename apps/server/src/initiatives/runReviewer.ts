@@ -29,7 +29,7 @@ import {
 type StoredRun = InitiativeRunStore.StoredRun;
 type Facts = Effect.Success<ReturnType<typeof readInterviewFacts>>;
 
-export const MAX_TRIES = 3;
+const MAX_TRIES = 3;
 /** The one more try that the coordinator can ask for once T3 has given up. */
 export const ASKED_TRY = MAX_TRIES + 1;
 const RETRY_MS = 60_000;
@@ -132,6 +132,42 @@ export const reviewBrief = (
 export const reviewCommandId = (runId: StoredRun["runId"], covers: string, tries: number) =>
   CommandId.make(`initiative-run-review:${runId}:${covers.slice(0, 16)}:${tries}`);
 
+/**
+ * Drops the try that the coordinator asked for, if its agent was never started. It then counts as
+ * failed, so that nobody waits for it and nothing starts it later. With `threadId` only that one:
+ * a newer check is left alone.
+ */
+export const dropAskedTry = Effect.fn("dropAskedTry")(function* (
+  sql: SqlClient.SqlClient,
+  runs: InitiativeRunStore.InitiativeRunStore["Service"],
+  { coordinatorThreadId, runId }: Pick<StoredRun, "coordinatorThreadId" | "runId">,
+  threadId?: ThreadId,
+) {
+  return yield* sql.withTransaction(
+    Effect.gen(function* () {
+      const run = yield* runs.current(coordinatorThreadId);
+      if (
+        run?.runId !== runId ||
+        run.reviewState !== "running" ||
+        run.reviewTries !== ASKED_TRY ||
+        (threadId !== undefined && run.reviewThreadId !== threadId)
+      ) {
+        return false;
+      }
+      const started = yield* sql`
+        SELECT 1 FROM orchestration_v2_projection_threads WHERE thread_id = ${run.reviewThreadId}
+      `;
+      if (started.length > 0) return false;
+      return yield* runs.move({
+        runId,
+        from: [run.state],
+        to: run.state,
+        values: { reviewState: "failed" },
+      });
+    }),
+  );
+});
+
 /** Has an agent that built nothing look at the work of a run that ended, before its interview. */
 export const makeRunReviewer = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -157,10 +193,6 @@ export const makeRunReviewer = Effect.gen(function* () {
         })),
       )
       .pipe(NodeSqliteClient.readOnly);
-    if (!isReviewNeeded(run, facts.decisions, facts.pullRequests)) return Infinity;
-    if (isReviewed(run, covers)) return Infinity;
-    if (unfinished.some((id) => id !== run.reviewThreadId)) return Infinity;
-
     const save = (
       values: Partial<
         Pick<StoredRun, "reviewState" | "reviewThreadId" | "reviewTries" | "reviewCovers">
@@ -189,6 +221,20 @@ export const makeRunReviewer = Effect.gen(function* () {
       );
     });
 
+    if (run.reviewState === "running" && run.reviewTries === ASKED_TRY) {
+      const asked = commandOf(run.reviewCovers ?? covers, ASKED_TRY);
+      const isWanted = yield* sql
+        .withTransaction(isAskedTryWanted(asked))
+        .pipe(NodeSqliteClient.readOnly);
+      // Also while its start goes on, which is then refused when it comes to save the thread.
+      if (!isWanted && (yield* dropAskedTry(sql, runs, run, initiativeWorkerThreadId(asked)))) {
+        return 0;
+      }
+    }
+    if (!isReviewNeeded(run, facts.decisions, facts.pullRequests)) return Infinity;
+    if (isReviewed(run, covers)) return Infinity;
+    if (unfinished.some((id) => id !== run.reviewThreadId)) return Infinity;
+
     const launch = Effect.fnUntraced(function* (commandId: CommandId) {
       // Another pass can see the saved review before the fork gets a turn.
       starts.set(commandId, "going");
@@ -204,6 +250,10 @@ export const makeRunReviewer = Effect.gen(function* () {
             : {}),
         })
         .pipe(
+          Effect.catchIf(
+            ({ reason }) => reason === "not-wanted",
+            () => dropAskedTry(sql, runs, run, initiativeWorkerThreadId(commandId)),
+          ),
           Effect.catchCause((cause) => {
             if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt;
             return Effect.logWarning("Could not start the check of an autonomous run", {

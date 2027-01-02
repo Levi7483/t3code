@@ -59,8 +59,14 @@ export class InitiativeRunWatch extends Context.Service<
   InitiativeRunWatch,
   {
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
-    /** Looks at everything of the run now, and returns once that is saved. */
-    readonly check: (runId: InitiativeRunId) => Effect.Effect<void>;
+    /**
+     * Looks at everything of the run now, and returns once that is saved. With `alone` it changes
+     * nothing of another initiative.
+     */
+    readonly check: (
+      runId: InitiativeRunId,
+      options?: { readonly alone?: boolean },
+    ) => Effect.Effect<void>;
     /**
      * Reads from the host which pull requests a run's threads already have, before it is opened.
      * Fails when one can't be read, since the run would otherwise hold it later.
@@ -816,7 +822,7 @@ const make = Effect.gen(function* () {
   });
 
   const checkRun = Effect.fn("InitiativeRunWatch.checkRun")(
-    function* (threads: ReadonlyArray<RunThread>, everything: boolean) {
+    function* (threads: ReadonlyArray<RunThread>, everything: boolean, alone = false) {
       const [first] = threads;
       if (first === undefined) return;
       const { runId } = first;
@@ -824,7 +830,9 @@ const make = Effect.gen(function* () {
         Effect.flatMap((opened) => joinOpened(threads, opened)),
         Effect.ignoreCause({ log: true }),
       );
-      yield* policy.syncHolds.pipe(Effect.ignoreCause({ log: true }));
+      yield* (alone ? policy.syncHoldsOf(first.initiativeId) : policy.syncHolds).pipe(
+        Effect.ignoreCause({ log: true }),
+      );
       yield* Effect.forEach(
         (yield* runs.pullRequests(runId)).filter(RunPullRequestPolicy.isPullBackDue),
         pullBack,
@@ -847,9 +855,9 @@ const make = Effect.gen(function* () {
   const threadsOf = (runId: InitiativeRunId) =>
     Effect.map(readThreads, (threads) => threads.filter((thread) => thread.runId === runId));
 
-  const check: InitiativeRunWatch["Service"]["check"] = (runId) =>
+  const check: InitiativeRunWatch["Service"]["check"] = (runId, { alone = false } = {}) =>
     threadsOf(runId).pipe(
-      Effect.flatMap((threads) => checkRun(threads, true)),
+      Effect.flatMap((threads) => checkRun(threads, true, alone)),
       Effect.ignoreCause({ log: true }),
     );
 

@@ -44,7 +44,7 @@ const InterviewReadTool = Tool.make("initiative_interview_read", {
       Schema.Struct({
         threadId: Schema.NullOr(ThreadId),
         title: Schema.String,
-        state: Schema.Literals(["starting", "working", "needs-user"]),
+        state: Schema.Literals(["starting", "working", "needs-user", "unknown"]),
       }),
     ),
     check: Schema.Struct({

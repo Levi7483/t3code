@@ -447,6 +447,10 @@ export class RunPullRequestPolicy extends Context.Service<
       void,
       InitiativeRunError | SqlError.SqlError | Schema.SchemaError
     >;
+    /** The same for one initiative, which leaves those of others as they are. */
+    readonly syncHoldsOf: (
+      initiativeId: ThreadId,
+    ) => Effect.Effect<void, InitiativeRunError | SqlError.SqlError | Schema.SchemaError>;
     /**
      * Saves what answers one-way doors. While they are still open, they end the clicks from before
      * them, so nothing has to be remembered of that.
@@ -632,9 +636,8 @@ const make = Effect.gen(function* () {
       );
     });
   });
-  /** Needs `marksLock`. */
-  const syncLocked = Effect.gen(function* () {
-    const initiatives = yield* sql<{ readonly id: ThreadId }>`
+  /** The initiatives that `readOutdated` can find something in. */
+  const readSyncable = sql<{ readonly id: ThreadId }>`
       SELECT coordinator_thread_id AS "id" FROM initiative_runs r
       WHERE state <> 'finished'
         AND EXISTS (SELECT 1 FROM initiative_run_decisions d
@@ -643,7 +646,10 @@ const make = Effect.gen(function* () {
           WHERE p.run_id = r.run_id
             AND (p.state = 'released' OR p.user_readied = 1 OR p.user_merged IS NOT NULL))
     `.pipe(NodeSqliteClient.readOnly);
-    for (const { id } of initiatives) {
+  /** Needs `marksLock`. */
+  const syncLocked = Effect.fnUntraced(function* (only?: ThreadId) {
+    for (const { id } of yield* readSyncable) {
+      if (only !== undefined && id !== only) continue;
       const isCurrent =
         (yield* sql.withTransaction(readOutdated(id)).pipe(NodeSqliteClient.readOnly)).length === 0;
       if (isCurrent) continue;
@@ -672,10 +678,26 @@ const make = Effect.gen(function* () {
       );
     }
   });
-  const syncHolds = marksLock.withPermits(1)(syncLocked);
+  const syncHolds = marksLock.withPermits(1)(syncLocked());
+  const syncHoldsOf: RunPullRequestPolicy["Service"]["syncHoldsOf"] = (initiativeId) =>
+    marksLock.withPermits(1)(syncLocked(initiativeId));
+  const withinOf = (caller: PullRequestCaller) =>
+    caller.kind === "server" ? caller.within : undefined;
+  const syncFor = (caller: PullRequestCaller) => {
+    const within = withinOf(caller);
+    return within === undefined ? syncHolds : syncHoldsOf(within.initiativeId);
+  };
+  /** What `syncHolds` would hold again for initiatives other than this one. */
+  const readUnsynced = Effect.fnUntraced(function* (initiativeId: ThreadId) {
+    const others = (yield* readSyncable).filter(({ id }) => id !== initiativeId);
+    const outdated = yield* Effect.forEach(others, ({ id }) =>
+      sql.withTransaction(readOutdated(id)).pipe(NodeSqliteClient.readOnly),
+    );
+    return outdated.flat().filter(({ state }) => state === "released");
+  });
   // The lock comes before the database's writer, as everywhere.
   const answering: RunPullRequestPolicy["Service"]["answering"] = (save) =>
-    syncLocked.pipe(Effect.andThen(save), sql.withTransaction, marksLock.withPermits(1));
+    syncLocked().pipe(Effect.andThen(save), sql.withTransaction, marksLock.withPermits(1));
 
   /** The branches that only one of a run's workers or their helpers works on. */
   const readRunBranches = Effect.fnUntraced(function* (access: PullRequestAccess) {
@@ -836,10 +858,12 @@ const make = Effect.gen(function* () {
     access: PullRequestAccess,
     {
       action,
+      caller,
       stackNumbers = [],
       stopEarly,
     }: {
       readonly action: HeldAction;
+      readonly caller?: PullRequestCaller;
       readonly stackNumbers?: ReadonlyArray<number> | undefined;
       readonly stopEarly: boolean;
     },
@@ -873,8 +897,14 @@ const make = Effect.gen(function* () {
     });
 
     const { host, repository } = access;
-    yield* attempt(syncHolds);
-    const held = (yield* attempt(readHeld(access))) ?? [];
+    const within = caller === undefined ? undefined : withinOf(caller);
+    yield* attempt(caller === undefined ? syncHolds : syncFor(caller));
+    const held = [
+      ...((yield* attempt(readHeld(access))) ?? []),
+      ...(within === undefined
+        ? []
+        : ((yield* attempt(readUnsynced(within.initiativeId))) ?? []).filter(isBeside(access))),
+    ];
     for (const row of held.filter(isSelf)) lands.add(row);
     if (lands.size > 0 && (stopEarly || action === "ready")) return landing();
     const branches = lands.size > 0 ? [] : ((yield* attempt(readRunBranches(access))) ?? []);
@@ -1368,7 +1398,7 @@ const make = Effect.gen(function* () {
       const { access, caller, operation, action, claim } = input;
       const refuse = (detail: string) => new PullRequestOperationError({ operation, detail });
       const read = readFacts(access, caller);
-      const look = syncHolds.pipe(Effect.ignoreCause({ log: true }), Effect.andThen(read));
+      const look = syncFor(caller).pipe(Effect.ignoreCause({ log: true }), Effect.andThen(read));
       type Facts = Effect.Success<typeof read>;
       /** From before the last full check, so that what changed during it is noticed too. */
       let known = yield* look;
@@ -1418,6 +1448,8 @@ const make = Effect.gen(function* () {
       // Local and quick, as it runs while the host's request waits for nothing else.
       const compare: Effect.Effect<Write["stopped"]> = Effect.gen(function* () {
         if (!(yield* isCurrent)) return "changed";
+        const within = withinOf(caller);
+        if (within !== undefined && !(yield* within.mayGoOn)) return "declined";
         return claim === undefined || write.isSent || (yield* claim) ? null : "declined";
       });
       const maySend = Effect.gen(function* () {
@@ -1521,7 +1553,7 @@ const make = Effect.gen(function* () {
       const { access, caller, confirmHeld, confirmedDecisions, stackNumbers } = input;
       const action = heldAction(input.action);
       if (action === null) {
-        const sent = send(undefined, Effect.succeed(true));
+        const sent = send(undefined, withinOf(caller)?.mayGoOn ?? Effect.succeed(true));
         // The watch saves its own draft in the same look. Marking it changed would discard that look.
         if (input.action === "draft" && caller.kind === "server") return yield* sent;
         return yield* sent.pipe(Effect.tap(() => forgetMarks(access, input.action, stackNumbers)));
@@ -1529,6 +1561,7 @@ const make = Effect.gen(function* () {
       const check = Effect.fnUntraced(function* (covers: Covers) {
         const landing = yield* landingOf(access, {
           action,
+          caller,
           stackNumbers,
           stopEarly: caller.kind !== "user" || !confirmHeld,
         });
@@ -1770,6 +1803,7 @@ const make = Effect.gen(function* () {
 
   return RunPullRequestPolicy.of({
     syncHolds,
+    syncHoldsOf,
     answering,
     exclusively,
     authorize,

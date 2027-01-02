@@ -1932,6 +1932,8 @@ it.effect("a failed check is saved to be tried once more, once, whoever asks and
         values: { reviewState: "failed" },
       });
       const last = now.reviewThreadId!;
+      yield* kit.createRun(yield* kit.worker(last, run.initiativeId), "failed");
+      yield* TestClock.adjust("5 minutes");
       expect(
         yield* refusal(service.recover({ ...run.ref, action: "retry-check", target: last })),
       ).toMatchObject({ message: expect.stringContaining("already checked once more") });
@@ -3191,6 +3193,187 @@ it.effect("a closed interview holds everything until it is opened again", () =>
       expect(yield* refusal(service.close({ ...run.ref, runId: other }))).toMatchObject({
         reason: "not-found",
       });
+    }),
+  ),
+);
+
+/** Takes the worker's own records away, as opposed to the user deleting it. */
+const lose = (kit: InterviewKit, threadId: string) =>
+  kit.sql`DELETE FROM orchestration_v2_projection_threads WHERE thread_id = ${threadId}`;
+
+it.effect.each(["worker", "helper"] as const)(
+  "a %s that T3 can't find keeps the check and the finish from going on, a deleted one doesn't",
+  (depth) =>
+    Effect.gen(function* () {
+      const add = (kit: InterviewKit, run: { readonly initiativeId: ThreadId; worker: ThreadId }) =>
+        kit.worker("lost", depth === "worker" ? run.initiativeId : run.worker);
+      const unknown = [{ threadId: "lost", title: "lost", state: "unknown" }];
+      for (const ending of ["lost", "deleted"] as const) {
+        const end = (kit: InterviewKit) =>
+          ending === "lost"
+            ? lose(kit, "lost")
+            : kit.sql`UPDATE orchestration_v2_projection_threads
+                SET deleted_at = '1970-01-01T00:04:00.000Z' WHERE thread_id = 'lost'`;
+        yield* withFailedCheck((kit) =>
+          Effect.gen(function* () {
+            const { initiativeId } = kit.run;
+            yield* add(kit, { initiativeId, worker: kit.run.worker("a") });
+            yield* end(kit);
+            const found = (yield* kit.service.diagnose(initiativeId))!;
+            if (ending === "deleted") {
+              expect(found).toMatchObject({ workers: [], recoveries: [{ target: "check" }] });
+              yield* kit.retry;
+              return;
+            }
+            expect(found).toMatchObject({ workers: unknown, recoveries: [] });
+            expect(found.blockers.map(({ kind }) => kind)).toEqual(["answers", "workers"]);
+            const before = yield* kit.current;
+            expect((yield* refusal(kit.retry)).message).toContain("couldn't check whether every");
+            expect(yield* kit.current).toEqual(before);
+          }),
+        );
+        yield* withAccepted((kit) =>
+          Effect.gen(function* () {
+            const { initiativeId } = kit.run;
+            yield* add(kit, { initiativeId, worker: kit.run.worker("a") });
+            yield* end(kit);
+            if (ending === "deleted") {
+              yield* kit.resume(kit.fingerprint);
+              expect(kit.writes()).toEqual(["ready #2"]);
+              return;
+            }
+            expect((yield* kit.service.diagnose(initiativeId))!.workers).toEqual(unknown);
+            const answers = yield* kit.run.decisions;
+            expect((yield* refusal(kit.resume(kit.fingerprint))).message).toContain("lost");
+            expect([kit.writes(), kit.coordinator.told]).toEqual([[], []]);
+            expect((yield* kit.run.rows).map(([, state]) => state)).toEqual(["held", "held"]);
+            expect(yield* kit.run.decisions).toEqual(answers);
+          }),
+        );
+      }
+    }),
+);
+
+it.effect.each(["failed", "done"] as const)(
+  "a follow-up in the thread of a check that is %s has to end first",
+  (reviewState) =>
+    withAccepted((kit) =>
+      Effect.gen(function* () {
+        const { run, runs, service } = kit;
+        const check = yield* kit.worker("check", run.initiativeId);
+        yield* kit.createRun(check, "completed");
+        yield* runs.move({
+          runId: run.runId,
+          from: ["ended"],
+          to: "ended",
+          values: { reviewState, reviewThreadId: check.id, reviewTries: 3 },
+        });
+        // It is over, and doesn't keep the user from finishing.
+        expect((yield* service.diagnose(run.initiativeId))!).toMatchObject({
+          blockers: [],
+          workers: [],
+        });
+        const fingerprint = yield* kit.accept;
+        const followUp = { id: RunId.make("follow-up"), ordinal: 2 };
+        yield* kit.createRun(check, "running", followUp);
+        const found = (yield* service.diagnose(run.initiativeId))!;
+        expect(found.workers).toEqual([{ threadId: "check", title: "check", state: "working" }]);
+        expect(found.blockers.map(({ kind }) => kind)).toEqual(["workers"]);
+        expect((yield* refusal(kit.resume(fingerprint))).message).toContain('"check"');
+        expect([kit.writes(), kit.coordinator.told]).toEqual([[], []]);
+        expect((yield* run.rows).map(([, state]) => state)).toEqual(["held", "held"]);
+
+        yield* kit.createRun(check, "completed", followUp);
+        yield* kit.resume(yield* kit.accept);
+        expect(kit.writes()).toEqual(["ready #2"]);
+      }),
+    ),
+);
+
+it.effect.each(
+  (["pause", "archive"] as const).flatMap((act) =>
+    (["before it is settled", "once it is settled", "right before the host gets it"] as const).map(
+      (moment) => [act, moment] as const,
+    ),
+  ),
+)("a resumed finish goes no further after a %s %s", ([act, moment]) =>
+  withAccepted((kit) =>
+    Effect.gen(function* () {
+      const { run, runs, host, resume, fingerprint } = kit;
+      const halt =
+        act === "pause"
+          ? run.pause.pipe(Effect.orDie)
+          : run.archive.pipe(Effect.orDie, Effect.asVoid);
+      const halted = `is ${act}d`;
+      let isHalted = false;
+      const haltWhen = (isNow: Effect.Effect<boolean>) =>
+        Effect.gen(function* () {
+          if (isHalted || !(yield* isNow)) return;
+          isHalted = true;
+          yield* halt;
+        });
+      const isSettled = Effect.map(
+        Effect.orDie(runs.current(run.initiativeId)),
+        (now) => now!.round > 1,
+      );
+      if (moment === "before it is settled") host.onRead = haltWhen(Effect.succeed(true));
+      if (moment === "once it is settled") host.onRead = haltWhen(isSettled);
+      if (moment === "right before the host gets it") host.onPermissions = haltWhen(isSettled);
+      const answers = yield* run.decisions;
+      const outcome = yield* Effect.exit(resume(fingerprint));
+      expect(isHalted).toBe(true);
+      expect(kit.writes()).toEqual([]);
+      if (moment === "before it is settled") {
+        expect(outcome._tag).toBe("Failure");
+        expect((yield* refusal(resume(fingerprint))).message).toContain(halted);
+        expect(yield* runs.current(run.initiativeId)).toMatchObject({
+          state: "ended",
+          round: 1,
+          finish: { state: "checking", fingerprint },
+        });
+        expect(yield* run.decisions).toEqual(answers);
+        expect(kit.coordinator.told).toEqual([]);
+      } else {
+        expect(outcome).toMatchObject({ value: expect.stringContaining(halted) });
+        // Released for the user's finish, with nothing that says that it failed.
+        expect((yield* run.rows).toSorted()).toEqual([
+          [1, "held", null],
+          [2, "released", null],
+        ]);
+      }
+    }),
+  ),
+);
+
+it.effect("resuming a finish changes nothing of another initiative, and still goes by it", () =>
+  withAccepted((kit) =>
+    Effect.gen(function* () {
+      const { run, runs } = kit;
+      const other = yield* kit.running("different", "other lead");
+      const worker = yield* kit.worker("other worker", other.initiativeId);
+      yield* kit.hosted(3, {});
+      // Both initiatives have #2, which the other one's open question holds as well.
+      for (const number of [2, 3]) yield* kit.join(worker.id, number);
+      yield* kit.decide(worker.id, { question: "Other?", important: true, ...ONE_WAY });
+      yield* kit.end(other.runId);
+      for (const row of yield* runs.pullRequests(other.runId)) {
+        yield* runs.updatePullRequest(row, { state: "released" });
+      }
+      const all = Effect.all([
+        runs.current(other.initiativeId),
+        runs.pullRequests(other.runId),
+        runs.decisions(other.runId),
+      ]);
+      const before = yield* all;
+      kit.writes();
+      yield* kit.resume(kit.fingerprint);
+      expect(yield* all).toEqual(before);
+      expect(kit.writes()).toEqual([]);
+      expect((yield* run.rows).find(([number]) => number === 2)).toEqual([
+        2,
+        "released",
+        expect.stringContaining("belongs to an autonomous run"),
+      ]);
     }),
   ),
 );
