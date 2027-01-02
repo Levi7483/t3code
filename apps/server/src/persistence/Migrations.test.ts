@@ -709,7 +709,9 @@ describe("runMigrations", () => {
           updated_at: "2026-06-20T00:00:00.000Z",
         })}`;
         const before = yield* sql`SELECT * FROM initiative_task_plans`;
-        assert.deepStrictEqual(yield* runMigrations(), [[199, "InitiativeQueueActions"]]);
+        assert.deepStrictEqual(yield* runMigrations({ toForkMigrationInclusive: 199 }), [
+          [199, "InitiativeQueueActions"],
+        ]);
         assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_task_plans`, before);
         assert.deepStrictEqual(yield* sql`SELECT * FROM initiative_queue_actions`, []);
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
