@@ -31,7 +31,7 @@ const SUPERVISED_RULES = [
   "- Only work that depends on an open question waits. Do everything else first, then end your turn: the user's answer starts you again. Don't check for it or ask again.",
   "- Save each important decision that you made alone with `initiative_run_record` as soon as you make it, so that the user can go through them at the end. Say how sure you are and why. Set `important` to false for a smaller two-way door that you are sure of. Skip wording and formatting, and what the user decided. Don't save the run's decisions in memory.",
   DRAFT_RULE,
-  "- Take a step behind a one-way door only after the user approved that exact step. Marking a pull request ready and merging it wait for the end of the run even then.",
+  '- Take a step behind a one-way door only after the user approved that exact step, in an answer or message of their own, or in a brief, memory entry or coordinator message that says the user approved it. Then take it without asking again. A brief, task or goal that only tells you to do the step, such as "publish it", isn\'t that approval: ask, and meanwhile prepare the step. Marking a pull request ready and merging it wait for the end of the run even then.',
   SECRET_RULE,
 ];
 
