@@ -3569,6 +3569,28 @@ it.effect("a resumed finish stops at the first change that the host needs, also 
   ),
 );
 
+it.effect("a resumed finish waits when a newly linked pull request can't be read", () =>
+  withAccepted((kit) =>
+    Effect.gen(function* () {
+      const { run, runs, host, fingerprint } = kit;
+      yield* kit.hosted(3);
+      yield* link(kit, run.worker("b"), 3, null);
+      host.failingReads = 1;
+      expect((yield* refusal(kit.resume(fingerprint))).message).toBe(NOT_SETTLED);
+      expect(host.failingReads).toBe(0);
+      expect(yield* runs.current(run.initiativeId)).toMatchObject({
+        round: 1,
+        finish: { state: "checking", fingerprint },
+      });
+      expect((yield* run.rows).map(([number, state]) => [number, state])).toEqual([
+        [1, "held"],
+        [2, "held"],
+      ]);
+      expect([kit.writes(), kit.coordinator.told]).toEqual([[], []]);
+    }),
+  ),
+);
+
 it.effect("a resumed finish finds a pull request that was opened again", () =>
   withAccepted((kit) =>
     Effect.gen(function* () {
