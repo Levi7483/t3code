@@ -211,9 +211,11 @@ export const choiceProblems = (
 export const sizeProblems = (
   options: ReadonlyArray<InitiativeRunOption>,
   choice: string | null | undefined,
+  /** These the agent didn't pass now. */
+  kept: ReadonlyArray<InitiativeRunOption> = [],
 ) => {
   const built = choice == null ? undefined : findOption(options, choice);
-  return built?.change == null || built.change === "none"
+  return built?.change == null || built.change === "none" || kept.includes(built)
     ? []
     : [
         `change of "${optionName(built.label)}" has to be none: it is your choice, and the others are compared with it.`,

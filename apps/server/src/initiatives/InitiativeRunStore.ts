@@ -1314,7 +1314,11 @@ const make = Effect.gen(function* () {
             // A rework replaced the choice, so what is built now is another one.
             ...(!byAgent || isReworked || passedOptions === undefined
               ? []
-              : sizeProblems(passedOptions, texts.choice ?? existing?.choice)),
+              : sizeProblems(
+                  options ?? [],
+                  texts.choice ?? existing?.choice,
+                  answersCaught ? existing.options : [],
+                )),
           ];
           if (problems.length > 0 || id === null || question === undefined) {
             return yield* refuse("invalid", problems.join(" "));

@@ -1624,6 +1624,11 @@ it.effect("E7: an agent adds to the options of a caught question what it knows o
       });
       expect(saved.options).toEqual([{ ...asked[0], ...details }, asked[1]]);
 
+      const sized = { ...answer, ...about, choice: "Temporal", options: [judged("Temporal")] };
+      expect((yield* refusal(runs.record(sized))).message).toBe(
+        'change of "Temporal" has to be none: it is your choice, and the others are compared with it.',
+      );
+
       // Those of one option must not show with another that only looks alike.
       for (const [labels, passed, expected] of [
         [
@@ -1648,10 +1653,21 @@ it.effect("E7: an agent adds to the options of a caught question what it knows o
         });
         expect(known.options.map(({ pros }) => pros)).toEqual(expected);
       }
-      const sized = { ...answer, ...about, choice: "Temporal", options: [judged("Temporal")] };
-      expect((yield* refusal(runs.record(sized))).message).toBe(
-        'change of "Temporal" has to be none: it is your choice, and the others are compared with it.',
-      );
+
+      // Details can come for one option at a time, and the choice may be another one.
+      const similar = yield* runs.record({
+        ...caught,
+        question: "One at a time?",
+        options: ["A (Recommended)", "A"].map((label) => ({ label, description: "" })),
+      });
+      const adds = { ...answer, ...about, id: similar.decision.decisionId, choice: "A" };
+      const marked = judged("A (Recommended)");
+      yield* runs.record({ ...adds, options: [marked, judged("A", { change: "none" })] });
+      const more = { ...adds, options: [{ ...marked, pros: "New" }] };
+      expect((yield* runs.record(more)).decision.options).toMatchObject([
+        { pros: "New", change: "small" },
+        { change: "none" },
+      ]);
     }),
   ),
 );

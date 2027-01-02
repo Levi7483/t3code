@@ -512,8 +512,27 @@ describe("the options of a decision", () => {
       "Option 1: Cache. In memory",
       "Option 2: Cache. Shared",
       "Option 3",
-      "None",
+      "Option 4: None",
     ]);
+  });
+
+  it("never gives an option the label of another as its answer", () => {
+    const shared = "Option 2: Cache. Shared";
+    const options = [
+      option("Cache", { description: "Local" }),
+      option("Cache", { description: "Shared" }),
+      option(shared),
+    ];
+    const currentOf = (fields: Parameters<typeof decision>[1]) => {
+      const all = decisionOptions(decision("Where?", { options, ...fields }));
+      expect(new Set(all.map(({ answer }) => answer)).size).toBe(all.length);
+      return all.findIndex(({ isCurrent }) => isCurrent);
+    };
+    // An agent names a label, and the user's answer names the option they picked.
+    expect(currentOf({ choice: shared })).toBe(2);
+    expect(currentOf({ choice: ` ${shared} ` })).toBe(2);
+    expect(currentOf({ choice: shared, changedTo: shared, reworkState: "ready" })).toBe(1);
+    expect(currentOf({ choice: " Option 1: Cache. Local " })).toBe(0);
   });
 
   it("knows which of two with the same label a rework built", () => {

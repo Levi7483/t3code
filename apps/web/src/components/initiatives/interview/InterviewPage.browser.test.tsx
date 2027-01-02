@@ -1184,6 +1184,19 @@ it("never takes one option for another that has the same label", async () => {
   ]);
 });
 
+it("offers no approval of a choice that the agent never recorded", async () => {
+  await using opened = await openInterview("interview-no-choice", {
+    decisions: [decision(FRAMEWORK, [], { ...THREE, choice: null, undoable: null })],
+  });
+  await expect.element(radio(FRAMEWORK, "Hugo")).toHaveAccessibleDescription(/^Recommended/);
+  await expect.element(button(FRAMEWORK, "Approve")).not.toBeInTheDocument();
+  await radio(FRAMEWORK, "Hugo").click();
+  await button(FRAMEWORK, "Save answer").click();
+  await confirmation().getByRole("button", { name: "Save answer" }).click();
+  await expect.element(card(FRAMEWORK).getByText("Saved")).toBeVisible();
+  expect(opened.server.calls).toMatchObject([{ input: { answer: "change", text: "Hugo" } }]);
+});
+
 it("doesn't turn an empty answer into an approval when the agent adds options", async () => {
   await using opened = await openInterview("interview-options-added", {
     decisions: [decision(HOSTING, [], { options: [], undoable: false, version: "1" })],

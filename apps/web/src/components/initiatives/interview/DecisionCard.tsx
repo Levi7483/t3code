@@ -422,7 +422,7 @@ function Answer({
         ? draft.picked
         : OWN_WORDS;
   /** The main button accepts what is built now: nothing else is picked. */
-  const isKeeping = hasOptions && canKeep && (selected === null || selected === keepable?.answer);
+  const isKeeping = keepable !== undefined && (selected === null || selected === keepable.answer);
   const text = (selected === null || selected === OWN_WORDS ? ownText : selected).trim();
   const isTooLong = text.length > INITIATIVE_RUN_TEXT_MAX_CHARS;
   const seen = draft?.seen ?? seenDecision(decision);

@@ -313,7 +313,10 @@ it.effect("the interview has the run's decisions with their pull requests and re
       yield* create("dates", { worker });
       yield* create("by-user");
       yield* create("rework", { after: null });
-      const options = [judged("Temporal"), judged("Luxon", { recommended: true })];
+      const options = [
+        judged("Temporal", { change: "none" }),
+        judged("Luxon", { recommended: true }),
+      ];
       const { decision } = yield* kit.decide(worker, { header: "Dates", options });
       const plans = [
         { task_id: "dates", approved_by_run: id, goal_reason: "Users see wrong dates" },

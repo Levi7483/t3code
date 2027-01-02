@@ -43,17 +43,23 @@ export interface DecisionOption extends InitiativeRunOption {
 }
 
 /** What is built now: the agent's choice, or its rework for what the user asked for instead. */
-const currentOf = ({ choice, changedTo, reworkState }: InitiativeRunDecision) =>
-  reworkState === "ready" || reworkState === "done" ? (changedTo ?? choice) : choice;
+const currentOf = (decision: InitiativeRunDecision) =>
+  isReworked(decision) ? decision.changedTo : decision.choice;
 
-/** A caught question can have the same label twice, or an empty one. */
-function answerOf({ label, description }: InitiativeRunOption, index: number, options: Options) {
-  const isOwn =
-    label.trim() !== "" &&
-    options.filter((option) => option.label.trim() === label.trim()).length === 1;
-  if (isOwn) return label.trim();
-  const said = [label, description].map((text) => text.trim()).filter((text) => text !== "");
-  return [`Option ${index + 1}`, ...(said.length === 0 ? [] : [said.join(". ")])].join(": ");
+const isReworked = ({ changedTo, reworkState }: InitiativeRunDecision) =>
+  changedTo !== null && (reworkState === "ready" || reworkState === "done");
+
+/**
+ * What the user's answer says of each option. A caught question can have the same label twice, or an
+ * empty one. Then all are numbered, so that none has the label of another.
+ */
+function answersOf(options: Options): ReadonlyArray<string> {
+  const labels = options.map(({ label }) => label.trim());
+  if (!labels.includes("") && new Set(labels).size === labels.length) return labels;
+  return options.map(({ label, description }, index) => {
+    const said = [label, description].map((text) => text.trim()).filter((text) => text !== "");
+    return [`Option ${index + 1}`, ...(said.length === 0 ? [] : [said.join(". ")])].join(": ");
+  });
 }
 
 /**
@@ -65,11 +71,11 @@ export function decisionOptions(decision: InitiativeRunDecision): ReadonlyArray<
   if (options.length === 0) return [];
   const current = currentOf(decision);
   const recommended = recommendedOptions(options);
-  const built =
-    current === null
-      ? undefined
-      : (findOption(options, current) ??
-        options.find((option, index) => answerOf(option, index, options) === current));
+  const answers = answersOf(options);
+  const labeled = current === null ? undefined : findOption(options, current);
+  const answered = current === null ? undefined : options[answers.indexOf(current.trim())];
+  // The user's answer says which one was reworked. An agent goes by the label.
+  const built = isReworked(decision) ? (answered ?? labeled) : (labeled ?? answered);
   // The sizes were said of the choice at that time. After another one they no longer hold.
   const areSizesOld =
     (current !== null && (choice === null || !isSameOption(current, choice))) ||
@@ -81,7 +87,7 @@ export function decisionOptions(decision: InitiativeRunDecision): ReadonlyArray<
       ...rest,
       ...(isCurrent ? { change: "none" } : areSizesOld || change === undefined ? {} : { change }),
       name: optionName(option.label),
-      answer: answerOf(option, index, options),
+      answer: answers[index]!,
       isCurrent,
       isRecommended: recommended.includes(option),
     };
