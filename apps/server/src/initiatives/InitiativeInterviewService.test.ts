@@ -1039,7 +1039,7 @@ it.effect("E4 and E5: each action is allowed by itself, as the user saw it", () 
 );
 
 it.effect("an Allow doesn't count once a detail of the options it showed has changed", () =>
-  withInterview(({ start, service, serve, runs, decide }) =>
+  withInterview(({ start, serve, runs, decide }) =>
     Effect.gen(function* () {
       const run = yield* start({ a: { number: 1 } });
       const options = [judged("link.sh", { change: "none" }), judged("copy.sh")];
