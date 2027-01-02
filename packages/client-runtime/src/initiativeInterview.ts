@@ -11,6 +11,7 @@ import {
   isAnswerRequired,
   isFinishing,
   isOneWayDoor,
+  isOpenQuestion,
   isSameOption,
   optionName,
   recommendedOptions,
@@ -20,7 +21,7 @@ import {
 import type { QuestionToExplain } from "./questionExplanation.ts";
 import type { QuestionPosition } from "./questionPosition.ts";
 
-export { isOneWayDoor };
+export { isOneWayDoor, isOpenQuestion };
 
 type PullRequests = ReadonlyArray<InitiativeRunPullRequest>;
 type Decisions = ReadonlyArray<InitiativeRunDecision>;
@@ -318,10 +319,6 @@ const isClosed = ({ seenState }: InitiativeRunPullRequest) =>
 
 /** Whether it waits for the interview, still open. */
 export const isHeld = (pr: InitiativeRunPullRequest) => pr.state === "held" && !isClosed(pr);
-
-/** Whether there is nothing to keep: nothing was chosen, nor made from an earlier answer. */
-export const isOpenQuestion = ({ kind, choice, reworkState }: InitiativeRunDecision) =>
-  kind === "fundamental" && choice === null && reworkState !== "ready";
 
 /** Whether it is out as ready already. T3 holds back only its merge then. */
 export const isReadyAlready = (pr: InitiativeRunPullRequest) =>

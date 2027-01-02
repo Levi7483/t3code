@@ -228,6 +228,20 @@ export const isOneWayDoor = ({
   undoable,
 }: Pick<InitiativeRunDecision, "kind" | "undoable">) => kind === "decision" && undoable !== true;
 
+/**
+ * Whether there is nothing to keep: nothing was made from an earlier answer, and no choice was
+ * recorded for the question or for which of its options is built.
+ */
+export const isOpenQuestion = ({
+  kind,
+  choice,
+  options,
+  reworkState,
+}: Pick<InitiativeRunDecision, "kind" | "choice" | "options" | "reworkState">) =>
+  choice === null &&
+  reworkState !== "ready" &&
+  (kind === "fundamental" || (kind === "decision" && options.length > 0));
+
 /** The saved `header` of a permission that is in no group. */
 export const NO_PERMISSION_GROUP = " ";
 

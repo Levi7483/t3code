@@ -2597,6 +2597,38 @@ it.effect("an open question of the run needs what the user wants", () =>
   ),
 );
 
+it.effect("a choice that was never recorded can't be approved", () =>
+  withInterview(({ start, service, runs }) =>
+    Effect.gen(function* () {
+      const run = yield* start({ a: { number: 1 } });
+      const { decision } = yield* runs.record({
+        threadId: run.worker("a"),
+        source: "question",
+        question: "Which framework?",
+        request: {
+          requestId: "request-1",
+          questionId: "question-1",
+          runId: RunId.make("turn-1"),
+          plainText: false,
+        },
+        questionState: "answered",
+        options: ["Astro", "Hugo"].map((label) => ({ label, description: "" })),
+      });
+      yield* run.end;
+      const input = { ...run.ref, decisionId: decision.decisionId };
+      yield* service.answer({ ...input, answer: "change", text: "Hugo" });
+      expect(yield* refusal(service.answer({ ...input, answer: "keep" }))).toMatchObject({
+        reason: "invalid",
+      });
+      yield* service.answer({ ...input, answer: null });
+      expect(yield* refusal(run.finish)).toMatchObject({ message: missing(1) });
+      yield* service.answer({ ...input, answer: "change", text: "Hugo" });
+      yield* run.finish;
+      expect(yield* run.rows).toEqual([[1, "held", null]]);
+    }),
+  ),
+);
+
 it.effect("a closed interview holds everything until it is opened again", () =>
   withInterview(({ start, service, writes }) =>
     Effect.gen(function* () {

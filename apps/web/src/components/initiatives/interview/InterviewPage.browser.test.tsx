@@ -1192,9 +1192,17 @@ it("offers no approval of a choice that the agent never recorded", async () => {
   await expect.element(button(FRAMEWORK, "Approve")).not.toBeInTheDocument();
   await radio(FRAMEWORK, "Hugo").click();
   await button(FRAMEWORK, "Save answer").click();
-  await confirmation().getByRole("button", { name: "Save answer" }).click();
   await expect.element(card(FRAMEWORK).getByText("Saved")).toBeVisible();
-  expect(opened.server.calls).toMatchObject([{ input: { answer: "change", text: "Hugo" } }]);
+  await finish().click();
+  await expect.element(dialog().getByText("Approve one-way door")).not.toBeInTheDocument();
+  await dialog()
+    .getByRole("button", { name: `Put back “${FRAMEWORK}”` })
+    .click();
+  await expect.element(dialog().getByText(/A question has no answer now/)).toBeVisible();
+  expect(opened.server.calls).toMatchObject([
+    { input: { answer: "change", text: "Hugo" } },
+    { input: { answer: null } },
+  ]);
 });
 
 it("doesn't turn an empty answer into an approval when the agent adds options", async () => {
